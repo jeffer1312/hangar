@@ -1039,14 +1039,13 @@ impl TaskPage {
                         ),
                     )],
                 )
-            })
-            .unwrap_or_else(|| t("scheduled_never"));
+            });
         let last_line = if webhook.is_some() {
             let zone = self.snapshot.as_ref().map_or("UTC", |s| s.timezone.as_str());
             task.webhook.as_ref().and_then(|w| w["last_at"].as_str())
                 .map(|at| tr_shared("scheduled_webhook_last", &[("time", &display_time(at, zone))]))
         } else {
-            task.last_run_at.as_ref().map(|_| last)
+            last
         };
         let is_webhook = webhook.is_some();
         let weak = cx.entity().downgrade();
@@ -1085,7 +1084,7 @@ impl TaskPage {
                         let _ = received_weak.update(cx, |page, cx| page.show_deliveries(&received, window, cx));
                     }))
                     .item(PopupMenuItem::new(t("scheduled_webhook_rotate")).icon(IconName::RotateCw).on_click(move |_, window, cx| {
-                        let _ = rotate_weak.update(cx, |page, cx| page.confirm_rotate(task.clone(), window, cx));
+                        let _ = rotate_weak.update(cx, |page, cx| page.confirm_rotate(task.clone(), "scheduled_webhook_rotate_body", window, cx));
                     }))
                 } else {
                     menu

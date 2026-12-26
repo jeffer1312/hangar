@@ -40,7 +40,7 @@ fn storage_reserves_once_before_effect_and_restart_marks_uncertain() {
     );
     drop(store);
     let store = Store::open(&path).unwrap();
-    store.recover().unwrap();
+    store.recover(at("2026-11-13T12:00:00Z")).unwrap();
     assert_eq!(store.list().unwrap()[0].last_status, Status::Uncertain);
     assert!(store.reserve(&task.id, later, &Utc, false).is_err());
     assert!(
@@ -128,7 +128,7 @@ fn storage_once_due_during_shutdown_is_reserved_on_return_and_never_replayed() {
     let task = store.create(request, now, &Utc).unwrap();
     drop(store);
     let store = Store::open(&path).unwrap();
-    store.recover().unwrap();
+    store.recover(at("2026-11-13T12:00:00Z")).unwrap();
     let later = at("2026-11-13T12:00:00Z");
     let attempt = store.reserve(&task.id, later, &Utc, false).unwrap();
     assert_eq!(store.list().unwrap()[0].next_run_at, None);
@@ -419,7 +419,7 @@ fn storage_unreadable_row_does_not_stop_the_others_and_stays_untouched() {
     changed["schedule"] = serde_json::json!({"kind": "monthly", "day": 3});
     raw.execute("UPDATE scheduled_tasks SET body=?2 WHERE id=?1", rusqlite::params![newer.id, changed.to_string()]).unwrap();
 
-    store.recover().unwrap();
+    store.recover(at("2026-11-13T12:00:00Z")).unwrap();
     let (tasks, unreadable) = store.list_all().unwrap();
     assert_eq!(tasks.iter().map(|task| (task.id.as_str(), task.last_status)).collect::<Vec<_>>(), vec![(kept.id.as_str(), Status::Uncertain)]);
     assert_eq!(tasks[0].next_run_at, kept.next_run_at, "o horário das outras não muda");

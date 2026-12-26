@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::webhook::{Fields, Filter, FilterValue, Kept, Notice, Op, Trigger, render};
-use crate::{Error, Schedule, Status, Task};
+use crate::webhook::{Fields, Filter, FilterValue, Kept, Notice, Op, render, secret_field};
+use crate::{Error, Status, Task};
 
 const KEPT_ROWS: i64 = 100;
 /// Quem tem só o endereço não tira da lista o que importa.
@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 CREATE INDEX IF NOT EXISTS webhook_deliveries_task ON webhook_deliveries(task_id, outcome, due_at);
 CREATE TABLE IF NOT EXISTS webhook_seen (
     task_id TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER, expires_at INTEGER NOT NULL, PRIMARY KEY (task_id, key));
+CREATE INDEX IF NOT EXISTS webhook_seen_expires ON webhook_seen(expires_at);
+CREATE INDEX IF NOT EXISTS webhook_seen_seq ON webhook_seen(seq);
 DELETE FROM webhook_endpoints WHERE task_id NOT IN (SELECT id FROM scheduled_tasks);
 DELETE FROM webhook_deliveries WHERE task_id NOT IN (SELECT id FROM scheduled_tasks);
 DELETE FROM webhook_seen WHERE task_id NOT IN (SELECT id FROM scheduled_tasks);
@@ -42,12 +44,18 @@ pub struct Endpoint {
     pub secret: Vec<u8>,
 }
 
+/// O webhook que o Hangar cadastrou no GitHub: a segunda vez atualiza o mesmo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubHook {
+    pub repo: String,
+    pub hook: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct EndpointRow {
     pub task_id: String,
     pub endpoint: Endpoint,
-    /// `{"repo", "hook"}` do webhook que o Hangar cadastrou no GitHub.
-    pub github: Option<String>,
+    pub github: Option<GithubHook>,
     /// Por que este endereço não recebe agora.
     pub problem: Option<String>,
     /// A chegada do último aviso aceito.
@@ -90,13 +98,6 @@ fn instant(millis: i64) -> Option<DateTime<Utc>> {
     Utc.timestamp_millis_opt(millis).single()
 }
 
-pub(crate) fn trigger(task: &Task) -> Option<&Trigger> {
-    match &task.input.schedule {
-        Schedule::Webhook(trigger) => Some(trigger),
-        _ => None,
-    }
-}
-
 pub(crate) fn no_endpoint() -> Error {
     Error {
         status: 409,
@@ -137,7 +138,7 @@ pub(crate) fn endpoints(connection: &Connection) -> Result<Vec<EndpointRow>, Err
         Ok(EndpointRow {
             task_id: row.get(0)?,
             endpoint: Endpoint { token_hash: row.get(1)?, secret: row.get(2)? },
-            github: row.get(3)?,
+            github: row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str(&text).ok()),
             problem: row.get(4)?,
             last_at: row.get::<_, Option<i64>>(5)?.and_then(instant).map(|at| at.to_rfc3339()),
         })
@@ -145,12 +146,14 @@ pub(crate) fn endpoints(connection: &Connection) -> Result<Vec<EndpointRow>, Err
     db(rows.collect())
 }
 
-pub(crate) fn set_problem(tx: &Transaction<'_>, task_id: &str, problem: Option<&str>) -> Result<bool, Error> {
-    Ok(db(tx.execute("UPDATE webhook_endpoints SET problem=?2 WHERE task_id=?1 AND problem IS NOT ?2", params![task_id, problem]))? > 0)
+pub(crate) fn set_problem(tx: &Transaction<'_>, task_id: &str, problem: Option<&str>) -> Result<(), Error> {
+    db(tx.execute("UPDATE webhook_endpoints SET problem=?2 WHERE task_id=?1", params![task_id, problem]))?;
+    Ok(())
 }
 
-pub(crate) fn set_github(tx: &Transaction<'_>, task_id: &str, github: &str) -> Result<(), Error> {
-    db(tx.execute("UPDATE webhook_endpoints SET github=?2 WHERE task_id=?1", [task_id, github]))?;
+pub(crate) fn set_github(tx: &Transaction<'_>, task_id: &str, github: &GithubHook) -> Result<(), Error> {
+    let github = serde_json::to_string(github).map_err(|_| Error::unavailable())?;
+    db(tx.execute("UPDATE webhook_endpoints SET github=?2 WHERE task_id=?1", [task_id, &github]))?;
     Ok(())
 }
 
@@ -210,8 +213,8 @@ fn insert(tx: &Transaction<'_>, task_id: &str, received_at: i64, entry: Entry<'_
     Ok(tx.last_insert_rowid())
 }
 
-/// Os pendentes e os que contam no teto por hora nunca saem.
-fn prune(tx: &Transaction<'_>, task_id: &str, now: i64) -> Result<(), Error> {
+/// Os pendentes, os que contam no teto por hora e o último aceito nunca saem: o que os filtros ignoram não o empurra.
+pub(crate) fn prune(tx: &Transaction<'_>, task_id: &str, now: i64) -> Result<(), Error> {
     db(tx.execute(
         "DELETE FROM webhook_deliveries WHERE task_id=?1 AND reason='signature' AND seq NOT IN
          (SELECT seq FROM webhook_deliveries WHERE task_id=?1 AND reason='signature' ORDER BY seq DESC LIMIT ?2)",
@@ -219,7 +222,8 @@ fn prune(tx: &Transaction<'_>, task_id: &str, now: i64) -> Result<(), Error> {
     ))?;
     db(tx.execute(
         "DELETE FROM webhook_deliveries WHERE task_id=?1 AND outcome NOT IN ('waiting','dispatching') AND COALESCE(run_at, 0) < ?3
-         AND seq NOT IN (SELECT seq FROM webhook_deliveries WHERE task_id=?1 ORDER BY seq DESC LIMIT ?2)",
+         AND seq NOT IN (SELECT seq FROM webhook_deliveries WHERE task_id=?1 ORDER BY seq DESC LIMIT ?2)
+         AND seq IS NOT (SELECT MAX(seq) FROM webhook_deliveries WHERE task_id=?1 AND outcome NOT IN ('ignored','lost'))",
         params![task_id, KEPT_ROWS, now - 3_600_000],
     ))?;
     db(tx.execute(
@@ -244,6 +248,7 @@ fn remember(tx: &Transaction<'_>, task_id: &str, key: &str, seq: Option<i64>, ex
 fn described(filter: &Filter) -> String {
     let value = match &filter.value {
         None => String::new(),
+        Some(_) if secret_field(&filter.path) => "•••".into(),
         Some(FilterValue::One(value)) => value.clone(),
         Some(FilterValue::Many(values)) => values.join(", "),
     };
@@ -304,7 +309,7 @@ fn judge(
     let id = arrival.task_id.as_str();
     let unreadable = |detail: &str| (Entry { outcome: "lost", detail: Some(detail.into()), ..Entry::ignored("unreadable") }, None);
     let Some(task) = task else { return Ok(unreadable("task")) };
-    let (Some(trigger), Some(notice)) = (trigger(task), arrival.notice.as_ref()) else { return Ok(unreadable("cipher")) };
+    let (Some(trigger), Some(notice)) = (task.input.schedule.webhook(), arrival.notice.as_ref()) else { return Ok(unreadable("cipher")) };
     if let Some(signature) = &trigger.signature {
         let (secret, previous, rotated_at): (Vec<u8>, Option<Vec<u8>>, Option<i64>) = db(tx
             .query_row("SELECT secret, previous_secret, rotated_at FROM webhook_endpoints WHERE task_id=?1", [id], |row| {
@@ -320,7 +325,7 @@ fn judge(
             return Ok((Entry::ignored("signature"), None));
         }
     }
-    let kept = notice.keep();
+    let mut kept = notice.read();
     let fields = Fields::new(&kept);
     let event = event_of(&fields);
     let ignored = |reason: &'static str, detail: Option<String>| (Entry { event: event.clone(), detail, ..Entry::ignored(reason) }, None);
@@ -336,8 +341,11 @@ fn judge(
     {
         return Ok(ignored("duplicate", None));
     }
+    // Só o hash: o campo pode ser um cabeçalho com credencial.
+    let window = trigger.coalesce.as_ref()
+        .and_then(|join| Some((hangar_core::ids::sha256_hex(fields.text(&join.key)?.as_bytes()), i64::from(join.minutes) * 60_000)));
+    kept.drop_secrets();
     let request = serde_json::to_string(&kept).map_err(|_| Error::unavailable())?;
-    let window = trigger.coalesce.as_ref().and_then(|join| Some((fields.text(&join.key)?, i64::from(join.minutes) * 60_000)));
     if let Some((key, _)) = &window {
         // Janela vencida ou aviso já tentado não muda de conteúdo.
         let open: Option<i64> = db(tx
@@ -376,7 +384,15 @@ pub(crate) fn note_dropped(tx: &Transaction<'_>, task_id: &str, totals: &Dropped
         let before = known.get(reason).copied().unwrap_or(0);
         let new = if *total < before { *total } else { total - before };
         if new > 0 {
-            insert(tx, task_id, now.timestamp_millis(), Entry { outcome: "lost", count: new, ..Entry::ignored(reason) })?;
+            // Uma linha por motivo, com a soma: quem só tem o endereço não enche a lista passando do limite.
+            let listed: i64 = db(tx.query_row(
+                "SELECT COALESCE(SUM(count), 0) FROM webhook_deliveries WHERE task_id=?1 AND outcome='lost' AND reason=?2",
+                [task_id, reason],
+                |row| row.get(0),
+            ))?;
+            db(tx.execute("DELETE FROM webhook_deliveries WHERE task_id=?1 AND outcome='lost' AND reason=?2", [task_id, reason]))?;
+            let count = listed.unsigned_abs() + new;
+            insert(tx, task_id, now.timestamp_millis(), Entry { outcome: "lost", count, ..Entry::ignored(reason) })?;
         }
     }
     let body = serde_json::to_string(totals).map_err(|_| Error::unavailable())?;
@@ -407,14 +423,18 @@ pub(crate) fn take(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> Res
 }
 
 /// O pedido do "Executar agora": o último aviso aceito, sem mexer na fila.
-pub(crate) fn latest(tx: &Transaction<'_>, task: &Task) -> Result<String, Error> {
+pub(crate) fn latest(tx: &Transaction<'_>, task: &Task, now: DateTime<Utc>) -> Result<String, Error> {
     let request: Option<String> = db(tx
-        .query_row("SELECT request FROM webhook_deliveries WHERE task_id=?1 AND request IS NOT NULL ORDER BY seq DESC LIMIT 1", [&task.id], |row| row.get(0))
+        .query_row(
+            "SELECT request FROM webhook_deliveries WHERE task_id=?1 AND request IS NOT NULL AND received_at>=?2 ORDER BY seq DESC LIMIT 1",
+            params![task.id, now.timestamp_millis() - REPLAY_MEMORY],
+            |row| row.get(0),
+        )
         .optional())?;
     prompt_of(task, &request.ok_or_else(|| Error {
         status: 409,
         code: "scheduled_webhook_no_delivery",
-        message: "Esta tarefa ainda não aceitou nenhum aviso para executar.".into(),
+        message: "Esta tarefa não aceitou nenhum aviso nos últimos 7 dias para executar.".into(),
     })?)
 }
 

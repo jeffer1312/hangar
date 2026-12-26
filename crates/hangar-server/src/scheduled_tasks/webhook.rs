@@ -4,15 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use hangar_connect::inbox::{Failure, HookKeys, Inbox};
-use hangar_connect_client::{InboxDropped, InboxPage};
+use hangar_connect::state::Linked;
+use hangar_connect_client::{InboxDelivery, InboxDropped, InboxPage};
+use hangar_core::credentials::token as random_token;
 use hangar_core::ids::{random_hex, sha256_hex};
-use hangar_reviews::cli::{Cli, READ, WRITE, run as cli, run_with_input};
+use hangar_reviews::github;
 use hangar_scheduled_tasks::webhook::{FilterValue, Notice, Op, Source, Trigger};
-use hangar_scheduled_tasks::{Arrival, DispatchHandle, Dropped, Endpoint, EndpointRow, Engine, Error, Schedule, Task, TaskInput, TaskPatch};
-use ring::rand::{SecureRandom, SystemRandom};
+use hangar_scheduled_tasks::{Arrival, DispatchHandle, Dropped, Endpoint, EndpointRow, Engine, Error, GithubHook, Schedule, Task, TaskInput, TaskPatch};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, OwnedMutexGuard};
 
@@ -84,11 +84,9 @@ fn refused(reason: &'static str) -> Error {
     Error { status: if matches!(reason, "service_unreachable" | "service_busy" | "service_failed" | "keyring_unavailable") { 503 } else { 409 }, code: reason, message: message.into() }
 }
 
-pub(super) fn trigger(input: &TaskInput) -> Option<&Trigger> {
-    match &input.schedule {
-        Schedule::Webhook(trigger) => Some(trigger),
-        _ => None,
-    }
+/// Quem pediu pode desistir no meio: o serviço, o GitHub e a tabela terminam iguais mesmo assim.
+pub(super) async fn to_the_end<T: Send + 'static>(work: impl Future<Output = Result<T, Error>> + Send + 'static) -> Result<T, Error> {
+    tokio::spawn(work).await.unwrap_or_else(|_| Err(Error::unavailable()))
 }
 
 /// O endereço recebe da internet e gasta na conta do dono: só ele, e nenhuma sessão que outra pessoa vê.
@@ -117,20 +115,13 @@ pub(super) async fn capability(state: &AppState, dispatch: Option<&DispatchHandl
 
 /// O que a tela mostra do endereço de uma tarefa; o token e o segredo nunca saem daqui.
 pub(super) fn row_value(row: &EndpointRow) -> Value {
-    let github = row.github.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok());
-    json!({"problem": row.problem, "last_at": row.last_at, "repo": github.map(|github| github["repo"].clone())})
+    json!({"problem": row.problem, "last_at": row.last_at})
 }
 
 async fn connect(state: &AppState, allow_create: bool) -> Result<(Inbox, HookKeys), Error> {
     let linked = state.connect_supervisor.read_linked().await.map_err(|_| refused("connect_off"))?.ok_or_else(|| refused("connect_unlinked"))?;
     let inbox = Inbox::new(&linked).ok_or_else(|| refused("connect_off"))?;
     Ok((inbox, HookKeys::load(allow_create).await.map_err(refused)?))
-}
-
-fn random_token() -> Result<String, Error> {
-    let mut bytes = [0u8; 32];
-    SystemRandom::new().fill(&mut bytes).map_err(|_| Error::unavailable())?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// Endereço e segredo novos. Os dois só existem em claro na resposta deste pedido.
@@ -141,7 +132,7 @@ struct Fresh {
 }
 
 fn fresh(keys: &HookKeys) -> Result<Fresh, Error> {
-    let (token, secret) = (random_token()?, random_token()?);
+    let (token, secret) = (random_token(), random_token());
     let endpoint = Endpoint { token_hash: sha256_hex(token.as_bytes()), secret: keys.seal_secret(secret.as_bytes()).ok_or_else(Error::unavailable)? };
     Ok(Fresh { token, secret, endpoint })
 }
@@ -162,7 +153,7 @@ pub(super) async fn create(state: &AppState, engine: &Engine, input: TaskInput, 
     let intake = &state.scheduled_tasks.intake;
     let _addresses = intake.addresses.lock().await;
     let (inbox, keys) = connect(state, engine.endpoints().await?.is_empty()).await?;
-    let signed = trigger(&input).is_some_and(|trigger| trigger.signature.is_some());
+    let signed = input.schedule.webhook().is_some_and(|trigger| trigger.signature.is_some());
     let (id, new) = (random_hex(16), fresh(&keys)?);
     inbox.put(&id, &new.endpoint.token_hash, &keys).await.map_err(|failure| refused(reason(failure)))?;
     let created = engine.create_task(input, request_id, None, Some((id.clone(), new.endpoint))).await;
@@ -177,7 +168,7 @@ pub(super) async fn create(state: &AppState, engine: &Engine, input: TaskInput, 
 /// Edição de tarefa: a que passa a rodar por webhook ganha endereço, e a que liga a assinatura ganha segredo.
 pub(super) async fn update(state: &AppState, engine: &Engine, id: &str, patch: TaskPatch, revision: u64) -> Result<(Task, Option<Value>), Error> {
     let stored = engine.get(id).await?;
-    let before = trigger(&stored.input).cloned();
+    let before = stored.input.schedule.webhook().cloned();
     let after = match &patch.schedule {
         None => before.clone(),
         Some(Schedule::Webhook(trigger)) => Some(trigger.clone()),
@@ -218,11 +209,7 @@ pub(super) async fn update(state: &AppState, engine: &Engine, id: &str, patch: T
 }
 
 async fn webhook_task(engine: &Engine, id: &str) -> Result<Trigger, Error> {
-    trigger(&engine.get(id).await?.input).cloned().ok_or_else(|| Error {
-        status: 409,
-        code: "scheduled_task_not_webhook",
-        message: "Esta tarefa não roda por webhook.".into(),
-    })
+    engine.get(id).await?.input.schedule.webhook().cloned().ok_or_else(Error::not_webhook)
 }
 
 /// Endereço e segredo novos; o endereço antigo para de receber na hora.
@@ -247,9 +234,7 @@ pub(super) async fn rotated(state: &AppState, engine: &Engine, id: &str) -> Resu
 }
 
 pub(super) async fn deliveries(engine: &Engine, id: &str) -> Result<Value, Error> {
-    let rows = engine.deliveries(id).await?;
-    let endpoint = engine.endpoints().await?.into_iter().find(|row| row.task_id == id);
-    Ok(json!({"deliveries": rows, "webhook": endpoint.as_ref().map(row_value)}))
+    Ok(json!({"deliveries": engine.deliveries(id).await?}))
 }
 
 /// Os eventos que as condições esperam; sem condição de evento, todos.
@@ -280,42 +265,20 @@ pub(super) async fn connect_github(state: &AppState, engine: &Engine, id: &str, 
         return Err(Error::invalid("Só a tarefa que espera avisos do GitHub se cadastra nele."));
     }
     // Antes da troca: sem permissão, o endereço em uso continua valendo.
-    let admin = cli(Cli::Gh, vec!["api".into(), format!("repos/{repo}"), "--jq".into(), ".permissions.admin".into()], READ)
-        .await
-        .map_err(|failure| github_failed(format!("O gh não leu {repo}: {}. Nada mudou.", failure.message)))?;
-    if admin.trim() != "true" {
+    let admin = github::administers(repo).await.map_err(|failure| github_failed(format!("O gh não leu {repo}: {}. Nada mudou.", failure.message)))?;
+    if !admin {
         return Err(Error { status: 403, code: "scheduled_webhook_github_admin", message: format!("A conta do gh desta máquina não administra {repo}. Nada mudou.") });
     }
     let known = engine.endpoints().await?.into_iter().find(|row| row.task_id == id).and_then(|row| row.github)
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .filter(|github| github["repo"].as_str().is_some_and(|known| known.eq_ignore_ascii_case(repo)))
-        .and_then(|github| github["hook"].as_u64());
+        .filter(|github| github.repo.eq_ignore_ascii_case(repo))
+        .map(|github| github.hook);
     let (url, secret) = rotate(state, engine, id).await?;
-    let mut config = json!({"url": url, "content_type": "json", "insecure_ssl": "0"});
-    if let Some(secret) = &secret {
-        config["secret"] = json!(secret);
-    }
-    let body = json!({"active": true, "events": github_events(&trigger), "config": config}).to_string().into_bytes();
-    let send = |method: &str, path: String| {
-        let args = ["api", "--method", method, &path, "--input", "-", "--jq", ".id"].map(str::to_owned).to_vec();
-        run_with_input(Cli::Gh, args, body.clone(), WRITE)
-    };
-    let saved = match known {
-        // Apagado à mão no GitHub: nasce outro.
-        Some(hook) => match send("PATCH", format!("repos/{repo}/hooks/{hook}")).await {
-            Err(failure) if failure.message.contains("HTTP 404") => send("POST", format!("repos/{repo}/hooks")).await,
-            answer => answer,
-        },
-        None => send("POST", format!("repos/{repo}/hooks")).await,
-    };
-    let answer = saved.map_err(|failure| {
+    let hook = github::save_webhook(repo, known, &github_events(&trigger), &url, secret.as_deref()).await.map_err(|failure| {
         let cause = secret.iter().fold(failure.message, |text, secret| text.replace(secret.as_str(), "***"));
-        github_failed(format!("O GitHub não aceitou o cadastro em {repo}: {cause}. O endereço e o segredo desta tarefa já foram trocados; repita o cadastro."))
+        github_failed(format!("O GitHub não aceitou o cadastro em {repo}: {cause}. O endereço e o segredo desta tarefa já foram trocados; confira os webhooks do repositório e repita o cadastro."))
     })?;
-    let hook: u64 = answer.trim().parse().map_err(|_| github_failed(format!("O GitHub respondeu fora da forma ao cadastro em {repo}. Confira os webhooks do repositório.")))?;
-    let github = json!({"repo": repo, "hook": hook});
-    engine.set_endpoint_github(id, github.to_string()).await?;
-    Ok(github)
+    engine.set_endpoint_github(id, GithubHook { repo: repo.to_owned(), hook }).await?;
+    Ok(json!({"repo": repo, "hook": hook}))
 }
 
 /// Desligar o Connect: os endereços param de receber. A trava devolvida impede o acerto de recriá-los no meio.
@@ -338,32 +301,41 @@ pub(crate) async fn leave(state: &AppState) -> OwnedMutexGuard<()> {
 /// Com quem e com que chaves os endereços foram conferidos.
 struct Settled {
     machine_key: String,
-    keys: HookKeys,
+    /// `None`: não há endereço nesta máquina, e o chaveiro não foi tocado.
+    keys: Option<HookKeys>,
+    /// O que o serviço já disse que descartou: ele repete os totais em toda resposta.
+    dropped: Vec<InboxDropped>,
 }
 
-/// Deixa o serviço igual à tabela de endereços, que vale mesmo para a tarefa que esta versão não lê.
-async fn settle(engine: &Engine, inbox: &Inbox, keys: &HookKeys) -> Result<(), &'static str> {
+/// Deixa o serviço igual à tabela de endereços, que vale mesmo para a tarefa que esta versão não lê. Tabela vazia só
+/// apaga lá o endereço que sobrou, sem precisar da chave.
+async fn settle(engine: &Engine, inbox: &Inbox) -> Result<Option<HookKeys>, &'static str> {
     let rows = engine.endpoints().await.map_err(|error| error.code)?;
+    let keys = if rows.is_empty() { None } else { Some(HookKeys::load(false).await?) };
     let known = inbox.hooks().await.map_err(reason)?;
-    let public_key = keys.public_key();
-    for row in &rows {
-        let registered = known.iter().any(|hook| hook.id == row.task_id && hook.token_hash == row.endpoint.token_hash && hook.public_key == public_key);
-        let put = if registered { Ok(()) } else { inbox.put(&row.task_id, &row.endpoint.token_hash, keys).await };
-        let problem = match put {
-            Ok(()) => keys.open_secret(&row.endpoint.secret).is_none().then_some("secret_unreadable"),
-            Err(failure @ (Failure::AddressTaken | Failure::Quota)) => Some(reason(failure)),
-            Err(failure) => return Err(reason(failure)),
-        };
-        engine.set_endpoint_problem(&row.task_id, problem).await.map_err(|error| error.code)?;
+    if let Some(keys) = &keys {
+        let public_key = keys.public_key();
+        for row in &rows {
+            let registered = known.iter().any(|hook| hook.id == row.task_id && hook.token_hash == row.endpoint.token_hash && hook.public_key == public_key);
+            let put = if registered { Ok(()) } else { inbox.put(&row.task_id, &row.endpoint.token_hash, keys).await };
+            let problem = match put {
+                Ok(()) => keys.open_secret(&row.endpoint.secret).is_none().then_some("secret_unreadable"),
+                Err(failure @ (Failure::AddressTaken | Failure::Quota)) => Some(reason(failure)),
+                Err(failure) => return Err(reason(failure)),
+            };
+            if row.problem.as_deref() != problem {
+                engine.set_endpoint_problem(&row.task_id, problem).await.map_err(|error| error.code)?;
+            }
+        }
     }
     for hook in known.iter().filter(|hook| rows.iter().all(|row| row.task_id != hook.id)) {
         inbox.delete(&hook.id).await.map_err(reason)?;
     }
-    Ok(())
+    Ok(keys)
 }
 
-fn arrivals(page: &InboxPage, keys: &HookKeys, now: DateTime<Utc>) -> Vec<Arrival> {
-    page.deliveries
+fn arrivals(deliveries: &[InboxDelivery], keys: &HookKeys, now: DateTime<Utc>) -> Vec<Arrival> {
+    deliveries
         .iter()
         .map(|delivery| Arrival {
             task_id: delivery.hook_id.clone(),
@@ -374,41 +346,37 @@ fn arrivals(page: &InboxPage, keys: &HookKeys, now: DateTime<Utc>) -> Vec<Arriva
         .collect()
 }
 
-fn dropped(row: InboxDropped) -> (String, Dropped) {
+fn dropped(row: &InboxDropped) -> (String, Dropped) {
     let totals = [("expired", row.expired), ("inbox_full", row.inbox_full), ("rate_limited", row.rate_limited), ("too_large", row.too_large)];
-    (row.hook_id, totals.map(|(reason, total)| (reason.to_owned(), total)).into())
+    (row.hook_id.clone(), totals.map(|(reason, total)| (reason.to_owned(), total)).into())
+}
+
+async fn linked(state: &AppState) -> Result<Option<Linked>, &'static str> {
+    state.connect_supervisor.read_linked().await.map_err(|_| "connect_off")
 }
 
 /// Uma volta da busca. `Ok(false)`: nada a buscar nesta máquina.
 async fn round(state: &AppState, engine: &Engine, dispatch: &DispatchHandle, settled: &mut Option<Settled>) -> Result<bool, &'static str> {
     let intake = &state.scheduled_tasks.intake;
-    let empty = engine.endpoints().await.map_err(|error| error.code)?.is_empty();
-    // Sem tarefa com webhook só resta apagar no serviço o endereço da última.
-    let leftover = settled.is_some() && intake.stale.load(Ordering::SeqCst);
-    if !dispatch.automatic() || (empty && !leftover) {
+    if !dispatch.automatic() {
         return Ok(false);
     }
-    let Some(linked) = state.connect_supervisor.read_linked().await.map_err(|_| "connect_off")? else { return Ok(false) };
+    let Some(linked) = linked(state).await? else { return Ok(false) };
     let inbox = Inbox::new(&linked).ok_or("connect_off")?;
-    let current = settled.as_ref().filter(|settled| settled.machine_key == linked.machine_key && !intake.stale.load(Ordering::SeqCst));
-    let keys = match current {
-        Some(settled) => settled.keys.clone(),
-        None => {
-            let _addresses = intake.addresses.lock().await;
-            let keys = HookKeys::load(false).await?;
-            // Antes da leitura da tabela: mudança durante o acerto pede outro.
-            intake.stale.store(false, Ordering::SeqCst);
-            if let Err(reason) = settle(engine, &inbox, &keys).await {
-                intake.stale.store(true, Ordering::SeqCst);
-                return Err(reason);
-            }
-            *settled = Some(Settled { machine_key: linked.machine_key.clone(), keys: keys.clone() });
-            keys
+    // A primeira volta confere mesmo sem tarefa: o endereço da última pode ter ficado no serviço.
+    if !settled.as_ref().is_some_and(|settled| settled.machine_key == linked.machine_key) || intake.stale.load(Ordering::SeqCst) {
+        let _addresses = intake.addresses.lock().await;
+        // Quem desliga o Connect segura a trava: os endereços apagados por ele não voltam.
+        if self::linked(state).await?.is_none_or(|now| now.machine_key != linked.machine_key) {
+            return Ok(true);
         }
-    };
-    if empty {
-        return Ok(false);
+        // Antes da leitura da tabela: mudança durante o acerto pede outro.
+        intake.stale.store(false, Ordering::SeqCst);
+        let keys = settle(engine, &inbox).await?;
+        *settled = Some(Settled { machine_key: linked.machine_key.clone(), keys, dropped: Vec::new() });
     }
+    let Some(settled) = settled else { return Ok(false) };
+    let Some(keys) = settled.keys.clone() else { return Ok(false) };
     intake.stop(None);
     let asked_at = tokio::time::Instant::now();
     let page = tokio::select! {
@@ -416,12 +384,16 @@ async fn round(state: &AppState, engine: &Engine, dispatch: &DispatchHandle, set
         // Endereço novo ou apagado: o que estiver guardado volta na próxima busca.
         () = intake.changed.notified() => return Ok(true),
     };
-    let unseal = { let keys = keys.clone(); move |sealed: &[u8]| keys.open_secret(sealed) };
-    if !page.deliveries.is_empty() {
-        engine.accept(arrivals(&page, &keys, engine.now()), unseal).await.map_err(|error| error.code)?;
+    let InboxPage { deliveries, dropped: totals, .. } = page;
+    let ids: Vec<i64> = deliveries.iter().map(|delivery| delivery.id).collect();
+    if !ids.is_empty() {
+        let (now, unseal) = (engine.now(), keys.clone());
+        engine.accept(move || arrivals(&deliveries, &keys, now), move |sealed| unseal.open_secret(sealed)).await.map_err(|error| error.code)?;
     }
-    let ids: Vec<i64> = page.deliveries.iter().map(|delivery| delivery.id).collect();
-    engine.note_dropped(page.dropped.into_iter().map(dropped).collect()).await.map_err(|error| error.code)?;
+    if settled.dropped != totals {
+        engine.note_dropped(totals.iter().map(dropped).collect()).await.map_err(|error| error.code)?;
+        settled.dropped = totals;
+    }
     if !ids.is_empty() {
         inbox.ack(&ids).await.map_err(reason)?;
     } else if asked_at.elapsed() < FIRST_WAIT {
@@ -487,15 +459,15 @@ mod tests {
         let new = fresh(&keys).unwrap();
         assert_eq!(new.endpoint.token_hash, sha256_hex(new.token.as_bytes()));
         assert_eq!(keys.open_secret(&new.endpoint.secret).as_deref(), Some(new.secret.as_bytes()));
-        let row = EndpointRow { task_id: "t1".into(), endpoint: new.endpoint, github: Some(json!({"repo": "dono/repo", "hook": 9}).to_string()), problem: None, last_at: None };
-        assert_eq!(row_value(&row), json!({"problem": null, "last_at": null, "repo": "dono/repo"}));
+        let row = EndpointRow { task_id: "t1".into(), endpoint: new.endpoint, github: None, problem: None, last_at: None };
+        assert_eq!(row_value(&row), json!({"problem": null, "last_at": null}));
     }
 
     #[test]
     fn a_delivery_that_does_not_open_still_arrives_to_be_recorded() {
         let keys = HookKeys::from_seed(&[3; 32]).unwrap();
         let page: InboxPage = serde_json::from_value(json!({"deliveries": [{"id": 1, "hook_id": "t1", "received_at": 1798282800.5, "sealed": "AAAA"}]})).unwrap();
-        let arrived = arrivals(&page, &keys, DateTime::UNIX_EPOCH).remove(0);
+        let arrived = arrivals(&page.deliveries, &keys, DateTime::UNIX_EPOCH).remove(0);
         assert_eq!((arrived.received_at.timestamp_millis(), arrived.notice), (1_798_282_800_500, None));
     }
 }

@@ -330,6 +330,12 @@ impl Editor {
                                 page.load(window, cx);
                                 if let Some(credentials) = credentials {
                                     page.show_credentials(task, credentials, window, cx);
+                                } else if created && task.schedule["kind"] == "webhook" {
+                                    // A repetição de um pedido cuja resposta se perdeu traz a tarefa sem elas.
+                                    let page = cx.entity().downgrade();
+                                    window.on_next_frame(move |window, cx| {
+                                        let _ = page.update(cx, |page, cx| page.confirm_rotate(task, "scheduled_webhook_credentials_lost", window, cx));
+                                    });
                                 }
                             });
                             window.close_dialog(cx);

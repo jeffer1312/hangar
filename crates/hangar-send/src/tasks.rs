@@ -59,7 +59,19 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         }
     };
     let body = body.map(|body| body.to_string());
-    match cx.api(&cx.local(), method, &path, body.as_deref(), err) {
+    let mut local = cx.local();
+    // O servidor recusa os avisos e o cadastro à sessão que outra pessoa vê: ele precisa saber qual é.
+    let mut session = Vec::new();
+    if path.contains("/webhook/") {
+        let me = identity::me(cx, true, err);
+        if me != "cli" {
+            session.push(("x-hangar-session", me));
+        }
+        // O cadastro fala com o Connect e com o GitHub antes de responder.
+        local.total = local.total.max(150.0);
+    }
+    let answer = crate::http::report(&local, cx.fetch_with(&local, method, &path, body.as_deref(), &session), err);
+    match answer {
         Ok(raw) => {
             let _ = out.write_all(&raw);
             if !raw.ends_with(b"\n") {

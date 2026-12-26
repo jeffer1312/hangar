@@ -27,6 +27,8 @@ fn the_webhook_actions_reach_their_routes() {
     assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/scheduled-tasks/t1/webhook/deliveries"));
     assert_eq!((requests[1].method.as_str(), requests[1].path.as_str()), ("POST", "/api/scheduled-tasks/t1/webhook/github"));
     assert_eq!(serde_json::from_slice::<Value>(&requests[1].body).unwrap(), json!({"repo": "dono/repo"}));
+    assert_eq!(as_session(&home, &["--tasks", "deliveries", "t1"]).code, 0);
+    assert_eq!(server.requests()[2].header("x-hangar-session"), Some("eu"), "é por ela que o servidor recusa a sessão compartilhada");
 }
 
 #[test]

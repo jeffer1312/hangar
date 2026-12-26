@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshControl } from 'react-native';
+import { Alert, RefreshControl } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import { Stack } from 'expo-router';
+import { Stack, useNavigation } from 'expo-router';
+import { usePreventRemove } from 'expo-router/react-navigation';
 import { createSessionForServer, getTaskDeliveries, sendInputForServer, type ScheduledTask, type Server, type WebhookCredentials, type WebhookDelivery } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
 import { InfoNotice } from '../config/InfoNotice';
@@ -32,6 +33,7 @@ async function askAgent(server: Server, task: ScheduledTask): Promise<string> {
 export function WebhookCredentialsPage({ server, task, credentials, onDone, onSession }: {
   server: Server; task: ScheduledTask; credentials: WebhookCredentials; onDone: () => void; onSession: (name: string) => void;
 }) {
+  const navigation = useNavigation();
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -49,8 +51,12 @@ export function WebhookCredentialsPage({ server, task, credentials, onDone, onSe
     finally { lock.current = false; setBusy(false); }
   };
   const { url, secret } = credentials;
+  const leave = (go: () => void) => Alert.alert(m.scheduled_webhook_leave_title(), m.scheduled_webhook_leave_body(), [
+    { text: m.scheduled_cancel(), style: 'cancel' }, { text: m.scheduled_webhook_leave_confirm(), style: 'destructive', onPress: go },
+  ]);
+  usePreventRemove(true, ({ data }) => leave(() => { onDone(); navigation.dispatch(data.action); }));
   return <Pagina>
-    <Stack.Screen options={{ title: github ? m.scheduled_webhook_connect_github() : m.scheduled_webhook_connect_other(), headerLeft: () => <HeaderBack onPress={onDone} /> }} />
+    <Stack.Screen options={{ title: github ? m.scheduled_webhook_connect_github() : m.scheduled_webhook_connect_other(), headerLeft: () => <HeaderBack onPress={() => leave(onDone)} /> }} />
     <MachineHelp>{!url ? m.scheduled_webhook_secret_only_hint() : github ? m.scheduled_webhook_connect_github_hint() : m.scheduled_webhook_connect_other_hint()}</MachineHelp>
     <MachineGroup>
       {url ? <MachineRow title={m.scheduled_webhook_address()} description={url} /> : null}
@@ -81,6 +87,8 @@ export function WebhookDeliveriesPage({ server, task, timezone, onClose, onSessi
     finally { if (turn.current === mine) setLoading(false); }
   }, [server, task.id]);
   useEffect(() => { void load(); return () => { turn.current++; }; }, [load]);
+  // Esta página é um estado da rota: o voltar do sistema leva à lista, não para fora dela.
+  usePreventRemove(true, onClose);
   return <Pagina refreshControl={<RefreshControl refreshing={loading && !!rows} onRefresh={() => void load()} />}>
     <Stack.Screen options={{ title: m.scheduled_webhook_deliveries(), headerLeft: () => <HeaderBack onPress={onClose} /> }} />
     <MachineHelp>{`${task.name} · ${m.scheduled_webhook_deliveries_hint()}`}</MachineHelp>

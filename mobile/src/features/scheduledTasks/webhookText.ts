@@ -1,4 +1,4 @@
-import { CI_FIELDS, filterText, githubEvents, isCiFailed, promptWithFieldNames, type WebhookDelivery, type WebhookFilter, type WebhookOp, type WebhookTrigger } from '@hangar/core';
+import { CI_FIELDS, githubEvents, isCiFailed, promptWithFieldNames, type WebhookDelivery, type WebhookOp, type WebhookTrigger } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const FIELDS: Record<string, () => string> = {
@@ -13,7 +13,6 @@ const CONDITION_FIELDS: readonly string[] = [CI_FIELDS.event, CI_FIELDS.result, 
 export const knownField = (path: string) => (CONDITION_FIELDS.includes(path) ? FIELDS[path]() : null);
 export const fieldName = (path: string) => FIELDS[path]?.() ?? path;
 export const opName = (op: WebhookOp) => OPS[op]?.() ?? op;
-export const conditionText = (filter: WebhookFilter) => [fieldName(filter.path), opName(filter.op), filterText(filter)].filter(Boolean).join(' ');
 export const conditionsText = (count: number) => (count === 0 ? m.scheduled_webhook_condition_none() : count === 1 ? m.scheduled_webhook_condition_one() : m.scheduled_webhook_conditions({ count }));
 export const promptText = (prompt: string) => promptWithFieldNames(prompt, fieldName);
 export const defaultPrompt = () => m.scheduled_webhook_default_prompt({ link: `{{${CI_FIELDS.link}}}`, commit: `{{${CI_FIELDS.commit}}}` });

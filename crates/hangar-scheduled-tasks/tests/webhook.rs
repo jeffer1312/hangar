@@ -54,7 +54,7 @@ impl Fixture {
         Self { _dir: dir, store, task }
     }
     fn arrive(&self, delivery: &str, sha: &str, result: &str, now: DateTime<Utc>) -> bool {
-        self.store.accept(&signed(&self.task.id, "segredo", delivery, sha, result, now), &unseal, now).unwrap()
+        self.store.accept(&[signed(&self.task.id, "segredo", delivery, sha, result, now)], &unseal, now).unwrap()
     }
     fn next(&self) -> Option<DateTime<Utc>> {
         self.store.get(&self.task.id).unwrap().next_run_at.as_deref().map(at)
@@ -112,9 +112,9 @@ fn what_does_not_match_is_recorded_and_opens_nothing() {
     let f = Fixture::new(trigger());
     assert!(!f.arrive("d1", "abc", "success", start()));
     let forged = signed("t1", "outro", "d2", "abc", "failure", start());
-    assert!(!f.store.accept(&forged, &unseal, start()).unwrap());
+    assert!(!f.store.accept(&[forged], &unseal, start()).unwrap());
     let sealed = Arrival { notice: None, ..signed("t1", "segredo", "d3", "abc", "failure", start()) };
-    assert!(!f.store.accept(&sealed, &unseal, start()).unwrap());
+    assert!(!f.store.accept(&[sealed], &unseal, start()).unwrap());
     assert_eq!(f.rows(), [row("lost", Some("unreadable")), row("ignored", Some("signature")), row("ignored", Some("filter"))]);
     assert_eq!(f.next(), None);
 }
@@ -124,7 +124,7 @@ fn an_unsigned_flood_does_not_push_the_real_notices_out() {
     let f = Fixture::new(trigger());
     f.arrive("d1", "abc", "failure", start());
     for n in 0..150 {
-        f.store.accept(&signed("t1", "outro", &format!("x{n}"), "abc", "failure", start()), &unseal, start()).unwrap();
+        f.store.accept(&[signed("t1", "outro", &format!("x{n}"), "abc", "failure", start())], &unseal, start()).unwrap();
     }
     let rows = f.rows();
     assert_eq!(rows.iter().filter(|(_, reason)| reason.as_deref() == Some("signature")).count(), 20);
@@ -136,8 +136,8 @@ fn an_unsigned_flood_does_not_push_the_real_notices_out() {
 fn the_same_notice_runs_once_unless_its_run_failed_for_good() {
     let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
     let first = signed("t1", "segredo", "d1", "abc", "failure", start());
-    assert!(f.store.accept(&first, &unseal, start()).unwrap());
-    assert!(!f.store.accept(&first, &unseal, start()).unwrap());
+    assert!(f.store.accept(std::slice::from_ref(&first), &unseal, start()).unwrap());
+    assert!(!f.store.accept(std::slice::from_ref(&first), &unseal, start()).unwrap());
     assert_eq!(f.rows().len(), 1, "a reentrega do serviço não vira linha");
     assert!(!f.arrive("d1", "abc", "failure", minutes(1)));
     assert_eq!(f.rows()[0], row("ignored", Some("duplicate")));
@@ -228,12 +228,12 @@ fn a_restart_keeps_the_queue_and_marks_the_running_one_uncertain() {
     let alone = Trigger { coalesce: None, ..trigger() };
     store.create_task(input(alone), None, None, Some(("t1", &endpoint("segredo"))), start(), &Utc).unwrap();
     for delivery in ["d1", "d2"] {
-        store.accept(&signed("t1", "segredo", delivery, "abc", "failure", start()), &unseal, start()).unwrap();
+        store.accept(&[signed("t1", "segredo", delivery, "abc", "failure", start())], &unseal, start()).unwrap();
     }
     store.reserve("t1", start(), &Utc, false).unwrap();
     drop(store);
     let store = Store::open(&path).unwrap();
-    store.recover().unwrap();
+    store.recover(start()).unwrap();
     let outcomes: Vec<_> = store.deliveries("t1").unwrap().into_iter().map(|row| row.outcome).collect();
     assert_eq!(outcomes, ["waiting", "uncertain"]);
     assert!(store.reserve("t1", start(), &Utc, false).unwrap().task.input.prompt.contains("https://ci/d2"));
@@ -256,9 +256,9 @@ fn run_now_uses_the_last_accepted_notice_and_leaves_the_queue_alone() {
 fn the_old_secret_only_opens_what_arrived_before_the_change() {
     let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
     f.store.rotate_endpoint("t1", &endpoint("novo"), minutes(10)).unwrap();
-    assert!(f.store.accept(&signed("t1", "segredo", "d1", "abc", "failure", minutes(9)), &unseal, minutes(11)).unwrap());
-    assert!(!f.store.accept(&signed("t1", "segredo", "d2", "abc", "failure", minutes(11)), &unseal, minutes(11)).unwrap());
-    assert!(f.store.accept(&signed("t1", "novo", "d3", "abc", "failure", minutes(11)), &unseal, minutes(11)).unwrap());
+    assert!(f.store.accept(&[signed("t1", "segredo", "d1", "abc", "failure", minutes(9))], &unseal, minutes(11)).unwrap());
+    assert!(!f.store.accept(&[signed("t1", "segredo", "d2", "abc", "failure", minutes(11))], &unseal, minutes(11)).unwrap());
+    assert!(f.store.accept(&[signed("t1", "novo", "d3", "abc", "failure", minutes(11))], &unseal, minutes(11)).unwrap());
 }
 
 #[test]
@@ -270,17 +270,16 @@ fn what_the_service_dropped_shows_only_the_difference() {
     assert!(f.store.note_dropped("t1", &totals(5), start()).unwrap());
     assert!(f.store.note_dropped("t1", &totals(1), start()).unwrap(), "endereço recriado recomeça a conta");
     let counts: Vec<_> = f.store.deliveries("t1").unwrap().into_iter().map(|row| (row.reason.unwrap(), row.count)).collect();
-    assert_eq!(counts, [1, 2, 3].map(|count: u64| ("expired".to_owned(), count)));
+    assert_eq!(counts, [("expired".to_owned(), 6)], "uma linha por motivo, com a soma");
 }
 
 #[test]
 fn deleting_the_task_deletes_its_address_and_its_notices() {
     let f = Fixture::new(trigger());
     f.arrive("d1", "abc", "failure", start());
-    // O app antigo a recebe como ilegível e apaga sem a revisão.
-    f.store.delete_unreadable("t1").unwrap();
+    f.store.delete("t1", f.task.revision).unwrap();
     assert!(f.store.endpoints().unwrap().is_empty());
-    assert!(!f.store.accept(&signed("t1", "segredo", "d2", "abc", "failure", start()), &unseal, start()).unwrap());
+    assert!(!f.store.accept(&[signed("t1", "segredo", "d2", "abc", "failure", start())], &unseal, start()).unwrap());
 }
 
 #[test]
@@ -290,4 +289,56 @@ fn a_webhook_task_needs_its_address_and_valid_conditions() {
     assert_eq!(store.create(input(trigger()), start(), &Utc).unwrap_err().code, "scheduled_webhook_no_endpoint");
     let broken = Trigger { filters: vec![Filter { path: "corpo.x".into(), op: Op::Exists, value: None }], ..trigger() };
     assert_eq!(store.create_task(input(broken), None, None, Some(("t2", &endpoint("s"))), start(), &Utc).unwrap_err().status, 400);
+}
+
+/// O GitHub avisa de todo workflow, e quem só tem o endereço também manda: nada disso apaga o último aviso que valeu.
+#[test]
+fn filtered_notices_do_not_push_out_the_last_accepted_one() {
+    let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
+    f.arrive("d1", "abc", "failure", start());
+    let attempt = f.reserve(start());
+    f.finish(&attempt, Status::Sent, start());
+    for n in 0..150 {
+        f.arrive(&format!("x{n}"), "abc", "success", minutes(120));
+    }
+    let again = f.store.reserve("t1", minutes(121), &Utc, true).unwrap();
+    assert!(again.task.input.prompt.contains("https://ci/d1"));
+    assert!(f.store.endpoints().unwrap()[0].last_at.is_some());
+}
+
+#[test]
+fn an_old_notice_is_not_run_by_hand() {
+    let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
+    f.arrive("d1", "abc", "failure", start());
+    let attempt = f.reserve(start());
+    f.finish(&attempt, Status::Sent, start());
+    let late = start() + Duration::days(8);
+    assert_eq!(f.store.reserve("t1", late, &Utc, true).unwrap_err().code, "scheduled_webhook_no_delivery");
+}
+
+#[test]
+fn changing_the_trigger_during_a_run_keeps_the_new_time() {
+    let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
+    f.arrive("d1", "abc", "failure", start());
+    let attempt = f.reserve(start());
+    let once = TaskInput { schedule: Schedule::Once { at: "2026-12-27T09:00:00Z".into() }, ..input(trigger()) };
+    f.store.update("t1", once, true, f.task.revision, start(), &Utc).unwrap();
+    f.finish(&attempt, Status::Failed, start());
+    assert_eq!(f.next(), Some(at("2026-12-27T09:00:00Z")));
+}
+
+/// O GitLab manda o segredo num cabeçalho: a condição vale, e o valor não fica gravado nem aparece.
+#[test]
+fn a_condition_on_a_secret_header_matches_and_stays_hidden() {
+    let condition = Filter { path: "headers.x-gitlab-token".into(), op: Op::Eq, value: Some(FilterValue::One("valor-secreto".into())) };
+    let f = Fixture::new(Trigger { signature: None, coalesce: None, filters: vec![condition], ..trigger() });
+    let sent = |delivery: &str, token: &str| {
+        let mut arrival = signed("t1", "segredo", delivery, "abc", "failure", start());
+        arrival.notice.as_mut().unwrap().headers.push(("x-gitlab-token".into(), token.into()));
+        f.store.accept(&[arrival], &unseal, start()).unwrap()
+    };
+    assert!(!sent("d1", "outro"));
+    assert!(sent("d2", "valor-secreto"));
+    let rows = f.store.deliveries("t1").unwrap();
+    assert!(!rows[1].detail.as_deref().unwrap().contains("valor-secreto"), "{rows:?}");
 }

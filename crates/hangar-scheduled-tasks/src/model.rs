@@ -215,6 +215,13 @@ impl Error {
             message: "A tarefa mudou. Atualize a lista antes de tentar novamente.".into(),
         }
     }
+    pub fn not_webhook() -> Self {
+        Self {
+            status: 409,
+            code: "scheduled_task_not_webhook",
+            message: "Esta tarefa não roda por webhook.".into(),
+        }
+    }
 }
 
 /// O `/clear` agendado troca a conversa a cada execução: o vínculo fica só na vida da sessão.

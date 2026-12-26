@@ -9,7 +9,7 @@ mod schedule;
 mod store;
 pub mod webhook;
 
-pub use deliveries::{Arrival, DeliveryRow, Dropped, Endpoint, EndpointRow};
+pub use deliveries::{Arrival, DeliveryRow, Dropped, Endpoint, EndpointRow, GithubHook};
 pub use dispatcher::{DispatchHandle, Dispatcher};
 pub use engine::{Clock, Engine, Host, HostFuture, SystemClock};
 pub use model::{Attempt, Error, Outcome, Status, Target, Task, TaskInput, TaskPatch, Unreadable, Visibility};

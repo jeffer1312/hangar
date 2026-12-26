@@ -1,5 +1,7 @@
 //! O gatilho por webhook: regras gravadas na tarefa, leitura do aviso, assinatura, filtros e o texto que vai ao agente.
 //! O aviso vem da internet: nada dele chega ao pedido sem passar por [`render`].
+use std::borrow::Cow;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::hmac;
 use serde::{Deserialize, Serialize};
@@ -95,7 +97,7 @@ fn valid_path(path: &str) -> bool {
         && ["body.", "headers.", "query."]
             .iter()
             .find_map(|root| path.strip_prefix(root))
-            .is_some_and(|rest| rest.split('.').all(|part| !part.trim().is_empty()))
+            .is_some_and(|rest| rest.split('.').all(|part| part.chars().next().is_some_and(|c| !c.is_whitespace())))
 }
 
 impl Trigger {
@@ -167,14 +169,27 @@ impl Notice {
         tag.is_some_and(|tag| hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256, secret), &self.body, &tag).is_ok())
     }
 
-    pub(crate) fn keep(&self) -> Kept {
-        const SECRET: [&str; 8] = ["authorization", "cookie", "token", "secret", "signature", "password", "api-key", "apikey"];
-        Kept {
-            query: self.query.clone(),
-            headers: self.headers.iter().filter(|(name, _)| !SECRET.iter().any(|word| name.contains(word))).cloned().collect(),
-            body: String::from_utf8_lossy(&self.body).into_owned(),
-        }
+    /// Com todos os cabeçalhos, para as condições; antes de gravar, `Kept::drop_secrets`.
+    pub(crate) fn read(&self) -> Kept {
+        Kept { query: self.query.clone(), headers: self.headers.clone(), body: String::from_utf8_lossy(&self.body).into_owned() }
     }
+}
+
+impl Kept {
+    pub(crate) fn drop_secrets(&mut self) {
+        self.headers.retain(|(name, _)| !secret_name(name));
+    }
+}
+
+fn secret_name(name: &str) -> bool {
+    const SECRET: [&str; 8] = ["authorization", "cookie", "token", "secret", "signature", "password", "api-key", "apikey"];
+    let name = name.to_ascii_lowercase();
+    SECRET.iter().any(|word| name.contains(word))
+}
+
+/// Condição sobre um campo de credencial: o valor esperado não aparece na lista de avisos.
+pub(crate) fn secret_field(path: &str) -> bool {
+    path.split_once('.').is_some_and(|(_, name)| secret_name(name))
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
@@ -190,7 +205,7 @@ fn form(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
 /// O aviso pronto para consulta por caminho.
 pub(crate) struct Fields<'a> {
     kept: &'a Kept,
-    raw: String,
+    raw: Cow<'a, str>,
     json: Option<Value>,
 }
 
@@ -205,11 +220,11 @@ impl<'a> Fields<'a> {
             let payload = fields.iter().find(|(name, _)| name == "payload")
                 .and_then(|(_, text)| Some((text.clone(), serde_json::from_str::<Value>(text).ok()?)));
             match payload {
-                Some((text, json)) => (text, Some(json)),
-                None => (kept.body.clone(), Some(fields.into_iter().map(|(name, value)| (name, Value::String(value))).collect())),
+                Some((text, json)) => (Cow::Owned(text), Some(json)),
+                None => (Cow::Borrowed(kept.body.as_str()), Some(fields.into_iter().map(|(name, value)| (name, Value::String(value))).collect())),
             }
         } else {
-            (kept.body.clone(), serde_json::from_str(&kept.body).ok())
+            (Cow::Borrowed(kept.body.as_str()), serde_json::from_str(&kept.body).ok())
         };
         Self { kept, raw, json }
     }
@@ -218,7 +233,7 @@ impl<'a> Fields<'a> {
     fn get(&self, path: &str) -> Option<Value> {
         let path = path.trim();
         if path == "body" {
-            return Some(Value::String(self.raw.clone()));
+            return Some(Value::String(self.raw.clone().into_owned()));
         }
         let (root, rest) = path.split_once('.')?;
         match root {
@@ -291,7 +306,7 @@ fn defuse(text: &str) -> String {
         if breaks {
             out.push(JOINER);
         }
-        let ultra = chars.get(at..at + 5).is_some_and(|word| word.iter().collect::<String>().eq_ignore_ascii_case("ultra"));
+        let ultra = chars.get(at..at + 5).is_some_and(|word| word.iter().zip("ultra".chars()).all(|(have, want)| have.eq_ignore_ascii_case(&want)));
         if ultra && chars.get(at + 5).is_some_and(|next| next.is_alphabetic()) {
             out.extend(&chars[at + 1..at + 5]);
             out.push(JOINER);
@@ -304,13 +319,16 @@ fn defuse(text: &str) -> String {
     out
 }
 
-fn clip(text: &mut String, limit: usize) {
-    if text.len() <= limit {
-        return;
-    }
+/// Corta antes de tratar, porque o corpo pode ter 1 MiB, e de novo depois, porque o tratamento aumenta o texto.
+fn defused(mut text: String, limit: usize) -> String {
     let total = text.len();
     text.truncate(text.floor_char_boundary(limit));
-    text.push_str(&format!(" [cortado: {total} bytes no total]"));
+    let mut safe = defuse(&text);
+    if total > limit || safe.len() > limit {
+        safe.truncate(safe.floor_char_boundary(limit));
+        safe.push_str(&format!(" [cortado: {total} bytes no total]"));
+    }
+    safe
 }
 
 /// Começo da linha final de todo pedido com texto de aviso; a memória a reconhece para não aprender com terceiros.
@@ -335,11 +353,11 @@ pub(crate) fn render(template: &str, fields: &Fields<'_>, tag: &str) -> String {
         match fields.get(path) {
             None => out.push_str("(campo ausente no aviso)"),
             Some(value) => {
-                let mut text = defuse(&match value {
+                let text = match value {
                     Value::String(text) => text,
                     value => serde_json::to_string_pretty(&value).unwrap_or_default(),
-                });
-                clip(&mut text, VALUE_LIMIT.min(budget));
+                };
+                let text = defused(text, VALUE_LIMIT.min(budget));
                 budget = budget.saturating_sub(text.len());
                 framed = true;
                 out.push_str(&format!("<{tag}>{text}</{tag}>"));
@@ -370,7 +388,7 @@ mod tests {
     }
 
     fn rendered(template: &str, body: &Value) -> String {
-        let kept = notice(&[], &body.to_string()).keep();
+        let kept = notice(&[], &body.to_string()).read();
         render(template, &Fields::new(&kept), "aviso-1")
     }
 
@@ -390,7 +408,7 @@ mod tests {
 
     #[test]
     fn filters_need_every_condition_and_a_missing_field_never_matches() {
-        let kept = notice(&[("x-github-event", "workflow_run")], &json!({"run": {"id": 9007199254740993u64, "result": "failure", "none": null}}).to_string()).keep();
+        let kept = notice(&[("x-github-event", "workflow_run")], &json!({"run": {"id": 9007199254740993u64, "result": "failure", "none": null}}).to_string()).read();
         let fields = Fields::new(&kept);
         let filter = |path: &str, op: Op, value: Option<FilterValue>| Filter { path: path.into(), op, value };
         let one = |value: &str| Some(FilterValue::One(value.into()));
@@ -410,7 +428,7 @@ mod tests {
     #[test]
     fn a_github_form_body_reads_as_its_json_payload() {
         let form = "payload=%7B%22ref%22%3A%22main%22%7D";
-        let kept = notice(&[("content-type", "application/x-www-form-urlencoded")], form).keep();
+        let kept = notice(&[("content-type", "application/x-www-form-urlencoded")], form).read();
         assert_eq!(Fields::new(&kept).text("body.ref").as_deref(), Some("main"));
     }
 

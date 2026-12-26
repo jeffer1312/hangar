@@ -13,6 +13,15 @@ pub enum Schedule {
     Webhook(crate::webhook::Trigger),
 }
 
+impl Schedule {
+    pub fn webhook(&self) -> Option<&crate::webhook::Trigger> {
+        match self {
+            Self::Webhook(trigger) => Some(trigger),
+            _ => None,
+        }
+    }
+}
+
 pub fn next_run<T: TimeZone>(
     schedule: &Schedule,
     after: DateTime<Utc>,

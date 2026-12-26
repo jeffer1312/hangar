@@ -1315,19 +1315,19 @@ async fn inner(
             .and_then(|(_, value)| value.parse::<u64>().ok())
     });
     let reads_webhooks = req.uri().query().is_some_and(|query| form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "webhooks" && value == "1"));
-    let session = req.headers().get("x-hangar-session").and_then(|name| name.to_str().ok()).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+    let session = hangar_core::agent_headers::header(req.headers(), "x-hangar-session").map(|name| String::from_utf8_lossy(name).into_owned());
     if matches!(method, Method::GET | Method::HEAD) && id.is_none() {
         // O dono vê todas; o convidado, só as dele.
         let (mut tasks, mut unreadable) = engine.list_all().await?;
         tasks.retain(|task| guest_id.is_none() || task.guest.as_deref() == guest_id);
         unreadable.retain(|row| guest_id.is_none() || row.guest.as_deref() == guest_id);
         let mut endpoints = Vec::new();
-        if tasks.iter().any(|task| webhook::trigger(&task.input).is_some()) {
+        if tasks.iter().any(|task| task.input.schedule.webhook().is_some()) {
             if reads_webhooks {
                 endpoints = engine.endpoints().await?;
             } else {
                 // O app anterior ao webhook quebra, ou mostra outro horário, com um gatilho que não conhece.
-                let (hidden, known): (Vec<Task>, Vec<Task>) = tasks.into_iter().partition(|task| webhook::trigger(&task.input).is_some());
+                let (hidden, known): (Vec<Task>, Vec<Task>) = tasks.into_iter().partition(|task| task.input.schedule.webhook().is_some());
                 tasks = known;
                 unreadable.extend(hidden.into_iter().map(|task| Unreadable {
                     id: task.id,
@@ -1368,12 +1368,19 @@ async fn inner(
         let id = id
             .as_deref()
             .ok_or_else(|| Error::invalid("Identificador ausente."))?;
-        match revision {
-            Some(revision) => engine.delete(id, revision).await?,
+        // A que esta versão não lê também pode ter endereço no serviço.
+        let stored = engine.get(id).await.ok();
+        let addressed = stored.as_ref().is_none_or(|task| task.input.schedule.webhook().is_some());
+        match (revision, stored) {
+            (Some(revision), _) => engine.delete(id, revision).await?,
+            // O app antigo recebe a de webhook como ilegível e a apaga sem a revisão.
+            (None, Some(task)) if addressed => engine.delete(id, task.revision).await?,
             // Sem revisão, só a linha que esta versão não lê; a legível é recusada.
-            None => engine.delete_unreadable(id).await?,
+            (None, _) => engine.delete_unreadable(id).await?,
         }
-        state.scheduled_tasks.intake.wake();
+        if addressed {
+            state.scheduled_tasks.intake.wake();
+        }
         return Ok((StatusCode::OK, json!({"ok":true})));
     }
     if let Some(verb) = action.and_then(|action| action.strip_prefix("webhook/")) {
@@ -1389,7 +1396,10 @@ async fn inner(
                     message: "Trocar o endereço e o segredo é pelo app do dono. Para cadastrar no GitHub, use connect-github.".into(),
                 });
             }
-            "rotate" => webhook::rotated(&state, &engine, id).await?,
+            "rotate" => {
+                let (state, engine, id) = (state.clone(), engine.clone(), id.to_owned());
+                webhook::to_the_end(async move { webhook::rotated(&state, &engine, &id).await }).await?
+            }
             _ => {
                 #[derive(Deserialize)]
                 struct Repo {
@@ -1397,7 +1407,8 @@ async fn inner(
                 }
                 let bytes = to_bytes(req.into_body(), 4096).await.map_err(|_| Error::invalid("Pedido grande demais."))?;
                 let Repo { repo } = serde_json::from_slice(&bytes).map_err(|_| Error::invalid("Informe `repo` como dono/nome."))?;
-                webhook::connect_github(&state, &engine, id, repo.trim()).await?
+                let (state, engine, id) = (state.clone(), engine.clone(), id.to_owned());
+                webhook::to_the_end(async move { webhook::connect_github(&state, &engine, &id, repo.trim()).await }).await?
             }
         };
         return Ok((StatusCode::OK, value));
@@ -1470,7 +1481,7 @@ async fn inner(
         let mut input: TaskInput = serde_json::from_value(body).map_err(|_| {
             Error::invalid("Informe todos os campos da tarefa no formato esperado.")
         })?;
-        let by_webhook = webhook::trigger(&input).is_some();
+        let by_webhook = input.schedule.webhook().is_some();
         if by_webhook {
             webhook::owner_only(&state, guest.as_ref(), caller).await?;
         }
@@ -1481,7 +1492,8 @@ async fn inner(
                 settle_agent(&state, &mut input.target, asked.as_ref(), guest.as_ref()).await?;
                 confirm_agent(&state, &input.target, asked.as_ref(), guest.as_ref()).await?;
                 if by_webhook {
-                    webhook::create(&state, &engine, input, request_id.as_deref()).await?
+                    let (state, engine) = (state.clone(), engine.clone());
+                    webhook::to_the_end(async move { webhook::create(&state, &engine, input, request_id.as_deref()).await }).await?
                 } else {
                     (engine.create_as(input, request_id.as_deref(), guest_id).await?, None)
                 }
@@ -1502,7 +1514,8 @@ async fn inner(
             let stored = engine.get(id.as_deref().unwrap_or_default()).await?;
             confirm_agent(&state, &stored.input.target, asked.as_ref(), guest.as_ref()).await?;
         }
-        webhook::update(&state, &engine, id.as_deref().unwrap_or_default(), patch, revision).await?
+        let (state, engine, id) = (state.clone(), engine.clone(), id.unwrap_or_default());
+        webhook::to_the_end(async move { webhook::update(&state, &engine, &id, patch, revision).await }).await?
     };
     let mut value = task_value(task);
     // Pedido de agente não recebe o segredo: ele ficaria na conversa.

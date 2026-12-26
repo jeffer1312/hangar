@@ -95,13 +95,14 @@ export default function ScheduledTasks() {
   const openSession = useCallback((serverId: string, name: string) => router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never), [router]);
   const openTask = useCallback((task: ScheduledTask, serverId: string) => { if (task.last_session) openSession(serverId, task.last_session); }, [openSession]);
   const showDeliveries = useCallback((task: ScheduledTask, serverId: string) => setWebhookView({ task, serverId }), []);
-  const rotateTask = useCallback((task: ScheduledTask, serverId: string) => Alert.alert(m.scheduled_webhook_rotate_title(), m.scheduled_webhook_rotate_body(), [
+  const askRotate = useCallback((task: ScheduledTask, serverId: string, why: string) => Alert.alert(m.scheduled_webhook_rotate_title(), why, [
     { text: m.scheduled_cancel(), style: 'cancel' },
     { text: m.scheduled_webhook_rotate_confirm(), style: 'destructive', onPress: () => void act(serverId, async (s) => {
       const { credentials } = await rotateTaskWebhook(s, task.id);
       setWebhookView({ task, serverId, credentials });
     }) },
   ]), [act]);
+  const rotateTask = useCallback((task: ScheduledTask, serverId: string) => askRotate(task, serverId, m.scheduled_webhook_rotate_body()), [askRotate]);
   if (!servers.length) return <Pagina><Stack.Screen options={{ title: m.scheduled_title() }} /><InfoNotice text={m.scheduled_load_failed()} /></Pagina>;
 
   const webhookServer = webhookView ? byId(webhookView.serverId) : undefined;
@@ -127,6 +128,8 @@ export default function ScheduledTasks() {
       else saved = await createScheduledTask(editorServer, { ...input, request_id: opened.requestId });
       const { credentials, ...task } = saved;
       if (credentials) setWebhookView({ serverId: editorServer.id, task, credentials });
+      // A repetição de um pedido cuja resposta se perdeu traz a tarefa sem elas.
+      else if (!opened.task && task.schedule.kind === 'webhook') askRotate(task, editorServer.id, m.scheduled_webhook_credentials_lost());
       setEditor((cur) => (cur === opened ? null : cur)); setNotice(opened.task ? m.scheduled_saved() : m.scheduled_created()); void load(editorServer);
     };
     const reload = async () => {

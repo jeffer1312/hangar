@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::schedule::{parse_instant, validate_schedule};
-use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, Outcome, Schedule, Status, Target, Task, TaskInput, Unreadable, deliveries, next_run};
+use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, GithubHook, Outcome, Schedule, Status, Target, Task, TaskInput, Unreadable, deliveries, next_run};
 
 pub struct Store {
     connection: Mutex<Connection>,
@@ -260,7 +260,7 @@ impl Store {
             if webhook && !deliveries::has_endpoint(tx, id)? {
                 return Err(deliveries::no_endpoint());
             }
-            if !webhook && deliveries::trigger(&task).is_some() {
+            if !webhook && task.input.schedule.webhook().is_some() {
                 deliveries::forget(tx, id)?;
             }
             // Tarefa única já passada continua editável enquanto a data não muda.
@@ -310,13 +310,11 @@ impl Store {
         })
     }
 
-    /// Sem corpo legível não há revisão a conferir: só apaga a linha que esta versão não lê ou a de webhook, que o
-    /// app antigo recebe como ilegível.
+    /// Sem corpo legível não há revisão a conferir: só apaga a linha que esta versão não lê.
     pub fn delete_unreadable(&self, id: &str) -> Result<(), Error> {
         self.transaction(|tx| {
             match read(tx, id) {
-                Ok(task) if deliveries::trigger(&task).is_none() => return Err(Error::invalid("Informe a revisão da tarefa.")),
-                Ok(_) => {}
+                Ok(_) => return Err(Error::invalid("Informe a revisão da tarefa.")),
                 Err(error) if error.is_unreadable() => {}
                 Err(error) => return Err(error),
             }
@@ -331,42 +329,49 @@ impl Store {
 
     pub fn rotate_endpoint(&self, id: &str, endpoint: &Endpoint, now: DateTime<Utc>) -> Result<(), Error> {
         self.transaction(|tx| {
-            deliveries::trigger(&read(tx, id)?).ok_or_else(not_webhook)?;
+            read(tx, id)?.input.schedule.webhook().ok_or_else(Error::not_webhook)?;
             deliveries::rotate(tx, id, endpoint, now)
         })
     }
 
-    pub fn set_endpoint_problem(&self, id: &str, problem: Option<&str>) -> Result<bool, Error> {
+    pub fn set_endpoint_problem(&self, id: &str, problem: Option<&str>) -> Result<(), Error> {
         self.transaction(|tx| deliveries::set_problem(tx, id, problem))
     }
 
-    pub fn set_endpoint_github(&self, id: &str, github: &str) -> Result<(), Error> {
+    pub fn set_endpoint_github(&self, id: &str, github: &GithubHook) -> Result<(), Error> {
         self.transaction(|tx| deliveries::set_github(tx, id, github))
     }
 
     pub fn deliveries(&self, id: &str) -> Result<Vec<DeliveryRow>, Error> {
         let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
-        deliveries::trigger(&read(&connection, id)?).ok_or_else(not_webhook)?;
+        read(&connection, id)?.input.schedule.webhook().ok_or_else(Error::not_webhook)?;
         deliveries::list(&connection, id)
     }
 
-    /// Julga e grava um aviso numa transação só. Tarefa que não existe mais ou trocou de gatilho: nada a gravar.
-    /// `unseal` abre o segredo guardado; quem chama só confirma a entrega ao serviço depois do `Ok`.
-    pub fn accept(&self, arrival: &Arrival, unseal: &dyn Fn(&[u8]) -> Option<Vec<u8>>, now: DateTime<Utc>) -> Result<bool, Error> {
+    /// Julga e grava os avisos de um lote numa transação só, e diz se algum entrou na fila. Tarefa que não existe mais
+    /// ou trocou de gatilho: nada a gravar. `unseal` abre o segredo guardado; quem chama só confirma a entrega ao
+    /// serviço depois do `Ok`.
+    pub fn accept(&self, arrivals: &[Arrival], unseal: &dyn Fn(&[u8]) -> Option<Vec<u8>>, now: DateTime<Utc>) -> Result<bool, Error> {
         self.transaction(|tx| {
-            let mut task = match read(tx, &arrival.task_id) {
-                Ok(task) if deliveries::trigger(&task).is_none() => return Ok(false),
-                Ok(task) => task,
-                Err(error) if error.status == 404 => return Ok(false),
-                Err(error) if error.is_unreadable() => return deliveries::accept(tx, None, arrival, unseal, now),
-                Err(error) => return Err(error),
-            };
-            let queued = deliveries::accept(tx, Some(&task), arrival, unseal, now)?;
-            if queued {
-                task.next_run_at = deliveries::next_due(tx, &task)?;
-                write(tx, &task)?;
+            let mut any = false;
+            for arrival in arrivals {
+                let mut task = match read(tx, &arrival.task_id) {
+                    Ok(task) if task.input.schedule.webhook().is_none() => continue,
+                    Ok(task) => task,
+                    Err(error) if error.status == 404 => continue,
+                    Err(error) if error.is_unreadable() => {
+                        deliveries::accept(tx, None, arrival, unseal, now)?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if deliveries::accept(tx, Some(&task), arrival, unseal, now)? {
+                    requeue(tx, &mut task)?;
+                    write(tx, &task)?;
+                    any = true;
+                }
             }
-            Ok(queued)
+            Ok(any)
         })
     }
 
@@ -399,10 +404,10 @@ impl Store {
             {
                 return Err(not_due());
             }
-            let webhook = deliveries::trigger(&task).is_some();
+            let webhook = task.input.schedule.webhook().is_some();
             let (delivery, prompt) = match (webhook, manual) {
                 (false, _) => (None, None),
-                (true, true) => (None, Some(deliveries::latest(tx, &task)?)),
+                (true, true) => (None, Some(deliveries::latest(tx, &task, now)?)),
                 (true, false) => match deliveries::take(tx, &task, now)? {
                     Some((seq, prompt)) => (Some(seq), Some(prompt)),
                     None => return Err(not_due()),
@@ -484,7 +489,9 @@ impl Store {
                 // O editor aberto com a tarefa ligada não a religa calado.
                 task.revision += 1;
             }
-            let retry = (outcome.status == Status::Failed && !attempt.manual && task.input.enabled)
+            // Gatilho trocado durante o envio: o aviso já saiu da fila, e a hora nova da tarefa é de outra execução.
+            let same_trigger = attempt.delivery.is_some() == task.input.schedule.webhook().is_some();
+            let retry = (outcome.status == Status::Failed && !attempt.manual && task.input.enabled && same_trigger)
                 .then(|| RETRY_MINUTES.get(task.retries as usize).copied())
                 .flatten()
                 .filter(|wait| attempt.delivery.is_some() || regular.is_none_or(|regular| regular > now + Duration::minutes(*wait)));
@@ -543,26 +550,26 @@ impl Store {
     }
 
     /// A linha ilegível fica intocada: uma versão mais nova pode lê-la.
-    pub fn recover(&self) -> Result<(), Error> {
+    pub fn recover(&self, now: DateTime<Utc>) -> Result<(), Error> {
         let unreadable = self.transaction(|tx| {
             let (tasks, unreadable) = read_all(tx)?;
             for mut task in tasks {
-                let webhook = deliveries::trigger(&task).is_some();
-                if webhook {
+                let before = task.next_run_at.clone();
+                if task.input.schedule.webhook().is_some() {
                     deliveries::interrupt(tx, &task.id)?;
-                    let next = deliveries::next_due(tx, &task)?;
-                    if next != task.next_run_at {
-                        task.next_run_at = next;
-                        write(tx, &task)?;
-                    }
+                    deliveries::prune(tx, &task.id, now.timestamp_millis())?;
+                    requeue(tx, &mut task)?;
                 }
-                if task.last_status == Status::Dispatching {
+                let interrupted = task.last_status == Status::Dispatching;
+                if interrupted {
                     task.last_status = Status::Uncertain;
                     task.last_error = Some(
                         "O servidor parou durante o envio. Confira a conversa antes de repetir."
                             .into(),
                     );
                     task.attempt = None;
+                }
+                if interrupted || task.next_run_at != before {
                     write(tx, &task)?;
                 }
             }
@@ -593,13 +600,6 @@ fn not_due() -> Error {
         message: "Esta tarefa ainda não tem uma ocorrência pendente.".into(),
     }
 }
-fn not_webhook() -> Error {
-    Error {
-        status: 409,
-        code: "scheduled_task_not_webhook",
-        message: "Esta tarefa não roda por webhook.".into(),
-    }
-}
 fn remove(tx: &Transaction<'_>, id: &str) -> Result<(), Error> {
     deliveries::forget(tx, id)?;
     tx.execute("DELETE FROM scheduled_tasks WHERE id=?1", [id]).map_err(|_| Error::unavailable())?;
@@ -607,7 +607,7 @@ fn remove(tx: &Transaction<'_>, id: &str) -> Result<(), Error> {
 }
 /// A hora da tarefa com webhook sai da fila dela; desligada, a fila é descartada.
 fn requeue(tx: &Transaction<'_>, task: &mut Task) -> Result<(), Error> {
-    if deliveries::trigger(task).is_some() {
+    if task.input.schedule.webhook().is_some() {
         if !task.input.enabled {
             deliveries::discard_queue(tx, &task.id)?;
         }

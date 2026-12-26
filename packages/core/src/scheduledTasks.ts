@@ -24,14 +24,16 @@ export interface UnreadableTask { id: string; reason: string; name?: string }
 export interface ScheduledTasksList { tasks: ScheduledTask[]; unreadable?: UnreadableTask[]; server_time: string; timezone: string; automatic?: boolean; webhook?: WebhookCapability }
 const root = '/api/scheduled-tasks';
 const taskPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
+/** O endereço nasce no Connect antes da resposta, e as credenciais só vêm nela: desistir cedo as perde. */
+const SLOW = 60_000;
 // Sem `webhooks=1`, o servidor esconde a tarefa com webhook: o app antigo quebra com ela.
 export const getScheduledTasks = (server: Server) => apiFetchForServer<ScheduledTasksList>(server, `${root}?webhooks=1`);
-export const rotateTaskWebhook = (server: Server, id: string) => apiFetchForServer<{ credentials: WebhookCredentials }>(server, `${taskPath(id)}/webhook/rotate`, { method: 'POST' });
+export const rotateTaskWebhook = (server: Server, id: string) => apiFetchForServer<{ credentials: WebhookCredentials }>(server, `${taskPath(id)}/webhook/rotate`, { method: 'POST' }, SLOW);
 export const getTaskDeliveries = (server: Server, id: string) => apiFetchForServer<{ deliveries: WebhookDelivery[] }>(server, `${taskPath(id)}/webhook/deliveries`);
 /** `request_id` repetido devolve a tarefa já criada: a nova tentativa após resposta perdida não duplica. */
-export const createScheduledTask = (server: Server, input: ScheduledTaskInput & { request_id?: string }) => apiFetchForServer<SavedScheduledTask>(server, root, { method: 'POST', body: JSON.stringify(input) });
+export const createScheduledTask = (server: Server, input: ScheduledTaskInput & { request_id?: string }) => apiFetchForServer<SavedScheduledTask>(server, root, { method: 'POST', body: JSON.stringify(input) }, SLOW);
 // Sem `target`, vale o destino gravado agora: a execução pode tê-lo seguido sem subir a revisão.
-export const updateScheduledTask = (server: Server, id: string, revision: number, input: Omit<ScheduledTaskInput, 'target'> & Partial<Pick<ScheduledTaskInput, 'target'>>) => apiFetchForServer<SavedScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) });
+export const updateScheduledTask = (server: Server, id: string, revision: number, input: Omit<ScheduledTaskInput, 'target'> & Partial<Pick<ScheduledTaskInput, 'target'>>) => apiFetchForServer<SavedScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) }, SLOW);
 export const setScheduledTaskEnabled = (server: Server, id: string, revision: number, enabled: boolean) => apiFetchForServer<ScheduledTask>(server, `${taskPath(id)}/enabled`, { method: 'PATCH', body: JSON.stringify({ enabled, revision }) });
 export const runScheduledTask = (server: Server, id: string) => apiFetchForServer<{ ok: true }>(server, `${taskPath(id)}/run`, { method: 'POST' });
 export const deleteScheduledTask = (server: Server, id: string, revision: number) => apiFetchForServer<void>(server, `${taskPath(id)}?revision=${revision}`, { method: 'DELETE' });

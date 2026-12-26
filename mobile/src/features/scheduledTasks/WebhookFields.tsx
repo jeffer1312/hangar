@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { ciFailedTrigger, filterFrom, filterText, isCiFailed, otherTrigger, WEBHOOK_OPS, type WebhookCapability, type WebhookFilter, type WebhookOp, type WebhookTrigger } from '@hangar/core';
+import { CI_FIELDS, ciFailedTrigger, filterFrom, filterText, GITHUB_SIGNATURE, isCiFailed, MAX_WEBHOOK_FILTERS, otherTrigger, WEBHOOK_OPS, type WebhookCapability, type WebhookFilter, type WebhookOp, type WebhookTrigger } from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { SettingRow } from '../create/SettingRow';
@@ -7,7 +7,6 @@ import { capabilityText, conditionsText, knownField, opName } from './webhookTex
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const JOIN_MINUTES = [1, 2, 5, 10, 30, 60];
-const MAX_CONDITIONS = 16;
 const checked = (on: boolean) => (on ? 'on' as const : 'off' as const);
 
 /** O gatilho por webhook no editor da tarefa. O texto de "é um de" fica em rascunho: a vírgula do meio da digitação some ao virar lista. */
@@ -49,14 +48,14 @@ export function WebhookFields({ value, onChange, disabled, capability }: {
               onPress={() => setFilters(value.filters.filter((_, at) => at !== i))} />
           </Fragment>;
         })}
-        <MachineRow title={m.scheduled_webhook_condition_add()} action disabled={disabled || value.filters.length >= MAX_CONDITIONS}
+        <MachineRow title={m.scheduled_webhook_condition_add()} action disabled={disabled || value.filters.length >= MAX_WEBHOOK_FILTERS}
           onPress={() => setFilters([...value.filters, { path: '', op: 'eq', value: '' }])} />
       </> : null}
     </MachineGroup>
     {open ? <MachineHelp>{m.scheduled_webhook_conditions_hint()}</MachineHelp> : null}
     <MachineGroup>
       <MachineRow title={m.scheduled_webhook_signature()} description={signature ? m.scheduled_webhook_signature_hint() : m.scheduled_webhook_signature_off()} checked={!!signature} disabled={disabled}
-        onPress={() => patch({ signature: signature ? null : otherTrigger().signature })} />
+        onPress={() => patch({ signature: signature ? null : { ...GITHUB_SIGNATURE } })} />
       {signature && !github ? <>
         <MachineField label={m.scheduled_webhook_signature_header()} value={signature.header} editable={!disabled} onChangeText={(header) => patch({ signature: { ...signature, header: header.trim() } })} />
         <MachineField label={m.scheduled_webhook_signature_prefix()} value={signature.prefix} editable={!disabled} onChangeText={(prefix) => patch({ signature: { ...signature, prefix } })} />
@@ -68,7 +67,7 @@ export function WebhookFields({ value, onChange, disabled, capability }: {
         actions={[{ id: '0', title: m.scheduled_webhook_join_off(), state: checked(!coalesce) },
           ...[...new Set([...JOIN_MINUTES, ...(coalesce ? [coalesce.minutes] : [])])].sort((a, b) => a - b)
             .map((minutes) => ({ id: String(minutes), title: m.scheduled_webhook_join_minutes({ minutes }), state: checked(coalesce?.minutes === minutes) }))]}
-        onAction={(id) => patch({ coalesce: id === '0' ? null : { key: coalesce?.key ?? (github ? ciFailedTrigger().coalesce!.key : ''), minutes: Number(id) } })} />
+        onAction={(id) => patch({ coalesce: id === '0' ? null : { key: coalesce?.key ?? (github ? CI_FIELDS.commit : ''), minutes: Number(id) } })} />
       {coalesce && !github ? <MachineField label={m.scheduled_webhook_join_field()} value={coalesce.key} placeholder="body.id" editable={!disabled}
         onChangeText={(key) => patch({ coalesce: { ...coalesce, key: key.trim() } })} /> : null}
     </MachineGroup>

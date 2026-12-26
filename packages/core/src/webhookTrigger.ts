@@ -1,5 +1,6 @@
 /** O gatilho por webhook da tarefa agendada (`crates/hangar-scheduled-tasks/src/webhook.rs`); o nativo repete em `desktop-native/src/app/scheduled/webhook.rs`. */
 export type WebhookOp = 'eq' | 'ne' | 'in' | 'starts_with' | 'exists';
+export const MAX_WEBHOOK_FILTERS = 16;
 export const WEBHOOK_OPS: readonly WebhookOp[] = ['eq', 'ne', 'in', 'starts_with', 'exists'];
 export interface WebhookFilter { path: string; op: WebhookOp; value?: string | string[] }
 export interface WebhookSignature { header: string; prefix: string; encoding: 'hex' | 'base64' }
@@ -8,7 +9,7 @@ export interface WebhookTrigger {
   coalesce: { key: string; minutes: number } | null; replay_key: string | null;
 }
 /** O que a lista diz do endereço da tarefa; o token e o segredo nunca vêm. */
-export interface TaskWebhook { problem: string | null; last_at: string | null; repo: string | null }
+export interface TaskWebhook { problem: string | null; last_at: string | null }
 /** Saem uma vez só. `url` nula: o endereço continua o mesmo, e só o segredo é novo. */
 export interface WebhookCredentials { url: string | null; secret: string | null }
 export interface WebhookDelivery {
@@ -23,7 +24,7 @@ export const CI_FIELDS = {
   event: 'headers.x-github-event', result: 'body.workflow_run.conclusion', branch: 'body.workflow_run.head_branch', origin: 'body.workflow_run.event',
   link: 'body.workflow_run.html_url', commit: 'body.workflow_run.head_sha', workflow: 'body.workflow_run.name', whole: 'body',
 } as const;
-const GITHUB_SIGNATURE: WebhookSignature = { header: 'x-hub-signature-256', prefix: 'sha256=', encoding: 'hex' };
+export const GITHUB_SIGNATURE: WebhookSignature = { header: 'x-hub-signature-256', prefix: 'sha256=', encoding: 'hex' };
 
 export const ciFailedTrigger = (): WebhookTrigger => ({
   source: 'github', signature: { ...GITHUB_SIGNATURE },
@@ -47,12 +48,12 @@ export function isCiFailed(trigger: WebhookTrigger): boolean {
 export const filterText = (filter: WebhookFilter): string => (Array.isArray(filter.value) ? filter.value.join(', ') : filter.value ?? '');
 export function filterFrom(path: string, op: WebhookOp, text: string): WebhookFilter {
   if (op === 'exists') return { path, op };
-  return { path, op, value: op === 'in' ? text.split(',').map((item) => item.trim()).filter(Boolean) : text };
+  return { path, op, value: op === 'in' ? text.split(',').map((item) => item.trim()).filter(Boolean) : text.trim() };
 }
 
 const validPath = (path: string) => /^(body|headers|query)(\.[^.{}\s][^.{}]*)+$/.test(path);
 export function validateWebhook(trigger: WebhookTrigger): 'conditions' | 'signature' | 'coalesce' | null {
-  if (trigger.filters.length > 16 || trigger.filters.some((f) => !validPath(f.path) || (f.op !== 'exists' && !filterText(f)))) return 'conditions';
+  if (trigger.filters.length > MAX_WEBHOOK_FILTERS || trigger.filters.some((f) => !validPath(f.path) || (f.op !== 'exists' && !filterText(f)))) return 'conditions';
   if (trigger.signature && !/^[A-Za-z0-9_-]{1,128}$/.test(trigger.signature.header)) return 'signature';
   const join = trigger.coalesce;
   if (join && (!validPath(join.key) || !Number.isInteger(join.minutes) || join.minutes < 1 || join.minutes > 60)) return 'coalesce';

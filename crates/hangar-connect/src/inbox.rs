@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ring::aead::{AES_256_GCM, Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use ring::hkdf::{HKDF_SHA256, Salt};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use x25519_dalek::{PublicKey, StaticSecret};
 
+use hangar_connect_client::crypto::{decrypt, encrypt};
 use hangar_connect_client::{AccountSession, Code, ConnectClient, Error, InboxHook, InboxPage, ReqwestTransport};
 use hangar_vault_keys::KeyError;
 
@@ -74,37 +74,26 @@ impl HookKeys {
             headers: Vec<(String, String)>,
             body: String,
         }
-        let sealed = STANDARD.decode(sealed).ok()?;
-        let (ephemeral, ciphertext) = sealed.split_at_checked(PUBLIC_LEN)?;
-        let peer = PublicKey::from(<[u8; PUBLIC_LEN]>::try_from(ephemeral).ok()?);
+        let mut sealed = STANDARD.decode(sealed).ok()?;
+        let (ephemeral, ciphertext) = sealed.split_at_mut_checked(PUBLIC_LEN)?;
+        let peer = PublicKey::from(<[u8; PUBLIC_LEN]>::try_from(&*ephemeral).ok()?);
         let shared = self.private.diffie_hellman(&peer);
-        let salt = [ephemeral, PublicKey::from(&self.private).as_bytes()].concat();
+        let salt = [&*ephemeral, PublicKey::from(&self.private).as_bytes()].concat();
         let key = derive(&salt, shared.as_bytes(), b"hangar-hook-v1")?;
         // Chave de uso único: o nonce fixo é do contrato com o serviço.
         let nonce = Nonce::assume_unique_for_key([0; NONCE_LEN]);
         let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key).ok()?);
-        let mut text = ciphertext.to_vec();
-        let text: Text = serde_json::from_slice(key.open_in_place(nonce, Aad::from(hook_id.as_bytes()), &mut text).ok()?).ok()?;
+        let text: Text = serde_json::from_slice(key.open_in_place(nonce, Aad::from(hook_id.as_bytes()), ciphertext).ok()?).ok()?;
         Some(Opened { query: text.query, headers: text.headers, body: STANDARD.decode(text.body).ok()? })
-    }
-
-    fn local_key(&self) -> Option<LessSafeKey> {
-        Some(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &self.local).ok()?))
     }
 
     /// Cifra o segredo da assinatura para o SQLite das tarefas.
     pub fn seal_secret(&self, secret: &[u8]) -> Option<Vec<u8>> {
-        let mut nonce = [0u8; NONCE_LEN];
-        SystemRandom::new().fill(&mut nonce).ok()?;
-        let mut text = secret.to_vec();
-        self.local_key()?.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut text).ok()?;
-        Some([&nonce[..], &text].concat())
+        serde_json::to_vec(&encrypt(&self.local, secret).ok()?).ok()
     }
 
     pub fn open_secret(&self, sealed: &[u8]) -> Option<Vec<u8>> {
-        let (nonce, text) = sealed.split_at_checked(NONCE_LEN)?;
-        let mut text = text.to_vec();
-        Some(self.local_key()?.open_in_place(Nonce::try_assume_unique_for_key(nonce).ok()?, Aad::empty(), &mut text).ok()?.to_vec())
+        decrypt(&self.local, &serde_json::from_slice(sealed).ok()?)
     }
 }
 

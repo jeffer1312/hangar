@@ -14,6 +14,7 @@ it('escreve e lê a lista de valores separada por vírgula', () => {
   const filter = filterFrom('body.status', 'in', ' failure, timed_out ,');
   expect(filter).toEqual({ path: 'body.status', op: 'in', value: ['failure', 'timed_out'] });
   expect(filterText(filter)).toBe('failure, timed_out');
+  expect(filterFrom('body.branch', 'eq', 'main ')).toEqual({ path: 'body.branch', op: 'eq', value: 'main' });
   expect(filterFrom('body.status', 'exists', 'sobra')).toEqual({ path: 'body.status', op: 'exists' });
 });
 

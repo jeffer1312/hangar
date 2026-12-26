@@ -143,11 +143,8 @@ fn events_text(trigger: &Value) -> String {
     let event = filters(trigger).iter().find(|f| {
         f["path"].as_str().is_some_and(|path| path.eq_ignore_ascii_case(EVENT)) && matches!(f["op"].as_str(), Some("eq" | "in"))
     });
-    match event.map(filter_text) {
-        Some(event) if event == "workflow_run" => t("scheduled_webhook_event_workflow_run"),
-        Some(events) => events,
-        None => t("scheduled_webhook_event_all"),
-    }
+    let name = |event: &str| if event == "workflow_run" { t("scheduled_webhook_event_workflow_run") } else { event.to_owned() };
+    event.map_or_else(|| t("scheduled_webhook_event_all"), |f| filter_text(f).split(", ").map(name).collect::<Vec<_>>().join(", "))
 }
 
 fn field_name(path: &str) -> String {
@@ -806,7 +803,9 @@ impl TaskPage {
         let view = cx.new(|_| Connect { api, runtime, host, machine, task, credentials, copied: None, busy: false, error: None });
         // O diálogo que pediu ainda está fechando.
         window.on_next_frame(move |window, cx| {
-            window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(t(title)).w(px(600.)).max_w_full().overlay_closable(false).child(view.clone()));
+            window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(t(title)).w(px(600.)).max_w_full()
+                // As credenciais aparecem uma vez só: só o Pronto fecha.
+                .overlay_closable(false).keyboard(false).close_button(false).child(view.clone()));
         });
     }
 
@@ -822,13 +821,13 @@ impl TaskPage {
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(t("scheduled_webhook_deliveries")).w(px(600.)).max_w_full().child(view.clone()));
     }
 
-    pub(super) fn confirm_rotate(&self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_rotate(&self, task: Task, why: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         confirmation(
             window,
             cx,
             t("scheduled_webhook_rotate_title"),
-            vec![task.name.clone(), t("scheduled_webhook_rotate_body")],
+            vec![task.name.clone(), t(why)],
             "scheduled_cancel",
             "scheduled_webhook_rotate_confirm",
             move |window, cx| {

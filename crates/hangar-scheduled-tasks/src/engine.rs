@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use crate::model::unbind_clear;
-use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch, Unreadable, Visibility};
+use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, GithubHook, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch, Unreadable, Visibility};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -212,11 +212,11 @@ impl Engine {
         let (key, now) = (id.to_owned(), self.now());
         self.blocking(move |store| store.rotate_endpoint(&key, &endpoint, now)).await
     }
-    pub async fn set_endpoint_problem(&self, id: &str, problem: Option<&'static str>) -> Result<bool, Error> {
+    pub async fn set_endpoint_problem(&self, id: &str, problem: Option<&'static str>) -> Result<(), Error> {
         let key = id.to_owned();
         self.blocking(move |store| store.set_endpoint_problem(&key, problem)).await
     }
-    pub async fn set_endpoint_github(&self, id: &str, github: String) -> Result<(), Error> {
+    pub async fn set_endpoint_github(&self, id: &str, github: GithubHook) -> Result<(), Error> {
         let key = id.to_owned();
         self.blocking(move |store| store.set_endpoint_github(&key, &github)).await
     }
@@ -224,22 +224,26 @@ impl Engine {
         let key = id.to_owned();
         self.blocking(move |store| store.deliveries(&key)).await
     }
-    /// `Store::accept` de um lote. Só com `Ok` as entregas podem ser confirmadas ao serviço.
-    pub async fn accept(&self, arrivals: Vec<Arrival>, unseal: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> Result<(), Error> {
+    /// `Store::accept`, com a decifragem de `arrivals` fora das threads do servidor. Só com `Ok` as entregas podem ser
+    /// confirmadas ao serviço.
+    pub async fn accept(
+        &self,
+        arrivals: impl FnOnce() -> Vec<Arrival> + Send + 'static,
+        unseal: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Result<(), Error> {
         let now = self.now();
-        let accepted = self
-            .blocking(move |store| arrivals.iter().try_for_each(|arrival| store.accept(arrival, &unseal, now).map(drop)))
-            .await;
-        // O lote que parou no meio já pode ter posto avisos na fila.
-        self.publish_change().await;
-        accepted
+        if self.blocking(move |store| store.accept(&arrivals(), &unseal, now)).await? {
+            self.publish_change().await;
+        }
+        Ok(())
     }
     pub async fn note_dropped(&self, dropped: Vec<(String, Dropped)>) -> Result<(), Error> {
         let now = self.now();
         self.blocking(move |store| dropped.iter().try_for_each(|(id, totals)| store.note_dropped(id, totals, now).map(drop))).await
     }
     pub async fn recover(&self) -> Result<(), Error> {
-        let recovered = self.blocking(Store::recover).await;
+        let now = self.now();
+        let recovered = self.blocking(move |store| store.recover(now)).await;
         self.mutated(recovered).await
     }
     pub async fn reserve(&self, id: &str, manual: bool) -> Result<Attempt, Error> {
