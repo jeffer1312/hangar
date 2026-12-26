@@ -2725,9 +2725,38 @@ describe('primeiro plano', () => {
       await vi.advanceTimersByTimeAsync(0);
       created[0].trigger('message', JSON.stringify(line(9)), 's:9');
       created[0].trigger('caught_up', '{}');
-      requests[1].responder([line(7), ev({ id: 's:8', text: 'ok' }), line(9), queued('queued-b')]);
+      requests[1].responder([line(7), ev({ id: 's:8', text: 'ok' }), line(9), queued('queued-a')]);
       await vi.advanceTimersByTimeAsync(0);
-      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9', 'queued-b']);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9', 'queued-a']);
+      chat.release();
+    });
+
+    test('o que entra no meio não apaga a ferramenta nem a prévia que estão ao vivo', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(5);
+      created[0].trigger('ferramenta', JSON.stringify({ text: JSON.stringify({ nome: 'Bash', input: {} }) }));
+      created[0].trigger('preview', JSON.stringify({ text: 'escrevendo' }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([line(2), ev({ id: 's:3', kind: 'tool_use', tool_name: 'Read' }), line(4), line(5)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5']);
+      expect(chat.use.getState().ferramenta?.nome).toBe('Bash');
+      expect(chat.use.getState().preview).toBe('escrevendo');
+      chat.release();
+    });
+
+    test('na troca da lista a resposta que veio depois do que a tela tinha tira a prévia dela', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(8);
+      created[0].trigger('preview', JSON.stringify({ text: 'linha 9' }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(chat.use.getState().preview).toBe('linha 9');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([7, 8, 9].map(line));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      expect(chat.use.getState().preview).toBe('');
       chat.release();
     });
 

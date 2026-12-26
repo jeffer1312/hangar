@@ -2879,6 +2879,8 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
   da fila e a nota local não são dele. São pulados, e decide o evento seguinte.
 - **Cauda que nem chega ao que a tela tinha.** A lista é trocada pela do servidor, sem a nota local nem a bolha da fila que ele não
   devolveu: a sobra virava o cursor da parte antiga, e o buraco ficava.
+- **Estado ao vivo.** A releitura roda com a conexão aberta: o que entra no meio não apaga a ferramenta, o raciocínio nem a prévia da
+  tela; só o que veio depois do último evento já mostrado os substitui.
 - **Custo.** A abertura comum não ganha pedido novo; só a que ficou sem prova relê a cauda. Servidor sem `settled` não manda
   `caught_up`, e a conversa fica como era.
 - **O reenvio continua em 200 linhas.** Encurtar para 32 e guardar o ETag desde a abertura foi tentado no #1314 e fechado: no

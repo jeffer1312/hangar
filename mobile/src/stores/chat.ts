@@ -512,8 +512,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         useChatStore.setState({ olderFailed: '', olderDone: false });
         return;
       }
+      const shown = new Set(atual.map((event) => event.id));
+      const returned = new Set(r.eventos.map((event) => event.id));
       // A cauda nem chega ao que a tela tinha antes do reenvio: costurar por ele deixaria o buraco no meio.
-      const gap = edge !== null && !r.eventos.some((event) => event.id === edge);
+      const gap = edge !== null && !returned.has(edge);
       if (!atual.length || gap || !hasSeam(r.eventos, atual)) {
         // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
         lastEventId = null;
@@ -525,8 +527,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
         // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
         const had = new Set([...cachedEvents].map((event) => event.id));
-        const returned = new Set(r.eventos.map((event) => event.id));
         aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
+        if (gap) clearLiveAfterShown(useChatStore.getState().events, shown);
         useChatStore.setState({ olderFailed: '', olderDone: false });
         return;
       }
@@ -542,7 +544,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
       // antiga de mesmo texto não confirma o envio novo. O que entrou tem os efeitos da chegada pelo SSE.
       const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
-      const shown = new Set(atual.map((event) => event.id));
       const arrived = events.filter((e) => !shown.has(e.id));
       const order = new Map(events.map((e, i) => [e.id, i]));
       publishEvents(events, 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
@@ -551,8 +552,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const pending = useChatStore.getState().pending;
         const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
         if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
-        clearLiveFor(ev);
+        if (edge === null) clearLiveFor(ev);
       }
+      if (edge !== null) clearLiveAfterShown(events, shown);
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
       // A conversa na tela continua válida e o SSE reabre com o cursor; a falha fica no diário.
@@ -796,6 +798,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (currentPreview() && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, currentPreview()))) limparPreview();
   }
 
+  // Com a conexão aberta, o que entrou no meio é mais velho que o estado ao vivo na tela: só o que veio depois o substitui.
+  function clearLiveAfterShown(events: ChatEvent[], shown: Set<string>): void {
+    const last = events.findLastIndex((e) => shown.has(e.id) && !UNANCHORED_ID.test(e.id));
+    for (const ev of events.slice(last + 1)) if (!shown.has(ev.id)) clearLiveFor(ev);
+  }
+
   const echoDeadlines = new Map<string, ReturnType<typeof setTimeout>>();
   // O eco de envio com a sessão parada fica na conversa enquanto a mensagem passa pela fila. Se ela continuar na
   // fila quando o painel aparece, o lugar dela é o painel; se a mensagem real não vier, a bolha da fila diz por quê.
@@ -953,6 +961,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = false; });
     // Reenvio que não alcançou o histórico: a releitura da cauda põe no lugar o que ficou entre os dois.
     const closeGap = () => {
+      proving = false;
       if (es !== source || unprovenAfter === null) return;
       void syncTail().then(() => {
         if (es !== source || !alive || !foreground || unprovenAfter === null) return;
