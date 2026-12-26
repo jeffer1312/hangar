@@ -95,6 +95,7 @@ vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ ch
 // A folha agora monta a NewConversation, que importa o seletor de anexos.
 vi.mock('expo-image-picker', () => ({}));
 vi.mock('expo-document-picker', () => ({}));
+vi.mock('expo-audio', async () => (await import('../../tests/nativeFakes')).audioModule);
 vi.mock('../../chat/draftAttachments', () => ({ retainDraftAttachment: vi.fn(async (a: unknown) => a), removeDraftAttachment: vi.fn() }));
 // A lista real lê as descrições traduzidas ao carregar; aqui basta um botão por comando sugerido.
 vi.mock('../../chat/SlashSuggest', () => ({ SlashSuggest: ({ matches, onPick }: { matches: { name: string }[]; onPick: (c: { name: string }) => void }) =>
@@ -159,6 +160,7 @@ vi.mock('../../stores/prefs', () => ({ prefs: {
   getNumber: (key: string) => calls.saved(key) === undefined ? undefined : 1,
   set: (key: string, value: string) => { calls.save(key, value); localStorage.setItem(key, value); },
   remove: (key: string) => localStorage.removeItem(key),
+  getAllKeys: () => Object.keys(localStorage),
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/HangarMark', () => ({ HangarMark: () => null }));
@@ -333,6 +335,9 @@ import { retainDraftAttachment } from '../../chat/draftAttachments';
 import { useAgentModelsStore } from '../../stores/agentModels';
 import { useSessions } from '../../stores/sessions';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
+import { forgetDictations, savePending, usePendingDictations } from '../../stores/pendingDictations';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const connected = { id: 'work', credential_id: 'codex:/work', name: 'Trabalho', home: '/work', is_default: false, auth: { method: 'oauth', status: 'connected', email: 'work@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } };
 const defaultAccount = { id: 'default', credential_id: 'codex:/default', name: 'Padrão', home: '/default', is_default: true, auth: { method: 'oauth', status: 'connected', email: 'default@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } };
@@ -431,6 +436,7 @@ describe('CreateSessionSheet Codex', () => {
     _resetNewConversationForTests();
     // O texto digitado sobrevive à remontagem da tela; entre testes ele não pode vazar.
     _resetCarriedForTests();
+    calls.save.mockClear();
   });
 
   const button = (container: HTMLElement, text: string) => {
@@ -788,7 +794,7 @@ describe('CreateSessionSheet Codex', () => {
   // ou nova, responde com um valor ligado, e o pedido tem de sair igual. O módulo é recarregado porque os
   // stores leem a preferência ao carregar. Cobre o que passa por stores/prefs; SecureStore fica de fora.
   const openingWith = async (provider: 'claude' | 'codex', value?: string) => {
-    calls.saved = (key) => /^create\.(machine|project|attempt)\.v1/.test(key) || /draft/i.test(key) ? undefined : value;
+    calls.saved = (key) => /^create\.(machine|project|attempt|text)\.v1/.test(key) || /draft|dictation/i.test(key) ? undefined : value;
     vi.resetModules();
     calls.create.mockClear();
     localStorage.clear();
@@ -1472,6 +1478,71 @@ describe('CreateSessionSheet Codex', () => {
     expect(input.value).toBe('spoken-fixture');
   });
 
+  it('fala que não virou texto troca o texto da faixa da lista, e tocar nela abre o áudio sem pedir teclado', async () => {
+    calls.transcribe.mockRejectedValue(new Error('400: formato recusado'));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onNewConversation = vi.fn(() => render('newConversation'));
+    const render = (mode: 'sessions' | 'newConversation') => root.render(createElement(CreateSessionSheet, {
+      home: { mode, focusRequest: 0, onNewConversation, sessions: null },
+    }));
+    const show = async (mode: 'sessions' | 'newConversation') => act(async () => render(mode));
+    try {
+      await show('newConversation');
+      await act(async () => button(container, 'composer_gravar_audio')!.click());
+      await show('sessions');
+      expect(button(container, 'home_new_conversation')).toBeUndefined();
+      expect(container.textContent).not.toContain('400: formato recusado');
+      await act(async () => button(container, m.dictation_to_send())!.click());
+      expect(onNewConversation).toHaveBeenLastCalledWith(false);
+      expect(container.textContent).toContain(m.dictation_goes_as_audio());
+      await act(async () => root.unmount());
+    } finally { forgetDictations(usePendingDictations.getState().items.map((x) => x.id)); }
+  });
+
+  it.each([
+    ['Áudio de 2:14 para enviar', [134_000]],
+    ['Áudio para enviar', [undefined]],
+    ['2 áudios para enviar', [134_000, 2000]],
+  ])('a faixa da lista diz "%s"', async (label, durations) => {
+    const locale = getLocale;
+    overwriteGetLocale(() => 'pt');
+    savePending(durations.map((durationMs, i) => ({ id: `${i}-a`, screen: 'create', serverId: server.id, uri: `file:///${i}.wav`, name: 'ditado.wav',
+      mime: 'audio/wav', durationMs })));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(CreateSessionSheet, { home: { mode: 'sessions', focusRequest: 0, onNewConversation: vi.fn(), sessions: null } })));
+      expect(button(container, label)).toBeTruthy();
+      await act(async () => root.unmount());
+    } finally { savePending([]); overwriteGetLocale(locale); }
+  });
+
+  it('texto que não foi ao disco não apaga o áudio nem fica no campo: a fala não se perde nem dobra', async () => {
+    calls.save.mockImplementation((key: string) => { if (key === 'create.text.v1') throw new Error('disco cheio'); });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(CreateSessionSheet, { home: { mode: 'newConversation', focusRequest: 0, onNewConversation: vi.fn(), sessions: null } })));
+      await act(async () => button(container, 'composer_gravar_audio')!.click());
+      await act(async () => button(container, 'composer_parar_gravacao')!.click());
+      expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="nova_conversa_placeholder"]')!.value).toBe('');
+      expect(container.textContent).toContain(m.dictation_goes_as_audio());
+      await act(async () => root.unmount());
+    } finally { savePending([]); }
+  });
+
+  it('o texto que a tentativa já guarda não fica também no campo em disco', async () => {
+    localStorage.setItem(`create.attempt.v1:${server.id}`, JSON.stringify({ id: 'first', serverId: server.id, text: 'olá', phase: 'send_unknown',
+      sessionName: 'sess', body: { name: 'sess', cwd: '/repo' } }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { home: { mode: 'newConversation', focusRequest: 0, onNewConversation: vi.fn(), sessions: null } })));
+    expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="nova_conversa_placeholder"]')!.value).toBe('olá');
+    expect(localStorage.getItem('create.text.v1') ?? '').toBe('');
+    await act(async () => root.unmount());
+  });
+
   it('home conserva a máquina e recebe transcrição em voo quando o chat troca activeId', async () => {
     calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
     const transcription = Promise.withResolvers<{ text: string }>();
@@ -1489,6 +1560,8 @@ describe('CreateSessionSheet Codex', () => {
     expect(container.querySelector('textarea[aria-label="nova_conversa_placeholder"]')).toBe(input);
     await act(async () => transcription.resolve({ text: 'kept-transcription' }));
     expect(input.value).toBe('kept-transcription');
+    // O áudio já saiu do disco: o texto tem de estar nele.
+    expect(localStorage.getItem('create.text.v1')).toBe('kept-transcription');
     expect(button(container, 'native_new_chat_machine: Servidor B')).toBeTruthy();
   });
 
@@ -1512,7 +1585,8 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => button(container, 'composer_gravar_audio')!.click());
     await act(async () => button(container, 'composer_parar_gravacao')!.click());
     await show('sessions');
-    await act(async () => button(container, 'home_new_conversation')!.click());
+    // A faixa da lista diz o que corre no lugar de "Nova conversa".
+    await act(async () => button(container, 'composer_transcrevendo_audio')!.click());
     expect(focus).not.toHaveBeenCalled();
     await show('sessions');
     await act(async () => transcription.resolve({ text: 'spoken-fixture' }));

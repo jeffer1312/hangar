@@ -55,6 +55,7 @@ vi.mock('expo-file-system', () => ({
   FileMode: { ReadOnly: 'r' },
   File: class {
     constructor(readonly uri: string) {}
+    get size() { return 4096; }
     open() {
       wavFile.opened++;
       const header = new Uint8Array(4096);
@@ -132,7 +133,8 @@ import type { MotivoFim, Server } from '@hangar/core';
 import type { PiecesHandle } from './livePieces';
 
 function mountHook(opts: { onFim: (f: File, m: MotivoFim, uri: string, stop?: RecordingStop, pieces?: PiecesHandle | null) => void;
-  onErroParada?: (e: Error) => void; server?: Server | null; pieces?: boolean; handsFree?: boolean }) {
+  onErroParada?: (e: Error) => void; onStart?: (audio: { uri: string; name: string; mime: string }) => void; onLeftover?: (audio: { uri: string; name: string; mime: string }) => void;
+  server?: Server | null; pieces?: boolean; handsFree?: boolean }) {
   let renders = 0;
   let hook: ReturnType<typeof useDitado> | null = null;
   function Comp(p: typeof opts) {
@@ -599,6 +601,36 @@ describe('useDitado — interrupção e origem da gravação', () => {
     expect(onFim).not.toHaveBeenCalled();
     expect(fakeRec.stop).toHaveBeenCalledTimes(1);
     expect(removeStatusListener).toHaveBeenCalledTimes(1);
+    await h.unmount();
+  });
+
+  it('o arquivo que a gravação com erro deixou é entregue uma vez, depois de soltar o gravador; a que deu certo não o entrega', async () => {
+    const onFim = vi.fn();
+    const onLeftover = vi.fn(() => { expect(fakeRec.release).toHaveBeenCalled(); });
+    const h = mountHook({ onFim, onLeftover });
+    await h.mount({ onFim, onLeftover });
+    await act(async () => { await h.getHook().iniciar(); });
+    await act(async () => { emitRecordingStatus({ hasError: true, error: 'microfone interrompido', url: null }); });
+    expect(onFim).not.toHaveBeenCalled();
+    expect(onLeftover).toHaveBeenCalledExactlyOnceWith({ uri: 'file://fake.m4a', name: 'ditado.m4a', mime: 'audio/m4a' });
+    await act(async () => { await h.getHook().iniciar(); });
+    await act(async () => { await h.getHook().parar('botao'); });
+    expect(onFim).toHaveBeenCalledTimes(1);
+    expect(onLeftover).toHaveBeenCalledTimes(1);
+    await h.unmount();
+  });
+
+  it('o reinício do áudio do iPhone troca o arquivo do gravador, e o que fica guardado é o da fala', async () => {
+    const onLeftover = vi.fn();
+    const h = mountHook({ onFim: vi.fn(), onLeftover });
+    await h.mount({ onFim: vi.fn(), onLeftover });
+    await act(async () => { await h.getHook().iniciar(); });
+    const spoken = fakeRec.uri;
+    try {
+      fakeRec.uri = 'file://novo-e-vazio.m4a';
+      await act(async () => { emitRecordingStatus({ mediaServicesDidReset: true, url: null }); });
+      expect(onLeftover).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ uri: spoken }));
+    } finally { fakeRec.uri = spoken; }
     await h.unmount();
   });
 
@@ -1082,6 +1114,20 @@ describe('useDitado — iPhone em WAV e pedaços durante a fala', () => {
     fakeRec.uri = 'file://ditado.wav';
     transcribePiece.mockReset().mockResolvedValue({ raw: 'pedaço', provider: 'Groq', aviso: null });
     dictationStyleStore(server).setState({ refreshCeiling: async () => {} });
+  });
+
+  it('diz onde grava o WAV ao começar; o .m4a, que cortado não abre, não', async () => {
+    const props = { onFim: vi.fn(), onStart: vi.fn(), server, pieces: true };
+    for (const os of ['ios', 'android']) {
+      environment.os = os;
+      const h = mountHook(props);
+      await h.mount(props);
+      await act(async () => { await h.getHook().iniciar(); });
+      await act(async () => { await h.getHook().parar('botao'); });
+      await h.unmount();
+    }
+    expect(props.onFim).toHaveBeenCalledTimes(2);
+    expect(props.onStart).toHaveBeenCalledExactlyOnceWith({ uri: 'file://ditado.wav', name: 'ditado.wav', mime: 'audio/wav' });
   });
 
   it('grava WAV PCM16 16 kHz mono com medidor e entrega ditado.wav', async () => {

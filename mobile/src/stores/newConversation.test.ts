@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionInfo } from '@hangar/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseImageMessage, type SessionInfo } from '@hangar/core';
 
 const { memory, calls, failWrites } = vi.hoisted(() => ({
   memory: new Map<string, string>(),
@@ -26,6 +26,7 @@ vi.mock('react-native-mmkv', () => ({
       if (failWrites.remove) throw new Error('disk unavailable');
       memory.delete(key);
     },
+    getAllKeys: () => [...memory.keys()],
   }),
 }));
 vi.mock('expo-secure-store', () => ({
@@ -47,10 +48,11 @@ vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: (uri: string) => ({ from
 
 import { useServers } from './servers';
 import { readDraft, readRecoverableDraft, writeDraft } from './drafts';
+import { dictationAttachment, savePending, setDictationBusy, usePendingDictations, waitingDictations } from './pendingDictations';
 import * as m from '@hangar/core/src/paraglide/messages';
 import {
   _resetNewConversationForTests, abandonUnknownAttempt, adoptCandidate, beginAttempt, discardAttempt, recoverAttempt,
-  restoreAttempt, useNewConversation, sendFirstInput, readFirstInput, confirmFirstInput, autoSessionName,
+  restoreAttempt, restoreAttempts, useNewConversation, sendFirstInput, readFirstInput, confirmFirstInput, autoSessionName,
 } from './newConversation';
 
 const serverA = { id: 'server-a', label: 'A', baseUrl: 'http://a', token: 'secret-a' };
@@ -78,6 +80,8 @@ describe('newConversation', () => {
     calls.sessions.mockResolvedValue([]);
     calls.progress.mockResolvedValue({ step: null, params: {} });
   });
+  beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => new Response(null))); });
+  afterEach(() => { vi.unstubAllGlobals(); });
 
   it('criação publica sessão somente depois de gravar texto na chave real; recuperação termina handoff interrompido', async () => {
     calls.create.mockImplementation(async (_server, body) => {
@@ -423,7 +427,9 @@ describe('primeiro input', () => {
     calls.create.mockImplementation(async (_server, body) => ({ name: body.name, state: 'idle' }));
     calls.send.mockResolvedValue(undefined);
     calls.history.mockResolvedValue([]);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null)));
   });
+  afterEach(() => { vi.unstubAllGlobals(); });
 
   it('anexo escolhido antes da sessão sobe direto do arquivo no disco e a primeira mensagem leva o caminho', async () => {
     calls.upload.mockResolvedValue({ path: '/up/pacote.zip' });
@@ -435,6 +441,93 @@ describe('primeiro input', () => {
       { name: 'pacote.zip', type: 'application/zip', size: 4096 }, { fromDisk: 'file:///docs/draft-attachments/1-1.zip' });
     expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName, expect.stringContaining('/up/pacote.zip'));
     expect(calls.media).not.toHaveBeenCalled();
+  });
+
+  describe('fala que não virou texto', () => {
+    const voice = { id: 'v1', screen: 'create' as const, serverId: 'server-a', uri: 'file:///docs/draft-attachments/1-1.m4a', name: 'ditado.m4a',
+      mime: 'audio/m4a', durationMs: 134_000 };
+    const attachment = dictationAttachment(voice);
+    const waiting = () => waitingDictations(usePendingDictations.getState(), 'create').map((x) => x.id);
+    beforeEach(() => { savePending([voice]); setDictationBusy([voice.id], false); });
+
+    it('vai sozinha para a sessão nova, com o pedido de transcrição, e a sessão passa a ser dona do arquivo', async () => {
+      calls.upload.mockResolvedValue({ path: '/up/1-a.m4a' });
+      await beginAttempt('server-a', { ...input, text: '', attachments: [attachment] });
+      expect(usePendingDictations.getState().items).toEqual([]);
+      expect(readDraft('server-a', attempt()!.sessionName!)?.attachments).toEqual([attachment]);
+      await sendFirstInput('server-a', attempt()!.id);
+      const sent = calls.send.mock.calls[0][2] as string;
+      expect(sent).toBe(`📎 ${m.board_arquivo()}: /up/1-a.m4a ${m.dictation_audio_request_time({ time: '2:14' })}`);
+      // A conversa mostra o arquivo, sem a frase como legenda.
+      expect(parseImageMessage(sent)).toMatchObject({ caption: '', files: ['1-a.m4a'] });
+      expect(attempt()?.phase).toBe('sent');
+    });
+
+    it('envio que falha deixa o áudio no rascunho da sessão', async () => {
+      calls.upload.mockRejectedValue(new Error('offline'));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      await sendFirstInput('server-a', attempt()!.id);
+      expect(calls.send).not.toHaveBeenCalled();
+      expect(readDraft('server-a', attempt()!.sessionName!)?.attachments).toEqual([attachment]);
+    });
+
+    it('presa enquanto a criação corre; recusada, volta a esperar na tela', async () => {
+      const create = Promise.withResolvers<SessionInfo>();
+      calls.create.mockReturnValue(create.promise);
+      const sending = beginAttempt('server-a', { ...input, attachments: [attachment] });
+      await settle();
+      expect(waiting()).toEqual([]);
+      create.reject(httpError(422));
+      await sending;
+      expect(waiting()).toEqual(['v1']);
+    });
+
+    it('com a criação incerta segue presa até a pessoa descartar a tentativa', async () => {
+      calls.create.mockRejectedValue(httpError(500));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      expect(attempt()?.phase).toBe('create_unknown');
+      expect(waiting()).toEqual([]);
+      discardAttempt('server-a', attempt()!.id);
+      expect(waiting()).toEqual(['v1']);
+    });
+
+    it('outra máquina criando com o mesmo áudio segura a reserva quando a recusada é relida ou descartada', async () => {
+      calls.create.mockRejectedValueOnce(httpError(422)).mockRejectedValueOnce(httpError(500));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      await beginAttempt('server-b', { ...input, attachments: [attachment] });
+      const refused = attempt()!;
+      expect(refused.phase).toBe('draft');
+      restoreAttempt('server-a');
+      expect(waiting()).toEqual([]);
+      discardAttempt('server-a', refused.id);
+      expect(waiting()).toEqual([]);
+    });
+
+    it('o app reaberto com outra máquina escolhida ainda sabe que a criação de lá leva o áudio', async () => {
+      calls.create.mockRejectedValue(httpError(500));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      _resetNewConversationForTests();
+      setDictationBusy([voice.id], false);
+      useServers.setState({ activeId: 'server-b' });
+      restoreAttempts();
+      expect(waiting()).toEqual([]);
+      discardAttempt('server-a', attempt()!.id);
+      expect(waiting()).toEqual(['v1']);
+    });
+
+    it('o que já tinha subido e o servidor apagou sobe de novo da cópia do aparelho', async () => {
+      calls.upload.mockResolvedValueOnce({ path: '/up/velho.m4a' }).mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ path: '/up/novo.m4a' }).mockResolvedValueOnce({ path: '/up/tela.png' });
+      const photo = { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const };
+      await beginAttempt('server-a', { ...input, attachments: [attachment, photo] });
+      await sendFirstInput('server-a', attempt()!.id);
+      expect(calls.send).not.toHaveBeenCalled();
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+      await sendFirstInput('server-a', attempt()!.id);
+      const sent = calls.send.mock.calls[0][2] as string;
+      expect(sent).toContain('/up/novo.m4a');
+      expect(sent).not.toContain('/up/velho.m4a');
+    });
   });
 
   it('nome reaproveitado: o rascunho que ficou da sessão antiga não tira o anexo da primeira mensagem', async () => {

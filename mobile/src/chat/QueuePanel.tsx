@@ -13,6 +13,7 @@ import { contextRefsPlainText, fileAuthHeader, formataErro, parseImageMessage, r
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useRouteBase } from '../net/routeBase';
 import { useServers } from '../stores/servers';
+import { voiceLength, voiceRequestOf } from '../stores/voiceRequest';
 import { Icon } from '../ui/Icon';
 import { haptic } from '../ui/haptics';
 import { toast } from '../ui/Toast';
@@ -68,7 +69,11 @@ const ROW_IMAGES = 3;
 function rowLabel(text: string): { label: string; images: string[] } {
   const marked = parseImageMessage(text);
   if (!marked) return { label: contextRefsPlainText(text), images: [] };
-  const parts = [contextRefsPlainText(marked.caption), ...marked.files].filter(Boolean);
+  const names = marked.files.map((file) => {
+    const voice = voiceRequestOf(text, file);
+    return voice ? voiceLength(voice.durationMs) : file;
+  });
+  const parts = [contextRefsPlainText(marked.caption), ...names].filter(Boolean);
   return { label: parts.join(' · ') || m.board_imagem(), images: marked.filenames };
 }
 

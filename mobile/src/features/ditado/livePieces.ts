@@ -14,7 +14,7 @@ export const STALL_MS = 3000;
 /** Gravação sem nenhum corte até este tamanho vai como um pedaço só. */
 export const WHOLE_PIECE_MAX_MS = 60_000;
 /** O iPhone põe os dados no byte 4096; lê-se um pouco além para achar o `data`. */
-const HEADER_READ = 8192;
+export const HEADER_READ = 8192;
 
 /** O WAV que o gravador está escrevendo. */
 export interface GrowingFile {

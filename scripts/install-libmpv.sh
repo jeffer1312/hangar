@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Garante a libmpv 2 do player de vídeo do app nativo (crates/hangar-video a carrega em tempo de execução): no Linux
-# pelo gerenciador de pacotes da distro, no macOS pelo Homebrew. Nunca falha: sem ela o app abre o vídeo no player do
-# sistema. Com terminal o sudo pergunta a senha; sem terminal (Atualizar, passo de atualização) só `sudo -n`, que
-# nunca espera ninguém. A marca ~/.hangar/native/libmpv-ok é a prova do passo de atualização e diz o que achou.
+# pelo gerenciador de pacotes da distro, no macOS pelo Homebrew (no Intel só confere). Nunca falha: sem ela o app abre
+# o vídeo no player do sistema. Com terminal o sudo pergunta a senha; sem terminal (Atualizar, passo de atualização) só
+# `sudo -n`, que nunca espera ninguém. A marca ~/.hangar/native/libmpv-ok é a prova do passo de atualização e diz o
+# que achou.
 # Uso: scripts/install-libmpv.sh             instala se faltar
 #      scripts/install-libmpv.sh --comando   só imprime o comando de instalação (sem sudo), vazio se nada falta
 # HANGAR_LIBMPV_SEM_SUDO=1: quem chama já tentou com o sudo dele (install.sh); aqui só confere e marca.
@@ -114,6 +115,9 @@ case "$(uname -s)" in
   Darwin)
     [ "$SO_COMANDO" = 1 ] && exit 0
     if mac_tem; then marca "sistema: libmpv.2.dylib"; exit 0; fi
+    # O Homebrew não tem mais pacote pronto para Intel: o mpv e as dezenas de dependências seriam compilados aqui.
+    [ "$(uname -m)" = x86_64 ] \
+      && aviso "a libmpv 2 não está instalada, e no Mac Intel o Homebrew teria de compilá-la" "brew install mpv (pode levar horas)"
     BREW=$(command -v brew 2>/dev/null || true)
     for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -z "$BREW" ] && [ -x "$b" ] && BREW=$b; done
     [ -n "$BREW" ] || aviso "a libmpv 2 não está instalada e não há Homebrew" "instale o Homebrew e rode: brew install mpv"

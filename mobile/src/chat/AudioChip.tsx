@@ -17,7 +17,10 @@ import { toast } from '../ui/Toast';
 export function useAudioClip({ uri, headers, disabled = false }: { uri: string; headers?: Record<string, string>; disabled?: boolean }) {
   const player = useAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
-  const [carregado, setCarregado] = useState(false);
+  // O endereço muda com a rota (rede local, túnel): o toque seguinte carrega pelo novo.
+  const source = JSON.stringify([uri, headers]);
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const carregado = loaded !== null;
   const voiceActive = useVoiceAudioState((state) => state.voiceActive);
   const fim = status.duration > 0 && status.currentTime >= status.duration - 0.1;
 
@@ -35,9 +38,9 @@ export function useAudioClip({ uri, headers, disabled = false }: { uri: string; 
   const alternar = () => {
     if (disabled || useVoiceAudioState.getState().voiceActive) return;
     if (status.playing) return player.pause();
-    if (!carregado) {
+    if (loaded !== source) {
       player.replace({ uri, headers });
-      setCarregado(true);
+      setLoaded(source);
     } else if (fim) {
       void player.seekTo(0);
     }
