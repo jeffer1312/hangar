@@ -34,26 +34,35 @@ Nenhum dos dois lados alcança: o estado diz isso, não fica "esperando".
 principal) na última vez em que as duas ficaram acertadas. São dois porque o destino pode gravar algo diferente do que
 recebeu (versão sem um campo novo, Windows sem permissão de execução). Cada lado se compara com o seu.
 
-| Aqui | Principal | O que acontece |
-|---|---|---|
-| igual à principal | — | só grava a base |
-| não mudou | mudou ou sumiu | traz da principal (ou remove aqui) |
-| mudou ou sumiu | não mudou | manda à principal (ou remove lá) |
-| mudou | mudou | vale a principal; o daqui vai para o backup e o estado diz qual entrada foi |
-| sem base, valores diferentes (primeira vez) | tem | vale a principal; o daqui vai para o backup e o estado diz |
-| sem base, só aqui (primeira vez) | não tem | fica aqui e vira diferença |
-| sem base, só aqui (depois da primeira vez) | não tem | é novo: manda à principal |
-| retida ou não lida, de qualquer lado | — | nada acontece e a base não muda |
+| Base | Aqui | Principal | O que acontece |
+|---|---|---|---|
+| qualquer | igual à principal | — | só grava a base |
+| tem | não mudou | mudou | traz da principal |
+| tem | mudou | não mudou | manda à principal |
+| tem | mudou | mudou | vale a principal; o daqui vai para o backup e o estado diz qual entrada foi |
+| tem | sumiu | existe | diferença: "Apagar em todas" ou "Trazer de volta" |
+| tem | existe | sumiu | diferença: "Apagar em todas" ou "Manter" |
+| não tem | não existe | existe | traz da principal |
+| não tem | existe | existe, outro valor | vale a principal; o daqui vai para o backup e o estado diz |
+| não tem | existe, na primeira vez | não existe | fica aqui e vira diferença |
+| não tem | existe, depois da primeira vez | não existe | é novo: manda à principal |
+| qualquer | retida ou não lida, de qualquer lado | — | nada acontece e a base não muda |
 
-**Retida** é a entrada que existe mas fica na máquina (endereço local, por exemplo). **Não lida** é arquivo ilegível,
-arquivo ou pasta que não existe e link quebrado. Nenhuma das duas é "sumiu": só some o que sai de um arquivo que foi lido.
+**Nada é apagado sozinho.** Sumir nunca apaga nas outras: vira diferença e espera o toque. Assim um backup velho, uma
+principal reinstalada ou uma leitura errada não levam a configuração das outras junto.
+
+**Voltar ao padrão é mudar, não apagar.** Preferência que a versão conhece e que não está no arquivo lido vale "padrão", e
+isso viaja como qualquer valor. Sem base, "padrão" conta como não existe, para uma principal nova não limpar o que a outra tem.
+
+**Um serviço é uma entrada só.** Endereço, chave, modelo e vínculo do cadastro mudam juntos, com um hash e um vencedor:
+nunca o endereço de uma máquina com a chave de outra.
+
+**Retida** é a entrada que fica na máquina: serviço em endereço local, ou chave gravada que a versão de um dos lados não
+conhece (cada lado declara as que conhece). **Não lida** é arquivo ilegível ou link quebrado. Arquivo que não existe é "não existe".
 
 **De quem é a base.** Da principal atual e do estado dela: a principal tem um `store_id` aleatório, criado junto com o
-estado, e o devolve sempre. Trocou de principal, ou ela foi reinstalada ou restaurada sem o estado: a base é descartada e
-vale a primeira vez, que nunca remove nada.
-
-**Freio de remoção.** Se uma rodada for remover mais da metade das entradas de um item (e pelo menos 3), ela para esse item
-e pergunta em Máquinas: "{n} itens sumiram da principal" — "Manter" ou "Remover aqui também".
+estado, e o devolve sempre. Trocou de principal, ou ela perdeu o estado: base e liberações aplicadas são descartadas e vale a
+primeira vez.
 
 **A escolha da principal** é um valor só, com `(stamp, origin)`, repassado entre todas as máquinas como o
 `hide-children` já faz.
@@ -62,16 +71,16 @@ e pergunta em Máquinas: "{n} itens sumiram da principal" — "Manter" ou "Remov
 
 | Item | O que leva | O que fica na máquina |
 |---|---|---|
-| `hangar_prefs` | as chaves editáveis do `runtime-config.json`, `worktrees` e `placement` | `sync`, `term_origins`, `scan_roots`, `editor`, `tts_local_cmd`, `jev_texto_cmd`, `last_session_provider`; linhas `whisper_cpp` de `transcription_providers`; grupo cujo endereço é desta máquina (loopback) |
+| `hangar_prefs` | as chaves editáveis do `runtime-config.json`, `worktrees` e `placement` | `sync`, `term_origins`, `scan_roots`, `editor`, `tts_local_cmd`, `jev_texto_cmd`, `last_session_provider`; linhas de `transcription_providers` do tipo `whisper_cpp` ou com endereço de loopback; serviço em loopback |
 | `engines` | motores e as chaves deles | motor com `base_url` de loopback |
-| `api_keys` (novo) | cadastro de chaves e vínculos | vínculo `memory_dream`, que é só de quem sonha |
+| `api_keys` (novo) | cadastro de chaves (o vínculo vai com o serviço, em `hangar_prefs`) | chave com endereço de loopback; vínculo `memory_dream`, que é só de quem sonha |
 | `hangar_settings` (novo) | padrões e opções de sessão, ocultar sessões | ordem das contas: as contas são de cada máquina e o id leva o caminho da pasta |
 | `claude_instructions` | `~/.claude/*.md` e `rules/` | `CLAUDE.local.md`; o bloco que o Hangar escreve no `CLAUDE.md` (muda com a versão) |
 
 **O que só vai com o toque:** `claude_skills`, `claude_agents`, `claude_hooks`, `claude_plugins`, `claude_mcp`, `claude_env`,
 `claude_settings`, `codex`. **Nunca:** login de conta, porta, IP, tokens, tarefas agendadas, cofre, aparência.
 
-**Um toque leva a todas, inclusive às desligadas:** a principal guarda a entrada como *liberada*, com o hash e um número.
+**Um toque leva a todas, inclusive às desligadas:** a principal guarda a entrada como *liberada*, com o hash (ou "apagar") e um número.
 Cada máquina aplica cada liberação uma vez só e guarda o número; o que for editado depois volta a ser diferença. A
 principal só entrega se o conteúdo de agora for o liberado. "Deixar assim" numa máquina vence a liberação. Não há fila.
 
@@ -92,7 +101,7 @@ principal só entrega se o conteúdo de agora for o liberado. "Deixar assim" num
 1. **Nada se perde calado:** todo valor trocado ou removido vai antes para `~/.hangar/config-sync/backups/`; conflito aparece no estado.
 2. **Sem vaivém:** aplicar o que veio da principal não conta como mudança local; a base só anda depois de gravar dos dois lados.
 3. **Corrida:** toda gravação, aqui e na principal, leva o hash esperado da entrada, conferido dentro da trava do arquivo na hora de gravar. Mudou no meio: a entrada é recusada e o ciclo decide de novo.
-4. **Falha de leitura não é remoção:** hoje o `runtime-config.json` ilegível sai como `{}` com `ok: true` (`export.rs`). Retida e não lida nunca viram "sumiu".
+4. **Só o toque apaga:** nenhum caminho automático remove nada. Hoje o `runtime-config.json` ilegível sai como `{}` com `ok: true` (`export.rs`): precisa sair como não lido.
 5. **Link continua link:** `CLAUDE.md` que aponta para `AGENTS.md`, ou para fora da pasta, não pode virar cópia solta.
 6. **Ninguém preso:** a tela obrigatória só abre com pelo menos uma máquina que possa ser escolhida, e falha ao gravar tem "Tentar de novo".
 7. **Parado custa quase nada:** sem mudança, só `stat` dos arquivos e um pedido pequeno por minuto. Skill só é relida quando um arquivo dela mudou.
@@ -117,15 +126,15 @@ Status: ready-for-agent
 - Referência: `crates/hangar-hide-children/src/lib.rs`
 
 - [ ] **Step 1: Escolha** — `Choice { main: String, stamp: i64, origin: String }` em `~/.hangar/main-machine/choice.json`, com
-  `choose`, `receive` e trava de arquivo no formato do `hangar-hide-children`. Teste: a mais nova vence, empate pela origem, a igual não regrava.
+  `choose`, `receive` e trava de arquivo no formato do `hangar-hide-children`. `main` é o identificador da máquina. Teste: a mais nova vence, empate pela origem, a igual não regrava.
 - [ ] **Step 2: Estado local** — `~/.hangar/main-machine/state.json` (0600): `receive: bool` (padrão `true`), `main` e `main_store`
   a que a base pertence, `base: BTreeMap<Entry, Agreed { here, main }>`, `held: BTreeSet<Entry>` (só daqui na primeira vez),
-  `ignored: BTreeMap<Entry, (Option<String>, Option<String>)>`, `applied: BTreeMap<Entry, u64>`; na principal, `store_id` e
-  `released: BTreeMap<Entry, Release { hash, number }>`. Ilegível é erro, nunca estado vazio.
-- [ ] **Step 3: Decidir** — `plan(local, main, state) -> Plan { take, send, remove_here, remove_there, conflicts, held, settled, paused }`, pura. Cada
-  lado chega como `Present(hash) | Absent | Retained | Unread`. Teste: uma linha por caso da tabela "Quem vence"; `store_id`
-  novo não remove nada; freio de remoção; destino que gravou diferente do recebido não gera vaivém em duas rodadas.
-- [ ] **Step 4: Diferenças** — `differences(local, main, state) -> Vec<Difference { entry, side: OnlyHere | OnlyMain | Changed, versions }>`,
+  `ignored: BTreeMap<Entry, (Option<String>, Option<String>)>`, `applied: BTreeMap<Entry, u64>` (zerado
+  junto com a base); na principal, `store_id` e `released: BTreeMap<Entry, Release { hash: Option<String>, number }>` (sem hash = apagar). Ilegível é erro, nunca estado vazio.
+- [ ] **Step 3: Decidir** — `plan(local, main, state) -> Plan { take, send, conflicts, held, gone, settled }`, pura. Cada lado chega como
+  `Present(hash) | Default | Absent | Retained | Unread`. Teste: uma linha por linha da tabela; `store_id` novo; padrão com e sem
+  base; destino que gravou diferente do recebido não gera vaivém em duas rodadas; nenhuma entrada do plano remove.
+- [ ] **Step 4: Diferenças** — `differences(local, main, state) -> Vec<Difference { entry, side: OnlyHere | OnlyMain | Changed | GoneHere | GoneMain, versions }>`,
   sem as ignoradas com o mesmo par de hashes. Teste: ignorada some, e volta quando um dos lados muda.
 - [ ] **Step 5: Commit** — `feat(main-machine): decide which side wins from the last agreed state`.
 
@@ -141,17 +150,20 @@ Status: ready-for-agent
   `crates/hangar-server/src/config_sync/{http.rs,apply_http.rs,runtime_http.rs}`
 - Modify: `packages/core/src/configSync.ts`, `desktop-native/src/app/shared_config.rs` (as outras duas cópias da lista de itens)
 
-- [ ] **Step 1: Leitura honesta** — `read_json(..).unwrap_or_else({})` do `hangar_prefs`, arquivo inexistente e link quebrado saem no
-  manifesto como não lidos, com a entrada quando houver. `worktrees` e `placement` sem arquivo saem marcados como padrão, e o ciclo
-  os trata como não lidos. A cópia manual segue igual. Teste: `runtime-config.json` corrompido não vira remoção.
-- [ ] **Step 2: Parte portável** — `portable(item, value)` separa o que fica na máquina (tabela acima), listado como retido, e `overlay(item, local, incoming)`
-  o devolve ao gravar. Grupos por endereço: `transcription_*`, `llm_*`, `llm_briefing_*`, `jev_*` principal (o endereço é `jev_endpoint`), `jev_texto_*`, `jev_aux_*`.
-  Teste: linha `whisper_cpp` local sobrevive na mesma posição; grupo com `127.0.0.1` não sai,
-  não é trocado e, ao virar local depois de ter sido da nuvem, não é removido das outras.
-- [ ] **Step 3: Cadastro de chaves** — item `api_keys`, antes de `hangar_prefs` em `ITEMS`: exporta `keys` e `bindings` sem
-  `memory_dream`. Aplicar é uma função nova em `api_keys.rs` que usa as pendências de `update`/`delete` (`updated_stt_keys`,
-  `removed_stt_keys`, `features`), porque segredo novo com o mesmo vínculo também precisa ser propagado. Grupo retido não recebe
-  propagação. Teste: segredo trocado chega ao `runtime-config` e o vínculo da transcrição continua; `memory_dream` do destino fica.
+- [ ] **Step 1: Leitura honesta** — `read_json(..).unwrap_or_else({})` do `hangar_prefs`, e link quebrado saem no manifesto
+  como não lidos, com a entrada quando houver; arquivo inexistente sai como não existe. `worktrees` e `placement` sem arquivo saem como
+  padrão. O manifesto traz também a lista de preferências que a versão conhece. A cópia manual segue igual. Teste: arquivo
+  corrompido não gera ação; HOME vazio recebe tudo da principal.
+- [ ] **Step 2: Serviços e parte portável** — `portable(item, value)` separa o que fica na máquina, listado como retido, e
+  `overlay(item, local, incoming)` o devolve ao gravar. Cada serviço é uma entrada, com os campos listados por nome: transcrição simples
+  (`transcription_base_url`, `transcription_model`, `groq_api_key`), fila `transcription_providers` (com o vínculo), organização
+  (`llm_*`), resumo (`llm_briefing_*`), Jev (`jev_endpoint` e os dele), `jev_texto_*`, `jev_aux_*`, ElevenLabs. Os nomes saem de
+  `SECRETS`, `preferences.rs` e `propagate_features`; um teste falha se um segredo ficar fora de grupo. Teste: linha local da
+  fila sobrevive na mesma posição; serviço que virou local não muda nas outras; os dois lados mudam partes diferentes e um vence inteiro.
+- [ ] **Step 3: Cadastro de chaves** — item `api_keys`, uma entrada por chave, antes de `hangar_prefs` em `ITEMS`. Aplicar é uma função
+  nova em `api_keys.rs` que usa as pendências de `update`/`delete` (`updated_stt_keys`, `removed_stt_keys`, `features`), porque segredo
+  novo com o mesmo vínculo também precisa ser propagado. Serviço retido não recebe propagação. Teste: segredo trocado chega ao
+  `runtime-config` e o vínculo da transcrição continua; `memory_dream` do destino fica; trocar para IA local numa máquina não tira o vínculo das outras.
 - [ ] **Step 4: Mesma chave, ids diferentes** — cada máquina migrou com um `ak_<aleatório>` próprio. Na primeira vez, rodar a migração
   local e casar por serviço, endereço e segredo, adotando o id da principal em `keys`, `bindings` e `api_key_id`. Teste: duas
   máquinas com as mesmas chaves não terminam com o dobro.
@@ -161,12 +173,14 @@ Status: ready-for-agent
 - [ ] **Step 6: `hangar_settings`** — `session-defaults.json`, `session-options.json` e `session-auto-hide.json`, uma entrada por chave.
   A gravação dos dois primeiros desce de `crates/hangar-server/src/session_defaults.rs` para
   `crates/hangar-runtime/src/session_defaults/store.rs`; o terceiro já tem `session_visibility/config.rs`. O servidor passa esses
-  donos ao `hangar-harness-setup` pelos `services` do `Apply`, sem dependência nova entre os crates.
+  donos ao `hangar-harness-setup` pelos `services` do `Apply`, sem dependência nova entre os crates. O valor é lido pelo tipo local
+  antes de gravar: esses arquivos recusam campo desconhecido, e gravar um impediria criar sessão. Teste com campo de versão mais nova.
 - [ ] **Step 7: Resultado por entrada** — aplicar devolve `applied | refused(code) | stale` por entrada: preferência recusada hoje vira
   aviso e o item termina como certo. O hash esperado é conferido dentro da trava de cada arquivo, a mesma de `POST /api/config`.
+  `engines.json` tem duas travas hoje (`lock_config` na cópia, `engines.lock` na tela): gravar pela função do `engines/store.rs`.
   Depois de aplicar, a entrada é relida e esse hash vai para a base.
-- [ ] **Step 8: Remoção** — `removed: { item: [chaves] }` no `manifest.json` do pacote. Aplicar faz backup e remove preferência,
-  motor, chave, regra ou entrada de pasta. Pacote sem o campo não remove nada (cópia manual continua como é).
+- [ ] **Step 8: Apagar** — `removed: { item: [chaves] }` no `manifest.json` do pacote, preenchido só por uma liberação "apagar". Faz backup
+  e remove motor, chave, regra ou entrada de pasta. Pacote sem o campo não remove nada (cópia manual continua como é).
 - [ ] **Step 9: Regras: link e bloco do Hangar** — `*.md` que é link para outro do conjunto viaja como link relativo, e cópia idêntica ao
   alvo vira link. Link para arquivo comum fora do conjunto: grava no alvo, como `claude_md_block.rs` faz. No Windows sem permissão de
   link, cópia com aviso. O trecho entre os marcadores do bloco do Hangar sai do hash e do pacote, e o do destino é mantido.
@@ -175,7 +189,7 @@ Status: ready-for-agent
   Linux mantém a que tinha.
 - [ ] **Step 11: Itens nas três listas** — `ITEMS`, `CONFIG_SYNC_ITEMS` e a do nativo, com os rótulos em `pt.json` e `en.json`. Máquina
   antiga ignora item que não conhece no manifesto; o pedido a ela só leva os itens que ela listou.
-- [ ] **Step 12: Commit** — `feat(config-sync): carry API keys and session settings, and removals`.
+- [ ] **Step 12: Commit** — `feat(config-sync): carry API keys and session settings, and confirmed removals`.
 
 ### Task 3: Servidor: escolha, ciclo e estado
 
@@ -183,7 +197,7 @@ Status: ready-for-agent
 
 **Files:**
 - Create: `crates/hangar-server/src/main_machine/{mod.rs,routes.rs,cycle.rs,snapshot.rs}`, `crates/hangar-server/tests/it/main_machine.rs`
-- Modify: `crates/hangar-server/src/{lib.rs,routes.rs,owned_routes.rs}`, `crates/hangar-server/src/config_sync/apply_http.rs`,
+- Modify: `crates/hangar-server/src/{lib.rs,routes.rs,owned_routes.rs,machine_peers/mod.rs}`, `crates/hangar-server/src/config_sync/apply_http.rs`,
   `crates/hangar-telemetry/src/events/catalog.rs`
 
 - [ ] **Step 1: Retrato barato** — `snapshot.rs` guarda os hashes dos itens automáticos e refaz só o item cujo arquivo mudou
@@ -194,7 +208,7 @@ Status: ready-for-agent
   (`{main, known}` do dono ou `{main, version}` de outra máquina); `PUT /api/main-machine/receive`;
   `GET /api/main-machine/entries?revision=` (`store_id`, versão do app, hashes e liberadas; `{same: true}` com 200 se igual, porque o
   `PeerClient` trata 304 como recusa); `POST /api/main-machine/deposit`
-  (pacote com o hash esperado de cada entrada; responde o resultado por entrada); `POST /api/main-machine/wake`.
+  (pacote só com itens automáticos e o hash esperado de cada entrada; responde o resultado por entrada); `POST /api/main-machine/wake`.
 - [ ] **Step 4: Ciclo** — uma tarefa por servidor. Na principal, repassa a escolha e acorda as outras quando a revisão muda. Nas
   outras: lê as entradas, decide pelo crate, traz por `GET /api/config-sync/bundle`, manda por `deposit`, grava a base.
   Todo item pedido leva a lista dele em `keys` (item sem lista vai inteiro), em lotes que caibam na URL. Itens automáticos só por
@@ -203,12 +217,14 @@ Status: ready-for-agent
 - [ ] **Step 5: Quando só a principal alcança a outra** — a principal que não recebe visita de uma máquina há duas voltas abre ela mesma:
   `POST /api/main-machine/turn` leva as entradas dela, a outra responde o que quer e o que manda, e a principal entrega. A decisão usa a
   mesma função do Step 4; muda só quem abre a conexão. Com `receive: false` a outra responde que não participa.
-- [ ] **Step 6: Falhas** — principal fora do ar é estado normal (espera). Token recusado, versão antiga (404 sem código) e item com erro
+- [ ] **Step 6: Identificador** — `PUT /api/peers/identificador` na principal regrava a escolha com o nome novo e carimbo novo, e repassa.
+  Escolha que aponta para um identificador que nenhuma máquina usa vale como sem escolha. Teste com a troca.
+- [ ] **Step 7: Falhas** — principal fora do ar é estado normal (espera). Token recusado, versão antiga (404 sem código) e item com erro
   têm código próprio no estado e um aviso no log por causa, sem repetir a cada volta.
-- [ ] **Step 7: Testes de integração** — dois e três servidores: mudar na principal chega; mudar na outra chega em todas; as duas
+- [ ] **Step 8: Testes de integração** — dois e três servidores: mudar na principal chega; mudar na outra chega em todas; as duas
   mudam e a principal vence com backup; principal fora e volta; principal reinstalada com o mesmo id não apaga nada;
   arquivo ilegível não apaga nada; edição no meio da aplicação não se perde; só a principal alcança a outra; troca de principal; `receive` desligado.
-- [ ] **Step 8: Commit** — `feat(main-machine): keep settings, keys and rules equal through the main machine`.
+- [ ] **Step 9: Commit** — `feat(main-machine): keep settings, keys and rules equal through the main machine`.
 
 ### Task 4: Diferenças: mostrar, sincronizar e deixar assim
 
@@ -216,20 +232,26 @@ Status: ready-for-agent
 
 **Files:**
 - Create: `crates/hangar-server/src/main_machine/differences.rs`
-- Modify: `crates/hangar-server/src/main_machine/{routes.rs,cycle.rs}`, `crates/hangar-server/tests/it/main_machine.rs`, `crates/hangar-telemetry/src/events/catalog.rs`
+- Modify: `crates/hangar-config-bundle/src/{apply.rs,install.rs}`, `crates/hangar-harness-setup/src/config_sync/export.rs`,
+  `crates/hangar-server/src/{routes.rs,owned_routes.rs}`, `crates/hangar-server/src/main_machine/{routes.rs,cycle.rs}`, `crates/hangar-server/tests/it/main_machine.rs`, `crates/hangar-telemetry/src/events/catalog.rs`
 
 - [ ] **Step 1: Medir só quando muda** — a cada 5 min, `stat` de todos os arquivos de cada skill, agente, comando e hook (sem as pastas
   pesadas que o pacote já pula), do `settings.json` e do `config.toml` do Codex. Só a entrada que mudou é relida. Do `.claude.json`, que
   o Claude regrava durante o uso, só conta `mcpServers`. Teste: editar `skills/x/scripts/y` aparece; mexer no resto do `.claude.json` não relê nada.
-- [ ] **Step 2: Sincronizar** — `POST /api/main-machine/differences/sync { entries: [{entry, keep: "here" | "main"}] }`: `here` manda à
-  principal, que libera a entrada para todas; `main` libera a que já está lá. Responde na hora; o andamento sai no estado, por entrada.
+- [ ] **Step 2: Sincronizar** — `POST /api/main-machine/differences/sync { entries: [{entry, keep: "here" | "main" | "delete"}] }`: `here` manda
+  à principal, que libera a entrada; `main` libera a que já está lá; `delete` libera o apagar em todas. Vale também para o que sumiu
+  dos itens automáticos. Responde na hora com um `id`, e o andamento por entrada e por máquina sai no `GET /api/main-machine`.
 - [ ] **Step 3: Liberadas** — o ciclo aplica cada liberação uma vez (`applied`), inclusive na máquina que estava desligada, e nunca por cima
-  de "Deixar assim". Uma entrada por pacote, com prazo pelo tamanho (`upload_timeout`) e `deposit` que responde na hora e aplica
-  depois: instalar um plugin leva minutos. Falha mostra o motivo que o `claude` deu e só tenta de novo com outro toque.
-- [ ] **Step 4: Deixar assim** — `POST /api/main-machine/differences/ignore { entries }` grava o par de hashes.
-- [ ] **Step 5: Testes** — skill só numa máquina chega à principal e à terceira; terceira desligada recebe ao voltar; ignorada volta ao mudar; versão escolhida vence nas três;
-  editar depois de liberada não é desfeito e vira diferença.
-- [ ] **Step 6: Commit** — `feat(main-machine): show what differs and send it with one tap`.
+  de "Deixar assim". Conteúdo pesado vai por rota própria, `POST /api/main-machine/heavy`, uma entrada por pacote, prazo pelo tamanho
+  (`upload_timeout`), que responde com `id` e aplica depois: instalar um plugin leva minutos. `deposit` continua síncrono.
+- [ ] **Step 4: Plugin que falhou não conta como igual** — hoje `enabledPlugins` é gravado antes de instalar e a falha vira aviso. Neste
+  caminho ele só é gravado depois da instalação, e a comparação olha também `installed_plugins.json`. A diferença continua na
+  tela com o motivo que o `claude` deu, e só outro toque tenta de novo. Teste com instalação que falha.
+- [ ] **Step 5: Deixar assim** — `POST /api/main-machine/differences/ignore { entries }` grava o par de hashes.
+- [ ] **Step 6: Testes** — skill só numa máquina chega à principal e à terceira; terceira desligada recebe ao voltar; ignorada volta ao mudar; versão escolhida vence nas três;
+  editar depois de liberada não é desfeito e vira diferença;
+  apagar em todas apaga nas três, com backup; liberação de uma principal nova não é confundida com a da antiga.
+- [ ] **Step 7: Commit** — `feat(main-machine): show what differs and send it with one tap`.
 
 ### Task 5: Núcleo dos clientes
 
@@ -245,12 +267,15 @@ Status: ready-for-agent
 - [ ] **Step 2: Gravar** — `chooseMain` grava em toda máquina própria que responde e, onde falta, liga cada uma à principal com
   `POST /api/peers`. Hoje essa chamada só existe em `mobile/src/features/machines/api.ts` (`registerPeer`, `registerBoth`) e em
   `desktop-native/src/app/machines/add.rs`: a do Expo desce para o core. Ligação que já existe não é regravada, porque trocar o
-  endereço derruba a rota do Connect.
-- [ ] **Step 3: Juntar** — etapas das três linhas e estado por máquina para a animação; diferenças de todas as máquinas numa lista só, pela entrada.
-- [ ] **Step 4: Repetir no nativo** com os mesmos casos, em `packages/core/src/mainMachine.fixtures.json` lido pelos dois.
-- [ ] **Step 5: Textos** — os do mock, em pt e en, mais os de falha: "Não deu para gravar em {machines}. Tentar de novo" e "{machine} não recebeu: {reason}"; o do freio de remoção,
-  "{n} itens sumiram da principal", "Manter" e "Remover aqui também"; o da principal inalcançável dos dois lados.
-- [ ] **Step 6: Commit** — `feat(core): decide when to ask for the main machine`.
+  endereço derruba a rota do Connect. `peerSecret` e `ownerAddress` descem junto. Máquina que entrou pelo Connect só tem credencial de aparelho, que
+  nunca vira credencial de outra máquina: ela aparece como "Falta ligar", com o botão que abre o fluxo atual de Máquinas.
+- [ ] **Step 3: Quem chegou depois** — máquina própria que responde sem a escolha, ou sem ligação com a principal, recebe as duas do app
+  sozinha, sem perguntar de novo: a que estava desligada na hora e a adicionada depois. Chamado ao abrir o app e ao adicionar máquina.
+- [ ] **Step 4: Juntar** — etapas das três linhas e estado por máquina para a animação; diferenças de todas as máquinas numa lista só, pela entrada.
+- [ ] **Step 5: Repetir no nativo** com os mesmos casos, em `packages/core/src/mainMachine.fixtures.json` lido pelos dois.
+- [ ] **Step 6: Textos** — os do mock, em pt e en, mais os de falha: "Não deu para gravar em {machines}. Tentar de novo" e "{machine} não recebeu: {reason}"; "Apagado em {machine}", "Apagar em todas",
+  "Trazer de volta" e "Manter"; "Falta ligar"; o da principal inalcançável dos dois lados.
+- [ ] **Step 7: Commit** — `feat(core): decide when to ask for the main machine`.
 
 ### Task 6: Nativo
 
@@ -270,7 +295,7 @@ Status: ready-for-agent
 - [ ] **Step 4: Demora e falha** — passados 20 s, "Continuar" libera e o resto segue sozinho. Máquina que falhou fica com aviso e motivo no lugar do ✓.
 - [ ] **Step 5: Máquinas** — selo "Principal", "Ajustes em dia", "N diferenças"; painel da diferença com o palco pequeno, "Sincronizar" e "Deixar assim";
   "Tornar principal" e "Receber ajustes da principal" no detalhe da máquina. Muitas diferenças: grupos por tipo com "Marcar todas". Versões diferentes: escolher qual vale.
-  Conflito e freio de remoção aparecem ali, com os dois botões do freio.
+  Conflito e item apagado aparecem ali, o apagado com os dois botões da tabela.
 - [ ] **Step 6: Aviso na engrenagem** — número de diferenças no botão Configurações (`topbar-settings`) e em Máquinas na navegação; com ele, o clique abre Máquinas (`Page::Servers`) em vez de Aparência.
 - [ ] **Step 7: Galeria** — estados `choose`, `selected`, `sending`, `done`, `failed`, `difference`, `many`, com dados falsos.
 - [ ] **Step 8: Folha mock × app (verificação manual)** — compila; só com o pedido do dono.
@@ -289,7 +314,7 @@ Status: ready-for-agent
 - [ ] **Step 2: Palco** — `ConnectMark` e `react-native-svg` com Reanimated; mesmas regras da Task 6 para início real, mínimo, demora, falha e movimento reduzido.
   Toque com `haptic.selection`; fim com `haptic.connected()`, que também vibra no Android.
 - [ ] **Step 3: Letra grande e tela baixa** — o palco encolhe e a lista rola; o botão fica sempre à vista.
-- [ ] **Step 4: Máquinas e aviso** — os mesmos selos, diferenças, conflitos, freio de remoção e opções; número em Configurações e na linha Máquinas pelo `badge` de `SettingsMenu`.
+- [ ] **Step 4: Máquinas e aviso** — os mesmos selos, diferenças, conflitos, apagados e opções; número em Configurações e na linha Máquinas pelo `badge` de `SettingsMenu`.
 - [ ] **Step 5: Testes** — voltar não fecha; uma máquina só não mostra; escolha feita em outro aparelho fecha a tela; falha ao gravar mostra "Tentar de novo".
 - [ ] **Step 6: Commit** — `feat(mobile): choose the main machine and see what differs`.
 
