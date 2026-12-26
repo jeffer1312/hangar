@@ -40,7 +40,7 @@ type Open = (params: Record<string, string>) => void;
 // Os botões do compositor ficam abaixo do cursor e também precisam escapar do teclado.
 const BELOW_CURSOR = 96;
 const ComposerScroll = ({ ref, ...props }: ScrollViewProps & { ref?: Ref<ScrollView> }) =>
-  <KeyboardAwareScrollView {...props} ref={ref as Ref<KeyboardAwareScrollViewRef>} bottomOffset={BELOW_CURSOR} />;
+  <KeyboardAwareScrollView {...props} ref={ref as Ref<KeyboardAwareScrollViewRef>} bottomOffset={BELOW_CURSOR} disableScrollOnKeyboardHide />;
 
 /** A aba Duelo: fazer um pedido, os duelos da lista pronta e o ranking. */
 export function RequestHome({ server }: { server: Server }) {
