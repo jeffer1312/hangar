@@ -44,7 +44,7 @@ describe('linha da fala que não virou texto', () => {
 
   it('repetindo, o aviso toma o lugar do botão', async () => {
     const container = await show({ busy: m.dictation_retrying() });
-    expect(container.textContent).toBe(`2:14${m.dictation_retrying()}`);
+    expect(container.textContent).toBe(`2:14loading${m.dictation_retrying()}`);
     expect(labelled(container, m.composer_transcrever_de_novo())).toBeUndefined();
   });
 

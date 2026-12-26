@@ -31,7 +31,7 @@ export function useHomeDictation(
   const all = usePendingDictations();
   const pending = useMemo(() => waitingDictations(all, screen), [all, screen]);
   // O que a linha mostra: os que esperam e o que está sendo repetido.
-  const voices = useMemo(() => all.items.filter((x) => x.screen === screen && !all.discarded.has(x.id)
+  const voices = useMemo(() => all.items.filter((x) => x.screen === screen && !x.recording && !all.discarded.has(x.id)
     && (x.id === retrying || !all.busy.has(x.id))), [all, screen, retrying]);
   const deleted = lastDiscarded(all, screen);
   const undo = useMemo(() => (deleted ? () => undoDiscard(deleted.id) : null), [deleted]);

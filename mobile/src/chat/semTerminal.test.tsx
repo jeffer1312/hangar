@@ -1985,7 +1985,7 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
   const roots = new Set<ReturnType<typeof createRoot>>();
   const send = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!;
   const steer = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_steer_current_text"]')!;
-  const answer = { path: '/up/sess/ditado.m4a', text: 'texto organizado', raw: 'texto cru', aviso: null as string | null };
+  const answer = { path: '/up/sess/ditado-1.m4a', text: 'texto organizado', raw: 'texto cru', aviso: null as string | null };
   const pendingTranscription = () => {
     let done!: (value: typeof answer) => void;
     let fail!: (e: Error) => void;
@@ -2057,7 +2057,7 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
     expect(realFirstInput.send).not.toHaveBeenCalled();
     expect(readDraft('s1', 'sess')?.text).toBe(before);
     await act(async () => uploaded({ path: answer.path }));
-    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith(source, 'sess', 'ditado.m4a', { limpar: true, estilo: undefined });
+    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith(source, 'sess', 'ditado-1.m4a', { limpar: true, estilo: undefined });
     expect(realFirstInput.send).not.toHaveBeenCalled();
     expect(send(container).disabled).toBe(true);
     await complete(request);
@@ -2919,18 +2919,18 @@ describe('ditado entregue à conversa de origem', () => {
     act(() => root.unmount());
   });
 
-  it('a fala de antes de um /clear vai para a conversa atual, e o "de novo" dela acha o arquivo pelo caminho guardado', async () => {
+  it('a fala de antes de um /clear sobe para a conversa atual, e o "de novo" usa essa cópia', async () => {
     sessionsState.rows = [{ serverId: 's1', name: 'sess', jsonl: '/t/clear.jsonl' }];
-    realFirstInput.upload.mockClear();
-    realFirstInput.transcribe.mockClear().mockResolvedValueOnce({ path: '/up/sess/ditado-1.m4a', text: 'antigo', raw: 'antigo', aviso: null });
+    realFirstInput.upload.mockClear().mockResolvedValueOnce({ path: '/up/sess/ditado-2.m4a' });
+    realFirstInput.transcribe.mockClear().mockResolvedValueOnce({ path: '/up/sess/ditado-2.m4a', text: 'antigo', raw: 'antigo', aviso: null });
     storage.memory.set('draft.v1.dictation:s1::sess', JSON.stringify(voiceRecord({
       status: 'failed', text: '', raw: '', issue: '502: groq', draftRevision: 1, before: '', serverPath: '/up/sess/ditado-1.m4a',
     })));
     const { container, root } = await render(createElement(Composer, props));
     expect(readDraft('s1', 'sess')?.attachments).toMatchObject([{ uri: audio.uri, voiceId: 'v1' }]);
     await act(async () => button(container, 'composer_transcrever_de_novo')!.click());
-    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith({ id: 's1' }, 'sess', '/up/sess/ditado-1.m4a', { limpar: true, estilo: undefined });
-    expect(realFirstInput.upload).not.toHaveBeenCalled();
+    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith({ id: 's1' }, 'sess', 'ditado-2.m4a', { limpar: true, estilo: undefined });
+    expect(realFirstInput.upload).toHaveBeenCalledOnce();
     expect(container.querySelector('textarea')!.value).toBe('antigo');
     act(() => root.unmount());
   });

@@ -127,6 +127,15 @@ const record = async (container: HTMLElement, name = 'voice.m4a') => {
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="record"]')!.click());
   await act(async () => h.onFinish!(new File(['audio'], name, { type: 'audio/m4a' }), 'botao', `file:///${name}`));
 };
+/** Como `record`, mas volta com a transcrição ainda no ar: quem a segura é o teste. */
+const recordHeld = async (container: HTMLElement, name = 'voice.m4a') => {
+  const calls = h.transcribe.mock.calls.length;
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="record"]')!.click());
+  await act(async () => {
+    void h.onFinish!(new File(['audio'], name, { type: 'audio/m4a' }), 'botao', `file:///${name}`);
+    await vi.waitFor(() => expect(h.transcribe.mock.calls.length).toBeGreaterThan(calls));
+  });
+};
 
 const button = (container: HTMLElement, label: string) => {
   const nodes = [...container.querySelectorAll('button')];
@@ -620,7 +629,7 @@ describe('Composer — ditado', () => {
       const usual = h.transcribe.getMockImplementation()!;
       const second = Promise.withResolvers<void>();
       h.transcribe.mockImplementationOnce(async (...args: any[]) => { args[5].onRepeat(); await second.promise; return usual(...args); });
-      await record(container);
+      await recordHeld(container);
       expect(container.textContent).toContain(m.dictation_retrying());
       expect(button(container, pill)).toBeDefined();
       expect(button(container, m.composer_transcrever_de_novo())).toBeUndefined();
@@ -702,7 +711,7 @@ describe('Composer — ditado', () => {
       const usual = h.transcribe.getMockImplementation()!;
       const second = Promise.withResolvers<void>();
       h.transcribe.mockImplementationOnce(async (...args: any[]) => { await second.promise; return usual(...args); });
-      await record(container, 'other.m4a');
+      await recordHeld(container, 'other.m4a');
       await click(container, m.comum_desfazer());
       expect(voiceId()).toBeDefined();
       await act(async () => second.resolve());
@@ -715,7 +724,7 @@ describe('Composer — ditado', () => {
       const usual = h.transcribe.getMockImplementation()!;
       const second = Promise.withResolvers<void>();
       h.transcribe.mockImplementationOnce(async (...args: any[]) => { args[5].onRepeat(); await second.promise; return usual(...args); });
-      await record(container);
+      await recordHeld(container);
       await click(container, pill);
       expect(container.textContent).not.toContain(m.dictation_retrying());
       expect(button(container, 'record')!.disabled).toBe(false);

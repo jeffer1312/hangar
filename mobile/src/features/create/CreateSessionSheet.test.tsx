@@ -436,6 +436,7 @@ describe('CreateSessionSheet Codex', () => {
     _resetNewConversationForTests();
     // O texto digitado sobrevive à remontagem da tela; entre testes ele não pode vazar.
     _resetCarriedForTests();
+    calls.save.mockClear();
   });
 
   const button = (container: HTMLElement, text: string) => {
@@ -1584,7 +1585,8 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => button(container, 'composer_gravar_audio')!.click());
     await act(async () => button(container, 'composer_parar_gravacao')!.click());
     await show('sessions');
-    await act(async () => button(container, 'home_new_conversation')!.click());
+    // A faixa da lista diz o que corre no lugar de "Nova conversa".
+    await act(async () => button(container, 'composer_transcrevendo_audio')!.click());
     expect(focus).not.toHaveBeenCalled();
     await show('sessions');
     await act(async () => transcription.resolve({ text: 'spoken-fixture' }));
