@@ -136,10 +136,8 @@ const versionOptions = () => [{ v: 'cru', label: m.composer_ditado_cru() },
 
 // Mesmo teto da transcrição no core; expirar desarma só o envio, nunca o ditado.
 const VOICE_SEND_TIMEOUT_MS = 300_000;
-// Rede boa sobe o áudio bem antes disto; na fraca, a mensagem não espera por ele.
-const VOICE_AUDIO_WAIT_MS = 1500;
 type VoiceSendIntent = { mode: 'send' | 'steer'; draft: ConversationDraft; server: Server; recipients: string;
-  generation: number; dictationId: string | null; cancelled: boolean; stopping: boolean; audioWait?: 'waiting' | 'over' };
+  generation: number; dictationId: string | null; cancelled: boolean; stopping: boolean };
 // Barra do último ditado inserido (no fim do campo). `field` é o campo logo depois da inserção e
 // `shown` a versão que está nele: como no PC, o texto ditado intacto mantém as versões à vista.
 type DictationBar = { field: string; shown: string; raw: string; applied: string; versions: Record<string, string>; serverPath: string | null };
@@ -1449,9 +1447,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setError((current) => current || m.composer_voice_starting());
       return true;
     }
-    // Antes da voz: o envio que só espera o áudio subir já não tem gravação nem transcrição.
-    if (voiceSendRef.current && !voiceSendRef.current.cancelled) return true;
     if (!voiceActive && !transcribingRef.current) return false;
+    if (voiceSendRef.current && !voiceSendRef.current.cancelled) return true;
     cancelarAuto();
     if (sendingRef.current || isSubmitting(origin.serverId, origin.name) || uploading || blockedRef.current || submissionBlocksSend || editing
       || !mountedRef.current || !activeRef.current || !navigation.isFocused()) {
@@ -1567,17 +1564,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         return;
       }
       if (voiceActive || transcribingRef.current || text !== latest.text) return;
-      // Ditado em pedaços: o áudio sobe depois do texto, e um prazo curto o deixa entrar no rascunho antes do envio.
-      if (intent.audioWait !== 'over' && intent.dictationId && dictationAudioSaving(intent.dictationId)) {
-        if (intent.audioWait) return;
-        intent.audioWait = 'waiting';
-        if (voiceSendTimerRef.current !== null) clearTimeout(voiceSendTimerRef.current);
-        voiceSendTimerRef.current = setTimeout(() => {
-          intent.audioWait = 'over';
-          chat.use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
-        }, VOICE_AUDIO_WAIT_MS);
-        return;
-      }
       // Consumir antes de chamar o envio: um segundo aviso do mesmo ditado não pode repetir.
       cancelVoiceSend(false);
       if (intent.mode === 'steer') void handleSteerText(true);
@@ -1587,7 +1573,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setDraftIssue(e instanceof Error ? e.message : m.draft_read_error());
     }
   }, [draftUpdate, text, voiceActive, waitingVoiceSend, transcript, voiceRecipients, editing, originServer,
-    origin, chat, navigation, handleSend, handleSteerText, cancelVoiceSend]);
+    origin, navigation, handleSend, handleSteerText, cancelVoiceSend]);
   // Sem terminal, pergunta pendente só tem saída pelo Parar (não há pane para mandar Esc).
   const canInterrupt = state === 'working' || (headless && state === 'awaiting_input');
   // Parar pede o campo vazio; com texto, Orientar (quando disponível) fica ao lado de Enviar.
@@ -1598,7 +1584,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const queueFeedback = queueNotice ?? queueError;
   // A edição da fila troca só o texto: anexo e ditado esperam a volta do rascunho.
   const attachBlocked = uploading || sending || gravando || editing;
-  const micBlocked = micStarting || transcribing || sending || ((!!dictation || waitingVoiceSend) && !gravando) || editing;
+  const micBlocked = micStarting || transcribing || sending || (!!dictation && !gravando) || editing;
 
   const confirmStop = useCallback(() => {
     Alert.alert(m.composer_interromper_claude(), m.composer_interromper_msg(), [

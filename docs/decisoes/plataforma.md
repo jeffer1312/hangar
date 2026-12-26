@@ -768,9 +768,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
 - **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
   organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
-  até a subida acabar. No celular, o Enviar pedido durante o ditado espera a subida por até 1,5 s e então segue
-  sem o áudio; a falha dentro desse prazo cancela o envio e guarda texto e áudio. No desktop, sessão desta máquina
-  grava direto no disco, junto com os pedaços, e o Enviar não espera: a mensagem não leva a gravação.
+  até a subida acabar. O Enviar não espera a subida: a mensagem não leva a gravação. No desktop, sessão desta
+  máquina grava direto no disco, junto com os pedaços.
   [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
 
 ### Conteúdo da conversa
@@ -3965,14 +3964,15 @@ No primeiro, o pedido pequeno da organização levou cerca de 15,6 s só para ch
 do texto (`dictation.audio_unattached`): o arquivo tomava a banda. Em rede boa a subida leva de 60 a 530 ms, e adiá-la
 não atrasa o texto. São dois ditados de um aparelho, não uma média; o ganho em rede fraca ainda não foi medido.
 
-- **1,5 s de espera no Enviar pendente:** quase três vezes a subida mais lenta medida em rede boa. Antes ela acabava
-  antes do texto e a gravação saía do rascunho com a mensagem; sem a espera, sairia sempre depois.
-- **O Enviar tocado depois do texto não espera.** A gravação que ainda sobe não entra no rascunho seguinte: fica nos
-  anexos da sessão, e o diário registra `dictation.audio_unattached`. O envio automático conta 3 s, que já cobrem a subida.
-- **O texto da mensagem nunca leva o caminho da gravação**, nos dois clientes. No celular ela é um item do rascunho, que
-  volta ao campo se o envio falhar; no desktop serve ao player e ao "de novo", com a cópia em memória até lá.
+- **O Enviar não espera a subida, pedido durante o ditado ou depois do texto.** O texto da mensagem nunca leva o caminho
+  da gravação, nos dois clientes; esperar só atrasaria a mensagem na rede fraca. A gravação que ainda sobe não entra no
+  rascunho seguinte: fica nos anexos da sessão, e o diário registra `dictation.audio_unattached`.
+- **Dois ditados seguidos no mesmo rascunho:** o áudio do primeiro, que termina de subir depois do segundo, ainda entra
+  no rascunho dos dois.
 - **Aplicar na volta à tela um ditado cuja subida ainda corre não apaga a cópia do celular:** quem a solta é a subida.
-- **Limite:** subida que falha depois de a mensagem ter sido entregue descarta a cópia do celular, como antes.
+- **Limites, que já existiam e a subida mais tardia alarga:** subida que falha depois de a mensagem ter sido entregue
+  descarta a cópia do celular; envio que falha depois disso devolve o texto sem a gravação, que fica só nos anexos da
+  sessão; app encerrado entre o texto e o fim da subida perde a gravação, e o texto fica.
 
 ## Transcrição, organização do texto e leitura são capacidades separadas
 

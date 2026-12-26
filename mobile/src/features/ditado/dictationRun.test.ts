@@ -135,6 +135,34 @@ describe('runDictation com pedaços', () => {
     expect(dictationAudioSaving('v1')).toBe(false);
   });
 
+  it.each([
+    ['termina', () => Promise.resolve({ path: '/up/sess/a.wav' })],
+    ['falha', () => Promise.reject(new Error('413: grande demais'))],
+  ])('outro ditado entra antes de o áudio do primeiro subir, e a subida %s: a gravação do primeiro fica no rascunho', async (outcome, settle) => {
+    const first = Promise.withResolvers<{ path: string }>();
+    core.upload.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ path: '/up/sess/b.wav' });
+    core.relimpar.mockResolvedValueOnce({ text: 'um', aviso: null, estilo_aplicado: 'prosa' })
+      .mockResolvedValueOnce({ text: 'dois', aviso: null, estilo_aplicado: 'prosa' });
+    draft();
+    const dictate = async (id: string) => {
+      const v = voice({ id, estilo: 'prosa', draftRevision: readDraft('s1', 'sess')!.revision });
+      writeDictation('s1', 'sess', v);
+      return runDictation(server, 's1', 'sess', v, { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ok', aviso: '' })) }, { isActive: () => true });
+    };
+    const a = await dictate('a');
+    const b = await dictate('b');
+    await b.saved;
+    expect(readDraft('s1', 'sess')).toMatchObject({ text: 'um dois', dictationId: 'b' });
+    settle().then(first.resolve, first.reject);
+    if (outcome === 'termina') {
+      await a.saved;
+      expect(readDraft('s1', 'sess')?.recordings?.map((r) => r.id).sort()).toEqual(['a', 'b']);
+    } else {
+      await expect(a.saved).rejects.toThrow('413: grande demais');
+      expect(readDictation('s1', 'sess')).toMatchObject({ id: 'a', status: 'applied', audio: { uri: localCopy } });
+    }
+  });
+
   it('subida que termina depois de o envio sair: o áudio não entra no rascunho vazio, a cópia sai e fica registrado', async () => {
     const upload = Promise.withResolvers<{ path: string }>();
     core.upload.mockReturnValueOnce(upload.promise);

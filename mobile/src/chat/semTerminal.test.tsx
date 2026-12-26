@@ -2481,63 +2481,28 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
   describe('em pedaços, com o áudio subindo depois do texto', () => {
     const localCopy = 'file:///cache/ditado.m4a';
     let upload: PromiseWithResolvers<{ path: string }>;
-    let sentRecordings: string[] | undefined;
     beforeEach(() => {
       upload = Promise.withResolvers();
-      sentRecordings = undefined;
       realFirstInput.upload.mockImplementationOnce(() => upload.promise);
       realFirstInput.relimpar.mockReset().mockResolvedValueOnce({ text: answer.text, aviso: null, estilo_aplicado: 'prosa' });
-      realFirstInput.send.mockImplementation(async () => { sentRecordings = readDraft('s1', 'sess')?.submission?.recordingIds; });
       vi.mocked(removeDraftAttachment).mockClear();
       voiceInput.styleReady = true;
       voiceInput.pieces = { result: Promise.resolve({ raw: answer.raw, aviso: '', count: 2 }), abort: () => {} };
     });
     afterEach(() => { voiceInput.styleReady = false; voiceInput.pieces = null; });
-    const sendWhileRecording = async () => {
+
+    it('Enviar pendente sai com o texto, sem esperar o áudio, e a cópia local fica até a subida terminar', async () => {
       const { container } = await start();
       await act(async () => send(container).click());
       await act(async () => { await voiceInput.finished; });
-      expect(container.querySelector('textarea')!.value).toBe(answer.text);
-      expect(realFirstInput.upload).toHaveBeenCalledTimes(1);
-      expect(realFirstInput.send).not.toHaveBeenCalled();
-      expect(send(container).disabled).toBe(true);
-      expect((button(container, 'composer_gravar_audio') as HTMLButtonElement).disabled).toBe(true);
-      return container;
-    };
-
-    it('Enviar pendente espera a subida e a gravação sai com a mensagem', async () => {
-      const container = await sendWhileRecording();
-      await act(async () => vi.advanceTimersByTimeAsync(500));
-      await act(async () => upload.resolve({ path: answer.path }));
       expect(realFirstInput.send).toHaveBeenCalledExactlyOnceWith(useServers.getState().servers.find((s) => s.id === 's1'), 'sess', answer.text);
-      expect(sentRecordings).toHaveLength(1);
+      expect(realFirstInput.upload).toHaveBeenCalledTimes(1);
       expect(container.textContent).not.toContain('composer_voice_send_cancelled');
-      await act(async () => vi.advanceTimersByTimeAsync(4000));
-      expect(realFirstInput.send).toHaveBeenCalledTimes(1);
-    });
-
-    it('subida lenta: passado o prazo a mensagem segue sem o áudio, e a cópia local fica até a subida terminar', async () => {
-      await sendWhileRecording();
-      await act(async () => vi.advanceTimersByTimeAsync(1499));
-      expect(realFirstInput.send).not.toHaveBeenCalled();
-      await act(async () => vi.advanceTimersByTimeAsync(1));
-      expect(realFirstInput.send).toHaveBeenCalledTimes(1);
-      expect(sentRecordings).toBeUndefined();
       expect(removeDraftAttachment).not.toHaveBeenCalled();
       await act(async () => upload.resolve({ path: answer.path }));
       expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith(localCopy);
+      expect(readDraft('s1', 'sess')?.recordings ?? []).toHaveLength(0);
       expect(realFirstInput.send).toHaveBeenCalledTimes(1);
-    });
-
-    it('subida que falha na espera cancela o envio e conserva texto e áudio', async () => {
-      const container = await sendWhileRecording();
-      await act(async () => upload.reject(new Error('503: cofre fora')));
-      await act(async () => vi.advanceTimersByTimeAsync(4000));
-      expect(realFirstInput.send).not.toHaveBeenCalled();
-      expect(container.textContent).toContain('503: cofre fora');
-      expect(readDraft('s1', 'sess')?.text).toBe(answer.text);
-      expect(readDictation('s1', 'sess')?.audio?.uri).toBe(localCopy);
-      expect(removeDraftAttachment).not.toHaveBeenCalled();
     });
 
     it('ditado aplicado na volta à tela, com a subida em curso, não apaga a cópia local', async () => {
