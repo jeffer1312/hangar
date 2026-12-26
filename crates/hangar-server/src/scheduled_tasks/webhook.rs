@@ -449,7 +449,11 @@ pub(super) async fn run(state: Arc<AppState>, engine: Arc<Engine>, dispatch: Dis
                 intake.stop(Some(reason));
                 // O serviço pode ter voltado sem os endereços (restauro, máquina liberada de novo).
                 intake.stale.store(true, Ordering::SeqCst);
-                std::mem::replace(&mut wait, (wait * 2).min(MAX_WAIT))
+                {
+                    let now = wait;
+                    wait = (wait * 2).min(MAX_WAIT);
+                    now
+                }
             }
         };
         tokio::select! {

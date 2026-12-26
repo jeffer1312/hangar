@@ -869,7 +869,9 @@ impl TaskPage {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Sem glob: o `test` da gpui tomaria o lugar do `#[test]`.
+    use super::{COMMIT, agent_session, ci_failed, field_name, filter_from, invalid, is_ci_failed, other, prompt_text};
+    use serde_json::{Value, json};
 
     #[test]
     fn the_ready_trigger_is_recognized_until_a_condition_changes() {
