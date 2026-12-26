@@ -489,12 +489,14 @@ async fn a_plugin_is_on_only_after_it_is_installed() {
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true, "ruim@loja": true}}));
     main.write(registry, json!({"plugins": {"bom@loja": [{}], "ruim@loja": [{}]}}));
     main.write(".claude/plugins/known_marketplaces.json", json!({"loja": {"source": {"source": "github", "repo": "dona/loja"}}}));
+    here.write(".claude/settings.json", json!({"env": {"X": "valor-do-env"}}));
+    std::fs::write(&here.ctx.claude_json, json!({"mcpServers": {"x": {"headers": {"X": "valor-do-mcp"}}}}).to_string()).unwrap();
     let claude = here.path("claude");
     let script = format!(
         r#"#!/bin/sh
 case "$2" in
 install)
-  if [ "$3" = ruim@loja ]; then echo 'sem acesso a https://dona:senha@git.example/loja' >&2; exit 1; fi
+  if [ "$3" = ruim@loja ]; then echo 'sem acesso a https://dona:senha@git.example/loja com valor-do-env e valor-do-mcp' >&2; exit 1; fi
   printf '{{"plugins":{{"%s":[{{}}]}}}}' "$3" > '{0}' ;;
 uninstall) printf '{{"plugins":{{}}}}' > '{0}' ;;
 esac
@@ -505,7 +507,7 @@ esac
     let (good, bad) = ("claude_plugins/plugin:bom@loja", "claude_plugins/plugin:ruim@loja");
     let Outcome::Refused { code, detail: Some(detail) } = tap(&here, Some(&main), bad, Some(&claude)).await else { panic!("instalou") };
     assert_eq!(code, "config_sync_plugin_failed");
-    assert!(detail.contains("sem acesso") && !detail.contains("senha"), "{detail}");
+    assert_eq!(detail, "sem acesso a https://*** com *** e ***");
     assert_eq!(hash_here(&here, bad), None, "continua como diferença");
     assert!(applied(&tap(&here, Some(&main), good, Some(&claude)).await));
     let enabled = || read_json(&here.path(".claude/settings.json")).unwrap()["enabledPlugins"].clone();

@@ -340,7 +340,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     }).collect();
     let differences: Vec<Value> = live.differences.iter().map(|found| {
         let mut row = row(&found.entry);
-        differences::describe(&mut row, &found.entry, found.kind);
+        differences::describe(&mut row, found);
         Value::Object(row)
     }).collect();
     let steps: Map<String, Value> = STEPS

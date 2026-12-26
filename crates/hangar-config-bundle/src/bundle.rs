@@ -70,11 +70,23 @@ impl Outcome {
     pub fn refused(code: &str) -> Self {
         Self::Refused { code: code.to_owned(), detail: None }
     }
-    /// A saída de um programa pode repetir a credencial do endereço que ele abriu.
-    pub fn failed(code: &str, detail: &str) -> Self {
-        let detail = hangar_core::secrets::scrub(detail).chars().take(300).collect();
-        Self::Refused { code: code.to_owned(), detail: Some(detail).filter(|detail: &String| !detail.is_empty()) }
+}
+
+/// O motivo que um programa deu, curto e sem credencial. `known`: valores que não podem aparecer, os mais longos primeiro.
+/// O corte vem por último: uma credencial cortada no meio não seria reconhecida.
+pub fn reason(text: &str, known: &[String]) -> Option<String> {
+    let mut text = text.to_owned();
+    for value in known {
+        text = text.replace(value.as_str(), "***");
     }
+    // Usuário, caminho e consulta de um endereço podem levar o token, sem nome que o denuncie.
+    let words = text.split_whitespace().map(|word| match word.split_once("://") {
+        Some((scheme, _)) => format!("{scheme}://***"),
+        None => word.to_owned(),
+    });
+    let clean = hangar_core::secrets::scrub(&words.collect::<Vec<_>>().join(" ")).into_owned();
+    let skipped = clean.chars().count().saturating_sub(300);
+    Some(clean.chars().skip(skipped).collect()).filter(|reason: &String| !reason.is_empty())
 }
 
 /// O hash de uma entrada de arquivos com e sem a permissão de execução, que o Windows não enxerga.
@@ -359,6 +371,17 @@ impl Bundle {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+    #[test]
+    fn a_reason_is_short_and_shows_no_credential_even_when_cut() {
+        let known = ["valor secreto".to_owned()];
+        let text = format!("falhou com valor secreto\nem (https://tok3n@host/tok3n?a=tok3n) CP_AUTH_TOKEN=tok3n {}", "fim ".repeat(60));
+        let found = reason(&text, &known).unwrap();
+        assert!(found.starts_with("falhou com *** em (https://*** CP_AUTH_TOKEN=*** fim"), "{found}");
+        // O corte cairia no meio da credencial.
+        let found = reason(&format!("Bearer {} {}", "tok3n".repeat(20), "x".repeat(250)), &[]).unwrap();
+        assert!(found.chars().count() <= 300 && !found.contains("tok3n"), "{found}");
+        assert_eq!(reason(" \n", &[]), None);
+    }
     #[test]
     fn empty_entries_also_count_toward_the_archive_limit() {
         let mut bundle = Bundle::default();

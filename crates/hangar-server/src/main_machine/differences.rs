@@ -2,7 +2,7 @@
 //! libera; cada máquina aplica a liberação uma vez.
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
-use hangar_main_machine::{Entry, Kind, Release, ReleaseAction, Role, Side, load_state, update_state};
+use hangar_main_machine::{Difference, Entry, Release, ReleaseAction, Role, Side, load_state, update_state};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -17,7 +17,7 @@ use super::{
 use crate::{
     config_sync::{
         apply_http::{BUSY, apply_entries},
-        bundle::{Bundle, Expected, Outcome},
+        bundle::{Bundle, Expected, Outcome, reason},
         entries::{self, Compared, can_delete},
         http::full_context,
     },
@@ -353,7 +353,7 @@ async fn follow_order(st: &Arc<AppState>, standing: &Standing, id: &str, entry: 
             Some("done") => return serde_json::from_value(reply["receipt"].clone()).map_err(|_| FAILED.into()),
             _ => {
                 let code = reply["code"].as_str().filter(|code| cycle::known_code(code)).unwrap_or(FAILED).to_owned();
-                return Err(Failure { code, detail: reply["detail"].as_str().map(str::to_owned) });
+                return Err(Failure { code, detail: reply["detail"].as_str().and_then(|text| reason(text, &[])) });
             }
         }
     }
@@ -507,10 +507,11 @@ fn released_content(entry: &str, bundle: &Bundle, remote: &Remote) -> bool {
 }
 
 /// O que cada diferença diz às telas além da entrada.
-pub(super) fn describe(row: &mut Map<String, Value>, entry: &str, kind: Kind) {
-    row.insert("kind".into(), json!(super::kind_name(kind)));
-    row.insert("can_delete".into(), json!(can_delete(entry)));
-    if let Some(name) = readable(entry) {
+pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference) {
+    row.insert("kind".into(), json!(super::kind_name(found.kind)));
+    row.insert("can_delete".into(), json!(can_delete(&found.entry)));
+    row.insert("version".into(), json!(found.here.as_ref().map(|hash| hash.chars().take(12).collect::<String>())));
+    if let Some(name) = readable(&found.entry) {
         row.entry("name").or_insert_with(|| json!(name));
     }
 }

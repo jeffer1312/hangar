@@ -628,7 +628,17 @@ async fn a_skill_of_one_machine_goes_to_the_others_only_with_a_tap() {
     b.round().await;
     assert_eq!(a.skill(), None, "nada vai sem o toque");
     let shown = difference(&b.view().await, SKILL).unwrap();
-    assert_eq!(shown, json!({"entry": SKILL, "kind": "only_here", "name": "x", "can_delete": true}));
+    let version = shown["version"].as_str().unwrap();
+    assert_eq!(version.len(), 12);
+    assert_eq!(shown, json!({"entry": SKILL, "kind": "only_here", "name": "x", "can_delete": true, "version": version}));
+    // O mesmo conteúdo em outra máquina tem a mesma versão, e outro conteúdo, outra.
+    for (text, same) in [("1", true), ("2", false)] {
+        c.teach(text);
+        c.round().await;
+        assert_eq!(difference(&c.view().await, SKILL).unwrap()["version"] == version, same);
+    }
+    std::fs::remove_dir_all(c.path(".claude/skills/x")).unwrap();
+    c.st.main_machine.remeasure();
     // A terceira está desligada na hora do toque.
     c.knows(&[("a", closed().await)]);
     assert_eq!(b.tap(SKILL, "here").await["state"], "done");
@@ -723,7 +733,7 @@ async fn a_tap_that_cannot_be_done_says_why_and_changes_nothing() {
     a.st.main_machine.remeasure();
     b.round().await;
     let model = "claude_settings/model";
-    assert_eq!(difference(&b.view().await, model).unwrap(), json!({"entry": model, "kind": "only_main", "name": "model", "can_delete": false}));
+    assert_eq!(difference(&b.view().await, model).unwrap(), json!({"entry": model, "kind": "only_main", "name": "model", "can_delete": false, "version": null}));
     assert_eq!(b.tap(model, "delete").await["code"], "config_sync_entry_unsupported");
     assert_eq!(b.tap(SKILL, "here").await["code"], "main_machine_no_difference");
     assert_eq!(std::fs::read_to_string(a.path(".claude/settings.json")).unwrap(), settings);

@@ -5,14 +5,14 @@ use std::{
     path::Path,
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use hangar_core::pycompat::truthy;
 
 use crate::{
     Services,
     apply::Apply,
-    bundle::{Error, Outcome},
+    bundle::{Error, Outcome, reason},
     files, source as export,
 };
 
@@ -82,7 +82,7 @@ impl<S: Services> Apply<S> {
                     "config_sync_marketplace_unknown",
                     json!({"marketplace":name}),
                 );
-                self.fail_plugin(&mut failed, format!("marketplace:{name}"), "config_sync_marketplace_unknown", "");
+                self.fail_plugin(&mut failed, format!("marketplace:{name}"), "config_sync_marketplace_unknown", None);
                 continue;
             };
             self.context
@@ -98,12 +98,13 @@ impl<S: Services> Apply<S> {
             if ok {
                 self.changed(item, format!("marketplace:{name}"));
             } else {
+                let detail = self.reason(&detail);
                 self.warn(
                     item,
                     "config_sync_marketplace_failed",
-                    json!({"marketplace":name,"detail":detail}),
+                    json!({"marketplace":name,"detail":detail.as_deref().unwrap_or("")}),
                 );
-                self.fail_plugin(&mut failed, format!("marketplace:{name}"), "config_sync_marketplace_failed", &detail);
+                self.fail_plugin(&mut failed, format!("marketplace:{name}"), "config_sync_marketplace_failed", detail);
             }
         }
         let enabled: BTreeMap<_, _> = data["enabledPlugins"]
@@ -128,12 +129,13 @@ impl<S: Services> Apply<S> {
             if ok {
                 self.changed(item, format!("plugin:{plugin}"));
             } else {
+                let detail = self.reason(&detail);
                 self.warn(
                     item,
                     "config_sync_plugin_failed",
-                    json!({"plugin":plugin,"detail":detail}),
+                    json!({"plugin":plugin,"detail":detail.as_deref().unwrap_or("")}),
                 );
-                self.fail_plugin(&mut failed, format!("plugin:{plugin}"), "config_sync_plugin_failed", &detail);
+                self.fail_plugin(&mut failed, format!("plugin:{plugin}"), "config_sync_plugin_failed", detail);
             }
         }
         if !checked {
@@ -146,7 +148,8 @@ impl<S: Services> Apply<S> {
             let command = ["plugin", "uninstall", "-s", "user", "--", plugin].map(str::to_owned);
             let (ok, detail) = run(std::iter::once(program.clone()).chain(command).collect()).await;
             if !ok {
-                self.fail_plugin(&mut failed, key, "config_sync_plugin_failed", &detail);
+                let detail = self.reason(&detail);
+                self.fail_plugin(&mut failed, key, "config_sync_plugin_failed", detail);
                 continue;
             }
             // Desligado, e não ausente: o espelho das contas não tira delas o que falta no principal.
@@ -163,8 +166,31 @@ impl<S: Services> Apply<S> {
         Ok(())
     }
 
-    fn fail_plugin(&mut self, failed: &mut BTreeSet<String>, key: String, code: &str, detail: &str) {
-        self.settle(&format!("claude_plugins/{key}"), Outcome::failed(code, detail));
+    fn fail_plugin(&mut self, failed: &mut BTreeSet<String>, key: String, code: &str, detail: Option<String>) {
+        self.settle(&format!("claude_plugins/{key}"), Outcome::Refused { code: code.to_owned(), detail });
         failed.insert(key);
+    }
+
+    /// O `claude` lê as variáveis e os MCP desta máquina, e pode repetir o valor deles no erro. Sem conseguir lê-los, não há
+    /// como garantir o texto.
+    fn reason(&self, text: &str) -> Option<String> {
+        let settings = export::read_json(&Path::new(&self.context.roots.claude).join("settings.json")).ok()?;
+        let claude = export::read_json(&self.context.claude_json).ok()?;
+        let mut known = Vec::new();
+        texts(&settings["env"], &mut known);
+        texts(&claude["mcpServers"], &mut known);
+        // Valor menor não é segredo, e trocá-lo estragaria o texto.
+        known.retain(|value| value.len() >= 4);
+        known.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        reason(text, &known)
+    }
+}
+
+fn texts(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Array(values) => values.iter().for_each(|value| texts(value, found)),
+        Value::Object(values) => values.values().for_each(|value| texts(value, found)),
+        _ => {}
     }
 }

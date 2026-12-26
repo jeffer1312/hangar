@@ -40,9 +40,7 @@ pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error>
         let code=if apply.result(&item)["status"]=="failed" {Some("config_sync_item_failed")}
             else if WHOLE.contains(&item.as_str()) {None} else {Some("config_sync_entry_missing")};
         if let Some(code)=code {
-            let detail=apply.result(&item)["warnings"].as_array().into_iter().flatten()
-                .find(|warning|warning["code"]==code).and_then(|warning|warning["params"]["error"].as_str()).unwrap_or("").to_owned();
-            for entry in missing {apply.settle(&entry,Outcome::failed(code,&detail));}
+            for entry in missing {apply.settle(&entry,Outcome::refused(code));}
             continue;
         }
         let context=apply.context.clone();
@@ -127,7 +125,16 @@ pub async fn run_items(mut context:Apply,requested:&[String])->Result<Apply,Erro
         if result.is_ok() {
             if *item=="claude_plugins" {
                 let env=next.services.accounts.env.clone();
-                result=next.install_plugins_with(move |args|command::run(args,env.clone(),Duration::from_secs(180))).await;
+                // A saída inteira: o `command::run` corta o texto antes de alguém tirar as credenciais dele.
+                result=next.install_plugins_with(move |args| {
+                    let env=env.clone();
+                    async move {
+                        match command::capture(args,env,Duration::from_secs(180)).await {
+                            Err(error)=>(false,error),
+                            Ok(out)=>(out.success,if out.stderr.trim().is_empty() {out.stdout} else {out.stderr}),
+                        }
+                    }
+                }).await;
             }else if *item=="codex" {
                 result=next.apply_codex_config().await;
             }
