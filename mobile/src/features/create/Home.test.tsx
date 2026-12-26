@@ -47,7 +47,7 @@ vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null
 vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => null }));
 // O botão do Assistente tem testes próprios e pergunta às máquinas; aqui só a navegação da inicial.
 vi.mock('../assistant/AssistantButton', () => ({ AssistantButton: () => null }));
-vi.mock('../sessions/SessionList', () => ({ SessionList: ({ variant }: { variant?: string }) => React.createElement('div', { 'data-list': variant }) }));
+vi.mock('../sessions/SessionList', () => ({ SessionList: () => React.createElement('div', { 'data-list': 'home' }) }));
 vi.mock('../sessions/ServerSheet', () => ({ ServerSheet: () => null }));
 vi.mock('../sessions/SessionsDrawer', () => ({
   SessionsDrawer: ({ ref, children }: { ref: React.RefObject<unknown>; children: ReactNode }) => {
