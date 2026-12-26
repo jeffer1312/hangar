@@ -1914,15 +1914,15 @@ em 150 s, porque os avisos de mudança também o acordam, além da espera de 30 
 A causa era a falta de chave. A escolha "texto e significado" estava ligada numa máquina sem chave OpenRouter vinculada (a
 tela recusa ligar sem ela, mas a escolha também vale quando chega de outra máquina do dono). Dos 56 projetos, 6 estavam vazios
 e os outros 50 seguiam pendentes, com 3.667 trechos por indexar e nenhum vetor. A cada volta `semantic::plan` remontava o
-próximo lote de cada um, 922 trechos de 529 notas relidos do disco, e só depois o laço via que não havia chave.
+próximo lote de cada um, cerca de 920 trechos de 530 notas relidos do disco, e só depois o laço via que não havia chave.
 
 Agora a chave é conferida uma vez no começo da volta e, sem ela, nenhum projeto é aberto. O vínculo no cadastro de chaves acorda
 o laço na hora; a entrada do cofre vale na volta seguinte, em até 30 s. O cofre que não responde em 1 s conta como sem chave
 naquela volta, como já contava, e é tentado de novo na próxima.
 
 Um carimbo do disco por projeto, para pular o que não mudou, foi escrito e retirado. Só o projeto completo era pulado, e aqui
-não havia nenhum com nota: a mediana sem chave ficou igual (516 e 520 ms). Com o índice completo ele baixava a volta de 70
-para 10 ms, pouco para cerca de 100 linhas e uma revisão periódica.
+não havia nenhum com nota: a mediana sem chave ficou igual (320 e 322 ms, na mesma cópia da tabela abaixo). Com o índice
+completo ele baixava uma volta já curta, pouco para cerca de 100 linhas e uma revisão periódica.
 
 Na cópia da memória, sem o `git.pending` que outra correção trata, em 20 voltas de 30 s e 7 rodadas:
 
@@ -1934,7 +1934,9 @@ Na cópia da memória, sem o `git.pending` que outra correção trata, em 20 vol
 O índice resultante (total e impressão digital por projeto) foi o mesmo nos dois códigos.
 
 Limite: sem chave, o índice que já esteve completo não é publicado de novo depois de uma exclusão, e o Sonho procura as notas
-parecidas só pelo texto. A gravação interrompida de um projeto espera o próximo acesso a ele, e não mais a volta de 30 s. A busca
+parecidas só pelo texto. A gravação interrompida de um projeto espera o próximo acesso a ele, e não mais a volta de 30 s; o aviso de
+nota ilegível, também. Com a chave antiga no cofre, o aviso de mudança que cai numa volta em que o cofre demora mais de 1 s se
+perde, e o projeto em espera depois de falha segue a espera dele. A busca
 por texto não depende do laço.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
