@@ -61,10 +61,10 @@ pub(crate) async fn transcribe(
         let base = if provider.base_url.trim().is_empty() { OPENAI_BASE } else { provider.base_url.trim() };
         format!("{}/audio/transcriptions", base.trim_end_matches('/'))
     };
+    let deadline = tokio::time::Instant::now() + timeout;
     // O ElevenLabs aceita arquivo de gigabytes.
     let parts = if provider.kind == "elevenlabs" { vec![content] } else { audio::split_wav(content, audio::CLOUD_PART_MAX) };
     // Uma por vez: três pedidos juntos viram 429 em quem atende um só, e o 429 deixa o serviço uma hora de fora.
-    let deadline = tokio::time::Instant::now() + timeout;
     let mut texts = Vec::with_capacity(parts.len());
     for part in parts {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
