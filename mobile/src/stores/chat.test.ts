@@ -2647,6 +2647,129 @@ describe('primeiro plano', () => {
     }
   });
 
+  describe('reenvio que não alcança o histórico da abertura', () => {
+    const line = (id: number | string) => ev({ id: typeof id === 'number' ? `s:${id}` : id, kind: 'assistant_msg', text: `linha ${id}` });
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const shown = (chat: ReturnType<typeof chatStore>) => chat.use.getState().events.map((e) => e.id);
+    async function opened(...ids: (number | string)[]) {
+      const requests = fetchManual();
+      const chat = chatStore('srv1', 'sess');
+      chat.retain();
+      requests[0].responder(ids.map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      const send = (id: number | string, at = `s:${id}`) => created.at(-1)!.trigger('message', JSON.stringify(line(id)), at);
+      return { requests, chat, send };
+    }
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    test('300 linhas gravadas entre o histórico e a conexão aparecem sem reabrir a conversa', async () => {
+      const { requests, chat, send } = await opened(...range(1, 400));
+      expect(created[0].url).toContain('settled=1');
+      // O servidor reenvia só as 200 últimas linhas: de 401 a 500 não chegam por aqui.
+      for (const id of range(501, 700)) send(id);
+      created[0].trigger('caught_up', '{}');
+      send(701);
+      requests[1].responder(range(301, 700).map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(range(1, 701).map((id) => `s:${id}`));
+      chat.release();
+    });
+
+    test('reenvio que alcança o histórico não relê nada', async () => {
+      const { requests, chat, send } = await opened(1, 2, 3);
+      send(2); send(3); send(4);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(1);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4']);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A4');
+      expect(created[1].url).not.toContain('settled');
+      chat.release();
+    });
+
+    test('conexão que caiu antes de provar continua devendo a releitura na seguinte', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(5);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A5');
+      expect(created[1].url).toContain('settled=1');
+      send(5);
+      created[1].trigger('caught_up', '{}');
+      requests[1].responder([2, 3, 4, 5].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5']);
+      chat.release();
+    });
+
+    test('cauda nova além do que a tela tinha troca a lista, sem nota local nem bolha da fila de sobra', async () => {
+      const { requests, chat, send } = await opened(1, 2, 'local-nota', 'queued-q');
+      send(9);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([7, 8, 9].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      chat.loadOlder();
+      expect(new URL(requests[2].url).searchParams.get('before')).toBe('s:7');
+      chat.release();
+    });
+
+    test('na troca da lista a mensagem real leva a bolha que sumiu, não a de mesmo texto que ainda espera', async () => {
+      const queued = (id: string) => ev({ id, text: 'ok' });
+      const requests = fetchManual();
+      const chat = chatStore('srv1', 'sess');
+      chat.retain();
+      requests[0].responder([line(1), queued('queued-a'), queued('queued-b')]);
+      await vi.advanceTimersByTimeAsync(0);
+      created[0].trigger('message', JSON.stringify(line(9)), 's:9');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([line(7), ev({ id: 's:8', text: 'ok' }), line(9), queued('queued-b')]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9', 'queued-b']);
+      chat.release();
+    });
+
+    test('id que o transcript repete não prova alcance; quem decide é o evento seguinte', async () => {
+      const { requests, chat, send } = await opened('held:a', 1, 2);
+      send('held:a', 's:4');
+      send(5);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(2);
+      chat.release();
+    });
+
+    test('/clear entre o histórico e a conexão mostra só a conversa nova', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send('nova:1', 'nova:1');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder(['nova:1', 'nova:2'].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['nova:1', 'nova:2']);
+      chat.release();
+    });
+
+    test('releitura que falha é repetida com espera crescente, na mesma conexão', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(4);
+      created[0].trigger('caught_up', '{}');
+      for (const wait of [3_000, 6_000, 12_000, 24_000, 30_000, 30_000]) {
+        const before = requests.length;
+        requests.at(-1)!.responder([], { status: 500 });
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(requests).toHaveLength(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(requests).toHaveLength(before + 1);
+      }
+      requests.at(-1)!.responder([1, 2, 3, 4].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4']);
+      expect(created).toHaveLength(1);
+      chat.release();
+    });
+  });
+
   test('consulta antiga não sobrescreve a geração atual', async () => {
     const pedidos = fetchManual();
     const chat = chatStore('srv1', 'sess');
