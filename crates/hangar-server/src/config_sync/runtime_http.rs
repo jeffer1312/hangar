@@ -70,6 +70,11 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
                         tracing::warn!(%error, "api_keys: falha ao reconciliar vínculos após POST /api/config");
                         return crate::http_cors::internal_error();
                     }
+                    // Voltar ao padrão só chega às outras máquinas por este registro: o arquivo só diz que o valor sumiu.
+                    if let Err(error) = super::entries::note_resets(&service.env.home, &changes, &remove) {
+                        tracing::warn!(%error, "main-machine: preferência devolvida ao padrão sem registro");
+                        return crate::http_cors::internal_error();
+                    }
                 }
                 Err(error) => {
                     // `apply_checked` pode falhar depois de gravar `runtime-config.json` (ex.: Computer Use);

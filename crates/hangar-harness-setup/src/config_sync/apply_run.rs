@@ -1,7 +1,102 @@
 //! Ordem dos itens e execução dos CLIs; o pós-aplicar recebe o relatório parcial inteiro.
-use super::{apply::Apply,bundle::{Error,ITEMS},command};
+use super::{apply::Apply,bundle::{Bundle,Error,Expected,ITEMS,Outcome},command,export};
 use serde_json::json;
-use std::time::Duration;
+use std::{collections::{BTreeMap,BTreeSet},time::Duration};
+
+/// Conferidos e gravados entrada por entrada; os outros itens, inteiros.
+const BY_ENTRY:[&str;7]=["claude_instructions","claude_skills","claude_agents","engines","api_keys","hangar_prefs","hangar_settings"];
+/// O que só vai com o toque e o motor da cópia manual grava de uma vez.
+const WHOLE:[&str;6]=["claude_hooks","claude_plugins","claude_mcp","claude_env","claude_settings","codex"];
+
+/// Aplica só as entradas de `expected`, cada uma se ainda tiver aqui o hash esperado, e deixa em `outcomes` uma
+/// resposta para todas elas. Sem o `after::run`: publicar plugin e afins é de quem chama.
+pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error> {
+    apply.expected=Some(expected.clone());
+    let items:BTreeSet<String>=expected.keys().filter_map(|entry|entry.split_once('/')).map(|(item,_)|item.to_owned()).collect();
+    let mut chosen=Vec::new();
+    for item in items {
+        let entries:Vec<&String>=expected.keys().filter(|entry|item_of(entry)==item).collect();
+        if WHOLE.contains(&item.as_str()) {
+            let context=apply.context.clone();
+            let name=item.clone();
+            let now=tokio::task::spawn_blocking(move||hashes(&context,&name)).await.map_err(|_|failed(&item))?;
+            check_whole(&mut apply,&item,&entries,now);
+        }else if !BY_ENTRY.contains(&item.as_str()) {
+            for entry in &entries {apply.settle(entry,Outcome::refused("config_sync_entry_unsupported"));}
+        }
+        if entries.iter().any(|entry|!apply.outcomes.contains_key(*entry)) {chosen.push(item);}
+    }
+    let mut apply=run_items(apply,&chosen).await?;
+    for item in chosen {
+        let missing:Vec<String>=expected.keys().filter(|entry|item_of(entry)==item&&!apply.outcomes.contains_key(*entry)).cloned().collect();
+        if missing.is_empty() {continue;}
+        let code=if apply.result(&item)["status"]=="failed" {Some("config_sync_item_failed")}
+            else if WHOLE.contains(&item.as_str()) {None} else {Some("config_sync_entry_missing")};
+        if let Some(code)=code {
+            for entry in missing {apply.settle(&entry,Outcome::refused(code));}
+            continue;
+        }
+        let context=apply.context.clone();
+        let name=item.clone();
+        let now=tokio::task::spawn_blocking(move||hashes(&context,&name)).await.map_err(|_|failed(&item))??;
+        let plain=apply.context.exec_unknown||apply.bundle.items[&item]["exec_unknown"]==true;
+        let sent=prints(&apply.bundle,&item);
+        let pick=|of:&BTreeMap<String,Print>,entry:&str|of.get(entry).map(|print|if plain {print.plain.clone()} else {print.full.clone()});
+        for entry in missing {
+            let outcome=match pick(&sent,&entry) {
+                None=>Outcome::refused("config_sync_entry_missing"),
+                received=>{
+                    let stored=pick(&now,&entry);
+                    let before=expected[&entry].clone();
+                    let replaced=before.is_some()&&before!=stored;
+                    Outcome::Applied {stored,received,replaced}
+                }
+            };
+            apply.settle(&entry,outcome);
+        }
+    }
+    Ok(apply)
+}
+
+fn item_of(entry:&str)->&str {entry.split_once('/').map_or("",|(item,_)|item)}
+fn failed(item:&str)->Error {Error::new("config_sync_failed","falha ao aplicar a configuração",json!({"item":item}))}
+
+struct Print {full:String,plain:String}
+fn prints(bundle:&Bundle,item:&str)->BTreeMap<String,Print> {
+    let Some(data)=bundle.items.get(item) else {return BTreeMap::new()};
+    data["hashes"].as_object().into_iter().flatten().filter_map(|(key,full)| {
+        let full=full.as_str()?;
+        let plain=data["entries"][key]["plain"].as_str().unwrap_or(full);
+        Some((format!("{item}/{key}"),Print {full:full.to_owned(),plain:plain.to_owned()}))
+    }).collect()
+}
+fn hashes(context:&export::Context,item:&str)->Result<BTreeMap<String,Print>,Error> {
+    let bundle=export::export(context,&[item.to_owned()],None,false)?;
+    if bundle.items.contains_key(item) {Ok(prints(&bundle,item))} else {Err(Error::new("config_sync_unreadable","item ilegível",json!({"item":item})))}
+}
+/// O item entra inteiro ou não entra: o motor dele não separa as entradas. A conferência é logo antes da gravação, sem
+/// a trava dos arquivos, porque só chega aqui o que a pessoa mandou com o toque.
+fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap<String,Print>,Error>) {
+    let refused:Vec<Option<Outcome>>=match &now {
+        Err(error)=>vec![Some(Outcome::refused(error.code));entries.len()],
+        Ok(now)=>entries.iter().map(|entry| {
+            if apply.bundle.removed.get(item).is_some_and(|keys|keys.contains(&entry[item.len()+1..])) {
+                return Some(Outcome::refused("config_sync_entry_unsupported"));
+            }
+            match now.get(*entry) {
+                Some(print)=>apply.verdict(entry,&[Some(print.full.as_str()),Some(print.plain.as_str())]),
+                None=>apply.verdict(entry,&[None]),
+            }
+        }).collect(),
+    };
+    // O script do hook e a origem do plugin vêm junto com quem os usa, sem serem pedidos.
+    let along=|entry:&str|["ref:","marketplace:"].iter().any(|prefix|entry[item.len()+1..].starts_with(prefix));
+    let extra=prints(&apply.bundle,item).keys().any(|entry|!entries.contains(&entry)&&!along(entry));
+    if !extra&&refused.iter().all(Option::is_none) {return;}
+    for (entry,refused) in entries.iter().zip(refused) {
+        apply.settle(entry,refused.unwrap_or(Outcome::refused("config_sync_item_changed")));
+    }
+}
 
 pub async fn run_items(mut context:Apply,requested:&[String])->Result<Apply,Error> {
     let chosen:Vec<_>=ITEMS.iter().copied().filter(|item|requested.iter().any(|requested|requested==item)).collect();

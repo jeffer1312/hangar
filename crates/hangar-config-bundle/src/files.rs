@@ -201,6 +201,11 @@ pub fn write_entry(
     Ok((true, link))
 }
 
+/// Tira a entrada do lugar e a guarda no backup.
+pub fn remove_entry(dest: &Path, roots: &Roots, backups: &Path) -> Result<(), Error> {
+    move_path(dest, &backup_target(dest, roots, backups)?)
+}
+
 fn optional_read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     match hangar_core::fs::read_replaced(path) {
         Ok(raw) => Ok(Some(raw)),

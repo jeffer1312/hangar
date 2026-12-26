@@ -111,6 +111,65 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) { self.0.abort(); }
 }
 
+/// Endereço que só existe nesta máquina ou na rede privada dela.
+pub fn local_host(host: &str) -> bool {
+    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            let [a, b, c, d] = ip.octets();
+            if a == 192 && b == 0 && c == 0 && matches!(d, 9 | 10) {
+                return false;
+            }
+            // A definição Python inclui endereços especiais sem alcance global.
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || a == 0
+                || a >= 240
+                || (a == 192 && b == 0 && (c == 0 || c == 2))
+                || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
+                || (a == 203 && b == 0 && c == 113)
+        }
+        Ok(std::net::IpAddr::V6(ip)) => ip
+            .to_ipv4_mapped()
+            .map(|ip| local_host(&ip.to_string()))
+            .unwrap_or_else(|| {
+                let n = u128::from(ip);
+                let inside = |network: &str, prefix: u32| {
+                    let base = u128::from(network.parse::<std::net::Ipv6Addr>().unwrap());
+                    n >> (128 - prefix) == base >> (128 - prefix)
+                };
+                if [
+                    ("2001:1::1", 128),
+                    ("2001:1::2", 128),
+                    ("2001:3::", 32),
+                    ("2001:4:112::", 48),
+                    ("2001:20::", 28),
+                    ("2001:30::", 28),
+                ]
+                .iter()
+                .any(|(net, p)| inside(net, *p))
+                {
+                    return false;
+                }
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.is_unique_local()
+                    || ip.is_unicast_link_local()
+                    || [
+                        ("64:ff9b:1::", 48),
+                        ("100::", 64),
+                        ("2001::", 23),
+                        ("2001:db8::", 32),
+                        ("2002::", 16),
+                        ("3fff::", 20),
+                    ]
+                    .iter()
+                    .any(|(net, p)| inside(net, *p))
+            }),
+        Err(_) => matches!(host, "localhost" | "localhost.localdomain"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Error, ErrorKind};

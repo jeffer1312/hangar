@@ -1,17 +1,29 @@
 //! Serviços de contas e configuração viva usados pelo motor portável.
 use super::{
-    bundle::Error,
+    apply_entries,
+    bundle::{Error, Fingerprint},
     export::{self, Context, OWNED_SETTINGS},
-    files,
+    files, portable,
 };
-use hangar_config_bundle::apply::merge;
-use serde_json::{Value, json};
+use hangar_config_bundle::{apply::merge, source::Edit};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
 pub type Apply = hangar_config_bundle::apply::Apply<Services>;
+
+/// As preferências do arquivo que o contexto aponta.
+fn runtime_of(apply: &Apply) -> Result<super::runtime::RuntimeConfig, Error> {
+    let mut runtime = apply
+        .services
+        .runtime_config
+        .clone()
+        .map_err(|message| Error::new("config_sync_runtime_invalid", message, json!({})))?;
+    runtime.path = apply.context.preferences.clone();
+    Ok(runtime)
+}
 
 pub struct Services {
     pub accounts: hangar_accounts_service::accounts::AccountService,
@@ -139,21 +151,55 @@ impl hangar_config_bundle::Services for Services {
         }
         Ok(())
     }
+    fn edit_values(&self, context: &Context, item: &str, change: Edit) -> Result<(), Error> {
+        if item != "engines" {
+            return context.owners()?.edit(item, change);
+        }
+        let mut outcome = Ok(());
+        hangar_accounts_service::engines::store::edit(&self.accounts.env, |map| {
+            outcome = change(map);
+            outcome.is_ok()
+        })
+        .map_err(|message| Error::new("config_sync_runtime_failed", message, json!({})))?;
+        outcome
+    }
+    fn accept_value(
+        &self,
+        context: &Context,
+        item: &str,
+        key: &str,
+        value: Value,
+        entries: &Map<String, Value>,
+        shared: bool,
+    ) -> Result<Value, &'static str> {
+        if shared && portable::stays(item, key, &value) {
+            return Err("config_sync_local_address");
+        }
+        if item == "engines" {
+            // O motor viaja como está gravado: campo que esta versão não conhece fica, e ela o ignora.
+            let valid = hangar_accounts_service::accounts::catalog::valid_name(key) && value.is_object();
+            return if valid || !shared { Ok(value) } else { Err("config_sync_invalid_entry") };
+        }
+        let owners = context.owners().map_err(|error| error.code)?;
+        owners.accept(item, key, &value, entries)
+    }
+    fn fingerprint(context: &Context, item: &str, name: &str) -> Result<Option<Fingerprint>, Error> {
+        export::members(context, item)?.fingerprint(context, item, name)
+    }
     fn apply_preferences(apply: &mut Apply) -> Result<(), Error> {
         use super::runtime_values::{ValueGuard, Values};
         use hangar_core::orq_codec::codec;
         let item = "hangar_prefs";
+        if apply.expected.is_some() {
+            let runtime = runtime_of(apply)?;
+            return apply_entries::preferences(apply, &runtime);
+        }
         let incoming = ValueGuard(export::uncanon(
             &apply.bundle.items[item]["prefs"],
             &apply.context.roots,
         ));
-        let path = apply.context.preferences.clone();
-        let mut runtime = apply
-            .services
-            .runtime_config
-            .clone()
-            .map_err(|message| Error::new("config_sync_runtime_invalid", message, json!({})))?;
-        runtime.path = path.clone();
+        let runtime = runtime_of(apply)?;
+        let path = runtime.path.clone();
         let current = Values(runtime.read());
         let pending: Vec<_> = incoming
             .as_object()
@@ -176,13 +222,18 @@ impl hangar_config_bundle::Services for Services {
                 files::backup_target(&path, &apply.context.roots, &apply.backups)?,
             )?;
         }
+        let mut applied = Values(Map::new());
+        let mut failed = None;
         for key in pending {
             let changes = Values(
                 [(key.clone(), codec::clone_value(&incoming[&key]))]
                     .into_iter()
                     .collect(),
             );
-            match runtime.apply_checked(&changes, &Default::default()) {
+            // Mesmo recusada pode ter sido gravada; a conferência dos vínculos relê o disco.
+            applied.insert(key.clone(), codec::clone_value(&incoming[&key]));
+            // O `api_key_id` que veio fica: a chave da fila veio com ele.
+            match runtime.apply_from_api_keys(&changes, &Default::default()) {
                 Ok(value) => {
                     codec::discard(Value::Object(value));
                     apply.changed(item, key);
@@ -193,15 +244,20 @@ impl hangar_config_bundle::Services for Services {
                     json!({"key":key,"error":error.message.chars().take(200).collect::<String>()}),
                 ),
                 Err(error) => {
-                    return Err(Error::new(
+                    failed = Some(Error::new(
                         "config_sync_runtime_failed",
                         error.message,
                         json!({}),
                     ));
+                    break;
                 }
             }
         }
-        Ok(())
+        // Vínculo que ficou para trás faria a próxima troca de chave gravar a antiga por cima do que chegou.
+        if let Some(owners) = &apply.context.owners {
+            owners.reconcile(&applied)?;
+        }
+        failed.map_or(Ok(()), Err)
     }
     async fn edit_codex(
         &self,

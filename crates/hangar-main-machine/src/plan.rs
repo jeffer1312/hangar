@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::state::{Agreed, Entry, Release, State};
 
 /// O que um lado tem numa entrada. A que não aparece em `Sides` está ausente.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Side {
     Present(String),
     /// Existe, mas é da máquina: endereço local, ou ajuste que a outra versão não conhece.

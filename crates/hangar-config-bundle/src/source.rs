@@ -2,9 +2,10 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     bundle::Error,
@@ -61,6 +62,30 @@ pub const OWN_HOOKS: &[&str] = &[
     "kimi_state_hook.py",
 ];
 
+/// Muda as entradas lidas sob a trava de quem é dono do arquivo; com erro, nada é gravado.
+pub type Edit<'a> = &'a mut dyn FnMut(&mut Map<String, Value>) -> Result<(), Error>;
+
+/// Os itens cujo arquivo é de outro crate do servidor (`api_keys` e `hangar_settings`), como `chave → valor`.
+/// Em `api_keys` a chave é o id do cadastro ou `binding/<recurso>`.
+pub trait Owners: Send + Sync {
+    fn read(&self, item: &str) -> Result<Map<String, Value>, Error>;
+    fn edit(&self, item: &str, change: Edit) -> Result<(), Error>;
+    /// O valor como esta versão o guarda, ou o código da recusa. `entries` são as que já estão no arquivo.
+    fn accept(
+        &self,
+        item: &str,
+        key: &str,
+        value: &Value,
+        entries: &Map<String, Value>,
+    ) -> Result<Value, &'static str>;
+    /// As chaves de `hangar_settings` que esta versão conhece.
+    fn known_settings(&self) -> Vec<String>;
+    /// Dá às chaves daqui o id que a mesma chave tem na outra máquina.
+    fn adopt_key_ids(&self, incoming: &Map<String, Value>) -> Result<(), Error>;
+    /// Solta os vínculos do cadastro que a mudança das preferências deixou para trás.
+    fn reconcile(&self, changes: &Map<String, Value>) -> Result<(), Error>;
+}
+
 #[derive(Clone)]
 pub struct Context {
     pub roots: Roots,
@@ -73,11 +98,17 @@ pub struct Context {
     /// para onde vão os `mcpServers` compartilhados.
     pub claude_json: PathBuf,
     pub progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    /// `None` fora do servidor: `api_keys` e `hangar_settings` falham com o motivo.
+    pub owners: Option<Arc<dyn Owners>>,
+    /// O sistema de arquivos daqui não guarda a permissão de execução.
+    pub exec_unknown: bool,
 }
 impl Context {
     pub fn new(roots: Roots) -> Self {
         Self {
             progress: None,
+            owners: None,
+            exec_unknown: cfg!(windows),
             engines: Path::new(&roots.claude).join("engines.json"),
             preferences: Path::new(&roots.claude).join("runtime-config.json"),
             worktree_home: PathBuf::from(&roots.home),
@@ -89,6 +120,23 @@ impl Context {
                 ".config/hangar-native"
             }),
             roots,
+        }
+    }
+    pub fn owners(&self) -> Result<&Arc<dyn Owners>, Error> {
+        self.owners.as_ref().ok_or_else(|| {
+            Error::new("config_sync_unavailable", "item indisponível fora do servidor", json!({}))
+        })
+    }
+    /// Os arquivos de um item `chave → valor`, para o backup.
+    pub fn value_files(&self, item: &str) -> Vec<PathBuf> {
+        let hangar = Path::new(&self.roots.home).join(".hangar");
+        match item {
+            "engines" => vec![self.engines.clone()],
+            "api_keys" => vec![hangar.join("api-keys.json")],
+            "hangar_settings" => ["session-defaults.json", "session-options.json", "session-auto-hide.json"]
+                .map(|name| hangar.join(name))
+                .to_vec(),
+            _ => Vec::new(),
         }
     }
     pub fn worktree_roots(&self) -> Roots {

@@ -182,7 +182,7 @@ async fn work(
     progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     _guard: tokio::sync::MutexGuard<'static, ()>,
 ) -> Result<Value, (StatusCode, Error)> {
-    let mut context = http::context(&state);
+    let mut context = http::full_context(&state);
     context.progress = progress;
     let stamp = format!(
         "{}-{}",
@@ -199,6 +199,8 @@ async fn work(
         backups,
         programs,
         report: Default::default(),
+        expected: None,
+        outcomes: Default::default(),
         services: super::apply::Services {
             accounts: state.accounts.clone(),
             runtime_config: super::runtime::RuntimeConfig::from_state(&state),

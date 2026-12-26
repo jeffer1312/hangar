@@ -44,22 +44,11 @@ pub fn server_env(mut process: BTreeMap<String, String>, dotenv: &Path) -> BTree
     process
 }
 
-/// `runtime_config.aplicar({"last_session_provider": …})`: o mesmo arquivo e a mesma troca atômica do
-/// Python (temporário na pasta, troca, 0600), que relê pela data do arquivo. Igual não regrava;
-/// ilegível não é sobrescrito.
+/// Pela trava das outras gravações do `runtime-config.json`: por fora dela, a abertura desfazia o ajuste gravado no
+/// meio. Ilegível não é sobrescrito.
 pub fn remember_provider(claude_base: &Path, provider: &str) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-    let path = claude_base.join("runtime-config.json");
-    let mut config = match std::fs::read(&path) {
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().filter(Value::is_object)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "runtime-config.json ilegível"))?,
-        Err(error) if error.kind() == ErrorKind::NotFound => json!({}),
-        Err(error) => return Err(error),
-    };
-    if config["last_session_provider"] == provider { return Ok(()); }
-    config["last_session_provider"] = json!(provider);
-    std::fs::create_dir_all(claude_base)?;
-    crate::runtime::queue::atomic_write(&path, &serde_json::to_vec_pretty(&config)?)
+    crate::config_sync::runtime::set_last_session_provider(&claude_base.join("runtime-config.json"), provider)
+        .map_err(|error| std::io::Error::other(error.message))
 }
 
 /// O convidado com login (`guests.json`: o Python grava os convidados, os dois gravam o dono das sessões).

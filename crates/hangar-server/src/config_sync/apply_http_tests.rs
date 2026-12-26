@@ -8,6 +8,8 @@ static TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn state(home: &std::path::Path) -> Arc<AppState> {
     let mut state = AppState::new(test_config("fixture-internal", "fixture-owner"));
     state.accounts = AccountService::new(AccountEnvironment::for_home(home));
+    state.hangar_dir = home.join(".hangar");
+    state.origins_home = home.to_path_buf();
     Arc::new(state)
 }
 

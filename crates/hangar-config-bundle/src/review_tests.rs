@@ -1,11 +1,11 @@
 use crate::{
     Services,
-    bundle::{Blob, Bundle, Error},
+    bundle::{Blob, Bundle, Error, Fingerprint},
     files,
     paths::{self, Roots},
-    source::Context,
+    source::{Context, Edit},
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, path::Path};
 
 type Apply = crate::apply::Apply<UnusedServices>;
@@ -28,6 +28,23 @@ impl Services for UnusedServices {
     }
     fn status_line_command(&self) -> Option<String> {
         None
+    }
+    fn edit_values(&self, _: &Context, _: &str, _: Edit) -> Result<(), Error> {
+        panic!("serviço de valores inesperado")
+    }
+    fn accept_value(
+        &self,
+        _: &Context,
+        _: &str,
+        _: &str,
+        _: Value,
+        _: &Map<String, Value>,
+        _: bool,
+    ) -> Result<Value, &'static str> {
+        panic!("serviço de valores inesperado")
+    }
+    fn fingerprint(_: &Context, _: &str, _: &str) -> Result<Option<Fingerprint>, Error> {
+        panic!("impresso inesperado")
     }
     async fn edit_codex(&self, _: &Context, _: &Path, _: &Value) -> Result<Vec<String>, Error> {
         panic!("serviço Codex inesperado")
@@ -55,6 +72,28 @@ fn malformed_warnings_are_discarded_before_application() {
     decoded.warn("engines", "added", json!({}));
     assert_eq!(decoded.warnings["codex"], source.warnings["codex"]);
     assert_eq!(decoded.warnings["engines"][0]["code"], "added");
+}
+
+#[test]
+fn what_to_erase_travels_only_when_asked() {
+    let mut bundle = Bundle::default();
+    bundle.items.insert("engines".into(), json!({"engines":{}}));
+    let manual = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    assert!(manual.removed.is_empty());
+    bundle.remove("api_keys/ak_1");
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    assert_eq!(decoded.removed, [("api_keys".to_owned(), ["ak_1".to_owned()].into())].into());
+    assert!(decoded.items.contains_key("api_keys"), "o item só com o que apagar também é aplicado");
+}
+
+#[test]
+fn the_plain_print_ignores_only_the_execution_permission() {
+    let files = |mode: u32, data: &[u8]| [("run.sh".to_owned(), Blob { data: data.to_vec(), mode })].into();
+    let (exec, plain) = (Fingerprint::of(&files(0o755, b"x")), Fingerprint::of(&files(0o644, b"x")));
+    assert_ne!(exec.full, plain.full);
+    assert_eq!(exec.plain, plain.plain);
+    assert_eq!(plain.plain, plain.full);
+    assert_ne!(plain.plain, Fingerprint::of(&files(0o644, b"y")).plain);
 }
 
 #[test]

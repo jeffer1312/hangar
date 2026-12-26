@@ -1,11 +1,12 @@
 //! Leitura da origem: cada item falha isoladamente e o manifesto só contém impressões digitais.
 use super::{
-    bundle::{self, Blob, Bundle, Error},
+    bundle::{self, Blob, Bundle, Error, Fingerprint},
     describe::describe,
+    entries,
     paths::{self, HEAVY_DIRS, PROGRAMS, Roots},
 };
 pub use hangar_config_bundle::source::{Context, OWNED_SETTINGS, MACHINE_MCP, ACCOUNT_SKIPPED, NATIVE_LOCAL, OWN_HOOKS, read_json, canon, uncanon, own_skills, own_hooks, never_ref, background_name};
-use hangar_config_bundle::source::{optional_names, read_names};
+use hangar_config_bundle::{rules, source::{optional_names, read_names}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -152,6 +153,7 @@ fn walk(
                             "config_sync_unreadable",
                             json!({"entry":format!("{entry}/{relative}"),"error":kind}),
                         );
+                        bundle.unread.insert(format!("{item}/{entry}"));
                     }
                 }
             }
@@ -167,21 +169,26 @@ fn walk(
     }
     Ok((files, text))
 }
-fn directory(
-    ctx: &Context,
-    item: &str,
-    bundle: &mut Bundle,
-    keep: Option<&Vec<String>>,
-) -> Result<Value, Error> {
+/// As entradas de arquivos de um item e onde cada uma está.
+pub(super) struct Members {
+    found: BTreeMap<String, PathBuf>,
+    /// Links que não levam a arquivo nenhum.
+    broken: Vec<String>,
+}
+
+pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
     let roots = &ctx.roots;
     let claude = Path::new(&roots.claude);
-    let mut entries = BTreeMap::new();
-    if item == "claude_instructions" {
+    let mut members = Members { found: BTreeMap::new(), broken: Vec::new() };
+    if item == rules::ITEM {
         for p in optional_names(claude)? {
-            if p.extension().is_some_and(|x| x == "md")
-                && p.file_name().unwrap() != "CLAUDE.local.md"
-            {
-                entries.insert(p.file_name().unwrap().to_string_lossy().into_owned(), p);
+            if p.extension().is_some_and(|x| x == "md") && p.file_name().unwrap() != rules::LOCAL {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                if p.exists() {
+                    members.found.insert(name, p);
+                } else {
+                    members.broken.push(name);
+                }
             }
         }
     }
@@ -219,32 +226,79 @@ fn directory(
                 continue;
             }
             let entry = format!("{dir}/{name}");
-            if !path.exists() {
-                bundle.warn(item, "config_sync_broken_link", json!({"entry":entry}));
-                continue;
+            if path.exists() {
+                members.found.insert(entry, path);
+            } else {
+                members.broken.push(entry);
             }
-            entries.insert(entry, path);
         }
+    }
+    Ok(members)
+}
+
+impl Members {
+    pub(super) fn names(&self) -> impl Iterator<Item = &String> {
+        self.found.keys().chain(&self.broken)
+    }
+    /// O impresso da entrada como ela conta na comparação; o que não dá para ler inteiro é erro.
+    pub(super) fn fingerprint(&self, ctx: &Context, item: &str, name: &str) -> Result<Option<Fingerprint>, Error> {
+        if self.broken.iter().any(|broken| broken == name) {
+            return Err(Error::new("config_sync_broken_link", format!("link quebrado: {name}"), json!({"entry":name})));
+        }
+        let Some(path) = self.found.get(name) else {
+            return Ok(None);
+        };
+        if item == rules::ITEM
+            && let Some(target) = rules::target_of(Path::new(&ctx.roots.home), name, path, &self.found)
+        {
+            return Ok(Some(Fingerprint::link(&target)));
+        }
+        let mut notes = Bundle::default();
+        let (files, _) = walk(path, &ctx.roots, item, name, &mut notes)?;
+        if !notes.unread.is_empty() {
+            return Err(Error::new("config_sync_unreadable", format!("entrada ilegível: {name}"), json!({"entry":name})));
+        }
+        if item == rules::ITEM && rules::is_root(name) {
+            return Ok(files.get("").and_then(rules::fingerprint));
+        }
+        Ok(Some(Fingerprint::of(&files)))
+    }
+}
+
+fn directory(
+    ctx: &Context,
+    item: &str,
+    bundle: &mut Bundle,
+    keep: Option<&Vec<String>>,
+) -> Result<Value, Error> {
+    let roots = &ctx.roots;
+    let members = members(ctx, item)?;
+    for entry in &members.broken {
+        bundle.warn(item, "config_sync_broken_link", json!({"entry":entry}));
+        bundle.unread.insert(format!("{item}/{entry}"));
     }
     bundle.warnings.entry(item).or_insert_with(|| json!([]));
     let mut data = json!({"entries":{},"hashes":{},"descriptions":{}});
-    for (name, path) in entries {
-        if keep.is_some_and(|k| !k.contains(&name)) {
+    if ctx.exec_unknown {
+        data["exec_unknown"] = json!(true);
+    }
+    for (name, path) in &members.found {
+        if keep.is_some_and(|k| !k.contains(name)) {
             continue;
         }
         ctx.emit(json!({"phase":"read","item":item,"entry":name}));
-        let (files, text) = walk(&path, roots, item, &name, bundle)?;
-        let hash = bundle::hash(&json!(
-            files
-                .iter()
-                .map(|(rel, b)| json!([rel, bundle::sha256(&b.data), b.mode & 0o111 != 0]))
-                .collect::<Vec<_>>()
-        ));
-        data["entries"][&name] = json!({"kind":if files.contains_key("") {"file"} else {"dir"},"files":files.keys().collect::<Vec<_>>(),"text":text,"hash":hash});
-        data["hashes"][&name] = json!(hash);
-        let desc = describe(&path);
+        let (files, text) = walk(path, roots, item, name, bundle)?;
+        let print = Fingerprint::of(&files);
+        data["entries"][name] = json!({"kind":if files.contains_key("") {"file"} else {"dir"},"files":files.keys().collect::<Vec<_>>(),"text":text,"hash":print.full,"plain":print.plain});
+        data["hashes"][name] = json!(print.full);
+        if item == rules::ITEM
+            && let Some(target) = rules::target_of(Path::new(&roots.home), name, path, &members.found)
+        {
+            data["entries"][name]["link"] = json!(target);
+        }
+        let desc = describe(path);
         if !desc.is_empty() {
-            data["descriptions"][&name] = json!(desc);
+            data["descriptions"][name] = json!(desc);
         }
         for (rel, blob) in files {
             bundle.files.insert(
@@ -455,12 +509,34 @@ fn export_item(
             add_refs(&mut data, references, bundle, roots);
             Ok(data)
         }
+        "api_keys" | "hangar_settings" => {
+            let mut values = Value::Object(entries::owned_values(ctx, item)?);
+            values.as_object_mut().unwrap().retain(|key, value| !super::portable::stays(item, key, value));
+            let values = canon(&pick(&values, keep, ""), roots);
+            let names: serde_json::Map<_, _> = values
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, value)| Some((key.clone(), json!(value["name"].as_str()?))))
+                .collect();
+            Ok(json!({"values":values,"hashes":bundle::hashes(&values,""),"descriptions":names}))
+        }
         "claude_env" | "claude_settings" | "engines" | "hangar_prefs" => {
+            // Antes de ler as preferências: a migração do cadastro pode regravá-las.
+            let services = match keep {
+                Some(keep) if item == "hangar_prefs" => entries::requested_services(ctx, keep)?,
+                _ => None,
+            };
             let (key, mut values) = match item {
                 "engines" => ("engines", read_json(&ctx.engines)?),
                 "hangar_prefs" => (
                     "prefs",
-                    read_json(&ctx.preferences).unwrap_or_else(|_| json!({})),
+                    read_json(&ctx.preferences).unwrap_or_else(|error| {
+                        let kind = if error.code == "config_sync_invalid_json" { "BundleError" } else { "OSError" };
+                        bundle.warn(item, "config_sync_unreadable", json!({"entry":"runtime-config.json","error":kind}));
+                        bundle.unread.insert(item.to_owned());
+                        json!({})
+                    }),
                 ),
                 "claude_env" => (
                     "env",
@@ -468,6 +544,12 @@ fn export_item(
                 ),
                 _ => ("settings", read_json(&claude.join("settings.json"))?),
             };
+            let mut extra = json!({});
+            if item == "hangar_prefs"
+                && let (Some(keep), Some(values)) = (keep, values.as_object())
+            {
+                entries::add_requested(ctx, keep, services, values, &mut extra)?;
+            }
             if let Some(values) = values.as_object_mut() {
                 values.retain(|k, _| {
                     if item == "claude_settings" {
@@ -482,6 +564,7 @@ fn export_item(
             }
             let values = canon(&pick(&values, keep, ""), roots);
             let mut data = json!({key:values,"hashes":bundle::hashes(&values,"")});
+            data.as_object_mut().unwrap().append(extra.as_object_mut().unwrap());
             if item == "hangar_prefs" && selected("worktrees") {
                 // Sem arquivo vale o padrão, que também precisa poder ser enviado.
                 let path = ctx.worktree_home.join(".hangar/worktree-settings.json");
@@ -586,6 +669,7 @@ pub fn export(
                 bundle
                     .files
                     .retain(|m, _| !m.starts_with(&format!("files/{item}/")));
+                bundle.unread.insert(item.clone());
                 bundle.warn(item,"config_sync_item_failed",json!({"item":item,"error":error.message.chars().take(300).collect::<String>()}));
             }
         }
