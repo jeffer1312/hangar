@@ -244,7 +244,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
-  - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+  - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat, rota em `formSheet` e "Enviar para" (`/share-to`), que fecha
+    com X porque a pessoa veio de outro app, usam cabeçalho local.
     Se a rolagem é filha direta da folha, o cabeçalho é um único `View collapsable={false}` logo antes dela; senão, no
     iPhone, ela cobre o cabeçalho e fica com o toque dele.
   - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
@@ -292,6 +293,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Conexão SSE do Expo nasce só em `createEventSource` (`mobile/src/net/sse.ts`), com `timeoutBeforeConnection: 0`.** O padrão do
   `react-native-sse` segura cada conexão por meio segundo. Freio de reconexão é o backoff de quem consome, nunca esse atraso.
   [Medição](#conexão-sse-do-celular-sem-meio-segundo-de-espera-26122026).
+- **O que chega pelo Compartilhar do sistema espera no campo da conversa escolhida, e nunca é enviado sozinho.** A tela `/share-to`
+  copia os arquivos para a pasta do app e deixa em `stores/sharedIntake.ts`; quem recolhe é o campo de destino. A
+  extensão do iPhone só existe no build da App Store (`HANGAR_IOS_SHARE`), e o JS roda no binário sem ela.
+  [Motivo](#compartilhar-para-o-hangar-26122026).
 - **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
   não tem servidor. O texto nunca promete uso sem limite: diz para instalar no computador e usar as assinaturas da pessoa. Conta do
   Connect sem computador mostra os passos de instalação, nunca "Esperando liberação": sem outro aparelho, não há quem libere.
@@ -2948,6 +2953,32 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   sai quando a versão usada trouxer a correção.
 - **`native-9` mantido no ajuste da pilha.** Ele não muda o contrato com o JS; quem tem o binário antigo segue recebendo OTA, sem ele.
 - **Sem prova ainda.** Em aparelho: os três. A transição presa não foi reproduzida; a causa vem do diário, do vídeo e do código.
+
+## Compartilhar para o Hangar (26/12/2026)
+
+- **Caso.** O dono procurou o Hangar na folha Compartilhar do iPhone e ele não estava: o app não recebia nada de outros apps, em nenhum
+  dos dois sistemas. O mock aprovado tem a tela "Enviar para", com o arquivo no alto, "Nova conversa" e as sessões, e a conversa abre com
+  o arquivo no campo.
+- **`expo-sharing`, que já estava no app.** A versão do SDK 57 traz a extensão do iOS, os filtros do Android e a leitura. Ela ainda é
+  marcada como experimental. Fica nossa só a troca do nome mostrado na folha, que saía "expo-sharing-extension"
+  (`plugins/withShareExtensionName.js`).
+- **Só no perfil da App Store.** A extensão grava num App Group e usa um segundo App ID (`com.hangar.mobile.expo-sharing-extension`). O IPA
+  do SideStore sai sem assinatura: o Hangar apareceria na folha e não receberia nada.
+- **O campo recolhe, a tela não escreve no rascunho.** A conversa pode já estar montada por baixo, com o rascunho em memória: gravar por
+  fora seria desfeito na primeira tecla. Na conversa aberta, a entrada só sai da espera depois de gravada no rascunho; na conversa nova ela
+  passa para o campo, que só vive em memória, e antes espera acabar um envio em andamento, que o limparia. A espera fica gravada no
+  aparelho: o destino pode não estar aberto.
+- **Link não é resolvido.** O `getResolvedSharedPayloadsAsync` abre a página de cada link, sem prazo próprio. No iOS o valor cru já é o
+  arquivo, então ele só é chamado no Android, onde o arquivo ainda precisa ser copiado.
+- **O Android mente em três pontos.** Arquivo `text/*` (csv, md) vem marcado como texto; a cópia que falhou vem com endereço de arquivo que não
+  existe; e o tamanho desconhecido vem zero, o que daria ao envio o prazo mínimo. A leitura confere o endereço, a existência e o tamanho no disco.
+- **Recentes do Android.** A tela recriada recebe de novo o pedido que a abriu, e "Enviar para" voltaria com um arquivo já entregue. O
+  `plugins/withoutStaleShare.js` descarta esse pedido antes de o `expo-sharing` ler.
+- **HEIC vira JPEG** (`expo-image-manipulator`), como a galeria do próprio app já fazia. Se a conversão falhar, vai a foto original.
+- **`native-9` mantido.** Os dois módulos nativos são carregados só quando chega um compartilhamento, o que não acontece no binário
+  antigo. Subir o runtime cortaria a OTA de quem já tem o app.
+- **Limite conhecido.** No Android, arquivo `.txt` compartilhado como `text/plain` chega sem o caminho, e a tela diz que não conseguiu ler.
+- **Sem prova ainda.** Em aparelho: tudo, nos dois sistemas.
 
 ## Demonstração e instalação para quem só tem o celular (26/12/2026)
 

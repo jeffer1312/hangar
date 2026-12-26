@@ -16537,5 +16537,22 @@
   "connect_step_sign_in_body": "On the computer: Settings › Connect.",
   "connect_step_release_body": "The computer shows this code. Check it and tap Release.",
   "connect_waiting_computer": "Waiting for the computer to show up…",
-  "connect_demo_meanwhile": "See the demo in the meantime"
+  "connect_demo_meanwhile": "See the demo in the meantime",
+  "share_in_title": "Send to",
+  "share_in_new_with_file": "New conversation with this file",
+  "share_in_new_with_files": "New conversation with these files",
+  "share_in_new_with_link": "New conversation with this link",
+  "share_in_new_with_text": "New conversation with this text",
+  "share_in_kind_image": "Image",
+  "share_in_kind_video": "Video",
+  "share_in_kind_audio": "Audio",
+  "share_in_kind_file": "File",
+  "share_in_kind_link": "Link",
+  "share_in_kind_text": "Text",
+  "share_in_read_failed": "Couldn't read what you shared. Go back to the other app and share it again.",
+  "share_in_keep_failed": "Couldn't save the file on this device. Check the free space and try again.",
+  "share_in_waiting": "Waiting in the message box of {name}",
+  "share_in_no_sessions": "No open sessions. Start a new conversation.",
+  "news_share_into_file": "Contract.pdf",
+  "news_share_into_text": "Summarize this contract for me"
 }

@@ -16537,5 +16537,22 @@
   "connect_step_sign_in_body": "No computador: Configurações › Connect.",
   "connect_step_release_body": "O computador mostra este código. Confira e toque em Liberar.",
   "connect_waiting_computer": "Esperando o computador aparecer…",
-  "connect_demo_meanwhile": "Ver a demonstração enquanto isso"
+  "connect_demo_meanwhile": "Ver a demonstração enquanto isso",
+  "share_in_title": "Enviar para",
+  "share_in_new_with_file": "Nova conversa com este arquivo",
+  "share_in_new_with_files": "Nova conversa com estes arquivos",
+  "share_in_new_with_link": "Nova conversa com este link",
+  "share_in_new_with_text": "Nova conversa com este texto",
+  "share_in_kind_image": "Imagem",
+  "share_in_kind_video": "Vídeo",
+  "share_in_kind_audio": "Áudio",
+  "share_in_kind_file": "Arquivo",
+  "share_in_kind_link": "Link",
+  "share_in_kind_text": "Texto",
+  "share_in_read_failed": "Não deu para ler o que você compartilhou. Volte ao outro app e compartilhe de novo.",
+  "share_in_keep_failed": "Não deu para guardar o arquivo no aparelho. Confira o espaço livre e tente de novo.",
+  "share_in_waiting": "Está esperando no campo de {name}",
+  "share_in_no_sessions": "Nenhuma sessão aberta. Comece uma conversa nova.",
+  "news_share_into_file": "Contrato.pdf",
+  "news_share_into_text": "Resume este contrato pra mim"
 }
