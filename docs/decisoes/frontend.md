@@ -238,7 +238,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
-  - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
+  - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
+    inicial (`SessionsDrawer` `locked`). [Motivo](#voltar-e-anexo-no-iphone-26122026).
   - Alvo de toque mínimo 44×44 pt; visual menor ganha `hitSlop`.
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
@@ -650,11 +651,9 @@ que não pode voltar; abaixo, o porquê de cada uma.
 **Interface** (auditoria de 16/10/2026):
 
 - **Voltar pela borda.** O chat desligava o arrasto de voltar do iOS para a gaveta abrir pela
-  borda, e isso quebra memória muscular (HIG, Gestos). Agora a borda de 0–20 pt é do voltar
-  (`mobile/app/_layout.tsx:92`), e a gaveta do chat fica travada fechada para o arrasto dela e abre
-  por uma faixa de 20–52 pt (`mobile/src/features/sessions/SessionsDrawer.tsx:54` e `:73`). O
-  gesture-handler fixa a faixa da gaveta colada na borda, por isso o arrasto de dentro é um `Pan`
-  próprio, com `hitSlop` de `left` negativo. No Android nada mudou.
+  borda, e isso quebra memória muscular (HIG, Gestos). A primeira correção deu 0–20 pt ao voltar e a
+  faixa seguinte à gaveta; em 26/12/2026 a gaveta saiu do arrasto do chat no iOS
+  ([motivo](#voltar-e-anexo-no-iphone-26122026)). No Android nada mudou.
 - **44 pt e símbolo, não caractere.** O voltar da atividade tinha 32×32 e um "‹" de texto; o
   LoopChip tinha 28 pt (`mobile/src/chat/LoopChip.tsx:32`).
 - **Teclado do formulário do loop.** O `KeyboardAvoidingView` do React Native, sem offset, dentro de
@@ -2923,6 +2922,30 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
   tinha duas chaves de time inteiro, que outros apps da empresa podem estar usando: não revogar para abrir vaga. Chave restrita a um app não
   aceita "Sandbox & Production": push em build de desenvolvimento pediria outra chave.
 - **Sem prova ainda.** Em aparelho: o aviso chegando pela App Store, a recusa no SideStore e o texto dela em português.
+
+## Voltar e anexo no iPhone (26/12/2026)
+
+Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de voltar pelo conteúdo) e o diário das máquinas.
+
+- **O arrasto abria a gaveta em vez de voltar.** A borda de 0–20 pt era do voltar e a faixa de 20–40 pt abria a gaveta: o mesmo
+  movimento, a milímetros de distância, fazia duas coisas. O `Pan` da gaveta também ganhava do voltar do iOS 26, que começa em
+  qualquer ponto da tela. Alargar a faixa do voltar só empurraria a gaveta para dentro do conteúdo, então ela saiu do arrasto do
+  chat; na tela inicial o arrasto e o botão continuam. Arrasto torto que a lista entende como rolagem segue a regra do iOS.
+- **O anexo caía ao sair do app.** O envio usava a sessão de rede de primeiro plano, que o iOS corta: o app saiu da frente às
+  14:06:54 e o envio falhou às 14:06:57. Agora é `sessionType: 'background'`, padrão do `expo-file-system`. A mensagem só parte
+  quando o app volta, porque quem a envia é o JS. No Android a opção não muda nada. Três consequências, tratadas no mesmo PR: arquivo
+  que não existe fecha o app nessa sessão (conferido antes); sem rede ela espera em vez de falhar, e o prazo corrido venceria na volta
+  ao app, então quem desiste são 30 s sem progresso de nenhum envio, com o app na frente; e a espera dos quadros do vídeo ganha mais
+  um minuto quando volta com o prazo vencido. Fica de fora: se o iOS encerrar o app no meio, o arquivo sobe de novo ao reabrir a conversa.
+- **As conversas abriam escondidas.** O diário registrou `chat.opened` a cada toque, com a lista parada na tela: o JS navegava e a
+  pilha nativa não. O `react-native-screens` adia a troca enquanto o UIKit diz que há transição e só tenta de novo quando ela
+  avisa que acabou ([#4503](https://github.com/software-mansion/react-native-screens/issues/4503), aberta; o trecho é igual na
+  4.31.0). O app tinha ido para o fundo cerca de 1 s depois de um voltar. O `mobile/scripts/patch-react-native-screens.cjs` confere
+  a transição a cada 100 ms enquanto há troca adiada e, parada além do prazo com o app na frente e sem dedo na tela, troca as telas
+  sem animação. A ideia é a do PR [#5532](https://github.com/software-mansion/react-native-screens/pull/5532), que ainda não entrou:
+  sai quando a versão usada trouxer a correção.
+- **`native-9` mantido no ajuste da pilha.** Ele não muda o contrato com o JS; quem tem o binário antigo segue recebendo OTA, sem ele.
+- **Sem prova ainda.** Em aparelho: os três. A transição presa não foi reproduzida; a causa vem do diário, do vídeo e do código.
 
 ## Demonstração e instalação para quem só tem o celular (26/12/2026)
 
