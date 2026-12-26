@@ -1331,7 +1331,7 @@ mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
     use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, existing_group, full_grants,
         global_groups, group_hide_targets, group_show_targets, header_tag, id_slot, identity_settled, memo, pair_header_label, qualified, seal_text, split_code};
-    use crate::api::dto::{OutsideMark, PairExternal, PairExternalEntry, PairResult};
+    use crate::api::dto::{OutsideMark, PairExternalEntry, PairResult};
     use serde_json::Value;
     use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
 
@@ -1538,7 +1538,7 @@ mod tests {
 
     #[test]
     fn external_peer_row_follows_its_group() {
-        let x = [SessionInfo { pair_external: Some(PairExternal { alias: "pc-ana".into(), owner: "pc-ana".into(), session: "Y".into() }),
+        let x = [SessionInfo { pair_externals: Some(vec![ext("pc-ana", "pc-ana", "Y", "view", false)]),
             ..s("X", Some("g"), &["pc-ana::Y"]) }];
         let rows = cluster(&[on("h", &x)], &HashMap::new()).remove(0);
         assert!(matches!(rows.last(), Some(ListRow::External { gid, own, pair, .. }) if pair.session == "Y" && gid == "g" && *own == "h"));

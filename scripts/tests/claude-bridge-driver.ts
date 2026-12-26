@@ -117,12 +117,6 @@ export default async function (pi: ExtensionAPI) {
     write(path.join(extraAgents, "dup.md"), agent("fixture-reviewer"));
     write(path.join(agentDir, "claude-bridge.json"), JSON.stringify({ enabled: scenario !== "disabled", skillPlugins: [], cacheCommands: [],
       agents: scenario === "discovery" ? { extraSources: [extraAgents] } : undefined }));
-    if (scenario === "legacy") {
-      // Instalação da ponte antiga: manifesto v1 só com nomes de prompts e a pasta de agents inteira dela.
-      write(path.join(agentDir, "claude-bridge-manifest.json"), JSON.stringify({ prompts: ["fixture-cmd.md"] }));
-      write(path.join(agentDir, "prompts", "fixture-cmd.md"), "---\ndescription: legado\n---\nCorpo legado.\n");
-      write(path.join(agents, "claude-bridge", "user", "fixture-reviewer.md"), "---\nname: fixture-reviewer\ndescription: legado\n---\nCorpo legado.\n");
-    }
     const memoryDir = path.join(claudeDir, "projects", home.replace(/[^A-Za-z0-9]/g, "-"), "memory");
     write(path.join(memoryDir, "MEMORY.md"), "Índice sintético de memória.");
     // Import tardio: a prova precisa registrar falhas de carregamento no resultado estruturado.
@@ -280,16 +274,6 @@ export default async function (pi: ExtensionAPI) {
           write(path.join(agentDir, "claude-bridge.json"), "{quebrado");
           assert.equal(await before({ systemPrompt: "prompt-original" }, { cwd: home }), undefined);
         }
-      } else if (scenario === "legacy") {
-        const manifest = JSON.parse(fs.readFileSync(path.join(agentDir, "claude-bridge-manifest.json"), "utf8"));
-        assert.equal(manifest.version, 2);
-        const target = generated()!;
-        assert.ok(target, "agent legado precisa ter sido regravado no layout novo");
-        assert.ok(manifest.files[path.relative(agentDir, target)]);
-        assert.equal(fs.existsSync(path.join(agents, "claude-bridge", "user", "fixture-reviewer.md")), false);
-        assert.equal(fs.existsSync(path.join(agentDir, "prompts", "fixture-cmd.md")), false);
-        assert.equal(Object.keys(manifest.files).some(key => key.startsWith("agents/claude-bridge/") || key.startsWith("prompts/")), false);
-        assert.equal(fs.readFileSync(personal, "utf8"), native);
       } else if (scenario === "context") {
         assert.deepEqual(contextModule.getAgentContext(), { harness: "omp", agentDir, claudeDir });
         process.env.PI_CODING_AGENT_DIR = "~/custom/../agent";

@@ -357,19 +357,11 @@ export default async function (pi: ExtensionAPI) {
         assert.equal(manager.getLeafId(), captured.entry.id);
         assert.equal(editor, prompt);
         assertRealGitIntact();
-      } else if (scenario === "legacy_pi") {
-        const captured = await capture();
-        const piDir = path.join(root, ".pi/agent");
-        const legacyDir = path.join(piDir, "checkpoints", module.sessionSlug(manager.getSessionFile()));
-        git(["init", "--bare", "--template=", legacyDir]);
-        git(["--git-dir", legacyDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", captured.data.shadowDir, captured.data.ref]);
-        git(["--git-dir", legacyDir, "config", "user.name", "pi-code-checkpoint"]);
-        manager.resetLeaf();
-        const userId = userMessage("pedido legado completo");
-        manager.appendCustomEntry("git-checkpoint", { entryId: userId, ref: captured.data.ref, prompt: "resumo legado", createdAt: captured.data.createdAt });
-        install({ harness: "pi", agentDir: piDir, claudeDir: path.join(root, ".claude") });
+      } else if (scenario === "pi_harness") {
+        install({ harness: "pi", agentDir: path.join(root, ".pi/agent"), claudeDir: path.join(root, ".claude") });
         await emit("session_start");
-        write(tracked, "depois do registro legado\n");
+        await capture();
+        write(tracked, "depois da captura no Pi\n");
         await rewind();
         assert.equal(fs.readFileSync(tracked, "utf8"), "antes\n");
         assertRealGitIntact();

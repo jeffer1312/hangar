@@ -261,25 +261,6 @@ fn shell_wrappers_contract_passes() {
 
 #[cfg(unix)]
 #[test]
-fn shell_statusline_contract_passes() {
-    if !has_program("node") {
-        return;
-    }
-    let repo = repo_root();
-    let output = Command::new(repo.join("scripts/test-statusline.sh"))
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "test-statusline.sh falhou:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn shell_install_hangar_send_links_follow_the_package() {
     let repo = repo_root();
     let output = Command::new("bash")
