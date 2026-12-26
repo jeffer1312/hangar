@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -20,9 +20,6 @@ use crate::Error;
 
 const MAX_BLOB_BYTES: usize = 128 * 1024;
 const PENDING: &str = "git.pending";
-const MAIN: &str = "refs/heads/main";
-/// Posições do reflog conferidas: uma queda só alcança os últimos segundos de gravação.
-const REFLOG_DEPTH: usize = 64;
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
 const GITIGNORE: &str = "\
@@ -40,10 +37,14 @@ enum PendingOp {
 }
 
 /// Uma recuperação que falhou: a mesma operação pendente só é tentada de novo depois de `wait`.
+#[derive(Clone)]
 pub(super) struct Retry {
-    pending: FileStamp,
-    at: Instant,
+    /// Nenhum quando nem os dados do arquivo puderam ser lidos.
+    pending: Option<FileStamp>,
+    pub(super) at: Instant,
     pub(super) wait: Duration,
+    /// O motivo como foi ao diário.
+    pub(super) cause: String,
 }
 
 /// Pelo caminho da operação pendente. Toda leitura da memória passa pela recuperação, com a trava.
@@ -54,38 +55,51 @@ pub(super) fn retries() -> MutexGuard<'static, HashMap<PathBuf, Retry>> {
 
 /// Conclui uma operação interrompida entre a gravação do working tree e a atualização da ref Git.
 pub(crate) fn recover(store: &Store) -> Result<(), Error> {
-    let path = pending_path(&store.root)?;
-    if !path.try_exists()? {
-        return Ok(());
-    }
-    let pending = FileStamp::of(&fs::metadata(&path)?);
-    let last = retries()
-        .get(&path)
-        .filter(|retry| retry.pending == pending)
-        .map(|retry| (retry.at, retry.wait));
-    if last.is_some_and(|(at, wait)| at.elapsed() < wait) {
+    let path = store.root.join(RUNTIME_DIR).join(PENDING);
+    let pending = match fs::symlink_metadata(&path) {
+        Ok(meta) => Some(FileStamp::of(&meta)),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            retries().remove(&path);
+            return Ok(());
+        }
+        Err(_) => None,
+    };
+    // Trocada a operação pendente, a falha anterior não diz nada sobre esta.
+    let last = retries().get(&path).filter(|retry| retry.pending == pending).cloned();
+    if last.as_ref().is_some_and(|retry| retry.at.elapsed() < retry.wait) {
         return Err(Error::Unavailable);
     }
-    if let Err(error) = resume(store, &path) {
-        let wait = last.map_or(RETRY_FIRST, |(_, wait)| (wait * 2).min(RETRY_MAX));
-        retries().insert(path, Retry { pending, at: Instant::now(), wait });
-        if last.is_none() {
-            tracing::warn!(
-                code = "memory_git_recover_failed",
-                project = store.project_id().unwrap_or_default(),
-                retry_secs = wait.as_secs(),
-                "a gravação interrompida não pôde ser concluída; a memória do projeto fica indisponível até uma tentativa dar certo"
-            );
-        }
-        return Err(error);
+    let Err(error) = resume(store) else {
+        retries().remove(&path);
+        return Ok(());
+    };
+    let cause = cause(&error);
+    let wait = last.as_ref().map_or(RETRY_FIRST, |retry| (retry.wait * 2).min(RETRY_MAX));
+    if last.is_none_or(|retry| retry.cause != cause) {
+        tracing::warn!(
+            code = "memory_git_recover_failed",
+            project = store.project_id().unwrap_or_default(),
+            %cause,
+            retry_secs = wait.as_secs(),
+            "a gravação interrompida não pôde ser concluída; a memória do projeto fica indisponível até uma tentativa dar certo"
+        );
     }
-    retries().remove(&path);
-    Ok(())
+    retries().insert(path, Retry { pending, at: Instant::now(), wait, cause });
+    Err(Error::Unavailable)
 }
 
-fn resume(store: &Store, path: &Path) -> Result<(), Error> {
-    let pending: PendingOp =
-        serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Unavailable)?;
+/// O motivo para o diário, sem credencial.
+fn cause(error: &io::Error) -> String {
+    scrub(error.to_string().trim()).chars().take(400).collect()
+}
+
+fn resume(store: &Store) -> io::Result<()> {
+    let path = pending_path(&store.root)?;
+    // A mensagem do serde citaria o texto da nota.
+    let pending: PendingOp = serde_json::from_slice(&fs::read(&path)?).map_err(|err| {
+        io::Error::other(format!("{PENDING} ilegível: {:?} na posição {}", err.classify(), err.column()))
+    })?;
+    check_head(&store.root)?;
     match &pending {
         PendingOp::Write { note, .. } => {
             clear_stale_git_locks(
@@ -94,7 +108,7 @@ fn resume(store: &Store, path: &Path) -> Result<(), Error> {
             )?;
         }
         PendingOp::WriteBatch { notes, .. } => {
-            clear_stale_git_locks(&store.root, MAIN)?;
+            clear_stale_git_locks(&store.root, "refs/heads/main")?;
             for note in notes {
                 clear_stale_git_locks(
                     &store.root,
@@ -112,7 +126,7 @@ fn resume(store: &Store, path: &Path) -> Result<(), Error> {
             )?;
         }
         PendingOp::UndoBatch { items, .. } => {
-            clear_stale_git_locks(&store.root, MAIN)?;
+            clear_stale_git_locks(&store.root, "refs/heads/main")?;
             for (id, revision) in items {
                 clear_stale_git_locks(
                     &store.root,
@@ -121,7 +135,6 @@ fn resume(store: &Store, path: &Path) -> Result<(), Error> {
             }
         }
     }
-    repair(store)?;
     match pending {
         PendingOp::Write { note, is_create } => {
             let indexes = store.build_indexes(Some(&note), None)?;
@@ -148,153 +161,33 @@ fn resume(store: &Store, path: &Path) -> Result<(), Error> {
             apply_undo_batch(&store.root, &batch, &items, &indexes)?;
         }
     }
-    fs::remove_file(path)?;
-    Ok(())
+    fs::remove_file(&path)
 }
 
-/// Com o último commit ilegível depois de uma queda, volta ao último íntegro do reflog e grava sobre ele
-/// o que está no disco: as notas são a verdade, e o Git só as acompanha.
-fn repair(store: &Store) -> Result<(), Error> {
-    let root = &store.root;
-    match read_ref(root, MAIN) {
-        // Repositório ainda sem commit.
-        Ok(None) => return Ok(()),
-        Ok(Some(sha)) if probe(root, &["ls-tree", "-r", &sha])? => return Ok(()),
-        Ok(Some(_)) | Err(_) => {}
+/// Sem o último commit, a operação só falharia no fim, depois de reler as notas e regravar os catálogos.
+/// O histórico quebrado é reparado à mão: refeito sozinho, poderia perder ou reviver uma versão.
+fn check_head(root: &Path) -> io::Result<()> {
+    // Sem a ref, o repositório ainda não tem commit.
+    if matches!(read_ref(root, "refs/heads/main"), Ok(None)) {
+        return Ok(());
     }
-    let git_dir = root.join(".git");
-    let objects = remove_empty_objects(&git_dir)?;
-    let base = last_intact(root)?;
-    // O índice antigo aponta para objetos perdidos, e o `add` não regrava arquivo que ele dá por igual.
-    run(root, &["read-tree", &base])?;
-    run(root, &["add", "-u"])?;
-    let notes: String = store
-        .active_ids()?
-        .iter()
-        .map(|id| format!("{id}.md"))
-        .filter(|name| fs::symlink_metadata(root.join(name)).is_ok_and(|meta| meta.is_file()))
-        .map(|name| name + "\n")
-        .collect();
-    if !notes.is_empty() {
-        run_with_stdin(root, &["add", "--pathspec-from-file=-"], notes.as_bytes())?;
+    run(root, &["cat-file", "-e", "HEAD^{tree}"]).map(drop)
+}
+
+/// Registra a operação, aplica e tira o registro. Se ela falha no meio, o registro fica para a recuperação.
+fn publish(root: &Path, op: &PendingOp, apply: impl FnOnce() -> io::Result<()>) -> Result<(), Error> {
+    write_pending(root, op)
+        .and_then(|()| apply())
+        .and_then(|()| clear_pending(root))
+        .map_err(|error| write_failed(root, &error))
+}
+
+fn write_failed(root: &Path, error: &io::Error) -> Error {
+    let project = root.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    if warn_limit::allow(Some(project), "memory_git_write_failed") {
+        tracing::warn!(code = "memory_git_write_failed", project, cause = %cause(error), "a gravação na memória falhou");
     }
-    let tree = run_str(root, &["write-tree"])?;
-    let mut head = commit_tree(root, &tree, &base, "memory(recover): working tree after a crash")?;
-
-    let log = run_str(root, &["log", "--format=%H %s", &base])?;
-    let known: BTreeSet<&str> = log.lines().filter_map(|line| line.split(' ').next()).collect();
-    let by_subject: HashMap<&str, &str> = log
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .map(|(sha, subject)| (subject, sha))
-        .collect();
-    let packed = read_packed_refs(root)?;
-    let (mut refs, mut lost) = (0, 0);
-    let mut names = collect_loose_note_refs(root)?;
-    // Em ordem, a exclusão vem antes das revisões da mesma nota, de onde ela tira o número.
-    names.sort_unstable();
-    for name in names {
-        let path = git_dir.join(&name);
-        let text = String::from_utf8_lossy(&fs::read(&path)?).trim().to_owned();
-        if known.contains(text.as_str()) || (is_valid_sha(&text) && is_intact(root, &text)?) {
-            continue;
-        }
-        let target = match parse_note_ref(&name) {
-            None => continue,
-            Some(_) if packed.contains_key(&name) => {
-                fs::remove_file(&path)?;
-                refs += 1;
-                continue;
-            }
-            Some(ParsedNoteRef::Rev(id, revision)) => {
-                let file = super::read_note_file(&root.join(format!("{id}.md")), id, Some(revision));
-                let subject = format!("memory(write): {id} r{revision}");
-                match file {
-                    Ok(_) => Some(head.clone()),
-                    Err(_) => by_subject.get(subject.as_str()).map(|sha| (*sha).to_owned()),
-                }
-            }
-            Some(ParsedNoteRef::Undone(..)) => Some(head.clone()),
-            // A revisão excluída é lida do assunto do commit.
-            Some(ParsedNoteRef::Deleted(id)) => {
-                let revision = revisions(root, id)?.first().copied().unwrap_or_default();
-                head = commit_tree(root, &tree, &head, &format!("memory(delete): {id} r{revision}"))?;
-                Some(head.clone())
-            }
-        };
-        match target {
-            Some(sha) => {
-                put_ref(&git_dir, &name, &sha)?;
-                refs += 1;
-            }
-            // Versão anterior cujo texto só existia no commit perdido.
-            None => {
-                fs::remove_file(&path)?;
-                lost += 1;
-            }
-        }
-    }
-    // Por último: até aqui o commit segue ilegível, e uma nova queda recomeça o conserto.
-    put_ref(&git_dir, MAIN, &head)?;
-    tracing::warn!(
-        code = "memory_git_repaired",
-        project = store.project_id().unwrap_or_default(),
-        objects,
-        refs,
-        lost_versions = lost,
-        "o último commit da memória não podia ser lido; o Git voltou ao último íntegro e recebeu as notas do disco"
-    );
-    Ok(())
-}
-
-/// Tira os objetos soltos de 0 byte: não guardam nada, e o Git os toma por já gravados.
-fn remove_empty_objects(git_dir: &Path) -> Result<usize, Error> {
-    let mut removed = 0;
-    for dir in fs::read_dir(git_dir.join("objects"))? {
-        let dir = dir?;
-        if dir.file_name().len() != 2 || !dir.file_type()?.is_dir() {
-            continue;
-        }
-        for object in fs::read_dir(dir.path())? {
-            let object = object?;
-            let meta = object.metadata()?;
-            if meta.is_file() && meta.len() == 0 {
-                fs::remove_file(object.path())?;
-                removed += 1;
-            }
-        }
-    }
-    Ok(removed)
-}
-
-fn last_intact(root: &Path) -> Result<String, Error> {
-    let reflog = fs::read(root.join(".git/logs").join(MAIN)).unwrap_or_default();
-    for line in String::from_utf8_lossy(&reflog).lines().rev().take(REFLOG_DEPTH) {
-        if let Some(sha) = line.split(' ').nth(1).filter(|sha| is_valid_sha(sha))
-            && is_intact(root, sha)?
-        {
-            return Ok(sha.to_owned());
-        }
-    }
-    Err(failed(root, "reflog", "nenhum commit íntegro no fim do reflog"))
-}
-
-/// Se o commit e tudo o que ele guarda existem e conferem com o próprio hash.
-fn is_intact(root: &Path, sha: &str) -> Result<bool, Error> {
-    probe(root, &["rev-list", "--verify-objects", "--quiet", "--max-count=1", sha])
-}
-
-fn commit_tree(root: &Path, tree: &str, parent: &str, message: &str) -> Result<String, Error> {
-    let sha = run_str(root, &["commit-tree", tree.trim(), "-p", parent, "-m", message])?;
-    Ok(sha.trim().to_owned())
-}
-
-/// Troca a ref de uma vez, sem o Git, que recusa a que está vazia. O provisório fica fora de `refs/`,
-/// onde um resto dele passaria por revisão.
-fn put_ref(git_dir: &Path, name: &str, sha: &str) -> Result<(), Error> {
-    let staged = git_dir.join("hangar-ref");
-    atomic_write(&staged, format!("{sha}\n").as_bytes())?;
-    Ok(fs::rename(&staged, git_dir.join(name))?)
+    Error::Unavailable
 }
 
 /// Publica uma revisão de nota no bundle OKF e grava o commit + ref de revisão no Git local.
@@ -304,15 +197,14 @@ pub(crate) fn commit_write(
     is_create: bool,
     indexes: &okf::RenderedIndexes,
 ) -> Result<(), Error> {
-    write_pending(
+    publish(
         root,
         &PendingOp::Write {
             note: note.clone(),
             is_create,
         },
-    )?;
-    apply_write(root, note, is_create, indexes)?;
-    clear_pending(root)
+        || apply_write(root, note, is_create, indexes),
+    )
 }
 
 /// Publica um lote inteiro de notas importadas em um único commit Git e atualização em bloco das refs.
@@ -325,15 +217,14 @@ pub(crate) fn commit_batch(
     if notes.is_empty() {
         return Ok(());
     }
-    write_pending(
+    publish(
         root,
         &PendingOp::WriteBatch {
             batch: batch.to_owned(),
             notes: notes.to_vec(),
         },
-    )?;
-    apply_write_batch(root, batch, notes, indexes)?;
-    clear_pending(root)
+        || apply_write_batch(root, batch, notes, indexes),
+    )
 }
 
 /// Oculta um lote importado do working tree em um único commit Git sem perder o histórico.
@@ -346,15 +237,14 @@ pub(crate) fn commit_undo_batch(
     if items.is_empty() {
         return Ok(());
     }
-    write_pending(
+    publish(
         root,
         &PendingOp::UndoBatch {
             batch: batch.to_owned(),
             items: items.to_vec(),
         },
-    )?;
-    apply_undo_batch(root, batch, items, indexes)?;
-    clear_pending(root)
+        || apply_undo_batch(root, batch, items, indexes),
+    )
 }
 
 /// Remove a nota do working tree e registra a exclusão permanente no Git local.
@@ -364,15 +254,14 @@ pub(crate) fn commit_delete(
     expected_revision: u64,
     indexes: &okf::RenderedIndexes,
 ) -> Result<(), Error> {
-    write_pending(
+    publish(
         root,
         &PendingOp::Delete {
             id: id.to_owned(),
             expected_revision,
         },
-    )?;
-    apply_delete(root, id, expected_revision, indexes)?;
-    clear_pending(root)
+        || apply_delete(root, id, expected_revision, indexes),
+    )
 }
 
 /// Oculta uma revisão importada do working tree sem apagar o histórico no Git local.
@@ -382,15 +271,14 @@ pub(crate) fn commit_undo(
     revision: u64,
     indexes: &okf::RenderedIndexes,
 ) -> Result<(), Error> {
-    write_pending(
+    publish(
         root,
         &PendingOp::Undo {
             id: id.to_owned(),
             revision,
         },
-    )?;
-    apply_undo(root, id, revision, indexes)?;
-    clear_pending(root)
+        || apply_undo(root, id, revision, indexes),
+    )
 }
 
 pub(crate) fn deleted(root: &Path, id: &str) -> Result<bool, Error> {
@@ -420,7 +308,7 @@ pub(crate) fn has_revision(root: &Path, id: &str, revision: u64) -> Result<bool,
 }
 
 /// Revisões gravadas no Git para um ID, da mais recente para a mais antiga.
-pub(crate) fn revisions(root: &Path, id: &str) -> Result<Vec<u64>, Error> {
+pub(crate) fn revisions(root: &Path, id: &str) -> io::Result<Vec<u64>> {
     if !git_dir_exists(root)? {
         return Ok(Vec::new());
     }
@@ -433,7 +321,7 @@ pub(crate) fn revisions(root: &Path, id: &str) -> Result<Vec<u64>, Error> {
                 let entry = entry?;
                 let name = entry.file_name();
                 let Some(text) = name.to_str() else {
-                    return Err(Error::Unavailable);
+                    return Err(io::Error::other("ref de revisão com nome inválido"));
                 };
                 // Ignora travas temporárias deixadas por uma transação Git interrompida.
                 if text.ends_with(".lock") {
@@ -443,12 +331,12 @@ pub(crate) fn revisions(root: &Path, id: &str) -> Result<Vec<u64>, Error> {
                     .parse::<u64>()
                     .ok()
                     .filter(|&r| r > 0)
-                    .ok_or(Error::Unavailable)?;
+                    .ok_or_else(|| io::Error::other("ref de revisão com nome inválido"))?;
                 versions.insert(rev);
             }
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     }
     let prefix = format!("refs/hangar/notes/{id}/rev/");
     let packed = read_packed_refs(root)?;
@@ -486,8 +374,8 @@ fn parse_note_ref(refname: &str) -> Option<ParsedNoteRef<'_>> {
     None
 }
 
-fn collect_loose_note_refs(root: &Path) -> Result<Vec<String>, Error> {
-    fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) -> Result<(), Error> {
+fn collect_loose_note_refs(root: &Path) -> io::Result<Vec<String>> {
+    fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) -> io::Result<()> {
         if depth > 6 {
             return Ok(());
         }
@@ -495,7 +383,7 @@ fn collect_loose_note_refs(root: &Path) -> Result<Vec<String>, Error> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(err),
         };
         for entry in entries {
             let entry = entry?;
@@ -525,7 +413,7 @@ fn collect_loose_note_refs(root: &Path) -> Result<Vec<String>, Error> {
 }
 
 /// Mapa em memória das revisões vigentes (não deletadas e não desfeitas) sem abrir subprocessos Git.
-pub(crate) fn current_revisions_snapshot(root: &Path) -> Result<BTreeMap<String, u64>, Error> {
+pub(crate) fn current_revisions_snapshot(root: &Path) -> io::Result<BTreeMap<String, u64>> {
     if !git_dir_exists(root)? {
         return Ok(BTreeMap::new());
     }
@@ -602,7 +490,7 @@ fn apply_write(
     note: &Note,
     is_create: bool,
     indexes: &okf::RenderedIndexes,
-) -> Result<(), Error> {
+) -> io::Result<()> {
     ensure_repo(root)?;
     let file_name = format!("{}.md", note.id);
     let path = root.join(&file_name);
@@ -612,7 +500,7 @@ fn apply_write(
         private_directory(parent)?;
     }
     reject_symlink(&path)?;
-    let markdown = okf::render_note(note)?;
+    let markdown = okf::render_note(note).map_err(io::Error::other)?;
     atomic_write(&path, markdown.as_bytes())?;
     let index_paths = write_indexes(root, indexes)?;
     let verb = if is_create { "Creation" } else { "Update" };
@@ -647,7 +535,7 @@ fn apply_write_batch(
     batch: &str,
     notes: &[Note],
     indexes: &okf::RenderedIndexes,
-) -> Result<(), Error> {
+) -> io::Result<()> {
     ensure_repo(root)?;
     let mut pathspec = String::from(".gitignore\nindex.md\nlog.md\n");
     for note in notes {
@@ -659,7 +547,7 @@ fn apply_write_batch(
             private_directory(parent)?;
         }
         reject_symlink(&path)?;
-        let markdown = okf::render_note(note)?;
+        let markdown = okf::render_note(note).map_err(io::Error::other)?;
         atomic_write(&path, markdown.as_bytes())?;
         pathspec.push_str(&file_name);
         pathspec.push('\n');
@@ -699,7 +587,7 @@ fn apply_undo_batch(
     batch: &str,
     items: &[(String, u64)],
     indexes: &okf::RenderedIndexes,
-) -> Result<(), Error> {
+) -> io::Result<()> {
     ensure_repo(root)?;
     let mut rm_paths = String::new();
     for (id, _) in items {
@@ -756,7 +644,7 @@ fn apply_delete(
     id: &str,
     expected_revision: u64,
     indexes: &okf::RenderedIndexes,
-) -> Result<(), Error> {
+) -> io::Result<()> {
     ensure_repo(root)?;
     let file_name = format!("{id}.md");
     let path = root.join(&file_name);
@@ -782,11 +670,12 @@ fn apply_delete(
 
 /// Registra a exclusão sem mexer em nenhum arquivo.
 pub(crate) fn commit_absent_delete(root: &Path, id: &str) -> Result<(), Error> {
-    ensure_repo(root)?;
-    record_delete(root, id, 0)
+    ensure_repo(root)
+        .and_then(|()| record_delete(root, id, 0))
+        .map_err(|error| write_failed(root, &error))
 }
 
-fn record_delete(root: &Path, id: &str, revision: u64) -> Result<(), Error> {
+fn record_delete(root: &Path, id: &str, revision: u64) -> io::Result<()> {
     let message = format!("memory(delete): {id} r{revision}");
     run(
         root,
@@ -802,7 +691,7 @@ fn apply_undo(
     id: &str,
     revision: u64,
     indexes: &okf::RenderedIndexes,
-) -> Result<(), Error> {
+) -> io::Result<()> {
     ensure_repo(root)?;
     let file_name = format!("{id}.md");
     let path = root.join(&file_name);
@@ -837,7 +726,7 @@ fn apply_undo(
     Ok(())
 }
 
-fn pending_path(root: &Path) -> Result<std::path::PathBuf, Error> {
+fn pending_path(root: &Path) -> io::Result<std::path::PathBuf> {
     let dir = root.join(RUNTIME_DIR);
     reject_symlink(&dir)?;
     let path = dir.join(PENDING);
@@ -845,23 +734,23 @@ fn pending_path(root: &Path) -> Result<std::path::PathBuf, Error> {
     Ok(path)
 }
 
-fn write_pending(root: &Path, op: &PendingOp) -> Result<(), Error> {
+fn write_pending(root: &Path, op: &PendingOp) -> io::Result<()> {
     private_directory(&root.join(RUNTIME_DIR))?;
     let path = pending_path(root)?;
-    let data = serde_json::to_vec(op).map_err(|_| Error::Unavailable)?;
-    Ok(atomic_write(&path, &data)?)
+    let data = serde_json::to_vec(op)?;
+    atomic_write(&path, &data)
 }
 
-fn clear_pending(root: &Path) -> Result<(), Error> {
+fn clear_pending(root: &Path) -> io::Result<()> {
     let path = pending_path(root)?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(err),
     }
 }
 
-fn clear_stale_git_locks(root: &Path, target_ref: &str) -> Result<(), Error> {
+fn clear_stale_git_locks(root: &Path, target_ref: &str) -> io::Result<()> {
     if !git_dir_exists(root)? {
         return Ok(());
     }
@@ -869,7 +758,7 @@ fn clear_stale_git_locks(root: &Path, target_ref: &str) -> Result<(), Error> {
     for rel in [
         "index.lock".to_owned(),
         "HEAD.lock".to_owned(),
-        format!("{MAIN}.lock"),
+        "refs/heads/main.lock".to_owned(),
         format!("{target_ref}.lock"),
     ] {
         let lock = git_dir.join(rel);
@@ -877,14 +766,8 @@ fn clear_stale_git_locks(root: &Path, target_ref: &str) -> Result<(), Error> {
         match fs::remove_file(&lock) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(err),
         }
-    }
-    // O `update-ref` recusa a ref que a queda deixou vazia, e a operação refeita a publica de novo. A do
-    // ramo fica para o conserto: sem ela, o histórico recomeçaria do zero.
-    let target = git_dir.join(target_ref);
-    if target_ref != MAIN && fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
-        fs::remove_file(&target)?;
     }
     Ok(())
 }
@@ -912,9 +795,9 @@ fn command(root: &Path) -> Command {
             "core.autocrlf=false",
             "-c",
             "core.quotepath=false",
-            // Sem isto, uma queda deixa com 0 byte o objeto e a ref recém-gravados.
+            // Sem isto, uma queda deixa com 0 byte o objeto, a ref e o índice recém-gravados.
             "-c",
-            "core.fsync=committed,reference",
+            "core.fsync=added,reference",
         ]);
     for key in [
         "GIT_CONFIG",
@@ -932,44 +815,32 @@ fn command(root: &Path) -> Command {
     cmd
 }
 
-/// O motivo que o Git deu vai ao diário. A recuperação que se repete não o repete.
-fn failed(root: &Path, step: &str, detail: &str) -> Error {
-    let repeated = pending_path(root).is_ok_and(|path| retries().contains_key(&path));
-    let project = root.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    if !repeated && warn_limit::allow(Some(project), &format!("memory_git_failed:{step}")) {
-        let detail: String = scrub(detail.trim()).chars().take(400).collect();
-        tracing::warn!(code = "memory_git_failed", project, step, %detail, "o Git da memória recusou a operação");
-    }
-    Error::Unavailable
+/// O que o Git disse ao recusar o comando.
+fn refused(args: &[&str], stderr: &[u8]) -> io::Error {
+    io::Error::other(format!("git {}: {}", args[0], String::from_utf8_lossy(stderr).trim()))
 }
 
-/// Só a resposta: aqui a recusa do Git não é falha.
-fn probe(root: &Path, args: &[&str]) -> Result<bool, Error> {
-    Ok(command(root).args(args).output()?.status.success())
-}
-
-fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+fn run(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     let output = command(root).args(args).output()?;
     if !output.status.success() {
-        return Err(failed(root, args[0], &String::from_utf8_lossy(&output.stderr)));
+        return Err(refused(args, &output.stderr));
     }
     Ok(output.stdout)
 }
 
-fn run_with_stdin(root: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<Vec<u8>, Error> {
+fn run_with_stdin(root: &Path, args: &[&str], stdin_bytes: &[u8]) -> io::Result<Vec<u8>> {
     let mut child = command(root)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(stdin_bytes)?;
-    }
+    let written = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(stdin_bytes));
     let output = child.wait_with_output()?;
     if !output.status.success() {
-        return Err(failed(root, args[0], &String::from_utf8_lossy(&output.stderr)));
+        return Err(refused(args, &output.stderr));
     }
+    written?;
     Ok(output.stdout)
 }
 
@@ -978,17 +849,17 @@ fn run_str(root: &Path, args: &[&str]) -> Result<String, Error> {
     String::from_utf8(bytes).map_err(|_| Error::Unavailable)
 }
 
-fn git_dir_exists(root: &Path) -> Result<bool, Error> {
+fn git_dir_exists(root: &Path) -> io::Result<bool> {
     let git_dir = root.join(".git");
     match fs::symlink_metadata(&git_dir) {
-        Ok(meta) if meta.is_symlink() || !meta.is_dir() => Err(Error::Unavailable),
+        Ok(meta) if meta.is_symlink() || !meta.is_dir() => Err(io::Error::other(".git da memória não é uma pasta")),
         Ok(_) => Ok(true),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(err),
     }
 }
 
-fn ensure_repo(root: &Path) -> Result<(), Error> {
+fn ensure_repo(root: &Path) -> io::Result<()> {
     if !git_dir_exists(root)? {
         run(root, &["init", "--template=", "-b", "main"])?;
     }
@@ -997,7 +868,7 @@ fn ensure_repo(root: &Path) -> Result<(), Error> {
     let needs_write = match fs::read_to_string(&ignore) {
         Ok(existing) => existing != GITIGNORE,
         Err(err) if err.kind() == ErrorKind::NotFound => true,
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     };
     if needs_write {
         atomic_write(&ignore, GITIGNORE.as_bytes())?;
@@ -1033,7 +904,7 @@ impl FileStamp {
 // arquivo inteiro a cada consulta pararia quem espera por elas.
 static PACKED: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, PackedRefs)>>> = LazyLock::new(Mutex::default);
 
-fn read_packed_refs(root: &Path) -> Result<PackedRefs, Error> {
+fn read_packed_refs(root: &Path) -> io::Result<PackedRefs> {
     let path = root.join(".git/packed-refs");
     reject_symlink(&path)?;
     let cache = || PACKED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1044,7 +915,7 @@ fn read_packed_refs(root: &Path) -> Result<PackedRefs, Error> {
             cache().remove(&path);
             return Ok(PackedRefs::default());
         }
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     };
     if let Some((known, refs)) = cache().get(&path)
         && *known == stamp
@@ -1054,7 +925,7 @@ fn read_packed_refs(root: &Path) -> Result<PackedRefs, Error> {
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(PackedRefs::default()),
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     };
     let refs: PackedRefs = Arc::new(
         text.lines()
@@ -1072,7 +943,7 @@ fn is_valid_sha(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn read_ref(root: &Path, refname: &str) -> Result<Option<String>, Error> {
+fn read_ref(root: &Path, refname: &str) -> io::Result<Option<String>> {
     if !git_dir_exists(root)? {
         return Ok(None);
     }
@@ -1082,30 +953,30 @@ fn read_ref(root: &Path, refname: &str) -> Result<Option<String>, Error> {
         Ok(text) => {
             let sha = text.trim();
             if !is_valid_sha(sha) {
-                return Err(Error::Unavailable);
+                return Err(io::Error::other("ref da memória sem um commit válido"));
             }
             return Ok(Some(sha.to_owned()));
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     }
     Ok(read_packed_refs(root)?.get(refname).cloned())
 }
 
-fn write_log(root: &Path, verb: &str, message: &str) -> Result<(), Error> {
+fn write_log(root: &Path, verb: &str, message: &str) -> io::Result<()> {
     let log_path = root.join("log.md");
     reject_symlink(&log_path)?;
     let existing = match fs::read_to_string(&log_path) {
         Ok(text) => Some(text),
         Err(err) if err.kind() == ErrorKind::NotFound => None,
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     };
     let date = Utc::now().format("%Y-%m-%d").to_string();
     let updated = okf::update_log(existing.as_deref(), &date, verb, message);
-    Ok(atomic_write(&log_path, updated.as_bytes())?)
+    atomic_write(&log_path, updated.as_bytes())
 }
 
-fn write_indexes(root: &Path, indexes: &okf::RenderedIndexes) -> Result<Vec<String>, Error> {
+fn write_indexes(root: &Path, indexes: &okf::RenderedIndexes) -> io::Result<Vec<String>> {
     let index_path = root.join("index.md");
     reject_symlink(&index_path)?;
     atomic_write(&index_path, indexes.root.as_bytes())?;

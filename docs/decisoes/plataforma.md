@@ -1160,10 +1160,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   do projeto; a gravação confere a revisão.
   As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
   [Medição](#trava-da-memória-e-troca-de-conta-24122026).
-- **No Git da memória, a nota no disco é a verdade.** Todo comando sai de `command()` (`store/git.rs`), que manda gravar
-  objeto e ref no disco. Só com o último commit ilegível a recuperação volta ao último íntegro do reflog e grava por cima
-  o que está no disco; ela só apaga objeto de 0 byte. A recuperação que falha vai ao diário uma vez e espera de 5 s a 5 min
-  antes de tentar de novo, com 503 na hora enquanto isso.
+- **Histórico quebrado da memória não se conserta sozinho.** Todo comando Git dela sai de `command()` (`store/git.rs`), que
+  manda gravar objeto, ref e índice no disco. A operação pendente que não se conclui espera de 5 s a 5 min entre as
+  tentativas, com 503 na hora enquanto isso, e cada tentativa confere o último commit antes de reler notas ou regravar
+  arquivos. O motivo vai ao diário uma vez, e de novo só se mudar. Reparar o histórico é trabalho à mão, com o ok do dono.
   [Motivo](#queda-da-máquina-e-o-git-da-memória-26122026).
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
@@ -1911,32 +1911,45 @@ por padrão (`core.fsync` vale `committed,-loose-object`, e `committed` não inc
 gravados por `atomic_write`, estavam inteiros.
 
 A gravação seguinte falhou no commit e deixou `git.pending`. Como toda operação passa por `git::recover`, cada leitura relia
-as notas, regravava os catálogos e falhava no mesmo ponto: cerca de 5 recuperações por minuto, de 0,21 a 0,84 s, uns 16% da
-CPU do servidor, 1.358 respostas 503 e o `log.md` tomado por 500 linhas iguais (o teto dele, então as antigas saíram).
+as notas, regravava os catálogos e falhava no mesmo ponto: cerca de 5 recuperações por minuto, de 0,21 a 0,84 s, uns 16% do
+que o servidor gastava de CPU (parte do gasto dele, não 16% de um núcleo), 1.358 respostas 503 e o `log.md` tomado por 500
+linhas iguais (o teto dele, então as antigas saíram).
 
-- **Custo do fsync:** `add`, `commit` e `update-ref` numa cópia do repositório, 20 gravações por rodada, três rodadas, btrfs em
-  SSD: mediana de 9,4 a 9,9 ms sem ele e de 16,5 a 16,8 ms com `committed,reference`. São 7 ms numa gravação de uns 300 ms.
-  `core.fsyncMethod=batch` pouparia 2 ms e ficou de fora.
-- **Conserto:** a mesma sequência com o Git direto, na cópia quebrada, levou 180 ms; os arquivos ficaram idênticos, a
-  ref vazia voltou a apontar para a nota dela, e `git fsck` e `git gc` passaram.
-- **O objeto de 0 byte sai sem cópia.** Não há o que guardar, e enquanto existe o Git o toma por gravado e não escreve o
-  conteúdo de novo. Objeto com conteúdo nunca é apagado, mesmo estragado.
-- **O índice do Git é refeito**, porque aponta para os objetos perdidos e o `git add` pula o arquivo que ele dá por igual.
-- **Ref cujo commit se perdeu:** a da revisão que está no disco passa ao commit do conserto; a de exclusão e a de
-  desfazimento são refeitas, senão a nota voltaria. A versão anterior cujo texto só existia no commit perdido sai do
-  histórico e é contada em `lost_versions`, no aviso `memory_git_repaired`.
-- **O ramo é a última coisa gravada:** uma queda no meio do conserto o recomeça.
-- **Sem commit íntegro nas últimas 64 posições do reflog, falha.** Recomeçar o histórico do zero esconderia a perda.
+- **O conserto automático do histórico ficou de fora.** Uma versão que voltava ao último commit íntegro do reflog e gravava o
+  disco por cima foi escrita e retirada na revisão, que achou oito defeitos. Entre eles: a base escolhida podia ter um
+  ancestral perdido, tirar a ref de uma revisão fazia a réplica trazer de volta a nota antiga, e o texto que só estava no
+  disco podia ser sobrescrito. O estrago é raro e as notas do disco estão inteiras: um erro ali custa mais que a espera. O
+  projeto fica sem memória até alguém reparar o Git à mão, com o ok do dono.
+- **Teste barato antes do trabalho:** `git cat-file -e HEAD^{tree}` falhou, como o `git commit`, com o commit ou a árvore
+  dele vazios, sem reler nota nem regravar arquivo.
+- **A espera é da operação pendente, não do projeto:** trocado ou apagado o `git.pending`, a tentativa seguinte é imediata e a
+  falha nova vai ao diário.
+- **`core.fsync=added,reference`:** `added` cobre objetos e índice, e `reference` não está em nenhum dos conjuntos menores que
+  `all`. Medido com `add`, `commit` e `update-ref` num repositório novo (Git 2.55, btrfs em SSD, três rodadas, mediana):
+
+  | `core.fsync` | Lote de 1.000 notas | Uma nota |
+  |---|---:|---:|
+  | padrão do Git | 0,14 s | 19,5 ms |
+  | `committed,reference` (sem o índice) | 2,63 s (1,51 a 4,25) | 15,4 ms |
+  | `added,reference` | 2,74 s (2,29 a 2,92) | 16,5 ms |
+  | `added,reference` com `fsyncMethod=batch` | 1,58 s (0,85 a 2,32) | 14,6 ms |
+
+  Na gravação de uma nota a diferença some na variação da medida; numa cópia do repositório do dono foi de uns 7 ms, numa
+  gravação de uns 300 ms. O lote só acontece na importação.
+- **`fsyncMethod=batch` ficou de fora**, mesmo cortando perto de metade do lote: a documentação do Git só promete a mesma
+  segurança em HFS+, APFS, NTFS e ReFS, e a máquina que perdeu os dados usa btrfs.
 
 | 20 leituras seguidas na cópia quebrada | Antes | Depois |
 |---|---:|---:|
 | Primeira leitura | TODO-MEDIR | TODO-MEDIR |
 | Mediana das outras 19 | TODO-MEDIR | TODO-MEDIR |
 | CPU total (servidor e `git`) | TODO-MEDIR | TODO-MEDIR |
-| Leituras que falharam | TODO-MEDIR | TODO-MEDIR |
+| Arquivos regravados | TODO-MEDIR | TODO-MEDIR |
 
-Limites: as linhas repetidas que já estão no `log.md` ficam. Com o último commit legível, um objeto vazio mais antigo não é
-procurado.
+As 20 leituras falham nos dois: o que muda é o custo de cada falha.
+
+Limites: as linhas repetidas que já estão no `log.md` ficam. Reparado o Git à mão, a memória volta na tentativa seguinte, em até
+5 min.
 
 ## Trava da memória e troca de conta (24/12/2026)
 
