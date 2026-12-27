@@ -9,7 +9,7 @@ pub(super) fn memory(config: &RuntimeConfig) -> bool {
         && !hangar_memory::settings::enabled(&config.env.home.join(".hangar"))
 }
 pub(super) fn compute(env:&AccountEnvironment,config:&RuntimeConfig,account:&Path,repo:&Path,registry:Option<&Value>,phase:Option<&str>,sources:bool)->Result<String,Error>{
- super::off_runtime(||read(env,config,account,repo,registry,phase,sources))
+ hangar_core::fs::off_runtime(||read(env,config,account,repo,registry,phase,sources))
 }
 fn read(env:&AccountEnvironment,config:&RuntimeConfig,account:&Path,repo:&Path,registry:Option<&Value>,phase:Option<&str>,sources:bool)->Result<String,Error>{
  let stored;

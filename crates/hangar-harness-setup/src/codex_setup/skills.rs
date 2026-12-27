@@ -72,18 +72,17 @@ fn whole(_:&Path)->bool{false}
 fn installed(path:&Path)->bool{path.file_name().is_some_and(|name|HEAVY_DIRS.contains(&name.to_string_lossy().as_ref()))}
 /// O cache se refaz sozinho; o resto de `node_modules` a skill copiada precisa para rodar.
 fn cache(path:&Path)->bool{path.ends_with("node_modules/.cache")}
-fn hashes(files:&BTreeMap<String,PathBuf>)->Result<Map<String,Value>,files::Error>{files.iter().map(|(name,path)|Ok((name.clone(),json!(files::hash(&fs::read(path)?))))).collect()}
-fn same_file(a:&Path,b:&Path)->std::io::Result<bool>{
- use std::io::BufRead;
- let(mut a,mut b)=(std::io::BufReader::with_capacity(64*1024,fs::File::open(a)?),std::io::BufReader::with_capacity(64*1024,fs::File::open(b)?));
- loop{let(left,right)=(a.fill_buf()?,b.fill_buf()?);let count=left.len().min(right.len());if count==0{return Ok(left.is_empty()&&right.is_empty());}if left[..count]!=right[..count]{return Ok(false);}a.consume(count);b.consume(count);}
+/// Cache que uma versão anterior copiou e registrou: sai sem leitura nem backup, que dobrariam gigabytes no disco.
+fn drop_cache(path:&Path,relative:&str,storage:&mut impl Storage)->Result<bool,files::Error>{
+ if !Path::new(relative).ancestors().any(cache){return Ok(false);}if exists(path){storage.remove(path)?;}Ok(true)
 }
+fn hashes(files:&BTreeMap<String,PathBuf>)->Result<Map<String,Value>,files::Error>{files.iter().map(|(name,path)|Ok((name.clone(),json!(files::hash(&fs::read(path)?))))).collect()}
 /// Do mais barato ao mais caro: a mesma pasta, os nomes, os tamanhos e só então o conteúdo, até a primeira diferença.
 fn same_skill(a:&Path,b:&Path)->Result<bool,files::Error>{
  if resolved(a)?==resolved(b)?{return Ok(true);}
  let(a,b)=(tree(a,installed)?,tree(b,installed)?);if !a.keys().eq(b.keys()){return Ok(false);}
  for(a,b)in a.values().zip(b.values()){if fs::metadata(a)?.len()!=fs::metadata(b)?.len(){return Ok(false);}}
- for(a,b)in a.values().zip(b.values()){if !same_file(a,b)?{return Ok(false);}}Ok(true)
+ for(a,b)in a.values().zip(b.values()){if !hangar_core::fs::same_content(a,b)?{return Ok(false);}}Ok(true)
 }
 fn names(path:&Path)->Result<BTreeSet<String>,files::Error>{
  let bytes=fs::read(path.join("SKILL.md"))?;let text=std::str::from_utf8(&bytes).map_err(|_|invalid("arquivo SKILL.md não está em UTF-8"))?;
@@ -143,7 +142,7 @@ fn copy(destination:&Path,source:&Path,previous:&Value,backups:&Path,warnings:&m
    match storage.write(&path,&data,bytes.as_deref(),backups){Ok(_)=>{managed.insert(relative.clone(),json!(files::hash(&data)));break;},Err(files::Error::Changed(_))if attempt<2=>{},Err(error)=>return Err(error)}
   }Ok(())})();if let Err(error)=result{warning(warnings,"aviso_arquivo_falha",json!({"path":destination.join(relative),"erro":error.to_string()}));if let Some(old)=old.get(relative){managed.insert(relative.clone(),codec::clone_value(old));}}
  }
- for(relative,hash)in old{if current.contains_key(relative){continue;}let result=(||->Result<(),files::Error>{let path=safe(destination,relative)?;let Some(bytes)=storage.read(&path)?else{return Ok(());};
+ for(relative,hash)in old{if current.contains_key(relative){continue;}let result=(||->Result<(),files::Error>{let path=safe(destination,relative)?;if drop_cache(&path,relative,storage)?{return Ok(());}let Some(bytes)=storage.read(&path)?else{return Ok(());};
   if Some(files::hash(&bytes).as_str())!=hash.as_str(){warning(warnings,"aviso_arquivo_removido_alterado",json!({"path":path}));managed.insert(relative.clone(),codec::clone_value(hash));return Ok(());}
   storage.backup(&path,&bytes,backups)?;if storage.read(&path)?.as_deref()!=Some(&bytes){return Err(invalid(format!("Arquivo alterado durante a retirada: {}",path.display())));}storage.remove(&path)
  })();if let Err(error)=result{warning(warnings,"aviso_arquivo_falha",json!({"path":destination.join(relative),"erro":error.to_string()}));managed.insert(relative.clone(),codec::clone_value(hash));}}
@@ -151,7 +150,7 @@ fn copy(destination:&Path,source:&Path,previous:&Value,backups:&Path,warnings:&m
 }
 fn prune(path:&Path)->Result<(),files::Error>{if !path.is_dir()||path.is_symlink(){return Ok(());}for child in children(path)?{if child.is_dir()&&!child.is_symlink(){prune(&child)?;}}if fs::read_dir(path)?.next().is_none(){fs::remove_dir(path)?;}Ok(())}
 fn remove_copy(destination:&Path,previous:&Value,backups:&Path,warnings:&mut Vec<Value>,storage:&mut impl Storage)->Result<Value,files::Error>{
- let mut remaining=Map::new();for(relative,hash)in previous["files"].as_object().into_iter().flatten(){let path=safe(destination,relative)?;let Some(bytes)=storage.read(&path)?else{continue;};if Some(files::hash(&bytes).as_str())!=hash.as_str(){remaining.insert(relative.clone(),codec::clone_value(hash));warning(warnings,"aviso_ponte_alteracao_local",json!({"path":path}));continue;}
+ let mut remaining=Map::new();for(relative,hash)in previous["files"].as_object().into_iter().flatten(){let path=safe(destination,relative)?;if drop_cache(&path,relative,storage)?{continue;}let Some(bytes)=storage.read(&path)?else{continue;};if Some(files::hash(&bytes).as_str())!=hash.as_str(){remaining.insert(relative.clone(),codec::clone_value(hash));warning(warnings,"aviso_ponte_alteracao_local",json!({"path":path}));continue;}
   storage.backup(&path,&bytes,backups)?;if storage.read(&path)?.as_deref()!=Some(&bytes){return Err(invalid(format!("Arquivo alterado durante a retirada: {}",path.display())));}storage.remove(&path)?;
  }prune(destination)?;if destination.exists(){warning(warnings,"aviso_ponte_conteudo_pessoal",json!({"destino":destination}));}let mut result=codec::clone_value(previous);let old=result.as_object_mut().unwrap().insert("files".into(),Value::Object(remaining));if let Some(old)=old{codec::discard(old);}Ok(result)
 }
@@ -161,9 +160,10 @@ fn duplicate(name:&str,source:&Path,home:&Path,previous_value:&Value,backups:&Pa
  let previous=ValueGuard(previous(previous_value,&destination));
  let managed=previous["mode"]=="copy"&&previous.get("source").or_else(||previous.get("origem")).and_then(Value::as_str)==Some(source.to_string_lossy().as_ref());
  let current=if managed{tree(&destination,whole)?}else{BTreeMap::new()};
- if !managed||previous["files"]!=Value::Object(hashes(&current)?){warning(warnings,"aviso_skill_duplicata_plugin",json!({"nome":name}));return Ok(());}
+ let recorded=previous["files"].as_object().is_some_and(|files|files.keys().collect::<BTreeSet<_>>()==current.keys().collect());
+ if !managed||!recorded||previous["files"]!=Value::Object(hashes(&current)?){warning(warnings,"aviso_skill_duplicata_plugin",json!({"nome":name}));return Ok(());}
  for path in current.values(){storage.backup(path,&fs::read(path)?,backups)?;}
- let after=tree(&destination,whole)?;if after!=current||previous["files"]!=Value::Object(hashes(&after)?){return Err(invalid(format!("Skill nativa alterada durante a reconciliação: {}",destination.display())));}
+ let after=tree(&destination,whole)?;if previous["files"]!=Value::Object(hashes(&after)?){return Err(invalid(format!("Skill nativa alterada durante a reconciliação: {}",destination.display())));}
  for path in current.values(){storage.remove(path)?;}prune(&destination)
 }
 pub fn reconcile(env:&AccountEnvironment,account:&Path,repo:&Path,plugins:&Value,registry:&Value,backups:&Path,windows:bool,storage:&mut impl Storage)->Result<Value,files::Error>{

@@ -44,11 +44,24 @@ fn skills_differ_by_their_own_files_and_not_by_installed_dependencies() {
  skills.put(".agents/skills/one/data.bin",&changed);
  assert_eq!(skills.warnings(),["aviso_skill_agents_difere"]);
 }
+/// A cópia feita por uma versão anterior tem o cache no registro, igual ou já refeito por quem rodou a skill.
+#[test]
+fn a_cache_copied_before_leaves_without_backup_or_warning() {
+ let skills=Skills::new();skills.put(".claude/skills/one/SKILL.md",b"one");
+ let destination=skills.account.join("skills").join("one");let cache=destination.join("node_modules").join(".cache");std::fs::create_dir_all(&cache).unwrap();
+ for name in ["same","rebuilt"]{std::fs::write(cache.join(name),"cache").unwrap();}
+ let files=json!({"node_modules/.cache/same":hangar_harness_setup::codex_setup::files::hash(b"cache"),"node_modules/.cache/rebuilt":"outro"});
+ let report=skills.reconcile(&json!({"one":{"path":destination,"mode":"copy","files":files}}));
+ assert_eq!(report["warnings"],json!([]));
+ assert_eq!(report["manifest"]["one"]["files"].as_object().unwrap().keys().collect::<Vec<_>>(),["SKILL.md"]);
+ assert!(!cache.join("same").exists()&&!cache.join("rebuilt").exists());
+ assert!(!skills.home.join("backups").exists());
+}
 #[test]
 fn a_copied_skill_brings_its_dependencies_without_their_cache() {
  let skills=Skills::new();
  for (path,data) in [("SKILL.md","one"),("node_modules/pkg/index.js","code"),("node_modules/.cache/webpack/pack","cache")]{skills.put(&format!(".claude/skills/one/{path}"),data.as_bytes());}
- let destination=skills.account.join("skills/one");std::fs::create_dir_all(&destination).unwrap();
+ let destination=skills.account.join("skills").join("one");std::fs::create_dir_all(&destination).unwrap();
  let report=skills.reconcile(&json!({"one":{"path":destination,"mode":"copy","files":{}}}));
  let files:Vec<_>=report["manifest"]["one"]["files"].as_object().unwrap().keys().cloned().collect();
  assert_eq!(files,["SKILL.md","node_modules/pkg/index.js"]);

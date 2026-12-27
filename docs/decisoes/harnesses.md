@@ -4818,9 +4818,11 @@ também lia e resumia esses 10 GB a cada rodada, na mesma thread.
 - **Comparação sem `node_modules`**: a dependência instalada vem da lista do pacote, que está entre os arquivos comparados;
   duas instalações da mesma skill diferem nela sem a skill ser outra.
 - **Cópia com `node_modules`**: só acontece onde o sistema nega o atalho (Windows), e o script da skill copiada roda dali,
-  então precisa das dependências. O `.cache` de dentro se refaz sozinho e fica de fora.
-- **Assinatura sem `node_modules`**: mudança só ali não refaz a sincronização. Na cópia, a dependência nova chega junto com
-  a próxima mudança de um arquivo da skill.
+  então precisa das dependências. O `.cache` de dentro se refaz sozinho e fica de fora; o que uma versão anterior já
+  copiou é apagado sem leitura nem backup, que em hexadecimal ocuparia o dobro.
+- **Assinatura sem `node_modules`, só na fase de skills**: mudança só ali não refaz a sincronização. Na cópia, a
+  dependência nova chega junto com a próxima mudança de um arquivo da skill. Comandos e agentes são copiados inteiros, e
+  neles a pasta conta.
 - **`block_in_place`, e não `spawn_blocking`**: a trava da conta é do futuro da rodada; cancelada no meio, a tarefa solta
   seguiria gravando depois de a trava ser devolvida.
 
