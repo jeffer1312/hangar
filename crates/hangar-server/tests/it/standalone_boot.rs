@@ -171,15 +171,10 @@ fn b25_b26_sigterm_stops_in_order_and_the_next_boot_counts_nothing() {
 #[cfg(unix)]
 #[test]
 fn leaving_does_not_run_the_exit_handlers() {
-    const CHILD: &str = "HANGAR_TEST_LEAVE_CHILD";
+    if crate::run_in_isolated_process(module_path!(), "leaving_does_not_run_the_exit_handlers", "HANGAR_ISOLATED_LEAVE") { return; }
     extern "C" fn handler() { unsafe { libc::_exit(3) } }
-    if std::env::var_os(CHILD).is_some() {
-        assert_eq!(unsafe { libc::atexit(handler) }, 0);
-        hangar_server::leave(7);
-    }
-    let name = std::thread::current().name().unwrap().to_owned();
-    let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", &name, "--test-threads=1"]).env(CHILD, "1").output().unwrap();
-    assert_eq!(out.status.code(), Some(7), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(unsafe { libc::atexit(handler) }, 0);
+    hangar_server::leave(0);
 }
 
 #[test]
