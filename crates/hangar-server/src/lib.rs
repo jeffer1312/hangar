@@ -210,6 +210,16 @@ fn shutdown_signal() -> impl std::future::Future<Output = &'static str> + Send +
     }
 }
 
+/// Sai com `code` sem rodar os encerramentos da libc: o da `aws-lc` solta o gerador de números aleatórios, e a thread
+/// que ainda abre uma conexão TLS nessa hora aborta o processo. No Windows o `process::exit` já não os roda.
+pub fn leave(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` só encerra o processo; o que precisa ir ao disco é gravado antes por quem chama.
+    unsafe { libc::_exit(code) }
+    #[cfg(not(unix))]
+    std::process::exit(code)
+}
+
 /// `routes::serve` até `stop` terminar. Sem esperar as conexões abertas: SSE nunca fecha sozinho.
 /// `Ok(())` só quando parou por `stop`.
 pub async fn serve_until_with_state(

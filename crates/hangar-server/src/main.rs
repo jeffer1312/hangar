@@ -363,7 +363,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             tracing::error!(listen = %cfg.listen, "porta pública indisponível: {e}");
             eprintln!("hangar-server: porta {} indisponível: {e}", cfg.listen);
             refused_boot("port_unavailable");
-            std::process::exit(1);
+            hangar_server::leave(1);
         }
     };
     let listening_at = hangar_core::clock::wall_now();
@@ -394,7 +394,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         Err(error) => {
             eprintln!("hangar-server: identidade indisponível: {error}");
             refused_boot("identity_unavailable");
-            std::process::exit(1);
+            hangar_server::leave(1);
         }
     };
     let mut state = hangar_server::routes::AppState::with_server_id(cfg, server_id);
@@ -525,12 +525,12 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             // Fora do Windows a parada limpa só depois do desligamento inteiro (ver `stop`).
             #[cfg(not(windows))]
             record_stop_once(&stop_recorded, &hangar_dir, cause, false);
-            std::process::exit(0);
+            hangar_server::leave(0);
         }
         Err(e) => {
             tracing::error!("hangar-server parou: {e}");
             record_stop_once(&stop_recorded, &hangar_dir, "serve_failed", true);
-            std::process::exit(1);
+            hangar_server::leave(1);
         }
     }
 }
