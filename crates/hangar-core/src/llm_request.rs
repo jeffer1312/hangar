@@ -22,7 +22,7 @@ fn message(body: &[u8]) -> String {
     let Some(Ok(error)) = serde_json::Deserializer::from_slice(body).into_iter::<serde_json::Value>().next() else {
         return String::new();
     };
-    let mut said: Vec<String> = ["/error/message", "/error/code", "/error", "/message", "/detail"]
+    let mut said: Vec<String> = ["/error/message", "/error/code", "/error", "/message", "/code", "/detail"]
         .iter()
         .filter_map(|path| error.pointer(path)?.as_str().map(str::to_ascii_lowercase))
         .collect();
@@ -100,6 +100,8 @@ mod tests {
         let upstream = serde_json::json!({"error": {"message": "`temperature` is deprecated for this model."}}).to_string();
         let routed = serde_json::json!({"error": {"code": 400, "message": "Provider returned error", "metadata": {"raw": upstream}}});
         assert_eq!(refusal(400, routed.to_string().as_bytes()), Some(PARAMETER_REFUSED));
+        let bare = br#"{"message":"Please reduce the length of the messages","code":"context_length_exceeded"}"#;
+        assert_eq!(refusal(400, bare), Some(PROMPT_TOO_LONG));
         assert_eq!(refusal(400, b"temperature"), Some(REQUEST_INVALID));
     }
 }
