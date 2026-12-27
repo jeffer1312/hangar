@@ -82,7 +82,8 @@ function Browser({ server, onPick }: { server: Server; onPick: (path: string) =>
               <Icon name="ChevronRight" size={16} color={c.faint} />
             </Pressable>
           ))}
-        {!error && list?.truncated ? <Text style={[styles.note, styles.state, { color: c.muted }]}>{m.mobile_project_folders_truncated()}</Text> : null}
+        {/* Pastas vêm antes dos arquivos: se o último é arquivo, o corte não tirou pasta nenhuma. */}
+        {!error && list?.truncated && list.entries[list.entries.length - 1]?.is_dir ? <Text style={[styles.note, styles.state, { color: c.muted }]}>{m.mobile_project_folders_truncated()}</Text> : null}
       </ScrollView>
       <FilledButton label={here ? m.mobile_project_folders_add_named({ nome: basename(here) }) : m.native_project_folders_add()}
         disabled={!here || !list} onPress={() => { if (here && list) onPick(here); }} />
