@@ -9,7 +9,7 @@ import {
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput } from '../../chat/ComposerField';
 import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { SessionMentionSuggest, SessionMentionTray, useSessionMentionCandidates } from '../../chat/SessionMentionSuggest';
-import { useWriting } from '../../chat/useFieldMentions';
+import { useWriting } from '../../chat/useWriting';
 import { AttachSheet } from '../../ui/AttachSheet';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments } from '../attachments/composerAttachments';

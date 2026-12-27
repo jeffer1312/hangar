@@ -855,6 +855,17 @@ describe('primeiro input', () => {
       expect(readDraft('server-a', created.sessionName!)?.text).toBe('');
     });
 
+    it('a conta trocada na bandeja depois de uma recusa continua na recusa seguinte', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      const key = contextRefsKey('server-a', created.sessionName!);
+      calls.send.mockRejectedValue(httpError(404, 'sessão indisponível'));
+      await sendFirstInput('server-a', created.id);
+      useContextRefs.setState((s) => ({ drafts: { ...s.drafts, [key]: s.drafts[key].map((r) => (r.kind === 'model' ? { ...r, account: '/trabalho' } : r)) } }));
+      await sendFirstInput('server-a', created.id);
+      expect(contextRefsSnapshot(key).flatMap((r) => (r.kind === 'model' ? [r.account] : []))).toEqual(['/trabalho']);
+    });
+
     it('com o envio recusado ou o app reaberto, esperam na bandeja da sessão junto do texto', async () => {
       await beginAttempt('server-a', { ...input, text, refs });
       const created = attempt()!;

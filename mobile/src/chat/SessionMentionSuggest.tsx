@@ -120,7 +120,8 @@ export function useSessionMentionCandidates({
       if (!isHost && !ident) continue;
       const label = machineLabel(server, tags?.[server.id] ?? null);
       candidates.push({
-        target: isHost ? r.name : `${ident}::${r.name}`,
+        // Sem identificador, o id do app separa as de mesmo nome; o envio troca pelo nome (`refsSeenFrom`).
+        target: r.serverId === hostServerId ? r.name : `${ident ?? r.serverId}::${r.name}`,
         name: r.name,
         machine: ident,
         machineLabel: label,

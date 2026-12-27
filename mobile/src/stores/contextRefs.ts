@@ -34,15 +34,17 @@ function storedMentions(): DraftContextRef[] {
   } catch { return []; }
 }
 let carried: readonly DraftContextRef[] | null = null;
+let written: readonly DraftContextRef[] | null = null;
 
 export function saveNewChatTray(key: string) {
   const refs = contextRefsSnapshot(key);
-  if (refs === carried) return;
   carried = refs;
+  if (refs === written) return;
   try {
     if (refs.length) prefs.set(NEW_CHAT_KEY, JSON.stringify(refs));
     else prefs.remove(NEW_CHAT_KEY);
-  } catch { /* sem disco, a bandeja vale até o app fechar */ }
+    written = refs;
+  } catch { /* sem disco, a bandeja vale até o app fechar; o próximo texto tenta de novo */ }
 }
 
 /** Abre a bandeja da tela com as menções que o texto levado para ela tinha; devolve como fechá-la. */
@@ -59,7 +61,7 @@ export function openNewChatTray(key: string): () => void {
 }
 
 /** Como o app reaberto: só o que foi ao disco. */
-export function _forgetCarriedMentionsForTests() { carried = null; }
+export function _forgetCarriedMentionsForTests() { carried = null; written = null; }
 
 export function useContextRefsFor(key: string): DraftContextRef[] {
   return useContextRefs((s) => s.drafts[key] ?? EMPTY);
@@ -102,11 +104,11 @@ export function addModelContextRef(key: string, ref: ModelRef & FromServer) {
   });
 }
 
-/** As menções da primeira mensagem na bandeja de quem está com o texto dela. */
+/** As menções da primeira mensagem na bandeja de quem está com o texto dela; o modelo já trocado lá fica. */
 export function holdMentionRefs(key: string, refs: readonly (ContextRef & FromServer)[]) {
   for (const ref of refs) {
     if (ref.kind === 'session') addSessionContextRef(key, ref);
-    else if (ref.kind === 'model') addModelContextRef(key, ref);
+    else if (ref.kind === 'model' && !contextRefsSnapshot(key).some((r) => r.kind === 'model' && r.token === ref.token)) addModelContextRef(key, ref);
   }
 }
 

@@ -12,7 +12,8 @@ import { contextRefsPlainText, refsForMessage, replaceSlashToken, slashMatches, 
 import { useNewChatCommands, type NewChatCommandSource } from '../../chat/newChatCommands';
 import { SlashSuggest } from '../../chat/SlashSuggest';
 import { SessionMentionSuggest } from '../../chat/SessionMentionSuggest';
-import { useFieldMentions, useWriting } from '../../chat/useFieldMentions';
+import { useFieldMentions } from '../../chat/useFieldMentions';
+import { useWriting } from '../../chat/useWriting';
 import { FieldDictations } from '../../chat/FieldDictations';
 import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';

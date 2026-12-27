@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   formataErro, insertSessionMention, mentionQueryAt, modelMentionGroups, modelRefFrom, modelRefSpans, removeSessionMention, searchFiles,
   type ModelMention, type RankedSessionMention,
@@ -11,33 +10,6 @@ import { useServers } from '../stores/servers';
 import { useSessionMentionCandidates, type FileMentionState } from './SessionMentionSuggest';
 
 type SessionDraftRef = Extract<DraftContextRef, { kind: 'session' }>;
-const FOCUS_MOVE_MS = 200;
-
-/**
- * Se a pessoa está escrevendo no campo: só então as sugestões cobrem a conversa. Quem fecha é o teclado da tela, ou outro
- * campo que ficou com ele: com mouse e teclado físico, escolher uma linha tira o foco daqui antes do clique. No Android o
- * voltar fecha o teclado e deixa o foco, e reabri-lo não avisa o campo.
- */
-export function useWriting(): [writing: boolean, setAtField: (at: boolean) => void] {
-  const [writing, setWriting] = useState(false);
-  const atField = useRef(false);
-  const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    const subs = [
-      Keyboard.addListener('keyboardDidHide', () => setWriting(false)),
-      Keyboard.addListener('keyboardDidShow', () => setWriting(atField.current)),
-    ];
-    return () => { clearTimeout(leaving.current); subs.forEach((sub) => sub.remove()); };
-  }, []);
-  const setAtField = useCallback((at: boolean) => {
-    atField.current = at;
-    clearTimeout(leaving.current);
-    if (at) setWriting(true);
-    else leaving.current = setTimeout(() => { if (Keyboard.isVisible()) setWriting(false); }, FOCUS_MOVE_MS);
-  }, []);
-  return [writing, setAtField];
-}
-
 const NO_FILES: FileMentionState = { paths: [], loading: false, error: '' };
 
 const heldSessions = (refsKey: string) => contextRefsSnapshot(refsKey)
@@ -112,7 +84,10 @@ export function useFieldMentions({ serverId, session, refsKey, text, caret, off,
 
   // Escolher um modelo chama um subagente nele.
   const onPickModel = useCallback((choice: ModelMention) => {
-    const ref = modelRefFrom(choice, contextRefsSnapshot(refsKey));
+    // A mesma conta noutra máquina é outra escolha, e não toma o nome da primeira.
+    const held = contextRefsSnapshot(refsKey).map((r) => (!session && r.kind === 'model' && r.account && r.serverId !== serverId
+      ? { ...r, account: `${r.serverId}::${r.account}` } : r));
+    const ref = modelRefFrom(choice, held);
     insertToken(ref.token);
     addModelContextRef(refsKey, session ? ref : { ...ref, serverId });
   }, [insertToken, refsKey, session, serverId]);

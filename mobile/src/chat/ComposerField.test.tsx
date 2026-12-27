@@ -20,7 +20,10 @@ const a11y = vi.hoisted(() => ({ groups: [] as A11yProps[] }));
 vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   // O leitor de tela só alcança elemento acessível: guarda os que se declaram assim.
-  const View = (props: A11yProps & { children?: ReactNode }) => { if (props.accessible) a11y.groups.push(props); return createElement(actual.View, props); };
+  const View = (props: A11yProps & { testID?: string; children?: ReactNode }) => {
+    if (props.accessible) a11y.groups.push(props);
+    return createElement(actual.View, { ...props, 'data-testid': props.testID } as never);
+  };
   // As duas rolagens da caixa viram um nó com o testID, para o teste saber o que fica dentro de cada uma.
   const ScrollView = ({ testID, children }: { testID?: string; children?: ReactNode }) => createElement('div', { 'data-testid': testID }, children);
   return { ...actual, View, ScrollView, Platform: native.platform, ActionSheetIOS: native.sheet };

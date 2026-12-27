@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Keyboard } from 'react-native';
 import { expect, it, vi } from 'vitest';
-import { useWriting } from './useFieldMentions';
+import { useWriting } from './useWriting';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
