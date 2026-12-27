@@ -51,12 +51,13 @@ const MAX_FAILURES: u32 = 10;
 const LOCK_SECS: u64 = 15 * 60;
 /// Pacotes seguidos refazem o resumo no máximo uma vez neste intervalo.
 const SUMMARY_MIN_GAP: Duration = Duration::from_secs(60);
-/// Sem pacote novo o resumo ainda envelhece: a janela do período, as "últimas 48 h" e as versões publicadas andam com o relógio.
+/// Sem pacote novo o resumo ainda envelhece: a janela do período e as "últimas 48 h" andam com o relógio.
 const SUMMARY_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 /// Pacote novo só refaz em segundo plano a cópia que alguém olhou neste intervalo; as outras esperam o próximo pedido.
 const SUMMARY_WATCHED: Duration = Duration::from_secs(10 * 60);
-/// Os períodos do seletor do painel; outro `days` pedido à mão é montado na hora, sem ocupar memória.
-const CACHED_DAYS: [i32; 3] = [7, 30, 90];
+/// Os períodos do seletor do painel, na ordem em que a subida os monta: o que abre primeiro e o que ele compara.
+/// Outro `days` pedido à mão é montado na hora, sem ocupar memória.
+const CACHED_DAYS: [i32; 3] = [DEFAULT_DAYS, 90, 7];
 
 /// Freio da força bruta: poucos argon2 de cada vez e trava por e-mail depois de erros seguidos.
 /// Por IP não serve: a origem é alcançável sem a Cloudflare, e o cabeçalho de IP seria de quem manda.
@@ -91,7 +92,12 @@ struct Slot {
     built: tokio::time::Instant,
     /// Pacotes contados quando a consulta começou: um que chegue durante a montagem deixa a cópia velha.
     generation: u64,
-    read: tokio::time::Instant,
+    /// Vazio na cópia que a subida montou e ninguém pediu ainda.
+    read: Option<tokio::time::Instant>,
+}
+
+impl Slot {
+    fn watched(&self) -> bool { self.read.is_some_and(|read| read.elapsed() < SUMMARY_WATCHED) }
 }
 
 /// O resumo pronto de cada período: montá-lo leva segundos no banco, e quem abre o painel recebe a última
@@ -144,7 +150,7 @@ impl Summaries {
     fn cached(&self, days: i32) -> Option<(Bytes, bool)> {
         let mut slots = self.slots.lock().unwrap();
         let slot = slots.get_mut(&days)?;
-        slot.read = tokio::time::Instant::now();
+        slot.read = Some(tokio::time::Instant::now());
         let stale = self.stale(slot);
         Some((slot.body.clone(), stale))
     }
@@ -153,17 +159,16 @@ impl Summaries {
     fn batch_arrived(&self) -> Vec<i32> {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let slots = self.slots.lock().unwrap();
-        slots.iter().filter(|(_, slot)| slot.read.elapsed() < SUMMARY_WATCHED).map(|(days, _)| *days).collect()
+        slots.iter().filter(|(_, slot)| slot.watched()).map(|(days, _)| *days).collect()
     }
 
     fn store(&self, days: i32, body: Bytes, generation: u64) {
-        let now = tokio::time::Instant::now();
         let mut slots = self.slots.lock().unwrap();
-        let read = slots.get(&days).map_or(now, |slot| slot.read);
-        slots.insert(days, Slot { body, built: now, generation, read });
+        let read = slots.get(&days).and_then(|slot| slot.read);
+        slots.insert(days, Slot { body, built: tokio::time::Instant::now(), generation, read });
     }
 
-    async fn build(&self, pool: &PgPool, live: &Live, days: i32) -> Result<Bytes, sqlx::Error> {
+    async fn build(&self, pool: &PgPool, days: i32) -> Result<Bytes, sqlx::Error> {
         let cached = CACHED_DAYS.contains(&days);
         // Período fora do seletor não espera a fila dos guardados nem a atrasa.
         let _turn = if cached { Some(self.building.lock().await) } else { None };
@@ -175,8 +180,7 @@ impl Summaries {
             }
         }
         let generation = self.generation.load(Ordering::Acquire);
-        let mut summary = store::summary(pool, days).await?;
-        summary["published"] = live.releases.snapshot();
+        let summary = store::summary(pool, days).await?;
         let body = Bytes::from(serde_json::to_vec(&summary).expect("JSON montado em memória"));
         if cached {
             self.store(days, body.clone(), generation);
@@ -185,7 +189,7 @@ impl Summaries {
     }
 
     /// Refaz em segundo plano, uma tentativa por período de cada vez, respeitando o intervalo mínimo.
-    fn refresh(self: &Arc<Self>, pool: &PgPool, live: &Arc<Live>, days: i32) {
+    fn refresh(self: &Arc<Self>, pool: &PgPool, days: i32) {
         let wait = {
             let mut refreshing = self.refreshing.lock().unwrap();
             let state = refreshing.entry(days).or_default();
@@ -195,12 +199,12 @@ impl Summaries {
             state.running = true;
             state.last_try.map_or(Duration::ZERO, |last| SUMMARY_MIN_GAP.saturating_sub(last.elapsed()))
         };
-        let (summaries, pool, live) = (self.clone(), pool.clone(), live.clone());
+        let (summaries, pool) = (self.clone(), pool.clone());
         tokio::spawn(async move {
             tokio::time::sleep(wait).await;
             let built = {
                 let _attempt = Attempt(&summaries, days);
-                summaries.build(&pool, &live, days).await
+                summaries.build(&pool, days).await
             };
             match built {
                 // Sem painel aberto não há quem ouça.
@@ -211,19 +215,19 @@ impl Summaries {
             }
             // Pacote que chegou durante a montagem, ou a falha dela, achou a tentativa em curso e não pediu outra.
             if summaries.needs_refresh(days) {
-                summaries.refresh(&pool, &live, days);
+                summaries.refresh(&pool, days);
             }
         });
     }
 
     fn needs_refresh(&self, days: i32) -> bool {
         let slots = self.slots.lock().unwrap();
-        slots.get(&days).is_some_and(|slot| self.stale(slot) && slot.read.elapsed() < SUMMARY_WATCHED)
+        slots.get(&days).is_some_and(|slot| self.stale(slot) && slot.watched())
     }
 }
 
 /// Cada pacote gravado deixa as cópias velhas e pede o refazer das olhadas há pouco; acaba quando o receptor fecha o canal.
-fn watch_batches(summaries: Arc<Summaries>, pool: PgPool, live: Arc<Live>) {
+fn watch_batches(summaries: Arc<Summaries>, pool: PgPool, live: &Live) {
     let mut batches = live.notify.subscribe();
     tokio::spawn(async move {
         loop {
@@ -235,10 +239,22 @@ fn watch_batches(summaries: Arc<Summaries>, pool: PgPool, live: Arc<Live>) {
                         let _ = summaries.ready.send(());
                     }
                     for days in watched {
-                        summaries.refresh(&pool, &live, days);
+                        summaries.refresh(&pool, days);
                     }
                 }
                 Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// Monta os períodos do seletor na subida, para a primeira abertura depois de publicar não esperar o banco.
+/// Um de cada vez numa tarefa só: um pedido que chega no meio passa na frente dos períodos que faltam.
+fn warm(summaries: Arc<Summaries>, pool: PgPool) {
+    tokio::spawn(async move {
+        for days in CACHED_DAYS {
+            if let Err(e) = summaries.build(&pool, days).await {
+                eprintln!("telemetry-ingest: panel summary warm-up ({days} days): {e}");
             }
         }
     });
@@ -285,7 +301,8 @@ struct Join {
 pub fn router(pool: PgPool, live: Arc<Live>) -> Router {
     accounts::warm();
     let summaries = Arc::new(Summaries::new());
-    watch_batches(summaries.clone(), pool.clone(), live.clone());
+    watch_batches(summaries.clone(), pool.clone(), &live);
+    warm(summaries.clone(), pool.clone());
     let state = Panel { pool, limiter: Arc::new(Limiter::new()), live, summaries };
     let mut router = Router::new()
         .route("/", get(page))
@@ -460,16 +477,29 @@ async fn data(State(panel): State<Panel>, headers: HeaderMap, period: Result<Que
     let body = match panel.summaries.cached(days) {
         Some((body, stale)) => {
             if stale {
-                panel.summaries.refresh(pool, &panel.live, days);
+                panel.summaries.refresh(pool, days);
             }
             body
         }
-        None => match panel.summaries.build(pool, &panel.live, days).await {
-            Ok(body) => body,
+        None => match panel.summaries.build(pool, days).await {
+            Ok(body) => {
+                // Conta como olhada, que a montagem sozinha não marca.
+                panel.summaries.cached(days);
+                body
+            }
             Err(e) => return unavailable("summary", &e),
         },
     };
+    let body = with_published(&body, &panel.live.releases.snapshot());
     ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
+/// As versões publicadas entram na resposta e não na cópia guardada: na subida elas ainda não foram lidas.
+/// O resumo é sempre um objeto com campos, então basta trocar o `}` final, sem ler o JSON de novo.
+fn with_published(summary: &[u8], published: &serde_json::Value) -> Vec<u8> {
+    let mut body = summary[..summary.len() - 1].to_vec();
+    body.extend_from_slice(format!(",\"published\":{published}}}").as_bytes());
+    body
 }
 
 async fn trail(State(panel): State<Panel>, headers: HeaderMap, query: Result<Query<TrailQuery>, QueryRejection>) -> Response {
@@ -707,11 +737,22 @@ mod tests {
     async fn a_batch_rebuilds_only_the_summaries_looked_at_recently() {
         let summaries = Summaries::new();
         summaries.store(7, Bytes::new(), 0);
+        summaries.cached(7);
         tokio::time::advance(SUMMARY_WATCHED).await;
         summaries.store(30, Bytes::new(), 0);
+        assert!(summaries.batch_arrived().is_empty(), "a cópia que a subida montou e ninguém pediu não é refeita");
+        summaries.cached(30);
         assert_eq!(summaries.batch_arrived(), vec![30]);
         assert!(!summaries.needs_refresh(7), "a cópia esquecida espera o próximo pedido");
         assert!(summaries.needs_refresh(30));
+    }
+
+    #[test]
+    fn the_published_versions_join_the_stored_summary() {
+        let body = with_published(br#"{"period":{"days":30}}"#, &json!({"channels": {}, "error": null}));
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["period"]["days"], 30);
+        assert!(data["published"]["channels"].is_object());
     }
 
     #[test]
