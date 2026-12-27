@@ -1175,10 +1175,17 @@ async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prom
         return Err(creation("session_id invalido").because("session_id_invalid"));
     }
     name_still_free(host, spec, diary).await?;
-    host.opencode_check().await?;
     let conversation = match resume {
-        Some(id) => id.to_owned(),
-        None => host.opencode_conversation(spec).await?,
+        Some(id) => {
+            host.opencode_check().await?;
+            id.to_owned()
+        }
+        None => {
+            let created = host.opencode_conversation(spec).await?;
+            // O serviço pode ter demorado a subir, e um terminal com este nome nascido no meio não é desta sessão.
+            name_still_free(host, spec, diary).await?;
+            created
+        }
     };
     let mut warnings = if restore { Vec::new() } else { host.leave_old_group(&spec.name).await? };
     spec.conversation = Some(conversation.clone());
