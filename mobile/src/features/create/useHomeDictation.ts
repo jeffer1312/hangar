@@ -8,7 +8,7 @@ import { dictationStyleStore } from '../ditado/ditadoEstiloStore';
 import type { PiecesHandle } from '../ditado/livePieces';
 import { useHandsFree } from '../../stores/handsFree';
 import {
-  beginRecording, claimDictation, dictationFile, discardDictation, dropDictation, endRecording, keepDictation, releaseDictation, undoDiscard,
+  beginRecording, claimDictation, deliverDictation, dictationFile, discardDictation, dropDictation, endRecording, keepDictation, releaseDictation, undoDiscard,
 } from '../ditado/dictationAudio';
 import {
   dictationAttachment, lastDiscarded, reportPending, usePendingDictations, waitingDictations, type DictationScreen, type PendingDictation,
@@ -16,13 +16,16 @@ import {
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
+/** O que se sabe do ditado além do texto que entra no campo. `raw` vazio: o servidor não o mandou. */
+export interface SpokenText { id: string; raw: string; applied: string; durationMs?: number }
+
 // Ditado sem sessão: o servidor só transcreve e organiza, e o texto entra no campo já organizado.
-// `onText` recebe a máquina em que a fala começou e grava o texto em disco: o áudio é apagado logo depois. Devolver `false`
-// diz que o texto não ficou guardado, e o áudio continua à espera.
+// `onText` recebe a máquina em que a fala começou e grava o texto em disco. Entregue, o áudio é apagado; com `keepAudio`, fica
+// guardado, e quem chama o mostra e o apaga. Devolver `false` diz que o texto não ficou guardado, e o áudio continua à espera.
 // `deliverAfterUnmount`: o `onText` não depende do campo montado.
 export function useHomeDictation(
-  server: Server, onText: (text: string, serverId: string) => boolean | void,
-  { screen, deliverAfterUnmount = false }: { screen: DictationScreen; deliverAfterUnmount?: boolean },
+  server: Server, onText: (text: string, serverId: string, spoken: SpokenText) => boolean | void,
+  { screen, deliverAfterUnmount = false, keepAudio = false }: { screen: DictationScreen; deliverAfterUnmount?: boolean; keepAudio?: boolean },
 ) {
   const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState('');
@@ -31,7 +34,7 @@ export function useHomeDictation(
   const all = usePendingDictations();
   const pending = useMemo(() => waitingDictations(all, screen), [all, screen]);
   // O que a linha mostra: os que esperam e o que está sendo repetido.
-  const voices = useMemo(() => all.items.filter((x) => x.screen === screen && !x.recording && !all.discarded.has(x.id)
+  const voices = useMemo(() => all.items.filter((x) => x.screen === screen && !x.recording && !x.delivered && !all.discarded.has(x.id)
     && (x.id === retrying || !all.busy.has(x.id))), [all, screen, retrying]);
   const deleted = lastDiscarded(all, screen);
   const undo = useMemo(() => (deleted ? () => undoDiscard(deleted.id) : null), [deleted]);
@@ -74,9 +77,9 @@ export function useHomeDictation(
       const file = await dictationFile(item);
       // Sobe e transcreve num pedido só, sem sessão.
       clock.enter('transcribe');
-      const { text, aviso } = await transcribeDictationForServer(server, file, value);
+      const { text, raw = '', aviso, estilo_aplicado } = await transcribeDictationForServer(server, file, value);
       if (!text.trim()) throw emptyTranscription();
-      return { text: text.trim(), aviso };
+      return { text: text.trim(), raw, applied: estilo_aplicado ?? value ?? 'cru', aviso };
     };
     const request = async () => {
       if (!pieces) return whole();
@@ -87,9 +90,9 @@ export function useHomeDictation(
         return whole();
       }
       marks.push(`path=pieces pieces=${joined.count}`);
-      if (joined.style === null) return { text: joined.raw, aviso: joined.aviso };
+      if (joined.style === null) return { text: joined.raw, raw: joined.raw, applied: 'cru', aviso: joined.aviso };
       const organized = await organizeText(server, joined.raw, joined.style);
-      return { text: organized.text, aviso: [joined.aviso, organized.aviso].filter(Boolean).join(' · ') };
+      return { text: organized.text, raw: joined.raw, applied: organized.applied, aviso: [joined.aviso, organized.aviso].filter(Boolean).join(' · ') };
     };
     try {
       const reply = await Promise.race([cut, request().catch((e: unknown) => {
@@ -99,10 +102,12 @@ export function useHomeDictation(
         return whole();
       })]);
       if (!reply) return;
-      const { text, aviso } = reply;
+      const { text, raw, applied, aviso } = reply;
       clock.enter('finish');
-      const delivered = wanted() && onTextRef.current(text, server.id) !== false;
-      if (delivered) dropDictation(item.id); else releaseDictation(item.id);
+      const delivered = wanted() && onTextRef.current(text, server.id, { id: item.id, raw, applied, durationMs: item.durationMs }) !== false;
+      if (!delivered) releaseDictation(item.id);
+      else if (keepAudio) deliverDictation(item.id, server.id);
+      else dropDictation(item.id);
       if (stop) recordTiming(server, stop, clock, stop.motivo, undefined, !!aviso, marks.join(' ') || undefined);
       // A limpeza pode desistir e devolver o cru: isso aparece, não passa por limpo.
       if (delivered && aviso && mounted.current) setError(aviso);
@@ -114,7 +119,7 @@ export function useHomeDictation(
       if (stop) recordTiming(server, stop, clock, stop.motivo, { code: failureCode(detail) }, false, marks.join(' ') || undefined);
       else reportPending(`retry_${failureCode(detail)}`, 'erro');
     }
-  }, [server, deliverAfterUnmount]);
+  }, [server, deliverAfterUnmount, keepAudio]);
 
   // Cancelar para o microfone e joga o áudio fora, sem transcrever nem guardar para "de novo".
   const discard = useRef(false);

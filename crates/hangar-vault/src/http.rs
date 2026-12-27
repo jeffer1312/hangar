@@ -12,24 +12,6 @@ use hangar_core::http::detail;
 
 const MAX_BODY: usize = 64 * 1024;
 
-/// As rotas do `router` abaixo, para a tabela das rotas do Rust (`owned_routes::rust_route`).
-pub fn matches(method: &Method, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("/api/vault/") else { return false };
-    match rest.split('/').collect::<Vec<_>>().as_slice() {
-        ["status"] => method == Method::GET,
-        ["config"] => method == Method::PUT,
-        ["entries"] => matches!(*method, Method::GET | Method::POST),
-        ["entries", id] if !id.is_empty() => matches!(*method, Method::PATCH | Method::DELETE),
-        ["entries", id, "password"] if !id.is_empty() => method == Method::GET,
-        ["use"] | ["ask-entry"] => method == Method::POST,
-        ["requests", id] if !id.is_empty() => matches!(*method, Method::POST | Method::DELETE),
-        ["requests", id, "wait"] if !id.is_empty() => method == Method::GET,
-        ["recovery"] | ["restore"] => method == Method::POST,
-        ["backup", id] if !id.is_empty() => matches!(*method, Method::GET | Method::PUT),
-        _ => false,
-    }
-}
-
 /// `preflight` responde o `OPTIONS` de cada caminho: o servidor decide o CORS dele.
 pub fn router<S: Clone + Send + Sync + 'static>(service: Arc<Service>, preflight: MethodRouter<S>) -> Router<S> {
     let on = |methods: MethodRouter<Arc<Service>>| methods.with_state::<S>(service.clone()).merge(preflight.clone());

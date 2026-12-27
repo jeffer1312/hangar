@@ -8,8 +8,7 @@ mod sources;
 mod store;
 
 pub use conversion::{
-    ImportedContext, MAX_REQUEST_BYTES, convert_bytes, convert_snapshot, reconstruct_chain,
-    serialized_batches,
+    ImportedContext, MAX_REQUEST_BYTES, reconstruct_chain, serialized_batches,
 };
 pub use error::TransferError;
 pub use portable::{

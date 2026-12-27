@@ -131,7 +131,7 @@ impl B {
             "message": {"role": "user", "content": "oi"}}))).unwrap();
         let collected = hangar_archive_resume::portable::collect(AgentProvider::Claude, &transcript, &work.join("staging")).unwrap();
         let files: Vec<ConversationFile> = collected.iter().map(|(name, path)| ConversationFile {
-            path: format!("conversation/{name}"), sha256: archive::sha256_file(path).unwrap(), bytes: std::fs::metadata(path).unwrap().len(),
+            path: format!("conversation/{name}"), sha256: String::new(), bytes: std::fs::metadata(path).unwrap().len(),
         }).collect();
         let manifest = Manifest {
             format: FORMAT, id: id.into(),

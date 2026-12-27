@@ -140,15 +140,6 @@ fn qualify_hit(hit: &mut Value, which: Layer) {
             list.iter_mut().for_each(qualify);
         }
     }
-    for field in ["relations", "incoming_relations"] {
-        if let Some(list) = hit.get_mut(field).and_then(Value::as_array_mut) {
-            for relation in list {
-                if let Some(id) = relation.get_mut("id") {
-                    qualify(id);
-                }
-            }
-        }
-    }
     hit["layer"] = json!(which.name());
 }
 

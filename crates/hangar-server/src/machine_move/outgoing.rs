@@ -130,9 +130,8 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
             let mut listed = Vec::new();
             for (name, file) in pieces {
                 let path = format!("{}/{name}", super::PACKAGE_CONVERSATION);
-                let sha256 = archive::sha256_file(&file).map_err(|_| step_failed("machine_move_conversation_io", "a conversa não foi lida"))?;
                 let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-                listed.push(ConversationFile { path: path.clone(), sha256, bytes });
+                listed.push(ConversationFile { path: path.clone(), sha256: String::new(), bytes });
                 files.push((path, file));
             }
             (Conversation::Native { session_id: sid, files: listed }, "native")

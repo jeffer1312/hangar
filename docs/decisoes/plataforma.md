@@ -817,6 +817,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e se repete no desktop, presas pelos casos de `dictationSegments.fixtures.json`: mudou uma, mude a outra e os casos.
   Trecho que não se localiza com certeza (rascunho antigo, texto trocado por fora) só deixa tirar o áudio. Trocar a versão
   mexe só no trecho daquele ditado e recusa quando ele foi editado.
+  A linha, o menu de versão e a retirada são um componente só (`mobile/src/chat/FieldDictations.tsx`) na conversa e na conversa nova.
   [Motivo](#limite-e-áudios-do-ditado-26122026).
 - **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
   organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
@@ -825,7 +826,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
 - **No celular, o áudio falado nunca se perde.** O WAV é registrado ao abrir o microfone, e toda fala antes da cópia e da rede. O arquivo
   só sai do disco com o texto gravado em disco, com o envio que o leva aceito ou apagado pela pessoa, com Desfazer; nada sai por
-  idade. A gravação nova que falha repete uma vez sozinha, salvo sem resposta da rede. Falhando de novo, vira anexo da mensagem na
+  idade. Na conversa nova, onde ele não sobe a servidor nenhum, o texto gravado não basta: o áudio fica na linha, para ouvir, tirar e trocar a
+  versão, até a mensagem chegar. Não chegou, vai com o texto ao rascunho da sessão criada. A gravação nova que falha repete uma vez sozinha, salvo sem resposta da rede. Falhando de novo, vira anexo da mensagem na
   conversa (também a fala de antes de um `/clear`), na conversa nova e no pedido da Bancada, com um pedido curto para o agente
   transcrever; no Assistente, que só entrega imagem ao modelo, fica guardado. Gravação sem fala não repete nem vai sozinha: fica na
   linha, com o aviso, até a pessoa apagar ou repetir. Chave nova que guarde endereço de arquivo entra em `relocateStoredFiles`, e
@@ -1321,7 +1323,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
   encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
   enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
-  que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
+  que reescreve só a `keep_id`. Fixada e resumo de sessão viram sugestão, e o `merge` pedido com
   absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
   mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
   cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com
@@ -1939,6 +1941,11 @@ o mock das duas telas.
   borda do ditado ou, sem borda, para o começo de palavra mais perto dela, sem partir a fala nem a palavra seguinte.
 - **Marca no próprio campo do celular.** O `TextInput` e o `PasteInput` aceitam o texto como filhos no lugar do `value`,
   então o trecho é realçado sem trocar o componente. No Android os dois juntos são erro.
+
+- **A conversa nova ganhou a mesma linha depois.** O ditado dela apagava o áudio assim que o texto entrava, e o dono notou a diferença
+  entre as duas telas. O áudio entregue fica no registro de ditados com `delivered`, que o tira dos que esperam transcrição e dos que vão
+  como anexo. Sem sessão não há onde subi-lo: no rascunho da sessão criada a gravação leva `uri` no lugar de `serverPath`. O campo
+  esvazia antes da resposta do envio, então o endereço vai junto em `submission.held`: o app encerrado nesse meio o devolve ao reabrir.
 
 Conferido lendo o código das bibliotecas e seguindo os casos à mão. Sem medição em aparelho: a vibração do último minuto no
 iPhone (o iOS pode calar a vibração enquanto o microfone grava), a parada com o Android suspenso e o realce durante a digitação.
@@ -10491,9 +10498,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   `~/.hangar/telemetry-v3/queue/`. Antes da opção B só saía o final, porque hora a hora entregaria
   rotina e fuso. Na opção B o dia aberto sai a cada hora como parcial do mesmo `batch_id`, que o
   receptor troca até chegar o final (ver "Opção B, escopo 3").
-- **Revisão da spec.** `problem_shown` conta uma vez por problema, na passagem de esperando para
-  mostrado no portão da lista: o `admit` devolve `Show` a cada tique, e contar ali repetiria o
-  mesmo aviso a cada 1,5 s. `feature_used` sai de uma camada depois do handler, pelo modelo de rota
+- **Revisão da spec.** (`problem_shown` saiu em 26/12/2026, ver
+  [superado.md](superado.md#imitações-do-python-e-contagens-descartadas-até-26122026).) `feature_used` sai de uma camada depois do handler, pelo modelo de rota
   do axum (`MatchedPath`), só com resposta 2xx do dono; o `masked_route` do diário deixava passar
   pedaço de nome.
 - **Revisão do plano.** `feature_used` casa método + modelo de rota (a mesma rota com `GET` e

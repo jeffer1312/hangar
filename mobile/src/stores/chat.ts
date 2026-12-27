@@ -65,7 +65,7 @@ import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMess
 import { useServers } from './servers';
 import { openingChat } from '../net/chatOpen';
 import { holdDiagUploads } from '../net/diagHold';
-import { clearDraft, deliveredDraft, mergeDictations, mergeRecordings, readDictation, readDraft, takeArrivedAudio, writeDraft, type ConversationDraft } from './drafts';
+import { clearDraft, deliveredDraft, mergeDictations, mergeRecordings, readDictation, readDraft, takeArrivedAudio, withHeldAudios, writeDraft, type ConversationDraft } from './drafts';
 import { forgetLetteredPicks, parkLetteredPicks, restoreLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
@@ -1654,20 +1654,25 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   };
 }
 
+// Import tardio: o sistema de arquivos só entra quando há cópia a soltar, com ou sem o Composer montado.
+function dropLocalCopies(files: readonly { uri?: string }[]): void {
+  const uris = files.flatMap(({ uri }) => uri ?? []);
+  if (!uris.length) return;
+  void import('../chat/draftAttachments').then(({ removeDraftAttachment }) => {
+    for (const uri of uris) {
+      try { removeDraftAttachment(uri); } catch { /* sobra só um arquivo órfão */ }
+    }
+  }).catch(() => {});
+}
+
 // Envio incerto dado por entregue (pela conversa ou pela pessoa). Falha ao gravar sobe, e o aviso fica.
 export function settleDelivered(serverId: string, name: string, draft: ConversationDraft): void {
-  const next = deliveredDraft(draft);
+  const sent = withHeldAudios(draft);
+  const next = deliveredDraft(sent);
   if (!next.text && !next.attachments.length && !next.recordings?.length) clearDraft(serverId, name);
   else writeDraft(serverId, name, next);
-  const dropped = draft.attachments.filter((a) => !next.attachments.some((x) => x.uri === a.uri)).map((a) => a.uri);
-  // Import tardio: o sistema de arquivos só entra quando há cópia a soltar, com ou sem o Composer montado.
-  if (dropped.length) {
-    void import('../chat/draftAttachments').then(({ removeDraftAttachment }) => {
-      for (const uri of dropped) {
-        try { removeDraftAttachment(uri); } catch { /* sobra só um arquivo órfão */ }
-      }
-    }).catch(() => {});
-  }
+  dropLocalCopies([...draft.attachments.filter((a) => !next.attachments.some((x) => x.uri === a.uri)),
+    ...(sent.recordings ?? []).filter((r) => !next.recordings?.some((x) => x.id === r.id))]);
   chatStore(serverId, name).use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
 }
 
@@ -1678,7 +1683,8 @@ export async function submitConversationDraft(serverId: string, name: string, te
   submitting.add(key);
   const notify = () => chatStore(serverId, name).use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
   try {
-    const current: ConversationDraft = readDraft(serverId, name) ?? {
+    const stored = readDraft(serverId, name);
+    const current: ConversationDraft = stored ? withHeldAudios(stored) : {
       // O Composer descarta rascunho vazio: citação sem texto conserva a revisão enviada,
       // sem devolver ao campo o bloco montado só para o transporte.
       version: 1, text: draftRevision === undefined ? text : '', revision: draftRevision ?? 1,
@@ -1701,7 +1707,8 @@ export async function submitConversationDraft(serverId: string, name: string, te
     const submission = { text, draftRevision: draftRevision ?? current.revision, status: 'sending' as const, startedAt: Date.now(), seenIds,
       ...(store.historyLoaded() && !ambiguous ? { untimed: true } : {}),
       ...(fromField ? { typed: current.text, ...(current.spans ? { spans: current.spans } : {}) } : {}),
-      ...(fromField && sentAudios.length ? { recordingIds: sentAudios } : {}) };
+      ...(fromField && sentAudios.length ? { recordingIds: sentAudios } : {}),
+      ...(fromField && current.recordings?.some((r) => r.uri) ? { held: { recordings: current.recordings, dictations: current.dictations } } : {}) };
     // A fila já mostra a mensagem: texto e áudios enviados saem do campo antes da resposta.
     writeDraft(serverId, name, { ...current, submission,
       ...(fromField ? { text: '', revision: current.revision + 1, spans: undefined, dictations: undefined,
@@ -1737,7 +1744,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
         ...(restore || sentRecordings.length ? { revision: latest.revision + 1 } : {}),
         ...(sentRecordings.length ? { recordings: [...sentRecordings,
           ...(latest.recordings ?? []).filter((recording) => !sentRecordings.some((sent) => sent.id === recording.id))] } : {}),
-        submission: status === null ? null : { ...submission, status },
+        submission: status === null ? null : { ...submission, held: undefined, status },
       });
     };
     try { await deliver(); } catch (error) {
@@ -1750,6 +1757,8 @@ export async function submitConversationDraft(serverId: string, name: string, te
       }
       throw error;
     }
+    // O áudio da nova conversa só existia aqui, e a mensagem com o texto dele chegou.
+    if (fromField) dropLocalCopies(current.recordings ?? []);
     // Entregue: falha local aqui não pode virar "não enviado", senão a pessoa reenvia e duplica.
     try { settle(null); } catch (cause) {
       throw new Error(m.nova_conversa_resultado_salvar_erro(), { cause });

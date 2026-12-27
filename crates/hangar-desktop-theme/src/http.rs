@@ -22,17 +22,6 @@ struct Http {
     theme: Arc<DesktopTheme>,
 }
 
-pub fn owns_path(path: &str) -> bool {
-    ["/api/desktop/palette", "/api/desktop/wallpaper"]
-        .iter()
-        .any(|base| {
-            path == *base
-                || path
-                    .strip_prefix(base)
-                    .is_some_and(|tail| tail.starts_with('/'))
-        })
-}
-
 pub fn router<S: Clone + Send + Sync + 'static>(edge: Edge, theme: Arc<DesktopTheme>) -> Router<S> {
     Router::new()
         .route("/api/desktop/palette", axum::routing::any(public))

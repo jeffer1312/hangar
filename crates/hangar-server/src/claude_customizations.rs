@@ -68,8 +68,6 @@ pub(crate) async fn prepare_for_open(st: &Arc<AppState>, args: Value) -> std::re
     run(st, Operation::Prepare(args)).await.map_err(|e| (e.status, e.code, e.detail))
 }
 
-pub(crate) const CATALOG_PATH: &str = "/api/claude/customizations";
-
 /// `GET /api/claude/customizations`: o catálogo de plugins e skills da pasta na conta, com o
 /// contrato da rota do Python. O dono entra aqui; Connect chega pela ponte `crate::forwarded`.
 pub async fn catalog_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {

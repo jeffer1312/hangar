@@ -41,8 +41,8 @@ fn claude_login_routes_are_owned() {
         (Method::POST, "/api/claude-configs/work/logout"),
     ] {
         assert!(
-            hangar_server::owned_routes::rust_route(&method, path),
-            "login Claude ainda passa pelo Python: {path}"
+            hangar_server::accounts::http::matches(&method, path),
+            "login Claude fora das rotas de conta: {path}"
         );
     }
 }
