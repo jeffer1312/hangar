@@ -149,7 +149,7 @@ export function NewConversation({
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [writing, setWriting] = useWriting();
+  const [writing, setAtField] = useWriting();
   const dictationStyle = useDictationStyleLabel(server);
   const [sheet, setSheet] = useState<'folder' | 'resume' | null>(null);
   const resumeAnchor = useRef<View>(null);
@@ -345,7 +345,7 @@ export function NewConversation({
   });
   // Pelo texto de agora: na abertura, a tentativa guardada já pôs outro no campo.
   // Vai ao disco a cada texto, como ele: outra tela aberta pode ter gravado a bandeja dela.
-  useEffect(() => { reconcileSessionContextRefs(refsKey, readText()); saveNewChatTray(refsKey); }, [refsKey, text, readText]);
+  useEffect(() => { reconcileSessionContextRefs(refsKey, readText()); saveNewChatTray(refsKey); }, [refsKey, text, picked, readText]);
 
   // Escondida com a tela inicial recolhida, a caixa não deixa a lista para trás.
   const suggesting = writing && !collapsed && !dictation.gravando
@@ -552,8 +552,8 @@ export function NewConversation({
         <AttachmentStrip attachments={attachments} onRemove={removeAttachment} disabled={busy} />
         {/* Até cinco linhas e rola; com o teclado aberto, só o que cabe acima dele. */}
         <View onLayout={({ nativeEvent: { layout } }) => { setFieldHeight(layout.height); setFieldTop(layout.y); }}>
-        <ComposerInput ref={input} value={text} onChangeText={(value) => { setWriting(true); setText(value); }}
-          onFocus={() => { setFocused(true); setWriting(true); }} onBlur={() => { setFocused(false); setWriting(false); }}
+        <ComposerInput ref={input} value={text} onChangeText={(value) => { setAtField(true); setText(value); }}
+          onFocus={() => { setFocused(true); setAtField(true); }} onBlur={() => { setFocused(false); setAtField(false); }}
           selection={selection}
           onSelectionChange={(e) => { setSelection(undefined); setCaret(e.nativeEvent.selection); }}
           maxHeight={fieldMax} marks={field.marks}

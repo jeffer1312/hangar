@@ -67,7 +67,7 @@ export function AssistantComposer({ server, sending, onSend }: {
   const [attachOpen, setAttachOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [writing, setWriting] = useWriting();
+  const [writing, setAtField] = useWriting();
   const styleLabel = useDictationStyleLabel(server);
   // Vai ao rascunho da máquina em que a fala começou, com a tela fechada ou noutra máquina. Removida no meio, ela não volta a
   // ter rascunho.
@@ -112,13 +112,13 @@ export function AssistantComposer({ server, sending, onSend }: {
         underBox={theme.base.space[2]}
         popup={!writing || !mentionMatch || dictation.gravando ? null : <SessionMentionSuggest query={mentionMatch.query} sessions={mentionSessions}
           loading={mentionsLoading} offlineMachines={offlineMachines} onPickSession={pickMention} />}
-        field={<ComposerInput value={text} onChangeText={(v) => { setWriting(true); setText(v); setCursor(v.length); }}
+        field={<ComposerInput value={text} onChangeText={(v) => { setAtField(true); setText(v); setCursor(v.length); }}
           onSelectionChange={(e) => {
             const sel = e.nativeEvent.selection;
             setCursor(sel.start === sel.end ? sel.end : -1);
           }}
           placeholder={m.assistant_placeholder()} accessibilityLabel={m.assistant_placeholder()}
-          editable={!sending} onFocus={() => { setFocused(true); setWriting(true); }} onBlur={() => { setFocused(false); setWriting(false); }}
+          editable={!sending} onFocus={() => { setFocused(true); setAtField(true); }} onBlur={() => { setFocused(false); setAtField(false); }}
           recording={dictation.gravando} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
             if (sending || dictation.gravando) return;

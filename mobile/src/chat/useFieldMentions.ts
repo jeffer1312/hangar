@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard } from 'react-native';
 import {
   formataErro, insertSessionMention, mentionQueryAt, modelMentionGroups, modelRefFrom, modelRefSpans, removeSessionMention, searchFiles,
@@ -11,14 +11,26 @@ import { useServers } from '../stores/servers';
 import { useSessionMentionCandidates, type FileMentionState } from './SessionMentionSuggest';
 
 type SessionDraftRef = Extract<DraftContextRef, { kind: 'session' }>;
-/** Se a pessoa está escrevendo no campo: só então as sugestões cobrem a conversa. O voltar do Android fecha o teclado sem tirar o foco. */
-export function useWriting(): [writing: boolean, setWriting: (on: boolean) => void] {
+/**
+ * Se a pessoa está escrevendo no campo: só então as sugestões cobrem a conversa. Quem fecha é o teclado, não a perda do
+ * foco: com mouse ou teclado físico, escolher uma linha tira o foco do campo antes do toque. No Android o voltar fecha o
+ * teclado e deixa o foco, e reabri-lo não avisa o campo.
+ */
+export function useWriting(): [writing: boolean, setAtField: (at: boolean) => void] {
   const [writing, setWriting] = useState(false);
+  const atField = useRef(false);
   useEffect(() => {
-    const sub = Keyboard.addListener('keyboardDidHide', () => setWriting(false));
-    return () => sub.remove();
+    const subs = [
+      Keyboard.addListener('keyboardDidHide', () => setWriting(false)),
+      Keyboard.addListener('keyboardDidShow', () => setWriting(atField.current)),
+    ];
+    return () => subs.forEach((sub) => sub.remove());
   }, []);
-  return [writing, setWriting];
+  const setAtField = useCallback((at: boolean) => {
+    atField.current = at;
+    if (at) setWriting(true);
+  }, []);
+  return [writing, setAtField];
 }
 
 const NO_FILES: FileMentionState = { paths: [], loading: false, error: '' };

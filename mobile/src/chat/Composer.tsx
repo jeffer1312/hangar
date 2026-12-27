@@ -701,7 +701,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const [autoN, setAutoN] = useState<number | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [focado, setFocado] = useState(false);
-  const [writing, setWriting] = useWriting();
+  const [writing, setAtField] = useWriting();
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const styleServer = useServers((s) => s.servers.find((x) => x.id === origin.serverId) ?? null);
   const supportsDelivery = deliveryProvider(provider);
@@ -2206,7 +2206,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       accessible
       accessibilityLabel={m.composer_mensagem()}
       value={text}
-      onChangeText={(value) => { if (!ignoreDismissChangesRef.current) setWriting(true); handleInputChangeText(value); }}
+      onChangeText={(value) => { if (!ignoreDismissChangesRef.current) setAtField(true); handleInputChangeText(value); }}
       placeholder={busyVoice && !repeating ? m.composer_transcrevendo_audio()
         : subagent ? m.subagent_composer()
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
@@ -2216,8 +2216,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         setSelection(undefined);
         setCaret(e.nativeEvent.selection);
       }}
-      onFocus={() => { ignoreDismissChangesRef.current = false; setFocado(true); setWriting(true); }}
-      onBlur={() => { setFocado(false); setWriting(false); }}
+      onFocus={() => { ignoreDismissChangesRef.current = false; setFocado(true); setAtField(true); }}
+      onBlur={() => { setFocado(false); setAtField(false); }}
       onPaste={handlePaste}
       recording={gravando}
       rms={rms}
