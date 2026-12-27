@@ -768,9 +768,10 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       <SessionPickerSheet open={pickerOpen} onClose={() => setPickerOpen(false)} atual={name} serverId={serverId} />
       {/* Faixas, lista e Composer no mesmo KAV: a lista termina acima do composer e as faixas não deslocam a origem dele. */}
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.body}>
-        <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
-        <HandoffBand serverId={serverId} name={name} />
-        <ComposerViewport>
+        <ComposerViewport above={<>
+          <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
+          <HandoffBand serverId={serverId} name={name} />
+        </>}>
         {stateEvent?.codex_buffering ? (
           <Text style={styles.notice} accessibilityLiveRegion="polite">{m.chat_codex_buffering()}</Text>
         ) : null}
