@@ -4,7 +4,7 @@ import { fileUrlNative, fileAuthHeader, uploadUrlNative, transcriptImageUrlNativ
 import type { Server } from './servers';
 
 function stubEventSource() {
-  return { addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
+  return { addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
 }
 
 describe('fileUrls token handling', () => {

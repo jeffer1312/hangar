@@ -53,6 +53,10 @@ export function standingText(s: Standing) {
   return s.behind + (s.orMore ? " ou mais" : "") + (s.behind === 1 && !s.orMore ? " versão atrás" : " versões atrás");
 }
 
+// Nula quando não há com o que comparar: receptor antigo ou versões publicadas ainda não lidas.
+export const comparedVersions = ({ machines, published }: { machines?: MachineLast[]; published?: Published }) =>
+  (machines && published && Object.keys(published.channels).length ? versionView(machines, published) : null);
+
 export interface VersionRow { machine: MachineLast; standing: Standing; tier: Tier }
 
 export function versionView(machines: MachineLast[], published: Published) {

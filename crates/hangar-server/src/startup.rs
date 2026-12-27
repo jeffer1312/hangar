@@ -56,7 +56,6 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
                 crate::machine_peers::pairing::print_boot(
                     &settings,
                     &crate::machine_peers::network::lan_ip(),
-                    // stdout pertence ao anúncio privado lido pelo Supervisor.
                     std::io::stderr().is_terminal(),
                     &mut std::io::stderr().lock(),
                 )

@@ -143,7 +143,7 @@ beforeEach(() => {
       const listeners = new Map<string, (event: { data: string }) => void>();
       const stream: Stream = { url, closed: false, close: vi.fn(() => { stream.closed = true; }), emit: (sessions) => listeners.get('sessions')?.({ data: JSON.stringify(sessions) }) };
       streams.push(stream);
-      return { addEventListener: (type, listener) => { listeners.set(type, listener); }, removeEventListener() {}, close: stream.close, readyState: 1, onerror: null, onopen: null };
+      return { addEventListener: (type, listener) => { listeners.set(type, listener); }, close: stream.close, readyState: 1, onerror: null, onopen: null };
     },
   });
   fetchMock = vi.fn(async (url: string) => {

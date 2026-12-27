@@ -490,8 +490,43 @@ comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pic
 **Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
 ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
 
-**O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
-app do celular chama; `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
+**O que ficou, por dúvida:** as rotas de plano (`plan`, `plans`, `plan-pin`, `plan-step`, `plan-archive`), que o app do
+celular anterior a 02/10/2026 (`97842b553`) chama. Aparelho com OTA não chama: o `expo-updates` só entrou em 17/10/2026, já
+sem o painel. Resta o binário gerado antes disso, que não recebe OTA; falta saber se alguém ainda tem um instalado. Ficou também `tool-progress`, em que o Computer Use grava.
+
+## Duas opções que não mudavam nada saíram (26/12/2026)
+
+O dono mandou apagar as duas, em vez de fazê-las funcionar.
+
+**Traduzir o raciocínio para português.** A opção do Avançado só mudava a rota `POST /api/pensamento/pt`, que nenhum app
+chamava desde a saída da web. Saíram a opção, a rota, a tradução (`hangar-speech/src/thought.rs`) e a linha só leitura
+"Tradução do raciocínio disponível". O raciocínio aparece como o agente escreveu.
+
+- **App já instalado com servidor novo:** `traduzir_pensamento` mandado em `/api/config` é ignorado sem erro, como toda
+  chave que o servidor não conhece; o campo não volta na resposta, e o app mostra a linha desligada.
+- **App novo com servidor antigo:** ele ainda manda `somente_leitura.traducao_pensamento`, que os dois apps escondem
+  (`READ_HIDDEN`), senão a linha apareceria com o nome cru.
+
+**Vista "Conversas" do celular.** A opção "Organizar sessões" da Aparência só valia na gaveta antiga, a variante `drawer` do
+`SessionList`, que nenhuma tela montava desde a gaveta nova (`DrawerMenu`). Saíram a opção, a variante, o
+`ConversationList` e o `mergeConversations` do core; o `SessionList` é só a lista da tela inicial. O modo Conversas do PC é
+outra peça e continua. O app deixou de mandar `list_organize` na telemetria, e o servidor e o painel continuam aceitando,
+porque versão antiga manda.
+
+## Código sem uso nos dois apps (26/12/2026)
+
+**Saiu.** No nativo, o [bloco de pensamento separado](superado.md#bloco-de-pensamento-separado-na-conversa-do-nativo-26122026)
+e a posição de aba empilhada nas contas de rolagem: todo grupo tem aba da mãe. No Expo, o `removeEventListener` da conexão ao
+vivo (quem encerra chama `close()`), o estilo de ditado sem servidor (com o `patchConfig` do core, que só ele chamava) e o
+`expo-status-bar`. Ele tem código nativo só no Android, que só age com a opção do plugin dele, nunca usada aqui: por isso o
+`native-N` não subiu, e o pacote some do binário no próximo build que houver. No `shell/`, a receita de empacotar com o
+`electron-builder`, que o dono mandou tirar; a janela Electron e o que o `hangar-preview` usa continuam.
+
+**O que ficou, por dúvida:**
+
+- **O desenho de abas empilhadas em `render_tab_groups`.** Ele ainda aparece por um instante ao trocar de servidor, quando a aba
+  da mãe não tem foco registrado.
+- **A proteção de `PortTunnelView` nulo.** No `npm run web` do Expo, `requireNativeView` lança erro já no import da tela.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
@@ -859,9 +894,10 @@ conta Claude. O padrão marcado no Hangar não chegava à abertura do celular.
 
 `GET` e `PUT /api/session-defaults` leem e guardam o padrão no servidor Rust, separado por provedor,
 motor e conta do motor. O arquivo `session-defaults.json` fica na pasta de dados do Hangar, com
-escrita atômica sob trava. Remover grava uma entrada nula: o arquivo antigo de outro desktop não
-pode ressuscitar uma escolha removida. Ao conectar, o desktop importa seus padrões locais daquele
-servidor apenas onde ainda não há registro; a leitura do seletor também faz essa importação. O
+escrita atômica sob trava. Remover grava uma entrada nula: desktop anterior a 26/12/2026 ainda importa o
+arquivo antigo dele (`if_absent`), e não pode ressuscitar uma escolha removida. O desktop atual não lê mais
+esse arquivo ([o que saiu](superado.md#suporte-a-versões-antigas-do-hangar-até-26122026)); a importação das
+opções da tela Beta continua. O
 Claude sem motor continua espelhando a escolha marcada no `settings.json` principal. O APK lê o
 registro antes de habilitar a criação; opções alteradas à mão valem só para aquela abertura. Uma
 falha de leitura é exibida e pode ser repetida, sem abrir com outra permissão. O Connect só

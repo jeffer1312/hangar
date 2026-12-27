@@ -25,8 +25,6 @@ export type Ferramentas = 'classic' | 'chips' | 'tree' | 'terminal' | 'claudeDes
 export type DestaquePergunta = 'accent' | 'amber';
 /** Letras para responder às perguntas do agente: `subtle` é o botão cinza, só a letra. */
 export type AnswerButtons = 'subtle' | 'prominent';
-/** Gaveta da tela inicial: sessões agrupadas ou conversas (vivas e fechadas) por recência. */
-export type Organizar = 'sessions' | 'conversations';
 export type HomeScreen = 'sessions' | 'newConversation';
 const TEMAS: Tema[] = ['system', 'light', 'dark'];
 const FUNDOS: Fundo[] = ['flat', 'texture', 'aurora', 'image'];
@@ -37,14 +35,12 @@ const FERRAMENTAS: Ferramentas[] = ['classic', 'chips', 'tree', 'terminal', 'cla
 const DESTAQUES: DestaquePergunta[] = ['accent', 'amber'];
 const ANSWER_BUTTONS: AnswerButtons[] = ['subtle', 'prominent'];
 const AGRUPAR: GroupBy[] = ['none', 'server', 'project'];
-const ORGANIZAR: Organizar[] = ['sessions', 'conversations'];
 const HOME_SCREENS: HomeScreen[] = ['sessions', 'newConversation'];
 const K_HOME_SCREEN = 'aparencia.homeScreen';
 const K = 'aparencia.tema';
 const K_IDIOMA = 'aparencia.idioma';
 const K_PENSAMENTO = 'aparencia.pensamentoTools';
 const K_AGRUPAR = 'lista.agrupar';
-const K_ORGANIZAR = 'lista.organizar';
 const K_SESSION_ORDER = 'lista.sessionOrder';
 const K_MANUAL_ORDER = 'lista.manualOrder';
 const K_HIDE_CHILDREN = 'lista.hideChildSessions';
@@ -200,8 +196,6 @@ interface Aparencia {
   setPensamentoTools: (v: PensamentoTools) => void;
   agrupar: GroupBy;
   setAgrupar: (v: GroupBy) => void;
-  organizar: Organizar;
-  setOrganizar: (v: Organizar) => void;
   /** Automática: quem espera no topo, o resto por nome. Manual: a ordem de `manualOrder`. */
   sessionOrder: SessionOrder;
   setSessionOrder: (v: SessionOrder) => void;
@@ -298,7 +292,6 @@ function readInitialState() {
     idioma: lerIdioma(),
     pensamentoTools: lerPensamento(),
     agrupar: lerAgrupar(),
-    organizar: lerOpcao(K_ORGANIZAR, ORGANIZAR, 'sessions'),
     sessionOrder: lerOpcao(K_SESSION_ORDER, SESSION_ORDERS, 'auto'),
     manualOrder: readManualOrder(),
     machineOrder: readMachineOrder(),
@@ -365,8 +358,6 @@ export const useAparencia = create<Aparencia>((set, get) => {
     setPensamentoTools: (v) => { prefs.set(K_PENSAMENTO, v); set({ pensamentoTools: v }); },
     agrupar: lerAgrupar(),
     setAgrupar: (v) => { prefs.set(K_AGRUPAR, v); set({ agrupar: v }); },
-    organizar: lerOpcao(K_ORGANIZAR, ORGANIZAR, 'sessions'),
-    setOrganizar: (v) => { prefs.set(K_ORGANIZAR, v); set({ organizar: v }); },
     sessionOrder: lerOpcao(K_SESSION_ORDER, SESSION_ORDERS, 'auto'),
     setSessionOrder: (v) => { prefs.set(K_SESSION_ORDER, v); set({ sessionOrder: v }); },
     manualOrder: readManualOrder(),

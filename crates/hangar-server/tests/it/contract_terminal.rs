@@ -90,13 +90,12 @@ fn terminal_parsers_and_sequences() {
 
 mod monitor {
     use hangar_api::state::{ShellVivo, StateEvent};
-    use hangar_server::state::facts::{Dead, Received, StateFacts};
-    use hangar_server::state::monitor::{CaptureFailed, FileFacts, Frame, LoopInfo, Monitor, RoundFacts, Sources};
+    use hangar_server::state::facts::{Dead, PluginFacts};
+    use hangar_server::state::monitor::{CaptureFailed, FileFacts, Frame, LoopInfo, Monitor, RoundFacts, Sources, wall_now};
     use hangar_server::terminal_state::{analyze, TerminalQuestion};
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
     use tokio::sync::Notify;
 
     /// Repete as entradas de um roteiro, uma por rodada.
@@ -127,12 +126,24 @@ mod monitor {
         fn epoch(&self) -> u64 { 0 }
         fn wake(&self) -> Arc<Notify> { self.wake.clone() }
         async fn facts(&self) -> RoundFacts {
-            let now = Instant::now();
             let raw = &self.current()["facts"];
             if self.current()["wake"] == true { self.wake.notify_waiters(); }
-            if raw.is_null() { return RoundFacts::from_received(None, now, None); }
-            let facts: StateFacts = serde_json::from_value(raw.clone()).unwrap();
-            RoundFacts::from_received(Some(&Received { facts: Arc::new(facts), at: now }), now, None)
+            if raw.is_null() { return RoundFacts::default(); }
+            let mut plugin = raw.clone();
+            plugin["questions"] = json!([]);
+            let plugin: PluginFacts = serde_json::from_value(plugin).unwrap();
+            let held = &raw["question"];
+            RoundFacts {
+                plugin_state: plugin.state(),
+                plugin_state_at: plugin.state_age().map(|age| wall_now() - age.as_secs_f64()),
+                question: held["seen_age_ms"].as_u64().filter(|age| *age <= 35_000)
+                    .map(|_| json!({"id": held["id"], "questions": held["questions"], "tool": held["tool"], "resumo": held["resumo"]})),
+                in_transfer: self.in_transfer(),
+                suggestion: Some(plugin.suggestion.clone()),
+                body_columns: raw["body_columns"].as_u64().map(|columns| columns as u32),
+                band_anchor: raw["band_anchor"].as_str().map(String::from),
+                ..RoundFacts::default()
+            }
         }
         async fn capture(&self) -> Result<Frame, CaptureFailed> {
             let i = self.round.fetch_add(1, Ordering::SeqCst);

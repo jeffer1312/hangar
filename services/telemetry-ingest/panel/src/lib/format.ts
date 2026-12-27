@@ -1,6 +1,5 @@
 export const fmt = new Intl.NumberFormat("pt-BR");
 export const compact = new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 });
-export const pct = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 });
 export const pct0 = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 0 });
 export const quantity = (n: number, single: string, plural: string) => fmt.format(n) + " " + (n === 1 ? single : plural);
 export const dayMonth = (day: string) => day.slice(8, 10) + "/" + day.slice(5, 7);

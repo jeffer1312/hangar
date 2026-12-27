@@ -119,8 +119,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [accounts-uploads-rust.md](accounts-uploads-rust.md#anexos). Caminho sem handler
   leva 404 do Rust. A 8766 e a 8768 são do Rust. Quem sobe e religa o servidor é o gerenciador do
   sistema (systemd nunca desiste, com espera crescente até 10 min e `WatchdogSec`; tarefa do Windows
-  com reinício em falha), pelo `hangar-launcher launch backend`. Formato de `ChatEvent`, ids de
-  evento e contrato da porta privada sobem `INTERNAL_PROTOCOL`.
+  com reinício em falha), pelo `hangar-launcher launch backend`. Mudança no formato de `ChatEvent` ou
+  nos ids de evento sobe `INTERNAL_PROTOCOL`.
   Medidas e motivo em [plataforma.md](#hangar-server-a-porta-pública-em-rust-o-python-atrás).
   Índice, paridade e medidas de custos em [plataforma.md](#custos-e-uso-no-hangar-server).
 - **As escritas do dono em sessão Claude e Codex, com e sem terminal, são do Rust.** `/input`
@@ -292,9 +292,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Medição](#custo-na-linha-da-lista-sem-reabrir-o-índice-25122026).
 - **Ajuste do servidor que não se leu é lido de novo.** `AppState::settings_snapshot` guarda só a leitura
   boa (a da vida do servidor); a subida insiste até 3 s antes dos serviços que nascem dela uma vez só.
-- **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
-  endereço; o segredo é gerado na subida e nunca sai dele. O pane é lido da tela-sombra do
-  `TerminalPool` (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
+- **O pane é lido da tela-sombra do `TerminalPool`, e sessão se comanda em processo, pelo `RuntimeRegistry`**: a porta
+  interna de comandos [saiu](superado.md#porta-interna-de-comandos-das-sessões-até-26122026). A tela-sombra
+  (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
   `capture-pane` só quando ela não pode responder: quem lê o pane de Claude com terminal para o
   estado ao vivo é o `Monitor` (abaixo; modo de permissão, entrega e captura avulsa do push também
   são do Rust); o Python não observa pane para estado nem prévia. Pi, omp e Kimi compartilham a captura
@@ -314,7 +314,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Codex (`info.headless`), Claude (provider `ClaudeHeadless`) sem terminal e Codex com terminal
   cujo ator é do Rust (`codex_terminal_owned` em `side.rs`) têm no lugar do `Monitor` o feed do runtime
   (`state/runtime_feed.rs`): o ator escreve vista, erro e prévia num canal em processo
-  (`RuntimeRegistry::live`), fora do `/runtime/events`, e o feed publica os seis eventos (os quatro
+  (`RuntimeRegistry::live`), e o feed publica os seis eventos (os quatro
   mais `pensamento`/`ferramenta`) coalescidos em 150 ms; o Python não os produz nem os repassa. No
   Claude a sugestão sai do `plugin::Store`, e a sessão parada mostra o estado
   estacionado (linha de status, modo de permissão, `dead` sem sidecar nem troca), tudo no Rust; o
@@ -734,7 +734,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Ditado, voz e leitura
 
-- **TTS, narração, tradução de pensamento/descrições e sugestão de tarefa do grupo são do Rust.**
+- **TTS, narração, tradução de descrições e sugestão de tarefa do grupo são do Rust.**
   `speech/` lê a configuração viva diretamente, preserva o cache de áudio e atende as rotas sem
   bridge ou motor Python. A voz ao vivo também não conserva transporte privado para o Connect do
   Python. A configuração geral mantém seus campos e escritor compartilhado; a capacidade
@@ -8570,7 +8570,10 @@ descartava toda sugestão como `dictation_target_changed`, e a faixa nunca apare
 
 ## Leitura, narração e traduções no Rust (29/10/2026)
 
-**Regra.** As cinco rotas `/api/tts*`, `/api/pensamento/pt`,
+A tradução do raciocínio (`/api/pensamento/pt`) saiu em 26/12/2026:
+[Duas opções que não mudavam nada saíram](frontend.md#duas-opções-que-não-mudavam-nada-saíram-26122026).
+
+**Regra.** As rotas `/api/tts*`,
 `/api/config-sync/translate` e `/api/pair/task-suggestion` são atendidas em `speech/` no
 `hangar-server`. O Python não conserva os motores, handlers, schemas ou repasses dessas
 funções. O Connect já estava desativado; seus handlers e endpoints privados de voz saíram,
@@ -8580,9 +8583,7 @@ que o compartilhamento ainda usa tem responsabilidade própria.
 **Configuração.** O Rust lê `runtime-config.json` e os valores de ambiente que já existiam,
 sem buscar credenciais em uma rota interna. Narração e traduções funcionam independentemente
 do modo de organização do ditado. Endpoint próprio não herda a chave de outro serviço. A
-edição dos campos continua no escritor da configuração geral; a capacidade
-`somente_leitura.traducao_pensamento` é calculada no Rust sobre a resposta geral existente,
-sem uma chamada adicional ao Python. Mudar configuração vale no pedido seguinte.
+edição dos campos continua no escritor da configuração geral. Mudar configuração vale no pedido seguinte.
 
 **Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/` e,
 as de preparo e comandos locais da síntese, em `crates/hangar-speech/tests/fixtures/`, capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
@@ -9102,7 +9103,7 @@ módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/han
 
 - Ficaram no servidor `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites, as
   implementações dos quatro traits em `runtime_host.rs` e, da abertura, a rota, a CLI, o vínculo com a criadora, a volta
-  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
+  depois de reinício (`restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
   conversa e o modo de permissão com que a caída reabre são de `session_open/restore_spec.rs`, no crate.
 - A decisão de quem atende uma escrita é `session_write/route.rs`, no crate: porta, entrada no registro e tabela, sem
   responder HTTP. A medida de contexto do plugin é `plugin/context.rs`. As rotas dos dois ficam no servidor.
@@ -9437,7 +9438,7 @@ travado nenhuma atualização futura seria gravada.
 **Caso que motivou:** a tela de Plugins chegou pela atualização automática das 08:26 (0.1.0.9940 →
 0.1.0.9967). O clique em "Atualizar?" às 08:59 achou o servidor já na versão nova, a lista de
 novidades veio vazia e "O que chegou para você" não abriu. A lista só existia no aparelho que clicava
-(`novidades-pendentes.json` no nativo, `update.whatsNew.v1` no Expo).
+(`novidades-pendentes.json` no nativo, que a versão atual não lê mais, e `update.whatsNew.v1` no Expo).
 
 **Por que na subida e não no executor:** o executor da atualização roda o binário que estava de pé
 (`update/executor.rs`, `current_exe`); gravar ali deixaria a atualização que instala o recurso sem
