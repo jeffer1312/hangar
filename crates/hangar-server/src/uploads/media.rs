@@ -159,19 +159,24 @@ async fn duration_of(src: &str) -> f64 {
     probe_seconds(&["-show_entries", "format=duration"], src).await
 }
 
-/// A duração só da imagem: a do arquivo é a da faixa mais longa, e esconderia um vídeo cortado com o som inteiro.
-async fn picture_duration_of(src: &str) -> f64 {
-    probe_seconds(&["-select_streams", "v:0", "-show_entries", "stream=duration"], src).await
+/// Onde a imagem termina: a duração do arquivo é a da faixa mais longa, e esconderia um vídeo cortado com o som
+/// inteiro. O começo soma porque a imagem pode entrar depois do som.
+async fn picture_end_of(src: &str) -> f64 {
+    probe_seconds(&["-select_streams", "v:0", "-show_entries", "stream=start_time,duration"], src).await
 }
 
-async fn probe_seconds(entries: &[&str], src: &str) -> f64 {
+async fn probe(entries: &[&str], format: &str, src: &str) -> Option<String> {
     let mut values = vec!["-v", "error"];
     values.extend_from_slice(entries);
-    values.extend_from_slice(&["-of", "default=noprint_wrappers=1:nokey=1", src]);
-    run("ffprobe", &args(&values), 30)
+    values.extend_from_slice(&["-of", format, src]);
+    run("ffprobe", &args(&values), 30).await.and_then(|v| String::from_utf8(v).ok())
+}
+
+/// A soma dos valores pedidos; valor ilegível dá 0.
+async fn probe_seconds(entries: &[&str], src: &str) -> f64 {
+    probe(entries, "default=noprint_wrappers=1:nokey=1", src)
         .await
-        .and_then(|v| String::from_utf8(v).ok())
-        .and_then(|v| v.trim().parse::<f64>().ok())
+        .and_then(|v| v.split_whitespace().map(str::parse::<f64>).sum::<Result<f64, _>>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(0.0)
 }
@@ -333,15 +338,27 @@ async fn compactable(path: &Path) -> bool {
 static COMPACTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const COMPACT_TIMEOUT_S: u64 = 2 * 60 * 60;
 
+/// As faixas de som que o `ffmpeg` sabe ler, das linhas `índice,codec` do `ffprobe`. O iPhone grava o Áudio Espacial numa
+/// segunda faixa sem codec conhecido, com o mesmo som da primeira, e pedi-la faria a compactação inteira falhar.
+fn readable_audio(listing: &str) -> Vec<String> {
+    listing.lines()
+        .filter_map(|line| line.trim().split_once(','))
+        .filter(|(_, codec)| !matches!(codec.trim_matches(','), "" | "unknown" | "none"))
+        .flat_map(|(index, _)| ["-map".to_owned(), format!("0:{index}")])
+        .collect()
+}
+
 /// `size`: passar do original já perdeu, e o `ffmpeg` para ali.
-fn compact_args(src: &str, dest: &str, size: u64) -> Vec<String> {
-    args(&[
-        // Duas threads: roda em segundo plano, numa máquina que está trabalhando.
-        "-nostdin", "-y", "-xerror", "-threads", "2", "-i", src, "-map", "0:v:0", "-map", "0:a?",
+fn compact_args(src: &str, dest: &str, audio: Vec<String>, size: u64) -> Vec<String> {
+    // Duas threads: roda em segundo plano, numa máquina que está trabalhando.
+    let mut all = args(&["-nostdin", "-y", "-xerror", "-threads", "2", "-i", src, "-map", "0:v:0"]);
+    all.extend(audio);
+    all.extend(args(&[
         "-vf", "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
         "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-threads", "2",
         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-fs", &size.to_string(), dest,
-    ])
+    ]));
+    all
 }
 
 /// Vídeo acima do teto comum vira 1080p a 30 quadros, no mesmo caminho. Na dúvida (duração diferente, ganho
@@ -361,15 +378,17 @@ async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &s
     let src = src.to_string_lossy().into_owned();
     // O resultado existe duas vezes por um instante: na pasta de trabalho e no cofre.
     if hangar_terminal_launch::free_mib(scratch).is_some_and(|free| free < (size >> 20) * 2 + 1024) { return Err("upload_compact_no_space") }
-    let before = picture_duration_of(&src).await;
+    let before = picture_end_of(&src).await;
     if before == 0.0 { return Err("upload_compact_no_duration") }
     let dest = scratch.join(format!("compact.{}", extension(name)));
     let dest_text = dest.to_string_lossy().into_owned();
-    run("ffmpeg", &compact_args(&src, &dest_text, size), COMPACT_TIMEOUT_S).await.ok_or("upload_compact_failed")?;
+    let listing = probe(&["-select_streams", "a", "-show_entries", "stream=index,codec_name"], "csv=p=0", &src).await
+        .ok_or("upload_compact_unreadable")?;
+    run("ffmpeg", &compact_args(&src, &dest_text, readable_audio(&listing), size), COMPACT_TIMEOUT_S).await.ok_or("upload_compact_failed")?;
     let compacted = tokio::fs::metadata(&dest).await.map_err(|_| "upload_compact_failed")?.len();
     // O corte do `-fs` para um pouco antes do tamanho pedido.
     if compacted >= size / 10 * 9 { return Ok(()) }
-    if (before - picture_duration_of(&dest_text).await).abs() > 2.0 { return Err("upload_compact_truncated") }
+    if (before - picture_end_of(&dest_text).await).abs() > 2.0 { return Err("upload_compact_truncated") }
     let stream = file_stream(&dest).await.map_err(|_| "upload_compact_failed")?;
     store.replace(project, session, name, &source, stream).await.map_err(|_| "upload_compact_replace")
 }
@@ -445,6 +464,11 @@ mod tests {
         ] {
             assert!(removed.iter().any(|name| name == key), "{key} chega ao ffmpeg");
         }
+    }
+    #[test]
+    fn compaction_skips_only_the_audio_ffmpeg_cannot_read() {
+        assert_eq!(readable_audio("1,aac\n2,unknown\n3,pcm_s16le\n4\n"), ["-map", "0:1", "-map", "0:3"]);
+        assert!(readable_audio("").is_empty());
     }
     #[test]
     fn frames_cover_entire_video_and_unknown_duration_uses_start() {
