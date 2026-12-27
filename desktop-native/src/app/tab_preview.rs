@@ -539,7 +539,9 @@ impl Hangar {
         let api = (!self.is_active_key(&target.server)).then(|| self.machine_api(&target.server)).flatten();
         let server=self.machine_api(&target.server).map(|api|api.identity()).unwrap_or_else(||target.server.clone());
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
-        if let Some(draft)=SessionKey::for_open_chat(&server,&session).and_then(|key|self.drafts.get(&key).cloned()) {
+        let key=SessionKey::for_open_chat(&server,&session);
+        if let Some(key)=&key {self.adopt_renamed_field(key);}
+        if let Some(draft)=key.and_then(|key|self.drafts.get(&key).cloned()) {
             composer.update(cx,|input,cx|input.set_value(draft,window,cx));
         }
         let composer_sub = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {

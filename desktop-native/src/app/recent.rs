@@ -236,6 +236,8 @@ impl Hangar {
                     }
                     Ok(Ok((session, sent))) => {
                         this.drafts.remove(&back);
+                        // Retomar leva só o texto: a fala à espera vai para o campo da sessão nova.
+                        if let Some(key) = SessionKey::for_open_chat(&identity, &session) { this.dictation.move_voices(&back, &key); }
                         if sent.is_ok() { this.dictation.drop_clips(&back); }
                         else if let Some(key) = SessionKey::for_open_chat(&identity, &session) { this.dictation.adopt_clips(&back, &key, &text); }
                         this.forget_recent(&entry.session_id);
@@ -286,6 +288,7 @@ impl Hangar {
         if self.selected_key().as_ref() == Some(&key) { self.keep_draft(cx); }
         self.append_draft(key.clone(), &text);
         if let Some(draft) = self.drafts.get(&key) { self.dictation.adopt_clips(&back, &key, draft); }
+        self.dictation.move_voices(&back, &key);
         if !current {
             // Ela pode ser a aberta agora: o campo mostra o rascunho somado.
             if self.selected_key().as_ref() == Some(&key) && let Some(draft) = self.drafts.get(&key).cloned() {
