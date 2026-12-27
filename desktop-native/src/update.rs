@@ -1071,7 +1071,7 @@ impl Updater {
                 // Sem resposta não há o que afirmar sobre a versão: o aviso some.
                 this.active_state = result.ok();
                 this.active_api = running;
-                if running.is_some() && this.local.is_none() { this.unread = None; }
+                this.settle_unread();
                 cx.notify();
             });
         }).detach();
@@ -1110,8 +1110,6 @@ impl Updater {
             let _ = this.update(cx, |this, cx| {
                 if this.server_seq != seq { return; }
                 this.server_api = running;
-                // O clique também depende do estado: só a API responder não desfaz a falha dele.
-                if running.is_some() && result.is_ok() { this.unread = None; }
                 match &result {
                     Ok(_) => this.server_failures = 0,
                     // O app que abre com o servidor reiniciando ficaria no canal do build até a leitura de 6 h.
@@ -1125,9 +1123,15 @@ impl Updater {
                 }
                 // Servidor local fora do ar: sem ele o botão cuida só do app.
                 this.receive_server(result.map_err(|e| eprintln!("estado do servidor desta máquina: {}", e.detail)).ok(), cx);
+                this.settle_unread();
                 cx.notify();
             });
         }).detach();
+    }
+
+    /// O clique depende do estado e da API: só com os dois lidos a falha dele deixa de valer.
+    fn settle_unread(&mut self) {
+        if self.running_api().is_some() && (self.local.is_none() || self.server.is_some()) { self.unread = None; }
     }
 
     fn fail(&mut self, reason: String, cx: &mut Context<Self>) {
@@ -1178,15 +1182,17 @@ impl Updater {
     fn not_read(&mut self, reason: String, window: &mut Window, cx: &mut Context<Self>) {
         window.push_notification(Notification::error(tr("app_update_search_failed").replace("{reason}", &reason)).id::<Updater>(), cx);
         self.unread = Some(reason);
-        // Uma falha anterior ficaria na frente deste motivo.
-        self.run = Run::Idle;
         cx.notify();
     }
 
     /// Relê o servidor na rede e refaz o plano: segue a atualização, ou deixa o motivo da espera na página Sobre.
     fn recheck_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let local = self.local.is_some();
-        let Some(api) = self.app_server() else { return self.not_read(tr("settings_offline"), window, cx) };
+        let Some(api) = self.app_server() else {
+            // Uma falha anterior ficaria na frente deste motivo.
+            self.run = Run::Idle;
+            return self.not_read(tr("settings_offline"), window, cx);
+        };
         self.drop_older_reads();
         self.unread = None;
         self.run = Run::Searching;
@@ -1199,7 +1205,7 @@ impl Updater {
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let (state, running) = task.await.unwrap_or_else(|e| (None, Err(Failure::local(e.to_string()))));
-            let _ = handle.update(cx, |_, window, cx| { let _ = this.update(cx, |this, cx| {
+            let shown = handle.update(cx, |_, window, cx| { let _ = this.update(cx, |this, cx| {
                 this.run = Run::Idle;
                 cx.notify();
                 // Outro servidor entrou no lugar durante a leitura: a resposta não é dele.
@@ -1217,6 +1223,8 @@ impl Updater {
                     None => this.open_update(this.server.clone(), window, cx),
                 }
             }); });
+            // Janela fechada no meio da leitura: sem isto o atualizador ficaria ocupado até reabrir o app.
+            if shown.is_err() { let _ = this.update(cx, |this, cx| { this.run = Run::Idle; cx.notify(); }); }
         }).detach();
     }
 
@@ -1684,6 +1692,15 @@ mod tests {
         assert!(matches!(updater.app_check(), AppCheck::Available(text) if text.contains("fixture")), "sem leitura, a linha diz por que falhou");
         updater.active_api = Some(REQUIRED_API);
         assert!(matches!(updater.app_check(), AppCheck::Available(text) if !text.contains("fixture")), "o servidor voltou: a falha some");
+        updater.settle_unread();
+        assert!(updater.unread.is_none());
+        updater.local = Some(Api::new("http://127.0.0.1:8765", "synthetic-token").unwrap());
+        (updater.server_api, updater.unread) = (Some(REQUIRED_API), Some("fixture".into()));
+        updater.settle_unread();
+        assert!(updater.unread.is_some(), "só a API respondeu: o estado ainda falta");
+        updater.server = Some(server(serde_json::json!({})));
+        updater.settle_unread();
+        assert!(updater.unread.is_none());
     }
 
     #[::gpui::test]

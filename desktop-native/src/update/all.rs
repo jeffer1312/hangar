@@ -504,8 +504,8 @@ pub(super) struct Batch { progress: Entity<Progress>, generation: u64, prep: Opt
 enum Event { Prepared(Vec<Machine>, HashMap<String, String>), Changed(String, Status, Vec<String>), Unknown(String) }
 
 enum ReviewEvent { Identified(Vec<Machine>, HashMap<String, String>, HashSet<String>), Read(String, Result<Value, Failure>, Notes, bool),
-    /// A API no ar do servidor que libera o app, com a identidade dele.
-    Api(String, Option<u32>) }
+    /// A leitura da API no ar do servidor que libera o app, com a identidade dele.
+    Api(String, Result<Value, Failure>) }
 
 /// Uma entrada por máquina, os apelidos de cada endereço e as que não responderam à identificação (`down`).
 async fn prepare_machines(machines: Vec<Machine>) -> (Vec<Machine>, HashMap<String, String>, HashSet<String>) {
@@ -730,8 +730,8 @@ impl Updater {
         if let Some(api) = app_server {
             let tx = tx.clone();
             self.runtime.spawn(async move {
-                let running = super::client_api(api.server_read(&["client-api"], &[], 20).await);
-                let _ = tx.send(ReviewEvent::Api(api.identity(), running)).await;
+                let read = api.server_read(&["client-api"], &[], 20).await;
+                let _ = tx.send(ReviewEvent::Api(api.identity(), read)).await;
             });
         }
         let prep = self.runtime.spawn(async move {
@@ -763,18 +763,22 @@ impl Updater {
             ReviewEvent::Identified(machines, aliases, down) => progress.update(cx, |p, cx| { p.identified(machines, aliases, &down); cx.notify(); }),
             ReviewEvent::Read(key, snapshot, notes, reachable) => {
                 let local = self.local.as_ref().is_some_and(|api| api.identity() == key);
-                if local && let Ok(state) = &snapshot { self.receive_server(Some(state.clone()), cx); }
+                if local && let Ok(state) = &snapshot { self.receive_server(Some(state.clone()), cx); self.settle_unread(); }
                 let status = if local && snapshot.is_ok() && self.is_channel_blocked() { Status::Held(Hold::ChannelDraft) }
                     else { read_status(&snapshot, reachable) };
                 let app_offer = self.plan().app;
                 progress.update(cx, |p, cx| { p.record(key, snapshot, notes, status); p.app_offer = app_offer; cx.notify(); });
             }
-            ReviewEvent::Api(identity, running) => {
-                match running {
+            ReviewEvent::Api(identity, read) => {
+                let reason = read.as_ref().err().map_or_else(|| tr("invalid_response"), |e| tr(&e.detail));
+                match super::client_api(read) {
                     // Trocou de servidor com o modal aberto: a resposta não é do de agora.
-                    Some(_) if self.app_server().map(|api| api.identity()) != Some(identity) => {}
-                    Some(_) => self.set_running_api(running),
-                    None => crate::log_line("update_all: a API do servidor não foi lida; vale a guardada"),
+                    _ if self.app_server().map(|api| api.identity()) != Some(identity) => {}
+                    running @ Some(_) => { self.set_running_api(running); self.settle_unread(); }
+                    None => {
+                        crate::log_line("update_all: a API do servidor não foi lida; vale a guardada");
+                        if self.offer.is_some() && !self.plan().app { self.not_read(reason, window, cx); }
+                    }
                 }
                 let app_offer = self.plan().app;
                 progress.update(cx, |p, cx| { p.waiting_api = false; p.app_offer = app_offer; cx.notify(); });
