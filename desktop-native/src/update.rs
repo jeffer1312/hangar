@@ -1110,7 +1110,8 @@ impl Updater {
             let _ = this.update(cx, |this, cx| {
                 if this.server_seq != seq { return; }
                 this.server_api = running;
-                if running.is_some() { this.unread = None; }
+                // O clique também depende do estado: só a API responder não desfaz a falha dele.
+                if running.is_some() && result.is_ok() { this.unread = None; }
                 match &result {
                     Ok(_) => this.server_failures = 0,
                     // O app que abre com o servidor reiniciando ficaria no canal do build até a leitura de 6 h.
@@ -1173,10 +1174,17 @@ impl Updater {
         self.refresh_pending = true;
     }
 
+    /// O clique não leu o servidor: avisa agora e deixa o motivo na página Sobre até uma leitura responder ou o servidor trocar.
+    fn not_read(&mut self, reason: String, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::error(tr("app_update_search_failed").replace("{reason}", &reason)).id::<Updater>(), cx);
+        self.unread = Some(reason);
+        cx.notify();
+    }
+
     /// Relê o servidor na rede e refaz o plano: segue a atualização, ou deixa o motivo da espera na página Sobre.
     fn recheck_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let local = self.local.is_some();
-        let Some(api) = self.app_server() else { return self.fail(tr("settings_offline"), cx) };
+        let Some(api) = self.app_server() else { return self.not_read(tr("settings_offline"), window, cx) };
         self.drop_older_reads();
         self.unread = None;
         self.run = Run::Searching;
@@ -1201,8 +1209,7 @@ impl Updater {
                 match this.app_wait() {
                     Some(AppWait::Unknown) => {
                         let reason = this.server.as_ref().and_then(search_error).or(failure).unwrap_or_else(|| tr("invalid_response"));
-                        window.push_notification(Notification::error(tr("app_update_search_failed").replace("{reason}", &reason)).id::<Updater>(), cx);
-                        this.unread = Some(reason);
+                        this.not_read(reason, window, cx);
                     }
                     Some(_) => {}
                     None => this.open_update(this.server.clone(), window, cx),
@@ -1443,8 +1450,7 @@ impl Updater {
         window.push_notification(Notification::success(text).id::<Updater>(), cx);
         self.end_intent();
         cx.notify();
-        self.refresh_server(cx);
-        self.refresh_active(cx);
+        self.refresh(cx);
     }
 
     fn install_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
