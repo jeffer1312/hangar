@@ -17,6 +17,6 @@ export function FilledButton({ label, icon, disabled, onPress }: { label: string
 }
 
 const styles = StyleSheet.create((theme) => ({
-  button: { minHeight: 50, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4] },
+  button: { minHeight: 50, borderRadius: theme.base.radius.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4] },
   text: { flexShrink: 1, fontSize: theme.base.text.base, fontWeight: theme.base.weight.medium },
 }));
