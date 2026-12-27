@@ -2308,12 +2308,12 @@ impl Reading {
         }
     }
 
-    fn observe(&mut self, batch: &mut Capture, ts: f64, event: hangar_api::chat::ChatEvent) {
+    fn observe(&mut self, batch: &mut Capture, ts: f64, clock: f64, event: hangar_api::chat::ChatEvent) {
         if !ts.is_finite() || event.queued_ts.is_some() {
             return;
         }
         if let Some(at) = event.offset {
-            while self.recent.front().is_some_and(|(old, _)| *old < ts - history::REWRITE_WINDOW_S) {
+            while self.recent.front().is_some_and(|(old, _)| *old < clock - history::REWRITE_WINDOW_S) {
                 self.anchor = self.recent.pop_front().map_or(self.anchor, |(_, line)| line);
             }
             // Dois eventos da mesma linha se releem do mesmo ponto, também quando o primeiro já saiu da janela.
@@ -2410,8 +2410,8 @@ impl Reading {
 /// Lê até o fim do arquivo ou até o lote encher: o que vem depois dele é da volta seguinte.
 fn scan(batch: &mut Capture, request: &history::HistoryRequest, reading: &mut Reading) -> Result<(), Error> {
     let from = reading.done.from;
-    let _end = history::each_dated_event(request, from, |ts, event| {
-        reading.observe(batch, ts, event);
+    let _end = history::each_dated_event(request, from, |ts, clock, event| {
+        reading.observe(batch, ts, clock, event);
         !batch.full() && !reading.internal
     })?;
     #[cfg(test)]
@@ -2439,7 +2439,8 @@ fn read_events(
         // O histórico composto junta arquivos, e a posição nele não é a do arquivo fechado.
         let mut reading = new(None, START);
         for event in events {
-            reading.observe(batch, event.ts.unwrap_or(since), event);
+            let ts = event.ts.unwrap_or(since);
+            reading.observe(batch, ts, ts, event);
         }
         return if reading.internal { Err(Error::NotFound) } else { Ok(reading.boundary()) };
     }
@@ -3079,6 +3080,28 @@ mod tests {
         assert!(["pedido c", "pedido d", "pedido e"].iter().all(|text| input.matches(text).count() == 1));
     }
 
+    /// O aviso tardio não anda o relógio do filtro: as cópias depois dele ainda se comparam com originais de antes.
+    #[test]
+    fn copies_written_after_a_late_notice_stay_discarded() {
+        let talk = Talk::new();
+        let said: String = [("m1", 0), ("m2", 30), ("m3", 50)]
+            .map(|(id, second)| Talk::line(id, 0, &format!("fala {id}")).replace(":00Z", &format!(":{second:02}Z")))
+            .concat();
+        let notice = json!({"type":"queue-operation","operation":"enqueue","timestamp":"2026-01-01T00:16:00Z",
+            "content":"<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n<summary>Pronto</summary>\n</task-notification>"});
+        talk.append(&said);
+        talk.read();
+        talk.append(&format!("{notice}\n"));
+        talk.read();
+        for new in [Talk::line("u", 33, "fala u"), Talk::line("v", 36, "fala v")] {
+            talk.append(&(said.clone() + &new));
+            let input = talk.read().0.input();
+            for id in ["m1", "m2", "m3", "u"] {
+                assert_eq!(input.matches(&format!("fala {id}")).count(), 1, "{id}");
+            }
+        }
+    }
+
     /// O Pi só entrega a pergunta ao ler a linha seguinte: o ponto de parada cai entre as duas.
     #[test]
     fn a_question_held_until_the_next_line_stays_in_the_batch() {
@@ -3090,7 +3113,7 @@ mod tests {
                 second += pause;
                 let time = format!("2026-01-01T00:{:02}:{:02}Z", second / 60, second % 60);
                 let line = json!({"type":"message","id":format!("{role}{turn}"),"timestamp":time,
-                    "message":{"role":role,"content":[{"type":"text","text":format!("fala {role} {turn}")}]}});
+                    "message":{"role":role,"timestamp":(1_767_225_600_u64 + second) * 1000,"content":[{"type":"text","text":format!("fala {role} {turn}")}]}});
                 continued.append(&format!("{line}\n"));
                 whole.append(&format!("{line}\n"));
                 whole.restart();

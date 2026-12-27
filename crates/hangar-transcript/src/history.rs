@@ -965,14 +965,15 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
 /// Quanto o filtro do `--resume` olha para trás: quem lê do meio começa esse tempo antes.
 pub const REWRITE_WINDOW_S: f64 = claude::WINDOW_S;
 
-/// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico.
+/// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico. `visit` recebe a hora do evento e a
+/// do relógio do filtro do `--resume`, que só anda com fala e resposta; sem o filtro, as duas são a mesma.
 /// `offset` é o início de uma linha. Para no fim da linha em que `visit` devolve `false`; o retorno é até onde leu.
-pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, ChatEvent) -> bool) -> io::Result<u64> {
+pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, f64, ChatEvent) -> bool) -> io::Result<u64> {
     parse_range_with(req, offset, None, false, Some(&mut visit)).map(|chunk| chunk.end)
 }
 
 fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool,
-                    mut visit: Option<&mut dyn FnMut(f64, ChatEvent) -> bool>) -> io::Result<Chunk> {
+                    mut visit: Option<&mut dyn FnMut(f64, f64, ChatEvent) -> bool>) -> io::Result<Chunk> {
     let mut chunk = Chunk {
         end: offset,
         items: Vec::new(),
@@ -1122,7 +1123,8 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         let mut more = true;
         for ev in evs {
             if let Some(visit) = visit.as_mut() {
-                more &= visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(ts), ev);
+                let ts = ev.ts.filter(|t| *t != 0.0).unwrap_or(ts);
+                more &= visit(ts, rewrite.as_ref().map_or(ts, claude::RewriteFilter::max_ts), ev);
             } else {
                 chunk.items.push(ChunkItem { ts, needs_carry_ts, order: line_at, ev });
             }
@@ -1143,7 +1145,8 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         let needs_carry_ts = prev_ts == 0.0;
         for ev in pi.flush() {
             if let Some(visit) = visit.as_mut() {
-                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(prev_ts), ev);
+                let ts = ev.ts.filter(|t| *t != 0.0).unwrap_or(prev_ts);
+                visit(ts, ts, ev);
             } else {
                 chunk.items.push(ChunkItem { ts: prev_ts, needs_carry_ts, order: next_at, ev });
             }
