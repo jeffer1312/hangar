@@ -121,7 +121,11 @@ pub(crate) async fn run_external_prompt(
     let deadline = tokio::time::Instant::now() + timeout;
     send_external_chat(state, config, endpoint, key, model, system_prompt, input, deadline)
         .await
-        .map_err(|(code, _)| code)
+        .map_err(|(code, status)| match status {
+            // Quem repete sozinho precisa separar o pedido recusado, que não muda, do serviço fora do ar.
+            Some(400 | 404 | 413 | 422) => "dictation_api_request_refused",
+            _ => code,
+        })
 }
 
 /// Endereço e modelo da API externa, com os padrões quando a configuração está vazia: o ditado e os pedidos
@@ -136,6 +140,26 @@ fn external_target<'a>(url: &'a str, model: &'a str) -> (&'a str, &'a str) {
 
 const EXTERNAL_BODY_LIMIT: usize = 1024 * 1024;
 
+fn external_body(effort: &str, endpoint: &str, model: &str, system_prompt: &str, input: &str) -> Value {
+    let mut body = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": input}
+        ]
+    });
+    if hangar_core::llm_url::accepts_temperature(model) {
+        body["temperature"] = json!(0);
+    }
+    if !effort.is_empty() {
+        body["reasoning_effort"] = json!(effort);
+    }
+    if openrouter_by_throughput(endpoint, model) {
+        body["provider"] = json!({"sort": "throughput"});
+    }
+    body
+}
+
 async fn send_external_chat(
     state: &crate::routes::AppState,
     config: &OrganizationConfig,
@@ -146,20 +170,7 @@ async fn send_external_chat(
     input: &str,
     deadline: tokio::time::Instant,
 ) -> Result<String, (&'static str, Option<u16>)> {
-    let mut body = json!({
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": input}
-        ],
-        "temperature": 0
-    });
-    if !config.llm_reasoning_effort.is_empty() {
-        body["reasoning_effort"] = json!(config.llm_reasoning_effort);
-    }
-    if openrouter_by_throughput(endpoint, model) {
-        body["provider"] = json!({"sort": "throughput"});
-    }
+    let body = external_body(&config.llm_reasoning_effort, endpoint, model, system_prompt, input);
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -254,6 +265,13 @@ fn openrouter_by_throughput(endpoint: &str, model: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_claude_gets_no_temperature() {
+        let body = |model: &str| super::external_body("", "https://api.anthropic.com/v1", model, "s", "p");
+        assert!(body("claude-haiku-5-5").get("temperature").is_none());
+        assert_eq!(body("claude-haiku-4-5")["temperature"], 0);
+    }
+
     #[test]
     fn openrouter_without_suffix_asks_for_throughput() {
         assert!(super::openrouter_by_throughput("https://openrouter.ai/api/v1", "openai/gpt-oss-120b"));

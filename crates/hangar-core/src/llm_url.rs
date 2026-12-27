@@ -15,6 +15,15 @@ pub fn base_url(value: &str) -> String {
     format!("{}{}", path.strip_suffix("/chat/completions").unwrap_or(path), &value[split..])
 }
 
+/// O Claude a partir do 4.7 recusa `temperature` com erro 400; sem versão no nome, conta como novo.
+pub fn accepts_temperature(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    let Some((_, version)) = model.split_once("claude") else { return true };
+    // Número grande é a data da versão, não a versão.
+    let mut numbers = version.split(|c: char| !c.is_ascii_alphanumeric()).filter_map(|part| part.parse::<u32>().ok()).filter(|n| *n < 100);
+    numbers.next().is_some_and(|major| (major, numbers.next().unwrap_or(0)) < (4, 7))
+}
+
 pub fn is_openrouter(key: &str, endpoint: Option<&str>) -> bool {
     match endpoint.map(str::trim).filter(|v| !v.is_empty()) {
         Some(endpoint) => endpoint.contains("openrouter.ai"),
@@ -59,5 +68,15 @@ mod tests {
         assert_eq!(base_url("http://x/v1/chat/completions"), "http://x/v1");
         assert_eq!(base_url("https://a.b/v1/chat/completions/?x=1"), "https://a.b/v1?x=1");
         assert_eq!(base_url("http://x/v1/"), "http://x/v1");
+    }
+
+    #[test]
+    fn only_claude_before_4_7_and_other_vendors_accept_temperature() {
+        for model in ["openai/gpt-oss-120b", "google/gemini-3.8-flash", "claude-haiku-4-5-20251001", "anthropic/claude-haiku-4.5", "claude-sonnet-4-20250514", "claude-3-5-haiku-latest"] {
+            assert!(accepts_temperature(model), "{model}");
+        }
+        for model in ["claude-haiku-5-5", "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.6:nitro", "claude-opus-4-7", "Claude-Sonnet-5-6", "claude-haiku-latest"] {
+            assert!(!accepts_temperature(model), "{model}");
+        }
     }
 }
