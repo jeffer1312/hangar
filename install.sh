@@ -439,7 +439,15 @@ PKG=$(detecta_pkg)
 
 # Onde o fnm deixa o Node padrão (o mesmo caminho da unit). Só o .bashrc o põe no PATH, e ele não
 # carrega fora de terminal interativo: um Node instalado por uma rodada anterior seria dado como ausente.
-FNM_NODE="$HOME/.local/share/fnm/aliases/default/bin"
+# A raiz sai na ordem do próprio fnm: criar a dele em outra pasta esconderia os Nodes que a pessoa já tem.
+FNM_ROOT="${FNM_DIR:-}"
+if [ -z "$FNM_ROOT" ]; then
+  FNM_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/fnm"
+  for dir in "$FNM_ROOT" "$HOME/.fnm" "$HOME/Library/Application Support/fnm"; do
+    if [ -d "$dir" ]; then FNM_ROOT=$dir; break; fi
+  done
+fi
+FNM_NODE="$FNM_ROOT/aliases/default/bin"
 [ -d "$FNM_NODE" ] && export PATH="$PATH:$FNM_NODE"
 # Mesmo motivo: o Claude Code de uma rodada anterior fica em ~/.local/bin. No fim, para não passar na frente do sistema.
 [ -d "$HOME/.local/bin" ] && export PATH="$PATH:$HOME/.local/bin"
@@ -640,7 +648,7 @@ precisa_home() { # precisa_home <rótulo> <cmd> <comando de instalação> <pra q
     com_vivo "$cmd" $PRAZO 900 bash -c "$instalacao" </dev/null || rc=$?
     # O instalador põe em ~/.local/bin (e o fnm em aliases/default/bin), fora do PATH DESTE shell:
     # sem terminal interativo o .bashrc que os acrescenta não carrega.
-    export PATH="$HOME/.local/bin:$HOME/.local/share/fnm:$FNM_NODE:$PATH"
+    export PATH="$HOME/.local/bin:$FNM_ROOT:$FNM_NODE:$PATH"
     hash -r 2>/dev/null || true
     if command -v "$cmd" >/dev/null; then ok "$rotulo instalado"; mark_item "$cmd" ok "$rotulo"; return 0; fi
   fi
@@ -760,10 +768,11 @@ PRA_QUE_NODE='statusline do Claude e hangar-preview'
 if [ "$PEDE_NODE" = 0 ]; then
   ok "Node: dispensado (--no-frontend)"
 elif ! command -v node >/dev/null; then
-  # O instalador do fnm para sem o unzip; curl ele já tem, porque chegou por curl.
+  # O instalador do fnm para sem o unzip; curl ele já tem, porque chegou por curl. O
+  # --force-install dispensa o Homebrew no Mac.
   precisa_root "unzip" unzip unzip 'o instalador do Node (fnm) descompacta com ele' || true
   precisa_home "Node 20+" node \
-    "curl -fsSL $CURL_PARADO https://fnm.vercel.app/install | bash"' && "$HOME/.local/share/fnm/fnm" install 22 && "$HOME/.local/share/fnm/fnm" default 22' \
+    "export FNM_DIR=$(printf %q "$FNM_ROOT"); curl -fsSL $CURL_PARADO https://fnm.vercel.app/install | bash"' -s -- --install-dir "$FNM_DIR" --force-install && "$FNM_DIR/fnm" install 22 && "$FNM_DIR/fnm" default 22' \
     "$PRA_QUE_NODE" || true
 elif ! node -e 'process.exit(parseInt(process.versions.node) >= 20 ? 0 : 1)' 2>/dev/null; then
   erro "Node 20+ é necessário (atual: $(node --version))"; mark_item node falhou "Node 20+"; PENDENTE+=("Node 20+")
@@ -888,15 +897,6 @@ case "$RUST_RC" in
      fi
      mark_item rust pendente "servidor rápido" ;;
 esac
-# Sem o par VAPID o push para o celular sai calado e o celular nem se inscreve. Depois dos
-# binários: no checkout novo o hangar-server só existe a partir daqui.
-if [ "$PACOTE" = 1 ]; then
-  "$SRV" vapid-setup \
-    || anota_problema "chaves do push para o celular não geradas — rode: ~/.hangar/current/bin/hangar-server vapid-setup" push
-else
-  server_or_warn "chaves do push" vapid-setup --root "$REPO" \
-    || anota_problema "chaves do push para o celular não geradas — rode: ./scripts/hangar-server-command vapid-setup --root \"$REPO\"" push
-fi
 
 for a in $AGENTES_NOVOS; do
   mark_item "$a" fazendo "$(nome_agente "$a")"
@@ -1301,7 +1301,9 @@ mark_item_since hangar-send "$SEND_N" "sessões conversam entre si"
 # Sessões sobrevivendo a reboot: TPM + resurrect + continuum + um timer systemd que salva.
 # Fica DEPOIS dos serviços de propósito — é o único passo aqui que clona repositório de
 # terceiro (os plugins do tmux), então merece pergunta própria mesmo com --yes já dito.
-if [ -d "$HOME/.tmux/plugins/tmux-resurrect" ]; then
+if [ "$(uname -s)" = Darwin ]; then
+  nota "persistência de sessões pulada: o salvamento dela usa o systemd, que só o Linux tem"
+elif [ -d "$HOME/.tmux/plugins/tmux-resurrect" ]; then
   ./scripts/tmux-persist-setup.sh >/dev/null && ok "persistência de sessões atualizada" || erro "persistência de sessões falhou ao atualizar"
 elif [ "$UPDATE" = 1 ]; then
   :   # não instala coisa nova num --update; isso é decisão, não atualização

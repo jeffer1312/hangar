@@ -140,42 +140,6 @@ export function aggregateSessions(
   return { rows, byServer, loading: servers.length > 0 && !any };
 }
 
-// Faxina do `hidden`: quando o SSE re-emite a lista do servidor SEM a sessão, o backend já
-// confirmou a exclusão — a marca otimista não é mais necessária. Devolve só as chaves ainda
-// pendentes (sessão presente na última lista boa, ou servidor sem lista — aí não dá pra saber
-// e a marca fica). Puro, pra ser testável no vitest node.
-// Época de RECRIAÇÃO por `serverId::name`: sobe quando uma sessão some da lista e outra com o mesmo
-// nome aparece depois. O Chat do desktop é remontado por `{#key}` com o nome — matar `x` e criar
-// outra `x` dava a mesma chave, e a conversa da morta ficava na tela enquanto a nova subia (pré-thread
-// do Codex). Lê os `slots` e não a lista filtrada: a exclusão otimista (`hidden`) e um servidor
-// offline (que guarda a última lista) não são sumiço.
-// Quem separa recriação de sumiço passageiro é o TRANSCRIPT: a sessão nova nasce com outro jsonl
-// (ou nenhum), a mesma volta com o de antes. Só a ausência do nome remontava o Chat — e com isso
-// perdia foco, rolagem e prévia — em qualquer lista que deixasse de citar uma sessão viva por um
-// instante.
-export interface Epocas {
-  vistas: ReadonlyMap<string, string | null>;    // chave -> jsonl na última lista
-  sumidas: ReadonlyMap<string, string | null>;   // chave -> jsonl com que sumiu
-  epochs: ReadonlyMap<string, number>;
-}
-
-export function epocasDeRecriacao(anterior: Epocas, slots: ReadonlyMap<string, Slot>): Epocas {
-  const atuais = new Map<string, string | null>();
-  for (const [serverId, slot] of slots) for (const s of slot.sessions ?? []) atuais.set(`${serverId}::${s.name}`, s.jsonl ?? null);
-  const sumidas = new Map(anterior.sumidas);
-  for (const [k, jsonl] of anterior.vistas) if (!atuais.has(k)) sumidas.set(k, jsonl);
-  let epochs = anterior.epochs;
-  for (const [k, jsonl] of atuais) {
-    if (!sumidas.has(k)) continue;
-    const antes = sumidas.get(k) ?? null;
-    sumidas.delete(k);
-    if (antes === jsonl) continue;
-    if (epochs === anterior.epochs) epochs = new Map(epochs);
-    (epochs as Map<string, number>).set(k, (epochs.get(k) ?? 0) + 1);
-  }
-  return { vistas: atuais, sumidas, epochs };
-}
-
 // A marca guarda o `jsonl` da sessão que está sendo excluída: uma sessão NOVA com o mesmo nome
 // (jsonl outro, ou nenhum ainda) não é a que morreu, e não pode herdar a marca — senão a recriada
 // ficava escondida da lista até alguém a fechar de novo. Sem lista do servidor não dá pra saber.
@@ -215,12 +179,4 @@ export function groupShowTargets<T extends GroupRow>(row: T, rows: readonly T[])
   if (!row.pair_gid) return [];
   return rows.filter((r) => r.pair_gid === row.pair_gid && !(r.serverId === row.serverId && r.name === row.name)
     && !r.outside && !r.serverInvite && r.guest_kind !== 'pair' && r.hidden_from_list);
-}
-
-/** Linhas visíveis e ocultas (`hidden_from_list`), cada grupo na ordem em que chegou. */
-export function splitHidden<T extends Pick<SessionInfo, 'hidden_from_list'>>(rows: readonly T[]): { shown: T[]; hidden: T[] } {
-  const shown: T[] = [];
-  const hidden: T[] = [];
-  for (const row of rows) (row.hidden_from_list ? hidden : shown).push(row);
-  return { shown, hidden };
 }

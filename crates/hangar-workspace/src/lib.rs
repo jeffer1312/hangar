@@ -129,15 +129,6 @@ pub enum Operation {
         cwd: String,
         path: String,
     },
-    CommitFiles {
-        cwd: String,
-        sha: String,
-    },
-    CommitFileDiff {
-        cwd: String,
-        sha: String,
-        path: String,
-    },
     PathDiff {
         cwd: String,
         path: String,
@@ -147,19 +138,6 @@ pub enum Operation {
         cwd: String,
         sha: String,
     },
-    RevertCommit {
-        cwd: String,
-        sha: String,
-    },
-    CherryPick {
-        cwd: String,
-        sha: String,
-    },
-    ResetTo {
-        cwd: String,
-        sha: String,
-        mode: String,
-    },
     CreateBranchAt {
         cwd: String,
         name: String,
@@ -168,24 +146,8 @@ pub enum Operation {
         #[serde(default)]
         switch_after: bool,
     },
-    CreateTag {
-        cwd: String,
-        name: String,
-        #[serde(default)]
-        sha: Option<String>,
-        #[serde(default)]
-        message: Option<String>,
-    },
-    DiffVsWorktree {
-        cwd: String,
-        sha: String,
-    },
     SequencerState {
         cwd: String,
-    },
-    BranchesContaining {
-        cwd: String,
-        sha: String,
     },
     FolderStatus {
         cwd: String,
@@ -321,11 +283,7 @@ impl Operation {
             self,
             Self::SwitchBranch { .. }
                 | Self::DiscardFile { .. }
-                | Self::RevertCommit { .. }
-                | Self::CherryPick { .. }
-                | Self::ResetTo { .. }
                 | Self::CreateBranchAt { .. }
-                | Self::CreateTag { .. }
                 | Self::FolderFetch { .. }
                 | Self::FolderPull { .. }
                 | Self::FolderSwitch { .. }
@@ -358,20 +316,8 @@ pub fn execute(op: Operation) -> Result<Value> {
         AlteredRepos { dirs, jsonl } => altered_repos::altered(&dirs, jsonl.as_deref()),
         FileDiff { cwd, path } => git::file_diff(Path::new(&cwd), &path),
         DiscardFile { cwd, path } => git::discard(Path::new(&cwd), &path),
-        CommitFiles { cwd, sha } => git::commit_files(Path::new(&cwd), &sha),
-        CommitFileDiff { cwd, sha, path } => git::commit_file_diff(Path::new(&cwd), &sha, &path),
         PathDiff { cwd, path, escopo } => git::path_diff(Path::new(&cwd), &path, &escopo),
         CommitDiff { cwd, sha } => git::commit_diff(Path::new(&cwd), &sha),
-        RevertCommit { cwd, sha } => {
-            git::revision_action(Path::new(&cwd), &sha, &["revert", "--no-edit"])
-        }
-        CherryPick { cwd, sha } => git::revision_action(Path::new(&cwd), &sha, &["cherry-pick"]),
-        ResetTo { cwd, sha, mode } => {
-            if !["soft", "mixed", "hard"].contains(&mode.as_str()) {
-                return Err(error(400, "modo inválido"));
-            }
-            git::revision_action(Path::new(&cwd), &sha, &["reset", &format!("--{mode}")])
-        }
         CreateBranchAt {
             cwd,
             name,
@@ -379,28 +325,11 @@ pub fn execute(op: Operation) -> Result<Value> {
             switch_after,
         } => git::create_ref(
             Path::new(&cwd),
-            "heads",
             &name,
             sha.as_deref(),
-            None,
             switch_after,
         ),
-        CreateTag {
-            cwd,
-            name,
-            sha,
-            message,
-        } => git::create_ref(
-            Path::new(&cwd),
-            "tags",
-            &name,
-            sha.as_deref(),
-            message.as_deref(),
-            false,
-        ),
-        DiffVsWorktree { cwd, sha } => git::diff_worktree(Path::new(&cwd), &sha),
         SequencerState { cwd } => git::sequencer(Path::new(&cwd)),
-        BranchesContaining { cwd, sha } => git::containing(Path::new(&cwd), &sha),
         FolderStatus { cwd } => git::folder_status(Path::new(&cwd)),
         FolderFetch { cwd } => {
             git::network_checked(Path::new(&cwd), &["fetch", "--all", "--prune"])?;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from './types';
-import { discardsHeld, hasSeam, holdsQueue, mergeHistoryWithLive, mergeHistoryWithLiveRetiring, prependOlder, prependPage, queuedMessages, waitsInQueue } from './history';
+import { discardsHeld, hasSeam, holdsQueue, mergeHistoryWithLiveRetiring, prependOlder, prependPage, queuedMessages, waitsInQueue } from './history';
 
 const ev = (id: string): ChatEvent => ({ kind: 'user_msg', id, text: id });
 const ids = (evs: ChatEvent[] | null) => (evs ?? []).map((e) => e.id);
@@ -87,30 +87,31 @@ describe('hasSeam', () => {
   });
 });
 
-describe('mergeHistoryWithLive', () => {
+describe('mergeHistoryWithLiveRetiring: costura', () => {
+  const merge = (...args: Parameters<typeof mergeHistoryWithLiveRetiring>) => mergeHistoryWithLiveRetiring(...args).events;
   it('insere mensagens faltantes entre o cache e o SSE', () => {
-    expect(ids(mergeHistoryWithLive(['a', 'b', 'c'].map(ev), ['a', 'c', 'd'].map(ev))))
+    expect(ids(merge(['a', 'b', 'c'].map(ev), ['a', 'c', 'd'].map(ev))))
       .toEqual(['a', 'b', 'c', 'd']);
-    expect(ids(mergeHistoryWithLive(['a', 'b'].map(ev), ['a', 'c'].map(ev))))
+    expect(ids(merge(['a', 'b'].map(ev), ['a', 'c'].map(ev))))
       .toEqual(['a', 'b', 'c']);
   });
 
   it('mantém o histórico antigo antes da cauda REST quando só o fim é comum', () => {
-    expect(ids(mergeHistoryWithLive(['b', 'c'].map(ev), ['a', 'c'].map(ev))))
+    expect(ids(merge(['b', 'c'].map(ev), ['a', 'c'].map(ev))))
       .toEqual(['a', 'b', 'c']);
-    expect(ids(mergeHistoryWithLive(['c', 'd'].map(ev), ['a', 'b', 'd'].map(ev))))
+    expect(ids(merge(['c', 'd'].map(ev), ['a', 'b', 'd'].map(ev))))
       .toEqual(['a', 'b', 'c', 'd']);
   });
 
   it('eco recebido durante a carga fica depois do prefixo histórico', () => {
-    expect(ids(mergeHistoryWithLive(['a', 'b', 'c'].map(ev), ['queued-q', 'c'].map(ev), {
+    expect(ids(merge(['a', 'b', 'c'].map(ev), ['queued-q', 'c'].map(ev), {
       cachedEvents: new Set(),
     }))).toEqual(['a', 'b', 'queued-q', 'c']);
   });
 
   it('retira ecos confirmados tanto do cache quanto do REST', () => {
     const removedIds = new Set(['queued-q']);
-    expect(ids(mergeHistoryWithLive(['a', 'queued-q', 'b'].map(ev), ['a', 'queued-q', 'c'].map(ev), { removedIds })))
+    expect(ids(merge(['a', 'queued-q', 'b'].map(ev), ['a', 'queued-q', 'c'].map(ev), { removedIds })))
       .toEqual(['a', 'b', 'c']);
   });
 
@@ -118,7 +119,7 @@ describe('mergeHistoryWithLive', () => {
     const q = { ...ev('queued-q'), text: 'pode continuar agr' };
     const real = { ...ev('real'), text: q.text };
     const removedIds = new Set([q.id]);
-    expect(ids(mergeHistoryWithLive([ev('a'), real, ev('b')], [ev('a'), q], { removedIds })))
+    expect(ids(merge([ev('a'), real, ev('b')], [ev('a'), q], { removedIds })))
       .toEqual(['a', 'real', 'b']);
   });
 
@@ -126,39 +127,32 @@ describe('mergeHistoryWithLive', () => {
     const q = { ...ev('queued-q'), text: 'ok' };
     const other = { ...q, id: 'queued-other' };
     const real = { ...ev('real'), text: 'ok' };
-    expect(ids(mergeHistoryWithLive([ev('a'), real], [ev('a'), q, other], { removedIds: new Set([q.id]) })))
+    expect(ids(merge([ev('a'), real], [ev('a'), q, other], { removedIds: new Set([q.id]) })))
       .toEqual(['a', 'real', 'queued-other']);
   });
 
   it('insere o prefixo antigo antes da cauda viva', () => {
-    expect(ids(mergeHistoryWithLive(['a', 'b', 'c'].map(ev), ['c'].map(ev))))
+    expect(ids(merge(['a', 'b', 'c'].map(ev), ['c'].map(ev))))
       .toEqual(['a', 'b', 'c']);
   });
 
   it('acrescenta o sufixo novo que veio no REST', () => {
-    expect(ids(mergeHistoryWithLive(['a', 'b', 'c'].map(ev), ['a', 'b'].map(ev))))
-      .toEqual(['a', 'b', 'c']);
-  });
-
-  it('mantem eventos ao vivo posteriores quando ainda nao ha ponto comum', () => {
-    expect(ids(mergeHistoryWithLive(
-      ['a', 'b'].map(ev), ['c'].map(ev), { preserveNoSeam: true },
-    )))
+    expect(ids(merge(['a', 'b', 'c'].map(ev), ['a', 'b'].map(ev))))
       .toEqual(['a', 'b', 'c']);
   });
 
   it('sem ponto comum descarta cache de outro transcript por padrão', () => {
-    expect(ids(mergeHistoryWithLive(['novo'].map(ev), ['antigo'].map(ev))))
+    expect(ids(merge(['novo'].map(ev), ['antigo'].map(ev))))
       .toEqual(['novo']);
   });
 
   it('preserva a posição de fila já visível', () => {
-    expect(ids(mergeHistoryWithLive(['a', 'b'].map(ev), ['a', 'queued-q', 'b'].map(ev))))
+    expect(ids(merge(['a', 'b'].map(ev), ['a', 'queued-q', 'b'].map(ev))))
       .toEqual(['a', 'queued-q', 'b']);
   });
 
   it('não ressuscita fila removida enquanto o REST estava em voo', () => {
-    expect(ids(mergeHistoryWithLive(
+    expect(ids(merge(
       ['a', 'queued-q'].map(ev), ['a'].map(ev), { removedIds: new Set(['queued-q']) },
     ))).toEqual(['a']);
   });
@@ -166,12 +160,11 @@ describe('mergeHistoryWithLive', () => {
   it('descarta só o cache incompatível e preserva evento que chegou durante o REST', () => {
     const cached = ev('antigo');
     const live = ev('queued-atual');
-    expect(ids(mergeHistoryWithLive(
+    expect(ids(merge(
       ['novo'].map(ev), [cached, live], { cachedEvents: new Set([cached]) },
     ))).toEqual(['novo', 'queued-atual']);
   });
 });
-
 describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
   const user = (id: string, text: string, ts?: number, queued_ts?: number, queued_delivered?: boolean) =>
     ({ kind: 'user_msg', id, text, ts, queued_ts, queued_delivered }) as ChatEvent;

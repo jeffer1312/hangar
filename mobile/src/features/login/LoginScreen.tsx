@@ -159,7 +159,8 @@ export function LoginScreen() {
 
   return (
     <Screen>
-      <KeyboardAwareScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" bottomOffset={16}>
+      <KeyboardAwareScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+        disableScrollOnKeyboardHide bottomOffset={16}>
         <View style={styles.column}>{body}</View>
       </KeyboardAwareScrollView>
 

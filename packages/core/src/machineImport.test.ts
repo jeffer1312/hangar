@@ -2,7 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { configureApi } from './apiEnv';
 import {
-  confirmImportedMachine, createMachineImportLink, discoverMachineCandidates, isLocalMachineUrl, machineImportIssue,
+  confirmImportedMachine, discoverMachineCandidates, isLocalMachineUrl, machineImportIssue,
   mergeImportedMachines, normalizeMachineUrl, parseMachineImportPayload, readGroupIdentity, readMachineIdentity,
 } from './machineImport';
 import { baseOf, decidirRota } from './rota';
@@ -179,15 +179,6 @@ describe('payload de importação de máquinas', () => {
     ]))).toEqual([machine]);
   });
 
-  test('link usa só fragmento e apenas os quatro campos públicos da transferência', () => {
-    const link = createMachineImportLink([
-      { ...machine, disabled: true, lan: { url: 'http://10.0.0.3', id: 'home' } },
-      { ...machine, id: 'guest', invite: true }, { ...machine, ephemeral: true }, { ...machine, removed: true },
-    ]);
-    expect(link.startsWith('hangar://importar#')).toBe(true);
-    expect(new URL(link).search).toBe('');
-    expect(JSON.parse(decodeURIComponent(new URL(link).hash.slice(1)))).toEqual([machine]);
-  });
 });
 
 describe('endereços de importação', () => {

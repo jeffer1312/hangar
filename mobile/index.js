@@ -21,6 +21,9 @@ installFatalErrorCapture({
 // A queda nativa (SIGABRT…) chega do iOS na abertura seguinte; binário sem o módulo dá null e nada muda.
 installNativeCrashCapture(require('./modules/native-crash-report').default, fatalMetadata);
 
+// Antes de qualquer tela ou store ler os endereços guardados.
+require('./src/chat/draftAttachments').relocateStoredFiles();
+
 // Inicia a leitura do cofre de servidores em paralelo ao carregamento das rotas do Router.
 const { useServers } = require('./src/stores/servers');
 void useServers.getState().load();

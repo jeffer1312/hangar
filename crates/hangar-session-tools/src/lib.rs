@@ -1,8 +1,7 @@
-//! Abertura do editor, shell separado e terminal externo de uma sessão.
+//! Abertura do editor e shell separado de uma sessão.
 #![forbid(unsafe_code)]
 
 pub mod editor;
-pub mod external;
 pub mod shell;
 
 use serde_json::Value;

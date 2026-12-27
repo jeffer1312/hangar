@@ -1,5 +1,5 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { configureApi, configureDiag, openEventStream } from '@hangar/core';
+import { configureApi, configureDiag, openEventStreamForServer } from '@hangar/core';
 import { openingChat } from './chatOpen';
 
 let ultimo: {
@@ -55,7 +55,7 @@ test('reutiliza o ID do core na conexão e nos eventos sem gerar outro', () => {
   configureDiag({ registrar, novoReq });
   configureApi({ getBaseUrl: () => 'https://correlation.test', getToken: () => 'token-privado',
     origin: null, onUnauthorized() {}, createEventSource });
-  const es = openEventStream('sess', 'thread:42');
+  const es = openEventStreamForServer({ id: 's', label: 'S', baseUrl: 'https://correlation.test', token: 'token-privado' }, 'sess', undefined, 'thread:42');
   const url = new URL(ultimo!.url);
   expect(novoReq).toHaveBeenCalledTimes(1);
   expect(url.searchParams.get('diag_req')).toBe('core-mobile-1');

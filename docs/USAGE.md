@@ -17,8 +17,8 @@ o chat, pelo app do computador e pelo do celular. Site: [hangar.dev.br](https://
 
 ## 1. Pré-requisitos
 
-- `tmux`, Python 3.14 + [`uv`](https://docs.astral.sh/uv/), Node 20+ (o instalador põe o que
-  faltar).
+- `tmux` e Node 20+ (o instalador põe o que faltar). Só a orquestração (skill `orquestrar`) usa
+  Python, 3.10 ou mais novo, e esse o instalador não põe.
 - Pelo menos um agente de código: Claude Code (o padrão), Codex, Pi, omp, Kimi Code, Antigravity CLI ou OpenCode 2.
 - Celular na **mesma rede** do PC (Wi-Fi), **ou** na mesma conta do **Hangar Connect** (de
   qualquer rede), **ou** ambos no **mesmo tailnet** (Tailscale).
@@ -29,7 +29,7 @@ Numa máquina sem Hangar ele oferece instalar o servidor em poucas telas, sem te
 em [App de desktop](#app-de-desktop-nativo) e em [O assistente de instalação](#o-assistente-de-instalação).
 
 **Pelo terminal, é uma linha só.** No Linux e no Windows ela instala o **pacote pronto** do Hangar
-(código, Python próprio e servidor Rust do mesmo commit) em `~/.hangar`, sem `git`, `uv` nem build
+(código e servidor Rust do mesmo commit) em `~/.hangar`, sem `git` nem build
 da tela, e roda o instalador que vem nele:
 
 ```bash
@@ -77,7 +77,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -SoChecar
 Instale num **disco local, nunca numa pasta compartilhada por rede** (`\\servidor\...`, Samba/NFS
 montado): instalar a partir de uma segunda máquina quebra a instalação da primeira.
 
-**No Windows** o instalador põe tudo de pé (multiplexador, Claude Code, Python, Node, `uv`), pede
+**No Windows** o instalador põe tudo de pé (multiplexador, Claude Code, Node), pede
 o token, libera o firewall, pergunta como usar fora de casa e registra o backend pra subir no logon — terminando
 com uma checagem que prova que o backend sobe de verdade.
 
@@ -182,11 +182,11 @@ falha:
 ### Atualizar, dados e modo desenvolvedor
 
 Máquina migrada para o **pacote por versão** não usa mais `git pull` para atualizar. O botão
-**Atualizar** baixa o pacote do seu sistema (código, Python próprio e servidor Rust do mesmo
+**Atualizar** baixa o pacote do seu sistema (código e servidor Rust do mesmo
 commit), confere, instala ao lado do que está rodando em `~/.hangar/versions/<versão>`, troca o
 apontador `~/.hangar/current` e reinicia. Se o servidor novo não subir, volta sozinho para a versão
 anterior e mostra o motivo. Com as automações ligadas, ele procura versão nova de hora em hora. Não
-precisa de `git`, `uv` nem `npm` na máquina; o Node continua necessário.
+precisa de `git` nem `npm` na máquina; o Node continua necessário.
 
 **Seus dados ficam em `~/.hangar/config/`** (no Windows, `%USERPROFILE%\.hangar\config\`): o
 `.env` com o token, `peers.json`, `projects.json` e `launchers/`. As pastas de versão podem ser
@@ -237,7 +237,6 @@ ou em `backend/.env`):
 | `CP_PUBLIC_URL` | — | sobrescreve a URL base do QR (ex: hostname Tailscale) |
 | `CP_TERM_ORIGINS` | — | origens EXTRAS de onde o convidado com login pode abrir o terminal (csv). O dono não precisa: o acesso dele (`?token=`) abre o terminal de qualquer endereço. Vale quando o convidado usa um app servido de um host que não é este backend, nem a `CP_PUBLIC_URL`, nem um peer. |
 | `CP_SCAN_ROOTS` | — | pastas que o seletor "Nova sessão" pode listar (csv) |
-| `CP_TERMINAL` | — | emulador do botão **terminal nativo** (`wezterm`, `kitty`, `alacritty`, `konsole`, `gnome-terminal`, `xterm`). Vazio = procura nessa ordem no PATH. |
 
 > Guarda de segurança: com `CP_AUTH_TOKEN=change-me` ele **recusa** subir num bind não-loopback.
 
@@ -405,8 +404,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   inicia o processo em loopback, reutiliza-o e o encerra junto com o servidor; não baixa nem
   instala programas ou modelos. WAV PCM mono de 16 kHz passa diretamente; WebM/Opus, M4A/AAC e
   outros formatos usam o FFmpeg configurado ou encontrado no PATH. Falta de arquivo ou conversor
-  aparece como erro. Só há reserva externa se você a acrescentar à lista. A transcrição requer
-  o `hangar-server` Rust; o modo Python não contém um segundo motor.
+  aparece como erro. Só há reserva externa se você a acrescentar à lista. A transcrição é feita
+  pelo próprio `hangar-server`.
 - **Organização do ditado no desktop nativo:** em **Configurações → Voz → Organização do texto**,
   escolha **Sem organização** (padrão), **Harness da conversa** ou **API externa**. Sem organização
   entrega o texto da transcrição e dispensa um serviço de organização. No harness, escolha o modelo
@@ -1183,14 +1182,6 @@ No Windows ele roda sobre o ConPTY.
   agente pelo app encerra o shell junto; **renomear** a sessão renomeia o shell junto — o que estiver
   rodando nele (um `npm run dev`) continua rodando, no mesmo diretório. Só se o nome de destino já
   estiver ocupado por um shell antigo é que o seu é encerrado, pra não virar sessão órfã.
-- **Terminal nativo.** O botão de janela abre a MESMA sessão tmux numa janela de verdade do seu
-  sistema (`tmux attach`), e fecha o painel embutido — os dois anexados brigariam pelo tamanho.
-  Fechar o painel não desanexa essa janela. **Reiniciar o serviço do backend, porém, só é inofensivo
-  quando o `systemd-run --user --scope` funciona nesta máquina** — é ele que põe o emulador num cgroup
-  próprio. Quando o systemd do usuário recusa criar scope transiente (acontece; o backend loga
-  `systemd-run --user --scope indisponivel` ao criar a primeira sessão), a janela nasce no cgroup do serviço e
-  um `systemctl --user restart` a derruba junto. Sem emulador conhecido no PATH ele diz isso; pra
-  escolher qual usar, `CP_TERMINAL` (tabela da seção 2).
 
 ### Navegador embutido
 
@@ -1399,10 +1390,7 @@ Três abas, com a contagem no rótulo:
 Cada aba lembra em que nível estava: trocar de aba e voltar não perde o lugar.
 
 - **Ações por commit:** o botão **⋯** (na lista ou no painel de arquivos) abre o menu do commit:
-  diff completo num único texto, comparar o commit com a working tree, copiar hash/mensagem/detalhes
-  completos, ver as branches que contêm aquele commit, criar branch ou tag naquele ponto,
-  cherry-pick, revert (cria um commit novo desfazendo) e reset até ali (soft/mixed/hard — o hard
-  pede confirmação dupla).
+  diff completo num único texto, copiar hash/mensagem/detalhes completos e criar branch naquele ponto.
 - **Ações do repositório:** o **⋯** do cabeçalho traz status, log, fetch, pull, push, stash e pop.
 - **Faixa do rodapé:** mostra o erro do git e a saída do último comando, visível de qualquer aba. Se
   um cherry-pick/revert der conflito, o aviso e o botão **abortar** ficam ali até você resolver —

@@ -110,6 +110,10 @@ interface Opts {
    *  `pieces`: pedaços já transcritos durante a fala (só iPhone, só com `pieces` ligado); `null` = caminho de hoje. */
   onFim: (file: File, motivo: MotivoFim, uri: string, stop: RecordingStop, pieces: PiecesHandle | null) => void;
   onErroParada?: (e: Error) => void;
+  /** O microfone abriu num WAV: quem registra o arquivo o recupera se o app morrer durante a fala. O .m4a cortado não abre. */
+  onStart?: (audio: { uri: string; name: string; mime: string }) => void;
+  /** A gravação falhou, mas o gravador deixou um arquivo com alguma coisa. Vem depois do `onErroParada`. */
+  onLeftover?: (audio: { uri: string; name: string; mime: string }) => void;
   /** Máquina da conversa: o teto da gravação é o configurado nela. */
   server?: Server | null;
   /** Transcreve em pedaços enquanto a pessoa fala; quem liga organiza o texto no fim (`runDictation`). */
@@ -125,6 +129,7 @@ interface Recording {
   interrupted: boolean;
   onFim: Opts['onFim'];
   onErroParada: Opts['onErroParada'];
+  onLeftover: Opts['onLeftover'];
   reason?: MotivoFim;
   stopping?: Promise<void>;
   finished: Promise<RecordingStatus>;
@@ -132,6 +137,8 @@ interface Recording {
   errorReported?: boolean;
   ceilingMs?: number;
   lastMinute: boolean;
+  /** O arquivo em que esta gravação começou: o reinício do áudio do iPhone põe o gravador em outro, vazio. */
+  uri?: string | null;
   /** Antes do `record()`: o teto nativo conta a partir dele. */
   recordStartedAt?: number;
   background: boolean;
@@ -167,7 +174,19 @@ function reportRecordingError(recording: Recording, error: unknown) {
   }
 }
 
-export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = false, handsFree = false }: Opts) {
+const recordedAudio = (wav: boolean, uri: string) => (wav ? { uri, name: 'ditado.wav', mime: 'audio/wav' } : { uri, name: 'ditado.m4a', mime: 'audio/m4a' });
+
+function handOverLeftover(recording: Recording, uri: string) {
+  if (!recording.onLeftover) return;
+  try {
+    if (!new FsFile(uri).size) return;
+    recording.onLeftover(recordedAudio(recording.wav, uri));
+  } catch (e) {
+    registrarDiag({ evento: 'dictation.recording_failed', nivel: 'erro', codigo: 'leftover_unreadable', detalhe: e instanceof Error ? e.message : undefined });
+  }
+}
+
+export function useDitado({ onFim, onErroParada, onStart, onLeftover, server, pieces: piecesWanted = false, handsFree = false }: Opts) {
   const [gravando, setGravando] = useState(false);
   const rms = useSharedValue(0);
 
@@ -220,7 +239,9 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       limparTimers();
       recording.stopping = (async () => {
         let statusTimer: ReturnType<typeof setTimeout> | undefined;
+        let leftover: string | null = null;
         try {
+          leftover = recording.uri ?? recorder.uri;
           // Sem confirmação nativa, falha em vez de entregar áudio incerto.
           const status = await Promise.race([
             (async () => { await recorder.stop(); return recording.finished; })(),
@@ -247,12 +268,15 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
           }
           // Gravação parada: o arquivo está completo e o resto sai daqui.
           const pieces = recording.pieces?.finish() ?? null;
+          leftover = null;
           recording.onFim(file, recording.reason ?? motivo, uri, { stoppedAt, fileAt, durationMs }, pieces);
         } catch (e) {
           reportRecordingError(recording, e);
         } finally {
           if (statusTimer !== undefined) clearTimeout(statusTimer);
           releaseRecording(recording);
+          // Depois de soltar o gravador: é aí que ele fecha o arquivo que a parada não confirmou.
+          if (leftover) handOverLeftover(recording, leftover);
           if (mountedRef.current) {
             setGravando(false);
             setClock(null);
@@ -302,7 +326,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
     const finished = new Promise<RecordingStatus>((resolve) => { complete = resolve; });
     const recording: Recording = {
       recorder: null, releaseAudio: beginVoiceDictation(),
-      phase: 'permission', interrupted: false, onFim, onErroParada, finished, background: false, wav: false, lastMinute: false,
+      phase: 'permission', interrupted: false, onFim, onErroParada, onLeftover, finished, background: false, wav: false, lastMinute: false,
     };
     recordingRef.current = recording;
     try {
@@ -412,6 +436,8 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       rms.value = 0;
       // App fora da frente segue o caminho de hoje.
       const uri = recorder.uri;
+      recording.uri = uri;
+      if (recording.wav && uri) onStart?.(recordedAudio(true, uri));
       if (recording.wav && piecesServer && uri && appStateRef.current === 'active') {
         recording.pieces = startLivePieces({
           server: piecesServer, open: () => openGrowingFile(uri),
@@ -467,7 +493,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
         }
       }
     }
-  }, [onFim, onErroParada, server, piecesWanted, handsFree, finishRecording, releaseRecording, applyCeiling, rms]);
+  }, [onFim, onErroParada, onStart, onLeftover, server, piecesWanted, handsFree, finishRecording, releaseRecording, applyCeiling, rms]);
 
   useEffect(() => {
     mountedRef.current = true;

@@ -2061,12 +2061,8 @@ dependencies = [
 name = "hangar-install-setup"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
- "hangar-core",
- "libc",
  "ring",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -3234,8 +3230,6 @@ name = "hangar-session-tools"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "hangar-core",
- "libc",
  "proptest",
  "serde_json",
  "tempfile",

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests, type EventSourceLike } from './apiEnv';
 import { configureDiag, _resetDiagForTests } from './diag';
-import { openEventStream, openEventStreamForServer, openSessionsStream } from './api';
+import { openEventStreamForServer, openSessionsStream } from './api';
 
 afterEach(() => { _resetApiEnvForTests(); _resetDiagForTests(); });
 
@@ -13,7 +13,7 @@ it.each([true, false])('SSE preserva autenticação e retomada com o mesmo ID (m
   configureApi({ getBaseUrl: () => server.baseUrl, getToken: () => server.token,
     origin: mesmaOrigem ? server.baseUrl : 'https://app.test', onUnauthorized() {}, createEventSource: create });
 
-  openEventStream('sess', 'thread:42', 'chat-1');
+  openEventStreamForServer(server, 'sess', 'chat-1', 'thread:42');
   openSessionsStream(server, 'lista-1');
   openEventStreamForServer(server, 'outra', 'comparacao-1');
 
@@ -31,12 +31,13 @@ it.each([true, false])('SSE preserva autenticação e retomada com o mesmo ID (m
 
 it('gera um ID por abertura quando o chamador não forneceu um', () => {
   const create = vi.fn((_url: string) => ({} as EventSourceLike));
+  const server = { id: 'a', label: 'A', baseUrl: 'https://server.test', token: 'token' };
   let sequence = 0;
   configureDiag({ registrar: vi.fn(), novoReq: () => `conexao-${++sequence}` });
   configureApi({ getBaseUrl: () => 'https://server.test', getToken: () => 'token',
     origin: null, onUnauthorized() {}, createEventSource: create });
-  openEventStream('sess');
-  openEventStream('sess');
+  openEventStreamForServer(server, 'sess');
+  openEventStreamForServer(server, 'sess');
   expect(create.mock.calls.map(([url]) => new URL(url).searchParams.get('diag_req')))
     .toEqual(['conexao-1', 'conexao-2']);
 });

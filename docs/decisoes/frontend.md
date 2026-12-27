@@ -278,6 +278,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+  - Conexão sem cursor só dispensa a releitura da cauda se o primeiro evento do reenvio que marca posição já está na tela (fila, nota
+    local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é relida no `caught_up`.
+    [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -383,6 +386,12 @@ busca e a criação de sessão já fechavam ao arrastar; a lista de sessões e c
 - **Foco solto quando a lista é coberta.** Abrir uma sessão deixava a busca focada atrás da conversa, e o iPhone pode devolver o teclado
   na volta. Lido no código, não medido no aparelho. Sai pelo `WorkingMarkPaused`, que já cobre toda saída da lista, e só do campo dela: um
   `Keyboard.dismiss()` ali fecharia o teclado da tela que abre com o campo em foco.
+- **No iPhone, quem fecha é o JavaScript.** Com o modo do sistema (`UIScrollViewKeyboardDismissModeOnDrag`) o teclado sumia de uma vez no
+  aparelho do dono, e pela tecla de busca ele descia animado. O `mobile/scripts/patch-scroll-view.cjs` faz o `on-drag` soltar o foco no começo
+  do arrasto, como o React Native já faz no Android, e vale para toda rolagem sem mexer nas telas. O campo de uma página HTML fica fora do React Native:
+  na conversa, o `KeyboardController.dismiss()` o solta. Tela com `KeyboardAwareScrollView` leva `disableScrollOnKeyboardHide`, senão a volta da
+  rolagem durante a descida briga com o dedo. O sumiço sem animação tem relatos no
+  iOS 26 fora do React Native ([#53626](https://github.com/facebook/react-native/issues/53626)). Com o ajuste, o dono viu a descida animada no iPhone dele.
 - **Sem botão de fechar:** o arrasto resolve sem peça nova na tela.
 
 ## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
@@ -457,9 +466,32 @@ O que fica, e por quê:
 - **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
   pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
   uma volta de versão deixaria a porta sem ninguém.
-- **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
+- **`GET /api/push/vapid`, que responde `{"key":""}`.** O resto do web push saiu em
+  [O que só a web usava saiu](#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
+
+## O que só a web usava saiu do servidor e do core (26/12/2026)
+
+**Web push.** Saíram o envio (`push/webpush.rs`), as inscrições, as chaves VAPID, o `vapid-setup` dos instaladores e a
+nota de atualização dele. O aviso do iPhone e do Android nunca passou por ali: o app pede o token do Expo e o entrega em
+`POST /api/push/expo/subscribe` (`mobile/src/features/push/expoPush.ts`), e nenhum commit de `mobile/` ou de
+`desktop-native/` citou `/api/push/vapid` ou `/api/push/subscribe`. O silêncio por sessão e o horário de silêncio valiam
+para os dois canais e ficaram.
+
+**Página antiga ainda aberta no navegador.** Ela lê a chave antes de oferecer o aviso: vazia, trata o push como desligado
+(`GET /api/push/vapid` responde `{"key":""}` só por isso). A inscrição devolve 404, que ela pula. As chaves que já estão no
+`.env` ficam lá, sem uso.
+
+**Rotas que nenhum app chamava.** Narração guiada (`/api/tts/narrar`), terminal nativo (`open-terminal` e `CP_TERMINAL`),
+imagem de conversa do Arquivo, feed do condutor (`/api/orq/{id}/conductor`) e, no git da sessão, arquivos, diff, branches e
+comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pick ou revert em conflito continua.
+
+**Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
+ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
+
+**O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
+app do celular chama; `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
@@ -2891,6 +2923,26 @@ A chave do Actions leva o que o Metro não vê: lock, `app.json`, configuração
 `restore-keys` exige o mesmo hash: cache de outra versão dos plugins daria módulo velho. A semana no fim da chave regrava o
 cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam refeitos em toda OTA.
 
+## Mensagens que sumiam ao abrir a conversa no celular (26/12/2026)
+
+- **Caso.** A abertura lê os 400 últimos eventos e só depois conecta. A conexão sem cursor recebe as 200 últimas linhas; se o agente
+  gravou mais do que isso entre uma coisa e outra, o meio não vinha por nenhum dos dois, e a conversa ficava com o buraco até ser
+  reaberta. Medido em Node com o `chat.ts` de antes, em conversas sintéticas do tamanho p50 e p90 das reais: 300 linhas no
+  intervalo deixavam um buraco de 25 e 42 eventos; 2.000 linhas, de 441 e 756.
+- **Conserto.** A conexão pede `settled=1` e o servidor avisa o fim do reenvio com `caught_up`. Primeiro evento do reenvio já na
+  tela prova que não falta nada. Sem a prova, a cauda é relida e entra no lugar certo. A dívida sobrevive à queda da conexão, e a
+  releitura que falha se repete com espera de 3 s que dobra até 30 s.
+- **Ids que não provam.** `held:`, `delivery:` e `repl-eval:` o transcript repete em linhas novas (`is_dedup_id` do servidor); a bolha
+  da fila e a nota local não são dele. São pulados, e decide o evento seguinte.
+- **Cauda que nem chega ao que a tela tinha.** A lista é trocada pela do servidor, sem a nota local nem a bolha da fila que ele não
+  devolveu: a sobra virava o cursor da parte antiga, e o buraco ficava.
+- **Estado ao vivo.** A releitura roda com a conexão aberta: o que entra no meio não apaga a ferramenta, o raciocínio nem a prévia da
+  tela; só o que veio depois do último evento já mostrado os substitui.
+- **Custo.** A abertura comum não ganha pedido novo; só a que ficou sem prova relê a cauda. Servidor sem `settled` não manda
+  `caught_up`, e a conversa fica como era.
+- **O reenvio continua em 200 linhas.** Encurtar para 32 e guardar o ETag desde a abertura foi tentado no #1314 e fechado: no
+  Android o cache HTTP do sistema já evita baixar de novo, e o ganho medido no aparelho foi nenhum.
+
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 
 - **Caso.** Na sessão da migração para o Bun, subir a conversa no celular só trazia chamadas de ferramenta. O transcript tinha
@@ -2991,12 +3043,17 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **O Android mente em três pontos.** Arquivo `text/*` (csv, md) vem marcado como texto; a cópia que falhou vem com endereço de arquivo que não
   existe; e o tamanho desconhecido vem zero, o que daria ao envio o prazo mínimo. A leitura confere o endereço, a existência e o tamanho no disco.
 - **Recentes do Android.** A tela recriada recebe de novo o pedido que a abriu, e "Enviar para" voltaria com um arquivo já entregue. O
-  `plugins/withoutStaleShare.js` descarta esse pedido antes de o `expo-sharing` ler.
+  `plugins/withShareIntents.js` descarta esse pedido antes de o `expo-sharing` ler.
 - **HEIC vira JPEG** (`expo-image-manipulator`), como a galeria do próprio app já fazia. Se a conversão falhar, vai a foto original.
 - **`native-9` mantido.** Os dois módulos nativos são carregados só quando chega um compartilhamento, o que não acontece no binário
   antigo. Subir o runtime cortaria a OTA de quem já tem o app.
-- **Limite conhecido.** No Android, arquivo `.txt` compartilhado como `text/plain` chega sem o caminho, e a tela diz que não conseguiu ler.
-- **Sem prova ainda.** Em aparelho: tudo, nos dois sistemas.
+- **Arquivo `.txt` no Android.** O `expo-sharing` só procura texto num pedido `text/plain`, e o arquivo se perdia: no emulador, a nota
+  compartilhada pelo app Arquivos dava "não deu para ler". O mesmo plugin troca o tipo do pedido quando ele traz arquivo e nenhum texto, e o
+  arquivo passa a ser lido como os outros. Com texto e arquivo juntos em `text/plain`, vale o texto;
+  texto formatado, que a biblioteca não lê, conta como nenhum.
+- **Prova.** Android, em 26/12/2026, num emulador com o app em modo de produção e um servidor de demonstração: foto pelo Google Fotos; PDF, vídeo,
+  duas fotos e `.txt` pelo app Arquivos; link e texto. Com o app fechado e aberto, na conversa que já existe e na nova, e sem repetir pelos
+  Recentes. Foto, PDF e `.txt` chegaram iguais ao servidor. No iPhone, só a compilação com a extensão: nada foi testado em aparelho.
 
 ## Demonstração e instalação para quem só tem o celular (26/12/2026)
 

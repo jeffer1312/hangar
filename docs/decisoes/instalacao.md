@@ -82,6 +82,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   avisa). O `hangar-registration` troca arquivo por `hangar_core::fs::replace` e o `mcp-register`
   pega a `config_lock` no `.claude.json` e no `settings.json`, a mesma do servidor.
   [Motivo](#instalador-que-não-trava-prazo-em-tudo-e-connect-por-padrão-18122026).
+- **O Node que falta vem pelo fnm, na raiz que o fnm da pessoa já usa, e sem Homebrew no Mac.** O `install.sh`
+  acha a raiz na ordem do próprio fnm (`FNM_DIR`, `~/.local/share/fnm`, `~/.fnm`, a pasta do Library) e a passa ao
+  instalador dele com `--force-install`. O LaunchAgent grava o alias `default`, nunca o atalho `fnm_multishells` do
+  terminal. [Motivo](#node-no-mac-sem-homebrew-26122026).
 - **O instalador exige UM agente de código, não o Claude Code.** Usa os que já existem; nenhum →
   instala o Claude Code (o padrão). `--agentes=`/`-Agentes` e o `--avancado` escolhem; o comando
   dos que não são o Claude sai de `app/harness_commands.py`, a mesma tabela do painel de
@@ -216,7 +220,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **A libmpv do player de vídeo do nativo é extra: nunca para instalação nem atualização.**
   `scripts/install-libmpv.sh` (Linux pelo pacote da distro, só `libmpv.so.2`; macOS pelo Homebrew) e
   `scripts/install-libmpv.ps1` (Windows: build fixo do shinchiro, sha256 do pacote e da dll, `libmpv-2.dll`
-  ao lado do `Hangar.exe`) saem sempre 0 e gravam `~/.hangar/native/libmpv-ok`. Sem terminal, o Linux só
+  ao lado do `Hangar.exe`) saem sempre 0 e gravam `~/.hangar/native/libmpv-ok`. No Mac Intel o script só confere:
+  o Homebrew não tem mais pacote pronto e compilaria o mpv inteiro
+  ([medição](#node-no-mac-sem-homebrew-26122026)). Sem terminal, o Linux só
   tenta `sudo -n`; o `install.sh` pede a senha pelo `app_sudo`, e o `--update` não instala. A troca do app
   só renomeia o exe, então a dll fica; trocar o build é trocar URL, os dois sha256 e o
   `resources/THIRD_PARTY_NOTICES.md` juntos.
@@ -451,8 +457,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 - **Instaladores sem Python nem `uv`.** `install.sh` e `install.ps1` não instalam nem exigem
   Python, `uv` ou `uv sync`, e não criam atalho de Python (`hangar-python`, `python3`,
   `hangar-python.cmd`); os antigos ficam (a versão anterior, na volta, usa), e o pacote não leva
-  mais a `python/`. Chaves do
-  push (`vapid-setup`, depois dos binários Rust), token sem `openssl` (`install-token`, senão o
+  mais a `python/`. Token sem `openssl` (`install-token`, senão o
   `/dev/urandom`; nenhum gerador = a instalação para), nome do Tailscale (`tailscale-dns-name`) e a
   fumaça 7/7 (o `hangar-server` executa) são do `hangar-server`, achado por
   `scripts/hangar-server-command`. Instalação do zero pelo checkout marca os passos com
@@ -2264,3 +2269,22 @@ só montou às 21:19. O Linux pronto esperou 25 minutos pelo Windows, que é exp
 existia só para o macOS (30/10/2026); a frase "Falha do Windows não segura a release do Linux" valia para falha, não
 para demora. O Windows foi para o `server-windows.yml`, run próprio com os mesmos gatilhos, e o Package passou a
 escutar os dois e a procurar os artefatos de cada sistema no workflow dele.
+
+## Node no Mac sem Homebrew (26/12/2026)
+
+Num Mac sem Node, o `install.sh` parava em "faltam: Node 20+". O instalador do fnm exige o Homebrew no macOS e, com
+ele, põe o fnm na pasta do Homebrew, enquanto o comando seguinte chamava `~/.local/share/fnm/fnm`. Medido num runner
+`macos-15-intel` limpo (PATH só do sistema, fnm 1.39.0): a versão da `main` parou na etapa 1 com "Checking
+availability of Homebrew (brew)... Missing!"; com `--install-dir` e `--force-install` o Node 22 entrou e o servidor
+subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runner não ficou disponível.
+
+- **A raiz é a que o fnm já usa.** Ele prefere `~/.local/share/fnm` assim que ela existe: criá-la numa máquina com
+  `~/.fnm` esconderia as versões e o default que a pessoa tinha.
+- **O plist leva o alias `default`.** O `node` do terminal com `fnm env` é `fnm_multishells/<id>`, que muda a cada
+  shell: cada terminal novo mudaria o plist e reiniciaria o servidor.
+- **A persistência de sessões não roda no Mac.** O salvamento dela é um timer do systemd e o gancho usa `setsid`; ela
+  falhava no fim e toda instalação no Mac terminava "com pendências".
+- **O mpv não é instalado no Mac Intel.** No runner com Homebrew, `brew install mpv` listou 57 fórmulas a compilar, do
+  `openssl` ao `llvm`, e foi cortado aos 15 min do prazo. Depois disso o servidor ainda respondia 503 passados os 120 s que o
+  instalador espera, porque o passo de atualização da subida chama o mesmo script. Sem a compilação, a
+  instalação inteira levou 61 s com o Homebrew presente (run 52021795034).

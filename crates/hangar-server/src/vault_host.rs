@@ -50,7 +50,7 @@ impl Host for ServerHost {
             Ok(sender) => sender,
             Err(code) => { st.diag.report("rust.push_config_failed", session, code, "configuração inválida impediu o aviso do cofre"); return; }
         };
-        sender.vault_request(session, st.server_id.clone(), card.id.clone(), card.origin.clone(), label);
+        sender.vault_request(session, card.id.clone(), card.origin.clone(), label);
     }
 }
 

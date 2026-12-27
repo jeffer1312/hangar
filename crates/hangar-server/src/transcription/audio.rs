@@ -7,6 +7,9 @@ const MAX_AUDIO: u64 = 100 * 1024 * 1024;
 /// OpenAI, Groq e OpenRouter recusam arquivo acima de 25 MB; a folga cobre o resto do formulário.
 pub(crate) const CLOUD_PART_MAX: usize = 20 * 1024 * 1024;
 const WAV_HEADER: usize = 44;
+/// Só formatos com o som dentro do próprio arquivo. Playlist e lista de arquivos ficam de fora: o áudio pode vir de
+/// convidado, e elas fariam o FFmpeg abrir outra gravação do servidor.
+const CONVERTIBLE: &str = "aac,ac3,aiff,amr,amrnb,amrwb,asf,avi,caf,flac,matroska,mov,mp3,mpegts,ogg,w64,wav,wv";
 
 /// O formato e onde ficam as amostras, só para WAV PCM de 16 bits.
 fn pcm16(content: &[u8]) -> Option<([u8; 16], Range<usize>)> {
@@ -65,6 +68,11 @@ pub(crate) fn split_wav(content: Bytes, max: usize) -> Vec<Bytes> {
     if parts.is_empty() { vec![content] } else { parts }
 }
 
+/// WAV de qualquer formato interno, pelo conteúdo: o nome vem do aparelho e pode errar.
+pub(crate) fn is_wav(content: &[u8]) -> bool {
+    content.starts_with(b"RIFF") && content.get(8..12) == Some(b"WAVE".as_slice())
+}
+
 fn pcm_wav(content: &[u8]) -> bool {
     content.len() >= 44 && &content[..4] == b"RIFF" && &content[8..16] == b"WAVEfmt "
         && &content[20..24] == b"\x01\x00\x01\x00" && &content[24..28] == b"\x80\x3e\x00\x00"
@@ -81,7 +89,7 @@ pub(crate) async fn normalize(provider: &ProviderConfig, content: Bytes, name: O
         .map_err(|_| AttemptFailure::unavailable("audio_scratch_failed", "Não foi possível guardar o áudio temporário."))?;
     let program = if provider.converter_path.trim().is_empty() { "ffmpeg" } else { provider.converter_path.trim() };
     let mut command = process::command(&process::expand_path(program));
-    command.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i"])
+    command.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-format_whitelist", CONVERTIBLE, "-protocol_whitelist", "file", "-i"])
         .arg(&input).args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-fs"])
         .arg(MAX_AUDIO.to_string()).arg(&output);
     let mut process = ManagedChild::spawn(command, "audio_conversion_failed",

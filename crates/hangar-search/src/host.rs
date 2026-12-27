@@ -25,13 +25,11 @@ pub trait Records: ArchiveRecords + Send + Sync {
     fn thread_phase(&self, home: &Path, codex_home: &Path, thread: &str) -> Result<Option<String>, String>;
     fn native_record(&self, home: &Path, provider: &str, thread: &str) -> io::Result<Option<Value>>;
     fn archive_record(&self, home: &Path, codex_home: &Path, thread: &str) -> io::Result<Option<Value>>;
-    fn load_record(&self, home: &Path, id: &str) -> io::Result<Option<Value>>;
     /// O arquivo ainda começa pelo trecho que a transferência importou.
     fn verify_boundary(&self, record: &Value, path: &Path, owner_home: &Path) -> io::Result<()>;
     /// O histórico inteiro: a origem congelada e os turnos depois da fronteira.
     fn archived_history(&self, record: &Value, path: &Path, owner_home: &Path) -> io::Result<Vec<ChatEvent>>;
     fn archived_claude_tail(&self, record: &Value, path: &Path, home: &Path, limit: usize) -> io::Result<Vec<ChatEvent>>;
-    fn historical_image(&self, record: &Value, event_id: &str, index: i64) -> io::Result<Option<(Vec<u8>, String)>>;
     /// A conta da credencial que o Pi e o omp usam no provedor de modelo `provider`.
     fn pi_account(&self, env: &AccountEnvironment, provider: &str) -> Option<String>;
     fn kimi_account(&self, env: &AccountEnvironment) -> Option<String>;
@@ -129,11 +127,9 @@ pub(crate) mod test_support {
         }
         fn native_record(&self, _: &Path, _: &str, _: &str) -> io::Result<Option<Value>> { Ok(None) }
         fn archive_record(&self, _: &Path, _: &Path, _: &str) -> io::Result<Option<Value>> { Ok(None) }
-        fn load_record(&self, _: &Path, _: &str) -> io::Result<Option<Value>> { Ok(None) }
         fn verify_boundary(&self, _: &Value, _: &Path, _: &Path) -> io::Result<()> { Ok(()) }
         fn archived_history(&self, _: &Value, _: &Path, _: &Path) -> io::Result<Vec<ChatEvent>> { Ok(Vec::new()) }
         fn archived_claude_tail(&self, _: &Value, _: &Path, _: &Path, _: usize) -> io::Result<Vec<ChatEvent>> { Ok(Vec::new()) }
-        fn historical_image(&self, _: &Value, _: &str, _: i64) -> io::Result<Option<(Vec<u8>, String)>> { Ok(None) }
         fn pi_account(&self, _: &AccountEnvironment, provider: &str) -> Option<String> {
             matches!(provider, "openai-codex" | "opencode-go").then(|| "kimi:apikey".into())
         }
