@@ -16,7 +16,7 @@ mod session_cache;
 mod session_tabs;
 mod manual_order;
 mod machine_order;
-mod main_machine;
+pub(crate) mod main_machine;
 mod row_pieces;
 mod row_motion;
 pub(crate) use row_pieces::{flash_look, scheduled_mark};

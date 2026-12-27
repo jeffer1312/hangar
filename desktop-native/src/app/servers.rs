@@ -295,6 +295,7 @@ impl Hangar {
         }
         // Máquina nova ou reconectada já conta como "No PC" sem esperar o próximo sinal.
         self.presence_beat();
+        self.main_machine_list_changed(cx);
     }
 
     /// Lista boa da máquina `key`; devolve o mesmo que `receive_remote`.
@@ -533,7 +534,6 @@ impl Hangar {
         self.persist_servers();
         self.start_remote_lists(cx);
         self.sync_updater(cx);
-        self.main_machine_changed(cx);
     }
 
     /// O servidor desta máquina (loopback), ativo ou não.

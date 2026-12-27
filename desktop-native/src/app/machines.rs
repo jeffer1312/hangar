@@ -919,7 +919,6 @@ impl Hangar {
         self.servers_rev += 1;
         self.persist_servers();
         self.start_remote_lists(cx);
-        self.main_machine_changed(cx);
     }
 
     /// Tira de vez as entradas deste aparelho de uma máquina.
@@ -929,7 +928,6 @@ impl Hangar {
         self.servers_rev += 1;
         self.persist_servers();
         self.start_remote_lists(cx);
-        self.main_machine_changed(cx);
         // A entrada que levava um par externo some: o par volta na entrada só dele.
         self.apply_external_pairs(cx);
         self.sync_updater(cx);

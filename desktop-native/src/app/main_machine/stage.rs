@@ -73,8 +73,6 @@ impl Turn {
     pub(super) fn spring(self, clock: Clock, delay: f32, secs: f32) -> f32 {
         if self.on { clock.spring(self.at + delay, secs) } else { 1. - clock.run(self.at, SHOW.lasting(200)) }
     }
-
-    pub(super) fn bump(self, clock: Clock, secs: f32) -> f32 { clock.bump(self.at, secs) }
 }
 
 // ---- O envio na tela ----
@@ -86,6 +84,16 @@ pub(super) struct Step { pub start: Option<f32>, pub end: Option<f32>, pub faile
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Packet { pub step: usize, pub server: String, pub at: f32, pub half: bool }
 
+/// `None`: ela ainda espera, recebe ou ficou de fora.
+fn badge_of(state: MachineState) -> Option<Badge> {
+    match state {
+        MachineState::Done => Some(Badge::Done),
+        MachineState::Later => Some(Badge::Later),
+        MachineState::Failed | MachineState::Unlinked => Some(Badge::Trouble),
+        MachineState::Waiting | MachineState::Sending | MachineState::Apart => None,
+    }
+}
+
 /// O que a tela já mostrou do envio. O servidor diz o que aconteceu; aqui só se escolhe quando mostrar, sempre depois.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Flow {
@@ -93,6 +101,8 @@ pub(super) struct Flow {
     pub steps: [Step; 3],
     pub packets: Vec<Packet>,
     pub end: Option<f32>,
+    /// Quando o selo de cada máquina entrou: o fim do envio não o faz entrar de novo.
+    resolved: Vec<(String, f32)>,
 }
 
 fn state_of(steps: rules::Steps, step: usize) -> StepState { [steps.settings, steps.keys, steps.rules][step] }
@@ -133,6 +143,16 @@ impl Flow {
             ready = step.end.unwrap_or(now) + BETWEEN * pace;
         }
         if progress.finished && !waiting && now >= ready + 0.1 * pace { self.end = Some(now); }
+        if self.settled(clock).is_none() { return; }
+        for machine in progress.machines.iter().filter(|machine| badge_of(machine.state).is_some()) {
+            if !self.resolved.iter().any(|(server, _)| *server == machine.server) { self.resolved.push((machine.server.clone(), now)); }
+        }
+    }
+
+    /// Desde quando o selo desta máquina está à vista.
+    fn badge_at(&self, server: &str, clock: Clock) -> Option<f32> {
+        let settled = self.settled(clock)?;
+        Some(self.resolved.iter().find(|(known, _)| known == server).map_or(settled, |(_, at)| *at))
     }
 
     /// O botão de seguir: tudo acabou, ou já demorou demais.
@@ -408,7 +428,6 @@ pub(super) fn stage(scene: &Scene) -> Div {
         }
     }
 
-    let settled = flow.settled(clock);
     let nodes = machines.iter().enumerate().map(|(i, machine)| {
         let shown = clock.run(0.95 + i as f32 * 0.08, RISE.lasting(500));
         let apart = machine.apart.value(clock, 0, SHOW.lasting(200));
@@ -429,12 +448,8 @@ pub(super) fn stage(scene: &Scene) -> Div {
             opacity = shown * base * (1. - 0.65 * apart) * mix(1., 0.6, chosen * (1. - moved)) * (1. - apart * moved);
         }
         let order = receivers.iter().position(|at| *at == i).map_or(0., |order| order as f32 + 1.);
-        let badge = settled.and_then(|at| Some(match state(i)? {
-            MachineState::Done => (Badge::Done, clock.spring(at + 0.05 + order * 0.1, 0.45)),
-            MachineState::Later => (Badge::Later, clock.spring(at + 0.35, 0.45)),
-            MachineState::Failed | MachineState::Unlinked => (Badge::Trouble, clock.spring(at + 0.05 + order * 0.1, 0.45)),
-            MachineState::Waiting | MachineState::Sending | MachineState::Apart => return None,
-        }));
+        let badge = flow.badge_at(&machine.server, clock).zip(state(i).and_then(badge_of))
+            .map(|(at, badge)| (badge, clock.spring(at + if badge == Badge::Later { 0.35 } else { 0.05 + order * 0.1 }, 0.45)));
         let is_main = Some(i) == main;
         node(Node {
             at: (spots[i].0, spots[i].1 + (1. - shown) * 12. + float), size: tile * scale, icon: machine.icon, opacity, lit,
@@ -508,6 +523,20 @@ mod tests {
         assert!(flow.steps[2].start.is_some() && flow.steps[2].end.is_none() && flow.end.is_none());
         assert!(!flow.released(at(15.)));
         assert!(flow.released(at(RELEASE + 0.1)), "a pessoa segue mesmo sem o fim");
+    }
+
+    #[test]
+    fn a_badge_already_shown_does_not_come_in_again_when_the_sending_ends() {
+        let mut flow = Flow::starting(0.);
+        let late = [StepState::Done, StepState::Done, StepState::Sending];
+        let machines = |state, steps| vec![machine("a", MachineState::Done, DONE), machine("b", state, steps)];
+        play(&mut flow, &progress(late, false, machines(MachineState::Sending, late)), 0., RELEASE + 3.);
+        let shown = flow.badge_at("a", at(RELEASE + 3.)).unwrap();
+        assert!((RELEASE..RELEASE + 0.1).contains(&shown), "{shown}");
+        play(&mut flow, &progress(DONE, true, machines(MachineState::Done, DONE)), RELEASE + 3., RELEASE + 6.);
+        assert!(flow.end.is_some());
+        assert_eq!(flow.badge_at("a", at(RELEASE + 6.)), Some(shown));
+        assert!(flow.badge_at("b", at(RELEASE + 6.)) >= Some(RELEASE + 3.), "a que terminou agora entra agora");
     }
 
     #[test]

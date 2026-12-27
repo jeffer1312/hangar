@@ -9,14 +9,35 @@ use rules::{ChangeKind, Difference, DifferenceOption, Keep, Reply, Sync, SyncSta
 use std::collections::BTreeMap;
 
 /// Um envio que a pessoa pediu: a diferença some da lista quando termina, e o cartão fica para mostrar o fim.
-struct Sent { difference: Difference, option: DifferenceOption, at: Instant, sync: Option<Sync>, done: Option<Instant> }
+struct Sent {
+    difference: Difference,
+    option: DifferenceOption,
+    at: Instant,
+    sync: Option<Sync>,
+    done: Option<Instant>,
+    /// Desde quando a máquina responde sem saber deste envio.
+    lost: Option<Instant>,
+}
 
 impl Sent {
-    fn new(difference: Difference, option: DifferenceOption) -> Self { Self { difference, option, at: Instant::now(), sync: None, done: None } }
+    fn new(difference: Difference, option: DifferenceOption) -> Self { Self { difference, option, at: Instant::now(), sync: None, done: None, lost: None } }
+
+    fn text(&self) -> (String, Hsla) {
+        let (key, color) = match self.done {
+            None => ("main_machine_sending", theme::muted()),
+            Some(_) if self.option.keep == Keep::Delete => ("main_machine_deleted_all", theme::success_text()),
+            Some(_) => ("main_machine_sent_all", theme::success_text()),
+        };
+        (tr_shared(key, &[]), color)
+    }
 }
 
 /// Sem notícia do envio depois disso, a tela para de perguntar a cada segundo.
 const SENDING_FOR: Duration = Duration::from_secs(60);
+
+/// O servidor guarda os envios só na memória: reiniciado, ele os esquece. A folga é a volta em que o fim de um envio chega
+/// antes de a diferença sair da lista.
+const LOST_AFTER: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -30,21 +51,54 @@ pub(super) struct Panel {
 impl Panel {
     /// Junta uma leitura nova aos envios em curso. `true`: algo mudou na tela.
     pub(super) fn follow(&mut self, servers: &[ServerEntry], reads: &Reads, differences: &[Difference]) -> bool {
+        self.follow_at(servers, reads, differences, Instant::now())
+    }
+
+    fn follow_at(&mut self, servers: &[ServerEntry], reads: &Reads, differences: &[Difference], now: Instant) -> bool {
         let mut changed = false;
         for sent in &mut self.sent {
             if sent.done.is_some() { continue; }
             let sync = rules::sync_of(servers, reads, &sent.difference.entry);
             let differs = differences.iter().any(|difference| difference.entry == sent.difference.entry);
             // Só com a confirmação: fora da lista porque a máquina caiu não é enviado.
-            if !differs && sync.as_ref().is_some_and(|sync| sync.state == SyncState::Done) { sent.done = Some(Instant::now()); changed = true; }
+            if !differs && sync.as_ref().is_some_and(|sync| sync.state == SyncState::Done) { sent.done = Some(now); changed = true; }
             if sent.sync != sync { sent.sync = sync; changed = true; }
         }
+        changed |= self.drop_lost(reads, differences, now);
         let before = self.sent.len();
         // O motivo da falha já vem na diferença, que voltou a valer.
         self.sent.retain(|sent| sent.done.is_some() || sent.sync.as_ref().is_none_or(|sync| sync.state != SyncState::Failed));
         self.picks.retain(|entry, pick| differences.iter().any(|difference| difference.entry == *entry && *pick < difference.options.len()));
         changed || before != self.sent.len()
     }
+
+    /// O envio que a máquina esqueceu devolve os botões, com o aviso.
+    fn drop_lost(&mut self, reads: &Reads, differences: &[Difference], now: Instant) -> bool {
+        // Com outro envio andando nela, este pode só esperar o fim do lote.
+        let moving: Vec<String> = self.sent.iter().filter(|sent| sent.done.is_none() && sent.sync.as_ref().is_some_and(|sync| sync.state == SyncState::Sending))
+            .map(|sent| sent.option.server.clone()).collect();
+        let (busy, mut lost) = (self.busy, Vec::new());
+        for sent in self.sent.iter_mut().filter(|sent| sent.done.is_none()) {
+            let unknown = !busy && sent.sync.is_none() && !moving.contains(&sent.option.server)
+                && matches!(reads.get(&sent.option.server), Some(rules::Read::Ok(_)))
+                && differences.iter().any(|difference| difference.entry == sent.difference.entry);
+            if !unknown { sent.lost = None; } else if now.duration_since(*sent.lost.get_or_insert(now)) >= LOST_AFTER {
+                lost.push((sent.difference.entry.clone(), sent.difference.name.clone()));
+            }
+        }
+        if lost.is_empty() { return false; }
+        self.sent.retain(|sent| sent.done.is_some() || !lost.iter().any(|(entry, _)| *entry == sent.difference.entry));
+        self.error = Some(lost.iter().map(|(_, name)| tr_shared("main_machine_send_lost", &[("name", name.as_str())])).collect::<Vec<_>>().join("\n"));
+        true
+    }
+
+    /// Quantas ainda não estão resolvidas: a que está indo continua contando.
+    fn unresolved(&self, shown: &[&Difference]) -> usize {
+        shown.iter().filter(|difference| self.sent(&difference.entry).is_none_or(|sent| sent.done.is_none())).count()
+    }
+
+    /// Um pedido às máquinas ainda não voltou.
+    pub(super) fn busy(&self) -> bool { self.busy }
 
     pub(super) fn sending(&self) -> bool { self.sent.iter().any(|sent| sent.done.is_none() && sent.at.elapsed() < SENDING_FOR) }
 
@@ -115,6 +169,8 @@ impl Hangar {
     fn send_to_machines(&mut self, reply: impl Future<Output = Reply> + Send + 'static, cx: &mut Context<Self>) {
         let panel = &mut self.main_machine.panel;
         (panel.busy, panel.error) = (true, None);
+        // Uma leitura começada antes do pedido não saberia dele.
+        self.main_machine.poll = None;
         let job = self.runtime.spawn(reply);
         cx.spawn(async move |this, cx| {
             let reply = job.await.ok();
@@ -217,13 +273,8 @@ impl Hangar {
         let panel = &self.main_machine.panel;
         let sent = panel.sent(&difference.entry);
         let done = sent.is_some_and(|sent| sent.done.is_some());
-        let sending = sent.is_some() && !done;
         let entry = difference.entry.clone();
-        let detail = match sent {
-            Some(sent) if done && sent.option.keep != Keep::Delete => (tr_shared("main_machine_sent_all", &[]), theme::success_text()),
-            _ if sending => (tr_shared("main_machine_sending", &[]), theme::muted()),
-            _ => (difference.detail.clone(), theme::muted()),
-        };
+        let detail = sent.map_or_else(|| (difference.detail.clone(), theme::muted()), Sent::text);
         let leave = {
             let entry = entry.clone();
             press("main-machine-leave", &tr_shared("main_machine_leave", &[]), sent.is_none() && !panel.busy).flex_1().border_1().border_color(theme::border_strong())
@@ -303,10 +354,9 @@ impl Hangar {
             .filter_map(|difference| Some((difference.entry.clone(), *panel.picks.get(&difference.entry)?))).collect();
         let ready = !picked.is_empty() && !panel.busy;
         let entries: Vec<String> = picked.iter().map(|(entry, _)| entry.clone()).collect();
-        let waiting = shown.iter().filter(|difference| panel.sent(&difference.entry).is_none()).count();
         div().flex().flex_col().gap(px(12.))
             .child(div().flex().flex_col().gap(px(4.))
-                .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(rules::differences_text(waiting)))
+                .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(rules::differences_text(panel.unresolved(shown))))
                 .child(div().text_size(px(14.)).text_color(theme::muted()).whitespace_normal().child(rules::manual_text(""))))
             .children(groups)
             .child(div().flex().gap(px(10.))
@@ -386,23 +436,40 @@ impl Hangar {
         let server = machine.server.clone();
         let reachable = matches!(m.reads.get(&server), Some(rules::Read::Ok(_)));
         let promote = {
-            let (server, apart) = (server.clone(), apart.iter().filter(|id| **id != server).cloned().collect::<Vec<_>>());
+            let (server, name) = (server.clone(), machine.name.clone());
+            let apart: Vec<String> = apart.iter().filter(|id| **id != server).cloned().collect();
             Button::new("main-machine-promote").outline().small().label(tr_shared("main_machine_make_main", &[])).loading(m.saving).disabled(m.saving || !reachable)
-                .on_click(cx.listener(move |this, _, _, cx| this.save_main_machine(server.clone(), apart.clone(), cx)))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let (this, server, apart) = (cx.entity().downgrade(), server.clone(), apart.clone());
+                    confirm_promotion(&name, window, cx, move |cx| { let _ = this.update(cx, |this, cx| this.save_main_machine(server.clone(), apart.clone(), cx)); });
+                }))
         };
         let toggle = main.map(|main| {
             let name = tr_shared("main_machine_receive_toggle", &[]);
-            let switch = Switch::new("main-machine-receive").checked(machine.role == MachineRole::Receives).disabled(m.saving).accessibility_label(name.clone())
+            let (open, hint) = receive_state(&self.servers, &m.reads, m.remembered.as_ref(), &machine.server);
+            let switch = Switch::new("main-machine-receive").checked(machine.role == MachineRole::Receives).disabled(m.saving || !open).accessibility_label(name.clone())
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
                     let mut apart = apart.clone();
                     apart.retain(|id| *id != server);
                     if !*on { apart.push(server.clone()); }
                     this.save_main_machine(main.clone(), apart, cx);
                 }));
-            setting_row_plain(false, name, div().whitespace_normal().child(tr_shared("main_machine_receive_toggle_hint", &[])), true, switch.into_any_element())
+            setting_row_plain(false, name, div().whitespace_normal().child(tr_shared(hint, &[])), true, switch.into_any_element())
         });
         Some(settings_box().child(head.child(promote)).children(toggle))
     }
+}
+
+/// Trocar a principal muda todas as outras: um clique só não basta.
+fn confirm_promotion(name: &str, window: &mut Window, cx: &mut App, act: impl Fn(&mut App) + 'static) {
+    chrome::confirm_alert(window, cx, tr_shared("main_machine_make_main_confirm_title", &[("machine", name)]), tr_shared("main_machine_make_main_confirm_body", &[]),
+        tr_shared("main_machine_make_main", &[]), ButtonVariant::Primary, move |_, cx| { act(cx); true });
+}
+
+/// Se dá para trocar "Receber ajustes", e a frase embaixo. A escolha guarda identificadores: sem o dela, nada mudaria.
+fn receive_state(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choice>, server: &str) -> (bool, &'static str) {
+    let known = rules::gate(servers, reads, remembered).machines.iter().any(|machine| machine.server == server && machine.separable);
+    (known, if known { "main_machine_receive_toggle_hint" } else { "main_machine_receive_unknown" })
 }
 
 fn not_received(failure: &MachineFailure) -> String {
@@ -528,8 +595,11 @@ impl Render for RouteView {
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::super::preview;
-    use super::{Panel, Sent};
-    use crate::api::main_machine as rules;
+    use super::{LOST_AFTER, Panel, Sent, confirm_promotion, receive_state};
+    use crate::{api::main_machine as rules, i18n::tr_shared};
+    use ::gpui::{AppContext, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window, div};
+    use rules::{Keep, SyncState};
+    use std::{cell::Cell, rc::Rc};
 
     #[test]
     fn check_all_leaves_the_ones_that_need_a_choice_alone() {
@@ -577,5 +647,96 @@ mod tests {
         let differences = rules::differences(&servers, &failed);
         assert!(panel.follow(&servers, &failed, &differences) && panel.sent.is_empty());
         assert!(!differences[0].sync.as_ref().unwrap().failures.is_empty(), "o motivo continua na diferença");
+    }
+
+    #[test]
+    fn a_send_the_machine_forgot_gives_the_buttons_back_with_a_warning() {
+        let (servers, sending) = preview::one(Some("sending"));
+        let difference = rules::differences(&servers, &sending).remove(0);
+        let mut panel = Panel::default();
+        panel.sent.push(Sent::new(difference.clone(), difference.options[0].clone()));
+        let start = panel.sent[0].at;
+        panel.follow_at(&servers, &sending, &rules::differences(&servers, &sending), start);
+        assert_eq!(panel.sent[0].sync.as_ref().map(|sync| sync.state), Some(SyncState::Sending));
+
+        // Fora do ar ela não disse nada: continua valendo, por mais que demore.
+        let gone = rules::Reads::from([(difference.options[0].server.clone(), rules::Read::Offline)]);
+        panel.follow_at(&servers, &gone, &[], start + LOST_AFTER * 10);
+        assert_eq!(panel.sent.len(), 1);
+
+        // Voltou, ainda vê a diferença e não sabe do envio.
+        let (servers, back) = preview::one(None);
+        let differences = rules::differences(&servers, &back);
+        panel.follow_at(&servers, &back, &differences, start + LOST_AFTER * 11);
+        assert_eq!((panel.sent.len(), panel.error.is_none()), (1, true), "a primeira leitura sem ele ainda não prova nada");
+        assert!(panel.follow_at(&servers, &back, &differences, start + LOST_AFTER * 12));
+        assert!(panel.sent.is_empty() && panel.error.is_some());
+    }
+
+    #[test]
+    fn what_is_being_sent_still_counts_until_it_is_confirmed() {
+        let (servers, reads) = preview::many();
+        let differences = rules::differences(&servers, &reads);
+        let shown: Vec<&rules::Difference> = differences.iter().collect();
+        let mut panel = Panel::default();
+        for difference in &differences { panel.sent.push(Sent::new(difference.clone(), difference.options[0].clone())); }
+        assert_eq!(panel.unresolved(&shown), differences.len(), "\"Tudo igual\" só depois da confirmação");
+        for sent in &mut panel.sent { sent.done = Some(sent.at); }
+        assert_eq!(panel.unresolved(&shown), 0);
+    }
+
+    #[test]
+    fn a_finished_deletion_says_it_was_deleted() {
+        let (servers, reads) = preview::many();
+        let gone = rules::differences(&servers, &reads).into_iter().find(|difference| difference.options.iter().any(|option| option.keep == Keep::Delete)).unwrap();
+        let option = gone.options.iter().find(|option| option.keep == Keep::Delete).unwrap().clone();
+        let original = gone.detail.clone();
+        let mut sent = Sent::new(gone, option);
+        assert_eq!(sent.text().0, tr_shared("main_machine_sending", &[]));
+        sent.done = Some(sent.at);
+        assert_eq!(sent.text().0, tr_shared("main_machine_deleted_all", &[]));
+        assert_ne!(sent.text().0, original);
+    }
+
+    #[test]
+    fn a_machine_the_app_can_not_name_can_not_change_who_receives() {
+        let (mut servers, reads) = (preview::servers(), preview::sent(["done"; 3]));
+        assert_eq!(receive_state(&servers, &reads, None, "office"), (true, "main_machine_receive_toggle_hint"));
+        servers.last_mut().unwrap().lan = None;
+        assert_eq!(receive_state(&servers, &reads, None, "office"), (false, "main_machine_receive_unknown"));
+        assert!(receive_state(&servers, &reads, None, "pc").0);
+    }
+
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() }
+    }
+
+    #[::gpui::test]
+    fn making_a_machine_the_main_one_waits_for_the_confirmation(cx: &mut TestAppContext) {
+        cx.update(|cx| { gpui_kit::init(cx); cx.set_reduce_motion(true); });
+        let (_, cx) = cx.add_window_view(|window, cx| { let view = cx.new(|_| Host); gpui_kit::component::Root::new(view, window, cx) });
+        let promoted = Rc::new(Cell::new(0));
+        let draw = |cx: &mut VisualTestContext| { cx.run_until_parked(); cx.update(|window, cx| { let _ = window.draw(cx); }); };
+        let open = |cx: &mut VisualTestContext| {
+            let count = promoted.clone();
+            cx.update(|window, cx| confirm_promotion("Notebook", window, cx, move |_| count.set(count.get() + 1)));
+            draw(cx);
+            draw(cx);
+        };
+        let enter = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            // O clique de teclado sai ao soltar a tecla.
+            cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() });
+            draw(cx);
+        };
+        open(cx);
+        assert_eq!(promoted.get(), 0, "abrir a pergunta não troca nada");
+        enter(cx);
+        assert_eq!(promoted.get(), 0, "o foco começa no Cancelar");
+        open(cx);
+        cx.simulate_keystrokes("right");
+        enter(cx);
+        assert_eq!(promoted.get(), 1);
     }
 }

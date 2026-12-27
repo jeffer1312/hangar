@@ -2,12 +2,13 @@
 //! A regra (quando perguntar, gravar, juntar as respostas) é de `api::main_machine`; aqui fica quando ler e o diálogo.
 use super::*;
 use super::settings::Page;
-use gpui_kit::component::WindowExt;
+use gpui_kit::component::{WindowExt, dialog::DialogId};
 use crate::{api::main_machine as rules, motion::{MAIN_MACHINE_RISE as RISE, MAIN_MACHINE_SHOW as SHOW}};
-use rules::{Choice, GateMachine, MachineFailure, MachineRole, MachineState, Progress, Reads};
+use rules::{Choice, Gate, GateMachine, MachineFailure, MachineRole, MachineState, Progress, Reads, Status};
 use stage::{Clock, Flow, Machine, Scene, Turn};
 
 mod differences;
+pub(crate) mod news;
 #[cfg(any(test, debug_assertions))]
 mod preview;
 mod stage;
@@ -35,8 +36,12 @@ pub(super) struct MainMachine {
     save_error: Option<SaveError>,
     /// As perguntas de relatório e telemetria esperam a principal.
     consents: bool,
-    /// A pergunta esbarrou noutro diálogo aberto.
+    /// A pergunta ainda vem: esbarrou noutro diálogo, ou nenhuma máquina pode ser escolhida agora.
     blocked: bool,
+    /// A pessoa seguiu sem gravar: a pergunta volta na próxima abertura.
+    postponed: bool,
+    /// As máquinas da última vez que a lista mudou.
+    fleet: u64,
     settled: Option<Instant>,
     window: Option<AnyWindowHandle>,
     poll: Option<Task<()>>,
@@ -57,6 +62,41 @@ impl MainMachine {
         (self.progress, self.differences, self.conflicts, self.failures) = (progress, differences, conflicts, failures);
         changed
     }
+
+    /// Entrou, saiu ou mudou de caminho alguma máquina da pessoa desde a última chamada.
+    fn moved(&mut self, servers: &[ServerEntry]) -> bool {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut fleet = DefaultHasher::new();
+        for entry in servers.iter().filter(|entry| own(entry)) { (&entry.id, &entry.address, &entry.token, entry.connect.is_some()).hash(&mut fleet); }
+        let fleet = fleet.finish();
+        std::mem::replace(&mut self.fleet, fleet) != fleet
+    }
+
+    /// O que fazer sem a pergunta na tela. `covered`: outro diálogo está aberto. As de relatório e telemetria só entram
+    /// quando a da principal não vem antes delas.
+    fn next(&mut self, gate: &Gate, covered: bool) -> Act {
+        let asking = gate.ask && !self.postponed;
+        let reading = gate.machines.iter().any(|machine| machine.status == Status::Reading);
+        let open = self.progress.is_none() && !self.postponed && gate.machines.len() > 1;
+        self.blocked = if asking { covered } else { open && (reading || !gate.machines.iter().any(GateMachine::choosable)) };
+        if asking { return if covered { Act::Wait } else { Act::Ask }; }
+        // Com todas desligadas elas não teriam quem as respondesse.
+        let silent = reading || gate.machines.iter().all(|machine| machine.status == Status::Offline);
+        if self.blocked && silent || !std::mem::take(&mut self.consents) { Act::Wait } else { Act::Consents }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Act { Ask, Consents, Wait }
+
+/// O diálogo da pergunta: as novidades esperam ele fechar.
+struct OpenQuestion(AnyWindowHandle, DialogId);
+impl Global for OpenQuestion {}
+
+pub(crate) fn question_open(window: &mut Window, cx: &mut App) -> bool {
+    let here = window.window_handle();
+    let dialog = cx.try_global::<OpenQuestion>().filter(|question| question.0 == here).map(|question| question.1);
+    dialog.is_some_and(|dialog| window.is_dialog_open(dialog, cx))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,23 +125,29 @@ impl Hangar {
         (self.main_machine.window, self.main_machine.consents) = (Some(window.window_handle()), true);
         // Antes da primeira pergunta: sem a escolha guardada ela voltaria com a principal desligada.
         if !std::mem::replace(&mut self.main_machine.loaded, true) { self.main_machine.remembered = choice_path().and_then(|path| load_choice(&path)); }
-        // Uma máquina só não tem o que escolher nem espera rede para as outras perguntas.
-        if self.servers.iter().filter(|entry| own(entry)).count() < 2 { self.ask_waiting_consents(window, cx); }
         self.main_machine_changed(cx);
     }
 
-    /// Entrou, saiu ou se ligou uma máquina: relê todas e leva a escolha a quem falta.
+    /// Toda mudança na lista de máquinas passa por aqui (`start_remote_lists`).
+    pub(super) fn main_machine_list_changed(&mut self, cx: &mut Context<Self>) {
+        if self.main_machine.moved(&self.servers) { self.main_machine_changed(cx); }
+    }
+
+    /// Mudou a lista ou a ligação entre as máquinas: relê todas e leva a escolha a quem falta.
     pub(super) fn main_machine_changed(&mut self, cx: &mut Context<Self>) {
         self.main_machine.settled = None;
         self.read_main_machine(Duration::ZERO, cx);
     }
 
     fn read_main_machine(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let Some(handle) = self.main_machine.window.filter(|_| !self.main_machine.sample && !self.main_machine.saving) else { return };
+        let Some(handle) = self.main_machine.window.filter(|_| !self.main_machine.sample && !self.main_machine.saving && !self.main_machine.panel.busy()) else { return };
         if self.servers.iter().filter(|entry| own(entry)).count() < 2 {
             self.main_machine.poll = None;
             self.main_machine.reads.clear();
             self.refresh_main_machine(cx);
+            // Uma máquina só não tem o que escolher: a pergunta aberta sai, e as que esperavam por ela entram.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| { let _ = handle.update(cx, |_, window, cx| this.update(cx, |this, cx| this.show_main_machine(window, cx))); });
             return;
         }
         // Uma de cada vez: a nova toma o lugar da que esperava.
@@ -153,32 +199,31 @@ impl Hangar {
 
     fn show_main_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gate = rules::gate(&self.servers, &self.main_machine.reads, self.main_machine.remembered.as_ref());
+        let icons = self.main_machine_icons(&gate.machines);
         self.main_machine.blocked = false;
         if let Some(chooser) = self.open_chooser() {
-            let icons = self.main_machine_icons(&gate.machines);
-            let progress = self.main_machine.progress.clone();
-            // Escolhida noutro aparelho enquanto a pergunta estava aqui: não há mais o que perguntar.
-            if chooser.update(cx, |chooser, cx| chooser.receive(gate.machines, icons, progress, cx)) {
-                window.close_dialog(cx);
-                self.main_machine.chooser = None;
-                self.ask_waiting_consents(window, cx);
+            if !follow(&chooser, &gate, icons.clone(), self.main_machine.progress.clone(), window, cx) { return; }
+            self.question_closed(cx);
+        }
+        let covered = self.connection_dialog || window.has_active_dialog(cx);
+        match self.main_machine.next(&gate, covered) {
+            Act::Ask => {
+                let hangar = cx.entity().downgrade();
+                self.main_machine.chooser = Some(open_dialog(hangar, gate.machines, icons, window, cx).downgrade());
             }
-        } else if !gate.ask {
-            self.ask_waiting_consents(window, cx);
-        } else if self.connection_dialog || window.has_active_dialog(cx) {
-            self.main_machine.blocked = true;
-        } else {
-            let icons = self.main_machine_icons(&gate.machines);
-            let hangar = cx.entity().downgrade();
-            let chooser = open_dialog(hangar, gate.machines, icons, window, cx);
-            self.main_machine.chooser = Some(chooser.downgrade());
+            Act::Consents => {
+                self.ask_consent(machines::Consent::AutoReport, window, cx);
+                self.ask_consent(machines::Consent::Telemetry, window, cx);
+            }
+            Act::Wait => {}
         }
     }
 
-    fn ask_waiting_consents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.main_machine.consents) { return; }
-        self.ask_consent(machines::Consent::AutoReport, window, cx);
-        self.ask_consent(machines::Consent::Telemetry, window, cx);
+    /// As novidades que chegaram durante a pergunta aparecem agora.
+    fn question_closed(&mut self, cx: &mut Context<Self>) {
+        self.main_machine.chooser = None;
+        let Some(updater) = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone()) else { return };
+        updater.update(cx, |updater, cx| updater.show_held_news(cx));
     }
 
     fn main_machine_pace(&self, cx: &App) -> Duration {
@@ -243,14 +288,16 @@ impl Hangar {
         cx.notify();
     }
 
-    /// O diálogo terminou: as perguntas que esperavam entram, ou a página de Máquinas abre na que falta ligar.
+    /// O diálogo terminou: as perguntas que esperavam entram, ou a página de Máquinas abre na que falta ligar. Sem escolha
+    /// gravada, ela fica para a próxima abertura.
     fn main_machine_answered(&mut self, open: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.main_machine.chooser = None;
+        self.question_closed(cx);
+        self.main_machine.postponed = self.main_machine.progress.is_none();
         if let Some(server) = open {
             self.open_settings(Page::Servers, window, cx);
             self.open_saved_machine(&server, window, cx);
         }
-        self.ask_waiting_consents(window, cx);
+        self.show_main_machine(window, cx);
         self.read_main_machine(Duration::from_secs(1), cx);
     }
 }
@@ -280,11 +327,31 @@ fn open_dialog(hangar: WeakEntity<Hangar>, machines: Vec<GateMachine>, icons: Ve
 }
 
 fn show_dialog(view: Entity<Chooser>, window: &mut Window, cx: &mut App) {
-    let first = view.read(cx).first_row();
-    window.open_dialog(cx, move |dialog, _, _| popup::dialog_rounded(dialog, RADIUS).w(px(WIDTH)).p_0().centered()
-        .keyboard(false).overlay_closable(false).close_button(false).on_ok(enter_to_focused).child(view.clone()));
+    let (first, shown) = (view.read(cx).first_row(), view.clone());
+    let dialog = window.open_dialog(cx, move |dialog, _, _| popup::dialog_rounded(dialog, RADIUS).w(px(WIDTH)).p_0().centered()
+        .keyboard(false).overlay_closable(false).close_button(false).on_ok(enter_to_focused).child(shown.clone()));
+    view.update(cx, |chooser, _| chooser.dialog = Some(dialog));
+    cx.set_global(OpenQuestion(window.window_handle(), dialog));
     // O diálogo toma o foco ao abrir; a lista vem depois dele.
     if let Some(first) = first { window.defer(cx, move |window, cx| window.focus(&first, cx)); }
+}
+
+/// Leva a leitura nova à pergunta aberta e a fecha quando não há mais o que perguntar; `true`: fechou.
+fn follow(chooser: &Entity<Chooser>, gate: &Gate, icons: Vec<IconName>, progress: Option<Progress>, window: &mut Window, cx: &mut App) -> bool {
+    if !chooser.update(cx, |chooser, cx| chooser.receive(gate, icons, progress, cx)) { return false; }
+    let dialog = chooser.read(cx).dialog;
+    if let Some(dialog) = dialog { window.close_dialog_by_id(dialog, cx); }
+    true
+}
+
+/// A altura do diálogo numa janela de `viewport` e quanto o palco encolhe nela. `0.`: sem lugar para duas linhas da lista, ele some.
+fn bands(viewport: f32, rows: usize, error: bool) -> (f32, f32) {
+    let list = (rows as f32 * ROW + 8.).max(STEPS + 8.);
+    let fixed = TITLE + FOOT + if error { 20. } else { 0. };
+    let height = (stage::HEIGHT + fixed + list).min(viewport - 64.).max(fixed);
+    let room = height - fixed;
+    let squeeze = ((room - list.min(STEPS)) / stage::HEIGHT).clamp(0.72, 1.);
+    (height, if room - squeeze * stage::HEIGHT < 2. * ROW { 0. } else { squeeze })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +363,8 @@ enum Foot { Pick, Link(String), Syncing, Continue }
 
 struct Chooser {
     hangar: WeakEntity<Hangar>,
+    /// O deste diálogo: outro pode estar por cima na hora de fechar.
+    dialog: Option<DialogId>,
     rows: Vec<GateMachine>,
     machines: Vec<Machine>,
     phase: Phase,
@@ -307,6 +376,8 @@ struct Chooser {
     linked: Turn,
     flow: Flow,
     progress: Option<Progress>,
+    /// O resultado que a nova tentativa pode trocar: se ela não gravar, ele volta.
+    kept: Option<(Flow, Option<Progress>)>,
     error: Option<SaveError>,
     foot: Foot,
     foot_before: Option<Foot>,
@@ -332,8 +403,8 @@ const LIVELY: f32 = 20.;
 impl Chooser {
     fn new(hangar: WeakEntity<Hangar>, rows: Vec<GateMachine>, icons: Vec<IconName>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut chooser = Self {
-            hangar, rows: Vec::new(), machines: Vec::new(), phase: Phase::Choose, before: None, phase_at: 0.95, main: None,
-            picked: Turn::default(), linked: Turn::default(), flow: Flow::default(), progress: None, error: None,
+            hangar, dialog: None, rows: Vec::new(), machines: Vec::new(), phase: Phase::Choose, before: None, phase_at: 0.95, main: None,
+            picked: Turn::default(), linked: Turn::default(), flow: Flow::default(), progress: None, kept: None, error: None,
             foot: Foot::Pick, foot_before: None, foot_at: 0., pressed_at: -1., opened: Instant::now(), frozen: None,
             ambient: 0., frame_at: 0., lively: LIVELY, focus: HashMap::new(), button: cx.focus_handle().tab_stop(true), scroll: ScrollHandle::new(),
             release: None,
@@ -362,16 +433,23 @@ impl Chooser {
         self.rows.iter().find(|row| row.choosable()).and_then(|row| self.focus.get(&row.server)).cloned()
     }
 
-    /// Uma leitura nova. `true`: a escolha já existe, e a pergunta pode sair.
-    fn receive(&mut self, rows: Vec<GateMachine>, icons: Vec<IconName>, progress: Option<Progress>, cx: &mut Context<Self>) -> bool {
+    /// Uma leitura nova. `true`: não há mais o que perguntar.
+    fn receive(&mut self, gate: &Gate, icons: Vec<IconName>, progress: Option<Progress>, cx: &mut Context<Self>) -> bool {
         if matches!(self.phase, Phase::Linking | Phase::Done) {
             // Durante o envio cada leitura redesenha: sem movimento, é ela que faz a tela andar.
             if self.phase == Phase::Linking || self.progress != progress { self.progress = progress; cx.notify(); }
+            if self.phase == Phase::Done && self.troubled().is_empty() { self.error = None; }
             return false;
         }
-        if progress.is_some() { return true; }
-        if self.rows == rows { return false; }
-        self.adopt(rows, icons, cx);
+        if let Some(progress) = progress {
+            // A gravação chegou e só a resposta se perdeu: segue para o andamento. Escolhida noutro aparelho, a pergunta sai.
+            let ours = self.error.is_some() && progress.machines.iter().any(|machine| machine.role == MachineRole::Main && self.is_main(&machine.server));
+            if ours { self.set_off(cx); self.progress = Some(progress); }
+            return !ours;
+        }
+        if !gate.ask && !gate.machines.iter().any(|machine| machine.status == Status::Reading) { return true; }
+        if self.rows == gate.machines { return false; }
+        self.adopt(gate.machines.clone(), icons, cx);
         // A escolhida saiu do ar antes de gravar: volta à escolha.
         if self.phase == Phase::Receive && !self.rows.iter().any(|row| self.is_main(&row.server) && row.choosable()) {
             let now = self.clock(cx).now;
@@ -436,6 +514,14 @@ impl Chooser {
 
     fn link(&mut self, cx: &mut Context<Self>) {
         let Some(main) = self.main.clone() else { return };
+        self.kept = (self.phase == Phase::Done).then(|| (self.flow.clone(), self.progress.clone()));
+        self.set_off(cx);
+        let apart = self.machines.iter().filter(|machine| machine.apart.on && !self.is_main(&machine.server)).map(|machine| machine.server.clone()).collect();
+        let _ = self.hangar.update(cx, |hangar, cx| hangar.save_main_machine(main, apart, cx));
+    }
+
+    /// As máquinas se juntam, e o envio começa na tela.
+    fn set_off(&mut self, cx: &mut Context<Self>) {
         let now = self.clock(cx).now;
         // Na nova tentativa as máquinas já estão no lugar.
         self.flow = Flow::starting(if self.linked.on { now - 1. } else { now });
@@ -448,21 +534,26 @@ impl Chooser {
             cx.background_executor().timer(Duration::from_secs_f32(stage::RELEASE)).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         }));
-        let apart = self.machines.iter().filter(|machine| machine.apart.on && !self.is_main(&machine.server)).map(|machine| machine.server.clone()).collect();
-        let _ = self.hangar.update(cx, |hangar, cx| hangar.save_main_machine(main, apart, cx));
         cx.notify();
     }
 
     fn save_failed(&mut self, error: SaveError, cx: &mut Context<Self>) {
         let now = self.clock(cx).now;
-        self.linked.set(false, now);
-        (self.flow, self.progress, self.error, self.release) = (Flow::default(), None, Some(error), None);
-        self.go_to(Phase::Receive, now);
+        (self.error, self.release) = (Some(error), None);
+        // Na nova tentativa a escolha já vale: volta ao resultado dela, e não à pergunta.
+        if let Some((flow, progress)) = self.kept.take() {
+            (self.flow, self.progress) = (flow, progress);
+            self.go_to(Phase::Done, now);
+        } else {
+            self.linked.set(false, now);
+            (self.flow, self.progress) = (Flow::default(), None);
+            self.go_to(Phase::Receive, now);
+        }
         self.touched(now, cx);
     }
 
     fn close(&mut self, open: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        window.close_dialog(cx);
+        if let Some(dialog) = self.dialog { window.close_dialog_by_id(dialog, cx); }
         let _ = self.hangar.update(cx, |hangar, cx| hangar.main_machine_answered(open, window, cx));
     }
 
@@ -648,14 +739,20 @@ impl Chooser {
             .children(self.foot_before.as_ref().filter(|_| shown < 0.99).map(foot_face))
             .child(foot_face(&self.foot).opacity(shown))
             .when(enabled, |el| el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.press_foot(window, cx))));
-        let again = self.phase == Phase::Done && !self.troubled().is_empty();
+        // Ao lado do principal: repetir para quem não recebeu ou, se nada gravou, seguir e responder na próxima abertura.
+        let second = match self.phase {
+            Phase::Done if !self.troubled().is_empty() => Some(("main-machine-retry", "main_machine_retry")),
+            Phase::Receive if self.error.is_some() => Some(("main-machine-skip", "main_machine_continue")),
+            _ => None,
+        };
+        let again = self.phase == Phase::Done;
         let note = |id: &'static str, text: String, color: Hsla| div().id(id).text_size(px(13.)).text_color(color).whitespace_normal().child(text);
         div().flex_shrink_0().px(px(26.)).pb(px(22.)).flex().flex_col().text_center().opacity(clock.run(1.5, SHOW))
             .child(div().h(px(50.)).flex().items_center().gap(px(10.))
-                .when(again, |el| el.child(div().id("main-machine-retry").debug_selector(|| "main-machine-retry".into()).role(Role::Button).aria_label(tr_shared("main_machine_retry", &[]))
+                .when_some(second, |el, (id, text)| el.child(div().id(id).debug_selector(move || id.into()).role(Role::Button).aria_label(tr_shared(text, &[]))
                     .focusable().tab_stop(true).flex_1().h(px(50.)).rounded(px(14.)).border_1().border_color(theme::border_strong()).flex().items_center().justify_center()
                     .text_size(px(16.)).font_weight(FontWeight::MEDIUM).cursor_pointer().hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
-                    .child(tr_shared("main_machine_retry", &[])).on_click(cx.listener(|this, _, _, cx| this.link(cx)))))
+                    .child(tr_shared(text, &[])).on_click(cx.listener(move |this, _, window, cx| if again { this.link(cx) } else { this.close(None, window, cx) }))))
                 .child(button))
             .map(|el| match &self.error {
                 Some(error) => el.child(div().mt(px(12.)).flex().flex_col().gap(px(2.))
@@ -713,11 +810,8 @@ impl Render for Chooser {
 
         let viewport = window.viewport_size();
         let width = (WIDTH - 2.).min(f32::from(viewport.width) - 50.);
-        let list = (self.rows.len() as f32 * ROW + 8.).max(STEPS + 8.);
-        let foot = FOOT + if self.error.is_some() { 20. } else { 0. };
         // Em janela baixa quem encolhe é o palco e a lista rola; o botão está sempre à vista.
-        let height = (stage::HEIGHT + TITLE + list + foot).min(f32::from(viewport.height) - 64.).max(TITLE + foot);
-        let squeeze = ((height - TITLE - foot - list.min(STEPS)) / stage::HEIGHT).clamp(0.72, 1.);
+        let (height, squeeze) = bands(f32::from(viewport.height), self.rows.len(), self.error.is_some());
         let glow = clock.run(0.35, SHOW.lasting(900)) * if clock.still { 1. } else { 0.8 + 0.2 * (self.ambient * 1.7).sin() };
         let accent = theme::accent();
         let light = |top: f32, height: f32, from: f32, to: f32| div().absolute().left_0().right_0().top(px(top * squeeze)).h(px(height * squeeze)).opacity(glow)
@@ -730,7 +824,7 @@ impl Render for Chooser {
         div().id("main-machine").debug_selector(|| "main-machine".into()).relative().w_full().h(px(height)).flex().flex_col().text_color(theme::text())
             .child(light(0., 144., 0.10, 0.24).rounded_t(px(RADIUS - 1.)))
             .child(light(144., 236., 0.24, 0.))
-            .child(div().flex_shrink_0().flex().justify_center().child(stage::stage(&scene)))
+            .map(|el| if squeeze > 0. { el.child(div().flex_shrink_0().flex().justify_center().child(stage::stage(&scene))) } else { el.child(div().flex_shrink_0().h(px(22.))) })
             .child(self.title(clock))
             .child(div().relative().flex_1().min_h_0()
                 .when(steps < 0.99, |el| el.child(self.machine_list(clock, 1. - steps, cx)))
@@ -808,7 +902,8 @@ mod tests {
         let cx = window(cx);
         let view = open("choose", cx);
         cx.simulate_keystrokes("escape");
-        cx.simulate_click(point(px(5.), px(5.)), Modifiers::default());
+        // Abaixo da barra de título: nela o kit nunca fecha.
+        cx.simulate_click(point(px(40.), px(480.)), Modifiers::default());
         draw(cx);
         assert!(cx.debug_bounds("main-machine").is_some(), "Esc e clique fora não fecham");
         cx.simulate_keystrokes("down");
@@ -835,22 +930,145 @@ mod tests {
         assert_eq!(view.read_with(cx, |chooser, _| chooser.phase), Phase::Linking, "tentar de novo grava outra vez");
     }
 
+    fn gate(servers: &[ServerEntry], reads: &Reads) -> Gate { rules::gate(servers, reads, None) }
+
+    /// Uma leitura chegando com o diálogo aberto; `true`: ele fechou.
+    fn hear(view: &Entity<Chooser>, servers: &[ServerEntry], reads: &Reads, cx: &mut VisualTestContext) -> bool {
+        let (gate, progress) = (gate(servers, reads), Some(rules::progress(servers, reads, None, &[])).filter(|progress| progress.choice.is_some()));
+        let icons = vec![IconName::Laptop; gate.machines.len()];
+        let closed = cx.update(|window, cx| follow(view, &gate, icons, progress, window, cx));
+        draw(cx);
+        closed
+    }
+
+    fn shown(id: &'static str, cx: &mut VisualTestContext) -> bool { cx.debug_bounds(id).is_some() }
+
+    fn phase(view: &Entity<Chooser>, cx: &mut VisualTestContext) -> Phase { view.read_with(cx, |chooser, _| chooser.phase) }
+
+    fn refuse(view: &Entity<Chooser>, cx: &mut VisualTestContext) {
+        view.update(cx, |chooser, cx| chooser.save_failed(save_error(Vec::new(), "Notebook".into()), cx));
+        draw(cx);
+    }
+
+    fn all_off() -> Reads { preview::servers().into_iter().map(|entry| (entry.id, rules::Read::Offline)).collect() }
+
+    #[::gpui::test]
+    fn after_a_failed_save_the_person_can_go_on(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let view = open("selected", cx);
+        assert!(!shown("main-machine-skip", cx), "antes de tentar, a pergunta é obrigatória");
+        click("main-machine-go", cx);
+        refuse(&view, cx);
+        click("main-machine-skip", cx);
+        assert!(!shown("main-machine", cx));
+    }
+
+    #[::gpui::test]
+    fn the_question_leaves_when_nobody_can_be_chosen(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let servers = preview::servers();
+        let view = open("selected", cx);
+        assert!(!hear(&view, &servers, &preview::unchosen(), cx));
+        assert!(hear(&view, &servers, &all_off(), cx) && !shown("main-machine", cx), "todas fora do ar");
+        let view = open("choose", cx);
+        assert!(hear(&view, &servers[..1], &preview::unchosen(), cx) && !shown("main-machine", cx), "sobrou uma máquina só");
+    }
+
+    #[::gpui::test]
+    fn a_retry_that_fails_keeps_who_missed_it_on_the_screen(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let servers = preview::servers();
+        let view = open("selected", cx);
+        click("main-machine-go", cx);
+        assert!(!hear(&view, &servers, &preview::troubled(), cx));
+        click("main-machine-retry", cx);
+        assert_eq!(phase(&view, cx), Phase::Linking);
+        refuse(&view, cx);
+        assert!(!hear(&view, &servers, &preview::troubled(), cx), "a leitura seguinte não fecha o resultado");
+        assert_eq!((phase(&view, cx), view.read_with(cx, |chooser, _| chooser.troubled().len())), (Phase::Done, 2));
+        assert!(shown("main-machine-save-error", cx) && shown("main-machine-retry", cx));
+        hear(&view, &servers, &preview::sent(["done"; 3]), cx);
+        assert!(!shown("main-machine-save-error", cx), "todas receberam: o erro não vale mais");
+    }
+
+    #[::gpui::test]
+    fn a_save_whose_answer_was_lost_goes_on_to_the_sending(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let view = open("selected", cx);
+        click("main-machine-go", cx);
+        refuse(&view, cx);
+        assert_eq!(phase(&view, cx), Phase::Receive);
+        assert!(!hear(&view, &preview::servers(), &preview::sent(["done", "sending", "waiting"]), cx));
+        assert_eq!(phase(&view, cx), Phase::Linking);
+        assert!(!shown("main-machine-save-error", cx));
+    }
+
+    #[::gpui::test]
+    fn a_low_window_still_shows_two_machines(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        cx.simulate_resize(size(px(1280.), px(500.)));
+        open("choose", cx);
+        let (row, button) = (cx.debug_bounds("main-machine-row-pc").unwrap(), cx.debug_bounds("main-machine-go").unwrap());
+        assert!(row.bottom() <= button.top(), "{row:?} {button:?}");
+        assert_eq!(bands(960., 4, false).1, 1., "na janela alta o palco fica inteiro");
+    }
+
+    #[::gpui::test]
+    fn the_news_wait_for_the_question(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let view = open("choose", cx);
+        let news = |cx: &mut VisualTestContext| {
+            let items = vec![serde_json::from_value(json!({"id": "a", "title": "t", "kind": "new"})).unwrap()];
+            TestAppContext::update(cx, |cx| crate::update::confirm::show_news(items, cx))
+        };
+        assert!(!news(cx), "o modal não abre por cima da pergunta");
+        assert!(hear(&view, &preview::servers(), &preview::sent(["done"; 3]), cx));
+        assert!(news(cx));
+    }
+
+    #[test]
+    fn the_other_questions_come_after_the_main_machine() {
+        let servers = preview::servers();
+        let (asking, chosen) = (gate(&servers, &preview::unchosen()), gate(&servers, &preview::sent(["done"; 3])));
+        let mut state = MainMachine { consents: true, ..Default::default() };
+        assert_eq!((state.next(&gate(&servers, &all_off()), false), state.blocked), (Act::Wait, true), "volta quando alguma ligar");
+        assert_eq!((state.next(&asking, true), state.blocked), (Act::Wait, true), "outro diálogo aberto: tenta de novo");
+        assert_eq!((state.next(&asking, false), state.blocked, state.consents), (Act::Ask, false, true));
+        state.reads = preview::sent(["done"; 3]);
+        state.derive(&servers);
+        assert_eq!(state.next(&chosen, false), Act::Consents);
+        assert_eq!(state.next(&chosen, false), Act::Wait, "uma vez só");
+
+        let mut skipped = MainMachine { consents: true, postponed: true, ..Default::default() };
+        assert_eq!((skipped.next(&asking, false), skipped.blocked), (Act::Consents, false), "quem seguiu sem gravar só é perguntado na próxima abertura");
+        let mut alone = MainMachine { consents: true, ..Default::default() };
+        assert_eq!(alone.next(&gate(&servers[..1], &Reads::new()), false), Act::Consents, "uma máquina só não espera a rede");
+    }
+
+    #[test]
+    fn a_machine_that_comes_or_goes_is_noticed() {
+        let mut servers = preview::servers();
+        let second = servers.split_off(1);
+        let mut state = MainMachine::default();
+        assert!(state.moved(&servers) && !state.moved(&servers));
+        servers.push(second[0].clone());
+        assert!(state.moved(&servers), "a segunda máquina");
+        servers[1].label = "Outro nome".into();
+        servers.push(ServerEntry { invite: true, ..second[1].clone() });
+        assert!(!state.moved(&servers), "nome e convite não mudam quem se liga");
+        servers[1].disabled = true;
+        assert!(state.moved(&servers));
+    }
+
     #[::gpui::test]
     fn it_ends_only_when_the_machines_confirm_and_says_who_missed_it(cx: &mut TestAppContext) {
         let cx = window(cx);
         let view = open("selected", cx);
         click("main-machine-go", cx);
         let servers = preview::servers();
-        let feed = |reads: Reads, cx: &mut VisualTestContext| {
-            let progress = rules::progress(&servers, &reads, None, &[]);
-            let rows = rules::gate(&servers, &reads, None).machines;
-            let icons = vec![IconName::Laptop; rows.len()];
-            view.update(cx, |chooser, cx| assert!(!chooser.receive(rows, icons, Some(progress), cx)));
-            draw(cx);
-        };
-        feed(preview::sent(["done", "sending", "waiting"]), cx);
+        assert!(!hear(&view, &servers, &preview::sent(["done", "sending", "waiting"]), cx));
         assert_eq!(view.read_with(cx, |chooser, _| (chooser.phase, chooser.flow.steps[1].end)), (Phase::Linking, None));
-        feed(preview::troubled(), cx);
+        assert!(!hear(&view, &servers, &preview::troubled(), cx));
         assert_eq!(view.read_with(cx, |chooser, _| chooser.phase), Phase::Done);
         assert_eq!(view.read_with(cx, |chooser, _| chooser.troubled().len()), 2);
         assert!(cx.debug_bounds("main-machine-retry").is_some());
@@ -859,13 +1077,14 @@ mod tests {
     }
 
     #[::gpui::test]
-    fn a_choice_made_elsewhere_ends_the_question(cx: &mut TestAppContext) {
+    fn a_choice_made_elsewhere_closes_the_question_and_not_what_is_above_it(cx: &mut TestAppContext) {
         let cx = window(cx);
         let view = open("choose", cx);
-        let (servers, reads) = (preview::servers(), preview::sent(["done"; 3]));
-        let progress = rules::progress(&servers, &reads, None, &[]);
-        let rows = rules::gate(&servers, &reads, None).machines;
-        assert!(view.update(cx, |chooser, cx| chooser.receive(rows, vec![IconName::Laptop; 4], Some(progress), cx)));
+        cx.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog.child(div().size(px(20.)).debug_selector(|| "above".into()))));
+        draw(cx);
+        assert!(shown("above", cx) && shown("main-machine", cx));
+        assert!(hear(&view, &preview::servers(), &preview::sent(["done"; 3]), cx));
+        assert!(!shown("main-machine", cx) && shown("above", cx));
     }
 
     #[test]
