@@ -197,6 +197,13 @@ fn files(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error
     Ok(())
 }
 
+/// O script que fica numa pasta que já tem entrada própria: seria a mesma coisa duas vezes na lista.
+fn has_own_entry(key: &str) -> bool {
+    let key = key.replace('\\', "/");
+    let inside = key.strip_prefix("ref:⟦CLAUDE⟧/").and_then(|path| path.split_once('/'));
+    inside.is_some_and(|(folder, _)| ["hooks", "skills", "agents", "commands", "output-styles"].contains(&folder))
+}
+
 /// Os itens que só vão com o toque: valem os hashes do manifesto da cópia manual.
 fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error> {
     let bundle = export::export(ctx, &[item.to_owned()], None, false)?;
@@ -204,7 +211,7 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         snapshot.unread(entry, "config_sync_unreadable");
     }
     let Some(data) = bundle.items.get(item) else { return Ok(()) };
-    for (key, full) in data["hashes"].as_object().into_iter().flatten() {
+    for (key, full) in data["hashes"].as_object().into_iter().flatten().filter(|(key, _)| !has_own_entry(key)) {
         let entry = format!("{item}/{key}");
         let Some(full) = full.as_str().filter(|_| !snapshot.unread.contains_key(&entry)) else { continue };
         if let Some(plain) = data["entries"][key]["plain"].as_str().filter(|plain| *plain != full) {

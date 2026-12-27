@@ -1831,7 +1831,10 @@ sincronizada ou marcada com "Deixar assim".
   `auto_hide` vindos de versão mais antiga que a da principal são recusados: ela apagaria os campos que não conhece.
 - **O que roda código espera a pessoa.** Hook e MCP executam programa, e instalar plugin leva minutos. Por isso o toque vai por
   rota própria (`heavy`), que responde na hora e guarda o andamento. Hook ou MCP cujo script é outro no destino é recusado
-  com o caminho do script, e volta a valer quando o script chega. O plugin só conta como igual depois de instalado: o
+  com o caminho do script, e volta a valer quando o script chega. O script fora das pastas do Claude só existe para a
+  comparação enquanto um hook ou MCP da máquina o usa: gravado antes do hook, a conferência não o achava e a linha terminava
+  em falha com tudo no lugar. Por isso o que só um lado tem vai junto do hook que difere, sem linha própria, e o script que já
+  está em `hooks/` ou numa skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
   `enabledPlugins` é gravado no fim.
 - **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e o que
   espera o toque é conferido a cada 5 min. O consumo em máquina real ainda não foi medido.

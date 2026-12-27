@@ -950,6 +950,33 @@ async fn a_hook_and_its_script_go_in_the_same_tap() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn everything_shown_goes_at_once_even_with_the_script_of_a_hook() {
+    let (a, b) = pair().await;
+    std::fs::create_dir_all(b.path(".claude/hooks")).unwrap();
+    std::fs::create_dir_all(b.path("bin")).unwrap();
+    let scripts = [".claude/hooks/aviso.sh", "bin/gate.sh"];
+    let commands: Vec<Value> = scripts
+        .iter()
+        .map(|script| {
+            std::fs::write(b.path(script), "#!/bin/sh\n").unwrap();
+            json!({"type": "command", "command": b.path(script).display().to_string()})
+        })
+        .collect();
+    std::fs::write(b.path(".claude/settings.json"), json!({"hooks": {"Stop": [{"hooks": commands}]}}).to_string()).unwrap();
+    b.st.main_machine.remeasure();
+    b.round().await;
+    let view = b.view().await;
+    let shown: Vec<(&str, &str)> = kinds(&view).into_iter().map(|(entry, _)| (entry, "here")).collect();
+    assert_eq!(shown, [("claude_hooks/hooks/aviso.sh", "here"), (HOOK, "here")], "cada script uma vez, ou junto do hook");
+    let rows = b.tap_all(&shown).await;
+    assert!(rows.iter().all(|row| row["state"] == "done"), "{rows:?}");
+    assert!(scripts.iter().all(|script| a.path(script).exists()));
+    b.round().await;
+    assert!(kinds(&b.view().await).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_hook_goes_with_the_script_chosen_in_the_same_tap() {
     let (a, b) = pair().await;
     a.teach("da principal");
