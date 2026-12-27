@@ -197,10 +197,6 @@ impl Outbox {
     /// Abre a fila em `dir` (a pasta `groups/`) e já põe para andar o que ficou no disco.
     /// Precisa de um runtime tokio. Arquivo torto ou ilegível vai para `outbox.json.bad` com
     /// erro no diário e a fila começa vazia: a subida nunca trava nem esconde a perda.
-    pub fn open(dir: PathBuf, sender: Arc<dyn OutboxSend>) -> io::Result<Outbox> {
-        Self::open_with_ladder(dir, sender, LADDER.to_vec())
-    }
-
     pub fn open_with_ladder(dir: PathBuf, sender: Arc<dyn OutboxSend>, ladder: Vec<Duration>) -> io::Result<Outbox> {
         let path = dir.join(format!("{OUTBOX_STEM}.json"));
         let file: OutboxFile = match std::fs::read(&path).map(|raw| serde_json::from_slice(&raw)) {

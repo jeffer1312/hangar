@@ -6,10 +6,7 @@ use std::{sync::Arc, time::Duration};
 async fn harness_admission_and_install_status_are_native() {
     let home = tempfile::tempdir().unwrap();
     let mut state = AppState::new(crate::fake::config("127.0.0.1"));
-    state.accounts = AccountService::new(AccountEnvironment::from_map([
-        ("HOME".into(), home.path().display().to_string()),
-        ("USERPROFILE".into(), home.path().display().to_string()),
-    ].into()));
+    state.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {

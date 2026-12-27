@@ -1,5 +1,5 @@
-//! Servidor de teste da voz: pastas temporárias, Python falso atrás, app-server falso e prazos curtos.
-use crate::fake::{self, Fake};
+//! Servidor de teste da voz: pastas temporárias, app-server falso e prazos curtos.
+use crate::fake;
 use axum::{Router, http::header::CONTENT_TYPE, response::IntoResponse, routing::get};
 use hangar_server::groups::peers::{PeerBook, PeerClient};
 use hangar_server::voice::call::Spawn;
@@ -21,15 +21,9 @@ pub async fn server(home: &Path) -> SocketAddr { server_with_accounts(home, vec!
 
 /// Como `server`, com as contas Codex que o servidor enxerga.
 pub async fn server_with_accounts(home: &Path, accounts: Vec<String>) -> SocketAddr {
-    server_with_accounts_and_python(home, accounts).await.0
-}
-
-/// Também devolve o Python falso para provar que a borda da voz não encaminhou o pedido.
-pub async fn server_with_accounts_and_python(home: &Path, accounts: Vec<String>) -> (SocketAddr, Arc<Fake>) {
-    let (python, _) = fake::spawn_fake().await;
     let mut state = hangar_server::routes::AppState::new(fake::config(""));
     state.voice = hub(home, home.join(".claude"), None, accounts, GRACE);
-    (fake::spawn_state(state).await, python)
+    fake::spawn_state(state).await
 }
 
 type Seen = Arc<Mutex<Vec<Value>>>;
@@ -37,7 +31,6 @@ type Push = Arc<Mutex<Option<UnboundedSender<Value>>>>;
 
 pub struct TestVoice {
     pub addr: SocketAddr,
-    pub python: Arc<Fake>,
     pub devices: Arc<hangar_server::connect::devices::Store>,
     /// Pasta pessoal do servidor de teste; a voz grava em `.hangar/voz` dentro dela.
     pub home: PathBuf,
@@ -121,7 +114,7 @@ fn failing_app_server() -> SpawnFactory {
     Arc::new(|| -> Spawn { Box::new(|| Box::pin(async { Err(hangar_server::voice::rpc::RpcError::Spawn) })) })
 }
 
-/// `own_api`: `false` = API falsa; `true` = o próprio servidor de teste (o caminho real até o Python falso).
+/// `own_api`: `false` = API falsa; `true` = o próprio servidor de teste.
 async fn build(account: Option<&str>, own_api: bool) -> TestVoice { build_with(account, own_api, false, GRACE).await }
 
 async fn build_with(account: Option<&str>, own_api: bool, failing: bool, grace: Duration) -> TestVoice {
@@ -139,7 +132,6 @@ async fn build_full(account: Option<&str>, own_api: bool, failing: bool, grace: 
             "organizer": {"direct": {"effort": "low"}, "plan": {"effort": "low"}}}).to_string()).unwrap();
     }
     let (seen, push): (Seen, Push) = (Arc::default(), Arc::default());
-    let (python, _) = fake::spawn_fake().await;
     let mut state = hangar_server::routes::AppState::new(fake::config(""));
     let spawn = if failing { failing_app_server() } else { fake_app_servers(seen.clone(), push.clone()) };
     state.voice = hub(home.path(), claude_dir, Some(spawn), vec!["default".into()], grace);
@@ -167,7 +159,7 @@ async fn build_full(account: Option<&str>, own_api: bool, failing: bool, grace: 
         root.to_string_lossy().into_owned()
     });
     let addr = fake::spawn_state(state).await;
-    TestVoice { addr, python, devices, home: home.path().to_path_buf(), guest_root, guests, seen, push, _home: home }
+    TestVoice { addr, devices, home: home.path().to_path_buf(), guest_root, guests, seen, push, _home: home }
 }
 
 pub async fn voice_server() -> TestVoice { build(None, false).await }

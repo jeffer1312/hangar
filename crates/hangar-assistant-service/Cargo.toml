@@ -1,0 +1,35 @@
+[package]
+name = "hangar-assistant-service"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+futures-util.workspace = true
+hangar-antigravity.workspace = true
+hangar-api.workspace = true
+hangar-assistant.workspace = true
+hangar-claude-p.workspace = true
+hangar-core.workspace = true
+hangar-integrations.workspace = true
+hangar-interactions.workspace = true
+hangar-peer-store.workspace = true
+hangar-quota-priority.workspace = true
+hangar-scheduled-tasks.workspace = true
+hangar-zap.workspace = true
+iana-time-zone.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+subtle.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+
+[features]
+# `Assistant::set_dispatch`: o despachante montado pelo teste do servidor.
+test-support = []

@@ -27,6 +27,23 @@ pub struct MachineEntry {
     pub device_id: String,
 }
 
+/// O segredo da entrada numa máquina: quem pede o bilhete só vê o hash dele.
+pub struct EntrySecret(String);
+
+impl EntrySecret {
+    /// # Errors
+    ///
+    /// [`Code::ConnectSecureRandomUnavailable`]: sem gerador seguro, quem tem o hash acharia um segredo fraco.
+    pub fn new() -> Result<Self, Error> {
+        let bytes = random::<32>().map_err(|_| fail(Code::ConnectSecureRandomUnavailable))?;
+        Ok(Self(hex(&bytes)))
+    }
+
+    pub fn verifier(&self) -> String {
+        sha256_hex(self.0.as_bytes())
+    }
+}
+
 impl<T: Transport> ConnectClient<T> {
     /// Pede a entrada do aparelho na máquina. Liberado na conta, o bilhete já sai aprovado; senão (máquina
     /// antiga) espera a aprovação nela, consultando a cada 3 s por até 10 min, e `on_pending` avisa uma vez
@@ -40,11 +57,22 @@ impl<T: Transport> ConnectClient<T> {
     /// 5xx e 429 durante a espera não encerram: a aprovação pode chegar logo depois.
     pub async fn add_machine(&self, session: &AccountSession, machine: &ConnectMachine, device_name: &str,
         install_id: Option<&str>, on_pending: impl FnOnce() + Send) -> Result<MachineEntry, Error> {
-        let secret = new_secret()?;
-        let verifier = sha256_hex(secret.as_bytes());
+        let secret = EntrySecret::new()?;
         let path = format!("/v1/machines/{}/devices", segment(&machine.machine_id));
-        let ticket = self.post(&session.service_url, &path, json!({"device_name": device_name, "verifier": verifier}), auth(session)).await?;
-        let url = machine_url(&ticket, &machine.host)?;
+        let ticket = self.post(&session.service_url, &path, json!({"device_name": device_name, "verifier": secret.verifier()}), auth(session)).await?;
+        self.enter_with_ticket(machine, device_name, install_id, &secret, &ticket, on_pending).await
+    }
+
+    /// A entrada com um bilhete que outro já pediu à conta, para o `verifier` de `secret`: o app sem a conta aberta
+    /// recebe o dele de um computador em que já entrou.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`ConnectClient::add_machine`].
+    pub async fn enter_with_ticket(&self, machine: &ConnectMachine, device_name: &str, install_id: Option<&str>,
+        secret: &EntrySecret, ticket: &Value, on_pending: impl FnOnce() + Send) -> Result<MachineEntry, Error> {
+        let EntrySecret(secret) = secret;
+        let url = machine_url(ticket, &machine.host)?;
         let mut body = json!({
             "ticket": ticket.get("ticket"), "signature": ticket.get("signature"), "secret": secret, "device_name": device_name,
         });
@@ -53,7 +81,7 @@ impl<T: Transport> ConnectClient<T> {
         }
         let redeemed = self.post(&url, "/api/connect/redeem", body, Vec::new()).await?;
         let device_id = filled(&redeemed, "device_id").ok_or_else(|| fail(Code::ConnectResponseInvalid))?.to_owned();
-        let token = self.wait_for_approval(&url, &device_id, &secret, on_pending).await?;
+        let token = self.wait_for_approval(&url, &device_id, secret, on_pending).await?;
         Ok(MachineEntry { id: machine.machine_id.clone(), label: machine.name.clone(), base_url: url, token, device_id })
     }
 
@@ -96,12 +124,6 @@ fn machine_url(ticket: &Value, host: &str) -> Result<String, Error> {
     filled(ticket, "url").and_then(normalize_machine_url)
         .filter(|url| url.starts_with("https:") && url::Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned)).as_deref() == Some(host))
         .ok_or_else(|| fail(Code::ConnectResponseInvalid))
-}
-
-// Sem gerador seguro falha: o serviço, que tem o hash, conseguiria achar um segredo fraco.
-fn new_secret() -> Result<String, Error> {
-    let bytes = random::<32>().map_err(|_| fail(Code::ConnectSecureRandomUnavailable))?;
-    Ok(hex(&bytes))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

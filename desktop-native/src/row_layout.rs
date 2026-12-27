@@ -126,17 +126,17 @@ pub enum GroupLines { Tree, Strip, None }
 /// Melhoria opcional da lista (`ROW_OPTIONS` do core), e cada vista guarda as suas. Todas nascem desligadas.
 /// As duas `HideChild*` são só do nativo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RowOption { GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool,
+pub enum RowOption { WaitingGroupOnTop, GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool,
     HideChildTags, HideChildCount }
 
 impl RowOption {
-    pub const ALL: [RowOption; 11] = [Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
+    pub const ALL: [RowOption; 12] = [Self::WaitingGroupOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
         Self::CollapsedSummary, Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount];
 
     /// Nome no arquivo e na telemetria; o texto na tela é `row_option_<chave>` (e `_hint`), lido por `tr_shared`.
     pub fn key(self) -> &'static str {
         match self {
-            Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
+            Self::WaitingGroupOnTop => "waiting_group_on_top", Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
             Self::RowAskFill => "row_ask_fill", Self::CollapsedSummary => "collapsed_summary", Self::FilterChips => "filter_chips",
             Self::RowCompact => "row_compact", Self::CollapseAll => "collapse_all", Self::CurrentTool => "current_tool",
             Self::HideChildTags => "hide_child_tags", Self::HideChildCount => "hide_child_count",
@@ -147,7 +147,7 @@ impl RowOption {
     /// etiquetas e o contador das filhas só existem na aba.
     pub fn offered(view: View) -> &'static [RowOption] {
         match view {
-            View::Sidebar | View::Conversations => &[Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
+            View::Sidebar | View::Conversations => &[Self::WaitingGroupOnTop, Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill, Self::CollapsedSummary,
                 Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool],
             View::Tabs => &[Self::GroupColors, Self::GroupRowsTrim, Self::RowAskFill, Self::CurrentTool, Self::HideChildTags, Self::HideChildCount],
         }
@@ -162,6 +162,8 @@ impl RowOption {
 /// Ligada ou não, por opção; no arquivo, um objeto com as chaves de `RowOption::key`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RowOptions {
+    /// Quem espera resposta sobe para "Esperando você" com o grupo inteiro; só na ordem automática.
+    pub waiting_group_on_top: bool,
     pub group_colors: bool,
     pub machine_remote_only: bool,
     pub group_rows_trim: bool,
@@ -180,7 +182,7 @@ pub struct RowOptions {
 impl RowOptions {
     fn field(&mut self, option: RowOption) -> &mut bool {
         match option {
-            RowOption::GroupColors => &mut self.group_colors, RowOption::MachineRemoteOnly => &mut self.machine_remote_only,
+            RowOption::WaitingGroupOnTop => &mut self.waiting_group_on_top, RowOption::GroupColors => &mut self.group_colors, RowOption::MachineRemoteOnly => &mut self.machine_remote_only,
             RowOption::GroupRowsTrim => &mut self.group_rows_trim, RowOption::RowAskFill => &mut self.row_ask_fill,
             RowOption::CollapsedSummary => &mut self.collapsed_summary, RowOption::FilterChips => &mut self.filter_chips,
             RowOption::RowCompact => &mut self.row_compact, RowOption::CollapseAll => &mut self.collapse_all,
@@ -215,7 +217,6 @@ pub struct ViewLayout {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RowLayout {
-    pub version: u32,
     pub sidebar: ViewLayout,
     pub conversations: ViewLayout,
     pub tabs: ViewLayout,
@@ -229,8 +230,6 @@ pub enum Refusal { NameAlwaysShows, NameStaysInTab, PlateTakesMachineAndAccount,
 /// O que mudou, para a peça piscar: a geração refaz a animação a cada troca, mesmo da mesma peça.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change { pub piece: Option<ItemKind>, pub generation: u64 }
-
-const VERSION: u32 = 1;
 
 /// Linhas que a pessoa acrescenta na barra lateral, nesta ordem.
 pub const EXTRA_LINES: [Slot; 2] = [Slot::Line4, Slot::Line5];
@@ -300,7 +299,7 @@ impl Preset {
         match (view.is_list(), self) {
             (true, Preset::Lean) => vec![(Line1, vec![Name, Badges, Spacer, Time]), (Line2, vec![Summary])],
             (true, Preset::Balanced) => vec![(Line1, vec![Name, Badges, Review, Questions, Spacer, Time]), (Line2, vec![Summary]),
-                (Line3, vec![Machine, Branch, Sync, Diff, Group, Orphan])],
+                (Line3, vec![Machine, Branch, Sync, Diff])],
             (true, Preset::Full) => vec![(Line1, vec![Number, Name, NoTerminal, Badges, Review, Questions, Spacer, Account, Time]), (Line2, vec![Summary]),
                 (Line3, vec![Machine, Folder, Branch, Sync, Diff, Dirty]), (Line4, vec![Model, ContextPercent, Cost, Plan, WorkingTime, Waiting, Queue]),
                 (Line5, vec![Group, Engine, Orphan, Children, Loop, Ports, Limit])],
@@ -501,12 +500,11 @@ impl ViewLayout {
             slots.iter_mut().find(|(s, _)| *s == first).expect("primeira faixa").1.insert(0, Item::Name);
             seen.insert(ItemKind::Name);
         }
-        let strays: Vec<Item> = slots.iter_mut().find(|(s, _)| *s == Slot::Plate).map(|(_, items)| {
+        let mut strays: Vec<Item> = slots.iter_mut().find(|(s, _)| *s == Slot::Plate).map(|(_, items)| {
             let (keep, out) = std::mem::take(items).into_iter().partition(|i| matches!(i.kind(), ItemKind::Machine | ItemKind::Account));
             *items = keep;
             out
         }).unwrap_or_default();
-        let mut strays = strays;
         // Arquivo editado à mão com linha lotada: o que passa do limite vai para Ocultos.
         for (slot, items) in slots.iter_mut().filter(|(s, _)| *s != Slot::Hidden) {
             let mut seen = 0;
@@ -536,7 +534,7 @@ impl ViewLayout {
 
 impl RowLayout {
     pub fn default_for(tabs_full: bool) -> Self {
-        Self { version: VERSION, sidebar: ViewLayout::sidebar_default(), conversations: ViewLayout::conversations_default(), tabs: ViewLayout::tabs_default(tabs_full), tabs_below_saved: None }
+        Self { sidebar: ViewLayout::sidebar_default(), conversations: ViewLayout::conversations_default(), tabs: ViewLayout::tabs_default(tabs_full), tabs_below_saved: None }
     }
 
     pub fn view(&self, view: View) -> &ViewLayout {
@@ -621,7 +619,7 @@ impl RowLayout {
         // Arquivo de antes da vista Conversas: ela começa igual à barra lateral que a pessoa montou.
         let sidebar = view("sidebar", View::Sidebar, &fallback.sidebar);
         let conversations = value.get("conversations").map_or_else(|| sidebar.clone(), |x| ViewLayout::from_value(x, View::Conversations, &fallback.conversations));
-        let mut layout = Self { version: VERSION, sidebar, conversations,
+        let mut layout = Self { sidebar, conversations,
             tabs: view("tabs", View::Tabs, &fallback.tabs), tabs_below_saved: saved };
         layout.align_tabs(tabs_full);
         layout
@@ -772,9 +770,8 @@ mod tests {
 
     #[test]
     fn piece_groups_list_every_piece_once() {
-        let mut listed: Vec<ItemKind> = PIECE_GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied()).collect();
+        let listed: Vec<ItemKind> = PIECE_GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied()).collect();
         assert_eq!(listed.len(), ItemKind::ALL.len() - 2, "todas menos o nome e o espaço");
-        listed.dedup();
         for kind in ItemKind::ALL.into_iter().filter(|k| !matches!(k, ItemKind::Name | ItemKind::Spacer)) {
             assert_eq!(listed.iter().filter(|k| **k == kind).count(), 1, "{kind:?}");
         }

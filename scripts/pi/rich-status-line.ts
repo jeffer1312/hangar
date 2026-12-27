@@ -624,7 +624,6 @@ export default function (pi: ExtensionAPI) {
 		let input = 0;
 		let output = 0;
 		let cacheRead = 0;
-		let reasoning = 0;
 		let totalTokens = 0;
 		let cost = 0;
 		for (const e of ctx.sessionManager.getBranch()) {
@@ -634,7 +633,6 @@ export default function (pi: ExtensionAPI) {
 				input += u?.input ?? 0;
 				output += u?.output ?? 0;
 				cacheRead += u?.cacheRead ?? 0;
-				reasoning += u?.reasoning ?? 0;
 				totalTokens += u?.totalTokens ?? 0;
 				cost += u?.cost?.total ?? 0;
 			}

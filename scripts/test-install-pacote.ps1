@@ -56,27 +56,6 @@ try {
     $pacote = $false; . $env_
     Assert ($envFile -eq "$versao\backend\.env") 'checkout nao migrado: .env do backend'
 
-    # --- Tela web: a da dist_key em ~\.hangar\ui, ou pendencia ---
-    $tela = Trecho 'if ($pacote) {' '$precisa = $false'
-    $chave = 'a' * 64
-    [IO.File]::WriteAllText((Join-Path $versao 'manifest.json'), "{`n  `"channel`": `"latest`",`n  `"dist_key`": `"$chave`",`n  `"version`": `"0.1.0.42`"`n}`n")
-    $pacote = $true; $precisa = $true
-    New-Item -ItemType Directory -Force -Path (Join-Path $casa ".hangar\ui\$chave") | Out-Null
-    '' | Set-Content (Join-Path $casa ".hangar\ui\$chave\index.html")
-    Limpa; . $tela
-    Assert ((Saida) -match 'a tela vem pronta com o pacote') 'tela: pronta quando a pasta da chave existe'
-    Assert (-not $precisa) 'tela: nada a compilar no pacote'
-    Remove-Item -Recurse -Force (Join-Path $casa '.hangar\ui')
-    Limpa; . $tela
-    Assert ((Saida) -match "falha tela web: nao esta em ~\\\.hangar\\ui\\$chave") 'tela: ausente vira pendencia com a chave'
-    '{ "web_ui": false }' | Set-Content -Encoding ASCII (Join-Path $casa '.hangar\web-ui.json')
-    Limpa; . $tela
-    Assert ((Saida) -match 'tela web desligada' -and (Saida) -notmatch 'falha') 'tela: desligada nao e pendencia'
-    Remove-Item (Join-Path $casa '.hangar\web-ui.json')
-    '{}' | Set-Content -Encoding ASCII (Join-Path $versao 'manifest.json')
-    Limpa; . $tela
-    Assert ((Saida) -match 'falha tela web: .*sem dist_key') 'tela: manifesto sem dist_key vira pendencia'
-
     # --- Passos marcados pelo hangar-server do pacote, com a saida visivel ---
     New-Item -ItemType Directory -Force -Path (Join-Path $versao 'bin') | Out-Null
     $log = Join-Path $raizTeste 'server.log'
@@ -94,6 +73,7 @@ public static class FakeMark {
     $env:FAKE_LOG = $log
     $passos = Trecho 'if ($pacote -and -not $Update' 'install-package --mark-steps'
     $raiz = $versao; $pacote = $true; $Update = $false; $pacoteNovo = $true
+    New-Item -ItemType Directory -Force -Path (Join-Path $casa '.hangar') | Out-Null
     $marcador = Join-Path $casa '.hangar\fresh-package'
     [IO.File]::WriteAllText($marcador, '')
     Limpa; . $passos
@@ -129,19 +109,6 @@ public static class FakeMark {
     Assert ($texto.Contains("if (-not `$Update -and -not `$pacote) {`n    Titulo 'Passos de atualizacao'")) 'checkout: passos marcados fora do pacote'
     Assert ($texto.Contains('install-package --mark-steps --root $raiz')) 'checkout: passos marcados pela raiz do checkout'
     Assert ($texto.Contains("} elseif (`$pacote) {`n    Ok 'o pacote se atualiza pelo Atualizar do app, sem git pull'")) 'pacote: sem hook de git pull'
-    Assert ($texto.Contains("`$argsVapid = @(if (`$pacote) { 'vapid-setup' } else { 'vapid-setup', '--root', `$raiz })")) 'chaves do push pelo hangar-server, com a raiz so no checkout'
-    # A linha do instalador, rodada: no pacote o splat leva um argumento so, nunca letra por letra.
-    $vapid = Trecho '$argsVapid = ' 'vapid-setup'
-    function Contar { ,@($args) }
-    $pacoteAntes = $pacote
-    $pacote = $true; . $vapid
-    Assert (((Contar @argsVapid) -join '|') -eq 'vapid-setup') 'pacote: vapid-setup vai como um argumento'
-    $pacote = $false; . $vapid
-    Assert (((Contar @argsVapid) -join '|') -eq "vapid-setup|--root|$raiz") 'checkout: vapid-setup --root <raiz>'
-    $pacote = $pacoteAntes
-    $binarios = $texto.IndexOf("Titulo 'Binarios Rust'")
-    $vapid = $texto.IndexOf('@argsVapid')
-    Assert ($binarios -gt 0 -and $vapid -gt $binarios) 'chaves do push depois dos binarios'
     Assert ($texto.Contains('-File $serverCommand @args') -and $texto.Contains('$rc = Srv install-token')) 'fumaca pelo hangar-server'
     Assert ($texto.Contains("`$serverBinary = Join-Path `$raiz 'bin\hangar-server.exe'") -and $texto.Contains('& $serverBinary @args')) 'pacote: o binario desta versao, nao o do current'
     $fumaca = $texto.IndexOf("Ok 'o multiplexador mata sessao'")

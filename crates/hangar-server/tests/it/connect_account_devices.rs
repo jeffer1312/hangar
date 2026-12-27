@@ -1,17 +1,16 @@
 //! Aparelhos da conta: a leitura que aplica a revogação da conta nesta máquina e as rotas que repassam
 //! ao serviço com a chave de máquina. Serviço falso em porta livre; nada toca o serviço real.
 #![cfg(unix)]
+use crate::connect_peers::{holds_the_key, linked_as, sign};
 use crate::connect_port::{free_port, wait_up};
-use crate::fake::{Fake, OWNER, client, config, spawn_fake, spawn_state};
+use crate::fake::{OWNER, client, config, spawn_state};
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path as UrlPath, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use hangar_server::connect::devices::{Poll, Store};
 use hangar_server::connect::state::{self, Linked};
@@ -20,18 +19,7 @@ use hangar_server::login_guests::store::hash;
 use hangar_server::routes::AppState;
 use serde_json::{Value, json};
 
-const MACHINE_KEY: &str = "chave-de-maquina-de-teste";
 const CODE: &str = "connect_account_devices_unreadable";
-
-fn vector() -> Value {
-    serde_json::from_str(include_str!("../fixtures/connect-ticket-vector.json")).unwrap()
-}
-
-fn sign(text: &str) -> String {
-    let seed = vector()["seed_hex"].as_str().unwrap().to_owned();
-    let seed: Vec<u8> = (0..seed.len()).step_by(2).map(|i| u8::from_str_radix(&seed[i..i + 2], 16).unwrap()).collect();
-    STANDARD.encode(ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap().sign(text.as_bytes()))
-}
 
 /// Os aparelhos da conta no serviço falso, com o segredo de cada um.
 #[derive(Default)]
@@ -58,10 +46,6 @@ impl Account {
     fn status(&self, id: &str) -> Value {
         self.devices.lock().unwrap().iter().find(|(row, _)| row["device_id"] == id).unwrap().0["status"].clone()
     }
-}
-
-fn holds_the_key(headers: &HeaderMap) -> bool {
-    headers.get(header::AUTHORIZATION).is_some_and(|value| value.as_bytes() == format!("Bearer {MACHINE_KEY}").as_bytes())
 }
 
 async fn list(State(account): State<Arc<Account>>, headers: HeaderMap) -> (StatusCode, String) {
@@ -134,20 +118,12 @@ async fn spawn_service() -> (Arc<Account>, SocketAddr) {
     (account, addr)
 }
 
-fn linked_at(service: SocketAddr) -> Linked {
-    Linked { service_url: format!("http://{service}"), account: "acme".into(), machine_id: "pc1".into(), machine_key: MACHINE_KEY.into(),
-        host: "pc1.acme.hangar.dev.br".into(), guest_host: "pc1--guest.acme.hangar.dev.br".into(), preview_host: "pc1--preview.acme.hangar.dev.br".into(),
-        frps_addr: "frps.hangar.dev.br:443".into(), frps_token: "token-do-frps-de-teste".into(),
-        service_public_key: vector()["public_key"].as_str().unwrap().to_owned(), hook_host: None, guest_published: false, preview_published: false, hook_published: false }
-}
-
 struct Machine {
     main: SocketAddr,
     connect: SocketAddr,
     linked: Linked,
     store: Arc<Store>,
     supervisor: Arc<Supervisor>,
-    _python: Arc<Fake>,
     dir: tempfile::TempDir,
 }
 
@@ -161,11 +137,10 @@ impl Machine {
 async fn machine(service: SocketAddr, link: bool) -> Machine {
     let dir = crate::physical_tempdir();
     let connect_dir = dir.path().join("connect");
-    let linked = linked_at(service);
+    let linked = linked_as("pc1", service);
     if link {
         state::write(&connect_dir, &linked).unwrap();
     }
-    let (python, _) = spawn_fake().await;
     let mut app = AppState::new(config("127.0.0.1"));
     let store = store_at(connect_dir.clone(), &linked);
     let supervisor = Arc::new(Supervisor::new(connect_dir, dir.path().join("logs"), store.clone(), 1));
@@ -175,7 +150,7 @@ async fn machine(service: SocketAddr, link: bool) -> Machine {
     app.connect = Some(connect);
     let main = spawn_state(app).await;
     wait_up(connect).await;
-    Machine { main, connect, linked, store, supervisor, _python: python, dir }
+    Machine { main, connect, linked, store, supervisor, dir }
 }
 
 /// Relógio dos aparelhos desta máquina e validade dos bilhetes.
@@ -253,7 +228,7 @@ async fn the_first_read_of_the_account_comes_before_the_tunnel() {
     let (account, service) = spawn_service().await;
     account.add("D", "revoked", "s-d");
     let dir = crate::physical_tempdir();
-    let linked = linked_at(service);
+    let linked = linked_as("pc1", service);
     let store = store_at(dir.path().to_path_buf(), &linked);
     let d = released(&store, "n1", "D");
     let supervisor = crate::connect_supervisor::supervisor(dir.path(), store.clone(), 8765);
@@ -280,7 +255,7 @@ async fn the_tunnel_does_not_wait_for_the_first_read_and_account_devices_wait_su
     let service = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = crate::physical_tempdir();
-    let linked = linked_at(service);
+    let linked = linked_as("pc1", service);
     let store = store_at(dir.path().to_path_buf(), &linked);
     let (d, local) = (released(&store, "n1", "D"), approved_here(&store, "n2"));
     let mut frps = crate::connect_supervisor::frps();
@@ -305,7 +280,7 @@ async fn the_tunnel_does_not_wait_for_the_first_read_and_account_devices_wait_su
 #[tokio::test]
 async fn a_start_with_the_service_down_leaves_the_account_devices_in() {
     let dir = crate::physical_tempdir();
-    let linked = linked_at(free_port());
+    let linked = linked_as("pc1", free_port());
     let store = store_at(dir.path().to_path_buf(), &linked);
     let d = released(&store, "n1", "D");
     let supervisor = crate::connect_supervisor::supervisor(dir.path(), store.clone(), 8765);

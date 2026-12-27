@@ -221,9 +221,6 @@ impl PartWriter {
         Ok(Self { part, buffer: Vec::with_capacity(FLUSH_AT), target, written: 0 })
     }
 
-    /// O `.part` em que este download grava.
-    pub fn part(&self) -> &Path { &self.part.path }
-
     pub fn written(&self) -> u64 { self.written }
 
     pub async fn write(&mut self, chunk: &[u8]) -> Result<(), DownloadError> {
@@ -523,7 +520,7 @@ mod tests {
         let target = dir.join("d.bin");
         let mut first = PartWriter::create(target.clone()).await.unwrap();
         let mut second = PartWriter::create(target.clone()).await.unwrap();
-        assert_ne!(first.part(), second.part());
+        assert_ne!(first.part.path, second.part.path);
         first.write(b"first").await.unwrap();
         second.write(b"second").await.unwrap();
         drop(first);
@@ -541,7 +538,7 @@ mod tests {
         let taken = part_path(&target, "1-0");
         std::fs::write(&taken, b"stale").unwrap();
         let writer = PartWriter::create_named(target.clone(), ["1-0".to_owned(), "1-1".to_owned()].into_iter()).await.unwrap();
-        assert_eq!(writer.part(), part_path(&target, "1-1"));
+        assert_eq!(writer.part.path, part_path(&target, "1-1"));
         assert_eq!(std::fs::read(&taken).unwrap(), b"stale");
         drop(writer);
         assert_eq!(left(&dir), [taken.file_name().unwrap().to_string_lossy().into_owned()]);
@@ -608,7 +605,7 @@ mod tests {
         let target = dir.join("a.bin");
         let mut writer = PartWriter::create(target.clone()).await.unwrap();
         writer.write(b"hello ").await.unwrap();
-        let part = writer.part().to_path_buf();
+        let part = writer.part.path.clone();
         assert!(part.is_file());
         assert!(!target.exists());
         writer.write(b"world").await.unwrap();
@@ -624,7 +621,7 @@ mod tests {
         let target = dir.join("b.bin");
         let mut writer = PartWriter::create(target.clone()).await.unwrap();
         writer.write(&vec![7; FLUSH_AT + 10]).await.unwrap();
-        assert!(writer.part().is_file());
+        assert!(writer.part.path.is_file());
         drop(writer);
         assert!(left(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);

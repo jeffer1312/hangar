@@ -92,23 +92,15 @@ struct Slot {
     generation: u64,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     selecting: bool,
-    fixture_loaded: bool,
-    fixture_error: bool,
     /// O que o terminal produziu e a fila do socket ainda não aceitou.
     unsent: std::collections::VecDeque<Vec<u8>>,
     retry_armed: bool,
 }
 
 impl Slot {
-    fn new(uid: u64, kind: Kind, name: String, fixture: bool) -> Self {
-        let result = fixture.then(|| TermView::from_fixture_env(80, 24)).transpose();
-        let (view, status, fixture_loaded, fixture_error) = match result {
-            Ok(Some(Some(view))) => (view, Status::Connecting, true, false),
-            Ok(_) => (TermView::new(80, 24), Status::Connecting, false, false),
-            Err(_) => (TermView::new(80, 24), Status::Failed(tr("term_fixture_error")), false, true),
-        };
-        Self { uid, kind, name, view, socket: None, status, generation: 0, bounds: Rc::new(Cell::new(Bounds::default())),
-            selecting: false, fixture_loaded, fixture_error, unsent: Default::default(), retry_armed: false }
+    fn new(uid: u64, kind: Kind, name: String) -> Self {
+        Self { uid, kind, name, view: TermView::new(80, 24), socket: None, status: Status::Connecting, generation: 0, bounds: Rc::new(Cell::new(Bounds::default())),
+            selecting: false, unsent: Default::default(), retry_armed: false }
     }
 
     fn shortcut(&self) -> Option<&ShortcutTerm> { if let Kind::Shortcut(term) = &self.kind { Some(term) } else { None } }
@@ -120,7 +112,6 @@ impl Slot {
 
     fn accepts_input(&self) -> bool {
         matches!(self.status, Status::Connected) && self.socket.is_some()
-            || self.fixture_loaded && self.socket.is_none() && matches!(self.status, Status::Connected | Status::Failed(_))
     }
 }
 
@@ -154,7 +145,7 @@ pub(super) struct Panel {
 impl Panel {
     fn new(id: u64, session: String, server: String, headless: bool, cx: &mut Context<Hangar>) -> Self {
         let tabs = if headless { Vec::new() }
-            else { vec![Slot::new(0, Kind::Session, session.clone(), true), Slot::new(1, Kind::Shell, String::new(), false)] };
+            else { vec![Slot::new(0, Kind::Session, session.clone()), Slot::new(1, Kind::Shell, String::new())] };
         Self { id, tabs, next_uid: 2, session, server, error: None,
             active: 0, focus: cx.focus_handle().tab_stop(true), height: appearance::get().terminal_height, drag: None, maximized: false,
             shell_pending: false, shell_request: 0, shell_error: None, opened: Instant::now(),
@@ -194,7 +185,7 @@ impl Panel {
             }
             let uid = self.next_uid;
             self.next_uid += 1;
-            self.tabs.push(Slot::new(uid, kind(term), self.session.clone(), false));
+            self.tabs.push(Slot::new(uid, kind(term), self.session.clone()));
             added.push(uid);
         }
         self.active = active_uid.and_then(|uid| self.index(uid)).unwrap_or(0).min(self.tabs.len().saturating_sub(1));
@@ -463,7 +454,6 @@ impl Hangar {
         let api = self.panel_api();
         let Some(panel) = self.terminal.as_mut() else { return; };
         let Some(slot) = panel.tabs.get_mut(tab) else { return; };
-        if slot.fixture_error { return; }
         if let Some(socket) = slot.socket.as_mut() { socket.close(); }
         slot.socket = None;
         slot.unsent.clear();
@@ -471,7 +461,7 @@ impl Hangar {
         slot.status = Status::Connecting;
         let (id, uid, generation, name) = (panel.id, slot.uid, slot.generation, slot.name.clone());
         let Some(api) = api else {
-            slot.status = if slot.fixture_loaded { Status::Connected } else { Status::Failed(tr("term_disconnected")) };
+            slot.status = Status::Failed(tr("term_disconnected"));
             return;
         };
         // Shell e atalhos são ocultos da lista de sessões: o POST que criou o Shell já validou o alvo, e o dono do
@@ -569,7 +559,6 @@ impl Hangar {
                         let (cols, rows) = slot.view.dimensions();
                         slot.view = TermView::new(cols as usize, rows as usize);
                         slot.bounds.set(Bounds::default());
-                        slot.fixture_loaded = false;
                         // Teclas de antes da conexão nova foram para um programa que já não as espera.
                         slot.unsent.clear();
                         slot.status = Status::Connected;
@@ -905,7 +894,6 @@ impl Hangar {
     }
 
     fn terminal_body(&self, panel: &Panel, slot: &Slot, cx: &mut Context<Self>) -> AnyElement {
-        let fixture_loaded = slot.fixture_loaded;
         let bounds = slot.bounds.clone();
         let typography_changed = slot.view.typography_changed();
         let entity = cx.entity();
@@ -971,8 +959,7 @@ impl Hangar {
             .when_some(message, |el, message| {
                 let notice = div().id("terminal-status").role(if failed { Role::Alert } else { Role::Status })
                     .absolute().text_color(if failed { theme::warning() } else { theme::muted() }).child(message);
-                el.child(if fixture_loaded && failed { notice.top_0().right_0().p_2().bg(theme::raised()) }
-                    else { notice.inset_0().flex().items_center().justify_center().bg(theme::background()) })
+                el.child(notice.inset_0().flex().items_center().justify_center().bg(theme::background()))
             }).into_any_element()
     }
 }

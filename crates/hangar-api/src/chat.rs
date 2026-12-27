@@ -90,6 +90,23 @@ pub struct HandoffDivider {
     pub images_omitted: bool,
 }
 
+/// O que um trecho de raciocínios e chamadas fez, no lugar dele na parte antiga da conversa. O `id` do evento é o do
+/// primeiro item do trecho: serve de cursor da página seguinte.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkSummary {
+    /// Id do último item do trecho.
+    pub to: String,
+    pub thoughts: u32,
+    pub read: u32,
+    pub searched: u32,
+    pub edited: u32,
+    pub created: u32,
+    pub ran: u32,
+    pub other: u32,
+    pub failures: u32,
+    pub memories: u32,
+}
+
 /// Campos na ordem de models.py: o JSON sai com as chaves na ordem do `model_dump_json`.
 /// Contagens sem sinal porque o Python nunca manda negativo, e são os tipos que o desktop já lia.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -134,6 +151,12 @@ pub struct ChatEvent {
     /// raciocínio. Segue sendo `thinking` para quem procura a última resposta. Ausente no JSON quando não vale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_update: Option<bool>,
+    /// Só no aviso `compacted` de compactação automática do Claude: os tokens da conversa quando ela compactou.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted_tokens: Option<u64>,
+    /// Só no resumo de um trecho de ferramentas (`kind: work`), que a página antiga traz a quem pede.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkSummary>,
     /// Byte logo após a linha do transcript: vira o `id:` do SSE e nunca vai no JSON (`exclude=True`).
     #[serde(skip)]
     pub offset: Option<u64>,
@@ -143,7 +166,21 @@ pub struct ChatEvent {
     pub commit_blocks: Option<Vec<String>>,
 }
 
+/// Começo do id da nota que mostra um aviso guardado na hora em que ele chegou.
+pub const HELD_NOTICE: &str = "notice-";
+
 impl ChatEvent {
+    /// Aviso guardado: aparece na conversa, e o agente só o lê com a próxima mensagem.
+    pub fn is_held_notice(&self) -> bool {
+        self.kind == ChatKind::UserMsg && self.id.strip_prefix("local-").is_some_and(|id| id.starts_with(HELD_NOTICE))
+    }
+
+    /// Mensagem que chegou ao agente: encerra o que ele perguntou e abre ou segue um turno. A da fila, a que um hook barrou
+    /// e o aviso guardado não chegaram.
+    pub fn reached_agent(&self) -> bool {
+        self.kind == ChatKind::UserMsg && !self.id.starts_with("queued-") && !self.id.starts_with("held:") && !self.is_held_notice()
+    }
+
     /// A frase de andamento que as telas mostram como fala do agente, fora do bloco de raciocínio.
     pub fn is_progress_update(&self) -> bool {
         self.kind == ChatKind::Thinking && self.progress_update == Some(true) && self.text.as_deref().is_some_and(|t| !t.trim().is_empty())

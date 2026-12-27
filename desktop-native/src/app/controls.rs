@@ -3,6 +3,7 @@
 use super::*;
 use gpui_kit::component::switch::Switch;
 
+pub(in crate::app) mod offers;
 pub(crate) mod picker;
 pub(crate) mod providers;
 pub(in crate::app) use picker::HandoffAccount;
@@ -25,10 +26,11 @@ impl Ctl {
     }
 }
 
-// `provider` e `key` (`provider:id`) só nas linhas de modelo: a estrela de favorito e o trilho do seletor usam.
+// `provider` e `key` (`provider:id`) só nas linhas de modelo: a estrela de favorito e o trilho do seletor usam. `origin`
+// e `offer` só nas do OpenCode, que junta modelos de vários provedores; `line` é o lugar da linha na lista agrupada dele.
 #[derive(Clone)]
 struct Choice { label: String, detail: String, path: Vec<&'static str>, body: Value, current: bool, enabled: bool,
-    provider: String, key: String, pick: picker::Pick }
+    provider: String, key: String, origin: Option<picker::Origin>, offer: Option<hangar_api::agent_models::ModelOffer>, line: Option<Box<picker::OfferLine>>, pick: picker::Pick }
 
 #[derive(Debug, PartialEq)]
 pub(super) enum PlanOutcome {
@@ -94,9 +96,12 @@ pub(super) struct Controls {
     // outros harnesses que podem receber a conversa na troca.
     picker_tab: Option<String>,
     picker_more: bool,
+    offers: offers::State,
     providers: providers::ProviderPicker,
     favorites: Option<Vec<String>>,
     handoffs: std::collections::BTreeMap<String, picker::HandoffCatalog>,
+    // Sessão cuja máquina tem o OpenCode instalado, pela leitura da última abertura do seletor.
+    opencode_at: Option<SessionKey>,
     // O atalho de permissão pediu o ciclo que ainda não conhecia: a leitura que chegar anda tantos modos quantas
     // teclas foram dadas enquanto ela não vinha.
     cycle_after_read: Option<(SessionKey, usize)>,
@@ -154,10 +159,6 @@ impl Controls {
         if self.model_identities.get(key) != Some(&ModelIdentity::of(session)) { return None; }
         self.known.get(&(key.clone(), Ctl::Model)).filter(|catalog| catalog_engine_matches(catalog, session.engine.as_deref()))
     }
-
-    /// Conexão nova: tudo da anterior sai, menos os favoritos do seletor, que são do aparelho e podem ter uma estrela
-    /// ainda sem gravar no disco.
-    pub fn after_connection(self) -> Self { Self { favorites: self.favorites, ..Self::default() } }
 
     pub fn clear_plan_preview(&mut self) { self.plan = None; }
     pub fn picker_open(&self) -> bool { self.open.is_some() }
@@ -447,7 +448,7 @@ fn codex_efforts(catalog: &Value, model: &str) -> Vec<Choice> {
             let value = text(e, "value");
             (!value.is_empty()).then(|| Choice { label: value.clone(), detail: text(e, "description"), path: vec!["model"],
                 body: json!({"model": model, "effort": value}), current: on(&value), enabled: true,
-                provider: "codex".into(), key: String::new(), pick: picker::Pick::Apply })
+                provider: "codex".into(), key: String::new(), origin: None, offer: None, line: None, pick: picker::Pick::Apply })
         }).collect()
 }
 
@@ -457,7 +458,8 @@ fn keep(choices: Vec<Choice>, query: &str) -> Vec<Choice> {
     choices.into_iter().filter(|c| {
         // A linha da troca guarda o id do Codex em `handoff`: a busca pelo id também a acha.
         let model = c.body.get("model").or_else(|| c.body.get("handoff")).and_then(Value::as_str).unwrap_or_default();
-        format!("{}/{} {}", c.detail, model, c.label).to_lowercase().contains(&query)
+        let origin = c.origin.as_ref().map(|o| format!("{} ", o.name)).unwrap_or_default();
+        format!("{}/{} {origin}{}", c.detail, model, c.label).to_lowercase().contains(&query)
     }).collect()
 }
 
@@ -558,10 +560,9 @@ impl Hangar {
         if provider == "claude" && ctl == Ctl::Model && self.controls.busy.contains_key(&key) { return; }
         let read: Option<(Vec<&'static str>, Vec<(&'static str, &'static str)>)> = match (provider.as_str(), ctl) {
             ("claude", Ctl::Model) => Some((vec!["model", "options"], vec![])),
-            ("claude", Ctl::Effort) => None,
             ("claude", Ctl::Mode) if headless || probe => Some((vec!["permission-modes"], if probe { vec![("sondar", "1")] } else { vec![] })),
             ("claude", Ctl::Mode) => Some((vec!["permission-modes"], vec![])),
-            ("codex", Ctl::Model | Ctl::Effort) => Some((vec!["models"], vec![])),
+            ("codex", Ctl::Model) => Some((vec!["models"], vec![])),
             ("codex", Ctl::Mode) => None,
             ("codex", Ctl::Permission) if headless || probe => Some((vec!["codex-permissions"], vec![])),
             ("codex", Ctl::Permission) => None,
@@ -710,7 +711,7 @@ impl Hangar {
         let (provider, _) = self.provider();
         let current = self.ctl_label(ctl).unwrap_or_default();
         let choice = |label: String, detail: String, path: Vec<&'static str>, body: Value, on: bool| Choice { label, detail, path, body, current: on, enabled: true,
-            provider: provider.to_owned(), key: String::new(), pick: picker::Pick::Apply };
+            provider: provider.to_owned(), key: String::new(), origin: None, offer: None, line: None, pick: picker::Pick::Apply };
         // Linha de modelo: a chave de favorito é `provider:id`.
         let keyed = |mut c: Choice, id: &str| { c.key = format!("{provider}:{id}"); c };
         let list = |v: &Value, k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -768,7 +769,6 @@ impl Hangar {
                     keyed(choice(label, text(m, "description"), vec!["model"], body, model == text(&now, "model")), &model)
                 }).collect()
             }
-            ("codex", Ctl::Effort) => codex_efforts(catalog, &text(&catalog["current"], "model")),
             ("codex", Ctl::Mode) => ["default", "plan"].iter().map(|m| choice(tr(&format!("codex_mode_{m}")), String::new(), vec!["codex", "mode"],
                 json!({"mode": m}), current == *m)).collect(),
             ("codex", Ctl::Permission) => {
@@ -820,16 +820,13 @@ impl Hangar {
                     let id = text(m, "id");
                     if id.is_empty() { return None; }
                     let name = Some(text(m, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
-                    // Provedores diferentes repetem nome de modelo: o provedor fica na dica e na busca.
-                    let owner = id.split_once('/').map(|(owner, _)| owner.to_owned()).unwrap_or_default();
-                    let row = choice(name, owner, vec!["opencode", "model"], json!({"model": id}), id == now);
+                    // Provedores diferentes repetem nome de modelo: o id inteiro fica na dica.
+                    let mut row = choice(name, id.clone(), vec!["opencode", "model"], json!({"model": id}), id == now);
+                    row.origin = Some(picker::Origin::of(&id, &text(m, "provider_name"), m.get("free").and_then(Value::as_bool) == Some(true)));
+                    row.offer = picker::offer_of(m);
                     Some(keyed(row, &id))
                 }).collect()
             }
-            ("opencode", Ctl::Effort) => opencode_efforts(catalog, &text(catalog, "current")).into_iter().map(|e| {
-                let on = e.eq_ignore_ascii_case(current.trim());
-                choice(e.clone(), String::new(), vec!["opencode", "model"], json!({"effort": e}), on)
-            }).collect(),
             ("opencode", Ctl::Mode) => list(catalog, "modes").iter().filter_map(Value::as_str).map(|mode|
                 choice(tr(&format!("mode_{mode}")), String::new(), vec!["permission-mode"], json!({"mode": mode}), current == mode)).collect(),
             ("kimi", Ctl::Mode) => list(catalog, "modes").iter().filter_map(Value::as_str).map(|mode|
@@ -853,6 +850,7 @@ impl Hangar {
             self.controls.model_reads.remove(&key);
             self.controls.model_actions.insert(key.clone(), Some(ModelIdentity::of(&session)));
         }
+        let used = body["model"].as_str().filter(|_| path.first() == Some(&"opencode")).map(str::to_owned);
         self.controls.busy.insert(key.clone(), ctl);
         self.action_feedback.remove(&key);
         let before = self.ctl_live(ctl);
@@ -860,6 +858,7 @@ impl Hangar {
         // Acima dos 40 s que o backend espera o Claude sem terminal trocar de modelo.
         self.runtime.spawn(async move {
             let result = api.act(&key.name, &path, Some(body), false, 60).await;
+            if result.is_ok() && let Some(model) = used { offers::remember(&model, &tokio::runtime::Handle::current()); }
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::Applied(ctl, label, before), result) }).await;
         });
         cx.notify();
@@ -1029,6 +1028,7 @@ impl Hangar {
                 self.action_feedback.insert(key, note);
             }
             Reply::HandoffCatalog(read) => self.receive_handoff_catalog(key, read, result),
+            Reply::HandoffAgents => self.receive_handoff_agents(key, result),
             Reply::Handoff => self.receive_handoff(key, result),
             Reply::HandoffCancel => self.receive_handoff_cancel(key, result),
             _ => {}
@@ -1098,11 +1098,10 @@ impl Hangar {
                     .on_click(listener)).into_any_element());
                 continue;
             }
-            let glyph = ctl == Ctl::Effort && claude;
             // A pílula do modelo sem esforço (Haiku, Pi sem níveis) também leva o símbolo do agente.
             let provider = (ctl == Ctl::Model).then(|| self.provider().0);
             let aria = format!("{name}: {text}");
-            pills.push(popup::anchor(div(), id.clone()).child(super::ctl_pill(id, text, provider, glyph, cx).selected(open == Some(ctl)).disabled(!self.chat_online)
+            pills.push(popup::anchor(div(), id.clone()).child(super::ctl_pill(id, text, provider, cx).selected(open == Some(ctl)).disabled(!self.chat_online)
                 .tooltip(name.clone()).accessibility_label(aria)
                 .on_click(listener)).into_any_element());
         }
@@ -1131,10 +1130,12 @@ impl Hangar {
             });
             self.controls.focus = Some((handle, out));
         }
-        self.ctl_search.update(cx, |input, cx| input.set_value("", window, cx));
+        let models = self.controls.open.as_ref().is_some_and(|o| o.ctl == Ctl::Model);
+        let hint = if models && self.provider().0 == "opencode" { picker::search_label("opencode") } else { tr("ctl_search") };
+        self.ctl_search.update(cx, |input, cx| { input.set_placeholder(hint, window, cx); input.set_value("", window, cx); });
         if let Some((handle, _)) = &self.controls.focus { handle.clone().focus(window, cx); }
         // No seletor de modelos a busca está sempre à vista: quem abre já digita.
-        if self.controls.open.as_ref().is_some_and(|o| o.ctl == Ctl::Model) { self.ctl_search.update(cx, |input, cx| input.focus(window, cx)); }
+        if models { self.ctl_search.update(cx, |input, cx| input.focus(window, cx)); }
     }
 
     /// Opções do painel aberto, quando a lista já chegou; na lista longa, só as que passam na busca.
@@ -1185,6 +1186,7 @@ impl Hangar {
                 self.controls.highlight = Some(n);
                 cx.notify();
             }
+            picker::Pick::List(step) => self.offer_step(step, n, &choice.key, cx),
             picker::Pick::Handoff { credential, model, effort } => {
                 self.composer.update(cx, |input, cx| input.focus(window, cx));
                 self.request_handoff(credential, model, effort, cx);
@@ -1204,12 +1206,11 @@ impl Hangar {
 
     // Um destaque só: o ponteiro move o do teclado. A atual leva o fundo accent e o tique; `inline` põe a origem ao lado
     // do nome, numa linha só.
-    fn ctl_row(&self, n: usize, c: Choice, ctl: Ctl, lit: bool, busy: bool, inline: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn ctl_row(&self, n: usize, c: Choice, lit: bool, busy: bool, inline: bool, cx: &mut Context<Self>) -> AnyElement {
         let (current, lit, enabled) = (c.current, lit && c.enabled, c.enabled);
         // Id pelo pedido que a linha faria: filtrando, a mesma linha muda de posição e não herda o estado de outra.
         let id = SharedString::from(format!("ctl-choice-{}", c.body));
-        let shown = if ctl == Ctl::Effort { effort_label(&c.label) } else { c.label };
-        let name = div().truncate().text_sm().text_color(theme::text()).child(shown);
+        let name = div().truncate().text_sm().text_color(theme::text()).child(c.label);
         let text = if inline {
             div().flex_1().min_w_0().flex().items_center().gap(px(6.)).child(name.flex_none().max_w_full().font_weight(FontWeight::MEDIUM))
                 .when(!c.detail.is_empty(), |el| el.child(div().min_w_0().truncate().text_xs().text_color(theme::muted()).child(c.detail)))
@@ -1312,7 +1313,7 @@ impl Hangar {
                         let rows = this.open_choices(cx).map(|(_, choices, _)| {
                             let (pick, busy) = (this.ctl_highlight(&choices), this.controls.busy.contains_key(&shown.key));
                             choices.into_iter().enumerate().skip(range.start).take(range.len())
-                                .map(|(n, c)| this.ctl_row(n, c, ctl, n == pick, busy, true, cx)).collect()
+                                .map(|(n, c)| this.ctl_row(n, c, n == pick, busy, true, cx)).collect()
                         }).unwrap_or_default();
                         this.controls.open = live;
                         rows
@@ -1320,7 +1321,7 @@ impl Hangar {
                 } else {
                     // Filhos diretos são as linhas: o índice do `scroll_to_item` é o da opção.
                     div().id("ctl-list").max_h(px(260.)).overflow_y_scroll().track_scroll(&self.controls.scroll).flex().flex_col()
-                        .children(choices.into_iter().enumerate().map(|(n, c)| self.ctl_row(n, c, ctl, n == pick, busy, ctl == Ctl::Model, cx)))
+                        .children(choices.into_iter().enumerate().map(|(n, c)| self.ctl_row(n, c, n == pick, busy, ctl == Ctl::Model, cx)))
                         .into_any_element()
                 };
                 // As setas andam na lista antes do campo tentar mover o cursor; Enter e Esc o campo já deixa subir.
@@ -1332,8 +1333,6 @@ impl Hangar {
                 div().flex().flex_col().gap(px(2.))
                     .children(search)
                     .child(list)
-                    .when(ctl == Ctl::Effort, |el| el.child(popup::separator())
-                        .child(div().px(px(8.)).pt(px(4.)).pb(px(2.)).text_xs().text_color(theme::muted()).child(tr("effort_hint"))))
                     .when_some(probe_note.filter(|_| needs_probe), |el, note| el.child(div().px(px(8.)).flex().items_center().gap_2()
                         .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).child(tr(note)))
                         .child(Button::new("ctl-probe").xsmall().flex_shrink_0().label(tr("ctl_probe")).disabled(busy)
@@ -1374,16 +1373,15 @@ impl Hangar {
             .child(body).into_any_element())
     }
 
-    /// Plano do Claude sem terminal em modo plano, parado: a última resposta depois do último pedido real.
-    pub(super) fn headless_plan(&self) -> Option<(String, String)> {
+    /// Plano do Claude sem terminal em modo plano, parado: o id da última resposta depois do último pedido real.
+    pub(super) fn headless_plan(&self) -> Option<String> {
         let (provider, headless) = self.provider();
         if provider != "claude" || !headless || self.chat.state.claude_permission_mode.as_deref() != Some("plan") { return None; }
         if self.chat.state.state != "idle" || self.chat.state.claude_plan_pending.is_some() { return None; }
         for event in self.chat.events.iter().rev() {
-            if event.kind == "user_msg" && !event.queued() { return None; }
-            if event.kind == "assistant_msg" && !event.id.starts_with("local-") {
-                let text = event.text.clone().unwrap_or_default();
-                if !text.trim().is_empty() { return Some((event.id.clone(), text)); }
+            if event.reached_agent() { return None; }
+            if event.kind == "assistant_msg" && !event.id.starts_with("local-") && event.text.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+                return Some(event.id.clone());
             }
         }
         None
@@ -1392,7 +1390,7 @@ impl Hangar {
     // Sai do modo plano para o modo anterior, pede a implementação e, se o pedido falhar, tenta voltar ao plano.
     fn implement_headless(&mut self, id: String, cx: &mut Context<Self>) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return; };
-        if self.headless_plan().map(|(current, _)| current) != Some(id) {
+        if self.headless_plan() != Some(id) {
             self.action_feedback.insert(key, (tr("request_changed"), true));
             cx.notify();
             return;
@@ -1434,7 +1432,7 @@ impl Hangar {
     }
 
     pub(super) fn render_headless_plan(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, _) = self.headless_plan()?;
+        let id = self.headless_plan()?;
         if self.plans_dismissed.contains(&id) { return None; }
         let key = self.selected_key()?;
         let running = self.controls.planning.contains(&key);
@@ -1997,7 +1995,7 @@ mod tests {
     #[test]
     fn search_matches_name_origin_or_id_ignoring_case() {
         let row = |label: &str, detail: &str, id: &str| Choice { label: label.into(), detail: detail.into(), path: Vec::new(),
-            body: serde_json::json!({"model": id}), current: false, enabled: true, provider: String::new(), key: String::new(), pick: super::picker::Pick::Apply };
+            body: serde_json::json!({"model": id}), current: false, enabled: true, provider: String::new(), key: String::new(), origin: None, offer: None, line: None, pick: super::picker::Pick::Apply };
         let rows = || vec![row("GPT-5", "openai", "gpt-5"), row("Sonnet", "anthropic", "claude-sonnet"),
             row("gpt-oss", "groq", "oss-120b"), row("Modelo sintético 05", "google", "sint-05")];
         let labels = |q: &str| keep(rows(), q).into_iter().map(|c| c.label).collect::<Vec<_>>();

@@ -82,7 +82,7 @@ const listeners = new Set<() => void>();
 const setRound = (patch: Partial<Round>) => { round = { ...round, ...patch }; listeners.forEach((listener) => listener()); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
-export function UpdateAllMachines({ servers, compact = false }: { servers: readonly Server[]; compact?: boolean }) {
+export function UpdateAllMachines({ servers }: { servers: readonly Server[] }) {
   const c = useSettingsColors();
   const candidates = ownUpdatableServers(servers);
   const [open, setOpen] = useState(false);
@@ -162,10 +162,7 @@ export function UpdateAllMachines({ servers, compact = false }: { servers: reado
     if (id) InteractionManager.runAfterInteractions(() => router.push(whatsNewHref(id)));
   };
   return <>
-    {candidates.length >= 2 || busy ? compact ? <MachineRow title={buttonLabel} onPress={() => void start()} /> : <Pressable accessibilityRole="button" accessibilityLabel={buttonLabel}
-      onPress={() => void start()} style={({ pressed }) => [styles.button, { borderColor: c.borderStrong }, pressed && { backgroundColor: c.hover }]}>
-      <Text style={[styles.label, { color: c.text }]}>{buttonLabel}</Text>
-    </Pressable> : null}
+    {candidates.length >= 2 || busy ? <MachineRow title={buttonLabel} onPress={() => void start()} /> : null}
     {open ? <MachineSheet title={done ? m.update_all_done_title() : m.update_all_title()} onClose={closeSheet}>
       {busy && rows.length === 0 ? <Notice text={m.update_all_checking()} /> : null}
       <Notice text={error} error />
@@ -203,7 +200,6 @@ export function UpdateAllMachines({ servers, compact = false }: { servers: reado
 }
 
 const styles = StyleSheet.create((theme) => ({
-  button: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], borderWidth: 1, borderRadius: theme.base.radius.md },
   label: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   warnings: { gap: theme.base.space[2], marginTop: theme.base.space[2] },
   row: { paddingHorizontal: theme.base.space[3] },

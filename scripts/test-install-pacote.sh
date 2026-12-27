@@ -11,13 +11,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/test-install-app.sh" --lib
 trap 'rm -rf "$ROOT"' EXIT
 
 # pacote_sandbox <nome>: a sandbox vira uma versão extraída do pacote.
-KEY=$(printf 'a%.0s' $(seq 64))
 pacote_sandbox() {
   new_sandbox "$1"
-  printf '{\n  "channel": "latest",\n  "commit": "c",\n  "dist_key": "%s",\n  "version": "0.1.0.42"\n}\n' "$KEY" > "$R/manifest.json"
+  printf '{\n  "channel": "latest",\n  "commit": "c",\n  "version": "0.1.0.42"\n}\n' > "$R/manifest.json"
   rm -rf "$R/frontend"
-  # A tela da chave, como o install-package a deixa.
-  mkdir -p "$S/home/.hangar/ui/$KEY" && : > "$S/home/.hangar/ui/$KEY/index.html"
   # O hangar-server do pacote: registra os argumentos; a marca dos passos avisa um malformado e falha
   # com $S/mark-fails; `$S/server-fails-<subcomando>` faz os outros falharem.
   mkdir -p "$R/bin"
@@ -51,10 +48,8 @@ expect_no "novo: nenhum uv" "$S/out" 'uv: (command )?not found|uv sync'
 expect_no "novo: nenhum npm" "$S/log/calls" '^npm '
 expect_no "novo: nenhum git" "$S/log/calls" '^git '
 expect_no "novo: nenhum Python" "$S/log/calls" '^(python3|uv) '
-expect_line "novo: push pelo hangar-server do pacote" "$S/log/server" '^vapid-setup$'
 expect_line "novo: fumaça pelo hangar-server do pacote" "$S/log/server" '^install-token$'
 expect_line "novo: frase da fumaça" "$S/out" 'o hangar-server executa nesta máquina'
-expect_line "novo: tela pronta" "$S/out" 'a tela vem pronta com o pacote'
 expect_line "novo: binários do pacote" "$S/out" 'hangar-server e hangar-cano: vieram no pacote'
 expect_line "novo: serviço sem --backend-only" "$S/log/scripts" 'services-setup.sh $'
 expect_line "novo: hangar-send e skills" "$S/log/scripts" '^\./scripts/install-hangar-send\.sh'
@@ -67,13 +62,14 @@ expect_no "novo: sem hook de git pull" "$S/out" 'sem .git|hook de atualização'
 expect_eq "novo: .env só do dono" "$(stat -c %a "$S/home/.hangar/config/.env")" 600
 
 # fnm_box <nome> [falha]: pacote sem Node, e o curl falso serve o instalador do fnm, que exige o unzip
-# como o de verdade. O fnm põe node e npm só em aliases/default/bin.
+# como o de verdade e recusa outra pasta ou a falta do --force-install (no Mac, ela pede o Homebrew). O fnm
+# põe node e npm só em aliases/default/bin.
 fnm_box() {
   pacote_sandbox "$1"
   rm -f "$B/node" "$B/npm"
   cat > "$S/fnm" <<'EOF'
 #!/bin/sh
-d="$HOME/.local/share/fnm/aliases/default/bin"
+d="$FNM_DIR/aliases/default/bin"
 mkdir -p "$d"
 printf '#!/bin/sh\necho v22.0.0\n' > "$d/node"; printf '#!/bin/sh\nexit 0\n' > "$d/npm"
 chmod +x "$d/node" "$d/npm"
@@ -83,7 +79,8 @@ EOF
     echo "echo 'fnm: causa real da falha'; exit 1" > "$S/fnm-install"
   else
     printf '%s\n' "command -v unzip >/dev/null || { echo 'Checking availability of unzip... Missing!'; exit 1; }" \
-      "mkdir -p \"\$HOME/.local/share/fnm\" && cp \"$S/fnm\" \"\$HOME/.local/share/fnm/fnm\"" > "$S/fnm-install"
+      '[ "$*" = "--install-dir $FNM_DIR --force-install" ] || { echo "argumentos inesperados: $*"; exit 1; }' \
+      "mkdir -p \"\$FNM_DIR\" && cp \"$S/fnm\" \"\$FNM_DIR/fnm\"" > "$S/fnm-install"
   fi
   fake curl "case \"\$*\" in *fnm.vercel.app*) cat \"$S/fnm-install\" ;; *) exit 22 ;; esac"
 }
@@ -95,6 +92,17 @@ run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
 expect_eq "fnm-path: sai 0" "$rc" 0
 expect_line "fnm-path: Node instalado" "$S/out" 'Node 20\+ instalado'
 expect_no "fnm-path: não diz que falta" "$S/out" 'Node 20\+ continua faltando'
+
+# --- Caso: quem já usa o fnm em outra pasta continua com ela (o fnm prefere a nova, se ela existir) ---
+for root in .fnm 'Library/Application Support/fnm'; do
+  fnm_box "fnm-existente-${root%%/*}"
+  fake unzip 'exit 0'
+  mkdir -p "$S/home/$root"
+  run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
+  expect_eq "fnm em $root: sai 0" "$rc" 0
+  [ -x "$S/home/$root/aliases/default/bin/node" ] && pass "fnm em $root: Node na pasta dela" || flunk "fnm em $root: Node na pasta dela" "$S/out"
+  [ -e "$S/home/.local/share/fnm" ] && flunk "fnm em $root: nenhuma pasta nova" || pass "fnm em $root: nenhuma pasta nova"
+done
 
 # --- Caso: sem unzip o instalador do fnm não roda: o unzip entra como dependência do sistema ---
 fnm_box sem-unzip
@@ -148,23 +156,6 @@ run_install "$S/out" --tailscale=nao --sem-nativo
 expect_no "local-bin: acha o claude" "$S/out" 'faltam: Claude Code|Claude Code continua faltando'
 expect_no "local-bin: o tmux do sistema vem antes" "$S/log/calls" '^tmux-do-local-bin'
 
-# --- Caso: a tela da chave do pacote não veio: pendência, não "vem pronta" ---
-pacote_sandbox sem-tela
-rm -rf "$S/home/.hangar/ui"
-run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
-expect_eq "sem-tela: sai 1" "$rc" 1
-expect_no "sem-tela: não diz que vem pronta" "$S/out" 'a tela vem pronta'
-expect_line "sem-tela: pendência com a chave" "$S/out" "^##HANGAR-PENDENCIA## .*tela web.*$KEY"
-expect_eq "sem-tela: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
-
-# --- Caso: tela web desligada nesta máquina: a falta da pasta não é problema ---
-pacote_sandbox tela-desligada
-rm -rf "$S/home/.hangar/ui"; echo '{"web_ui": false}' > "$S/home/.hangar/web-ui.json"
-run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
-expect_eq "tela-desligada: sai 0" "$rc" 0
-expect_line "tela-desligada: diz que está desligada" "$S/out" 'tela web desligada'
-expect_no "tela-desligada: sem pendência" "$S/out" '^##HANGAR-PENDENCIA##'
-
 # --- Caso: a marca dos passos falhou: pendência ---
 pacote_sandbox marca-falha
 : > "$S/mark-fails"
@@ -191,12 +182,6 @@ expect_line "fumaça-falha: diz que o hangar-server não executa" "$S/out" '^##H
 expect_no "fumaça-falha: nada marcado" "$S/log/server" '^install-package'
 [ -e "$S/home/.hangar/fresh-package" ] && pass "fumaça-falha: marcador fica" || flunk "fumaça-falha: marcador fica" "$S/out"
 
-# --- Caso: as chaves do push não saíram: pendência com o comando do pacote ---
-pacote_sandbox vapid-falha
-: > "$S/server-fails-vapid-setup"
-run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
-expect_line "vapid-falha: pendência push" "$S/out" '^##HANGAR-PENDENCIA## push .*current/bin/hangar-server vapid-setup$'
-
 # --- Caso: passo da atualização, com o `current` ainda na versão anterior sem os subcomandos novos ---
 pacote_sandbox atualiza
 OLD="$ROOT/atualiza/versao-anterior"
@@ -205,10 +190,9 @@ printf '#!/bin/sh\necho "$*" >> "%s/log/old-server"\necho "hangar-server: subcom
 chmod +x "$OLD/bin/hangar-server"
 rm "$S/home/.hangar/current" && ln -s "$OLD" "$S/home/.hangar/current"
 run_install "$S/out" --update --tailscale=nao --sem-nativo; rc=$?
-expect_line "atualiza: push pelo binário da versão nova" "$S/log/server" '^vapid-setup$'
+expect_line "atualiza: fumaça pelo binário da versão nova" "$S/log/server" '^install-token$'
 [ -e "$S/log/old-server" ] && flunk "atualiza: o binário da versão anterior não é chamado" "$S/log/old-server" \
   || pass "atualiza: o binário da versão anterior não é chamado"
-expect_no "atualiza: sem pendência do push" "$S/out" 'PENDENCIA## push'
 
 # --- install-native.sh: a primeira conexão do app leva a senha de ~/.hangar/config/.env ---
 # native_box <nome>: N (cópia do Hangar com o install-native.sh de verdade), H (HOME) e NREL (a release falsa).

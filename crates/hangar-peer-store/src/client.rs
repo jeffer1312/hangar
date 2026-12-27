@@ -225,6 +225,7 @@ pub struct PeerClient {
     secret_timeouts: Option<(Duration, Duration)>,
     message_source: Option<&'static str>,
     child_return: Option<bool>,
+    notice: bool,
     connections: Arc<Connections>,
 }
 
@@ -252,7 +253,7 @@ struct Connections {
 impl PeerClient {
     pub fn new(book: PeerBook) -> Self {
         Self { diagnostics: None, book: Arc::new(book), connect_route: false, secret_timeouts: None,
-            message_source: None, child_return: None, connections: Arc::default() }
+            message_source: None, child_return: None, notice: false, connections: Arc::default() }
     }
 
     pub fn with_secret_timeouts(mut self, short: Duration, long: Duration) -> Self {
@@ -277,6 +278,9 @@ impl PeerClient {
     pub fn with_child_return(&self, automatic: bool) -> Self {
         Self { child_return: Some(automatic), ..self.clone() }
     }
+
+    /// `notice`: a mensagem é só aviso e não acorda a sessão de lá.
+    pub fn with_notice(&self, notice: bool) -> Self { Self { notice, ..self.clone() } }
 
     /// `None`: nenhuma chamada boa desde a subida ou desde que a conexão falhou.
     pub fn route(&self, server: &str) -> Option<Route> { self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
@@ -488,7 +492,7 @@ impl PeerClient {
                 operation.emit(serde_json::json!({"evento":"peer.outro_caminho","nivel":"aviso","etapa":route.name()}));
             }
             let (url, method) = (format!("{base}{path}"), method.clone());
-            async move { request_observed(agent, self.message_source, self.child_return, http, server, &url, Some(token), method, body, operation).await }
+            async move { request_observed(agent, self.message_source, self.child_return, self.notice, http, server, &url, Some(token), method, body, operation).await }
         }).await
     }
 
@@ -515,10 +519,27 @@ impl PeerClient {
                 slot.get_or_init(|| built)
             }
         };
+        self.secret_over(http, server, &cfg, method, path, body, limit).await
+    }
+
+    /// Como `send_secret`, para o pacote pesado: o prazo total é pelo tamanho do que vai, ou de `limit` quando nada vai.
+    pub async fn send_heavy(&self, server: &str, method: reqwest::Method, path: &str, body: Option<(Vec<u8>, &'static str)>, limit: usize)
+        -> Result<(u16, Zeroizing<Vec<u8>>), PeerError> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
+        let bytes = body.as_ref().map_or(limit, |(body, _)| body.len()) as u64;
+        let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(READ_TIMEOUT)
+            .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;
+        self.secret_over(&http, server, &cfg, method, path, body, limit).await
+    }
+
+    async fn secret_over(&self, http: &reqwest::Client, server: &str, cfg: &PeerCfg, method: reqwest::Method, path: &str,
+                         body: Option<(Vec<u8>, &'static str)>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), PeerError> {
         let kind = body.as_ref().map_or("application/json", |(_, kind)| *kind);
         // `Bytes` divide o mesmo buffer entre as tentativas: a senha não ganha cópia.
         let body = body.map(|(body, _)| bytes::Bytes::from(body));
-        self.over_routes(server, &cfg, true, |_, _, base, token| {
+        self.over_routes(server, cfg, true, |_, _, base, token| {
             let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
             async move { secret_once(http, server, &url, token, method, kind, body, limit).await }
         }).await.map_err(|(e, _)| e)
@@ -683,9 +704,9 @@ pub fn transport(label: &str, e: &dyn std::error::Error) -> PeerError {
 /// token vazio não manda `Authorization`.
 pub async fn request(http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
                             body: Option<&Value>) -> Result<(u16, Option<Value>), PeerError> {
-    request_observed(None,None,None,http,label,url,token,method,body,None).await.map_err(|failed| failed.error)
+    request_observed(None,None,None,false,http,label,url,token,method,body,None).await.map_err(|failed| failed.error)
 }
-async fn request_observed(agent: Option<&str>, message_source: Option<&str>, child_return: Option<bool>, http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
+async fn request_observed(agent: Option<&str>, message_source: Option<&str>, child_return: Option<bool>, notice: bool, http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
     body:Option<&Value>, operation:Option<&Operation>)->Result<(u16,Option<Value>),Failed> {
     let mut req = http.request(method.clone(), url).header(reqwest::header::CONTENT_TYPE, "application/json");
     if let Some(agent) = agent { req = req.header(reqwest::header::USER_AGENT, agent); }
@@ -696,6 +717,7 @@ async fn request_observed(agent: Option<&str>, message_source: Option<&str>, chi
         if let Some(automatic) = child_return {
             req = req.header("x-hangar-child-return", if automatic { "1" } else { "0" });
         }
+        if notice { req = req.header("x-hangar-notice", "1"); }
     }
     if let Some(operation)=operation &&!operation.context.request.is_empty(){req=req.header("x-hangar-req",&operation.context.request);}
     if let Some(token) = token.filter(|t| !t.is_empty()) { req = req.bearer_auth(token); }

@@ -1,9 +1,6 @@
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     dictation::{context, harness, model::DictationStyle},
-    routes::AppState,
 };
 
 #[test]
@@ -27,13 +24,7 @@ fn dictation_codex_keeps_the_effective_provider_without_putting_credentials_in_a
         ]
         .into(),
     );
-    let mut state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture".into(),
-        auth_token: "fixture".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture", "fixture");
     state.accounts = AccountService::new(env);
     let context = context::account("codex", &home, &state.accounts.env).unwrap();
     let (command, _directory) =
@@ -85,13 +76,7 @@ fn dictation_codex_default_account_preserves_its_keyring_authentication() {
         ]
         .into(),
     );
-    let mut state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture".into(),
-        auth_token: "fixture".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture", "fixture");
     state.accounts = AccountService::new(env);
     let context = context::account("codex", &home, &state.accounts.env).unwrap();
     let (command, _) =

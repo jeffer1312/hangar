@@ -222,22 +222,8 @@ impl Store {
         self.insert(message, now)
     }
 
-    /// Mensagem do dono, com os anexos já conferidos pela rota (`POST /api/assistant/uploads`). Texto vazio só
-    /// com anexo.
-    ///
-    /// # Errors
-    ///
-    /// `assistant_invalid` para texto fora dos limites, anexos demais ou nome de anexo inválido.
-    pub fn add_owner_message(
-        &self,
-        text: &str,
-        attachments: Vec<String>,
-        now: DateTime<Utc>,
-    ) -> Result<Message, Error> {
-        self.add_owner_message_with_mentions(text, attachments, Vec::new(), now)
-    }
-
-    /// Mensagem do dono com anexos e menções de sessão (`@`) já normalizadas pela rota.
+    /// Mensagem do dono, com os anexos já conferidos pela rota (`POST /api/assistant/uploads`) e as menções de sessão
+    /// (`@`) já normalizadas por ela. Texto vazio só com anexo.
     ///
     /// # Errors
     ///
@@ -1153,25 +1139,11 @@ impl Store {
         })
     }
 
-    /// Abre uma rodada `running` e apaga as que começaram há mais de 30 dias.
+    /// Abre uma rodada `running`, gravando o lote que ela atende, e apaga as que começaram há mais de 30 dias.
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
-    pub fn start_round(
-        &self,
-        trigger: RoundTrigger,
-        since: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
-    ) -> Result<Round, Error> {
-        self.start_round_from(trigger, since, None, now)
-    }
-
-    /// `start_round` gravando o lote que a rodada atende.
-    ///
-    /// # Errors
-    ///
-    /// Os mesmos de `start_round`.
     pub fn start_round_from(
         &self,
         trigger: RoundTrigger,
@@ -1214,22 +1186,6 @@ impl Store {
     /// - `assistant_invalid` para `status` = `running`.
     /// - `assistant_not_found` para rodada apagada ou inexistente.
     /// - `assistant_round_finished` (409) para rodada já encerrada.
-    pub fn finish_round(
-        &self,
-        id: &str,
-        status: RoundStatus,
-        account: Option<&str>,
-        calls: Vec<RoundCall>,
-        now: DateTime<Utc>,
-    ) -> Result<Round, Error> {
-        self.finish_round_with(id, status, account, calls, RoundOutcome::default(), now)
-    }
-
-    /// `finish_round` com o que só o fim da rodada sabe (`RoundOutcome`).
-    ///
-    /// # Errors
-    ///
-    /// Os mesmos de `finish_round`.
     pub fn finish_round_with(
         &self,
         id: &str,
@@ -1559,7 +1515,7 @@ impl Store {
         })
     }
 
-    /// A rodada que ficou `running` sem fim gravado (pânico, `finish_round` que falhou) vira `failed`. Devolve
+    /// A rodada que ficou `running` sem fim gravado (pânico, `finish_round_with` que falhou) vira `failed`. Devolve
     /// quantas mudaram.
     ///
     /// # Errors

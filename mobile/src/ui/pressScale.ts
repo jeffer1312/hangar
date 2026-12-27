@@ -1,14 +1,14 @@
 import { useReducedMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
-// Toque com encolhida leve (0.96): o retorno visual de botão que não pinta fundo ao apertar.
+// Toque com encolhida leve (0.96, salvo peça larga): o retorno visual de botão que não pinta fundo ao apertar.
 // Com "Reduzir movimento" ligado, nada se mexe.
-export function usePressScale() {
+export function usePressScale(to = 0.96, inMs = 90, outMs = 160) {
   const reduced = useReducedMotion();
   const scale = useSharedValue(1);
   const style = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
   return {
     style,
-    onPressIn: () => { if (!reduced) scale.value = withTiming(0.96, { duration: 90 }); },
-    onPressOut: () => { scale.value = withTiming(1, { duration: reduced ? 0 : 160 }); },
+    onPressIn: () => { if (!reduced) scale.value = withTiming(to, { duration: inMs }); },
+    onPressOut: () => { scale.value = withTiming(1, { duration: reduced ? 0 : outMs }); },
   };
 }

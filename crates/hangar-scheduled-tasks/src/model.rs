@@ -111,6 +111,8 @@ pub struct Attempt {
     pub manual: bool,
     /// A sessão que a execução anterior deixou, antes de esta reserva gravar a dela.
     pub previous_session: Option<String>,
+    /// O aviso de webhook que esta execução atende; o pedido em `task` já vai montado com ele.
+    pub(crate) delivery: Option<i64>,
 }
 
 /// A edição: o campo ausente fica como está gravado.
@@ -133,18 +135,6 @@ impl TaskPatch {
             schedule: self.schedule.unwrap_or(base.schedule),
             target: self.target.unwrap_or(base.target),
             visibility: self.visibility.unwrap_or(base.visibility),
-        }
-    }
-}
-impl From<TaskInput> for TaskPatch {
-    fn from(input: TaskInput) -> Self {
-        Self {
-            name: Some(input.name),
-            prompt: Some(input.prompt),
-            enabled: Some(input.enabled),
-            schedule: Some(input.schedule),
-            target: Some(input.target),
-            visibility: Some(input.visibility),
         }
     }
 }
@@ -223,6 +213,13 @@ impl Error {
             status: 409,
             code: "scheduled_revision_conflict",
             message: "A tarefa mudou. Atualize a lista antes de tentar novamente.".into(),
+        }
+    }
+    pub fn not_webhook() -> Self {
+        Self {
+            status: 409,
+            code: "scheduled_task_not_webhook",
+            message: "Esta tarefa não roda por webhook.".into(),
         }
     }
 }

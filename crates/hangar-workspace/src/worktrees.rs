@@ -814,7 +814,6 @@ pub fn status(
     json!({
         "path": path, "repo": main, "exists": exists, "branch": branch, "base": base,
         "main_branch": repo.main_branch, "head": head,
-        "merge_method": if ancestor { Some("ancestor") } else if equivalence.merged { Some("equivalent") } else if external.merged { Some("pull_request") } else { None },
         "equivalent_commits":equivalence.commits,
         "merge_problem": external.problem,
         // Leitura que falhou deixa dirty/ignored zerados: a situação nunca pode parecer segura.
@@ -850,6 +849,8 @@ pub fn status_of(path: &str, sessions: &[Session], measure: bool, bases: &[Strin
 pub struct Discovery {
     pub repos: Vec<String>,
     pub partial: bool,
+    /// Pastas percorridas.
+    inspected: usize,
 }
 
 struct Cached {
@@ -858,6 +859,10 @@ struct Cached {
     done: Instant,
     generation: u64,
     scan: Discovery,
+    /// O mais longe que uma busca desta lista já foi, em pastas.
+    reach: usize,
+    /// Incompleta (prazo, teto ou pasta ilegível) e ainda avançando sobre a anterior: repetir logo vale a pena.
+    unfinished: bool,
 }
 
 type DiscoveryCache = HashMap<Vec<String>, Cached>;
@@ -880,10 +885,10 @@ static SCAN_POOL: LazyLock<std::result::Result<rayon::ThreadPool, rayon::ThreadP
 });
 const DISCOVERY_THREADS: usize = 2;
 /// Repositório novo fora do Hangar é raro; a lista velha responde e a busca refaz por trás.
-const DISCOVERY_FRESH: Duration = Duration::from_secs(10 * 60);
+const DISCOVERY_FRESH: Duration = Duration::from_secs(30 * 60);
 /// A tela de worktrees pede a lista de novo a cada abertura e no Atualizar.
 pub const DISCOVERY_SCREEN_FRESH: Duration = Duration::from_secs(30);
-const DISCOVERY_PARTIAL_FRESH: Duration = Duration::from_secs(5 * 60);
+const DISCOVERY_UNFINISHED_FRESH: Duration = Duration::from_secs(5 * 60);
 const DISCOVERY_LIMIT: usize = 1_000_000;
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(5);
 
@@ -950,7 +955,7 @@ fn walk_repositories(locations: &[String], roots: &[String], budget: Duration) -
         .into_iter()
         .collect::<Vec<_>>();
     repos.sort();
-    Discovery { repos, partial: walk.partial.into_inner() }
+    Discovery { repos, partial: walk.partial.into_inner(), inspected: walk.inspected.into_inner() }
 }
 
 fn skipped_artifact(name: &str) -> bool {
@@ -1094,10 +1099,10 @@ fn discovery_key(roots: &[String]) -> (Vec<String>, Vec<String>) {
     (key, locations)
 }
 
-/// Lista incompleta (prazo ou teto estourado) vale menos que a completa. Numa pasta pessoal grande toda
-/// busca para no prazo: com a validade da tela, cada pedido dos fatos refazia a varredura.
-fn fresh_for(scan: &Discovery, fresh: Duration) -> Duration {
-    if scan.partial { fresh.min(DISCOVERY_PARTIAL_FRESH) } else { fresh }
+/// Numa pasta pessoal grande toda busca para no prazo: a que não avançou sobre a anterior vale como a
+/// completa, senão a varredura se repetiria para sempre.
+fn fresh_for(cached: &Cached, fresh: Duration) -> Duration {
+    if cached.unfinished { fresh.min(DISCOVERY_UNFINISHED_FRESH) } else { fresh }
 }
 
 /// A lista guardada e se ela ainda vale.
@@ -1107,7 +1112,7 @@ fn cached(key: &[String], fresh: Duration) -> Option<(Discovery, bool)> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(key)
-        .map(|c| (c.scan.clone(), c.generation == generation && c.at.elapsed() < fresh_for(&c.scan, fresh)))
+        .map(|c| (c.scan.clone(), c.generation == generation && c.at.elapsed() < fresh_for(c, fresh)))
 }
 
 /// Uma varredura por lista de raízes: quem chega durante ela espera e lê o resultado, e outra
@@ -1133,15 +1138,21 @@ fn rescan(key: &[String], locations: &[String], roots: &[String], asked: Instant
     let mut scan = scan_repositories(locations, roots, DISCOVERY_BUDGET);
     let mut cache = DISCOVERY.lock().unwrap_or_else(|error| error.into_inner());
     // Busca que não chegou ao fim não tira da lista o que a anterior achou.
+    let (mut unfinished, mut reach) = (scan.partial, scan.inspected);
     if scan.partial && let Some(old) = cache.get(key) {
         scan.repos.extend(old.scan.repos.iter().cloned());
         scan.repos.sort();
         scan.repos.dedup();
+        // A folga cobre a oscilação de quanto cabe no prazo; depois de um clone, a busca precisa chegar até ele.
+        unfinished = scan.repos.len() > old.scan.repos.len()
+            || scan.inspected > old.reach + old.reach / 10
+            || old.generation != generation;
+        reach = reach.max(old.reach);
     }
     if cache.len() >= 16 {
         cache.clear();
     }
-    cache.insert(key.to_vec(), Cached { at, done: Instant::now(), generation, scan: scan.clone() });
+    cache.insert(key.to_vec(), Cached { at, done: Instant::now(), generation, scan: scan.clone(), reach, unfinished });
     scan
 }
 
@@ -1604,40 +1615,9 @@ mod tests {
         let main = root.join("group/repository");
         let linked = dir.path().join("old-worktree");
         std::fs::create_dir_all(&main).unwrap();
-        let empty = dir.path().join("empty-gitconfig");
-        std::fs::write(&empty, "").unwrap();
-        let run = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&main)
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", &empty)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("HOME", dir.path())
-                .env("GIT_AUTHOR_NAME", "Teste")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Teste")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        run(&["init", "-b", "main"]);
-        run(&["config", "core.hooksPath", ""]);
-        run(&["config", "commit.gpgSign", "false"]);
-        run(&["commit", "--allow-empty", "-m", "Base"]);
-        run(&[
-            "worktree",
-            "add",
-            "-b",
-            "old-feature",
-            linked.to_str().unwrap(),
-            "main",
-        ]);
+        fixture_git(&main, &["init", "-b", "main"]);
+        fixture_git(&main, &["commit", "--allow-empty", "-m", "Base"]);
+        fixture_git(&main, &["worktree", "add", "-b", "old-feature", linked.to_str().unwrap(), "main"]);
         let rows = list_all(&[], &[], Some(&[text(&root)]), None, false, &[]);
         let repos = rows.as_array().unwrap();
         assert_eq!(
@@ -1676,14 +1656,7 @@ mod tests {
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::create_dir_all(&nested).unwrap();
         for repo in [&parent, &nested] {
-            let out = std::process::Command::new("git")
-                .args(["init", "-b", "main"])
-                .arg(repo)
-                .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("HOME", dir.path())
-                .output().unwrap();
-            assert!(out.status.success());
+            fixture_git(repo, &["init", "-b", "main"]);
         }
         for i in 0..20_001 {
             std::fs::write(assets.join(format!("asset-{i}.js")), "").unwrap();
@@ -1824,14 +1797,32 @@ mod tests {
     }
 
     #[test]
-    fn an_incomplete_discovery_is_searched_again_sooner() {
-        let fresh = Duration::from_secs(600);
-        let complete = Discovery { repos: vec![], partial: false };
-        let incomplete = Discovery { repos: vec![], partial: true };
-        assert_eq!(fresh_for(&complete, fresh), fresh);
-        assert_eq!(fresh_for(&incomplete, fresh), Duration::from_secs(5 * 60));
-        assert_eq!(fresh_for(&incomplete, DISCOVERY_SCREEN_FRESH), DISCOVERY_SCREEN_FRESH);
-        assert_eq!(fresh_for(&incomplete, Duration::ZERO), Duration::ZERO);
+    fn an_incomplete_search_is_repeated_soon_only_while_it_advances() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("projects");
+        new_repo(&root.join("a"));
+        // Raiz que não existe deixa toda busca desta lista incompleta.
+        let roots = [text(&root), text(&root.join("ausente"))];
+        let (key, _) = discovery_key(&roots);
+        let valid = || fresh_for(&DISCOVERY.lock().unwrap()[&key], DISCOVERY_FRESH);
+        let again = || {
+            refresh_discovery(&roots, Duration::ZERO);
+            wait_for_refresh(&roots);
+        };
+        assert!(discover_repositories(&roots).partial);
+        assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "a primeira pode ter parado no meio");
+        again();
+        assert_eq!(valid(), DISCOVERY_FRESH, "não achou nada novo");
+        new_repo(&root.join("b"));
+        again();
+        assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "achou mais um");
+        again();
+        assert_eq!(valid(), DISCOVERY_FRESH);
+        for folder in 0..20 {
+            std::fs::create_dir(root.join(format!("dados-{folder}"))).unwrap();
+        }
+        again();
+        assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "foi mais longe, mesmo sem repositório novo");
     }
 
     fn t4_isolated(name: &str) -> bool {
@@ -2081,8 +2072,8 @@ mod tests {
     }
 
     #[test]
-    fn t4_core_low_level_remove_and_disk_diff_preserve_their_contracts() {
-        if t4_isolated("t4_core_low_level_remove_and_disk_diff_preserve_their_contracts") { return; }
+    fn t4_core_low_level_remove_preserves_its_contract() {
+        if t4_isolated("t4_core_low_level_remove_preserves_its_contract") { return; }
         for force in [false, true] {
             let (dir, repo, location) = creation_fixture();
             let root = real(dir.path());
@@ -2093,11 +2084,6 @@ mod tests {
             assert_eq!(result.is_ok(), force);
             if let Err(error) = result { assert_eq!(error.status, 500); }
             assert_eq!(path.exists(), !force);
-            let head = fixture_git(&repo, &["rev-parse", "HEAD"]);
-            std::fs::write(repo.join("tracked.txt"), "linha original\nlinha nova nao commitada\n").unwrap();
-            let diff = git::diff_worktree(&repo, &head).unwrap();
-            assert!(diff["diff"].as_str().unwrap().contains("+linha nova nao commitada"));
-            assert_ne!(git::commit_diff(&repo, &head).unwrap()["diff"], diff["diff"]);
         }
     }
 

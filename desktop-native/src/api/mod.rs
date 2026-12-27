@@ -8,7 +8,9 @@ pub mod diary;
 pub mod orgs;
 pub mod webhooks;
 mod local;
+pub(crate) mod main_machine;
 mod recent;
+pub(crate) use local::is_loopback;
 pub use recent::RecentFailure;
 pub mod route;
 pub mod sse;
@@ -244,7 +246,9 @@ impl Failure {
 
 /// O `code` do envelope `{"detail": {code, params, msg}}`; `detail` em texto ou em lista não tem código.
 fn envelope_code(body: Option<&Value>) -> Option<String> {
-    body?.get("detail")?.get("code")?.as_str().map(str::to_owned)
+    let body = body?;
+    // As rotas das chaves mandam `{"code", "detail": "texto"}`; as outras, `{"detail": {"code"}}`.
+    body.get("detail").and_then(|detail| detail.get("code")).or_else(|| body.get("code"))?.as_str().map(str::to_owned)
 }
 
 /// Recusa ou aviso de grupo `{code, params}`: a frase do web pelo código.
@@ -324,7 +328,7 @@ fn connect_refuses(method: &Method, path: &[&str]) -> bool {
         ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
-        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] => method == Method::POST,
         // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
         ["connect", "devices", _] => method == Method::DELETE,
         _ => false,
@@ -431,7 +435,7 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
             // OpenCode: a frase do código e, na falha do serviço dele, o motivo que ele deu atrás dela.
             if let Some(code) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("opencode_") || *code == "erro_rota_so_opencode")
                 && let Some(message) = crate::i18n::tr_web(code, &std::collections::HashMap::new()) {
-                let reason = msg.filter(|_| matches!(code, "opencode_service_failed" | "opencode_service_refused" | "opencode_conversation_failed"));
+                let reason = msg.filter(|_| matches!(code, "opencode_service_failed" | "opencode_service_refused" | "opencode_conversation_failed" | "opencode_provider_refused"));
                 return Some(match reason { Some(reason) => format!("{message} — {reason}"), None => message });
             }
             // Par externo, botões dos mods, modo noite, abertura de sessão e conta presa: a frase do web pelo código; o `detalhe`
@@ -670,6 +674,14 @@ impl Api {
     pub async fn commands(&self, name: &str) -> Result<Vec<CommandInfo>, Failure> {
         let r = self.client.get(self.endpoint(Some(name), Some("commands"))).timeout(Duration::from_secs(30))
             .send_by(self).await.map_err(|_| Failure::transport(false))?;
+        self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
+    }
+
+    /// As etapas que o Computer Use gravou para a chamada `id`, em ordem; vazio quando não há arquivo.
+    pub async fn tool_progress(&self, name: &str, id: &str) -> Result<Vec<hangar_api::computer_use::ComputerStep>, Failure> {
+        let mut url = self.endpoint(Some(name), Some("tool-progress"));
+        url.path_segments_mut().expect("validated HTTP base").push(id);
+        let r = self.client.get(url).timeout(Duration::from_secs(10)).send_by(self).await.map_err(|_| Failure::transport(false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
@@ -1656,6 +1668,7 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
 /// - `GET /api/fs/branches` 404: pasta escolhida não é um repositório Git;
 /// - `GET /api/cotas/sugestao` 404: nenhuma conta Claude elegível para sugerir agora;
 /// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
+/// - `GET /api/transcription/models` 404 ou 405: servidor anterior à lista, que fica com o campo de texto;
 /// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
 fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
     let path = path.rfind("/api/").map_or(path, |at| &path[at..]);
@@ -1663,6 +1676,7 @@ fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -
         (method, path, status, code),
         ("GET", "/api/fs/branches", 404, _)
             | ("GET", "/api/cotas/sugestao", 404, _)
+            | ("GET", "/api/transcription/models", 404 | 405, _)
             | ("GET", "/api/orgs/invites", 409, Some("connect_not_linked" | "connect_unlinked"))
             | ("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado"))
     )
@@ -2087,7 +2101,7 @@ mod tests {
             "opencode_sidecar_unreadable", "opencode_entry_conflict", "opencode_not_ready", "erro_rota_so_opencode"] {
             assert!(!detail(code).contains("texto-do-servidor") && detail(code) != code, "{code}");
         }
-        for code in ["opencode_service_failed", "opencode_service_refused", "opencode_conversation_failed"] {
+        for code in ["opencode_service_failed", "opencode_service_refused", "opencode_conversation_failed", "opencode_provider_refused"] {
             assert!(detail(code).ends_with("texto-do-servidor") && detail(code) != "texto-do-servidor", "{code}");
         }
     }
@@ -2120,6 +2134,7 @@ mod tests {
     fn the_envelope_code_goes_into_the_failure() {
         let guard = json!({"ok": false, "detail": {"code": "erro_mod_guarda_indisponivel", "params": {"motivo": "x"}, "msg": "x"}});
         assert_eq!(envelope_code(Some(&guard)).as_deref(), Some("erro_mod_guarda_indisponivel"));
+        assert_eq!(envelope_code(Some(&json!({"code": "api_key_rejected", "detail": "texto"}))).as_deref(), Some("api_key_rejected"));
         assert_eq!(envelope_code(Some(&json!({"detail": "texto"}))), None);
         assert_eq!(envelope_code(Some(&json!({"detail": [{"msg": "campo"}]}))), None);
         assert_eq!(envelope_code(None), None);
@@ -2562,6 +2577,7 @@ mod tests {
         assert!(super::is_expected_http("GET", "/api/hangar/api/fs/branches", 404, None));
         assert!(super::is_expected_http("GET", "/api/fs/branches", 404, None));
         assert!(super::is_expected_http("GET", "/api/cotas/sugestao", 404, None));
+        assert!(super::is_expected_http("GET", "/api/transcription/models", 405, None));
         assert!(super::is_expected_http("GET", "/hangar/api/orgs/invites", 409, Some("connect_not_linked")));
         assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_not_linked")));
         assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_unlinked")));

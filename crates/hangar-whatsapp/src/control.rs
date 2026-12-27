@@ -13,8 +13,6 @@ pub const SIGNATURE_HEADER: &str = "x-hangar-signature";
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 pub struct Control {
     #[serde(default)]
-    pub version: u32,
-    #[serde(default)]
     pub api: u32,
     pub port: u16,
     pub pid: u32,
@@ -147,7 +145,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(read_control(dir.path()), Err(ReadError::Missing));
         std::fs::write(dir.path().join("control.json"), r#"{"version":1,"api":1,"port":40123,"pid":77}"#).unwrap();
-        assert_eq!(read_control(dir.path()).unwrap(), Control { version: 1, api: 1, port: 40123, pid: 77 });
+        assert_eq!(read_control(dir.path()).unwrap(), Control { api: 1, port: 40123, pid: 77 });
         std::fs::write(dir.path().join("control.json"), r#"{"version":1,"api":1,"port":0,"pid":77}"#).unwrap();
         assert!(matches!(read_control(dir.path()), Err(ReadError::Invalid(_))));
         std::fs::write(dir.path().join("control.json"), "{").unwrap();

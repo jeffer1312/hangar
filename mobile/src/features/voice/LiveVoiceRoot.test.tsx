@@ -28,7 +28,7 @@ vi.mock('../../stores/servers', async () => {
 vi.mock('./liveVoiceStore', async () => {
   const { create } = await import('zustand');
   return { useLiveVoice: create(() => ({
-    open: false, view: {} as LiveVoiceView, chatControls: null, settingsByServer: {},
+    open: false, view: {} as LiveVoiceView, settingsByServer: {},
     start: harness.start, stop: harness.stop, setRoute: harness.setRoute, setForeground: harness.foreground,
     loadSettings: harness.loadSettings, openFor: harness.openFor, selectServer: harness.selectServer, reconcileServers: harness.reconcile,
     dismiss: harness.dismissed, toggleMute: vi.fn(), setMode: vi.fn(), retry: vi.fn(), saveSettings: vi.fn(), openSettings: vi.fn(), forgetMemory: vi.fn(),
@@ -82,7 +82,7 @@ beforeEach(() => {
   harness.focused = true;
   act(() => {
     useServers.setState({ servers: [a, b], activeId: b.id });
-    useLiveVoice.setState({ open: false, view: idle(), chatControls: null, settingsByServer: {} });
+    useLiveVoice.setState({ open: false, view: idle(), settingsByServer: {} });
   });
 });
 afterEach(async () => {

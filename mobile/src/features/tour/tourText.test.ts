@@ -42,6 +42,23 @@ describe('texto das dicas do celular', () => {
     expect(tourText('account-order')).toEqual({ title: m.native_tour_tip_account_order_title(), body: m.mobile_tour_tip_account_order_body() });
   });
 
+  it('a dos modelos da transcrição aponta o bloco Modelo e fala de Medir', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'transcription-models', anchor: 'transcription-models', need: 'none', screen: 'settings' });
+    expect(tourText('transcription-models')).toEqual({
+      title: m.mobile_tour_tip_transcription_models_title(), body: m.mobile_tour_tip_transcription_models_body(),
+    });
+  });
+
+  it('a do resumo das ferramentas aponta o ⋯, onde se esconde', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'tool-summary', anchor: 'chat-more', need: 'none', screen: 'chat' });
+    expect(tourText('tool-summary')).toEqual({ title: m.mobile_tour_tip_tool_summary_title(), body: m.mobile_tour_tip_tool_summary_body() });
+  });
+
+  it('a do limite aponta o botão do aviso de compactação e fala do slider', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'compact-limit', anchor: 'compact-limit', need: 'none', screen: 'chat' });
+    expect(tourText('compact-limit')).toEqual({ title: m.native_tour_tip_compact_limit_title(), body: m.mobile_tour_tip_compact_limit_body() });
+  });
+
   it('a das letras aponta a primeira linha de letras da conversa e fala do toque que responde', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' });
     expect(tourText('lettered-answers')).toEqual({
@@ -137,6 +154,11 @@ describe('texto das dicas do celular', () => {
   it('a da bancada aponta a linha da Bancada de agentes nas Configurações', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' });
     expect(tourText('bench')).toEqual({ title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() });
+  });
+
+  it('a da máquina principal aponta a lista de Máquinas', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'main-machine', anchor: 'settings-main-machine', need: 'none', screen: 'settings' });
+    expect(tourText('main-machine')).toEqual({ title: m.mobile_tour_tip_main_machine_title(), body: m.mobile_tour_tip_main_machine_body() });
   });
 
   it('a do pedido livre aponta a caixa dele', () => {

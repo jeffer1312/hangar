@@ -13,7 +13,12 @@ fn expanded_skill_and_tool_preserve_the_instructions_and_the_complete_schema() {
     )
     .unwrap();
     let tool = json!({"name":"lookup","description":"Busca","inputSchema":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}},"outputSchema":{"type":"string"}});
-    let report = hangar_resource_catalog::inventory(home.path(), &[(tool.clone(), None)]).unwrap();
+    let entry = hangar_resource_catalog::ToolEntry {
+        tool: tool.clone(),
+        inactive_reason: None,
+        load: None,
+    };
+    let report = hangar_resource_catalog::inventory_entries(home.path(), &[entry]).unwrap();
     assert_eq!(report["skills"][0]["description"], "Resumo");
     assert_eq!(
         report["skills"][0]["details"],
@@ -34,7 +39,7 @@ fn skill_whose_header_closes_at_the_end_of_the_file_is_listed_without_instructio
         "---\nname: bare\ndescription: Só o cabeçalho\n---",
     )
     .unwrap();
-    let report = hangar_resource_catalog::inventory(home.path(), &[]).unwrap();
+    let report = hangar_resource_catalog::inventory_entries(home.path(), &[]).unwrap();
     assert_eq!(report["skills"][0]["name"], "bare");
     assert_eq!(report["skills"][0]["details"], "");
 }
@@ -52,11 +57,12 @@ fn inactive_resources_keep_their_estimates_and_explain_why_they_are_unavailable(
         .unwrap();
     }
     hangar_optional_skills::write_orchestration_enabled(home.path(), false).unwrap();
-    let tools = [(
-        json!({"name": "whatsapp_chats", "description": "Lista conversas"}),
-        Some(InactiveReason::WhatsappNotInstalled),
-    )];
-    let report = hangar_resource_catalog::inventory(home.path(), &tools).unwrap();
+    let tools = [hangar_resource_catalog::ToolEntry {
+        tool: json!({"name": "whatsapp_chats", "description": "Lista conversas"}),
+        inactive_reason: Some(InactiveReason::WhatsappNotInstalled),
+        load: None,
+    }];
+    let report = hangar_resource_catalog::inventory_entries(home.path(), &tools).unwrap();
     let skills = report["skills"].as_array().unwrap();
     let skill = |name: &str| skills.iter().find(|item| item["name"] == name).unwrap();
     assert!(skill("hangar-preview").get("inactive_reason").is_none());
@@ -76,7 +82,7 @@ fn inactive_resources_keep_their_estimates_and_explain_why_they_are_unavailable(
     assert!(report["tools"][0]["catalog"].as_u64().unwrap() > 0);
 
     hangar_optional_skills::write_orchestration_enabled(home.path(), true).unwrap();
-    let refreshed = hangar_resource_catalog::inventory(home.path(), &tools).unwrap();
+    let refreshed = hangar_resource_catalog::inventory_entries(home.path(), &tools).unwrap();
     let orchestration = refreshed["skills"]
         .as_array()
         .unwrap()

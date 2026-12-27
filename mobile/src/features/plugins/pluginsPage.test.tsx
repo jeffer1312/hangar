@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginsChange, PluginsState, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -48,23 +47,13 @@ vi.mock('../../ui/haptics', () => ({ haptic: { selection: () => {}, success: () 
 import Plugins from '../../../app/config/plugins';
 import Plugin from '../../../app/config/plugin';
 import { usePlugins } from './store';
+import { mountElement, unmountAll } from '../../tests/dom';
 
 const state = {
   plugins: [], checked_at: null,
   marketplaces: [{ name: 'mk', builtin: false, source_label: 'org/mk', auto_update: false, auto_update_editable: true, last_updated: null }],
 } as unknown as PluginsState;
-const roots = new Set<Root>();
-async function mount(page: () => ReactNode = Plugins) {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(page)));
-  return container;
-}
-async function unmountAll() {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-}
+const mount = (page: () => ReactNode = Plugins) => mountElement(createElement(page));
 const byLabel = (c: HTMLElement, label: string) => c.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 
 beforeEach(() => {

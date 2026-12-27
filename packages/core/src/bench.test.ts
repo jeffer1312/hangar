@@ -62,12 +62,12 @@ describe('leitura tolerante', () => {
 
   it('a rodada traz os casos suspeitos só com teste, e o veredito ausente fica nulo', () => {
     const detail = parseBenchRunDetail({
-      summary: { run_id: 'r1' }, verdict: { all: { kind: 'win', a: 'a', b: 'b', diff: 3 }, front: null },
+      summary: { run_id: 'r1' }, verdict: { all: { kind: 'win', a: 'a', b: 'b', diff: 3 } },
       execs: [{ case: 'c1', competitor: 'a', state: 'done', pct: 90 }], cases: [{ case: 'c1', category: '' }],
       report: { suspect_tests: [{ case: 'c1', tests: ['t1'] }, { case: 'c2', tests: [] }] }, holdout: null,
     });
     expect(detail.verdict.all).toMatchObject({ kind: 'win', diff: 3, margin: 0, cost_a: null });
-    expect(detail.verdict.front).toBeNull();
+    expect(parseBenchRunDetail({}).verdict.all).toBeNull();
     expect(detail.cases[0].category).toBeNull();
     expect(detail.suspect).toEqual(['c1']);
   });
@@ -86,7 +86,7 @@ describe('leitura tolerante', () => {
     const cases = parseBenchSuiteCases({ suite: { path: '/s', name: 'Demo' }, run: { run_id: 'r1' },
       review: [{ case: 'c1', test: 'mod::t1', failed_by: ['Alfa', 3, 'Beta'] }, { case: 'c2' }] });
     expect(cases).toEqual({ suite: { path: '/s', name: 'Demo' }, run_id: 'r1',
-      review: [{ case: 'c1', test: 'mod::t1', title: '', repo: '', category: null, failed_by: ['Alfa', 'Beta'] }] });
+      review: [{ case: 'c1', test: 'mod::t1', title: '', category: null, failed_by: ['Alfa', 'Beta'] }] });
     expect(parseBenchCaseDetail({ id: 'c1', prompt: '# P', interface: null, hidden: [{ path: 't.ts', text: 'x', truncated: true }] }))
       .toEqual({ id: 'c1', prompt: '# P', interface: null, hidden: [{ path: 't.ts', text: 'x', truncated: true }] });
   });
@@ -181,7 +181,7 @@ describe('frase do veredito', () => {
 
 describe('placar e casos', () => {
   const exec = (kase: string, competitor: string, pct: number | null, cost: number) => ({
-    exec_id: `${kase}-${competitor}`, case: kase, competitor, state: pct === null ? 'failed' : 'done', pct, ok: null, total: null, regressions: 0, cost_usd: cost, agent_s: 120,
+    exec_id: `${kase}-${competitor}`, case: kase, competitor, state: pct === null ? 'failed' : 'done', pct, cost_usd: cost, agent_s: 120,
   });
   const detail = () => parseBenchRunDetail({
     summary: { competitors: [{ id: 'a', name: 'Alfa' }, { id: 'b', name: 'Beta' }] },

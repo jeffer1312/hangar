@@ -4,7 +4,7 @@ import { providerName } from './format';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import type { MemorySync, SyncCommand } from './memorySync';
-import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
+import { checkedTeamStatus, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
 import { EFFORT_LEVELS } from './sessionOptions';
 import { rotuloModelo } from './statusline';
@@ -96,15 +96,6 @@ export interface MemorySemantic {
   profile: string;
   consent_id: string;
 }
-export interface MemoryResults {
-  notes: MemoryNote[];
-  paused: boolean;
-  scope_id: string;
-  sync_supported?: boolean;
-  team_supported?: boolean;
-  semantic?: MemorySemantic;
-  search_mode?: 'text' | 'hybrid' | 'identifier';
-}
 
 export function memorySemanticDescription(status: MemorySemantic) {
   switch (status.state) {
@@ -125,7 +116,6 @@ export function memorySemanticDescription(status: MemorySemantic) {
 export interface MemoryHistory { notes: MemoryNote[]; unreadable?: number[] }
 /** `not_restored`: as cópias que não voltaram ao projeto; repetir o pedido tenta só elas. */
 export interface MemoryUndone { undone: true; not_restored?: string[] }
-export interface MemoryScope { session: string; lifecycle_id: string }
 /** `skipped_notes`: só na prévia de uma pasta do Claude Code; com nenhuma nota boa, `entries` vem vazia. */
 export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[]; skipped_notes?: MemorySkippedNote[] }
 /** `batch` vazio = nada entrou, nada a desfazer. */
@@ -143,41 +133,6 @@ export async function memorySettings(server: Server, patch?: MemoryConfigChange)
   const config = await apiFetchForServer<MemoryConfig>(server, configPath, patch && {method:'PUT', body: JSON.stringify(patch)});
   if (typeof config?.enabled !== 'boolean' || !Number.isSafeInteger(config.generation) || !config.summary) throw new Error('memory_invalid');
   return config;
-}
-
-/** O corpo recebe só a identidade comprovada. A pasta é determinada no servidor. */
-export function projectMemory(server: Server, scope: MemoryScope) {
-  // O vínculo pode mudar sem trocar a vida da sessão. Só uma recarga adota outro projeto.
-  let scopeId: string | undefined;
-  const changed = () => Object.assign(new Error('memory_scope_changed'), { code: 'memory_scope_changed' });
-  const post = async <T>(action: string, params: object = {}, timeoutMs?: number): Promise<T> => {
-    if (!scopeId && action !== 'search') throw changed();
-    const result = await apiFetchForServer<T & {scope_id: string}>(server, '/api/memory', {
-      method: 'POST', body: JSON.stringify({action, session: scope.session, lifecycle_id: scope.lifecycle_id, scope_id: scopeId, ...params}),
-    }, timeoutMs);
-    if (typeof result?.scope_id !== 'string' || !result.scope_id || (scopeId && result.scope_id !== scopeId)) throw changed();
-    scopeId = result.scope_id;
-    return result;
-  };
-  return {
-    search: (query:string, submitted?:MemorySemantic) => post<MemoryResults>('search',{
-      query, limit:30,
-      query_consent: query.trim() && submitted?.enabled && submitted.consent_id ? submitted.consent_id : undefined,
-    }),
-    sync: (command:SyncCommand) => post<MemorySync>('sync', {command}),
-    semanticStatus: () => post<{semantic:MemorySemantic}>('semantic_status'),
-    team: async (request:TeamRequest, binding:TeamBinding | null) =>
-      checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)}, 90_000)),
-    read: (id:string) => post<{note:MemoryNote}>('read',{id}),
-    history: (id:string) => post<MemoryHistory>('history',{id}),
-    save: (note:ReturnType<typeof memoryCorrection>) => post<{note:MemoryNote}>('save',{note}),
-    forget: (note:MemoryNote) => post<{deleted:true}>('forget',{id:note.id,expected_revision:note.revision,confirm:true}),
-    pause: (paused:boolean) => post<{paused:boolean; semantic?:MemorySemantic}>('pause',{paused}),
-    preview: (markdown:string) => post<MemoryPreview>('preview',{markdown}),
-    import: (markdown:string,digest:string,selected:string[]) => post<MemoryImported>('import',{markdown,digest,selected}),
-    undo: (batch:string) => post<{undone:true}>('undo_import',{batch}),
-    export: () => post<{markdown:string}>('export'),
-  };
 }
 
 export type MemoryLayerId = 'pessoal' | 'conhecimento';
@@ -388,8 +343,6 @@ type PlacePost = <T>(action: string, params?: object, timeoutMs?: number) => Pro
 function placeApi(post: PlacePost) {
   return {
     list: (query: MemoryListQuery = {}) => post<MemoryPlaceList>('list', query),
-    search: (query: string, limit?: number) =>
-      post<{ notes: MemoryPlaceNote[]; search_mode: 'text' | 'identifier'; paused?: boolean }>('search', { query, limit }),
     read: (id: string) => post<MemoryPlaceRead>('read', { id }),
     history: (id: string) => post<MemoryHistory>('history', { id }),
     /** `topic`: tema da nota nova do Conhecimento (`rust`, `kubectl`). */
@@ -521,3 +474,56 @@ function activityParts(item: MemoryActivityItem): { lead: string; rest: string }
     case 'owner_forgot': return { lead: m.mobile_memory_act_owner_forgot(), rest: quoted };
   }
 }
+
+/** Hábitos aprendidos com o que o dono pede: `GET` e `POST /api/memory/habits`, só do dono. */
+export type MemoryHabitsEngine = { kind: 'openrouter'; model: string } | { kind: 'claude' } | { kind: 'writer' };
+export interface MemoryHabit {
+  /** Id do projeto, ou `global`. */
+  place: string;
+  /** `null` = vale em todos os projetos. */
+  project: string | null;
+  id: string;
+  trigger: string;
+  text: string;
+  state: 'watching' | 'active';
+  /** De 0 a 1. */
+  confidence: number;
+  /** Conversas em que o dono disse. */
+  sessions: number;
+  quote: string | null;
+  /** Segundos Unix. */
+  last_seen: number;
+  /** Aberturas de conversa que o receberam. */
+  delivered: number;
+  other_projects: number;
+}
+export interface MemoryHabits {
+  enabled: boolean;
+  engine: MemoryHabitsEngine;
+  default_model: string;
+  /** `null` = sem limite. */
+  month_cap_usd: number | null;
+  month_usd: number;
+  capped: boolean;
+  openrouter_available: boolean;
+  claude_available: boolean;
+  writer_available: boolean;
+  last_at: number | null;
+  problem: 'provider' | 'reply' | null;
+  habits: MemoryHabit[];
+  groups: { place: string; project: string | null; ids: string[] }[];
+}
+type HabitRef = Pick<MemoryHabit, 'place' | 'id'>;
+export type MemoryHabitsAction =
+  /** `month_cap_usd: 0` = sem limite. */
+  | { action: 'configure'; enabled?: boolean; engine?: MemoryHabitsEngine; month_cap_usd?: number }
+  | ({ action: 'edit'; trigger: string; text: string } & HabitRef)
+  | ({ action: 'approve' | 'everywhere' | 'delete' } & HabitRef);
+
+export const memoryHabits = (server: Server) => apiFetchForServer<MemoryHabits>(server, '/api/memory/habits');
+export const memoryHabitsAct = (server: Server, action: MemoryHabitsAction) =>
+  apiFetchForServer<MemoryHabits>(server, '/api/memory/habits', ownerJson(action));
+export const memoryHabitSkillDraft = (server: Server, place: string, ids: string[]) =>
+  apiFetchForServer<{ name: string; content: string }>(server, '/api/memory/habits', ownerJson({ action: 'skill_draft', place, ids }));
+export const memoryHabitSkillSave = (server: Server, skill: { place: string; ids: string[]; name: string; content: string }) =>
+  apiFetchForServer<{ path: string }>(server, '/api/memory/habits', ownerJson({ action: 'skill_save', ...skill }));

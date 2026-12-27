@@ -23,10 +23,11 @@ function put(id: string, patch: ServerModels) {
   useAgentModelsStore.setState((s) => ({ byServer: { ...s.byServer, [id]: { ...s.byServer[id], ...patch } } }));
 }
 
-export async function ensureAgentModels(server: Server): Promise<void> {
+/** `force`: o "Tentar de novo" da pessoa não espera o prazo da última leitura. */
+export async function ensureAgentModels(server: Server, force = false): Promise<void> {
   const held = useAgentModelsStore.getState().byServer[server.id];
   const whole = !held?.error && !held?.data?.loading.length;
-  if (held?.busy || (held?.readAt !== undefined && Date.now() - held.readAt < (whole ? FRESH_MS : RETRY_MS))) return;
+  if (held?.busy || (!force && held?.readAt !== undefined && Date.now() - held.readAt < (whole ? FRESH_MS : RETRY_MS))) return;
   put(server.id, { busy: true });
   try {
     let data = await getAgentModels(server);

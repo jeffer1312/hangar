@@ -156,7 +156,6 @@ export default function SearchScreen() {
     }, 250);
     return () => { attempt.alive = false; clearTimeout(timer); };
     // A identidade da máquina importa; a publicação SSE da lista não dispara busca.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
   const askHistory = () => {
     const attempt = attemptRef.current;

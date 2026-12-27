@@ -2,7 +2,7 @@
 #![cfg(unix)]
 use std::sync::Arc;
 use axum::{body::{Body,to_bytes},extract::ConnectInfo,http::Request};
-use hangar_server::{config::Config,routes::AppState,runtime::{gateway::RuntimeRegistry,protocol::{RuntimeTarget,CanoBinding}}};
+use hangar_server::runtime::{gateway::RuntimeRegistry,protocol::{RuntimeTarget,CanoBinding}};
 use serde_json::{Value,json};
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
 use tower::ServiceExt;
@@ -11,8 +11,7 @@ use tower::ServiceExt;
 async fn ticket_group_is_projected_from_real_sidecars_and_members_can_report() {
     use hangar_server::groups::{service::{GroupService,JoinOwned},store::PairDir,orq::OrqVault};
     let temp=tempfile::tempdir().unwrap();
-    let cfg=Config {listen:"127.0.0.1:0".parse().unwrap(),internal_secret:"test".into(),auth_token:"owner-ticket".into(),log_path:None,trusted:hangar_server::auth::TrustedHosts::parse("127.0.0.1")};
-    let mut state=AppState::new(cfg);
+    let mut state=crate::common::test_state("127.0.0.1:0".parse().unwrap(), "test", "owner-ticket");
     state.hangar_dir=temp.path().join(".hangar");
     state.origins_home=temp.path().to_owned();
     state.mission=Arc::new(hangar_mission::Store::new(temp.path().join("mission")));
@@ -77,9 +76,7 @@ async fn board_action_uses_the_bound_runtime_input_and_reports_an_uncertain_ack(
         binding:CanoBinding {pid:42,escuta:format!("tcp:{address}"),token:"secret-test".into(),versao:2},
         lease_path:temp.path().join("session.lock"),state_path:temp.path().join("state.json"),projection_dir:temp.path().join("projection"),
         transcript:temp.path().join("history.jsonl"),created:0.0}).await.unwrap();
-    let cfg=Config {listen:"127.0.0.1:0".parse().unwrap(),internal_secret:"secret-test".into(),auth_token:"owner-ticket".into(),
-        log_path:None,trusted:hangar_server::auth::TrustedHosts::parse("127.0.0.1")};
-    let mut state=AppState::new(cfg);
+    let mut state=crate::common::test_state("127.0.0.1:0".parse().unwrap(), "secret-test", "owner-ticket");
     state.hangar_dir=temp.path().join(".hangar");state.origins_home=temp.path().to_owned();
     state.diag=state.diag.with_diary(Some(temp.path().join("diary")));
     state.mission=Arc::new(hangar_mission::Store::new(temp.path().join("mission")));

@@ -97,13 +97,10 @@ pub struct CreateWebhook {
     pub target_path: String,
     #[serde(default = "default_scope")]
     pub scope: WebhookScope,
-    #[serde(default)]
     pub session_name: Option<String>,
     #[serde(default)]
     pub allowed_methods: Vec<String>,
-    #[serde(default)]
     pub rate_limit_per_min: Option<u32>,
-    #[serde(default)]
     pub max_body_bytes: Option<usize>,
     #[serde(default)]
     pub allowed_ips: Vec<String>,
@@ -125,21 +122,14 @@ where
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateWebhook {
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub port: Option<u16>,
-    #[serde(default)]
     pub target_path: Option<String>,
-    #[serde(default)]
     pub paused: Option<bool>,
-    #[serde(default)]
     pub allowed_methods: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub rate_limit_per_min: Option<Option<u32>>,
-    #[serde(default)]
     pub max_body_bytes: Option<usize>,
-    #[serde(default)]
     pub allowed_ips: Option<Vec<String>>,
 }
 

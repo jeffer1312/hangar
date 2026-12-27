@@ -19,7 +19,8 @@ Hoje, com o chat aberto, o Python gasta **1,261 ms** de CPU por captura, mais 0,
 rodada no total. A rodada do `Monitor` custa 0,19 ms com o tmux incluído, sem HTTP e sem o
 Python.
 
-Método: `crates/hangar-server/tests/state_monitor_round.rs` (`--ignored`, à mão), tmux isolado
+Método: `crates/hangar-server/tests/state_monitor_round.rs` (`--ignored`, à mão; saiu do
+repositório, fica no histórico do Git), tmux isolado
 `-L` com `-f /dev/null`, pane 100×40 com 180 linhas e spinner parado (o mesmo pane sintético da
 medida do Python), captura `-S -200` pelo `TerminalPool` (cliente `-C`, sem processo novo por
 rodada). 20 rodadas de aquecimento, 4 lotes de 3000 rodadas seguidas, sem espera entre elas. CPU

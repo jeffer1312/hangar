@@ -185,10 +185,6 @@ pub struct Tab {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Screen {
     #[serde(skip)]
-    pub rows: usize,
-    #[serde(skip)]
-    pub columns: usize,
-    #[serde(skip)]
     pub text: Vec<String>,
     pub prompt: Option<usize>,
     pub dialog: bool,
@@ -369,7 +365,7 @@ pub fn read_screen(ansi: &str, columns: usize, rows: usize, titles: &[String], a
     let close = find_close(&grid, columns, placement, boxed);
     let focus = find_focus(&grid, prompt, border, border_end, boxed, columns);
     let draft = find_draft(&grid, &text, prompt);
-    Screen { rows, columns, prompt, dialog: prompt.is_none(), survey, placement, border, boxed, tab_row, tabs, active, close,
+    Screen { prompt, dialog: prompt.is_none(), survey, placement, border, boxed, tab_row, tabs, active, close,
         body, band, band_state, collapsed_row, focus, draft, text }
 }
 

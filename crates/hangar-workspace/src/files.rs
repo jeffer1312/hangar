@@ -1157,27 +1157,40 @@ mod tests {
         assert!(gone.get("size").is_none());
     }
 
+    fn isolated_git(root: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} falhou em {}", root.display());
+    }
+
+    fn is_ignored(listed: &serde_json::Value, name: &str) -> bool {
+        listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("entrada ausente: {name:?}"))
+            .get("ignored")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
     #[test]
     fn list_marks_git_ignored_entries_and_preserves_tracked_ones() {
         let dir = tempfile::tempdir().unwrap();
         let root = crate::real(dir.path());
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         // O git do Windows recusa `NUL` como core.excludesFile; um arquivo vazio isola as regras globais em todo sistema.
         let outside = tempfile::tempdir().unwrap();
         let no_excludes = outside.path().join("excludes");
         std::fs::write(&no_excludes, "").unwrap();
         let no_excludes = no_excludes.to_str().unwrap();
-        let run_git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .env("GIT_CONFIG_GLOBAL", null)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?} falhou");
-        };
+        let run_git = |args: &[&str]| isolated_git(&root, args);
         run_git(&["init", "-q"]);
         run_git(&["config", "user.email", "test@example.com"]);
         run_git(&["config", "user.name", "Test"]);
@@ -1201,53 +1214,24 @@ mod tests {
 
         let listed = super::list(&root, None, false).unwrap();
         let entries = listed["entries"].as_array().unwrap();
-        let ignored_of = |name: &str| {
-            entries
-                .iter()
-                .find(|e| e["name"].as_str() == Some(name))
-                .unwrap_or_else(|| panic!("entrada ausente: {name}"))
-                .get("ignored")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        };
-        assert!(ignored_of("build"), "pasta ignorada deve vir marcada");
-        assert!(!ignored_of("forced"), "pasta ignorada com arquivo rastreado modificado não deve ser ocultada");
-        assert!(ignored_of("debug.log"), "arquivo ignorado deve vir marcado");
-        assert!(!ignored_of("keep.log"), "regra de negação não é ignorada");
-        assert!(!ignored_of("tracked.log"), "arquivo rastreado pelo git não é ignorado");
-        assert!(!ignored_of("src"), "pasta normal não é ignorada");
+        assert!(is_ignored(&listed, "build"), "pasta ignorada deve vir marcada");
+        assert!(!is_ignored(&listed, "forced"), "pasta ignorada com arquivo rastreado modificado não deve ser ocultada");
+        assert!(is_ignored(&listed, "debug.log"), "arquivo ignorado deve vir marcado");
+        assert!(!is_ignored(&listed, "keep.log"), "regra de negação não é ignorada");
+        assert!(!is_ignored(&listed, "tracked.log"), "arquivo rastreado pelo git não é ignorado");
+        assert!(!is_ignored(&listed, "src"), "pasta normal não é ignorada");
         // Contrato: entradas não ignoradas omitem a chave no JSON.
         assert!(entries.iter().find(|e| e["name"] == "src").unwrap().get("ignored").is_none());
 
         // Subpasta também marca os ignorados dela.
         let sub = super::list(&root, Some("src"), false).unwrap();
-        let sub_entries = sub["entries"].as_array().unwrap();
-        let sub_ignored = |name: &str| {
-            sub_entries
-                .iter()
-                .find(|e| e["name"].as_str() == Some(name))
-                .unwrap()
-                .get("ignored")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        };
-        assert!(sub_ignored("sub.log"));
-        assert!(!sub_ignored("main.rs"));
+        assert!(is_ignored(&sub, "sub.log"));
+        assert!(!is_ignored(&sub, "main.rs"));
 
         // Submódulo ou repositório aninhado usa o próprio worktree para marcar ignorados.
         let sub_repo = root.join("nested");
         std::fs::create_dir_all(&sub_repo).unwrap();
-        let run_sub = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&sub_repo)
-                .env("GIT_CONFIG_GLOBAL", null)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git nested {args:?} falhou");
-        };
+        let run_sub = |args: &[&str]| isolated_git(&sub_repo, args);
         run_sub(&["init", "-q"]);
         run_sub(&["config", "user.email", "test@example.com"]);
         run_sub(&["config", "user.name", "Test"]);
@@ -1256,18 +1240,8 @@ mod tests {
         std::fs::write(sub_repo.join("ok.rs"), b"fn f() {}\n").unwrap();
         std::fs::write(sub_repo.join("drop.tmp"), b"x\n").unwrap();
         let nested_list = super::list(&root, Some("nested"), false).unwrap();
-        let nested_entries = nested_list["entries"].as_array().unwrap();
-        let nested_ignored = |name: &str| {
-            nested_entries
-                .iter()
-                .find(|e| e["name"].as_str() == Some(name))
-                .unwrap()
-                .get("ignored")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        };
-        assert!(nested_ignored("drop.tmp"), "ignorado em submódulo/repo aninhado deve vir marcado");
-        assert!(!nested_ignored("ok.rs"));
+        assert!(is_ignored(&nested_list, "drop.tmp"), "ignorado em submódulo/repo aninhado deve vir marcado");
+        assert!(!is_ignored(&nested_list, "ok.rs"));
 
         // Fora de repositório git nenhuma entrada é marcada como ignorada.
         let plain = tempfile::tempdir().unwrap();
@@ -1281,17 +1255,7 @@ mod tests {
     fn list_preserves_cr_in_nul_delimited_check_ignore_output() {
         let dir = tempfile::tempdir().unwrap();
         let root = crate::real(dir.path());
-        let run_git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?} falhou");
-        };
+        let run_git = |args: &[&str]| isolated_git(&root, args);
         run_git(&["init", "-q"]);
         run_git(&["config", "user.email", "test@example.com"]);
         run_git(&["config", "user.name", "Test"]);
@@ -1305,17 +1269,7 @@ mod tests {
         std::fs::write(root.join("same\r.log"), b"ignored\n").unwrap();
 
         let listed = super::list(&root, None, false).unwrap();
-        let entries = listed["entries"].as_array().unwrap();
-        let ignored_of = |name: &str| {
-            entries
-                .iter()
-                .find(|e| e["name"].as_str() == Some(name))
-                .unwrap_or_else(|| panic!("entrada ausente: {name:?}"))
-                .get("ignored")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        };
-        assert!(!ignored_of("same\n.log"), "arquivo rastreado com \\n não pode ser marcado como ignorado");
-        assert!(ignored_of("same\r.log"), "arquivo ignorado com \\r deve ser marcado");
+        assert!(!is_ignored(&listed, "same\n.log"), "arquivo rastreado com \\n não pode ser marcado como ignorado");
+        assert!(is_ignored(&listed, "same\r.log"), "arquivo ignorado com \\r deve ser marcado");
     }
 }

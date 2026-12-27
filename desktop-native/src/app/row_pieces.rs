@@ -24,7 +24,10 @@ impl Parts {
         for (kind, element) in &mut self.0 {
             if matches!(kind, ItemKind::Name | ItemKind::Summary) || view.find(*kind).is_none_or(|(at, _)| at != slot) { continue; }
             let inner = std::mem::replace(element, Empty.into_any_element());
-            *element = div().min_w_0().flex_shrink_1().overflow_hidden().flex().items_center().child(inner).into_any_element();
+            let mut yielding = div().min_w_0().overflow_hidden().flex().items_center().child(inner);
+            // A conta continua legível pela cor do ponto: encolhe antes da hora e do agendamento, que cortados mentem.
+            yielding.style().flex_shrink = Some(if *kind == ItemKind::Account { 100. } else { 1. });
+            *element = yielding.into_any_element();
         }
     }
 
@@ -106,7 +109,7 @@ pub(super) fn label(id: SharedString, icon: IconName, text: String, look: row_la
         IconOnly => div().id(id).flex_shrink_0().flex().child(chrome::small_icon(icon, size, tint))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)).into_any_element(),
         NameOnly => div().min_w_0().truncate().child(text).into_any_element(),
-        IconAndName => div().min_w_0().flex().items_center().gap(px(3.))
+        IconAndName => div().min_w_0().flex().items_center().gap(px(4.))
             .child(chrome::small_icon(icon, size, tint)).child(div().min_w_0().truncate().child(text)).into_any_element(),
     }
 }
@@ -131,15 +134,26 @@ fn scheduled_label(name: &str, time: Option<&str>) -> String {
     }
 }
 
-/// O selo de agendamento da linha e da aba: relógio e a próxima hora, no visual do selo "Adormecida".
-pub(crate) fn scheduled_badge(id: String, mark: &api::dto::ScheduledMark) -> Stateful<Div> {
+/// O agendamento da sessão: relógio e a próxima hora, soltos como na linha da lista.
+pub(crate) fn scheduled_mark(id: String, mark: &api::dto::ScheduledMark, icon: f32) -> Stateful<Div> {
     let time = scheduled_time(mark.next_run_at.as_deref(), &chrono::Local::now());
     let (name, tip_time) = (mark.name.clone(), time.clone());
-    div().id(SharedString::from(id)).flex_shrink_0().flex().items_center().gap(px(3.)).px(px(5.)).py(px(1.)).rounded(px(6.))
-        .bg(theme::raised()).border_1().border_color(theme::border()).text_size(px(10.)).text_color(theme::muted())
-        .child(chrome::small_icon(IconName::Clock, 10., theme::muted())).children(time)
+    div().id(SharedString::from(id)).flex_shrink_0().flex().items_center().gap(px(4.))
+        .child(chrome::small_icon(IconName::Clock, icon, theme::faint())).children(time)
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(scheduled_label(&name, tip_time.as_deref())).build(window, cx))
 }
+
+/// O mesmo em selo, no visual do "Adormecida": a aba, a bandeja e a busca.
+pub(super) fn scheduled_badge(id: String, mark: &api::dto::ScheduledMark) -> Stateful<Div> {
+    scheduled_mark(id, mark, 10.).gap(px(3.)).px(px(5.)).py(px(1.)).rounded(px(6.))
+        .bg(theme::raised()).border_1().border_color(theme::border()).text_size(px(10.)).text_color(theme::muted())
+}
+
+pub(super) fn questions_text(n: u32) -> String {
+    if n == 1 { tr("row_layout_question_one") } else { tr("row_layout_questions_n").replace("{n}", &n.to_string()) }
+}
+
+pub(super) fn count_of(n: u32, total: u32) -> String { tr("row_layout_count").replace("{n}", &n.to_string()).replace("{total}", &total.to_string()) }
 
 /// Se a sessão tem o dado da peça: o editor avisa quando nenhuma aberta tem.
 pub(super) fn has_data(kind: ItemKind, s: &SessionInfo, multi: bool) -> bool {
@@ -253,8 +267,15 @@ pub(super) fn tag_pill(label: String, color: Hsla, max_w: f32) -> Div {
 
 /// Fundo de quem aguarda resposta com "Destacar quem aguarda resposta"; a aberta fica com o fundo de selecionada.
 pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
-    (on && !selected && session.shown_state() == "awaiting_input").then(|| theme::ask_highlight().opacity(0.14))
+    asks(on, session, selected).then(|| theme::ask_highlight().opacity(0.14))
 }
+
+/// O mesmo na linha da lista, na cor da pergunta que ela mostra.
+pub(super) fn row_ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
+    asks(on, session, selected).then(|| theme::waiting().opacity(0.12))
+}
+
+fn asks(on: bool, session: &SessionInfo, selected: bool) -> bool { on && !selected && session.shown_state() == "awaiting_input" }
 
 pub(super) fn small(text: String, color: Hsla) -> Div { div().flex_shrink_0().text_size(px(10.5)).text_color(color).child(text) }
 
@@ -306,19 +327,21 @@ impl Hangar {
         let wanted = [ItemKind::Model, ItemKind::Plan, ItemKind::Loop, ItemKind::Limit, ItemKind::Dirty, ItemKind::WorkingTime, ItemKind::Waiting,
             ItemKind::Children, ItemKind::Ports, ItemKind::Cost, ItemKind::Queue];
         if !wanted.into_iter().any(shown) { return; }
+        // Na aba as peças têm tamanho e cor próprios; na lista seguem os da linha.
+        let tab = view.slots.iter().any(|(slot, _)| *slot == Slot::Main);
+        let part = |text: String, color: Hsla| if tab { small(text, color) } else { div().flex_shrink_0().child(text) };
+        let (size, width, height, weight) = if tab { (10.5, AGO_WIDTH, 14., FontWeight::MEDIUM) } else { (12.5, AGO_WIDTH + 12., 18., FontWeight::NORMAL) };
         let status = (shown(ItemKind::Model) || shown(ItemKind::Cost)).then(|| crate::status::parse(session.status_line.as_deref(), Some(session))).flatten();
         let model = status.as_ref().and_then(|s| s.model.clone()).or_else(|| session.model.clone());
         parts.put(ItemKind::Model, model.map(|m| {
             let effort = status.as_ref().and_then(|s| s.effort.clone());
-            small(effort.map_or_else(|| m.clone(), |e| format!("{m} · {e}")), theme::muted())
+            part(effort.map_or_else(|| m.clone(), |e| format!("{m} {e}")), theme::muted())
         }));
-        parts.put(ItemKind::Plan, session.plan_total.filter(|t| *t > 0).map(|total| div().flex_shrink_0().flex().items_center().gap(px(3.))
-            .child(chrome::small_icon(IconName::ListChecks, 11., theme::faint()))
-            .child(small(format!("{}/{total}", session.plan_done.unwrap_or(0)), theme::muted()))));
-        parts.put(ItemKind::Loop, session.loop_iter.map(|n| small(match session.loop_max { Some(max) => format!("↻ {n}/{max}"), None => format!("↻ {n}") }, theme::accent())));
-        parts.put(ItemKind::Limit, (session.limited == Some(true)).then(|| small(session.limit_reset.clone()
-            .map_or_else(|| tr("side_limited"), |r| tr("side_limited_until").replace("{reset}", &r)), theme::limited())));
-        parts.put(ItemKind::Dirty, session.git_dirty.filter(|n| *n > 0).map(|n| small(format!("● {n}"), theme::warning())));
+        parts.put(ItemKind::Plan, session.plan_total.filter(|t| *t > 0).map(|total| part(count_of(session.plan_done.unwrap_or(0), total), theme::muted())));
+        parts.put(ItemKind::Loop, session.loop_iter.map(|n| part(session.loop_max.map_or_else(|| format!("↻ {n}"), |max| count_of(n, max)), theme::accent())));
+        parts.put(ItemKind::Limit, (session.limited == Some(true)).then(|| part(session.limit_reset.clone()
+            .map_or_else(|| tr("side_limited"), |r| tr("row_layout_limit_back").replace("{reset}", &r)), theme::limited())));
+        parts.put(ItemKind::Dirty, session.git_dirty.filter(|n| *n > 0).map(|n| part(tr("row_layout_dirty_n").replace("{n}", &n.to_string()), theme::warning())));
         let working = session.state == "working" && session.limited != Some(true);
         let waiting = session.waits_for_user();
         let timed = (shown(ItemKind::WorkingTime) || shown(ItemKind::Waiting)) && (working || waiting);
@@ -326,17 +349,18 @@ impl Hangar {
         if !timed { self.sidebar.state_since.borrow_mut().remove(&target.id()); }
         let since = timed.then(|| self.state_since(target, if working { "working" } else { "waiting" }));
         // O tempo é pintado fora da área guardada: a caixa reserva a largura dele.
-        parts.put(ItemKind::WorkingTime, since.filter(|_| working).map(|at| div().w(px(AGO_WIDTH)).flex_shrink_0().h(px(14.))
-            .child(self.ago_slot(panes::Area::Nav, format!("row-working-{key}"), at, None, chrome::ElapsedLook::Ago { size: 10.5, color: theme::faint() }))));
-        parts.put(ItemKind::Waiting, since.filter(|_| waiting && !working).map(|at| div().flex_shrink_0().flex().items_center().gap(px(3.)).text_color(theme::waiting())
-            .child(small("?".into(), theme::waiting())).child(div().w(px(AGO_WIDTH)).h(px(14.))
-            .child(self.ago_slot(panes::Area::Nav, format!("row-waiting-{key}"), at, None, chrome::ElapsedLook::Ago { size: 10.5, color: theme::waiting() })))));
+        let elapsed = |id: String, at, prefix: &str, color: Hsla| div().flex_shrink_0().flex().items_center().gap(px(3.)).child(part(tr(prefix), color))
+            .child(div().w(px(width)).h(px(height)).flex_shrink_0()
+                .child(self.ago_slot(panes::Area::Nav, id, at, None, chrome::ElapsedLook::Ago { size, color, weight })));
+        parts.put(ItemKind::WorkingTime, since.filter(|_| working).map(|at| elapsed(format!("row-working-{key}"), at, "row_layout_working_since", theme::faint())));
+        parts.put(ItemKind::Waiting, since.filter(|_| waiting && !working)
+            .map(|at| elapsed(format!("row-waiting-{key}"), at, "row_layout_waiting_since", if tab { theme::waiting() } else { theme::faint() })));
         let kids = if shown(ItemKind::Children) { self.sessions_of(&target.server).iter().filter(|s| s.linked_by.as_deref() == Some(target.name.as_str())).count() } else { 0 };
-        parts.put(ItemKind::Children, (kids > 0).then(|| small(tr("row_layout_children_n").replace("{n}", &kids.to_string()), theme::muted())));
+        parts.put(ItemKind::Children, (kids > 0).then(|| part(tr("row_layout_children_n").replace("{n}", &kids.to_string()), theme::muted())));
         let ports: Vec<String> = session.ports.iter().take(2).map(|p| format!(":{}", p.port)).collect();
-        parts.put(ItemKind::Ports, (!ports.is_empty()).then(|| small(ports.join(" "), theme::accent())));
-        parts.put(ItemKind::Queue, (session.queue_waiting > 0).then(|| small(format!("⏳ {}", session.queue_waiting), theme::muted())));
-        parts.put(ItemKind::Cost, status.and_then(|s| s.cost_usd).filter(|c| *c > 0.).map(|usd| small(self.money(usd), theme::muted())));
+        parts.put(ItemKind::Ports, (!ports.is_empty()).then(|| part(ports.join(" "), theme::accent())));
+        parts.put(ItemKind::Queue, (session.queue_waiting > 0).then(|| part(tr("row_layout_queue_n").replace("{n}", &session.queue_waiting.to_string()), theme::muted())));
+        parts.put(ItemKind::Cost, status.and_then(|s| s.cost_usd).filter(|c| *c > 0.).map(|usd| part(self.money(usd), theme::muted())));
     }
 
     /// A mudança do editor que ainda brilha; fora do editor nada pisca.

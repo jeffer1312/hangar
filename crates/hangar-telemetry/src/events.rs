@@ -49,13 +49,8 @@ named_enum!(Event {
     McpTool => "mcp_tool",
     VoiceCall => "voice_call",
     Dictation => "dictation",
-    ProblemShown => "problem_shown",
-    ProblemHidden => "problem_hidden",
     SessionOpenFailed => "session_open_failed",
     SendFailed => "send_failed",
-    SessionFallen => "session_fallen",
-    ServerExit => "server_exit",
-    LimitSwitch => "limit_switch",
     ClientFatal => "client_fatal",
     UpdateFinished => "update_finished",
     UpdateStep => "update_step",
@@ -255,16 +250,16 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "archive", "assistant", "assistant-start", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.assistant", "config.attachments", "config.atualizacoes",
     "config.bench", "config.beta", "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.group", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
-    "config.memoria-calls", "config.memoria-folders", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
+    "config.memoria-calls", "config.memoria-folders", "config.memoria-habits", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
     "config.memoria.ajustes", "config.memoria.gasto", "config.memoria.projetos", "config.memoria.sonho", "config.notifications",
-    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
+    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins", "config.project-folders",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.webhooks", "config.whatsapp",
-    "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "home", "importar", "login",
+    "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "help", "home", "importar", "install", "login",
     "night", "night-history", "night-list", "night-report", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
-    "s.terminal", "s.work-review", "search", "search-point", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
+    "s.terminal", "s.work-review", "search", "search-point", "share-to", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
 ];
 
 /// A tela do celular pela rota que o app grava na queda (`/s/[server]/[name]/activity` → `s.activity`).
@@ -480,10 +475,6 @@ pub const PERMISSIONS: &[&str] = &[
     "default", "accept_edits", "plan", "bypass_permissions", "dont_ask", "auto", "manual", "yolo", "full_access",
     "ask_for_approval", "approve_for_me", "workspace_write", "read_only", "unavailable",
 ];
-/// Duração da resposta além das faixas de tempo, que param em 30 s.
-pub const TURN_LENGTHS: &[&str] = &["lt30s", "lt1m", "lt2m", "lt5m", "lt10m", "lt30m", "lt1h", "ge1h"];
-pub const TOKEN_KINDS: &[&str] = &["input", "cache_read", "cache_write", "output", "reasoning"];
-pub const TOKEN_BANDS: &[&str] = &["0", "lt1k", "lt10k", "lt100k", "lt1m", "lt10m", "ge10m", "unavailable"];
 const FLAGS: &[&str] = &["true", "false", "unavailable"];
 
 dim_enum!(
@@ -518,6 +509,7 @@ pub fn permission(value: Option<&str>) -> Code {
 
 pub fn flag(value: Option<bool>) -> Code { Code::known(value.map_or("unavailable", |on| if on { "true" } else { "false" }), FLAGS) }
 
+/// Duração da resposta além das faixas de tempo, que param em 30 s.
 pub fn turn_length(took: std::time::Duration) -> Code {
     Code::fixed(match took.as_secs() {
         0..30 => "lt30s", 30..60 => "lt1m", 60..120 => "lt2m", 120..300 => "lt5m", 300..600 => "lt10m", 600..1800 => "lt30m",
@@ -730,6 +722,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_list_folder", ROW_SIDEBAR_SLOTS),
     ("row_list_branch", ROW_SIDEBAR_SLOTS),
     // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
+    ("row_sidebar_waiting_group_on_top", ON_OFF),
     ("row_sidebar_group_colors", ON_OFF),
     ("row_sidebar_machine_remote_only", ON_OFF),
     ("row_sidebar_group_rows_trim", ON_OFF),
@@ -739,6 +732,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_row_compact", ON_OFF),
     ("row_sidebar_collapse_all", ON_OFF),
     ("row_sidebar_current_tool", ON_OFF),
+    ("row_conversations_waiting_group_on_top", ON_OFF),
     ("row_conversations_group_colors", ON_OFF),
     ("row_conversations_machine_remote_only", ON_OFF),
     ("row_conversations_group_rows_trim", ON_OFF),
@@ -754,6 +748,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_current_tool", ON_OFF),
     ("row_tabs_hide_child_tags", ON_OFF),
     ("row_tabs_hide_child_count", ON_OFF),
+    ("list_waiting_group_on_top", ON_OFF),
     ("list_group_colors", ON_OFF),
     ("list_machine_remote_only", ON_OFF),
     ("list_group_rows_trim", ON_OFF),
@@ -811,7 +806,6 @@ pub const FEATURE_ROUTES: &[(&str, &str, &str)] = &[
     ("PUT", "/api/sessions/{name}/hidden", "session.hide"),
     ("POST", "/api/sessions/{name}/shell", "session.shell"),
     ("POST", "/api/sessions/{name}/open-editor", "session.open_editor"),
-    ("POST", "/api/sessions/{name}/open-terminal", "session.open_terminal"),
     ("GET", "/api/sessions/{name}/navegador", "session.browser"),
     ("POST", "/api/sessions/{name}/loop", "session.loop"),
     ("PUT", "/api/sessions/{name}/then", "session.then"),
@@ -885,19 +879,6 @@ const OS_NAMES: &[&str] = &[
 ];
 const MUXES: &[&str] = &["tmux", "psmux", "none"];
 const PRESENCE: &[&str] = &["present", "missing"];
-/// Tipos de `io::ErrorKind` que distinguem a causa sem texto: os nomes de `IO_CAUSES` e `other`.
-pub const IO_KINDS: &[&str] = &[
-    "not_found", "permission_denied", "connection_refused", "connection_reset", "host_unreachable",
-    "network_unreachable", "connection_aborted", "not_connected", "addr_in_use", "addr_not_available", "network_down",
-    "broken_pipe", "already_exists", "would_block", "not_a_directory", "is_a_directory", "directory_not_empty",
-    "read_only_filesystem", "stale_network_file_handle", "invalid_input", "invalid_data", "timed_out", "write_zero",
-    "storage_full", "not_seekable", "quota_exceeded", "file_too_large", "resource_busy", "executable_file_busy",
-    "deadlock", "crosses_devices", "too_many_links", "invalid_filename", "argument_list_too_long", "interrupted",
-    "unsupported", "unexpected_eof", "out_of_memory", "other",
-];
-
-/// `io::ErrorKind` no nome fechado.
-pub fn io_kind(kind: std::io::ErrorKind) -> Code { io_cause(kind) }
 
 /// Como o valor de uma chave do ambiente ou do retrato é conferido.
 #[derive(Clone, Copy, Debug)]
@@ -907,7 +888,7 @@ pub enum Kind {
     Number,
     /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
-    /// Quadro da queda nativa do iPhone, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
+    /// Quadro da queda nativa do iPhone ou do servidor travado, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
     Frame,
 }
 
@@ -952,7 +933,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("login_left", Kind::List(VALIDITY)),
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
-    ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
+    ("panic_at", Kind::Site),
     ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "sigbus", "sigtrap", "signal_other", "none"])),
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
     ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
@@ -1086,6 +1067,8 @@ pub const HEALTH: &[Health] = &[
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
             "serve_failed", "panic", "os_reboot", "launcher_gone", "launch_wait_failed", "none"] },
+    Health { code: "server_stalled", event: "health.server_stalled", description: "O servidor do Hangar parou de responder ao sistema.",
+        causes: &["thread_running", "thread_disk", "all_waiting", "threads_unread"] },
     Health { code: "erro_criacao_sessao", event: "health.session_open", description: "A sessão pedida não pôde ser criada.",
         causes: &["name_invalid", "headless_provider_unsupported", "headless_read_only", "omp_profile_invalid",
             "permission_mode_invalid", "fast_unsupported", "ultrafast_refused", "branch_name_missing", "root_not_allowed",
@@ -1148,13 +1131,16 @@ pub const CLIENT_CODES: &[&str] = &[
     "pending_corrupt", "save_failed", "state_missing",
     "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
     "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
-    "ack_mismatch", "record_invalid", "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
+    "ack_mismatch", "record_invalid", "organized_not_stored", "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
     "session_hold_failed", "session_hold_not_playing",
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
     "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
+    "expo_push_register_failed", "main_machine_failed",
+    "leftover_unreadable", "stored_files_not_relocated", "renamed_draft_unread", "ownerless_audio_unread", "pending_audio_missing",
+    "pending_audio_unreadable", "pending_unreadable", "pending_not_stored", "local_copy_failed", "local_copy_not_removed", "retry_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
@@ -1162,7 +1148,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "night", "orientation", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "main_machine", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 
@@ -1198,6 +1184,7 @@ pub const WARN_CAUSES: &[&str] = &[
     "no_runtime_entry", "unbound_duplicate_name", "unbound_terminal_stale", "unbound_conversation_empty",
     "unbound_live_missing", "unbound_live_error", "unbound_binding_missing", "unbound_binding_key",
     "unbound_binding_generation", "conversation_mismatch", "life_mismatch", "live_binding_changed",
+    "billing", "auth", "parameter_refused", "model_not_found", "prompt_too_long", "request_invalid",
     "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410", "http_413",
     "http_422", "http_429", "http_4xx", "http_500", "http_501", "http_502", "http_503", "http_504", "http_5xx",
     "other",
@@ -1265,8 +1252,6 @@ mod tests {
         assert_eq!(http_cause(418).map(Code::as_str), Some("http_4xx"));
         assert_eq!(http_cause(599).map(Code::as_str), Some("http_5xx"));
         assert_eq!(http_cause(200), None);
-        let names: Vec<&str> = IO_CAUSES.iter().map(|(_, cause)| *cause).chain(["other"]).collect();
-        assert_eq!(names, IO_KINDS, "a dimensão `io` e o motivo do aviso usam a mesma tabela");
         for (kind, cause) in IO_CAUSES {
             assert!(WARN_CAUSES.contains(cause), "{cause}");
             assert_eq!(io_cause_named(&format!("{kind:?}")).map(Code::as_str), Some(*cause));
@@ -1321,7 +1306,6 @@ mod tests {
         assert_eq!(load_band(6.0, 4).map(Code::as_str), Some("lt2"));
         assert_eq!(cpus_band(12).as_str(), "9-16");
         assert_eq!(ram_band(31 << 30).as_str(), "16-32g");
-        assert_eq!(io_kind(std::io::ErrorKind::TimedOut).as_str(), "timed_out");
         assert_eq!(swap_band(0, 0).as_str(), "none");
         assert_eq!(swap_band(5, 100).as_str(), "lt10");
         assert_eq!(swap_band(95, 100).as_str(), "ge90");
@@ -1534,7 +1518,7 @@ mod tests {
         names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS, PSMUX_MISMATCHES, BROWSER_VERBS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
-        names.extend([MODELS, TURN_EFFORTS, TIERS, PERMISSIONS, TURN_LENGTHS, TOKEN_KINDS, TOKEN_BANDS, FLAGS].concat());
+        names.extend([MODELS, TURN_EFFORTS, TIERS, PERMISSIONS, FLAGS].concat());
         names.extend(TurnOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(MemoryAction::ALL.iter().map(|v| v.as_str()));
         names.extend(MemoryResult::ALL.iter().map(|v| v.as_str()));

@@ -190,16 +190,9 @@ pub async fn drive_objective(rpc: &Rpc, incoming: &async_channel::Receiver<super
     call_text(&result.map_err(|e| rpc_text("o objetivo", e))?)
 }
 
-pub async fn list_tools(launch: Launch) -> Result<Vec<String>, String> {
-    let (rpc, _incoming) = session(&launch).await?;
-    let result = rpc.request("tools/list", json!({})).await.map_err(|e| rpc_text("tools/list", e))?;
-    Ok(result["tools"].as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::prelude::v1::test;
 
     fn home_with(name: &str, files: &[(&str, Value)]) -> PathBuf {
         let home = std::env::temp_dir().join(format!("hangar-computer-{name}-{}", std::process::id()));
@@ -268,13 +261,6 @@ mod tests {
         assert_eq!(launch.program, PathBuf::from("/usr/bin/uvx"));
         assert_eq!(get(&launch, "VIRTUAL_ENV"), Some(&OsString::new()), "vazio de propósito: não herda o venv do app");
         assert_eq!(launch.args, args.map(OsString::from).to_vec());
-    }
-
-    #[test]
-    fn no_python_paths_in_env() {
-        let home = home_with("nopython", &[active(json!({"command": "/opt/hcc/hangar-computer-control", "args": [], "env": {JEV_KEY: "k"}}))]);
-        let launch = launch_from(&home, false, no_env).unwrap();
-        assert!(get(&launch, "PYTHONPATH").is_none() && get(&launch, "VIRTUAL_ENV").is_none(), "{:?}", launch.env);
     }
 
     #[test]
@@ -413,16 +399,5 @@ mod tests {
         assert!(resolve_home(Some(PathBuf::new())).is_err(), "vazio viraria caminho relativo");
         let absolute = std::env::temp_dir();
         assert_eq!(resolve_home(Some(absolute.clone())), Ok(absolute));
-    }
-
-    /// Só leitura: `initialize` + `tools/list` no HCC registrado; nunca roda `objetivo`.
-    #[tokio::test]
-    #[ignore]
-    async fn hcc_dry_run_lists_tools() {
-        let mut launch = launch().unwrap_or_else(|e| panic!("{e}"));
-        launch.env.retain(|(k, _)| !k.starts_with("LLM_") && k != JEV_KEY);
-        let tools = list_tools(launch).await.unwrap();
-        assert!(tools.iter().any(|t| t == "objetivo"), "{tools:?}");
-        println!("hcc tools: {tools:?}");
     }
 }

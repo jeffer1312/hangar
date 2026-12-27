@@ -381,6 +381,7 @@ impl Hangar {
             Page::ResourceCatalog => self.load_resource_catalog(cx),
             Page::Orchestration => self.orchestration_opened(cx),
             Page::Scheduled => self.scheduled_opened(cx),
+            Page::ProjectFolders => self.project_folders_opened(cx),
             Page::Worktrees => self.worktree_settings_opened(cx),
             Page::Placement => self.placement_opened(cx),
             Page::Sessions => self.auto_hide_opened(cx),
@@ -395,7 +396,6 @@ impl Hangar {
             // As origens do terminal moram no Avançado do detalhe e usam o rascunho do servidor.
             Page::Servers => { self.machines_opened(cx); self.server_config_opened(page, cx); }
             Page::Windows => self.computer_opened(cx),
-            Page::Sync => self.sync_opened(cx),
             Page::Guests => self.guests_opened(cx),
             Page::Connect => self.connect_opened(cx),
             Page::Webhooks => self.webhooks_opened(cx),
@@ -841,6 +841,7 @@ impl Hangar {
         self.chat.invalidate();
         self.sync_rows(cx);
         self.list_state.remeasure();
+        self.retranslate_abouts(cx);
         cx.refresh_windows();
     }
 

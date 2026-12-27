@@ -141,7 +141,7 @@ function Models() {
       <RankRow index={index} mark={String(index + 1)} color={palette[index % palette.length]} highlight={index === 0 || !!filter.model?.includes(bucket.key)} name={bucket.key} value={cost(bucket, bucket.key)}
         meta={`${m.custos_col_entrada()}: ${compactNumber(bucket.input + bucket.cache_write + bucket.cache_read)} / ${compactNumber(bucket.input)}${bucket.cache_write === 0 && bucket.cache_read > 0 ? '*' : ''} · ${meta(bucket, sum, bucket.key)}`}
         fraction={(sort === 'tokens' ? rawTokens(bucket) : bucket.cost) / max} onPress={() => toggleFilter('model', bucket.key)} accessibilityHint={m.mobile_costs_who_hint()} />
-      {precoParcial(bucket.key, rates.has(bucket.key), report.sem_tarifa) && <Copy muted>{m.custos_preco_parcial()}</Copy>}
+      {precoParcial(bucket.key, bucket.cost > 0 || rates.has(bucket.key), report.sem_tarifa) && <Copy muted>{m.custos_preco_parcial()}</Copy>}
     </View>} />
     {buckets.some((bucket) => bucket.cache_write === 0 && bucket.cache_read > 0) && <Copy muted>{m.custos_sem_cache_escrito_ajuda()}</Copy>}
     <Copy muted>{m.custos_col_entrada_ajuda()}</Copy>

@@ -12,7 +12,7 @@ use tokio::sync::{Notify, mpsc};
 pub struct CallId(pub Value);
 pub enum Phase { Connecting, Live, Closed }
 #[derive(Debug, Clone)]
-pub enum VoiceFailure { Microphone, Speaker, AppServer, Realtime(String), Network, Timeout, Organizer, ModelSwitch, OwnFolder, AudioStopped, Closed,
+pub enum VoiceFailure { AppServer, Realtime(String), Network, Timeout, Organizer, ModelSwitch, OwnFolder, Closed,
     /// A conversa falada caiu sem a chamada acabar: espera uma oferta nova.
     AudioLost,
     /// Nenhuma oferta nova veio no prazo depois da queda do áudio: a chamada acabou.
@@ -114,12 +114,12 @@ fn backstage_input(text: &str) -> Backstage {
     Backstage::Heard(spoken_input(text).to_owned())
 }
 
-/// `cwd`: pasta da sessão na tela quando é desta máquina (o organizador lê o código dela); `target`: nome dessa sessão.
+/// `target`: nome da sessão na tela.
 /// `organizer`: modelo e esforço do organizador por modo; a chamada nasce no Direto. `tools`: o catálogo do dono, fixo desde o
-/// `thread/start` (a thread não aceita catálogo novo). `handoff_same_thread`: a passagem recomeça a conversa falada na mesma thread.
+/// `thread/start` (a thread não aceita catálogo novo).
 /// `voice_dir`: raiz da voz (`~/.hangar/voz` em produção), com a pasta própria do organizador e os planos.
-pub struct CallOptions { pub voice: Option<String>, pub context: String, pub cwd: Option<PathBuf>, pub target: String, pub organizer: ModeModels,
-    pub tools: Value, pub handoff_same_thread: bool, pub voice_dir: PathBuf,
+pub struct CallOptions { pub voice: Option<String>, pub context: String, pub target: String, pub organizer: ModeModels,
+    pub tools: Value, pub voice_dir: PathBuf,
     /// Quanto a chamada espera uma oferta nova depois que o áudio cai: o mesmo prazo do hub para o aparelho que sai.
     pub audio_grace: Duration,
     /// Quanto um comando do organizador pode rodar antes de o turno ser interrompido (`COMMAND_LIMIT` em produção).
@@ -333,7 +333,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     // O convite da primeira conversa lê arquivos da máquina, que o convidado não alcança.
     let (note, onboarding, voice_prefs) = memory_context(&memory_file, options.style, options.guest_root.is_none());
     log(format!("memory onboarding={onboarding} style={:?}", options.style));
-    let start = organizer_start(&config, &own, options.cwd.as_deref(), &options.context, &applied, options.tools.clone(), &note,
+    let start = organizer_start(&config, &own, None, &options.context, &applied, options.tools.clone(), &note,
         options.hangar_mcp.as_ref(), options.guest_root.as_deref());
     log(format!("organizer model={} effort={} tier={}", if applied.model.is_some() { "chosen" } else { "config" }, applied.effort,
         applied.tier.as_deref().unwrap_or("config")));
@@ -434,7 +434,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     let mut activity = Activity::Idle;
     let mut planner = Planner::new(options.voice_dir.join("planos"));
     let mut target = options.target.clone();
-    let mut target_cwd = options.cwd.clone();
+    let mut target_cwd: Option<PathBuf> = None;
     let mut pending_context: Option<String> = None;
     // Notas ao organizador que a troca de sessão não pode descartar (fala perdida na queda, resto de leitura cortada).
     let mut carry: Vec<String> = Vec::new();
@@ -1665,7 +1665,7 @@ mod tests {
     fn options(tools: Value) -> CallOptions {
         // Nunca o HOME real: a chamada cria a pasta própria e os planos aqui.
         let voice_dir = std::env::temp_dir().join(format!("hangar-voice-call-{}", std::process::id()));
-        CallOptions { voice: None, context: "ctx".into(), cwd: None, target: "hangar".into(), organizer: ModeModels::default(), tools, handoff_same_thread: true, voice_dir,
+        CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), organizer: ModeModels::default(), tools, voice_dir,
             audio_grace: Duration::from_secs(600), hangar_mcp: None, guest_root: None, command_limit: COMMAND_LIMIT, result_silence: Duration::from_millis(600),
             style: Default::default() }
     }
@@ -1708,12 +1708,7 @@ mod tests {
 
     #[tokio::test]
     async fn second_offer_restarts_realtime_on_the_same_thread() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, events) = live_call(options(json!([]))).await;
         voice.offer(2, "v=0 offer B".into(), "A sessão na tela agora é web.".into());
         // O fechamento da conversa anterior não encerra a chamada.
         push.send(json!({"method": "thread/realtime/closed", "params": {"threadId": "t1", "reason": "replaced"}})).unwrap();
@@ -1728,12 +1723,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn detached_call_survives_realtime_closed_and_resumes() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, events) = live_call(options(json!([]))).await;
         voice.detached();
         // Aparelho caído: a OpenAI fecha a conversa falada; a chamada continua esperando outro aparelho.
         push.send(json!({"method": "thread/realtime/closed", "params": {"threadId": "t1", "reason": "peer_gone"}})).unwrap();
@@ -1748,12 +1738,7 @@ mod tests {
 
     #[tokio::test]
     async fn offer_that_failed_without_answer_does_not_hold_the_next_one() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, events) = live_call(options(json!([]))).await;
         voice.offer(2, "v=0 no-answer".into(), "ctx".into());
         loop { let m = seen.recv().await.unwrap(); if m["method"] == "thread/realtime/start" && m["params"]["transport"]["sdp"] == "v=0 no-answer" { break; } }
         push.send(json!({"method": "thread/realtime/error", "params": {"threadId": "t1", "message": "ice failed"}})).unwrap();
@@ -1774,12 +1759,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn speech_while_detached_waits_for_the_next_device() {
-        let (spawn, mut seen, _push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, _push, events) = live_call(options(json!([]))).await;
         voice.detached();
         voice.jev_verdict("turn-1".into(), Some("resposta guardada".into()), None);
         let spoke = |m: &Value| m["method"] == "thread/realtime/appendSpeech" && m["params"]["text"] == "resposta guardada";
@@ -1812,12 +1792,7 @@ mod tests {
     /// O app-server fecha a conversa falada antes de o hub perceber a queda do aparelho: a chamada espera, não acaba.
     #[tokio::test(start_paused = true)]
     async fn audio_lost_before_detached_keeps_the_call_for_the_next_offer() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(CallOptions { audio_grace: Duration::from_millis(800), ..options(json!([])) }, spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, events) = live_call(CallOptions { audio_grace: Duration::from_millis(800), ..options(json!([])) }).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         push.send(json!({"method": "thread/realtime/closed", "params": {"threadId": "t1", "reason": "peer_gone"}})).unwrap();
         audio_lost(&events).await;
@@ -1853,12 +1828,7 @@ mod tests {
     /// Erro do realtime com o aparelho ainda ligado e nenhuma oferta nova: a chamada acaba no prazo, com o código.
     #[tokio::test(start_paused = true)]
     async fn audio_lost_without_a_new_offer_ends_after_the_grace() {
-        let (spawn, _seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(CallOptions { audio_grace: Duration::from_millis(300), ..options(json!([])) }, spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, _seen, push, events) = live_call(CallOptions { audio_grace: Duration::from_millis(300), ..options(json!([])) }).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         push.send(json!({"method": "thread/realtime/error", "params": {"threadId": "t1", "message": "ice failed"}})).unwrap();
         audio_lost(&events).await;
@@ -1878,12 +1848,7 @@ mod tests {
     /// Parada nossa: o fechamento que vem depois não vira falha.
     #[tokio::test]
     async fn own_stop_then_late_closed_ends_cleanly() {
-        let (spawn, _seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, _seen, push, events) = live_call(options(json!([]))).await;
         voice.stop();
         push.send(json!({"method": "thread/realtime/closed", "params": {"threadId": "t1", "reason": "stopped"}})).unwrap();
         loop {
@@ -1916,12 +1881,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stalled_answer_warns_interrupts_and_answers_in_a_new_turn() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, mut seen, push, events) = live_call(options(json!([]))).await;
         restarted_answers(&push, "turn-1", "a");
         stalled_event(&events, true).await;
         let spoke = until(&mut seen, "aviso falado", |m| m["method"] == "thread/realtime/appendSpeech" && m["params"]["text"] == STALL_SPEECH).await;
@@ -1941,12 +1901,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_stall_replaces_the_organizer_inside_the_same_call() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, events) = live_call(options(json!([]))).await;
         until(&mut seen, "primeira thread", |m| m["method"] == "thread/start").await;
         restarted_answers(&push, "turn-1", "a");
         until(&mut seen, "interrupção", |m| m["method"] == "turn/interrupt").await;
@@ -1973,12 +1928,7 @@ mod tests {
     /// Interrupção recusada e turno que acaba sem mensagem: sem isto a tela mandaria esperar para sempre.
     #[tokio::test]
     async fn a_stall_that_ends_with_no_answer_clears_the_warning() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, mut seen, push, events) = live_call(options(json!([]))).await;
         restarted_answers(&push, "turn-gone", "a");
         stalled_event(&events, true).await;
         until(&mut seen, "interrupção recusada", |m| m["method"] == "turn/interrupt").await;
@@ -1989,12 +1939,7 @@ mod tests {
     /// `gh pr checks --watch` prendia o turno: passado o limite, o turno cai, a voz avisa e a próxima fala leva a nota.
     #[tokio::test(start_paused = true)]
     async fn command_past_the_limit_interrupts_the_turn_and_explains() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(CallOptions { command_limit: Duration::from_millis(300), ..options(json!([])) }, spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, mut seen, push, _events) = live_call(CallOptions { command_limit: Duration::from_millis(300), ..options(json!([])) }).await;
         command(&push, "item/started", "cmd-1");
         let (mut interrupted, mut spoke) = (false, false);
         while !(interrupted && spoke) {
@@ -2027,12 +1972,7 @@ mod tests {
     /// O fim de outro turno não tira o comando da vigia; interrupção recusada não vira "parei o comando".
     #[tokio::test(start_paused = true)]
     async fn other_turn_ending_keeps_watching_and_a_refused_interrupt_says_nothing() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(CallOptions { command_limit: Duration::from_millis(300), ..options(json!([])) }, spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, mut seen, push, _events) = live_call(CallOptions { command_limit: Duration::from_millis(300), ..options(json!([])) }).await;
         command(&push, "item/started", "cmd-1");
         push.send(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "turn-0", "status": "completed"}}})).unwrap();
         let (mut interrupted, mut spoke) = (false, false);
@@ -2051,12 +1991,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn command_that_completes_in_time_is_not_interrupted() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(CallOptions { command_limit: Duration::from_millis(300), ..options(json!([])) }, spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, mut seen, push, _events) = live_call(CallOptions { command_limit: Duration::from_millis(300), ..options(json!([])) }).await;
         command(&push, "item/started", "cmd-1");
         tokio::time::sleep(Duration::from_millis(100)).await;
         command(&push, "item/completed", "cmd-1");
@@ -2080,15 +2015,10 @@ mod tests {
     /// pedido de aprovação para o comum; o que ainda vier é respondido na hora, e o destrutivo só passa com o sim falado.
     #[tokio::test]
     async fn approvals_are_answered_at_once_and_destructive_waits_for_the_spoken_yes() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
+        let (_voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         let start = until(&mut seen, "thread/start", |m| m["method"] == "thread/start").await;
         assert_eq!(start["params"]["approvalPolicy"], "never");
         assert_eq!(start["params"]["sandbox"], "danger-full-access");
-        next_answer(&events).await;
-        voice.live();
         let decision = |id: &'static str| move |m: &Value| m["id"] == id && m.get("result").is_some();
         approval(&push, "a1", "turn-0", "hangar-send --help");
         assert_eq!(until(&mut seen, "a1", decision("a1")).await["result"]["decision"], "accept", "comando comum passa sem fala");
@@ -2121,12 +2051,7 @@ mod tests {
     /// guardado; só a volta pedida por ele o solta para o resumo.
     #[tokio::test(start_paused = true)]
     async fn quiet_holds_session_results_until_the_user_comes_back() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         let reply = |id: &'static str| move |m: &Value| m["id"] == id && m.get("result").is_some();
         quiet(&push, "q0", "turn-sem-fala", true);
         assert_eq!(until(&mut seen, "q0", reply("q0")).await["result"]["success"], false, "sem fala do usuário não silencia");
@@ -2163,12 +2088,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn results_during_a_long_speech_wait_for_real_silence_and_become_an_offer() {
         use crate::test_support::{push_speech, push_user_audio};
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         push_user_audio(&push, "eu tava lendo a loja e");
         tokio::time::sleep(Duration::from_millis(100)).await;
         voice.session_result("deploy".into(), "Criei a TK-2 na VM.".into());
@@ -2193,15 +2113,8 @@ mod tests {
     /// A conversa fica em disco: a fala dele, a da voz e a resposta do organizador, na ordem em que fecharam.
     #[tokio::test]
     async fn the_call_conversation_is_saved_to_a_file() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
         let dir = tempfile::tempdir().unwrap();
-        let mut opts = options(json!([]));
-        opts.voice_dir = dir.path().to_path_buf();
-        let voice = Voice::start(opts, spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(CallOptions { voice_dir: dir.path().to_owned(), ..options(json!([])) }).await;
         crate::test_support::push_user_audio(&push, "me fala");
         push.send(json!({"method": "thread/realtime/transcript/done", "params": {"threadId": "t1", "role": "user", "text": "me fala o status"}})).unwrap();
         push.send(json!({"method": "item/completed", "params": {"threadId": "t1", "turnId": "turn-1",
@@ -2224,12 +2137,7 @@ mod tests {
     /// começar, e o resultado voltava como aviso repetido. Final sem pedaço de fala recente não é ele falando.
     #[tokio::test(start_paused = true)]
     async fn late_final_of_earlier_speech_does_not_cut_the_summary() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         voice.session_result("deploy".into(), "Criei a TK-2 na VM.".into());
         until(&mut seen, "resumo em silêncio", summary_of("deploy")).await;
         push.send(json!({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "turn-s1"}}})).unwrap();
@@ -2242,12 +2150,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn yes_to_the_offer_steers_the_result_into_the_same_turn() {
         use crate::test_support::push_user_audio;
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         push_user_audio(&push, "tava falando da loja");
         tokio::time::sleep(Duration::from_millis(100)).await;
         voice.session_result("deploy".into(), "Criei a TK-2 na VM.".into());
@@ -2267,12 +2170,7 @@ mod tests {
     /// Pedido respondido logo não ganha confirmação; o que fica pensando calado ganha uma frase curta do Hangar.
     #[tokio::test(start_paused = true)]
     async fn slow_spoken_request_gets_a_wait_acknowledgment_and_a_fast_one_does_not() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         let ack = |m: &Value| organizer::ACKS.iter().any(|a| spoke(m, a));
         crate::test_support::push_speech(&push, "turn-1", "qual sessão está aberta agora");
         push.send(json!({"method": "item/completed", "params": {"threadId": "t1", "turnId": "turn-1",
@@ -2293,12 +2191,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn speech_while_the_summary_is_written_cuts_it_and_offers_it_later() {
         use crate::test_support::push_user_audio;
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         voice.session_result("deploy".into(), "Criei a TK-2 na VM.".into());
         until(&mut seen, "resumo em silêncio", summary_of("deploy")).await;
         push.send(json!({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "turn-s1"}}})).unwrap();
@@ -2313,12 +2206,7 @@ mod tests {
     /// Turno de resumo que acaba sem mensagem (falhou, vazio): nada foi à voz, então o resultado volta como aviso.
     #[tokio::test(start_paused = true)]
     async fn summary_turn_without_a_message_keeps_the_result() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         voice.session_result("deploy".into(), "Criei a TK-2 na VM.".into());
         until(&mut seen, "resumo", summary_of("deploy")).await;
         push.send(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "turn-s1", "status": "failed"}}})).unwrap();
@@ -2329,12 +2217,7 @@ mod tests {
     /// Com `clientManagedHandoffs` o Codex não repassa a mensagem: o Hangar a fala, uma vez só.
     #[tokio::test(start_paused = true)]
     async fn summary_reaches_the_voice_once() {
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options(json!([])), spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         voice.session_result("deploy".into(), "Criei a TK-2 na VM.".into());
         until(&mut seen, "resumo", summary_of("deploy")).await;
         push.send(json!({"method": "item/completed", "params": {"threadId": "t1", "turnId": "turn-s1",
@@ -2348,13 +2231,8 @@ mod tests {
     #[tokio::test]
     async fn preference_saved_mid_call_reaches_the_voice_as_context() {
         use crate::test_support::{push_speech, push_tool};
-        let (spawn, mut seen, push) = fake_app_server();
-        let (tx, events) = async_channel::unbounded();
         let dir = tempfile::tempdir().unwrap();
-        let voice = Voice::start(CallOptions { voice_dir: dir.path().to_owned(), ..options(json!([])) }, spawn, tx);
-        voice.offer(1, "v=0 offer A".into(), "ctx".into());
-        next_answer(&events).await;
-        voice.live();
+        let (_voice, mut seen, push, _events) = live_call(CallOptions { voice_dir: dir.path().to_owned(), ..options(json!([])) }).await;
         push_speech(&push, "turn-1", "guarda que eu não quero frase de espera");
         push_tool(&push, "r1", "remember", json!({"kind": "preferencia", "text": "Sem frases de espera como 'um segundo'."}), "turn-1");
         let added = until(&mut seen, "preferência para a voz", |m| m["method"] == "thread/realtime/appendText").await;

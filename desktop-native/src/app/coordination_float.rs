@@ -762,7 +762,7 @@ fn asked_by_parent(events: &[ChatEvent], parent: &str, here: Option<&str>) -> bo
     let is_parent = |name: &str| name == parent
         || here.is_some_and(|here| name.strip_prefix(here).and_then(|rest| rest.strip_prefix("::")) == Some(parent));
     let mut answered = false;
-    for (at, event) in events.iter().enumerate().rev().filter(|(_, e)| e.kind == "user_msg" && !e.queued()) {
+    for (at, event) in events.iter().enumerate().rev().filter(|(_, e)| e.reached_agent()) {
         let text = event.text.as_deref().unwrap_or("").trim_start();
         if hangar_api::auto_continue::is_auto_continue(text) || hangar_api::night::is_answer(text) { continue; }
         let Some(peer) = crate::cards::peer_message(text) else {

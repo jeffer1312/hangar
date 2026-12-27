@@ -52,7 +52,7 @@ async fn cano(init_gate:Option<Arc<tokio::sync::Notify>>,init:Option<&str>) -> (
     (format!("tcp:{address}"),users,task)
 }
 
-fn target(dir:&std::path::Path,escuta:String,initialized:bool) -> RuntimeTarget {
+pub(crate) fn target(dir:&std::path::Path,escuta:String,initialized:bool) -> RuntimeTarget {
     RuntimeTarget { key:"key".into(),generation:1,name:"session".into(),provider:"claude".into(),
         metadata:json!({"name":"session","headless":true,"session_id":"sid-1","initialized":initialized}),
         binding:CanoBinding { pid:42,escuta,token:"secret-test".into(),versao:2 },

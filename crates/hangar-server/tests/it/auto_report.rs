@@ -1,10 +1,8 @@
 //! `GET`/`PUT /api/auto-report`: o consentimento do relatório automático da atualização. Só o dono lê
 //! ou muda; ausente é `null` (ainda não respondido).
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
-const OWNER: &str = "auto-owner";
+const OWNER: &str = "fixture-owner";
 
 struct Fixture { home: tempfile::TempDir, base: String, task: tokio::task::JoinHandle<()> }
 
@@ -13,21 +11,8 @@ impl Drop for Fixture { fn drop(&mut self) { self.task.abort(); } }
 impl Fixture {
     async fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "auto-internal".into(),
-            auth_token: OWNER.into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-        ].into()));
-        let router = hangar_server::routes::router(Arc::new(state));
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        Self { home, base: format!("http://{address}"), task }
+        let (base, task) = crate::common::serve_home(home.path(), |_| {}).await;
+        Self { home, base, task }
     }
 
     async fn call(&self, owner: bool, headers: &[(&str, &str)], body: Option<&str>) -> (u16, Value) {

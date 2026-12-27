@@ -1,23 +1,6 @@
-//! Motores locais: o mesmo catálogo serve HTTP, abertura e o CLI sem serviço.
-pub mod store;
-pub mod probe;
-pub mod proxy;
-pub mod environment;
-pub mod cli;
-pub mod settings;
+//! As rotas dos motores; o resto é do `hangar-accounts-service`, reexportado no mesmo caminho.
+pub use hangar_accounts_service::engines::*;
 mod routes;
 mod cliproxy_setup;
 pub use routes::{cors_layer, matches, serve};
-
-pub mod mirrors;
-
-pub mod catalog;
-
 pub mod model_http;
-
-pub(crate) mod decimal;
-
-
-pub mod body;
-
-pub mod providers;

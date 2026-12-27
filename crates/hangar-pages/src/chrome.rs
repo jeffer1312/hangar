@@ -97,10 +97,6 @@ fn marker_path(text: &str) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
-pub async fn render(html: &str, jobs: &[Job]) -> Result<Rendered, ChromeError> {
-    render_with(find(), html, jobs, false).await
-}
-
 pub async fn render_with(bin: Option<PathBuf>, html: &str, jobs: &[Job], own_theme: bool) -> Result<Rendered, ChromeError> {
     run(bin, |url| async move { drive(&url, html, jobs, own_theme).await }).await
 }
@@ -532,7 +528,7 @@ mod tests {
             let started = std::time::Instant::now();
             let jobs: Vec<Job> = super::super::WIDTHS.iter()
                 .map(|w| Job { width: *w, theme: Theme::Dark, shot: (*w == 728).then(|| Shot::cache(dir.path().join("s.png"))) }).collect();
-            let r = render(&html, &jobs).await.unwrap();
+            let r = render_with(find(), &html, &jobs, false).await.unwrap();
             eprintln!("render {:?}", started.elapsed());
             assert_eq!(r.heights.len(), super::super::WIDTHS.len());
         }
@@ -545,7 +541,7 @@ mod tests {
         let shot = dir.path().join("s.png");
         let html = super::super::theme::inject("<!doctype html><div style=\"height:333px\"></div><script>console.error('oi')</script>", true);
         dbg!(find());
-        let r = render(&html, &[Job { width: 728, theme: Theme::Dark, shot: Some(Shot::cache(shot.clone())) }]).await.unwrap();
+        let r = render_with(find(), &html, &[Job { width: 728, theme: Theme::Dark, shot: Some(Shot::cache(shot.clone())) }], false).await.unwrap();
         dbg!(&r.heights, &r.console, &shot);
         assert_eq!(r.heights[&728], 333);
         assert!(r.console.iter().any(|c| c.level == "error" && c.text.contains("oi")));
@@ -562,7 +558,7 @@ mod tests {
         let html = super::super::theme::inject("<!doctype html><div style=\"height:9000px\"></div>", true);
         let jobs = [Job { width: 728, theme: Theme::Dark, shot: None },
             Job { width: 728, theme: Theme::Dark, shot: Some(Shot::draft(dir.path().join("s.png"))) }];
-        let r = render(&html, &jobs).await.unwrap();
+        let r = render_with(find(), &html, &jobs, false).await.unwrap();
         assert_eq!(r.heights[&728], 9000);
         assert_eq!(r.shot, Some((9000, super::super::SHOT_MAX)));
     }

@@ -213,9 +213,10 @@ describe('activity — agente em primeiro plano sem tool_result', () => {
     expect(f.snapshot().runningAgents).toBe(0);
   });
 
-  it('mensagem da fila (queued-) nao é continuação: segue rodando', () => {
-    const s = run([launch('tf4'), user('queued-abc', 'e aí?')]);
-    expect(s.agents[0].running).toBe(true);
+  it('mensagem que não chegou ao agente nao é continuação: segue rodando', () => {
+    for (const id of ['queued-abc', 'local-notice-abc']) {
+      expect(run([launch('tf4'), user(id, 'e aí?')]).agents[0].running, id).toBe(true);
+    }
   });
 
   it('fim de OUTRO trabalho de fundo nao é continuação: segue rodando', () => {

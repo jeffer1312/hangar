@@ -36,7 +36,7 @@ export function DailyArea({ rows, unit, color, height = 220, label }: {
 }) {
   const id = "g" + useId().replace(/:/g, "");
   return (
-    <ChartContainer config={{ value: { label, color } }} className="aspect-auto w-full" style={{ height }}
+    <ChartContainer className="aspect-auto w-full" style={{ height }}
       role="img" aria-label={label + ". " + rows.map(r => dayMonth(r.day) + ": " + fmt.format(r.value)).join("; ")}>
       <AreaChart data={rows} margin={{ top: 8, right: 18, bottom: 0, left: 0 }}>
         <defs>
@@ -64,7 +64,7 @@ export function StackedDays<K extends string>({ rows, keys, color, name, focus, 
 }) {
   const data = rows.map(r => ({ ...r, __top: [...keys].reverse().find(k => r[k]) }));
   return (
-    <ChartContainer config={Object.fromEntries(keys.map(k => [k, { label: name(k), color: color(k) }]))} className="aspect-auto w-full" style={{ height }}
+    <ChartContainer className="aspect-auto w-full" style={{ height }}
       role="img" aria-label={"Por dia: " + rows.map(r => dayMonth(r.day) + " " + fmt.format(r.total)).join("; ")}>
       <BarChart data={data} margin={{ top: 8, right: 18, bottom: 0, left: 0 }} barCategoryGap={rows.length > 45 ? "12%" : "22%"}>
         <CartesianGrid vertical={false} stroke="var(--grid)" />
@@ -92,7 +92,7 @@ export function Columns({ rows, color, height = 150, highlight, unit, tick, titl
   tick?: (key: string) => string; title?: (key: string, label: string) => string;
 }) {
   return (
-    <ChartContainer config={{ value: { label: unit[1], color } }} className="aspect-auto w-full" style={{ height }}
+    <ChartContainer className="aspect-auto w-full" style={{ height }}
       role="img" aria-label={rows.map(r => r.label + ": " + fmt.format(r.value)).join("; ")}>
       <BarChart data={rows} margin={{ top: 6, right: 16, bottom: 0, left: 16 }} barCategoryGap="14%">
         <XAxis dataKey="key" {...axis} interval={0} tickFormatter={tick ?? (k => k)} tickMargin={6} height={22} />

@@ -14,7 +14,7 @@ export default function Invite() {
   const hasServers = useServers((state) => state.servers.length > 0);
   return (
     <Screen>
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Pressable onPress={() => router.replace(hasServers ? '/' : '/login')} accessibilityRole="button" accessibilityLabel={m.nav_voltar()} style={styles.back}>
           <Text style={styles.backText}>{m.nav_voltar()}</Text>
         </Pressable>

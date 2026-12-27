@@ -8,7 +8,6 @@ import { permissionLabel } from '../features/pills/permissionLabel';
 import { Icon } from '../ui/Icon';
 import { contextColor } from './ContextBar';
 import { ContextRing } from './ContextRing';
-import { UsageSheet } from './UsageSheet';
 import { composerStatus, fitComposerItems } from './usage';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { useAgyUsageWindows } from './useAgyUsageWindows';
@@ -17,11 +16,13 @@ import * as m from '@hangar/core/src/paraglide/messages';
 interface Props {
   serverId: string;
   name: string;
-  onOpenSettings?: (which: 'mode' | 'account' | 'usage') => void;
+  onOpenSettings: (which: 'mode' | 'account' | 'usage') => void;
+  /** Ausente para convidado, que não tem o Git da sessão: ali pasta e branch abrem o uso. */
+  onOpenRepo?: (which: RepoPlace) => void;
 }
+export type RepoPlace = 'files' | 'branches' | 'changes';
 
-// O chat usa uma folha só; consumidores sem controlador conservam a folha de uso própria.
-export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
+export function ComposerStatusLine({ serverId, name, onOpenSettings, onOpenRepo }: Props) {
   const { theme } = useUnistyles();
   const { fontScale } = useWindowDimensions();
   const chat = chatStore(serverId, name);
@@ -32,16 +33,16 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
   const status = useMemo(() => composerStatus(parseStatusLine(statusLine, session), session), [statusLine, session]);
   const accountLabel = session ? sessionAccountLabel(session) : null;
   const agyWindows = useAgyUsageWindows(serverId, session, stateEvent?.state === 'idle');
-  const [usageOpen, setUsageOpen] = useState(false);
   const [availableWidth, setAvailableWidth] = useState(0);
   const [measured, setMeasured] = useState<Record<string, number>>({});
 
   const tone = (pct: number, compact?: number) => contextColor(theme, pct, compact, theme.tokens.text.muted);
   const muted = theme.tokens.text.muted;
-  const openUsage = () => onOpenSettings ? onOpenSettings('usage') : setUsageOpen(true);
-  const items: { key: string; node: ReactNode; spoken: string; shrink?: boolean; onPress?: () => void }[] = [];
+  const openUsage = () => onOpenSettings('usage');
+  const openRepo = (which: RepoPlace) => onOpenRepo ? () => onOpenRepo(which) : openUsage;
+  const items: { key: string; node: ReactNode; spoken: string; shrink?: boolean; onPress: () => void }[] = [];
   if (status.folder) {
-    items.push({ key: 'folder', spoken: status.folder, shrink: true, onPress: openUsage, node: (
+    items.push({ key: 'folder', spoken: status.folder, shrink: true, onPress: openRepo('files'), node: (
       <>
         <Icon name="Folder" size={12} color={muted} />
         <Text style={[styles.text, styles.shrinkText, { color: muted }]} numberOfLines={1} ellipsizeMode="tail">{status.folder}</Text>
@@ -49,7 +50,7 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
     ) });
   }
   if (status.branch) {
-    items.push({ key: 'branch', spoken: status.branch, shrink: true, onPress: openUsage, node: (
+    items.push({ key: 'branch', spoken: status.branch, shrink: true, onPress: openRepo('branches'), node: (
       <>
         <Icon name="GitBranch" size={12} color={muted} />
         <Text style={[styles.text, styles.shrinkText, { color: muted }]} numberOfLines={1} ellipsizeMode="tail">{status.branch}</Text>
@@ -58,7 +59,7 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
   }
   if (status.added || status.removed) {
     const diff = [status.added ? `+${status.added}` : '', status.removed ? `−${status.removed}` : ''].filter(Boolean).join(' ');
-    items.push({ key: 'diff', spoken: diff, onPress: openUsage, node: (
+    items.push({ key: 'diff', spoken: diff, onPress: openRepo('changes'), node: (
       <Text style={styles.text} numberOfLines={1} ellipsizeMode="tail">
         {status.added ? <Text style={{ color: theme.tokens.status.success }} numberOfLines={1} ellipsizeMode="tail">+{status.added}</Text> : null}
         {status.added && status.removed ? ' ' : ''}
@@ -80,18 +81,18 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
   const mode = session?.provider === 'claude' || session?.provider === 'antigravity' || session?.provider === 'opencode' ? (claudeMode ? permissionLabel(claudeMode) : m.chat_mode_label())
     : session?.provider === 'codex' ? (codexMode === 'plan' ? m.chat_mode_plan() : codexMode === 'default' ? m.chat_mode_normal() : m.chat_mode_label()) : null;
   if (mode) {
-    items.push({ key: 'mode', spoken: mode, shrink: true, onPress: onOpenSettings ? () => onOpenSettings('mode') : undefined,
+    items.push({ key: 'mode', spoken: mode, shrink: true, onPress: () => onOpenSettings('mode'),
       node: <Text style={[styles.text, styles.shrinkText, { color: muted }]} numberOfLines={1} ellipsizeMode="tail">{mode}</Text> });
   }
   if (accountLabel) {
-    items.push({ key: 'account', spoken: accountLabel, shrink: true, onPress: onOpenSettings ? () => onOpenSettings('account') : undefined,
+    items.push({ key: 'account', spoken: accountLabel, shrink: true, onPress: () => onOpenSettings('account'),
       node: <Text style={[styles.text, styles.shrinkText, { color: muted }]} numberOfLines={1} ellipsizeMode="tail">{accountLabel}</Text> });
   }
   if (status.ctxPct != null) {
     const pct = Math.round(status.ctxPct);
     items.push({ key: 'ctx', spoken: `${m.ctx_contexto()} ${pct}%`, onPress: openUsage, node: (
       <>
-        <ContextRing pct={status.ctxPct} size={12} showValue={false} compact={status.compactPct} />
+        <ContextRing pct={status.ctxPct} size={12} compact={status.compactPct} />
         <Text style={[styles.text, { color: tone(status.ctxPct, status.compactPct) }]} numberOfLines={1} ellipsizeMode="tail">{pct}%</Text>
       </>
     ) });
@@ -127,10 +128,8 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
           const props = { testID: `composer-status-${item.key}`, accessibilityLabel: item.spoken,
             style: [styles.item, { width: widths[item.key] }] };
           const content = <View style={styles.content} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{item.node}</View>;
-          return item.onPress ? (
-            <Pressable key={item.key} {...props} accessibilityRole="button" onPress={item.onPress}
-              style={({ pressed }) => [...props.style, pressed && styles.pressed]}>{content}</Pressable>
-          ) : <View key={item.key} {...props} accessible>{content}</View>;
+          return <Pressable key={item.key} {...props} accessibilityRole="button" onPress={item.onPress}
+            style={({ pressed }) => [...props.style, pressed && styles.pressed]}>{content}</Pressable>;
         })}
       </View>
       {/* Mesma tipografia, sem largura imposta: onLayout lê o tamanho preferido, fora do fluxo. */}
@@ -145,7 +144,6 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
           }}>{item.node}</View>;
         })}
       </View>
-      {usageOpen ? <UsageSheet open onClose={() => setUsageOpen(false)} serverId={serverId} name={name} /> : null}
     </View>
   );
 }

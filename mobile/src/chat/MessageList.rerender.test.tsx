@@ -7,6 +7,7 @@ import { MessageList } from './MessageList';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardController: { dismiss: async () => {} } }));
 vi.mock('@hangar/core/src/paraglide/messages', async (original) => ({ ...await original<typeof import('@hangar/core/src/paraglide/messages')>(), msg_aria_mensagens: () => 'msg_aria_mensagens' }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
 vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('section', null, children) }));

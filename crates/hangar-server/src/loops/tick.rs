@@ -20,19 +20,6 @@ pub trait Env: Send + Sync {
     fn notify(&self, status: &str, reason: &str);
 }
 
-/// O corpo do aviso em português (`loop._body`); o push traduz pela inscrição.
-pub fn body(status: &str, reason: Option<&str>) -> String {
-    let r = reason.unwrap_or("None");
-    match status {
-        "done" => format!("loop concluído: {r}"),
-        "done_claimed" => "Claude declarou pronto — confirmar?".into(),
-        "stopped" => format!("loop parado: {r}"),
-        "exhausted" => format!("loop esgotou as iterações: {r}"),
-        "failed" => format!("loop falhou: {r}"),
-        other => reason.filter(|r| !r.is_empty()).unwrap_or(other).to_owned(),
-    }
-}
-
 /// Estado de atenção ou fim: grava e avisa (só os de `NOTIFY`). Quem chama segura a trava.
 pub fn end(store: &Store, name: &str, status: &str, reason: &str, env: &dyn Env) -> io::Result<Option<Loop>> {
     let mut fields = Loop::new();
@@ -159,7 +146,7 @@ pub(crate) mod tests {
             })
         }
         fn notify(&self, status: &str, reason: &str) {
-            self.pushed.lock().unwrap().push((status.into(), body(status, Some(reason))));
+            self.pushed.lock().unwrap().push((status.into(), crate::push::send::Notice::Loop { status: status.into(), reason: reason.into() }.body("pt")));
         }
     }
 
@@ -192,13 +179,6 @@ pub(crate) mod tests {
             assert_eq!(json!(*env.sent.lock().unwrap()), out["sent"], "{}", c["label"]);
             let pushed: Vec<Value> = env.pushed.lock().unwrap().iter().map(|(_, b)| json!(["s", b])).collect();
             assert_eq!(json!(pushed), out["pushed"], "{}", c["label"]);
-        }
-    }
-
-    #[test]
-    fn bodies_match_the_python() {
-        for c in super::super::tests::golden()["bodies"].as_array().unwrap() {
-            assert_eq!(body(c["status"].as_str().unwrap(), c["reason"].as_str()), c["body"].as_str().unwrap(), "{c}");
         }
     }
 

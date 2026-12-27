@@ -89,5 +89,3 @@ function patchReactNative(mobileDir) {
 }
 
 if (require.main === module) console.log('patch-react-native: ' + patchReactNative(path.resolve(__dirname, '..')));
-
-module.exports = { patchReactNative };

@@ -196,6 +196,10 @@ fn scopes_native_omits_absent_agent_directories_and_counts_shared_root_once() {
     let absent = absent.unwrap();
     assert!(absent.pi.is_empty());
     assert!(absent.kimi.is_none());
+    assert!(absent.opencode.is_none());
+    let mirrors = f.home.join(".hangar/opencode-transcripts");
+    fs::create_dir_all(&mirrors).unwrap();
+    assert_eq!(f.source("").fetch().unwrap().opencode, Some(mirrors));
     f.dirs.pi_sessions = f.dirs.omp_agent.join("sessions");
     fs::create_dir_all(&f.dirs.pi_sessions).unwrap();
     let shared = f.source("").fetch().unwrap();

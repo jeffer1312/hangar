@@ -214,7 +214,7 @@ impl Hangar {
             div().flex_shrink_0().opacity(0.).group_hover(CITE_GROUP, |s| s.opacity(1.)).when(busy, |el| el.opacity(1.))
                 .child(Button::new(SharedString::from(format!("assistant-cite-go-{key}"))).xsmall().outline().rounded(px(10.)).label(tr("assistant_approve"))
                     .loading(busy).disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go, window, cx))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(go.clone(), "approve", cx))))
         });
         let state = card.and_then(state_text).map(|text| div().flex_shrink_0().text_xs().text_color(theme::muted()).child(text));
         let error = card.and_then(|c| self.assistant.card_errors.get(&c.id)).cloned()

@@ -42,8 +42,6 @@ import SearchScreen from '../../../app/search';
 const roots: Root[] = [];
 const hit = (patch: Partial<SearchHit> = {}): SearchHit => ({ project: 'proj', session_id: 'sid', session_name: 'live-a',
   cwd: '/repo', line: 'agulha azul', mtime: 3, live: true, event_id: 'ev-a', role: 'assistant', ...patch });
-function deferred<T>() { let resolve!: (v: T) => void; let reject!: (e: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 async function mount() { const container = document.createElement('div'); document.body.append(container); const root = createRoot(container); roots.push(root);
   await act(async () => root.render(createElement(SearchScreen))); return { container, root }; }
 async function typeQuery(container: HTMLElement, value: string) {
@@ -126,7 +124,7 @@ it.each([
 });
 
 it('busca progressiva espera debounce, preserva sucessos e repete só a máquina que falhou', async () => {
-  const b = deferred<SearchHit[]>();
+  const b = Promise.withResolvers<SearchHit[]>();
   h.search.mockImplementation((server: Server) => server.id === 'a' ? Promise.resolve([hit(), hit(), hit({ event_id: 'ev-old', line: 'antiga', ts: 1 })]) : b.promise);
   const { container } = await mount(); await typeQuery(container, 'agulha');
   await tick(249); expect(h.search).not.toHaveBeenCalled(); await tick(1);
@@ -153,7 +151,7 @@ it.each(['todas falham', 'vazio com falha', 'sem máquinas'])('não anuncia aus�
 });
 
 it('vazio parcial só aparece após sucesso vazio e falha com todas as máquinas concluídas', async () => {
-  const pending = deferred<SearchHit[]>();
+  const pending = Promise.withResolvers<SearchHit[]>();
   h.search.mockImplementation((server: Server) => server.id === 'a' ? Promise.reject(new Error('503')) : pending.promise);
   const { container } = await mount(); await typeQuery(container, 'agulha'); await tick();
   expect(container.textContent).not.toContain(m.mobile_busca_vazio_parcial());
@@ -196,7 +194,7 @@ it('voltar do ponto conserva campo, lista, ordem, expansão e rolagem sem repeti
 });
 
 it('busca incompleta retoma só máquinas pendentes sem apagar sucessos nem ressuscitar resposta anterior', async () => {
-  const old = deferred<SearchHit[]>(), resumed = deferred<SearchHit[]>();
+  const old = Promise.withResolvers<SearchHit[]>(), resumed = Promise.withResolvers<SearchHit[]>();
   let bCalls = 0;
   h.search.mockImplementation((server: Server) => server.id === 'a' ? Promise.resolve([hit()]) : ++bCalls === 1 ? old.promise : resumed.promise);
   const { container, root } = await mount(); await typeQuery(container, 'agulha'); await tick();
@@ -216,12 +214,12 @@ it('busca incompleta retoma só máquinas pendentes sem apagar sucessos nem ress
 });
 
 it('resposta velha não entra durante debounce novo nem depois de perder foco', async () => {
-  const old = deferred<SearchHit[]>(); h.search.mockReturnValue(old.promise);
+  const old = Promise.withResolvers<SearchHit[]>(); h.search.mockReturnValue(old.promise);
   const { container, root } = await mount(); await typeQuery(container, 'velha'); await tick();
   await typeQuery(container, 'nova'); await act(async () => old.resolve([hit({ line: 'não mostrar' })]));
   expect(container.textContent).not.toContain('não mostrar');
   h.search.mockResolvedValue([hit({ line: 'nova resposta' })]); await tick(); expect(container.textContent).toContain('nova resposta');
-  const hidden = deferred<SearchHit[]>(); h.search.mockReturnValue(hidden.promise);
+  const hidden = Promise.withResolvers<SearchHit[]>(); h.search.mockReturnValue(hidden.promise);
   await typeQuery(container, 'oculta'); await tick(); h.focused = false;
   await act(async () => root.render(createElement(SearchScreen)));
   await act(async () => hidden.resolve([hit({ line: 'resposta escondida' })]));
@@ -239,7 +237,7 @@ it('Perguntar separa ícone do texto e do nome acessível sem símbolo duplicado
 });
 
 it('Perguntar abandona tentativa pendente no blur mas conserva resposta concluída ao voltar', async () => {
-  const old = deferred<{ answer: string; hits: SearchHit[] }>(); h.ask.mockReturnValueOnce(old.promise);
+  const old = Promise.withResolvers<{ answer: string; hits: SearchHit[] }>(); h.ask.mockReturnValueOnce(old.promise);
   const { container, root } = await mount(); await typeQuery(container, 'agulha'); await tick();
   await act(async () => buttons(container, m.mobile_busca_perguntar())[0].click());
   h.focused = false; await act(async () => root.render(createElement(SearchScreen)));
@@ -261,7 +259,7 @@ it('Perguntar abandona tentativa pendente no blur mas conserva resposta concluí
 });
 
 it('Perguntar usa só ativo próprio e não publica resposta de pergunta anterior', async () => {
-  const old = deferred<{ answer: string; hits: SearchHit[] }>(); h.ask.mockReturnValueOnce(old.promise);
+  const old = Promise.withResolvers<{ answer: string; hits: SearchHit[] }>(); h.ask.mockReturnValueOnce(old.promise);
   const { container } = await mount(); await typeQuery(container, 'primeira'); await tick();
   await act(async () => buttons(container, m.mobile_busca_perguntar())[0].click());
   expect(h.ask).toHaveBeenCalledWith(state.servers[1], 'primeira');
@@ -274,7 +272,7 @@ it('Perguntar usa só ativo próprio e não publica resposta de pergunta anterio
 });
 
 it.each(['foco', 'query'])('Perguntar permite nova tentativa ao retornar pela mesma %s', async (change) => {
-  const old = deferred<{ answer: string; hits: SearchHit[] }>();
+  const old = Promise.withResolvers<{ answer: string; hits: SearchHit[] }>();
   h.ask.mockReturnValueOnce(old.promise);
   const { container, root } = await mount(); await typeQuery(container, 'agulha'); await tick();
   await act(async () => buttons(container, m.mobile_busca_perguntar())[0].click());

@@ -12,6 +12,8 @@ hangar-core.workspace = true
 hangar-api.workspace = true
 # Login da conta e registro da máquina no serviço, o mesmo cliente do app nativo.
 hangar-connect-client.workspace = true
+# Semente dos avisos de webhook no chaveiro (`inbox.rs`).
+hangar-vault-keys.workspace = true
 # Túnel próprio (`tunnel/crypto.rs`): cifra do canal de controle e `privilege_key` do frp.
 aes.workspace = true
 cfb-mode.workspace = true
@@ -22,7 +24,7 @@ percent-encoding.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
-tokio-util = { workspace = true, features = ["compat"] }
+tokio-util = { workspace = true, features = ["compat", "io"] }
 yamux.workspace = true
 axum = { workspace = true }
 base64 = "=0.23.1"
@@ -32,7 +34,6 @@ futures-util = { workspace = true }
 # Repasse da prévia ao projeto: HTTP e WebSocket pelo mesmo caminho (`preview.rs`).
 hyper = { workspace = true }
 hyper-util = { workspace = true }
-memchr = "=2.8.3"
 reqwest = { workspace = true, features = ["rustls", "multipart", "json"] }
 ring.workspace = true
 serde = { workspace = true, features = ["alloc"] }
@@ -42,6 +43,7 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 tar = { version = "=0.4.46", default-features = false }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
 tracing = { workspace = true }
+x25519-dalek.workspace = true
 # Pacote do Caddy no Windows (`binaries.rs`); versão e features do isideload.
 zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 
@@ -53,9 +55,11 @@ frps-interop = []
 
 # Relógio parado no teste do laço que relê a conta (`supervisor.rs`).
 [dev-dependencies]
+hangar-core = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 # Certificado de teste do servidor TLS do túnel (`tunnel/transport.rs`); a versão que o lock já tem.
-rcgen = "=0.14.10"
+# Só as features que o `dimpl` pede: outras valeriam para o str0m inteiro no `--workspace` e não no `-p hangar-server`.
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]

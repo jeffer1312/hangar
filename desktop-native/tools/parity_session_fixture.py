@@ -112,7 +112,7 @@ SHORTCUTS = json.dumps([
 R6 = {"shortcuts": SHORTCUTS, "load": "ok", "load_delay": 0.0, "save": "ok", "save_delay": 0.0}
 # Task 12 R7: campos do runtime_config das páginas Notificações e Anexos (tipo do backend), e as horas silenciosas.
 R7_TYPES = {"notify_finished": bool, "finish_min_seconds": int, "notify_dead": bool, "stall_seconds": int, "upload_retention_days": int,
-            "automations": bool, "mostrar_pensamento": bool, "traduzir_pensamento": bool, "editor": str, "jev_api_key": str,
+            "automations": bool, "mostrar_pensamento": bool, "editor": str, "jev_api_key": str,
             "jev_padrao": bool, "jev_texto_base_url": str, "jev_texto_api_key": str, "jev_texto_modelo": str, "jev_texto_cmd": str,
             "scan_roots": str,
             # Task 12 R9a: origens que podem abrir o terminal (Máquinas → detalhe → Avançado).
@@ -127,7 +127,7 @@ R7_TYPES = {"notify_finished": bool, "finish_min_seconds": int, "notify_dead": b
 # Segredo volta mascarado, como runtime_config.mascarar; a chave sintética daqui nunca vai para registro nem tela.
 R7_SECRETS = {"jev_api_key", "jev_texto_api_key", "groq_api_key", "llm_api_key", "llm_briefing_api_key", "elevenlabs_api_key"}
 R7 = {"values": {"notify_finished": True, "finish_min_seconds": 60, "notify_dead": True, "stall_seconds": 900, "upload_retention_days": 30,
-                 "automations": True, "mostrar_pensamento": False, "traduzir_pensamento": True, "editor": "code", "jev_api_key": "",
+                 "automations": True, "mostrar_pensamento": False, "editor": "code", "jev_api_key": "",
                  "jev_padrao": False, "jev_texto_base_url": "", "jev_texto_api_key": "sintetica-fixture-0000abcd", "jev_texto_modelo": "",
                  "jev_texto_cmd": "", "scan_roots": "/synthetic/projetos,/synthetic/pessoal/um-caminho-bem-comprido/que-nao-cabe-inteiro/na-linha",
                  "groq_api_key": "sintetica-fixture-voz-0000wxyz", "transcription_base_url": "", "transcription_model": "",
@@ -209,10 +209,9 @@ def restart_walk(pid, fail):
 
 
 R7_READ = {"port": 8765, "lan_bind_ip": "127.0.0.1", "server_id": "fixture", "public_url": "", "terminal_origem_ok": True,
-           "terminal_panel": True, "traducao_pensamento": False, "versao": "2026.09.24-sintetico"}
+           "terminal_panel": True, "versao": "2026.09.24-sintetico"}
 R7_ENV = [
     {"nome": "CP_AUTH_TOKEN", "valor": None, "definida": True, "segredo": True, "descricao": "auth_token", "alerta": None},
-    {"nome": "CP_VAPID_PRIVATE", "valor": None, "definida": False, "segredo": True, "descricao": "vapid_private", "alerta": None},
     {"nome": "CP_PORT", "valor": 8765, "definida": True, "segredo": False, "descricao": "port", "alerta": None},
     {"nome": "CP_RELOAD", "valor": False, "definida": True, "segredo": False, "descricao": "reload", "alerta": None},
     {"nome": "CP_PUBLIC_URL", "valor": "", "definida": False, "segredo": False, "descricao": "public_url", "alerta": None},
@@ -330,24 +329,24 @@ def build():
                            claude_permission_mode="manual"),
             "events": [msg("user_msg", "u1", "Planeje a troca do parser."), msg("assistant_msg", "a1", "Escrevi o plano no arquivo.")],
             "stats": {"turns": 4, "steps": 19, "in_tok": 812000, "out_tok": 9400, "llm_ms": 48200, "tool_ms": 12900, "tok_s": 61, "cache_pct": 93, "ttft_ms": 2100},
-            "modes": [], "model": "Opus 5.5",
+            "modes": [],
         },
         "p5-tools": {
             "info": info("p5-tools", "claude", git_added=5, git_removed=2, git_dirty=2, branch="main"),
             "state": state("idle", status_line="🤖 Opus5.5·1M (high✦) │ 📁 hangar [main*] │ 💬 8k/600 110k/1M │ 💵 $1.23", claude_permission_mode="manual"),
-            "events": TOOLS_EVENTS, "stats": None, "modes": [], "model": "Opus 5.5",
+            "events": TOOLS_EVENTS, "stats": None, "modes": [],
         },
         "p5-long": {
             "info": info("p5-long", "claude", branch="main"),
             "state": state("idle", status_line="🤖 Opus5.5·1M (high✦) │ 📁 hangar [main] │ 💬 8k/600 610k/1M │ 💵 $9.80", claude_permission_mode="manual"),
-            "events": long_events(), "stats": None, "modes": [], "model": "Opus 5.5",
+            "events": long_events(), "stats": None, "modes": [],
         },
         "p5-headless": {
             "info": info("p5-headless", "claude", headless=True, git_added=0, git_removed=0, git_dirty=0, branch="feature/x"),
             "state": state("idle", status_line="🤖 Sonnet5 (medium) │ 💬 3k/400 178k/200k │ 💵 $0.81",
                            claude_permission_mode="plan", claude_previous_non_plan="acceptEdits", recarregar_motivo="config"),
             "events": [msg("user_msg", "h1", "Proponha um plano."), msg("assistant_msg", "h2", PLAN)],
-            "stats": None, "modes": ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"], "model": "Sonnet 5",
+            "stats": None, "modes": ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
         },
         "p5-codex": {
             # Duas perguntas assíncronas do Codex pendentes: a aba mostra "? 2".
@@ -1171,7 +1170,6 @@ class Handler(BaseHTTPRequestHandler):
         if action == "model-effort":
             if body.get("model"):
                 name = {"opus": "Opus 5.5", "sonnet": "Sonnet 5", "haiku": "Haiku 4.5"}[body["model"]]
-                s["model"] = name
                 # A linha de status alcança a troca um pouco depois, como no pane real.
                 later(2.0, lambda: st.update(status_line=re.sub(r"🤖 [^(│]+", "🤖 " + name.replace(" ", "") + " ", st["status_line"], count=1)))
             if body.get("effort"):

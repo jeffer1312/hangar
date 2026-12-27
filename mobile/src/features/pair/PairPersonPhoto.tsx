@@ -37,7 +37,6 @@ function useOrgMember(server: Server | null, slug: string, account: string): Org
       stop();
     };
     // A lista é guardada pelo id do servidor: o objeto novo do mesmo servidor não busca de novo.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverId, slug, account]);
   return member;
 }

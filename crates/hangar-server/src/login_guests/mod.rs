@@ -2,7 +2,7 @@
 mod http;
 mod diary;
 pub mod directory;
-pub mod store;
+pub use hangar_runtime::login_guests::store;
 mod sync;
 mod validation;
 pub(crate) mod schema;

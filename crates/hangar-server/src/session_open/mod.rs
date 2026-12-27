@@ -1,54 +1,25 @@
 //! Abertura de sessão única: `SessionOpenRequest` (o pedido no fio, o `CreateBody` do Python mais
 //! `inherit`) → `resolve_open()` → `SessionSpec` (tudo decidido, gravado por sessão). Reabrir é o
 //! spec gravado ⊕ `SessionChange`. Spec: `docs/specs/2026-10-15-unified-session-open.md`.
-pub mod adopt;
-pub mod agents;
+//! A resolução, o preparo e a subida moram no `hangar-runtime`; aqui ficam as rotas, a CLI e o vínculo com a criadora.
+pub use hangar_runtime::session_open::*;
 pub mod archive;
 pub mod baton;
 #[cfg(test)]
 pub(crate) mod cases;
-pub mod claude;
 pub mod cli;
-pub mod codex;
 #[cfg(all(test, target_os = "linux"))]
 mod contract;
-pub mod facts;
 pub mod fallen;
-pub mod legacy_restore;
-pub mod local;
-pub mod open;
-pub mod opencode;
-pub mod orphans;
-pub mod record;
-/// Reúne as regras que o servidor usa na abertura e em seus demais fluxos.
-pub mod resolve {
-    pub use hangar_session_open_policy::{
-        CodexCatalogError, CodexLogin, CreatorFacts, OpenCaller, OpenFacts, ProviderCatalog, Resolved,
-        ServerDefaults, choose_provider, resolve_open,
-    };
-
-    pub(crate) use hangar_session_open_policy::{
-        creator_codex_mode, creator_mode, fit_name, folder_pattern, known_config_dir, valid_model,
-    };
-    #[cfg(test)]
-    pub(crate) use hangar_session_open_policy::folder_base;
-}
+pub mod opencode_terminal;
 pub mod restore;
 pub mod server;
-pub mod terminal;
 #[cfg(test)]
 mod kimi_permission_tests;
 #[cfg(test)]
 mod tests;
 
-pub use resolve::{OpenCaller, OpenFacts, Resolved, resolve_open};
 pub use server::create;
-
-pub use hangar_session_open_policy::{
-    Account, AccountSource, AgentProvider, BenchEnv, ChangeReason, ClaudeCustomizations, OpenError,
-    PermissionMode, SPEC_VERSION, ServiceTier, SessionChange, SessionOpenRequest, SessionSpec,
-    Surface, WorktreeSpec,
-};
 
 /// O vínculo, decidido antes de abrir; `Err` recusa a abertura. Só o `link: true` acusa a ligação que não cabe.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {
@@ -114,11 +85,6 @@ impl LinkPlan {
 /// porque o provedor omitido vem da criadora. Vai no prompt, não no `SessionStart`: o vínculo só é
 /// gravado depois de o processo subir. Devolve se a linha entrou: só a filha que a leu precisa do recado quando a
 /// ligação não se faz.
-#[cfg(test)]
-pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) -> bool {
-    prefix_child_line_for(resolved, parent, false)
-}
-
 pub(crate) fn prefix_child_line_for(resolved: &mut Resolved, parent: &str, verified: bool) -> bool {
     if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return false; }
     let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) else { return false };

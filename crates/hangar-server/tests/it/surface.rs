@@ -20,8 +20,6 @@ mod sink;
 #[cfg(unix)]
 #[allow(dead_code)]
 mod voice_support;
-#[allow(dead_code)]
-mod workspace_fixture;
 
 mod artifacts;
 mod auto_continue_routes;
@@ -39,7 +37,6 @@ mod connect_preview;
 mod connect_share;
 mod connect_supervisor;
 mod webhooks;
-mod contract_orq_conductor;
 mod delegation_guidance;
 mod diag_routes;
 mod docs_routes;
@@ -52,13 +49,12 @@ mod integrations_copy;
 mod integrations_index;
 mod integrations_remote_caller;
 mod jev_aux_proxy;
-mod jev_page;
-mod jev_startup;
 mod lifecycle_agents;
 mod login_guests;
 #[cfg(unix)]
 mod login_guests_usage;
 mod machine_peers;
+mod main_machine;
 mod mcp_integrations;
 mod mermaid_routes;
 #[cfg(windows)]
@@ -70,7 +66,6 @@ mod orq_cli;
 mod orq_core;
 mod orq_http;
 mod orq_timeline;
-mod other_terminal;
 mod other_terminal_lifecycle;
 mod owner_refusal;
 mod pages_routes;
@@ -84,6 +79,7 @@ mod port_stop;
 mod port_tunnel;
 mod prewarm_routes;
 mod proxy;
+mod remote_browser;
 #[cfg(unix)]
 mod scope_retry;
 mod session_defaults;
@@ -101,30 +97,20 @@ mod share_reach;
 mod share_store;
 mod share_tunnel;
 mod standalone_boot;
-mod state_monitor_round;
-mod stats_agents;
 mod tags;
-mod tail_agents;
 mod terminal_control;
-mod terminal_input;
-mod terminal_input_process;
-mod terminal_input_tmux;
 mod terminal_refusal_log;
 mod terminal_runtime;
-mod terminal_runtime_tmux;
 mod tour_progress;
 mod update_arrived;
 mod update_git;
 mod update_install;
-mod update_launch;
 mod update_launch_gate;
 mod update_lock_contract;
-mod update_process;
 mod update_restart;
 mod update_routes;
 mod update_startup_steps;
 mod update_state_contract;
 mod update_steps_without_python;
-mod web_ui;
 #[cfg(unix)]
 mod workflows;

@@ -1304,7 +1304,7 @@ async fn linked_reply_reaches_the_running_codex_turn_once() {
     registry.open(target).await.unwrap();
     let (_, start) = deliver_reply(&state, "session", "início").await;
     assert_eq!(start["delivered"], true, "{start}");
-    let (_, answer) = deliver_conversation(&state, "session", "[de: filha] pronto").await;
+    let (_, answer) = deliver_conversation(&state, "session", "[de: filha] pronto", false).await;
     registry.shutdown().await.unwrap();
     let methods = tokio::time::timeout(std::time::Duration::from_secs(10), server).await.unwrap().unwrap();
     assert_eq!(answer["steered"], true, "{answer}");
@@ -3736,10 +3736,9 @@ async fn confirm_poll_does_not_starve_under_fast_streaming_burst() {
     drop(push_tx);
     server.await.unwrap();
 
-    let step = confirmed_at_step.expect(
+    confirmed_at_step.expect(
         "CONFIRM_POLL sofreu starvation sob rajada contínua de eventos a cada 10 ms (300 ms virtuais sem confirmar)"
     );
-    eprintln!("[bench:2A] confirm_poll sob rajada contínua (10 ms/evento): confirmou no passo {step} (~{} ms virtuais)", step * 10);
 }
 
 /// Assim que todas as entradas despachadas confirmam (pelo eco `isReplay` da CLI), o `CONFIRM_POLL`
@@ -3991,38 +3990,7 @@ async fn confirm_poll_drains_confirm_again_when_codex_turns_idle_mid_poll() {
 
 #[tokio::test]
 async fn claude_long_turn_compacting_confirmed_input_survives_turn_result_without_queue_io() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut reader = BufReader::new(read);
-        let mut header = String::new();
-        reader.read_line(&mut header).await.unwrap();
-        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
-            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
-        write.write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
-        loop {
-            let mut raw = String::new();
-            tokio::select! {
-                ok = next_line(&mut reader, &mut raw) => {
-                    if !ok { break; }
-                    let envelope: Value = serde_json::from_str(&raw).unwrap();
-                    let ack = json!({"type":"cano_input_ack","operation_id":envelope["operation_id"],"outcome":"written"});
-                    if write.write_all(format!("{ack}\n").as_bytes()).await.is_err() { break; }
-                }
-                Some(extra) = push_rx.recv() => {
-                    let out = json!({"type":"cano_output","frame":extra.to_string()});
-                    if write.write_all(format!("{out}\n").as_bytes()).await.is_err() { break; }
-                }
-            }
-        }
-    });
-
-    std::fs::write(dir.path().join("chat.jsonl"), "").unwrap();
-    let handle = claude_actor_with(dir.path(), address, json!({"name":"session","headless":true,"session_id":"sid-1","initialized":true})).await;
+    let (handle, _events, push_tx, _seen, server, dir) = spawn_claude_steer_fixture().await;
     let first = handle.command(RuntimeCommand {
         operation_id: "msg-long".into(),
         kind: OperationKind::Input,

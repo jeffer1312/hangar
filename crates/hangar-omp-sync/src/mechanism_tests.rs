@@ -55,7 +55,7 @@ async fn op087_public_reconciliation_strips_host_git_environment_for_every_subpr
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     install(&home, &c["initial"]);
     let expected = expand(&fixture()["environment_expected"], &home);
     let mut expected: BTreeMap<String, String> = serde_json::from_value(expected).unwrap();
@@ -191,7 +191,7 @@ async fn op089_process_lock_holds_public_reconciliation_until_guard_is_released(
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     install(&home, &c["initial"]);
     let runner = Arc::new(Replay {
         home: home.clone(),
@@ -418,7 +418,7 @@ async fn op087_replay_rejects_subprocesses_with_host_git_environment() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     install(&home, &c["initial"]);
     let call = c["calls"][0].clone();
     let replay = Replay {

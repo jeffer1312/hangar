@@ -144,9 +144,7 @@ exec tmux -L '{label}' -f /dev/null "$@"
         let _watchdog = watchdog();
         let home = root.join("home");
         std::fs::create_dir_all(home.join(".claude")).unwrap();
-        let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-            "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-            "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+        let dirs = parse_dirs(&crate::fake::dirs_json(&home));
         let (python, _) = fake::spawn_fake().await;
         let mut state = AppState::new(fake::config("127.0.0.1"));
         state.diag = python.bind_diary(state.diag.clone());
@@ -258,11 +256,8 @@ exec tmux -L '{label}' -f /dev/null "$@"
     }
 
     pub(crate) async fn post(&self, path: &str, body: &str) -> (u16, Value) {
-        let response = client().post(format!("http://{}{path}", self.server)).header("content-type", "application/json")
-            .bearer_auth(OWNER).body(body.to_owned()).timeout(Duration::from_secs(60)).send().await.unwrap();
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        crate::fake::replied(client().post(format!("http://{}{path}", self.server)).header("content-type", "application/json")
+            .bearer_auth(OWNER).body(body.to_owned()).timeout(Duration::from_secs(60))).await
     }
 
     pub(crate) async fn input(&self, name: &str, body: Value) -> (u16, Value) { self.post(&format!("/api/sessions/{name}/input"), &body.to_string()).await }

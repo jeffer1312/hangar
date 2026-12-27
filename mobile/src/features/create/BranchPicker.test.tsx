@@ -46,6 +46,7 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
   folderGitActionForServer: (_server: unknown, _cwd: string, action: string) => folder.action(action),
   getWorktreesForServer: () => Promise.resolve([{ repo: '/r', worktrees: folder.worktrees }]) }));
 import { BranchPicker } from './BranchPicker';
+import { setFieldValue } from '../../tests/dom';
 
 const wt = (name: string, sessions: string[] = []) => ({ path: `/r/.worktrees/${name}`, repo: '/r', exists: true, branch: name, sessions });
 
@@ -58,11 +59,8 @@ async function mount(props: Partial<{ cwd: string; worktreePath: string; value: 
   return { el, onChange, onPickFolder };
 }
 const press = (el: HTMLElement, label: string) => act(async () => { (el.querySelector(`[aria-label="${label}"]`) as HTMLElement).click(); });
-const type = (el: HTMLElement, text: string) => act(async () => {
-  const input = el.querySelector('[aria-label="branch"]') as HTMLInputElement;
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-});
+const type = (el: HTMLElement, text: string, label = 'branch') => act(async () =>
+  setFieldValue(el.querySelector(`[aria-label="${label}"]`) as HTMLInputElement, text));
 
 describe('BranchPicker', () => {
   // Sem nome digitado a branch vai vazia: o store a preenche com o nome final da sessão.
@@ -222,11 +220,7 @@ describe('BranchPicker', () => {
     try {
       const { el } = await mount();
       await press(el, 'existente');
-      await act(async () => {
-        const input = el.querySelector('[aria-label="buscar"]') as HTMLInputElement;
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'agent');
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+      await type(el, 'agent', 'buscar');
       expect(el.querySelector('[aria-label="livre"]')).toBeNull();
       expect(el.querySelector('[aria-label="agent-0123abcd"]')).toBeTruthy();
     } finally { folder.worktrees = []; }
@@ -237,11 +231,7 @@ describe('BranchPicker', () => {
     try {
       const { el } = await mount();
       await press(el, 'existente');
-      await act(async () => {
-        const input = el.querySelector('[aria-label="buscar"]') as HTMLInputElement;
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'xyz');
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+      await type(el, 'xyz', 'buscar');
       expect(el.textContent).toContain('sem-resultado');
     } finally { folder.worktrees = []; }
   });

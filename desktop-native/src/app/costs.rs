@@ -138,7 +138,7 @@ pub(super) fn chart(slot: usize) -> Hsla {
 
 pub(super) fn source_name(key: &str) -> String {
     match key { "claude" => web("custos_claude_code"), "codex" => "Codex".into(), "pi" => "Pi".into(), "omp" => "oh-my-pi".into(),
-        "kimi" => "Kimi".into(), "antigravity" => "Antigravity".into(), other => other.to_owned() }
+        "kimi" => "Kimi".into(), "antigravity" => "Antigravity".into(), "opencode" => "OpenCode".into(), other => other.to_owned() }
 }
 
 /// Cor por fonte, não por posição: um dia em que o Codex passasse o Claude não troca as duas cores.
@@ -184,6 +184,8 @@ pub(super) struct Bucket {
     pub(super) cache_write_1h: f64,
     pub(super) regravado: f64,
     pub(super) custo_regravado: f64,
+    /// Tokens de custo conhecido e igual a zero; servidor antigo não manda.
+    pub(super) free_tokens: f64,
 }
 
 impl Bucket {
@@ -192,8 +194,9 @@ impl Bucket {
     pub(super) fn raw(&self) -> f64 { self.input + self.output + self.cache_write + self.cache_read }
     /// Tokens que o modelo viu pela primeira vez: o cache lido fica de fora.
     fn fresh(&self) -> f64 { self.input + self.cache_write + self.output }
-    /// Volume com custo zero só acontece sem tarifa: "não sei o preço", não "de graça".
-    fn unknown(&self) -> bool { self.raw() > 0. && self.cost == 0. }
+    /// Volume com custo zero que ninguém informou ser grátis: "não sei o preço", não "de graça".
+    fn unknown(&self) -> bool { self.cost == 0. && self.raw() > self.free_tokens }
+    fn free(&self) -> bool { self.cost == 0. && self.raw() > 0. && !self.unknown() }
     fn tokens_of(&self, kind: Kind) -> f64 {
         match kind { Kind::Input => self.input, Kind::Output => self.output, Kind::CacheWrite => self.cache_write, Kind::CacheRead => self.cache_read }
     }
@@ -230,12 +233,14 @@ struct Combo {
     cache_write_1h: f64,
     regravado: f64,
     custo_regravado: f64,
+    free_tokens: f64,
     /// Id da máquina que mandou a linha, carimbado na soma.
     #[serde(skip)]
     machine: String,
 }
 
 impl Combo {
+    fn free(&self) -> bool { is_free(&self.model) || self.cost == 0. && self.input + self.output + self.cache_write + self.cache_read <= self.free_tokens }
     fn field(&self, dim: Dim) -> &str {
         match dim { Dim::Provider => &self.provider, Dim::Source => &self.source, Dim::Project => &self.project, Dim::Model => &self.model,
             Dim::Machine => &self.machine }
@@ -262,6 +267,7 @@ struct Session {
     cost_output: Option<f64>,
     cost_cache_write: Option<f64>,
     custo_regravado: f64,
+    free_tokens: f64,
     #[serde(skip)]
     machine: String,
 }
@@ -322,6 +328,7 @@ impl Bucket {
         self.cost += b.cost; self.cost_input += b.cost_input; self.cost_output += b.cost_output;
         self.cost_cache_write += b.cost_cache_write; self.cost_cache_read += b.cost_cache_read;
         self.cache_write_1h += b.cache_write_1h; self.regravado += b.regravado; self.custo_regravado += b.custo_regravado;
+        self.free_tokens += b.free_tokens;
     }
 }
 
@@ -650,6 +657,7 @@ fn add(target: &mut Bucket, c: &Combo, seen: &mut HashSet<String>) {
     target.cost += c.cost; target.cost_input += c.cost_input; target.cost_output += c.cost_output;
     target.cost_cache_write += c.cost_cache_write; target.cost_cache_read += c.cost_cache_read;
     target.cache_write_1h += c.cache_write_1h; target.regravado += c.regravado; target.custo_regravado += c.custo_regravado;
+    target.free_tokens += c.free_tokens;
 }
 
 fn sum(combos: &[&Combo]) -> Bucket {
@@ -1357,7 +1365,7 @@ impl Hangar {
                 .unwrap_or_else(|| report.totals.clone())
         };
         let sub_cost = if has_combos && filter.sub.is_none() { sum(&cut.iter().copied().filter(|c| c.subagente).collect::<Vec<_>>()).cost } else { 0. };
-        let free_only = has_combos && !cut.is_empty() && cut.iter().all(|c| is_free(&c.model));
+        let free_only = has_combos && !cut.is_empty() && focus.cost == 0. && focus.raw() > 0. && cut.iter().all(|c| c.free());
         let rates = report.rates_by_model();
         let (without_cache, equivalent) = if has_combos && filtering { (without_cache(&cut, &rates), equivalent(&cut, &rates)) }
             else { (report.custo_sem_cache, report.equivalente_cobrado) };
@@ -1426,8 +1434,9 @@ impl Hangar {
                 n => web_with("uso_n_de_m", &[("n", n.to_string()), ("m", options.len().to_string())]),
             };
             let items: Vec<(String, String, String, bool)> = options.iter().map(|b| {
-                let hint = if dim == Dim::Model && !report.rates.iter().any(|r| r.model == b.key) {
-                    web(if is_free(&b.key) { "custos_gratis" } else { "custos_sem_tarifa" })
+                let free = dim == Dim::Model && b.cost == 0. && (is_free(&b.key) || b.free());
+                let hint = if free { web("custos_gratis") } else if dim == Dim::Model && b.cost == 0. && !report.rates.iter().any(|r| r.model == b.key) {
+                    web("custos_sem_tarifa")
                 } else if b.unknown() { "—".into() } else { money(b.cost, rate) };
                 (b.key.clone(), Self::name_of(report, dim, &b.key), hint, selected.contains(&b.key))
             }).collect();
@@ -2090,7 +2099,7 @@ impl Hangar {
         let motion = self.costs_motion(cx);
         let rows = cut.iter().take(if more { 30 } else { 10 }).enumerate().map(|(i, s)| {
             let raw = s.input + s.output + s.cache_write + s.cache_read;
-            let cost = if s.cost == 0. && raw > 0. && !is_free(&s.model) { "—".into() } else { money2(s.cost, rate) };
+            let cost = if s.cost == 0. && raw > s.free_tokens && !is_free(&s.model) { "—".into() } else { money2(s.cost, rate) };
             let mut meta = vec![source_name(&s.source), s.model.clone(), days(s)];
             if s.subagentes > 0. { meta.push(format!("+{} {}", dec(s.subagentes, 0), web(if s.subagentes == 1. { "custos_subagente" } else { "custos_subagentes" }))); }
             let mut tip = vec![s.project.clone(), with_cost(web_with("custos_sessao_entrada", &[("tokens", tok(s.input + s.cache_write))]),
@@ -2158,7 +2167,8 @@ impl Hangar {
         if list.is_empty() { return body.child(empty_state(web("custos_sem_dados_no_periodo"))); }
         for b in &list {
             let dot = colors.get(&b.key).copied().unwrap_or_else(theme::muted);
-            let priced = d.rates.contains_key(&b.key);
+            // Modelo fora da tabela, com o valor que o próprio agente informou, tem custo e não tem tarifa.
+            let priced = b.cost > 0. || b.free() || d.rates.contains_key(&b.key);
             let shown_rate = d.rates.get(&b.key).cloned().flatten();
             let partial = priced && report.sem_tarifa.contains(&b.key);
             let key = b.key.clone();
@@ -2169,7 +2179,7 @@ impl Hangar {
             let name = div().flex().flex_col().gap(px(2.))
                 .child(div().flex().items_center().gap(px(6.)).child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
                     .child(div().min_w_0().truncate().child(b.key.clone()))
-                    .when(!priced, |el| el.child(tag(web(if is_free(&b.key) { "custos_gratis" } else { "custos_sem_tarifa" }))))
+                    .when(!priced || b.free(), |el| el.child(tag(web(if is_free(&b.key) || b.free() { "custos_gratis" } else { "custos_sem_tarifa" }))))
                     .when(partial, |el| el.child(tag(web("custos_preco_parcial")))))
                 .child(div().pl(px(14.)).flex().items_center().gap(px(6.)).text_size(px(11.5)).text_color(theme::faint())
                     .child(div().min_w_0().truncate().child(detail))
@@ -2330,9 +2340,9 @@ impl Hangar {
         let mut body = panel().gap(px(6.)).child(toggle);
         if !open { return body; }
         let equivalent = if d.filtering && (!d.has_combos || d.unknown || d.empty_cut) { "—".into() } else { tok(d.equivalent) };
-        let mut notes = vec![web("custos_metodo_codex"), web("custos_metodo_standard"),
+        let mut notes = vec![web("custos_metodo_codex"), web("custos_metodo_opencode"), web("custos_metodo_standard"),
             format!("{}: {}. {}", web("custos_equivalente_cobrado"), equivalent, web("custos_equivalente_metodo")),
-            format!("{} {}.", web("custos_fontes"), ["claude", "codex", "pi", "omp", "kimi", "antigravity"].map(source_name).join(" · ")),
+            format!("{} {}.", web("custos_fontes"), ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"].map(source_name).join(" · ")),
             format!("{}{}", web("custos_tarifas"), web("custos_tarifas_models"))];
         if let Some(rate) = rate.filter(|_| appearance::get().currency == Currency::Brl) {
             notes.push(format!("{} {}", web("custos_cotacao"), web_with("custos_usd_brl", &[("taxa", dec(rate, 2))])));
@@ -2523,6 +2533,18 @@ mod tests {
         f.set(Dim::Model, vec!["m".into(), "n".into()], false);
         assert!(f.get(Dim::Source).is_empty() && f.get(Dim::Model) == ["m".to_owned()]);
         assert_eq!(group(&all, Dim::Source)[0].key, "codex");
+    }
+
+    #[test]
+    fn a_reported_zero_is_free_and_a_missing_price_is_unknown() {
+        let gift = Combo { free_tokens: 15., ..combo("2026-09-01", "opencode", "gift", false, "a", 0.) };
+        let missing = combo("2026-09-01", "opencode", "gift", false, "b", 0.);
+        let free = sum(&[&gift]);
+        assert!(free.free() && !free.unknown() && gift.free());
+        let mixed = sum(&[&gift, &missing]);
+        assert!(mixed.unknown() && !mixed.free() && !missing.free());
+        let paid = sum(&[&gift, &combo("2026-09-01", "opencode", "gift", false, "c", 1.)]);
+        assert!(!paid.free() && !paid.unknown());
     }
 
     #[test]

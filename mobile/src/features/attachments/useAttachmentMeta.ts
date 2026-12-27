@@ -49,7 +49,6 @@ export function useGalleryMeta(server: Server | null, sessionName: string, cited
     });
     return () => { alive = false; };
     // `pathsKey` resume a lista: outro array com os mesmos caminhos não busca de novo.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverKey, sessionName, pathsKey, uploads]);
   return tagged?.owner === owner ? tagged.meta : EMPTY_META;
 }

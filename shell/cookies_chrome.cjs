@@ -102,14 +102,15 @@ function frameTexto(txt) {
   return Buffer.concat([Buffer.from(cab), mask, Buffer.from(p.map((b, i) => b ^ mask[i % 4]))]);
 }
 
-// Abre a conexão; `aoAbrir` recebe (socket, enviar). Resolve com a primeira mensagem de texto
-// completa (mensagens grandes chegam em vários frames — junta até o FIN).
-function conectarWs(wsUrl, { timeoutMs = 5000, soHandshake = false, metodo, params } = {}) {
+// Resolve com a primeira mensagem de texto completa (mensagens grandes chegam em vários frames —
+// junta até o FIN).
+function cdp(wsUrl, metodo) {
   return new Promise((resolve, reject) => {
     const u = new URL(wsUrl);
     const s = net.connect(+u.port || 80, u.hostname);
     let buf = Buffer.alloc(0); let hs = false; let texto = '';
-    const t = setTimeout(() => { s.destroy(); reject(new Error('CDP sem resposta')); }, timeoutMs);
+    // 15s: medido, a primeira conexão depois de um tempo parado leva de 2 a 6s pra responder.
+    const t = setTimeout(() => { s.destroy(); reject(new Error('CDP sem resposta')); }, 15000);
     const fim = (fn) => { clearTimeout(t); s.destroy(); fn(); };
     s.on('error', () => fim(() => reject(new ChromeFechado(u.port))));
     s.on('connect', () => s.write(`GET ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nUpgrade: websocket\r\n`
@@ -121,8 +122,7 @@ function conectarWs(wsUrl, { timeoutMs = 5000, soHandshake = false, metodo, para
         if (i < 0) return;
         if (!/^HTTP\/1\.1 101/.test(buf.toString('latin1', 0, 12))) return fim(() => reject(new ChromeFechado(u.port)));
         hs = true; buf = buf.subarray(i + 4);
-        if (soHandshake) return fim(() => resolve(true));
-        s.write(frameTexto(JSON.stringify({ id: 1, method: metodo, params: params || {} })));
+        s.write(frameTexto(JSON.stringify({ id: 1, method: metodo, params: {} })));
       }
       for (;;) {
         if (buf.length < 2) return;
@@ -143,9 +143,6 @@ function conectarWs(wsUrl, { timeoutMs = 5000, soHandshake = false, metodo, para
     });
   });
 }
-
-// 15s: medido, a primeira conexão depois de um tempo parado leva de 2 a 6s pra responder.
-const cdp = (wsUrl, metodo, params = {}) => conectarWs(wsUrl, { metodo, params, timeoutMs: 15000 });
 
 async function importarCookiesDoChrome({ porta, dominio, perfis }) {
   // Uma conexão só por candidato (o handshake deste servidor leva ~2s — sondar antes e conectar

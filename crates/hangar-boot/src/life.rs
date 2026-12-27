@@ -1,6 +1,6 @@
 //! Vida do servidor: a marca de "de pé" a cada subida e a de parada limpa. A subida que acha a marca
 //! de pé sabe que a vida anterior não saiu limpa (queda, kill, falta de energia) e a conta.
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -220,7 +220,7 @@ fn count_of(life: &Value) -> u64 {
 }
 
 fn read(dir: &Path) -> std::io::Result<Value> {
-    match std::fs::read(dir.join(FILE)) {
+    match hangar_core::fs::read_replaced(&dir.join(FILE)) {
         Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().filter(Value::is_object)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "server-life.json ilegível")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
@@ -230,14 +230,9 @@ fn read(dir: &Path) -> std::io::Result<Value> {
 
 fn write(dir: &Path, life: &Value) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(life.to_string().as_bytes())?;
-    // Falta de energia logo depois não pode deixar o arquivo vazio: é justamente o caso que ele conta.
-    file.as_file().sync_all()?;
-    file.persist(dir.join(FILE)).map_err(|e| e.error)?;
-    #[cfg(unix)]
-    if let Ok(folder) = std::fs::File::open(dir) { let _ = folder.sync_all(); }
-    Ok(())
+    // Sincroniza antes da troca, porque falta de energia logo depois é justamente o caso que o arquivo conta. No
+    // Windows espera quem o lê (o lançador): a marca de pé é gravada uma vez só, e a recusa valeria pela vida toda.
+    hangar_core::fs::atomic_write(&dir.join(FILE), life.to_string().as_bytes())
 }
 
 /// As últimas `count` linhas ERROR/WARN do log, só com a hora e os campos `code=`/`panic=`: a

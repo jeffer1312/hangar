@@ -110,21 +110,19 @@ fn fork_answer_refuses_errors_and_blank() {
 #[cfg(unix)]
 mod fork {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// Claude falso: grava argv, cwd e conta, cria o transcript do fork como a CLI e responde `out`.
     fn fake_claude(dir: &Path, out: &str, code: i32, sleep: u32) -> std::path::PathBuf {
         let script = dir.join("claude-falso");
         let log = dir.join("rodou");
-        std::fs::write(&script, format!(r#"#!/bin/bash
+        crate::write_executable(&script, format!(r#"#!/bin/bash
 printf '%s\n' "$@" > '{log}.argv'; pwd > '{log}.cwd'; printf '%s' "$CLAUDE_CONFIG_DIR" > '{log}.conta'
 while [ $# -gt 0 ]; do [ "$1" = --session-id ] && sid=$2; shift; done
 for d in "$CLAUDE_CONFIG_DIR"/projects/*/; do : > "$d$sid.jsonl"; done
 sleep {sleep}
 printf '%s' '{out}'
 exit {code}
-"#, log = log.display())).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#, log = log.display()));
         script
     }
     struct Case { dir: tempfile::TempDir, meta: Value }

@@ -12,7 +12,6 @@ export type ForegroundTransition = {
 export interface ForegroundReturnTracker {
   onChange(next: AppStateStatus): ForegroundTransition;
   isForeground(): boolean;
-  wasInBackground(): boolean;
 }
 
 /**
@@ -41,6 +40,5 @@ export function createForegroundReturnTracker(initial: AppStateStatus = 'active'
       return { foreground, returnedFromBackground: false, enteredBackground: false };
     },
     isForeground: () => foreground,
-    wasInBackground: () => sawBackground,
   };
 }

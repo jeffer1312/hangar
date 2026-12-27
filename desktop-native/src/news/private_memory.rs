@@ -109,6 +109,21 @@ pub(super) fn team(
     preview("news-memory-team", width, row)
 }
 
+/// Um hábito que se repete passa de "em observação" a valer.
+pub(super) fn habits(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
+    let active = cx.reduce_motion() || {
+        let time = started.elapsed().as_secs_f32() % 6.;
+        let active = time >= 2.4;
+        super::repaint_in(if active { 6. - time } else { 2.4 - time }, window, cx);
+        active
+    };
+    let state = crate::i18n::tr(if active { "habits_active" } else { "habits_watching" });
+    let percent = crate::i18n::tr("habits_confidence").replace("{n}", if active { "70%" } else { "50%" });
+    let mark = div().text_sm().text_color(if active { theme::success() } else { theme::warning() }).child(state);
+    let row = app::setting_row_plain(true, tr_shared("memory_habits_example", &[]), div().child(percent), true, mark.into_any_element());
+    preview("news-memory-habits", width, row)
+}
+
 pub(super) fn first_prompt(
     started: Instant,
     width: Pixels,

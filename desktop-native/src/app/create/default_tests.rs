@@ -115,6 +115,27 @@ fn the_open_body_does_not_depend_on_what_this_computer_saved(cx: &mut TestAppCon
 }
 
 #[::gpui::test]
+fn the_baton_takes_the_codex_permission_only_without_a_terminal(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        dialog.provider = "codex";
+        dialog.permission = "Ask for approval".into();
+        dialog.headless_owner = Some(true);
+        dialog.headless = true;
+        let body = dialog.baton_body("s", "/p", cx);
+        assert_eq!((&body["headless"], &body["permission_mode"]), (&json!(true), &json!("Ask for approval")));
+
+        dialog.headless = false;
+        let body = dialog.baton_body("s", "/p", cx);
+        assert_eq!((&body["headless"], &body["permission_mode"]), (&json!(false), &Value::Null), "com terminal o servidor recusa o campo");
+
+        dialog.provider = "claude";
+        dialog.permission = "plan".into();
+        assert_eq!(dialog.baton_body("s", "/p", cx)["permission_mode"], json!("plan"));
+    }));
+}
+
+#[::gpui::test]
 fn home_mode_pill_applies_to_this_conversation_only(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);
     cx.update(|window, cx| view.update(cx, |dialog, cx| {
@@ -279,6 +300,23 @@ fn saved_agy_manual_comes_back_when_the_server_mode_arrives_headless(cx: &mut Te
         assert_eq!(dialog.permission, "manual");
         dialog.set_headless(false, false, window, cx);
         assert_eq!(dialog.permission, "", "com terminal o manual sai");
+    }));
+}
+
+#[::gpui::test]
+fn the_default_permission_names_the_mode_the_server_will_use(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, _| {
+        let bypass = || Some("bypassPermissions".to_owned());
+        let named = tr("create_permission_default_as").replace("{mode}", &tr("mode_bypassPermissions"));
+        for provider in ["antigravity", "opencode"] {
+            dialog.provider = provider;
+            dialog.account_mode = crate::api::AccountMode { terminal: bypass(), headless: bypass() };
+            assert_eq!(dialog.permission_shown(""), named, "{provider}");
+            assert_eq!(dialog.permission_shown("plan"), tr("mode_plan"), "{provider}: o modo escolhido vence");
+        }
+        dialog.account_mode = Default::default();
+        assert_eq!(dialog.permission_shown(""), tr("create_permission_default_opencode"));
     }));
 }
 

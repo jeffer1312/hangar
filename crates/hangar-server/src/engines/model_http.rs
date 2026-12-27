@@ -118,7 +118,7 @@ pub async fn response(st:&AppState,method:&Method,path:&str,query:Option<&str>) 
         return Some(crate::provider_models::ModelError::coded(400,"erro_rota_so_claude","Esta rota só existe para sessões Claude Code.",json!({})).response());
     }
     let Some(engine) = row.engine.as_ref() else {
-        let context = crate::dictation::context::for_row(st, &row, &Default::default());
+        let context = crate::dictation::target::for_row(st, &row, &Default::default());
         let current = if let Some(runtime) = st.state.runtime.get() { runtime.claude_model_in_use(&name).await } else { None }.or(row.model.clone());
         return Some(match context {
             Ok(context) => account_catalog(st, context, refresh, current.as_deref()).await,

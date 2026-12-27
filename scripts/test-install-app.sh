@@ -28,7 +28,7 @@ fake() {
 # new_sandbox <nome>: define S (raiz do caso), R (repositório falso) e B (programas falsos).
 new_sandbox() {
   S="$ROOT/$1"; R="$S/repo"; B="$S/bin"
-  mkdir -p "$R/backend" "$R/scripts" "$R/frontend" "$S/home" "$B" "$S/sys" "$S/log"
+  mkdir -p "$R/backend" "$R/scripts" "$S/home" "$B" "$S/sys" "$S/log"
   cp "$REPO/install.sh" "$R/install.sh"
   local t p
   for t in $SYS_TOOLS; do
@@ -161,7 +161,6 @@ expect_no "feliz: ask_extra responde não (persistência)" "$S/log/scripts" 'tmu
 expect_no "feliz: --sem-nativo não roda o install-native" "$S/log/scripts" 'install-native'
 expect_no "feliz: --tailscale=nao não cria etapa" "$S/out" '^##HANGAR-PASSO## tailscale'
 expect_no "feliz: nenhum Python nem uv" "$S/log/calls" '^(python3|uv) '
-expect_line "feliz: push pelo hangar-server, com a raiz do checkout" "$S/log/server" "^vapid-setup --root $R$"
 before "$S/log/scripts" 'install-server-binaries' 'install-hangar-send' && pass "feliz: binários antes do resto" || flunk "feliz: binários antes do resto" "$S/log/scripts"
 expect_line "feliz: passos marcados pela raiz do checkout" "$S/log/server" "^install-package --mark-steps --root $R$"
 expect_line "feliz: fumaça pelo hangar-server" "$S/log/server" '^install-token$'
@@ -175,6 +174,21 @@ expect_eq "de novo: FIM ok" "$(last_line "$S/out2")" '##HANGAR-FIM## ok'
 expect_eq "de novo: uma linha de senha só" "$(grep -c '^CP_AUTH_TOKEN=' "$R/backend/.env")" 1
 expect_line "de novo: a senha atual é mantida" "$R/backend/.env" '^CP_AUTH_TOKEN=segredo-do-app-123$'
 expect_no "de novo: a senha nova não vaza" "$S/out2" 'outra-senha-456'
+
+# --- Caso: hostname sem o -I (Arch, macOS) não derruba o fim; o endereço vem da rota de rede ---
+new_sandbox sem-hostname-i
+fake hostname 'case "$*" in *-I*) echo "hostname: invalid option -- I" >&2; exit 64 ;; esac; echo maquina'
+fake ip 'echo "8.8.8.8 via 192.168.0.1 dev eth0 src 192.168.0.77 uid 1000"'
+run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
+expect_eq "sem-hostname-i: sai 0" "$rc" 0
+expect_eq "sem-hostname-i: FIM ok" "$(last_line "$S/out")" '##HANGAR-FIM## ok'
+expect_line "sem-hostname-i: endereço pela rota" "$S/out" 'http://192\.168\.0\.77:'
+new_sandbox sem-endereco
+fake hostname 'case "$*" in *-I*) exit 64 ;; esac; echo maquina'
+fake ip 'exit 1'
+run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
+expect_eq "sem-endereco: sai 0" "$rc" 0
+expect_line "sem-endereco: diz o que trocar no endereço" "$S/out" 'http://IP-DESTE-PC:'
 
 # --- Caso: máquina migrada para o pacote lê e grava os dados em ~/.hangar/config ---
 new_sandbox migrada
@@ -236,23 +250,13 @@ expect_line "fumaça-falha: etapa final falhou" "$S/out" '^##HANGAR-PASSO## fina
 if before "$S/out" '^##HANGAR-ERRO## inesperado$' '^##HANGAR-FALHA## o hangar-server não executa'; then pass "fumaça-falha: fail sem código sai inesperado, antes da FALHA"; else flunk "fumaça-falha: fail sem código sai inesperado, antes da FALHA" "$S/out"; fi
 expect_eq "fumaça-falha: FIM falhou é a última linha" "$(last_line "$S/out")" '##HANGAR-FIM## falhou'
 
-# --- Caso: chaves do push não geradas: pendência com o comando, sem parar a instalação ---
-new_sandbox vapid-falha
-: > "$S/server-fails-vapid-setup"
-run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
-expect_line "vapid-falha: pendência push com o comando" "$S/out" "^##HANGAR-PENDENCIA## push .*vapid-setup --root"
-expect_line "vapid-falha: a instalação chega à fumaça" "$S/log/server" '^install-token$'
-expect_eq "vapid-falha: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
-
 # --- Caso: binário anterior ao código no --update do checkout: aviso com o motivo, não falha ---
 new_sandbox binario-antigo
 run_install "$S/out" "${APP_ARGS[@]}"
-: > "$S/server-old-vapid-setup"; : > "$S/server-old-install-token"
+: > "$S/server-old-install-token"
 run_install "$S/out2" "${APP_ARGS[@]}" --update; rc=$?
 expect_eq "binário-antigo: --update sai 0" "$rc" 0
-expect_line "binário-antigo: o aviso diz o motivo" "$S/out2" "anterior a este código \\(não tem 'vapid-setup'\\)"
 expect_line "binário-antigo: a fumaça avisa" "$S/out2" "anterior a este código \\(não tem 'install-token'\\)"
-expect_no "binário-antigo: sem pendência do push" "$S/out2" '^##HANGAR-PENDENCIA## push'
 expect_no "binário-antigo: sem FIM falhou" "$S/out2" '^##HANGAR-FIM## falhou'
 # Na instalação nova o binário veio com o código: a falta é erro.
 new_sandbox binario-antigo-novo
@@ -776,7 +780,7 @@ expect_no "linger-sim: sem dica de linger" "$S/out" 'enable-linger'
 new_sandbox linger-nao
 fake loginctl 'echo Linger=no'
 run_install "$S/out" "${APP_ARGS[@]}"
-expect_line "linger-nao: dica no 7/8" "$S/out" 'Pra sobreviver a logout/reboot também: loginctl enable-linger'
+expect_line "linger-nao: dica no 6/7" "$S/out" 'Pra sobreviver a logout/reboot também: loginctl enable-linger'
 expect_line "linger-nao: dica é o item 3 do resumo" "$S/out" '^   3\. Para o Hangar subir mesmo sem você logar'
 expect_no "linger-nao: sem item 4" "$S/out" '^   4\. '
 

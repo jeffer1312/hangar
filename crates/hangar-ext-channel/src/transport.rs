@@ -29,14 +29,10 @@ pub(crate) struct Listener {
 #[cfg(unix)]
 impl Listener {
     pub(crate) fn bind(home: &Path) -> io::Result<Self> {
-        Self::bind_unix(crate::discovery::unix_socket_path(home), true)
+        Self::bind_unix(crate::discovery::unix_socket_path(home))
     }
 
-    pub(crate) fn bind_at(path: std::path::PathBuf) -> io::Result<Self> {
-        Self::bind_unix(path, false)
-    }
-
-    fn bind_unix(path: std::path::PathBuf, private_parent: bool) -> io::Result<Self> {
+    fn bind_unix(path: std::path::PathBuf) -> io::Result<Self> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 
@@ -45,12 +41,8 @@ impl Listener {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "caminho do socket Unix deve ser UTF-8 válido"))?
             .to_owned();
         if let Some(parent) = path.parent() {
-            let existed = parent.exists();
             std::fs::create_dir_all(parent)?;
-            // Só aplica `0700` no diretório privado padrão (`~/.hangar/run`) ou em pasta recém-criada.
-            if private_parent || !existed {
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-            }
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
         let mut lock_os = path.as_os_str().to_os_string();
         lock_os.push(".lock");
@@ -119,11 +111,6 @@ impl Drop for Listener {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
-}
-
-#[cfg(unix)]
-pub async fn connect_unix(path: &Path) -> io::Result<tokio::net::UnixStream> {
-    tokio::net::UnixStream::connect(path).await
 }
 
 #[cfg(windows)]
@@ -288,11 +275,6 @@ fn current_user_sid() -> io::Result<String> {
     Ok(sid)
 }
 
-#[cfg(windows)]
-pub fn connect_named_pipe(address: &str) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
-    tokio::net::windows::named_pipe::ClientOptions::new().open(address)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -305,17 +287,17 @@ mod tests {
         let err = Listener::bind(dir.path()).err().expect("segundo bind deve falhar");
         assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
         assert!(sock.exists(), "socket do listener ativo não pode ser removido");
-        let _cli = connect_unix(&sock).await.expect("primeiro listener continua acessível");
+        let _cli = tokio::net::UnixStream::connect(&sock).await.expect("primeiro listener continua acessível");
         drop(first);
         assert!(!sock.exists(), "drop do dono remove o socket");
     }
 
     #[test]
-    fn bind_at_preserves_existing_regular_file() {
+    fn bind_preserves_existing_regular_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("nao-eh-socket.txt");
         std::fs::write(&file, b"conteudo").unwrap();
-        let err = Listener::bind_at(file.clone()).err().expect("não deve sobrescrever arquivo comum");
+        let err = Listener::bind_unix(file.clone()).err().expect("não deve sobrescrever arquivo comum");
         assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
         assert_eq!(std::fs::read(&file).unwrap(), b"conteudo");
     }

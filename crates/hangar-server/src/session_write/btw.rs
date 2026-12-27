@@ -7,7 +7,7 @@ use axum::{body::to_bytes, extract::{ConnectInfo, Request, State}, http::StatusC
 use serde_json::{Value, json};
 
 use crate::routes::{AppState, cors, pass, who};
-use crate::runtime::claude_launch::transcript_in as transcript;
+use crate::runtime::moved_transcript::transcript_in as transcript;
 use crate::runtime::gateway::EntryHandle;
 use super::{BODY_LIMIT, busy_body, detail, enter_then_find, json_response, session_name};
 

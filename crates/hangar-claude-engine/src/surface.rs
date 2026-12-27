@@ -105,10 +105,6 @@ impl Surface {
         matches!(id, RequestId::String(id) if id.strip_prefix(self.prefix.as_str()).is_some_and(|rest| rest.starts_with(':')))
     }
 
-    pub fn is_ready(&self) -> bool {
-        self.phase == Phase::Ready
-    }
-
     /// Processo novo, ou o mesmo depois de uma reconexão: liga de novo. `ui_attach` repetido é aceito
     /// e reenvia o rol (E3), então o estado anterior não precisa ser guardado.
     pub fn start(&mut self, now: f64) -> Vec<SurfaceEffect> {

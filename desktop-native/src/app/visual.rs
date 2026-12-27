@@ -173,8 +173,8 @@ impl Panel {
             Some(listing) => {
                 let rows: HashSet<usize> = items.iter().filter_map(|item| match item { Item::Event(i) => Some(*i), _ => None }).collect();
                 let roles: Vec<(Author, Option<f64>)> = events.iter().enumerate().map(|(i, e)| {
-                    // A mensagem da fila ainda não chegou ao agente: não abre turno.
-                    let role = if e.kind == "user_msg" && !e.queued() && !e.id.starts_with("pending") { Author::User }
+                    // A mensagem que ainda não chegou ao agente não abre turno.
+                    let role = if e.reached_agent() && !e.id.starts_with("pending") { Author::User }
                         else if e.is_agent_speech() && rows.contains(&i) && !super::notice_line::is_notice_line(e) { Author::Agent }
                         else { Author::Other };
                     (role, e.ts)
@@ -696,7 +696,6 @@ mod tests {
         let seq = panel.read.start();
         panel.read.finish(seq, Ok(Some(Listing {
             enabled: true,
-            session: None,
             pairs: vec![pair("p2", 250_000), pair("p1", 150_000)],
         })));
         panel.reads = 1;
@@ -724,7 +723,7 @@ mod tests {
         let mut panel = Panel::default();
         panel.owner = Some(("srv".into(), "sess".into()));
         let seq = panel.read.start();
-        panel.read.finish(seq, Ok(Some(Listing { enabled: true, session: None, pairs: vec![pair("p1", 150_000)] })));
+        panel.read.finish(seq, Ok(Some(Listing { enabled: true, pairs: vec![pair("p1", 150_000)] })));
         panel.reads = 1;
         let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
         let items = vec![Item::Event(0), Item::Event(1)];
@@ -737,7 +736,6 @@ mod tests {
         let seq = panel.read.start();
         panel.read.finish(seq, Ok(Some(Listing {
             enabled: true,
-            session: None,
             pairs: vec![pair("p2", 160_000), pair("p1", 150_000)],
         })));
         panel.reads = 2;
@@ -750,7 +748,7 @@ mod tests {
         let mut panel = Panel::default();
         panel.owner = Some(("srv".into(), "old".into()));
         let seq = panel.read.start();
-        panel.read.finish(seq, Ok(Some(Listing { enabled: true, session: None, pairs: vec![pair("p1", 150_000)] })));
+        panel.read.finish(seq, Ok(Some(Listing { enabled: true, pairs: vec![pair("p1", 150_000)] })));
         panel.reads = 1;
         let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
         let items = vec![Item::Event(0), Item::Event(1)];

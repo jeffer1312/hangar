@@ -263,12 +263,18 @@ const V340: &str = "tmux 3.4.0 psmux 3.4.0 (20aa1d7 2026-10-13)";
 /// Prazo dos testes que contam leitura direta × CLI: a leitura direta recebe metade dele.
 const ROOMY: Duration = Duration::from_secs(20);
 
-#[tokio::test]
-async fn the_cli_runs_again_at_each_revalidation_and_keeps_the_direct_confirmed() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
+/// O CLI lista `LINE_A`; o servidor registrado responde `direct`.
+fn one_server(version: &str, direct: &str) -> (FakeCli, FakeServer) {
+    let cli = FakeCli::new(version);
+    let a = FakeServer::start("ka", direct.into());
     a.register(&cli.data, "a", "ka");
     cli.lists(LINE_A);
+    (cli, a)
+}
+
+#[tokio::test]
+async fn the_cli_runs_again_at_each_revalidation_and_keeps_the_direct_confirmed() {
+    let (cli, _a) = one_server(V340, LINE_A);
     cli.mux(ROOMY).list_panes().await.unwrap();
     // Vencido o intervalo, o CLI roda (e com ele a faxina do psmux) e a leitura direta é conferida de novo.
     cli.eager(ROOMY).list_panes().await.unwrap();
@@ -279,10 +285,7 @@ async fn the_cli_runs_again_at_each_revalidation_and_keeps_the_direct_confirmed(
 
 #[tokio::test]
 async fn a_program_replaced_by_an_unknown_version_turns_the_direct_off() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(V340, LINE_A);
     cli.mux(ROOMY).list_panes().await.unwrap();
     cli.reports(UNKNOWN);
     cli.eager(ROOMY).list_panes().await.unwrap();
@@ -292,10 +295,7 @@ async fn a_program_replaced_by_an_unknown_version_turns_the_direct_off() {
 
 #[tokio::test]
 async fn an_off_gate_reopens_when_the_program_is_fixed() {
-    let cli = FakeCli::new(UNKNOWN);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(UNKNOWN, LINE_A);
     cli.mux(ROOMY).list_panes().await.unwrap();
     assert_eq!(a.conns(), 0);
     cli.reports(V338);
@@ -306,10 +306,7 @@ async fn an_off_gate_reopens_when_the_program_is_fixed() {
 
 #[tokio::test]
 async fn a_failed_version_probe_is_retried_not_kept_as_a_refusal() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(V340, LINE_A);
     cli.fails_version(true);
     cli.mux(ROOMY).list_panes().await.unwrap();
     cli.fails_version(false);
@@ -321,10 +318,7 @@ async fn a_failed_version_probe_is_retried_not_kept_as_a_refusal() {
 /// O `-V` que responde sem a versão do psmux respondeu: a queda é a da versão, não a da sondagem sem resposta.
 #[tokio::test]
 async fn an_unrecognized_version_reply_is_not_an_unanswered_probe() {
-    let cli = FakeCli::new("tmux 3.5a");
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server("tmux 3.5a", LINE_A);
     cli.mux(ROOMY).list_panes().await.unwrap();
     cli.mux(ROOMY).list_panes().await.unwrap();
     assert_eq!(cli.diary().iter().map(|off| off.cause).collect::<Vec<_>>(), ["psmux_direct_version"]);
@@ -332,10 +326,7 @@ async fn an_unrecognized_version_reply_is_not_an_unanswered_probe() {
 
 #[tokio::test]
 async fn a_slow_version_probe_leaves_the_cli_its_deadline() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(V340, LINE_A);
     cli.slow_version();
     // Orçamento de produto: a conferência não pode levar o prazo inteiro do `list-panes`.
     let mux = Mux::with_direct(&cli.path, Duration::from_secs(5), cli.data.clone());
@@ -345,10 +336,7 @@ async fn a_slow_version_probe_leaves_the_cli_its_deadline() {
 
 #[tokio::test]
 async fn an_unparsable_direct_reply_goes_back_to_the_cli() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(V340, LINE_A);
     let mux = cli.mux(ROOMY);
     mux.list_panes().await.unwrap();
     a.replies("lixo\n");
@@ -368,10 +356,7 @@ fn the_direct_window_never_outlasts_the_overall_deadline() {
 
 #[tokio::test]
 async fn direct_reading_starts_after_matching_the_cli_and_then_skips_it() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(V340, LINE_A);
     let mux = cli.mux(ROOMY);
     let first = mux.list_panes().await.unwrap();
     assert_eq!((cli.calls(), cli.reads()), (1, 1), "a primeira leitura confere o direto contra o CLI; {} servidor {}", mux.why(), a.errors());
@@ -383,10 +368,7 @@ async fn direct_reading_starts_after_matching_the_cli_and_then_skips_it() {
 
 #[tokio::test]
 async fn a_short_lived_mux_reuses_the_confirmation_of_the_same_program_and_folder() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(V340, LINE_A);
     cli.mux(ROOMY).list_panes().await.unwrap();
     assert_eq!(cli.calls(), 1);
     // Quem cria um Mux por pedido (retomar sessão) não paga a conferência de novo.
@@ -397,10 +379,7 @@ async fn a_short_lived_mux_reuses_the_confirmation_of_the_same_program_and_folde
 #[tokio::test]
 async fn the_two_line_version_the_real_psmux_prints_is_recognized() {
     let real = V338.replacen(" psmux", "\npsmux", 1);
-    let cli = FakeCli::new(&real);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(&real, LINE_A);
     let mux = cli.mux(ROOMY);
     for _ in 0..2 { mux.list_panes().await.unwrap(); }
     assert_eq!((cli.calls(), cli.reads()), (1, 2));
@@ -408,10 +387,7 @@ async fn the_two_line_version_the_real_psmux_prints_is_recognized() {
 
 #[tokio::test]
 async fn a_version_below_the_minimum_never_connects() {
-    let cli = FakeCli::new(UNKNOWN);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(UNKNOWN, LINE_A);
     let mux = cli.mux(ROOMY);
     for _ in 0..2 { mux.list_panes().await.unwrap(); }
     assert_eq!((cli.calls(), a.conns()), (2, 0));
@@ -419,10 +395,7 @@ async fn a_version_below_the_minimum_never_connects() {
 
 #[tokio::test]
 async fn a_new_or_recreated_server_needs_a_new_comparison() {
-    let cli = FakeCli::new(V338);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(V338, LINE_A);
     let mux = cli.mux(ROOMY);
     mux.list_panes().await.unwrap();
     mux.list_panes().await.unwrap();
@@ -448,10 +421,7 @@ async fn a_new_or_recreated_server_needs_a_new_comparison() {
 
 #[tokio::test]
 async fn a_mismatch_keeps_the_cli_and_gives_up_after_three_tries() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_B.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(V340, LINE_B);
     let mux = cli.mux(ROOMY);
     for _ in 0..4 { assert_eq!(mux.list_panes().await.unwrap()[0].session, "a"); }
     assert_eq!((cli.calls(), cli.reads()), (4, 3));
@@ -473,10 +443,7 @@ async fn no_sessions_is_the_cli_answer_and_does_not_disable_direct_reading() {
 
 #[tokio::test]
 async fn a_failing_server_falls_back_to_the_cli_within_the_deadline() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(V340, LINE_A);
     // A leitura direta tem 200 ms; o CLI, o resto do prazo. Passar do prazo seria `mux_timeout`, não a lista.
     let mux = Mux::with_direct(&cli.path, ROOMY, cli.data.clone()).direct_budget(Duration::from_millis(200));
     mux.list_panes().await.unwrap();
@@ -504,10 +471,7 @@ fn the_wait_after_each_fall_grows_up_to_thirty_minutes() {
 
 #[tokio::test]
 async fn the_version_is_read_again_only_when_the_executable_changes() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(V340, LINE_A);
     cli.mux(ROOMY).list_panes().await.unwrap();
     for _ in 0..3 { cli.eager(ROOMY).list_panes().await.unwrap(); }
     assert_eq!((cli.probes(), cli.reads()), (1, 4), "reconferir a lista não roda o -V; {} servidor {}", cli.mux(ROOMY).why(), a.errors());
@@ -518,10 +482,7 @@ async fn the_version_is_read_again_only_when_the_executable_changes() {
 
 #[tokio::test]
 async fn a_refused_version_is_not_probed_again_and_goes_to_the_diary_once() {
-    let cli = FakeCli::new(UNKNOWN);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(UNKNOWN, LINE_A);
     for _ in 0..4 { cli.eager(ROOMY).list_panes().await.unwrap(); }
     assert_eq!((cli.probes(), cli.calls(), a.conns()), (1, 4, 0));
     assert_eq!(cli.diary(), [DirectOff { cause: "psmux_direct_version", version: PsmuxVersion::BelowMin, mismatch: None }]);
@@ -529,10 +490,7 @@ async fn a_refused_version_is_not_probed_again_and_goes_to_the_diary_once() {
 
 #[tokio::test]
 async fn a_repeated_mismatch_waits_longer_and_goes_to_the_diary_once_until_it_matches() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_B.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(V340, LINE_B);
     for _ in 0..6 { cli.eager(ROOMY).list_panes().await.unwrap(); }
     assert_eq!((cli.strikes(), cli.reads()), (2, 6), "{}", cli.mux(ROOMY).why());
     // A segunda queda espera dois intervalos: com o intervalo normal, nada é tentado.
@@ -622,10 +580,7 @@ fn the_version_window_leaves_half_the_deadline_for_the_cli() {
 
 #[tokio::test]
 async fn version_probe_uses_version_budget_independently_of_direct_budget() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(V340, LINE_A);
     // Mesmo com orçamento direto apertado, `-V` usa o orçamento próprio e fica em cache para as próximas.
     let probe_only = Mux::with_direct(&cli.path, ROOMY, cli.data.clone())
         .direct_budget(Duration::ZERO)
@@ -640,10 +595,7 @@ async fn version_probe_uses_version_budget_independently_of_direct_budget() {
 
 #[tokio::test]
 async fn stamp_check_skips_cli_when_binary_is_unchanged_and_rechecks_when_replaced() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_A.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, _a) = one_server(V340, LINE_A);
     cli.mux(ROOMY).list_panes().await.unwrap();
     assert_eq!((cli.calls(), cli.reads(), cli.probes()), (1, 1, 1));
     // Conferência leve do executável sem vencer `REVALIDATE`: binário igual não abre o CLI nem `-V`.
@@ -672,10 +624,7 @@ fn tab_in_cwd_still_parses_and_compares_trailing_provider_and_dead_fields() {
 
 #[tokio::test]
 async fn binary_replaced_while_trying_reprobes_version_instead_of_trusting_new_stamp() {
-    let cli = FakeCli::new(V340);
-    let a = FakeServer::start("ka", LINE_B.into());
-    a.register(&cli.data, "a", "ka");
-    cli.lists(LINE_A);
+    let (cli, a) = one_server(V340, LINE_B);
     // 1ª tentativa dá mismatch -> portão entra em `Trying(1)`.
     cli.mux(ROOMY).list_panes().await.unwrap();
     assert_eq!((cli.probes(), cli.calls(), cli.reads()), (1, 1, 1));

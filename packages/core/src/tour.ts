@@ -118,9 +118,12 @@ const AREA_STEPS: Record<MobileTourArea, readonly TourStep[]> = {
 export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'settings-tutorials', anchor: 'settings-tutorials', need: 'none', screen: 'settings' },
   { id: 'settings-groups', anchor: 'settings-groups', need: 'none', screen: 'settings' },
+  { id: 'project-folders', anchor: 'settings-project-folders', need: 'none', screen: 'settings' },
   { id: 'api-keys', anchor: 'settings-api-keys', need: 'none', screen: 'settings' },
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+  // Esconder os resumos mora no ⋯, e as marcas das próprias mensagens só aparecem ao rolar.
+  { id: 'tool-summary', anchor: 'chat-more', need: 'none', screen: 'chat' },
   { id: 'connect-email', anchor: 'connect-email', need: 'none', screen: 'settings' },
   { id: 'connect-phones', anchor: 'connect-phones', need: 'none', screen: 'settings' },
   { id: 'connect-delete-account', anchor: 'connect-delete-account', need: 'none', screen: 'settings' },
@@ -141,12 +144,17 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
   // Toque longo na conta abre a ordem dela: gesto que ninguém descobre sozinho.
   { id: 'account-order', anchor: 'account-order', need: 'none', screen: 'settings' },
+  // Medir parece um teste do microfone: a dica diz que compara o tempo dos modelos.
+  { id: 'transcription-models', anchor: 'transcription-models', need: 'none', screen: 'settings' },
   { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
+  { id: 'memory-habits', anchor: 'settings-memory-habits', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },
   { id: 'memory-semantic', anchor: 'settings-memory-semantic', need: 'none', screen: 'settings' },
   { id: 'private-memory', anchor: 'settings-private-memory', need: 'none', screen: 'settings' },
+  // O limite só aparece quando a conversa compacta: é a hora em que a pessoa quer saber que dá para mudar.
+  { id: 'compact-limit', anchor: 'compact-limit', need: 'none', screen: 'chat' },
   // Os botões de letra parecem enfeite da resposta: a dica diz que tocar responde.
   { id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' },
   // A conta do Google adicional só se escolhe ao abrir a sessão: a dica aponta a escolha na criação.
@@ -162,10 +170,14 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
   // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
   { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
+  // A lista de Máquinas passou a dizer qual é a principal: a dica conta o que ela leva sozinha e o que espera o toque.
+  { id: 'main-machine', anchor: 'settings-main-machine', need: 'none', screen: 'settings' },
   // O relógio na linha parece só a hora: a dica diz que é a tarefa agendada e onde abri-la.
   { id: 'scheduled-badge', anchor: 'scheduled-badge', need: 'none', screen: 'home' },
   // O filtro de máquina só aparece com mais de uma máquina ligada.
   { id: 'scheduled-machines', anchor: 'scheduled-machines', need: 'none', screen: 'settings' },
+  // O gatilho por webhook mora dentro do editor: a dica aponta o botão que o abre.
+  { id: 'scheduled-webhook', anchor: 'scheduled-new', need: 'none', screen: 'settings' },
   // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
   { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
   // Os anéis da lateral também servem para trocar a máquina exibida.

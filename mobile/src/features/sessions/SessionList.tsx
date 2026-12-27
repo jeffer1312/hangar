@@ -3,7 +3,7 @@ import { ActionSheetIOS, Alert, LayoutAnimation, Platform, Pressable, RefreshCon
 import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
 import { MenuView } from '@react-native-menu/menu';
 import {
   deleteSession,
@@ -36,13 +36,14 @@ import { listedRows } from '../bench/listedSessions';
 import { useListedRows } from './useListedRows';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
 import { useAparencia } from '../../stores/aparencia';
+import { moveDrafts } from '../../stores/drafts';
 import { beginVisualRename } from '../visual/entries';
-import { HangarMark } from '../../ui/HangarMark';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
-import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
-import { SessionRow, type PairAction } from './SessionRow';
+import { SessionRow } from './SessionRow';
+import { SessionMenu } from './SessionMenu';
+import type { PairAction, SessionMenuHandlers } from './sessionActions';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
 import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, withoutHiddenChildren, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
@@ -59,8 +60,9 @@ import { PairAcceptSheet, type PairAcceptTarget } from '../pair/PairAcceptSheet'
 import { leaveExternal } from '../pair/leaveExternal';
 import { pickKey } from '../pair/groupPairs';
 import { useIdentities } from '../pair/identities';
-import { ConversationList } from './ConversationList';
 import { NightStrip } from '../night/NightStrip';
+import { DemoStrip, HelpRow } from '../demo/DemoStrip';
+import { hasDemo } from '../../net/demo';
 import { KeyringNotice } from './KeyringNotice';
 import { LoginExpiringNotice } from './LoginExpiringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
@@ -81,7 +83,7 @@ import { superficie } from '../../theme/superficie';
 const NO_SERVERS: Server[] = [];
 const mensagemDe = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-// O formulário remonta a home ao trocar de máquina; a memória pertence à vista, não à gaveta.
+// O formulário remonta a home ao trocar de máquina; a memória fica fora do componente.
 const homeView = { collapsedGroups: new Set<string>() as ReadonlySet<string>, contentOffset: { x: 0, y: 0 } };
 
 const animarSecao = () =>
@@ -89,17 +91,17 @@ const animarSecao = () =>
 
 interface Props {
   onClose: () => void;
-  onOpenServers: () => void;
-  onNewConversation?: () => void;
-  variant?: 'drawer' | 'home';
 }
 
-export function SessionList({ onClose, onOpenServers, onNewConversation = onClose, variant = 'drawer' }: Props) {
-  const home = variant === 'home';
-  // O tour aponta as peças da lista da tela inicial; a da gaveta pode estar montada fora da vista.
-  const searchAnchor = useTourAnchor(home ? 'list-search' : null);
+const autoContinueWrites = new Map<string, Promise<unknown>>();
+
+export function SessionList({ onClose }: Props) {
+  const searchAnchor = useTourAnchor('list-search');
   const { theme } = useUnistyles();
   const paused = useContext(WorkingMarkPaused);
+  const searchInput = useRef<TextInput>(null);
+  // Coberta com a busca focada, a lista pode trazer o teclado de volta. Só este campo: a tela que abriu pode já ter o dela em foco.
+  useEffect(() => { if (paused) searchInput.current?.blur(); }, [paused]);
   const router = useRouter();
   const savedTodos = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
@@ -112,6 +114,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     () => (!ready && savedTodos.length === 0 && byServer.length > 0 ? byServer.map((b) => b.server) : savedTodos),
     [ready, savedTodos, byServer],
   );
+  const demo = hasDemo(todos);
   const liveServers = useMemo(() => ownServers(savedTodos), [savedTodos]);
   // O resumo da coordenadora na lista depende do Beta de cada servidor; os do snapshot de boot não têm token.
   useEffect(() => {
@@ -121,15 +124,13 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // A entrada do par de fora não é máquina desta pessoa: não conta nem aparece como servidor.
   const servers = useMemo(() => ownServers(todos), [todos]);
   const agrupar = useAparencia((s) => s.agrupar);
-  const organizar = useAparencia((s) => s.organizar);
   const manualOrder = useAparencia((s) => (s.sessionOrder === 'manual' ? s.manualOrder : null));
   const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
   const machineOrder = useAparencia((s) => s.machineOrder);
-  const conversas = !home && organizar === 'conversations';
   const initialHomeOffset = useRef(homeView.contentOffset).current;
   const homeList = useRef<SectionList<AggSession, SessionSection>>(null);
   const pendingHomeOffset = useRef<{ x: number; y: number } | null>(
-    home && (initialHomeOffset.x !== 0 || initialHomeOffset.y !== 0) ? initialHomeOffset : null,
+    initialHomeOffset.x !== 0 || initialHomeOffset.y !== 0 ? initialHomeOffset : null,
   );
   const restoreHomeOffset = useCallback(() => {
     const target = pendingHomeOffset.current;
@@ -154,9 +155,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     return counts;
   }, [rows]);
   const [filtro, setFiltro] = useState('');
-  const insets = useSafeAreaInsets();
+  const [menu, setMenu] = useState<{ session: AggSession; open: boolean } | null>(null);
   // chave `modo:id`: trocar o Agrupar por não herda o recolhido de um grupo de outro tipo
-  const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(() => home ? homeView.collapsedGroups : new Set());
+  const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(() => homeView.collapsedGroups);
   const [refreshing, setRefreshing] = useState(false);
   // guarda a sessão inteira, não o nome: dois servidores podem ter sessões de mesmo nome
   const [renomeando, setRenomeando] = useState<AggSession | null>(null);
@@ -166,6 +167,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
   const [chip, setChip] = useState<string | null>(null);
   const rowOptions = useRowOptions((s) => s.options);
+  const waitingOnTop = rowOptions.waiting_group_on_top;
   const rowView = useRowView('list');
   const deleting = useRef(new Map<string, { confirmed: boolean }>());
 
@@ -241,7 +243,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, []);
 
   const excluir = useCallback(
-    (s: AggSession) => {
+    (s: AggSession, confirmed?: AggSession[]) => {
       const server = useServers.getState().servers.find((server) => server.id === s.serverId);
       if (server?.invite) {
         useServers.getState().remove(server.id);
@@ -285,6 +287,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             .finally(release);
         })) release();
       };
+      if (confirmed) {
+        close(confirmed);
+        return;
+      }
       // Pai com filhas ligadas abertas: fechar só ele (elas param e ficam, sem pai) ou junto com elas.
       const kids = linkedChildren(useSessions.getState().rows, s);
       const cancelAction = { text: m.comum_cancelar(), style: 'cancel' as const, onPress: cancel };
@@ -317,6 +323,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             toast.ok(r.name);
             useAparencia.getState().renameInOrder(pickKey(s.serverId, s.name), pickKey(s.serverId, r.name));
             finishVisualRename(r.name);
+            try { moveDrafts(s.serverId, s.name, r.name); } catch (e) { toast.erro(mensagemDe(e)); }
           })
           .catch((e: unknown) => toast.erro(mensagemDe(e)))
           .finally(() => finishVisualRename());
@@ -362,9 +369,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // A linha muda quando a lista seguinte trouxer o `auto_continue_off` novo; só a falha avisa.
   const toggleAutoContinue = useCallback((s: AggSession, enabled: boolean) => {
     const server = useServers.getState().servers.find((x) => x.id === s.serverId && !x.invite);
-    if (!server) { toast.erro(m.servidor_nao_existe()); return; }
-    setSessionAutoContinue(s.name, enabled, server)
-      .catch((e: unknown) => toast.erro(m.auto_continue_toggle_failed({ why: mensagemDe(e) })));
+    if (!server) { toast.erro(m.servidor_nao_existe()); return Promise.resolve(false); }
+    // Uma gravação por vez em cada sessão, na ordem dos toques: fora de ordem, a escolha antiga gravaria por último.
+    const key = pickKey(s.serverId, s.name);
+    const write = (autoContinueWrites.get(key) ?? Promise.resolve()).then(() => setSessionAutoContinue(s.name, enabled, server)).then(() => true, (e: unknown) => {
+      toast.erro(m.auto_continue_toggle_failed({ why: mensagemDe(e) }));
+      return false;
+    });
+    autoContinueWrites.set(key, write);
+    void write.then(() => { if (autoContinueWrites.get(key) === write) autoContinueWrites.delete(key); });
+    return write;
   }, []);
 
   // A rota própria só dispensa a vida indicada pela linha, não a sessão já reaberta com o mesmo nome.
@@ -469,16 +483,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // Filtrar + ordenar + agrupar a lista inteira a cada render é caro, e arrastar um slider de
   // material re-renderiza todo mundo que lê o tema — inclusive esta tela.
   const hiddenOpen = useHiddenSectionOpen();
-  // Aparência de cada grupo, uma vez por lista: chips, filtro, blocos e o modo Conversas leem daqui.
+  // Aparência de cada grupo, uma vez por lista: chips, filtro e blocos leem daqui.
   const looks = useMemo(() => groupLooks(rows, pairGroups, identities), [rows, pairGroups, identities]);
-  const chips = useMemo(() => (rowOptions.filter_chips && !conversas ? listChips(rows, looks) : []), [rowOptions.filter_chips, conversas, rows, looks]);
+  const chips = useMemo(() => (rowOptions.filter_chips ? listChips(rows, looks) : []), [rowOptions.filter_chips, rows, looks]);
   // Chip que sumiu (etiqueta removida, máquina fora da lista) deixa de filtrar.
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
   const sections = useMemo(() => {
-    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks);
+    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks, waitingOnTop);
     return modo === 'server' ? orderMachineSections(built, machineOrder) : built;
-  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder]);
+  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder, waitingOnTop]);
   // As máquinas na ordem da tela e, para cada uma, se pode subir e descer (toque longo no cabeçalho).
   const machineIds = useMemo(() => (modo === 'server' ? sections.filter(isMachineSection).map((s) => s.id) : []), [modo, sections]);
   const machineEdges = useMemo(() => new Map(machineIds.map((id, i) => [id, [i > 0, i < machineIds.length - 1] as const])), [machineIds]);
@@ -491,24 +505,25 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     ap.setMachineOrder(next);
     haptic.selection();
   }, []);
-  // Na ordem manual, quem pode subir ou descer na seção; na automática as duas ações ligam a manual.
-  const moveEdges = useMemo(() => {
-    const edges = new Map<string, readonly [boolean, boolean]>();
+  // O lugar de cada sessão na seção, contando grupo como um. Na ordem manual, quem pode subir ou descer; na automática as duas ações ligam a manual.
+  const places = useMemo(() => {
+    const map = new Map<string, { index: number; total: number; up: boolean; down: boolean }>();
     for (const blocks of sectionBlocks(sections)) blocks.forEach((block, i) => {
-      for (const key of block) edges.set(key, ranks ? [i > 0, i < blocks.length - 1] : [true, true]);
+      const place = { index: i + 1, total: blocks.length, up: !ranks || i > 0, down: !ranks || i < blocks.length - 1 };
+      for (const key of block) map.set(key, place);
     });
-    return edges;
+    return map;
   }, [sections, ranks]);
   // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
-  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks });
-  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks };
+  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop });
+  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop };
   const mover = useCallback((s: AggSession, step: -1 | 1) => {
-    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
+    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop } = moveView.current;
     const ap = useAparencia.getState();
     const manual = ap.sessionOrder === 'manual';
     // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
     // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
-    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
+    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined, waitingOnTop);
     const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
       : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
@@ -519,18 +534,49 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     if (!manual) ap.setSessionOrder('manual');
     haptic.selection();
   }, []);
-  const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
+  // O que a linha e o menu dela sabem fazer com a sessão, com as mesmas funções para o memo da linha segurar.
+  const handlersOf = (item: AggSession): SessionMenuHandlers => {
+    const place = places.get(pickKey(item.serverId, item.name));
+    const own = proprios.has(item.serverId);
+    const mine = own && !item.outside;
+    return {
+      onGit: abrirGit,
+      onMachineMove: temOutraMaquina && mine ? abrirMudanca : undefined,
+      onWorkReview: mine ? openReview : undefined,
+      onExcluir: excluir,
+      onRenomear: setRenomeando,
+      onMove: place ? mover : undefined,
+      canMoveUp: place?.up,
+      canMoveDown: place?.down,
+      onWorktree: own ? abrirWorktree : undefined,
+      onPair: own || item.outside ? fazerPar : undefined,
+      onHidden: mine ? toggleHidden : undefined,
+      onAutoContinue: mine ? toggleAutoContinue : undefined,
+      onScheduled: mine ? openScheduled : undefined,
+    };
+  };
+  const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
+  // Pela lista inteira, como a exclusão conta: a mostrada não traz os subagentes.
+  const menuKids = useSessions(useShallow((st) => (menu ? linkedChildren(st.rows, menu.session) : [])));
+  const closeMenu = useCallback(() => setMenu((x) => x && { ...x, open: false }), []);
+  // A sessão do menu como está agora: a da seção traz o dono da de fora, que a lista crua não tem. Sumiu, o menu fecha.
+  const menuNow = useMemo(() => {
+    if (!menu) return null;
+    const same = (r: AggSession) => r.serverId === menu.session.serverId && r.name === menu.session.name;
+    for (const section of sections) { const hit = section.data.find(same); if (hit) return hit; }
+    return menu.session.outside ? null : rows.find(same) ?? null;
+  }, [menu, sections, rows]);
+  const groupKeys = useMemo(() => (rowOptions.collapse_all ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, sections, modo]);
   const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
   // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
   const firstHead = useMemo(() => {
-    if (conversas) return null;
     for (const s of sections) for (const r of s.data) {
       const k = pickKey(r.serverId, r.name);
       const h = s.heads.get(k);
       if (h && groupTagEditor(h.members, proprios)) return k;
     }
     return null;
-  }, [conversas, sections, proprios]);
+  }, [sections, proprios]);
   // A dica do relógio aponta só a primeira linha de tarefa agendada desenhada.
   const firstScheduled = useMemo(() => {
     for (const s of sections) for (const r of s.data) if (r.scheduled) return pickKey(r.serverId, r.name);
@@ -539,10 +585,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // O tour conta as linhas que esta lista desenha: as seções já trazem só o que aparece (grupo recolhido é a cabeça dele).
   const drawnRows = useMemo(() => sections.reduce((n, section) => n + section.data.length, 0), [sections]);
   useEffect(() => {
-    if (!home) return;
     setHomeRows(drawnRows);
     return () => setHomeRows(null);
-  }, [home, drawnRows]);
+  }, [drawnRows]);
   const variosServidores = servers.length > 1;
 
   // Sessão que entra ou sai do topo desliza para o lugar novo em vez de pular. A chave ignora a
@@ -566,29 +611,22 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         const chave = sessionGroupKey(modo, id);
         if (novo.has(chave)) novo.delete(chave);
         else novo.add(chave);
-        if (home) homeView.collapsedGroups = novo;
+        homeView.collapsedGroups = novo;
         return novo;
       });
     },
-    [modo, home, hiddenOpen, reduced],
+    [modo, hiddenOpen, reduced],
   );
-
-  // "Todas as sessões" desfaz tudo que esconde linha: filtro, chip e grupos recolhidos.
-  const mostrarTodas = useCallback(() => {
-    setFiltro('');
-    setChip(null);
-    setRecolhidos(new Set());
-  }, []);
 
   const toggleAllGroups = useCallback(() => {
     if (!reduced) animarSecao();
     setRecolhidos((atual) => {
       const novo = new Set(atual);
       for (const k of groupKeys) if (allCollapsed) novo.delete(k); else novo.add(k);
-      if (home) homeView.collapsedGroups = novo;
+      homeView.collapsedGroups = novo;
       return novo;
     });
-  }, [groupKeys, allCollapsed, home, reduced]);
+  }, [groupKeys, allCollapsed, reduced]);
 
   // A etiqueta é gravada pelo servidor do membro escolhido por `groupTagEditor`; convite e sessão de fora não gravam.
   const openGroupTag = useCallback((s: AggSession, head: { gid: string; tag: GroupTagTarget['tag'] }) => {
@@ -597,55 +635,13 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     setTagTarget({ server, name: s.name, gid: head.gid, tag: head.tag });
   }, []);
 
-  const openCosts = useCallback(() => {
-    onClose();
-    router.push('/costs' as never);
-  }, [router, onClose]);
-
-  const abrirConfig = useCallback(() => {
-    onClose();
-    router.push('/config' as never);
-  }, [router, onClose]);
-
-  const ativo = servers.find((s) => s.id === activeId) ?? null;
-  const baldeAtivo = byServer.find((b) => b.server.id === activeId);
-  const activeError = baldeAtivo?.error && baldeAtivo.error !== 'offline' ? baldeAtivo.error : null;
-  const corAtivo = baldeAtivo?.error ? theme.tokens.status.error : baldeAtivo?.loaded ? theme.tokens.status.success : theme.tokens.text.muted;
-  const rotuloAtivo = ativo
-    ? baldeAtivo?.error
-      ? baldeAtivo.error === 'offline' ? m.lista_servidor_offline({ label: ativo.label }) : `${ativo.label}, ${baldeAtivo.error}`
-      : baldeAtivo?.loaded
-        ? `${ativo.label}, ${m.native_connected()}`
-        : ativo.label
-    : '';
-
-  const searchAction = <Pressable
-    onPress={() => { onClose(); router.push('/search' as never); }}
-    style={styles.icone}
-    accessibilityRole="button" accessibilityLabel={m.switcher_buscar_conversas()}
-  >
-    <Icon name="Search" size={20} color={theme.tokens.text.secondary} />
-  </Pressable>;
-
-  const topo = (
-    <View style={styles.topo}>
-      <HangarMark size={20} color={theme.tokens.text.primary} />
-      <Text style={[styles.marca, { color: theme.tokens.text.primary }]} numberOfLines={1} accessibilityRole="header">
-        {m.native_brand()}
-      </Text>
-      <View style={styles.topoAcoes}>
-        {searchAction}
-        {ativo ? <LiveVoiceChatButton serverId={ativo.id} /> : null}
-      </View>
-    </View>
-  );
-
   // Campo sempre à vista, como Claude/ChatGPT: buscar é o primeiro gesto de quem tem muitas sessões.
   const campoBusca = (
     <View ref={searchAnchor.ref} onLayout={searchAnchor.onLayout} collapsable={false} style={[styles.campo, { backgroundColor: superficie(theme, 0.6) }]}>
       <Icon name="Search" size={16} color={theme.tokens.text.muted} />
       <TextInput
-        onFocus={home ? () => reportTourAction('search') : undefined}
+        ref={searchInput}
+        onFocus={() => reportTourAction('search')}
         value={filtro}
         onChangeText={setFiltro}
         placeholder={m.lista_buscar()}
@@ -665,7 +661,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   );
 
   const rotuloAgrupar = (value: 'server' | 'project') => (value === 'server' ? m.lista_agrupar_servidor() : m.lista_agrupar_projeto());
-  const groupControl = !conversas && variosServidores ? (
+  const groupControl = variosServidores ? (
     <MenuView
       title={m.lista_agrupar()}
       actions={(['server', 'project'] as const).map((value) => ({ id: `group:${value}`, title: rotuloAgrupar(value), state: (groupBy === value ? 'on' : 'off') as 'on' | 'off' }))}
@@ -677,7 +673,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       </View>
     </MenuView>
   ) : null;
-  const collapseAllControl = !conversas && groupKeys.size ? (
+  const collapseAllControl = groupKeys.size ? (
     <Pressable onPress={toggleAllGroups} style={styles.icone} accessibilityRole="button"
       accessibilityLabel={allCollapsed ? m.groups_expand_all() : m.groups_collapse_all()}>
       <Icon name={allCollapsed ? 'ChevronsUpDown' : 'ChevronsDownUp'} size={20} color={theme.tokens.text.secondary} />
@@ -696,43 +692,6 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     </Pressable>
   ) : null;
 
-  // `atual`: a gaveta só existe sobre a tela inicial, então "Nova conversa" é sempre o lugar atual.
-  const itemNav = (icon: 'SquarePen' | 'List', label: string, onPress: () => void, contagem?: number, atual = false) => (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [styles.nav, (pressed || atual) && { backgroundColor: superficie(theme, atual ? 0.8 : 0.6) }]}
-      accessibilityRole="button"
-      accessibilityState={atual ? { selected: true } : undefined}
-      accessibilityLabel={contagem === undefined ? label : `${label}, ${contagem}`}
-    >
-      <View style={styles.navIcone}>
-        <Icon name={icon} size={20} color={atual ? theme.tokens.text.primary : theme.tokens.text.secondary} />
-      </View>
-      <Text style={[styles.navTxt, atual && styles.navAtual, { color: theme.tokens.text.primary }]} numberOfLines={1}>{label}</Text>
-      {contagem === undefined ? null : <Text style={[styles.navConta, { color: theme.tokens.text.muted }]}>{contagem}</Text>}
-    </Pressable>
-  );
-
-  const rodape = (
-    <View style={[styles.rodape, { borderTopColor: theme.tokens.border.subtle }]}>
-      {ativo ? (
-        <Pressable onPress={onOpenServers} style={styles.ativo} accessibilityRole="button" accessibilityLabel={rotuloAtivo}>
-          <View style={[styles.ponto, { backgroundColor: corAtivo }]} />
-          <Text style={[styles.ativoTxt, { color: theme.tokens.text.secondary }]} numberOfLines={activeError ? undefined : 1}>{activeError ? `${ativo.label}: ${activeError}` : ativo.label}</Text>
-        </Pressable>
-      ) : <View style={styles.ativo} />}
-      <Pressable onPress={openCosts} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.nav_custos()}>
-        <Icon name="CircleDollarSign" size={20} color={theme.tokens.text.secondary} />
-      </Pressable>
-      <Pressable onPress={() => router.push('/reviews' as never)} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.native_review_title()}>
-        <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />
-      </Pressable>
-      <Pressable onPress={abrirConfig} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()}>
-        <Icon name="Settings" size={20} color={theme.tokens.text.secondary} />
-      </Pressable>
-    </View>
-  );
-
   // `noTopo`: com a busca aberta o teclado cobre a metade de baixo, e o aviso centrado sumia atrás dele.
   const vazio = (titulo: string | null, texto: string | null, noTopo = false, girando = false) => (
     <View style={[styles.empty, noTopo && styles.emptyTopo]}>
@@ -744,7 +703,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
 
   const bootWaiting = !ready && rows.length === 0;
   const machineErrors = byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow));
-  const machineStatus = home && !bootWaiting ? byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow) || (!bucket.error && !bucket.loaded)).map((bucket) => (
+  const machineStatus = !bootWaiting ? byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow) || (!bucket.error && !bucket.loaded)).map((bucket) => (
     <View key={bucket.server.id} style={styles.machineStatus}>
       {bucket.error ? (
         <Text style={styles.machineError} accessibilityRole="alert" selectable>
@@ -761,41 +720,33 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
 
   let corpo: ReactNode;
   if (bootWaiting) corpo = vazio(null, m.comum_carregando(), false, true);
-  else if ((home ? todos.length : servers.length) === 0) corpo = vazio(m.lista_nenhum_servidor(), m.lista_pareie_qr());
-  else if (conversas) {
-    corpo = <ConversationList header={itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)} onClose={onClose} looks={looks} />;
-  } else if (loading && (home ? sections.length === 0 : rows.length === 0)) corpo = vazio(null, m.lista_carregando(), false, true);
+  else if (todos.length === 0) corpo = vazio(m.lista_nenhum_servidor(), m.lista_pareie_qr());
+  else if (loading && sections.length === 0) corpo = vazio(null, m.lista_carregando(), false, true);
   else {
     corpo = (
       <SectionList
         sections={sections}
-        ref={home ? homeList : undefined}
-        contentOffset={home ? initialHomeOffset : undefined}
-        onLayout={home ? restoreHomeOffset : undefined}
-        onContentSizeChange={home ? restoreHomeOffset : undefined}
-        onScroll={home ? ({ nativeEvent: { contentOffset } }) => {
+        ref={homeList}
+        contentOffset={initialHomeOffset}
+        onLayout={restoreHomeOffset}
+        onContentSizeChange={restoreHomeOffset}
+        onScroll={({ nativeEvent: { contentOffset } }) => {
           anchorsScrolled();
           const target = pendingHomeOffset.current;
           // A lista virtualizada pode ainda não ter altura para chegar à posição guardada.
           if (target && (Math.abs(contentOffset.x - target.x) >= 1 || Math.abs(contentOffset.y - target.y) >= 1)) return;
           pendingHomeOffset.current = null;
           homeView.contentOffset = contentOffset;
-        } : undefined}
-        onScrollBeginDrag={home ? ({ nativeEvent: { contentOffset } }) => {
+        }}
+        onScrollBeginDrag={({ nativeEvent: { contentOffset } }) => {
           pendingHomeOffset.current = null;
           homeView.contentOffset = contentOffset;
-        } : undefined}
-        scrollEventThrottle={home ? 16 : undefined}
+        }}
+        scrollEventThrottle={16}
         keyExtractor={(item) => `${item.serverId}::${item.name}`}
         // Sem cabeçalho fixo: o painel é vidro, e um cabeçalho fixo transparente deixaria as linhas
         // passarem por baixo do texto dele.
         stickySectionHeadersEnabled={false}
-        ListHeaderComponent={home ? null : (
-          <View style={styles.navs}>
-            {itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)}
-            {itemNav('List', m.native_sidebar_all_sessions(), mostrarTodas, rows.length)}
-          </View>
-        )}
         renderSectionHeader={({ section }) => <SessionSectionHeader section={section} onToggle={alternarGrupo}
           move={machineIds.length > 1 ? machineEdges.get(section.id) : null} onMove={moverMaquina}
           menu={(header, actions, act) => (
@@ -810,31 +761,20 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
           return (
           <SessionSectionCard index={index} total={section.data.length} {...edge.card}>
             {head ? <GroupBlockHeader head={head} onToggle={alternarGrupo} colored={rowOptions.group_colors}
-              summary={rowOptions.collapsed_summary} anchorId={home && key === firstHead ? 'group-header' : null}
+              summary={rowOptions.collapsed_summary} anchorId={key === firstHead ? 'group-header' : null}
               onLongPress={tagEditor ? () => openGroupTag(tagEditor, head) : undefined} /> : null}
-            {head?.collapsed ? null : <GroupLineRow {...edge.line} view={rowView} compact={home}><TourAnchor id={home && section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
+            {head?.collapsed ? null : <GroupLineRow {...edge.line} view={rowView} compact><TourAnchor id={section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
               session={item}
-              compact={home}
+              compact
               // No topo as linhas vêm de máquinas diferentes, então dizem de qual são; no bloco do grupo, a de outra máquina também.
               mostrarServidor={todos.length > 1 && (modo !== 'server' || section.id.startsWith('state:') || item.serverId !== section.id)}
               onPress={abrir}
-              onGit={abrirGit}
-              onMachineMove={temOutraMaquina && proprios.has(item.serverId) && !item.outside ? abrirMudanca : undefined}
-              onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
-              onExcluir={excluir}
-              onRenomear={setRenomeando}
-              onMove={moveEdges.has(key) ? mover : undefined}
-              canMoveUp={moveEdges.get(key)?.[0]}
-              canMoveDown={moveEdges.get(key)?.[1]}
+              {...handlersOf(item)}
+              onMenu={openMenu}
               onResume={retomar}
               onReopen={proprios.has(item.serverId) ? reopen : undefined}
               onDismiss={proprios.has(item.serverId) ? dismiss : undefined}
-              onWorktree={proprios.has(item.serverId) ? abrirWorktree : undefined}
-              onPair={proprios.has(item.serverId) || item.outside ? fazerPar : undefined}
-              onHidden={proprios.has(item.serverId) && !item.outside ? toggleHidden : undefined}
-              onAutoContinue={proprios.has(item.serverId) && !item.outside ? toggleAutoContinue : undefined}
-              onScheduled={proprios.has(item.serverId) && !item.outside ? openScheduled : undefined}
-              scheduledAnchor={home && key === firstScheduled}
+              scheduledAnchor={key === firstScheduled}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
               inGroup={!!inGroup}
@@ -845,7 +785,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
           </SessionSectionCard>
           );
         }}
-        ListEmptyComponent={home && (machineErrors.length || byServer.some((b) => !b.server.inviteEnded && !b.error && !b.loaded)) ? null
+        ListEmptyComponent={(machineErrors.length || byServer.some((b) => !b.server.inviteEnded && !b.error && !b.loaded)) ? null
           : activeChip ? vazio(m.chips_empty(), null, true)
           : busca ? vazio(m.lista_vazia_filtro(), null, true)
           : machinesAllDown(byServer) ? vazio(null, m.home_machines_offline())
@@ -853,8 +793,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             <Text style={styles.emptyTitle}>{m.lista_nenhuma_ativa()}</Text>
             <FirstChatTutorial />
           </View>}
+        ListFooterComponent={demo && !busca ? <HelpRow onLeave={onClose} /> : null}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       />
     );
@@ -863,13 +805,12 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   return (
     <>
       {/* Sem caixa: a lista fica direto sobre o fundo escolhido em Aparência, como no app de PC. */}
-      {/* A gaveta passa por baixo da barra de status e do indicador de início: a margem segura é daqui. */}
-      <View style={[styles.painel, !home && { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 8) }]}>
-        {home ? null : topo}
-        {conversas ? null : <View style={styles.buscaLinha}>{campoBusca}{collapseAllControl}{groupControl}</View>}
-        {conversas ? null : <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId={home ? 'filter-chips' : null} />}
-        {conversas ? null : buscarDentro}
+      <View style={styles.painel}>
+        <View style={styles.buscaLinha}>{campoBusca}{collapseAllControl}{groupControl}</View>
+        <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId="filter-chips" />
+        {buscarDentro}
         <NightStrip />
+        {demo ? <DemoStrip onLeave={onClose} /> : null}
         {machineStatus}
         {keyringNotices}
         {loginNotices}
@@ -877,8 +818,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         <IntegrationRequests byServer={byServer} />
         <OutboxRequests byServer={byServer} />
         <View style={styles.corpo}>{corpo}</View>
-        {home ? null : rodape}
       </View>
+      {menu ? <SessionMenu {...handlersOf(menuNow ?? menu.session)} session={menuNow ?? menu.session} open={menu.open && !!menuNow} place={places.get(pickKey(menu.session.serverId, menu.session.name))}
+        kids={menuKids} onClose={closeMenu} onDismissed={() => setMenu(null)} /> : null}
       <RenameSheet nome={renomeando?.name ?? null} onConfirmar={renomear} onFechar={() => setRenomeando(null)} />
       <WorktreeSheet server={wt?.server ?? null} path={wt?.path ?? null} onClose={() => setWt(null)} />
       <PairInviteSheet target={convite} onClose={() => setConvite(null)} />
@@ -892,11 +834,6 @@ const styles = StyleSheet.create((theme) => ({
   painel: { flex: 1, paddingHorizontal: theme.base.space[2] },
   machineStatus: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },
   machineError: { color: theme.tokens.status.error, fontSize: theme.base.text.sm },
-  // Tudo alinha na mesma coluna de 12 pt das linhas: marca, ícones da navegação e marcas de estado.
-  topo: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 48, paddingLeft: theme.base.space[3] },
-  // encolhe a marca, não os botões: com texto ampliado o nome empurrava as ações para fora
-  marca: { flexShrink: 1, fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold },
-  topoAcoes: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto' },
   icone: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   buscaLinha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1], marginBottom: theme.base.space[2] },
   campo: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.lg, minHeight: 40 },
@@ -905,16 +842,6 @@ const styles = StyleSheet.create((theme) => ({
   input: { flex: 1, fontSize: theme.base.text.base, paddingVertical: theme.base.space[2] },
   corpo: { flex: 1 },
   listContent: { flexGrow: 1, paddingBottom: theme.base.space[2] },
-  navs: { paddingBottom: theme.base.space[2], gap: theme.base.space[0.5] },
-  nav: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 48, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.lg },
-  navIcone: { width: 22, alignItems: 'center' },
-  navTxt: { flexShrink: 1, fontSize: theme.base.text.base },
-  navAtual: { fontWeight: theme.base.weight.semibold },
-  navConta: { marginLeft: 'auto', fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
-  ponto: { width: 7, height: 7, borderRadius: theme.base.radius.xs },
-  rodape: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingTop: theme.base.space[1], paddingLeft: theme.base.space[3], borderTopWidth: StyleSheet.hairlineWidth },
-  ativo: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minWidth: 0, minHeight: 44 },
-  ativoTxt: { flexShrink: 1, fontSize: theme.base.text.sm },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: theme.base.space[6], gap: theme.base.space[2] },
   emptyTopo: { flex: 0, justifyContent: 'flex-start', paddingTop: theme.base.space[4] },
   emptyTitle: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, textAlign: 'center' },

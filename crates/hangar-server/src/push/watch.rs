@@ -191,13 +191,6 @@ fn save_changed(path: &Path, saved: &mut Option<Vec<u8>>, bytes: Vec<u8>) -> std
     Ok(true)
 }
 
-/// Valor efetivo de um campo do `runtime_config`: o arquivo vence o ambiente, que vence o padrão.
-fn config_value(claude: &Path, env: &BTreeMap<String, String>, key: &str) -> Option<Value> {
-    let file = std::fs::read(claude.join("runtime-config.json")).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
-    if let Some(v) = file.as_ref().and_then(|d| d.get(key)) { return Some(v.clone()); }
-    env.get(&format!("CP_{}", key.to_uppercase())).map(|v| Value::String(v.trim().to_owned()))
-}
-
 /// Booleano como o pydantic lê do ambiente.
 fn truthy(v: &Value, default: bool) -> bool {
     match v {
@@ -209,21 +202,6 @@ fn truthy(v: &Value, default: bool) -> bool {
             _ => default,
         },
         _ => default,
-    }
-}
-
-pub struct Settings { pub notify_dead: bool, pub notify_finished: bool, pub finish_min_seconds: f64, pub automations: bool, pub auto_resume: bool, pub poll: Duration }
-
-impl Settings {
-    pub fn read(claude: &Path, env: &BTreeMap<String, String>) -> Self {
-        let flag = |k: &str, d: bool| config_value(claude, env, k).map_or(d, |v| truthy(&v, d));
-        let num = |k: &str, d: f64| config_value(claude, env, k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(d);
-        Self {
-            notify_dead: flag("notify_dead", true), notify_finished: flag("notify_finished", true),
-            finish_min_seconds: num("finish_min_seconds", 45.0), automations: flag("automations", true),
-            auto_resume: env.get("CP_AUTO_RESUME").is_some_and(|v| truthy(&Value::String(v.clone()), false)),
-            poll: Duration::from_secs_f64(env.get("CP_STALL_POLL_SECONDS").and_then(|v| v.trim().parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(30.0)),
-        }
     }
 }
 
@@ -328,6 +306,9 @@ pub fn scan(jsonl: &Path, now: f64) -> std::io::Result<Scan> {
     Ok(Scan { open, last_reply: reply, answered })
 }
 
+/// Conversa do OpenCode parada com subagente dela rodando: o "terminou" é o de depois dele.
+pub(crate) fn opencode_working(row: &hangar_api::session::SessionRow) -> bool { row.provider == "opencode" && row.subagents_running > 0 }
+
 /// Provedores cujo fim de turno e vínculo são conduzidos no Rust.
 pub(crate) fn turn_notices(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "pi" | "omp" | "kimi" | "antigravity" | "opencode") }
 
@@ -338,12 +319,7 @@ pub fn resume_candidates(rows: &[SweepRow], notices: &[(String, Notice)], first:
     notices.iter().filter_map(|(n, x)| match x { Notice::Limited(Some(r)) => Some((n.clone(), r.clone())), _ => None }).collect()
 }
 
-/// Fila com entrada não entregue (`_has_undelivered_queue`): sem ela o drain não tem o que fazer.
-pub fn undelivered(claude: &Path, name: &str) -> bool {
-    std::fs::read(crate::locate::queue_path(claude, name)).is_ok_and(|raw| raw.split(|b| *b == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-        .any(|e| e.get("delivered") == Some(&Value::Bool(false))))
-}
+pub use hangar_runtime_queue::undelivered;
 
 /// Fim de turno que espera a escolha do dono. No Claude decide só o transcript lido agora (`scanned`: a resposta crua ainda
 /// sem pedido depois), porque a linha pode ser de antes da resposta do dono; nos outros, a marca da lista. `orq`: os grupos
@@ -500,7 +476,9 @@ impl Watch {
             finished::settled(source, &sid, started, idle_ts).await;
             return;
         }
-        let (mut reply, mut answered, mut scanned, mut open) = (None, false, false, false);
+        // No OpenCode quem sabe do subagente rodando é o ator: o transcript não diz quando um parado volta a rodar.
+        let subagents = row.as_ref().is_some_and(opencode_working);
+        let (mut reply, mut answered, mut scanned, mut open) = (None, false, false, subagents);
         if let Some(jsonl) = row.as_ref().filter(|r| r.provider == "claude").and_then(|r| r.jsonl.clone()) {
             match tokio::task::spawn_blocking(move || scan(Path::new(&jsonl), now_epoch())).await {
                 Ok(Ok(s)) => (reply, answered, scanned, open) = (s.last_reply, s.answered, true, s.open > 0),
@@ -533,11 +511,25 @@ impl Watch {
                 Err(code) => { source.failure(&sid, &code); return; }
             };
         }
-        let orq = crate::list::reply::current_orq_groups(&self.st);
+        let orq = crate::list::hub::current_orq_groups(&self.st);
         let raw = scanned.then(|| reply.as_deref().filter(|_| !answered));
         let choice = row.as_ref().is_some_and(|row| turn_notices(&row.provider) && awaits_choice(row, raw, &orq));
         // Monitor ou build em segundo plano segura o "Terminou", nunca o pedido ao dono.
-        if open && !choice { return; }
+        if open && !choice {
+            if !subagents { return; }
+            // O fim do subagente acorda a conversa, e a série segue no turno dela. O que caiu com o serviço não acorda ninguém.
+            // Duas leituras seguidas: enquanto a ligação volta, quem roda pode aparecer parado por um instante.
+            let mut quiet = 0;
+            while quiet < 2 {
+                source.sleep(FINISH_SETTLE).await;
+                if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) || !same(&self) { return; }
+                row = match source.row(&sid).await {
+                    Ok(row) => row,
+                    Err(code) => { source.failure(&sid, &code); return; }
+                };
+                quiet = if row.as_ref().is_some_and(opencode_working) { 0 } else { quiet + 1 };
+            }
+        }
         // A leitura da conversa pode demorar: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
         if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }
         // Sem espera entre a conferência do marcador e a retirada da série.

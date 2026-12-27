@@ -85,10 +85,6 @@ pub fn valid_name(name: &str) -> bool {
         && name != ".."
 }
 
-pub fn last_consolidated(dir: &Path) -> Option<SystemTime> {
-    fs::metadata(dir.join(LOCK)).and_then(|m| m.modified()).ok()
-}
-
 /// Grava arquivo a arquivo, `MEMORY.md` por último, só se a pasta ainda for a que foi lida. Nunca
 /// troca a pasta: ela pode ser atalho das outras contas.
 pub fn write(dir: &Path, files: &BTreeMap<String, String>, expect_digest: &str) -> Result<(), WriteError> {
@@ -219,7 +215,7 @@ mod tests {
         let after = files(&[("MEMORY.md", "- [A](a.md)\n- [C](c.md)\n"), ("a.md", "nova"), ("c.md", "entra")]);
         write(&dir, &after, &before.digest).unwrap();
         assert_eq!(read(&dir).unwrap().files, after);
-        assert!(last_consolidated(&dir).is_some());
+        assert!(dir.join(LOCK).exists());
     }
 
     #[test]

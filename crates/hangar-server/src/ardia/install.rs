@@ -13,7 +13,7 @@ use reqwest::Client;
 use ring::digest::{Context as DigestContext, SHA256};
 use tokio::io::AsyncWriteExt;
 
-use super::detect::{self, InstallState};
+use super::detect;
 
 pub use hangar_managed_binary::jobs::Busy;
 
@@ -381,7 +381,7 @@ async fn run_cli_and_skills(
         }
     }
     let home_copy = home.to_path_buf();
-    tokio::task::spawn_blocking(move || detect::sync_agent_skills(&home_copy))
+    tokio::task::spawn_blocking(move || super::sync_agent_skills(&home_copy))
         .await
         .map_err(|error| Failure::new("ardia_skills_failed", format!("falha interna ao sincronizar skill do Antigravity: {error}")))?;
     Ok(())
@@ -878,14 +878,8 @@ fn sha256_file(path: &Path) -> Result<String, Failure> {
     Ok(hangar_managed_binary::hex::encode(hasher.finish().as_ref()))
 }
 
-/// Estado atual sem iniciar nenhuma tarefa, para checar em testes.
-#[allow(dead_code)]
 fn skills_failed(job: &serde_json::Value) -> bool {
     job["error"]["code"] == "ardia_skills_failed"
-}
-
-pub fn state_label(state: &InstallState) -> &'static str {
-    state.kind()
 }
 
 #[cfg(test)]

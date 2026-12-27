@@ -12,12 +12,12 @@ precisar.
 ## Ocultar uma sessão
 
 No computador, clique com o botão direito na sessão e escolha **Ocultar da lista**. No celular, toque
-e segure a sessão e escolha **Ocultar da lista**. Ela some da lista em todos os seus aparelhos.
+e segure a sessão e escolha **Ocultar**. Ela some da lista em todos os seus aparelhos.
 
 ## Trazer de volta
 
 As sessões ocultas ficam em **Ocultas**, no fim da lista. Escolha **Mostrar na lista** numa delas
-para trazê-la de volta.
+(no celular, **Mostrar**) para trazê-la de volta.
 
 Ela também volta sozinha quando pede a sua resposta ou quando você manda uma mensagem nela. Se ela
 estiver num grupo, o app pergunta se as outras ocultas do grupo voltam junto.

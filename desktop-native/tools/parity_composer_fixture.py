@@ -268,11 +268,11 @@ class Handler(BaseHTTPRequestHandler):
             if s is None:
                 self.send_json({"detail": "sessão não encontrada"}, 404)
                 return
-            reply = self.apply(s, action, body, raw, parse_qs(url.query), mode)
+            reply = self.apply(s, action, body, raw, mode)
             bump()
         self.send_json(reply)
 
-    def apply(self, s, action, body, raw, query, mode="ok"):
+    def apply(self, s, action, body, raw, mode="ok"):
         if action == "input" and mode == "queued":
             # Fila durável: aceito, mas não digitado no terminal nem gravado na conversa agora.
             return {"ok": True, "delivered": False}
@@ -293,7 +293,6 @@ class Handler(BaseHTTPRequestHandler):
         if action == "interrupt":
             s["state"] = {"state": "idle"}
             s["info"]["state"] = "idle"
-            s["last_clear"] = query.get("clear", ["false"])[0]
             return {"ok": True}
         return {"detail": "rota sintética desconhecida"}
 

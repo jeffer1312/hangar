@@ -18,6 +18,7 @@ vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => React.createElement('article', null, markdown) }));
 // As animações das novidades usam linhas, bolhas e cartões reais, que puxam módulos nativos; aqui não importam.
 vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
+vi.mock('./ToolSummaryAnimation', () => ({ ToolSummaryAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
 vi.mock('./AccountOrderAnimation', () => ({ AccountOrderAnimation: () => null }));
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
@@ -49,7 +50,9 @@ vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
 vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
+vi.mock('./ComputerStepsAnimation', () => ({ ComputerStepsAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
+vi.mock('./CompactLimitAnimation', () => ({ CompactLimitAnimation: () => null }));
 vi.mock('./WorkingOrbAnimation', () => ({ WorkingOrbAnimation: () => null }));
 vi.mock('./AutoReportAnimation', () => ({ AutoReportAnimation: () => null }));
 vi.mock('./HideFromListAnimation', () => ({ HideFromListAnimation: () => null }));
@@ -87,6 +90,8 @@ vi.mock('./CompanyConnectAnimation', () => ({ CompanyConnectAnimation: () => nul
 vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null }));
 vi.mock('./NightModeAnimation', () => ({ NightModeAnimation: () => null }));
 vi.mock('./ModelMentionAnimation', () => ({ ModelMentionAnimation: () => null }));
+vi.mock('./ShareIntoAnimation', () => ({ ShareIntoAnimation: () => null }));
+vi.mock('./TranscriptionModelsAnimation', () => ({ TranscriptionModelsAnimation: () => null }));
 vi.mock('./SessionTreeAnimation', () => ({ SessionTreeAnimation: () => null }));
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));

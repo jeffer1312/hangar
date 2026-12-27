@@ -1020,8 +1020,8 @@ impl Hangar {
                         settings_box()
                             .p_4()
                             .gap_3()
-                            .child(super::sync::sync_field(tr_shared("company_name_label", &[]), &create_name, busy))
-                            .child(super::sync::sync_field(tr_shared("company_slug_label", &[]), &create_slug, busy))
+                            .child(chrome::input_field(tr_shared("company_name_label", &[]), &create_name, busy))
+                            .child(chrome::input_field(tr_shared("company_slug_label", &[]), &create_slug, busy))
                             .child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_slug_hint", &[])))
                             .child(div().child(
                                 Button::new("company-create-btn")

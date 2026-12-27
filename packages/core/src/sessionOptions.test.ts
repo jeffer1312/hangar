@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canChooseSurface, contextModel, CREATE_SESSION_PROVIDERS, effortLevels, engineModelChoice, hasContext, hasExecutionMode,
+import { canChooseSurface, CREATE_SESSION_PROVIDERS, effortLevels, hasExecutionMode,
   KIMI_OPEN_PERMISSION_MODES, permissionModes, SESSION_PROVIDERS } from './sessionOptions';
 
 describe('opções de abertura', () => {
@@ -13,6 +13,14 @@ describe('opções de abertura', () => {
     const codex = [{ id: 'gpt-x', efforts: ['low', 'ultra'] }];
     expect(effortLevels('codex', codex, 'gpt-x')).toEqual(['low', 'ultra']);
     expect(effortLevels('codex', codex, '')).toEqual([]);
+  });
+  it('esforço do Claude: os do modelo; sem escolha ou sem o servidor dizer, a lista fixa', () => {
+    const claude = [{ id: 'default', efforts: ['low', 'max'] }, { id: 'opus', efforts: ['low', 'high'] }, { id: 'old', efforts: [] }, { id: 'silent' }];
+    expect(effortLevels('claude', claude, 'opus')).toEqual(['low', 'high']);
+    expect(effortLevels('claude', claude, '')).toEqual(effortLevels('claude', [], ''));
+    expect(effortLevels('claude', claude, 'old')).toEqual([]);
+    expect(effortLevels('claude', claude, 'silent')).toEqual(effortLevels('claude', [], ''));
+    expect(effortLevels('claude', [], '')).toContain('xhigh');
   });
 
   it('permissão: Claude sempre, Codex só sem terminal, o resto nunca', () => {
@@ -52,22 +60,3 @@ describe('opções de abertura', () => {
   });
 });
 
-describe('contextModel', () => {
-  it('põe e tira o [1m] sem duplicar', () => {
-    expect(contextModel('gpt-5.5', true)).toBe('gpt-5.5[1m]');
-    expect(contextModel('gpt-5.5[1m]', true)).toBe('gpt-5.5[1m]');
-    expect(contextModel('gpt-5.5[1m]', false)).toBe('gpt-5.5');
-    expect(hasContext('gpt-5.5[1m]')).toBe(true);
-    expect(hasContext('gpt-5.5')).toBe(false);
-  });
-});
-
-describe('engineModelChoice', () => {
-  const res = (current: string) => ({ kind: 'engine' as const, engine: 'gpt', current: { model: current },
-    models: [{ id: 'gpt-5.5', supports_fast: true }, { id: 'gpt-5.6', supports_fast: true }, { id: 'gpt-4o' }] });
-  it('troca de modelo mantém o 1M quando o novo aceita', () => {
-    expect(engineModelChoice(res('gpt-5.5[1m]'), 'gpt-5.6')).toBe('gpt-5.6[1m]');
-    expect(engineModelChoice(res('gpt-5.5[1m]'), 'gpt-4o')).toBe('gpt-4o');
-    expect(engineModelChoice(res('gpt-5.5'), 'gpt-5.6')).toBe('gpt-5.6');
-  });
-});

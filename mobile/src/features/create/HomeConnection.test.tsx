@@ -51,12 +51,19 @@ vi.mock('react-native-gesture-handler/ReanimatedDrawerLayout', () => ({
   default: ({ children }: { children: (progress: { value: number }) => ReactNode }) => children({ value: 0 }),
 }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
-vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
+vi.mock('@lodev09/react-native-true-sheet', async () => {
+  const { createElement, forwardRef, useImperativeHandle, useState } = await import('react');
+  return { TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: { children?: ReactNode; onDidDismiss?: () => void }, ref) {
+    const [visible, setVisible] = useState(false);
+    useImperativeHandle(ref, () => ({ present: async () => { setVisible(true); }, dismiss: async () => { setVisible(false); onDidDismiss?.(); } }));
+    return visible ? createElement('div', null, children) : null;
+  }) };
+});
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => {
   const values = new Map<string, string | number | boolean>();
-  return { getString: (key: string) => values.get(key), getNumber: (key: string) => values.get(key), getBoolean: (key: string) => values.get(key), set: (key: string, value: string | number | boolean) => values.set(key, value), remove: (key: string) => values.delete(key) };
+  return { getString: (key: string) => values.get(key), getNumber: (key: string) => values.get(key), getBoolean: (key: string) => values.get(key), set: (key: string, value: string | number | boolean) => values.set(key, value), remove: (key: string) => values.delete(key), getAllKeys: () => [...values.keys()] };
 } }));
 vi.mock('expo-blur', async () => { const { View } = await import('react-native'); return { BlurTargetView: View, BlurView: View }; });
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
@@ -87,7 +94,7 @@ import Home from '../../../app/index';
 import { useServers } from '../../stores/servers';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
-import { _resetCarriedForTests } from './NewConversation';
+import { _resetCarriedForTests } from './useDictatedField';
 import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const initialGetLocale = getLocale;
@@ -95,12 +102,6 @@ const initialGetLocale = getLocale;
 const healthy = { id: 'home-healthy', label: 'fixture-healthy', baseUrl: 'http://localhost:8765', token: 'healthy' };
 const pending = { id: 'home-pending', label: 'fixture-pending', baseUrl: 'http://localhost:8766', token: 'pending' };
 const session = (name: string): SessionInfo => ({ name, state: 'working', jsonl: `/tmp/${name}.jsonl` } as SessionInfo);
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 type Stream = {
   url: string; closed: boolean; close: Mock<() => void>;
   emit: (sessions: SessionInfo[]) => void;
@@ -142,7 +143,7 @@ beforeEach(() => {
       const listeners = new Map<string, (event: { data: string }) => void>();
       const stream: Stream = { url, closed: false, close: vi.fn(() => { stream.closed = true; }), emit: (sessions) => listeners.get('sessions')?.({ data: JSON.stringify(sessions) }) };
       streams.push(stream);
-      return { addEventListener: (type, listener) => { listeners.set(type, listener); }, removeEventListener() {}, close: stream.close, readyState: 1, onerror: null, onopen: null };
+      return { addEventListener: (type, listener) => { listeners.set(type, listener); }, close: stream.close, readyState: 1, onerror: null, onopen: null };
     },
   });
   fetchMock = vi.fn(async (url: string) => {
@@ -158,6 +159,7 @@ beforeEach(() => {
       '/api/session-defaults': { configured: false, defaults: null },
       '/api/me': { role: 'owner', name: null },
       '/api/coordination/beta': { enabled: false },
+      '/api/agent-models': { agents: [], loading: [], failed: [] },
       // Balanceamento desligado: a conversa nova não pergunta a máquina a ninguém além do ativo.
       '/api/placement/config': { ui_mode: 'off' },
       '/api/placement/suggest': { server: 'healthy', reason: { code: 'not_balanced', why: 'mode_off' }, clone: null, warnings: [] },
@@ -182,7 +184,7 @@ afterEach(async () => {
 });
 
 it('Home real abre sessão com outro servidor pendente sem carregar criação oculta', async () => {
-  const waiting = deferred<Response>();
+  const waiting = Promise.withResolvers<Response>();
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) =>
     url === `${pending.baseUrl}/api/sessions` ? waiting.promise : respond(url, init));
@@ -197,7 +199,6 @@ it('Home real abre sessão com outro servidor pendente sem carregar criação oc
   expect(navigation.push).toHaveBeenCalledExactlyOnceWith(`/s/${healthy.id}/healthy-before`);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); await flush(); });
   const calls = creationCalls();
-  console.info('arranque-sessoes', { count: calls.length, endpoints: calls });
   expect(calls).toEqual([]);
   expect(names()).toEqual(['healthy-before']);
   expect(unexpected).toEqual([]);
@@ -205,7 +206,7 @@ it('Home real abre sessão com outro servidor pendente sem carregar criação oc
 });
 
 it('Home real carrega criação na primeira abertura e conserva escolhas ao alternar Sessões', async () => {
-  const catalog = deferred<void>();
+  const catalog = Promise.withResolvers<void>();
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
@@ -256,7 +257,6 @@ it('Home real carrega criação na primeira abertura e conserva escolhas ao alte
     '/api/claude-configs', '/api/cotas', '/api/engines', '/api/fs/roots', '/api/model-options', '/api/model-options', '/api/providers', '/api/session-defaults', '/api/worktrees',
   ];
   expect(creationCalls()).toEqual(loaded);
-  console.info('criacao-aberta', { count: creationCalls().length, endpoints: creationCalls() });
   await click('Sessões');
   expect(input.readOnly).toBe(true);
   expect(container.textContent).toContain('healthy-before');
@@ -270,7 +270,6 @@ it('Home real carrega criação na primeira abertura e conserva escolhas ao alte
   expect(button('Conta Claude: Conta fixture')).toBeTruthy();
   expect(button('Modelo, nível e permissão')?.getAttribute('aria-valuetext')).toBe('Modelo fixture B');
   expect(button('Enviar')?.disabled).toBe(false);
-  console.info('criacao-reaberta', { count: creationCalls().length, endpoints: creationCalls() });
   expect(creationCalls()).toEqual(loaded);
   expect(unexpected).toEqual([]);
   expect(diagnostics).toEqual([]);
@@ -293,7 +292,6 @@ it('Home real conserva caminho manual não confirmado ao alternar Sessões sem r
   await click('Sessões');
   await click('Nova conversa…');
   const rootsAfter = creationCalls().filter((path) => path === '/api/fs/roots').length;
-  console.info('pasta-nao-confirmada', { endpoint: '/api/fs/roots', before: rootsBefore, after: rootsAfter });
   const reopened = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Caminho do diretório"]');
   expect(reopened).toBe(manual);
   expect(reopened?.value).toBe('/fixture/unfinished');
@@ -303,8 +301,8 @@ it('Home real conserva caminho manual não confirmado ao alternar Sessões sem r
 });
 
 it.each(['GET', 'json'] as const)('Home real recupera os dois servidores ao remontar sem aguardar %s antigo', async (phase) => {
-  const old = deferred<Response>();
-  const oldJson = deferred<SessionInfo[]>();
+  const old = Promise.withResolvers<Response>();
+  const oldJson = Promise.withResolvers<SessionInfo[]>();
   let oldSignal: AbortSignal | undefined;
   const respond = fetchMock.getMockImplementation()!;
   let first = true;
@@ -346,8 +344,8 @@ it.each(['GET', 'json'] as const)('Home real recupera os dois servidores ao remo
 });
 
 it('Home real remonta sem abortar GET antigo nem gerar queda falsa', async () => {
-  const old = deferred<Response>();
-  const next = deferred<Response>();
+  const old = Promise.withResolvers<Response>();
+  const next = Promise.withResolvers<Response>();
   const signals: AbortSignal[] = [];
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {

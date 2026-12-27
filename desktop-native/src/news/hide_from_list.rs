@@ -130,7 +130,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         });
     }
     if f.hidden {
-        list = list.child(app::group_header_look(div(), tr("sidebar_hidden_group").replace("{n}", "1"), f.open, None, 0));
+        list = list.child(app::group_header_look(div(), tr("sidebar_hidden_group"), if f.open { 1. } else { 0. }, 1, 0));
         if f.open { list = list.child(row(TARGET + samples.len(), &samples[TARGET], false)); }
     }
     let menu_left = if compact { 18. } else { pad + 150. };

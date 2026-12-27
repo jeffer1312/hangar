@@ -123,27 +123,6 @@ pub struct RemoveOptions {
     pub merged_only: bool,
     pub require_clean: bool,
 }
-pub fn remove_merged(
-    repo: &str,
-    path: &str,
-    sessions: &[Session],
-    bases: &[String],
-    home: &Path,
-    confirm: bool,
-) -> Result<Value> {
-    remove(
-        repo,
-        path,
-        sessions,
-        bases,
-        home,
-        RemoveOptions {
-            confirm,
-            merged_only: true,
-            ..RemoveOptions::default()
-        },
-    )
-}
 pub fn remove(
     repo: &str,
     path: &str,
@@ -648,16 +627,6 @@ fn git_locks(path: &str, branch: &str) -> Result<GitLocks> {
 }
 
 /// Recebe sessões e atividade recém-lidas; `git worktree remove` sem force é a última proteção de edição rastreada.
-pub fn remove_candidate(
-    candidate: &Candidate,
-    sessions: &[Session],
-    bases: &[String],
-    home: &Path,
-    now: u64,
-    activity: Option<u64>,
-) -> Result<bool> {
-    remove_candidate_with_guard(candidate, sessions, bases, home, now, activity, &|_| Ok(()))
-}
 pub fn remove_candidate_with_guard(
     candidate: &Candidate,
     sessions: &[Session],
@@ -964,12 +933,19 @@ mod tests {
         assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
     }
     fn policy_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        policy_fixture_with("topic", None)
+    }
+    fn policy_fixture_with(branch: &str, tracked: Option<(&str, &str)>) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = crate::real(dir.path());
         let repo = root.join("repo");
         let wt = root.join("wt");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-b", "main"]);
+        if let Some((name, content)) = tracked {
+            std::fs::write(repo.join(name), content).unwrap();
+            git(&repo, &["add", name]);
+        }
         git(
             &repo,
             &[
@@ -985,7 +961,7 @@ mod tests {
         );
         git(
             &repo,
-            &["worktree", "add", "-b", "topic", wt.to_str().unwrap()],
+            &["worktree", "add", "-b", branch, wt.to_str().unwrap()],
         );
         (dir, repo, wt)
     }
@@ -1467,28 +1443,7 @@ mod tests {
     }
     #[test]
     fn automatic_candidate_uses_disk_and_conversation_activity_and_file_policy() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let wt = dir.path().join("wt");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=T",
-                "-c",
-                "user.email=t@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "initial",
-            ],
-        );
-        git(
-            &repo,
-            &["worktree", "add", "-b", "topic", wt.to_str().unwrap()],
-        );
+        let (dir, repo, wt) = policy_fixture();
         let path = wt.to_str().unwrap();
         let mut settings = WorktreeSettings {
             inactive_days: Some(1),
@@ -1568,29 +1523,7 @@ mod tests {
 
     #[test]
     fn automatic_removal_revalidates_and_never_forces_tracked_edits() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let wt = dir.path().join("wt");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
-        std::fs::write(repo.join("tracked"), "original").unwrap();
-        git(&repo, &["add", "tracked"]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=T",
-                "-c",
-                "user.email=t@example.invalid",
-                "commit",
-                "-m",
-                "initial",
-            ],
-        );
-        git(
-            &repo,
-            &["worktree", "add", "-b", "topic", wt.to_str().unwrap()],
-        );
+        let (dir, repo, wt) = policy_fixture_with("topic", Some(("tracked", "original")));
         let path = wt.to_str().unwrap();
         let settings = WorktreeSettings {
             delete_unchanged: true,
@@ -1606,7 +1539,7 @@ mod tests {
         std::fs::write(wt.join("untracked"), "discardable").unwrap();
         let (c,now) = mature_candidate(path,dir.path(),&settings);
         std::fs::write(wt.join("tracked"), "new version").unwrap();
-        assert!(!remove_candidate(&c, &[], &[], dir.path(), now, None).unwrap());
+        assert!(!remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         assert_eq!(
             std::fs::read_to_string(wt.join("tracked")).unwrap(),
             "new version"
@@ -1618,14 +1551,14 @@ mod tests {
             cwd: Some(path.into()),
             ..Session::default()
         }];
-        assert!(!remove_candidate(&c, &live, &[], dir.path(), now, None).unwrap());
+        assert!(!remove_candidate_with_guard(&c, &live, &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         WorktreeSettings::default()
             .save_at(
                 &dir.path().join(".hangar/worktree-settings.json"),
                 dir.path(),
             )
             .unwrap();
-        assert!(!remove_candidate(&c, &[], &[], dir.path(), now, None).unwrap());
+        assert!(!remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         settings
             .save_at(
                 &dir.path().join(".hangar/worktree-settings.json"),
@@ -1633,7 +1566,7 @@ mod tests {
             )
             .unwrap();
         let (c,now) = mature_candidate(path,dir.path(),&settings);
-        assert!(remove_candidate(&c, &[], &[], dir.path(), now, None).unwrap());
+        assert!(remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         assert!(!wt.exists());
         git(&repo, &["show-ref", "--verify", "refs/heads/topic"]);
     }
@@ -1693,34 +1626,12 @@ mod tests {
         let settings = WorktreeSettings { delete_merged: true, ..WorktreeSettings::default() };
         settings.save_at(&root.join(".hangar/worktree-settings.json"), &root).unwrap();
         let (c, now) = mature_candidate(wt.to_str().unwrap(), &root, &settings);
-        assert!(remove_candidate(&c, &[], &[], &root, now, None).unwrap(), "worktree sem branch já mesclada sai na limpeza");
+        assert!(remove_candidate_with_guard(&c, &[], &[], &root, now, None, &|_| Ok(())).unwrap(), "worktree sem branch já mesclada sai na limpeza");
         assert!(!wt.exists());
     }
     #[test]
     fn final_guard_and_git_refusal_restore_removed_map_without_losing_new_tracked_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let wt = dir.path().join("wt");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
-        std::fs::write(repo.join("tracked"), "old").unwrap();
-        git(&repo, &["add", "tracked"]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=T",
-                "-c",
-                "user.email=t@example.invalid",
-                "commit",
-                "-m",
-                "initial",
-            ],
-        );
-        git(
-            &repo,
-            &["worktree", "add", "-b", "topic", wt.to_str().unwrap()],
-        );
+        let (dir, _repo, wt) = policy_fixture_with("topic", Some(("tracked", "old")));
         let path = wt.to_str().unwrap();
         let settings = WorktreeSettings {
             delete_unchanged: true,
@@ -1788,29 +1699,7 @@ mod tests {
     }
     #[test]
     fn refused_admission_or_invalid_map_never_cleans_local_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let wt = dir.path().join("wt");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
-        std::fs::write(repo.join(".gitignore"), ".env\n").unwrap();
-        git(&repo, &["add", ".gitignore"]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=T",
-                "-c",
-                "user.email=t@example.invalid",
-                "commit",
-                "-m",
-                "initial",
-            ],
-        );
-        git(
-            &repo,
-            &["worktree", "add", "-b", "topic", wt.to_str().unwrap()],
-        );
+        let (dir, repo, wt) = policy_fixture_with("topic", Some((".gitignore", ".env\n")));
         let path = wt.to_str().unwrap();
         let settings = WorktreeSettings {
             delete_unchanged: true,
@@ -1871,40 +1760,13 @@ mod tests {
             "invalid map",
         )
         .unwrap();
-        assert!(remove_candidate(&c, &[], &[], dir.path(), now, None).is_err());
+        assert!(remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).is_err());
         assert!(wt.join("local").exists());
         assert!(wt.join(".env").exists());
     }
     #[test]
     fn deleted_branch_loses_its_old_config_and_recreated_branch_keeps_new_config() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let wt = dir.path().join("wt");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=T",
-                "-c",
-                "user.email=t@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "initial",
-            ],
-        );
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "feature/topic",
-                wt.to_str().unwrap(),
-            ],
-        );
+        let (dir, repo, wt) = policy_fixture_with("feature/topic", None);
         git(
             &repo,
             &["config", "branch.feature/topic.hangar-base", "main"],

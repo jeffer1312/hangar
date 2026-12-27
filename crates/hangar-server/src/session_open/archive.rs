@@ -4,17 +4,15 @@ use std::path::{Path, PathBuf};
 
 use hangar_archive_resume::{ArchiveRecords, CodexAccounts};
 use hangar_core::account_env::AccountEnvironment;
-use serde_json::Value;
 
 use super::{AgentProvider, OpenError, OpenFacts, SessionSpec};
 use crate::accounts::{AccountService, Provider};
 
 pub use hangar_archive_resume::{ArchiveBody, Found, Plan, Where, move_conversation};
-pub(crate) use hangar_archive_resume::{PROJECT, UUID, agent_root, agy_found, codex_owner, kimi_jsonl, redirect};
-#[cfg(not(test))]
-pub(crate) use hangar_archive_resume::header;
+pub(crate) use hangar_archive_resume::{agy_found, codex_owner, header, kimi_jsonl, redirect};
 
-struct ServerRecords;
+/// Os registros de conversa que só o servidor sabe ler.
+pub(crate) struct ServerRecords;
 
 impl ArchiveRecords for ServerRecords {
     fn codex_accounts(&self, env: &BTreeMap<String, String>, requested: Option<&str>) -> Result<CodexAccounts, OpenError> {
@@ -42,27 +40,10 @@ pub fn plan(w: &Where, facts: &dyn OpenFacts, project: &str, sid: &str, body: Ar
     hangar_archive_resume::plan(w, &ServerRecords, |name| facts.name_in_use(name), project, sid, body)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Quantos cabeçalhos esta thread abriu: os testes conferem que transcript parado não é reaberto.
-    pub(crate) static HEADER_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn header(path: &Path, lines: usize, field: impl Fn(&Value) -> Option<String>) -> Option<String> {
-    HEADER_OPENS.with(|n| n.set(n.get() + 1));
-    hangar_archive_resume::header(path, lines, field)
-}
-
 /// Abre a retomada resolvida: a conversa muda para a conta em que a sessão vai nascer (a pedida, ou a de
 /// mais folga pela regra dos 95%) e para a pasta de projeto dela quando a pasta mudou, senão o Hangar não
 /// a acha; volta para onde estava se a abertura falhar.
-pub async fn open(host: &dyn super::open::OpenHost, plan: Plan, resolved: super::Resolved, project: &str, sid: &str)
-    -> Result<Value, OpenError> {
-    open_as(host, plan, resolved, project, sid, &super::OpenCaller::Owner).await.map(|opened| opened.body)
-}
-
-/// `open` com quem pede: o convidado abre preso à pasta dele.
+/// `caller` é quem pede: o convidado abre preso à pasta dele.
 pub async fn open_as(host: &dyn super::open::OpenHost, plan: Plan, mut resolved: super::Resolved, project: &str, sid: &str,
     caller: &super::OpenCaller) -> Result<super::open::Opened, OpenError> {
     resolved.resume = Some(sid.to_owned());

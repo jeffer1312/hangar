@@ -74,7 +74,7 @@ async fn invite_page(State(st): St, Path(code): Path<String>, local: Option<Exte
                 "<h1>{} compartilhou uma sessão</h1><p>Sessão <b>{}</b>. Abra no teu Hangar para ela aparecer na tua lista.</p>\
                  <a class=\"p\" href=\"{}\">Abrir no app Hangar</a>\
                  <button onclick=\"navigator.clipboard.writeText(location.href);this.textContent='Convite copiado'\">Copiar convite</button>\
-                 <p>No Hangar web ou no celular: Configurações → Máquinas → Colar convite.</p>",
+                 <p>No app do celular: Configurações → Máquinas → Colar convite.</p>",
                 html_escape(&st.owner), html_escape(&share.session), html_escape(&app_link))
         }
     };

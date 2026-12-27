@@ -57,7 +57,7 @@ fn arrival(agent: &Newcomer, started: Instant, width: Pixels, window: &mut Windo
     // conversa de verdade.
     let model = if f.picked {
         let text = if f.model { agent.model.to_owned() } else { tr("ctl_model") };
-        app::ctl_pill("ctl-model", text, Some(agent.id), false, cx)
+        app::ctl_pill("ctl-model", text, Some(agent.id), cx)
     } else {
         app::model_pill("ctl-model", "claude", "Opus 5.5".into(), Some(tr_shared("reasoning_level_high", &[])), None, cx)
     };

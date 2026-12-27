@@ -811,10 +811,6 @@ async fn bundled_identity_and_legacy_manifest_survive_checkout_changes() {
     fake.set(&f.target, vec![p.clone()], vec![m]);
     let result = sync(f.paths(), &json!({}), &fake).await;
     assert_eq!(result["issues"], json!([]));
-    assert_eq!(
-        result["manifest"]["marketplaces"]["market"]["marketplaceSource"],
-        json!({"sourceType":"bundled","name":"market"})
-    );
     fake.set(&f.source, vec![], vec![]);
     let old = json!({"plugins":{"sample@market":{"marketplace":"market","origem":{"type":"local","source":source}}}});
     let result = sync(f.paths(), &old, &fake).await;

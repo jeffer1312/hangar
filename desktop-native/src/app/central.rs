@@ -29,9 +29,9 @@ use hangar_api::central::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use tunnel_logo::{TunnelLogo, TunnelLook};
+use tunnel_logo::TunnelLook;
 
-/// Peças reutilizadas pelas animações de novidade (`src/news/central_*.rs`).
+/// Peças da Central usadas fora dela: nas animações de novidade (`src/news/central_*.rs`) e no que `panes.rs` pinta por fora da área.
 pub(crate) mod parts {
     pub(crate) use super::blocks::{hud_button, render_blocks};
     pub(crate) use super::composer_glow::{ComposerGlow, GlowLook};
@@ -408,14 +408,14 @@ impl Hangar {
     /// O logo do túnel no começo do campo de conversa da Central, no mesmo estado do logo grande.
     pub(super) fn central_composer_logo(&self) -> Option<AnyElement> {
         let look = self.central.composer_look?;
-        Some(div().flex_shrink_0().size(px(26.)).mt(px(-1.)).child(TunnelLogo::new("central-composer-logo", 26., 26., look)).into_any_element())
+        Some(div().mt(px(-1.)).child(self.tunnel_slot("central-composer-logo", 26., 26., look)).into_any_element())
     }
 
     /// Os pontinhos da borda do campo de conversa da Central, que acendem conforme o texto cresce.
     pub(super) fn central_composer_glow(&self, chars: usize, focused: bool) -> Option<AnyElement> {
         let look = self.central.composer_look?;
         let glow = composer_glow::GlowLook { base: look.color, warm: theme::warning(), chars, focused, paused: look.paused };
-        Some(composer_glow::ComposerGlow::new("central-composer-glow", glow).into_any_element())
+        Some(self.glow_slot("central-composer-glow", glow))
     }
 
     fn central_opened(&mut self, cx: &mut Context<Self>) {
@@ -2555,7 +2555,7 @@ impl Hangar {
                 })),
             );
 
-        let logo = TunnelLogo::new("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
+        let logo = self.tunnel_slot("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
 
         // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
         let command_block = popup::anchor(

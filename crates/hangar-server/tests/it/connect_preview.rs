@@ -2,7 +2,7 @@
 //! conferir o byte que passou. Programas e "internet" são falsos.
 use crate::connect_port::{device, free_port};
 use crate::connect_supervisor::{alone, alone_with, frps, linked, pid_of, proxy_for, read_pid, until, until_seen};
-use crate::fake::{Fake, OWNER, client, config, spawn_fake, spawn_state_for};
+use crate::fake::{Fake, OWNER, client, config, replied, spawn_fake, spawn_state_for};
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -462,13 +462,6 @@ async fn server_with(found: bool) -> Server {
 
 fn open_request(addr: SocketAddr, token: &str, port: u16) -> reqwest::RequestBuilder {
     client().post(format!("http://{addr}/api/connect/preview")).bearer_auth(token).body(format!(r#"{{"port":{port}}}"#))
-}
-
-async fn replied(request: reqwest::RequestBuilder) -> (u16, Value) {
-    let response = request.send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
 #[tokio::test]

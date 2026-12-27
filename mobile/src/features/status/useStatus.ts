@@ -444,7 +444,6 @@ export function usePeerStatus(server: Server | undefined, ids: readonly string[]
     }
     return out;
     // `version` é o aviso de que um retrato mudou.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conn, list, light, version]);
   const reload = useCallback((id: string) => { if (conn) loadPeer(peerKey(conn, id), true); }, [conn]);
   return { peers, reload };

@@ -35,9 +35,7 @@ async fn serve_listed(root: &std::path::Path, n: usize, panel: Option<&str>) -> 
     use hangar_server::list::bridge::{ListBridge, ListEnv, parse_dirs};
     let script = crate::list_support::sessions(root, n);
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"),
-        "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let terms = Arc::new(Terms::new(TermConfig::default()));
     let mut state = AppState::new(fake::config("127.0.0.1"));
     state.list = Arc::new(ListBridge::new(ListEnv { mux: hangar_server::list::mux::Mux::with_program(&script, Duration::from_secs(5)),
@@ -130,9 +128,7 @@ async fn model_effort_r4_13_codex_omp_and_kimi_are_refused_like_pi() {
     crate::write_executable(&script, format!(
         "#!/bin/sh\necho \"$1\" >> '{}'\n[ \"$1\" = list-panes ] || {{ printf '● pronto\\n❯\\n'; exit 0; }}\nprintf 'om1\\t1\\t\\t{}\\t%%0\\t\\tomp\\t\\t0\\t0\\nkm1\\t1\\t\\t{}\\t%%1\\t\\tkimi\\t\\t0\\t0\\n'\n",
         root.join("calls.log").display(), root.join("wo").display(), root.join("wk").display()));
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"),
-        "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let terms = Arc::new(Terms::new(TermConfig::default()));
     // Os sidecars que o registro lê são os da pasta da prova, nunca os da máquina.
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(), home.to_string_lossy().into_owned())].into());

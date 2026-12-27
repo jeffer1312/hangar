@@ -13,7 +13,6 @@ type Props = {
   /** Ícone na caixinha à esquerda; sem ele, a linha usa o ícone da seção (line_with do Rust). */
   icon?: IconName;
   onPress?: () => void;
-  onLongPress?: () => void;
   /** Controle da linha (segmentado, slider, cores): no celular desce para baixo do título. */
   children?: ReactNode;
   /** Peça à direita do título, na mesma linha (ponto de estado, botão pequeno). */
@@ -28,10 +27,10 @@ type Props = {
 // O Pressable envolve só o bloco ícone+título, nunca a linha inteira: um Pressable com rótulo
 // próprio funde tudo que está dentro dele num nó só de acessibilidade, e o botão de `right`
 // ou do controle some pro leitor de tela.
-export function SettingsRow({ title, description, icon, onPress, onLongPress, children, right, titleBefore, titleAfter, accessibilityLabel }: Props) {
+export function SettingsRow({ title, description, icon, onPress, children, right, titleBefore, titleAfter, accessibilityLabel }: Props) {
   const c = useSettingsColors();
   const inLine = !!(titleBefore || titleAfter);
-  const titleText = <Text style={[icon ? styles.title : styles.titleSmall, inLine && styles.titleShrink, { color: c.text }]}>{title}</Text>;
+  const titleText = <Text style={[styles.title, inLine && styles.titleShrink, { color: c.text }]}>{title}</Text>;
   const head = (
     <>
       {icon ? (
@@ -44,7 +43,7 @@ export function SettingsRow({ title, description, icon, onPress, onLongPress, ch
           ? <View style={styles.titleLine}>{titleBefore}{titleText}{titleAfter}</View>
           : titleText}
         {description ? (
-          <Text style={[icon ? styles.desc : styles.descSmall, { color: c.muted }]}>{description}</Text>
+          <Text style={[styles.desc, { color: c.muted }]}>{description}</Text>
         ) : null}
       </View>
       {/* Chevron só na linha que é pura navegação: com controle ou botão próprio ele viraria enfeite ambíguo. */}
@@ -54,10 +53,9 @@ export function SettingsRow({ title, description, icon, onPress, onLongPress, ch
   return (
     <View style={[styles.row, { borderTopColor: c.border }]}>
       <View style={styles.headLine}>
-        {onPress || onLongPress ? (
+        {onPress ? (
           <Pressable
             onPress={onPress}
-            onLongPress={onLongPress}
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel ?? title}
             style={({ pressed }) => [styles.head, pressed && { opacity: 0.6 }]}
@@ -83,9 +81,7 @@ const styles = StyleSheet.create((theme) => ({
   texts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   desc: { fontSize: theme.base.text.xs },
-  titleSmall: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   titleShrink: { flexShrink: 1 },
   titleLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[1.5] },
-  descSmall: { fontSize: theme.base.text.xs },
   controlIndented: { paddingLeft: ICON_BOX + theme.base.space[3] },
 }));

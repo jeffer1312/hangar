@@ -78,11 +78,15 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     0
 }
 
+/// O pedido cabe inteiro, com folga para os escapes do JSON; a ponte nem pede a busca do que passa disso.
+const QUERY_BYTES: usize = 64 * 1024;
+const STDIN_BYTES: usize = 4 * QUERY_BYTES;
+
 // Só a ponte usa esta entrada. O prompt nunca passa pela lista de processos.
 fn recall_request(input: impl Read) -> Option<Value> {
     let mut bytes = Vec::new();
-    input.take(8193).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 8192 {
+    input.take(STDIN_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > STDIN_BYTES {
         return None;
     }
     let body: Value = serde_json::from_slice(&bytes).ok()?;
@@ -93,7 +97,7 @@ fn recall_request(input: impl Read) -> Option<Value> {
     match body["action"].as_str()? {
         "recall_start" if fields == 3 => {
             let query = body["query"].as_str()?;
-            if query.trim().is_empty() || query.len() > 1024 || query.contains('\0') {
+            if query.trim().is_empty() || query.len() > QUERY_BYTES || query.contains('\0') {
                 return None;
             }
         }
@@ -173,7 +177,7 @@ mod tests {
             assert_eq!(parse(&body), Some(body));
         }
         for body in [
-            json!({"action":"recall_start","turn_id":id,"query":"á".repeat(513)}),
+            json!({"action":"recall_start","turn_id":id,"query":"x".repeat(QUERY_BYTES + 1)}),
             json!({"action":"recall_start","turn_id":id,"query":" "}),
             json!({"action":"recall_take","turn_id":"inválido"}),
             json!({"action":"recall_take","turn_id":id,"project":"outro"}),

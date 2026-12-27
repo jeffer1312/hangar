@@ -71,7 +71,7 @@ async fn update_state_restart_never_announces_success_after_write_refusal() {
         if initially_invalid { std::fs::write(file.path(), br#"{"extra":"\ud800"}"#).unwrap(); }
         let restart = Restart { path: file.path().into(), calls: AtomicUsize::new(0) };
         let settings = update::Settings { health_deadline: std::time::Duration::from_millis(100), health_interval: std::time::Duration::from_millis(1), ..Default::default() };
-        assert!(!executor::restart_only(&parts, "fixture", &restart, &Health(&restart), &settings).await, "inicialmente inválido={initially_invalid}");
+        assert!(executor::restart_only(&parts, "fixture", &restart, &Health(&restart), &settings).await.is_err(), "inicialmente inválido={initially_invalid}");
         assert_eq!(restart.calls.load(Ordering::SeqCst), usize::from(!initially_invalid));
         assert_eq!(std::fs::read(file.path()).unwrap(), br#"{"extra":"\ud800"}"#);
     }
@@ -89,7 +89,7 @@ fn update_state_checkout_returns_failure_without_reusing_previous_success() {
     std::fs::create_dir_all(&service.state_dir).unwrap();
     let original = br#"{"ok":true,"extra":"\ud800"}"#;
     std::fs::write(service.state().path(), original).unwrap();
-    for result in [service.execute_restart(1, "fixture", &Unused), service.execute(1, &Unused, None)] {
+    for result in [service.execute_restart(1, "fixture"), service.execute(1, &Unused, None)] {
         assert_eq!(result["ok"], false);
         assert_eq!(result["fase"], "pronto");
         assert_eq!(result["erro"], "update_state_invalid_unicode: texto contém surrogate Unicode isolado");

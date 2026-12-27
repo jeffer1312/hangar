@@ -12,7 +12,8 @@ O renderer usa essas regiões em uma etapa posterior. Sem suporte no renderer, `
 `src/scene_damage.rs` (novo), `src/window.rs`, `src/platform.rs` e `src/scene.rs` foram portados do PR #62455 de
 zed-industries/zed (`d9c29a3`, Apache-2.0): a janela compara a cena nova com a anterior, pula a apresentação quando
 nada mudou e entrega a região mudada ao renderer (`PlatformWindow::draw_with_damage`). Os desfoques entram na
-comparação. Ligado por padrão; `GPUI_EXPERIMENTAL_PRESENT_SKIP=0`, `GPUI_EXPERIMENTAL_PARTIAL_RENDER=0` e
+comparação. O dano do sprite girado sai de `TransformationMatrix::transform_bounds`: a conta do PR transpunha a matriz de
+novo, e o `Spinner` que saía ou entrava num ângulo qualquer nem se apagava nem aparecia (teste em `desktop-native/src/motion.rs`). Ligado por padrão; `GPUI_EXPERIMENTAL_PRESENT_SKIP=0`, `GPUI_EXPERIMENTAL_PARTIAL_RENDER=0` e
 `GPUI_EXPERIMENTAL_ORDER_TOLERANT_DAMAGE=0` desligam cada parte.
 `Window::text_input_focused` expõe se o foco está num campo de texto, para teclas como Home/End decidirem se são dele.
 
@@ -60,6 +61,11 @@ soma esse valor ao tamanho da fonte e à entrelinha fixa de todo texto da janela
 
 - `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
 
+View em cache com faixa velha: painel em cache reusado inteiro leva adiante o estado das views de dentro sem mover as
+faixas delas, e a que está num `deferred` é preparada fora do `refreshing` do painel; ela reusava faixas de um quadro que já
+não existia e estourava em `reuse_layouts`. `ViewElementState::painted_in` (`src/view.rs`) guarda o `Window::draw_count`
+(`src/window.rs`) em que a view pintou, e ela só é reusada se foi no quadro anterior. Teste: `app/panes.rs`.
+
 Lugar da leitura proibida: `EntityMap::read`, `Entity::read`, `Entity::read_with`, `WeakEntity::read_with` e
 `AppContext::read_entity` (`src/app/entity_map.rs`, `src/gpui.rs`) levam `#[track_caller]`. O pânico "cannot read X
 while it is already being updated" passa a apontar a linha do app que leu, e não `entity_map.rs`; no binário publicado,
@@ -68,6 +74,9 @@ sem símbolos, era a única pista.
 Fim da lista com espaço interno: `StateInner::max_scroll_offset` (`src/elements/list.rs`) soma o `padding` de cima e de
 baixo, como o layout, a roda e a barra de rolagem já faziam. Sem ele, quem rola até `max_offset_for_scrollbar` parava
 antes do fim, com a última linha dentro do espaço reservado.
+
+Linha que cresce por cima: `ListState::scroll_to_grown_item` (`src/elements/list.rs`) conta a posição a partir do fim da
+linha e a resolve no mesmo layout que a mede. Até lá a linha guarda a altura antiga, para a roda não sair dela.
 
 ## Passagem para o gpui 0.3.0 (gpui-pre 0.3.12 → gpui 0.3.0)
 

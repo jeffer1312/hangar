@@ -7,7 +7,7 @@ existiam antes destas skills:
 | O quê | Onde | Quem mais lê |
 |---|---|---|
 | Spec / research | `docs/specs/<AAAA-MM-DD>-<slug>.md` | o plano cita o arquivo |
-| Plano com os tickets | `docs/planos/<AAAA-MM-DD>-<slug>.md` | `crates/hangar-server/src/list/plan.rs`, `skills/orquestrar` |
+| Plano com os tickets | `docs/planos/<AAAA-MM-DD>-<slug>.md` | `crates/hangar-session-base/src/list/plan.rs`, `skills/orquestrar` |
 | Plano concluído | `docs/planos/feitos/` | arquivo morto |
 
 **Por que não `.scratch/` nem GitHub Issues:** o próprio app lê esse diretório. O servidor

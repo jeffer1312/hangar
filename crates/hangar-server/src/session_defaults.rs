@@ -1,11 +1,13 @@
 //! O padrão da abertura pertence ao servidor, para desktop e celular escolherem igual.
+pub use hangar_runtime::session_defaults::store;
+use store::{options_path, path, read, read_json};
+pub(crate) use store::{options, saved, scope_key};
 use axum::{body::to_bytes, extract::{ConnectInfo, Query, Request, State}, http::{Method, StatusCode}, response::Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, net::SocketAddr, path::Path, sync::Arc};
+use std::{io, net::SocketAddr, path::Path, sync::Arc};
 pub use hangar_session_open_policy::{Defaults, SessionOptions};
 
-use hangar_session_open_policy::{AgentProvider, check_effort, valid_model_of};
 use crate::{routes::{AppState, gate}, session_open::PermissionMode, session_write::{detail_body, json_response}};
 
 #[derive(Deserialize)]
@@ -18,26 +20,11 @@ pub struct Scope {
 
 impl Scope {
     fn key(&self) -> Option<String> {
-        if !["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"].contains(&self.provider.as_str())
-            || (self.provider != "claude" && (!self.engine.is_empty() || !self.engine_account.is_empty()))
-            || (self.engine.is_empty() && !self.engine_account.is_empty()) { return None; }
-        Some(serde_json::to_string(&(&self.provider, &self.engine, &self.engine_account)).expect("strings"))
+        scope_key(&self.provider, &self.engine, &self.engine_account)
     }
 
     fn accepts(&self, value: &Defaults) -> bool {
-        let opencode = self.provider == "opencode";
-        let agent = if opencode { AgentProvider::OpenCode } else { AgentProvider::Claude };
-        (value.model.is_empty() || valid_model_of(agent, &value.model))
-            && (["", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&value.effort.as_str())
-                || (opencode && check_effort(agent, &value.effort).is_ok()))
-            && (value.permission.is_empty() || match self.provider.as_str() {
-                "claude" => PermissionMode::claude(&value.permission).is_some(),
-                "codex" => PermissionMode::codex(&value.permission).is_some(),
-                "antigravity" => PermissionMode::antigravity(&value.permission).is_some(),
-                "kimi" => PermissionMode::kimi(&value.permission).is_some(),
-                "opencode" => PermissionMode::opencode(&value.permission).is_some(),
-                _ => false,
-            })
+        store::accepts(&self.provider, value)
     }
 }
 
@@ -52,51 +39,15 @@ struct Save {
 #[derive(Serialize)]
 struct Selection { configured: bool, defaults: Option<Defaults> }
 
-fn path(home: &Path) -> std::path::PathBuf { home.join(".hangar").join("session-defaults.json") }
-
-/// A chave gravada para provedor, motor e conta do motor; `None` = combinação que não existe.
-pub(crate) fn scope_key(provider: &str, engine: &str, engine_account: &str) -> Option<String> {
-    Scope { provider: provider.into(), engine: engine.into(), engine_account: engine_account.into() }.key()
-}
-
-/// O padrão marcado para o escopo, que o lançador aplica ao que o pedido não disse.
-pub(crate) fn saved(home: &Path, provider: &str, engine: &str, engine_account: &str) -> io::Result<Option<Defaults>> {
-    let Some(key) = scope_key(provider, engine, engine_account) else { return Ok(None) };
-    Ok(read(&path(home))?.remove(&key).flatten())
-}
-
-/// O arquivo lido; `None` = nunca gravado.
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    match crate::runtime::queue::read_replaced(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn read(path: &Path) -> io::Result<BTreeMap<String, Option<Defaults>>> { Ok(read_json(path)?.unwrap_or_default()) }
-
-/// A trava de quem grava, para ler e reescrever o arquivo sem outra gravação no meio.
-fn write_lock(path: &Path, saving: bool) -> io::Result<Option<std::fs::File>> {
-    if !saving { return Ok(None); }
-    std::fs::create_dir_all(path.parent().ok_or_else(|| io::Error::other("pasta ausente"))?)?;
-    hangar_core::fs::lock_file(&path.with_extension("lock")).map(Some)
-}
-
 fn selection(path: &Path, key: &str, save: Option<Save>) -> io::Result<Selection> {
-    let _lock = write_lock(path, save.is_some())?;
+    let _lock = save.is_some().then(|| store::lock(path)).transpose()?;
     let mut entries = read(path)?;
     if let Some(save) = save.filter(|save| !save.if_absent || !entries.contains_key(key)) {
         entries.insert(key.to_owned(), save.defaults);
-        crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&entries)?)?;
+        store::save(path, &entries)?;
     }
     Ok(Selection { configured: entries.contains_key(key), defaults: entries.remove(key).flatten() })
 }
-
-fn options_path(home: &Path) -> std::path::PathBuf { home.join(".hangar").join("session-options.json") }
-
-/// As opções gravadas; `None` = nunca gravadas.
-pub(crate) fn options(home: &Path) -> io::Result<Option<SessionOptions>> { read_json(&options_path(home)) }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,11 +61,11 @@ struct SaveOptions {
 struct OptionsSelection { configured: bool, options: SessionOptions }
 
 fn options_selection(path: &Path, save: Option<SaveOptions>) -> io::Result<OptionsSelection> {
-    let _lock = write_lock(path, save.is_some())?;
+    let _lock = save.is_some().then(|| store::lock(path)).transpose()?;
     // Gravação explícita substitui sem ler: é ela que recupera um arquivo ilegível.
     let current = if save.as_ref().is_some_and(|save| !save.if_absent) { None } else { read_json(path)? };
     if let Some(save) = save.filter(|_| current.is_none()) {
-        crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&save.options)?)?;
+        store::save(path, &save.options)?;
         return Ok(OptionsSelection { configured: true, options: save.options });
     }
     Ok(OptionsSelection { configured: current.is_some(), options: current.unwrap_or_default() })
@@ -173,25 +124,26 @@ pub(crate) async fn serve(state: &Arc<AppState>, request: Request) -> Response {
         Some(save)
     } else { None };
     let path = path(&state.accounts.env.home);
-    let claude_base = (scope.provider == "antigravity").then(|| state.accounts.env.claude_base.clone());
+    let (provider, claude_base) = (scope.provider, state.accounts.env.claude_base.clone());
     match tokio::task::spawn_blocking(move || selection(&path, &key, save)
-        .map(|selection| with_account_permission(json!(selection), claude_base.as_deref()))).await {
+        .map(|selection| with_account_permission(json!(selection), &provider, &claude_base))).await {
         Ok(Ok(body)) => json_response(StatusCode::OK, body),
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "session_defaults_unavailable", "não foi possível ler ou guardar o padrão da abertura"),
     }
 }
 
-/// No Antigravity, o modo que a abertura sem escolha vai usar, com terminal (`account_permission`) e sem
-/// (`account_permission_headless`), para as telas o mostrarem no lugar de "padrão"; `null` = o padrão do próprio `agy`.
-/// A ordem é a do `resolve_open`: o padrão salvo, que no `manual` só vale sem terminal, e depois o modo do Claude.
-fn with_account_permission(mut body: Value, claude_base: Option<&Path>) -> Value {
-    if let Some(dir) = claude_base {
-        let claude = hangar_session_open_policy::antigravity_default(&crate::session_open::facts::claude_default_mode(dir));
-        let saved = body["defaults"]["permission"].as_str().and_then(PermissionMode::antigravity);
-        let terminal = saved.filter(|mode| *mode != PermissionMode::Manual).or(claude);
-        body["account_permission"] = json!(terminal.map(|mode| mode.name()));
-        body["account_permission_headless"] = json!(saved.or(claude).map(|mode| mode.name()));
-    }
+/// No Antigravity e no OpenCode, o modo que a abertura sem escolha vai usar, com terminal (`account_permission`) e sem
+/// (`account_permission_headless`), para as telas o mostrarem no lugar de "padrão"; `null` = o padrão do próprio agente.
+/// A ordem é a do `resolve_open`: o padrão salvo, que no `manual` do `agy` só vale sem terminal, e depois o modo do Claude.
+fn with_account_permission(mut body: Value, provider: &str, claude_base: &Path) -> Value {
+    let agy = provider == "antigravity";
+    if !agy && provider != "opencode" { return body; }
+    let claude = hangar_session_open_policy::antigravity_default(&crate::session_open::facts::claude_default_mode(claude_base));
+    let saved = body["defaults"]["permission"].as_str()
+        .and_then(|mode| if agy { PermissionMode::antigravity(mode) } else { PermissionMode::opencode(mode) });
+    let terminal = saved.filter(|mode| !agy || *mode != PermissionMode::Manual).or(claude);
+    body["account_permission"] = json!(terminal.map(|mode| mode.name()));
+    body["account_permission_headless"] = json!(saved.or(claude).map(|mode| mode.name()));
     body
 }
 
@@ -203,14 +155,14 @@ mod tests {
     fn antigravity_says_the_mode_its_default_will_use() {
         let dir = tempfile::tempdir().unwrap();
         let body = || json!({"configured": false, "defaults": null});
-        assert!(with_account_permission(body(), None).get("account_permission").is_none(), "só o Antigravity leva o campo");
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], "bypassPermissions", "sem settings, como o Claude");
+        assert!(with_account_permission(body(), "claude", dir.path()).get("account_permission").is_none(), "o Claude mostra o próprio modo");
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], "bypassPermissions", "sem settings, como o Claude");
         std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], "plan");
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], "plan");
         std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"default"}}"#).unwrap();
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], Value::Null);
         std::fs::write(dir.path().join("settings.json"), b"{quebrado").unwrap();
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], Value::Null);
     }
 
     #[test]
@@ -218,12 +170,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
         let saved = |permission: &str| json!({"configured": true, "defaults": {"model": "", "effort": "", "permission": permission}});
-        let bypass = with_account_permission(saved("bypassPermissions"), Some(dir.path()));
+        let bypass = with_account_permission(saved("bypassPermissions"), "antigravity", dir.path());
         assert_eq!((&bypass["account_permission"], &bypass["account_permission_headless"]), (&json!("bypassPermissions"), &json!("bypassPermissions")));
-        let manual = with_account_permission(saved("manual"), Some(dir.path()));
+        let manual = with_account_permission(saved("manual"), "antigravity", dir.path());
         assert_eq!((&manual["account_permission"], &manual["account_permission_headless"]), (&json!("plan"), &json!("manual")), "manual só sem terminal");
-        let none = with_account_permission(saved(""), Some(dir.path()));
+        let none = with_account_permission(saved(""), "antigravity", dir.path());
         assert_eq!((&none["account_permission"], &none["account_permission_headless"]), (&json!("plan"), &json!("plan")));
+    }
+
+    #[test]
+    fn opencode_says_the_mode_its_default_will_use_and_keeps_a_saved_manual_with_a_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let shown = |defaults: Value| {
+            let body = with_account_permission(json!({"configured": true, "defaults": defaults}), "opencode", dir.path());
+            (body["account_permission"].clone(), body["account_permission_headless"].clone())
+        };
+        let both = |mode: &str| (json!(mode), json!(mode));
+        assert_eq!(shown(Value::Null), both("bypassPermissions"));
+        assert_eq!(shown(json!({"model": "", "effort": "", "permission": "manual"})), both("manual"));
+        std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"default"}}"#).unwrap();
+        assert_eq!(shown(Value::Null), (Value::Null, Value::Null), "valem as regras do próprio OpenCode");
     }
 
     #[test]

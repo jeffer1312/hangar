@@ -23,6 +23,7 @@ vi.mock('react-native-unistyles', async original => {
 });
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('sonner-native', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }), Toaster: () => null }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getBoolean: () => undefined, set: () => {} }) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('../stores/sessions', async () => {
   const { create } = await import('zustand');
@@ -74,6 +75,7 @@ let sessionReply: () => Promise<Response>;
 let postReply: () => Promise<Response>;
 let engineReply: () => Promise<Response>;
 let credentialsReply: () => Promise<Response>;
+let providersReply: () => Promise<Response>;
 const engineAccounts = [
   { account: 'one', credential_id: 'codex:/home/u/.codex-one', email: 'one@test', label: 'ChatGPT one' },
   { account: 'two', credential_id: 'codex:/home/u/.codex-two', email: 'two@test', label: 'ChatGPT two' },
@@ -95,12 +97,6 @@ const credentials = engineAccounts.slice(0, 6).map((a, i) => ({
 const claudeCredential = (path: string, name: string) => ({ id: `claude:${path}`, tipo: 'claude', nome: name, nome_natural: name,
   path, ativa: false, usos: ['claude_code'], login: { estado: 'ok', loggedIn: true } });
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
-  return { promise, resolve, reject };
-}
 function setSession(session: AccountSession | null = source) {
   const rows = session ? [{ ...session, serverId: own.id, serverLabel: own.label } as AggSession] : [];
   useSessions.setState({ rows, byServerRecord: { own: rows }, byServer: [{ server: own, sessions: rows, loaded: true, error: null }] });
@@ -133,6 +129,7 @@ beforeEach(() => {
   chatStore(own.id, source.name).use.setState({ stateEvent: null });
   listReply = async () => json(targets);
   sessionReply = async () => json([source]);
+  providersReply = async () => json({ opencode: { disponivel: false, motivo: null } });
   postReply = async () => json({ ok: true, config_dir: targets[0].path });
   engineReply = async () => json({ motores: { 'local-gpt': { cliproxy_accounts: engineAccounts } }, arquivo_corrompido: false, arquivo_caminho: '/engines.json' });
   credentialsReply = async () => json([...credentials, ...targets.map(t => claudeCredential(t.path, t.label)),
@@ -141,6 +138,7 @@ beforeEach(() => {
     if (url === `https://replacement.test/api/sessions/${source.name}/conta`) return init?.method === 'POST' ? postReply() : listReply();
     if (url.startsWith(`${own.baseUrl}/api/model-options?`)) return Promise.resolve(json({ models: [{ id: 'fixture-model', name: 'modelo-fixture', efforts: ['high'], default_effort: 'high' }], default: 'fixture-model' }));
     if (url === `${own.baseUrl}/api/engines`) return engineReply();
+    if (url === `${own.baseUrl}/api/providers`) return providersReply();
     if ([`${own.baseUrl}/api/credenciais`, `${own.baseUrl}/api/credenciais?proxy_accounts=true`].includes(url)) return credentialsReply();
     if (url.startsWith(`${own.baseUrl}/api/sessions/`) && url.endsWith('/conta')) return init?.method === 'POST' ? postReply() : listReply();
     if (url === `${own.baseUrl}/api/sessions`) return sessionReply();
@@ -158,7 +156,7 @@ afterEach(() => {
 
 describe('Folha da conta no iOS', () => {
   it('usa título e fechar locais, sem republicar cabeçalho nativo ao renderizar', async () => {
-    const pending = deferred<Response>(); listReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); listReply = () => pending.promise;
     const { container, root } = await mount();
     expect(boundary.options.mock.calls.at(-1)?.[0]).toMatchObject({ headerShown: false, contentStyle: { backgroundColor: '#fff' } });
     expect((container.firstElementChild as HTMLElement).style.backgroundColor).toBe('');
@@ -264,7 +262,7 @@ describe('C3 vida da sessão', () => {
   it.each(['origin', 'destination'])('reabertura legítima na %s após dispatch preserva sucesso', async phase => {
     const initial = { ...source, jsonl: '/home/u/.claude-alpha/projects/project-a/life-a.jsonl', lifecycle_id: 't:old-birth' };
     setSession(initial);
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await click(container, 'beta'); await act(async () => confirm()());
     const moved = { ...initial, conta: 'claude:/home/u/.claude-beta', jsonl: '/home/u/.claude-beta/projects/project-a/life-a.jsonl', lifecycle_id: 'k:new-key' };
@@ -277,7 +275,7 @@ describe('C3 vida da sessão', () => {
 
   it('motor GPT pode reabrir com outra vida sem perder confirmação da mesma conversa', async () => {
     const initial = { ...engineSource, lifecycle_id: 'k:old-key' }; setSession(initial);
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await click(container, 'ChatGPT two'); await act(async () => confirm()());
     await act(async () => setSession({ ...initial, conta: 'codex:/home/u/.codex-two', engine_account: 'two', lifecycle_id: 't:new-birth' }));
@@ -287,7 +285,7 @@ describe('C3 vida da sessão', () => {
 
   it('erro parcial continua visível depois da reabertura legítima', async () => {
     const initial = { ...source, jsonl: '/home/u/.claude-alpha/projects/project-a/life-a.jsonl', lifecycle_id: 't:old-birth' }; setSession(initial);
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await click(container, 'beta'); await act(async () => confirm()());
     await act(async () => pending.resolve(json({ detail: 'terminal-reopen-failed' }, 409)));
@@ -304,7 +302,7 @@ describe('C2 estado real da lista', () => {
     { loaded: true, error: 'offline' },
   ])('bucket %j não comprova sessão encerrada e permite busca direta', async status => {
     useSessions.setState({ rows: [], byServerRecord: { own: [] }, byServer: [{ server: own, sessions: [], ...status }] });
-    const pending = deferred<Response>(); sessionReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); sessionReply = () => pending.promise;
     const { container } = await mount();
     expect(network.mock.calls.some(([url]) => url === `${own.baseUrl}/api/sessions`)).toBe(true);
     expect(container.textContent).not.toContain(m.chat_sessao_encerrada());
@@ -352,7 +350,7 @@ describe('C1 transição real do transcript', () => {
       setSession({ ...source, jsonl: pathsCase.from });
       listReply = async () => json([{ ...targets[0], path: pathsCase.dir }]);
       credentialsReply = async () => json([claudeCredential(pathsCase.dir, 'beta')]);
-      const pending = deferred<Response>(); postReply = () => pending.promise;
+      const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
       const { container } = await mount();
       await click(container, 'beta'); await act(async () => confirm()());
       const moved = { ...source, conta: `claude:${pathsCase.dir}`, jsonl: pathsCase.to };
@@ -368,7 +366,7 @@ describe('C1 transição real do transcript', () => {
   it.each(['before', 'after'])('409 parcial fica visível quando lista do destino chega %s do erro', async when => {
     const from = '/home/u/.claude-alpha/projects/project-a/life-a.jsonl';
     setSession({ ...source, jsonl: from });
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await click(container, 'beta'); await act(async () => confirm()());
     const moved = { ...source, conta: 'claude:/home/u/.claude-beta', jsonl: '/home/u/.claude-beta/projects/project-a/life-a.jsonl' };
@@ -382,7 +380,7 @@ describe('C1 transição real do transcript', () => {
 
   it.each(['project', 'account', 'transcript', 'engine', 'server'])('não atribui retorno à mudança não esperada: %s', async kind => {
     setSession({ ...source, jsonl: '/home/u/.claude-alpha/projects/project-a/life-a.jsonl' });
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await click(container, 'beta'); await act(async () => confirm()());
     const moved = { ...source, conta: 'claude:/home/u/.claude-beta', jsonl: '/home/u/.claude-beta/projects/project-a/life-a.jsonl' };
@@ -427,7 +425,7 @@ describe('F4 identidade e proteção', () => {
   });
 
   it('double tap e dupla confirmação fazem um alerta e um POST, sempre para o primeiro alvo', async () => {
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await act(async () => {
       button(container, 'beta')!.click();
@@ -488,7 +486,7 @@ describe('F4 identidade e proteção', () => {
   });
 
   it('retorno antigo da listagem não repovoa outra conversa', async () => {
-    const pending = deferred<Response>(); listReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); listReply = () => pending.promise;
     const { container, root } = await mount();
     boundary.params.name = 'another-conversation';
     await rerender(root);
@@ -499,7 +497,7 @@ describe('F4 identidade e proteção', () => {
 
   it('resposta da sessão buscada por link direto é descartada ao remover servidor', async () => {
     useSessions.setState({ rows: [], byServerRecord: { own: [] }, byServer: [{ server: own, sessions: [], loaded: false, error: null }] });
-    const pending = deferred<Response>(); sessionReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); sessionReply = () => pending.promise;
     const { container } = await mount();
     await act(async () => useServers.setState({ servers: [other] }));
     await act(async () => pending.resolve(json([source])));
@@ -511,7 +509,7 @@ describe('F4 identidade e proteção', () => {
 
 describe('F5 retorno e acesso direto', () => {
   it('POST confirmado mostra sucesso mesmo quando a lista já publicou a conta de destino', async () => {
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await click(container, 'beta');
     await act(async () => confirm()());
@@ -522,7 +520,7 @@ describe('F5 retorno e acesso direto', () => {
   });
 
   it('erro de POST antigo não aparece na sessão recriada com mesmo nome', async () => {
-    const pending = deferred<Response>(); postReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); postReply = () => pending.promise;
     const { container } = await mount();
     await click(container, 'beta');
     await act(async () => confirm()());
@@ -564,7 +562,7 @@ describe('F5 retorno e acesso direto', () => {
 
   it('trocar token descarta retorno antigo de abertura por link direto', async () => {
     useSessions.setState({ rows: [], byServerRecord: { own: [] }, byServer: [{ server: own, sessions: [], loaded: false, error: null }] });
-    const old = deferred<Response>(); const next = deferred<Response>();
+    const old = Promise.withResolvers<Response>(); const next = Promise.withResolvers<Response>();
     let requests = 0;
     sessionReply = () => requests++ === 0 ? old.promise : next.promise;
     const { container } = await mount();
@@ -760,7 +758,7 @@ describe('F1 leitura', () => {
   });
 
   it('mostra carregamento, depois vazio, sem inventar destino', async () => {
-    const pending = deferred<Response>(); listReply = () => pending.promise;
+    const pending = Promise.withResolvers<Response>(); listReply = () => pending.promise;
     const { container } = await mount();
     expect(container.textContent).toContain(m.comum_carregando());
     await act(async () => pending.resolve(json([])));
@@ -1043,6 +1041,29 @@ describe('Transferência multi-harness e agendamento when_idle', () => {
       source_jsonl: '/codex/rollout.jsonl',
       model: 'kimi-code/k3',
       effort: null,
+    });
+  });
+
+  it('OpenCode instalado recebe a conversa sem conta, com o modelo do provedor escolhido', async () => {
+    const codexSession: AccountSession = {
+      ...source, provider: 'codex', conta: 'codex:/home/u/.codex-main', codex_account: 'main', lifecycle_id: 'k:cx:3', jsonl: '/codex/rollout.jsonl',
+    };
+    setSession(codexSession);
+    sessionReply = async () => json([codexSession]);
+    credentialsReply = async () => json([codexCredential('main', '/home/u/.codex-main', 'Codex main')]);
+    providersReply = async () => json({ opencode: { disponivel: true, motivo: null } });
+    postReply = async () => json({ ok: true, provider: 'opencode', conta: 'opencode:default', model: 'fixture-model', effort: 'high', transfer_id: 'tr-oc' });
+
+    const { container } = await mount();
+    const card = button(container, 'OpenCode');
+    expect(card).not.toBeNull();
+    expect(network.mock.calls.some(([url]) => url.includes('provider=opencode')), 'ler os modelos sobe o serviço dele: só depois de escolhido').toBe(false);
+    await act(async () => card!.click());
+    await click(container, m.provider_transfer_confirm({ agent: 'OpenCode' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'opencode:default', source_life: 'k:cx:3', source_jsonl: '/codex/rollout.jsonl', model: 'fixture-model', effort: 'high',
     });
   });
 

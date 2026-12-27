@@ -37,7 +37,7 @@ pub(super) fn output(
                 "startup" | "resume" | "clear" | "compact"
             ) =>
         {
-            brief(context, sid, server)?
+            opening(context, sid, event["source"] == "clear", server)?
         }
         "UserPromptSubmit" | "PostToolUse" | "Stop" => {
             let session = Session::managed(context, sid)?;
@@ -62,11 +62,21 @@ pub fn brief(
     sid: &str,
     server: impl FnOnce() -> Result<(String, String), String>,
 ) -> Option<String> {
+    opening(context, sid, false, server)
+}
+
+/// `cleared` diz ao servidor que a conversa acabou de ser trocada e que ele pode ainda não saber.
+fn opening(
+    context: &Context,
+    sid: &str,
+    cleared: bool,
+    server: impl FnOnce() -> Result<(String, String), String>,
+) -> Option<String> {
     if context.var("HANGAR_MEMORY_BETA") != Some("1") || sid.is_empty() {
         return None;
     }
     let response = request(
-        Session::managed(context, sid)?,
+        Session { cleared, ..Session::managed(context, sid)? },
         server,
         json!({"action":"brief"}),
         BRIEF_TIMEOUT,
@@ -102,6 +112,7 @@ pub fn recall_request(
             sid,
             name,
             pane: None,
+            cleared: false,
         },
         server,
         body,
@@ -114,6 +125,7 @@ struct Session<'a> {
     sid: &'a str,
     name: Option<&'a str>,
     pane: Option<&'a str>,
+    cleared: bool,
 }
 
 impl<'a> Session<'a> {
@@ -123,6 +135,7 @@ impl<'a> Session<'a> {
             sid,
             name: Some(context.var("CP_SESSION_NAME")?),
             pane: context.var("TMUX_PANE"),
+            cleared: false,
         })
     }
 }
@@ -168,6 +181,10 @@ fn request(
         }
         if let Some(pane) = session.pane {
             request = request.header("x-hangar-pane", pane);
+        }
+        // Vai no cabeçalho porque o corpo recusa campo desconhecido num servidor de versão anterior.
+        if session.cleared {
+            request = request.header("x-hangar-cleared", "1");
         }
         let mut response = request.body(body.to_string()).send().await.ok()?;
         if response.status() == reqwest::StatusCode::FORBIDDEN && body["action"] == "recall_take" {
@@ -259,6 +276,7 @@ mod tests {
             assert!(headers.contains("x-hangar-key: 1234567890abcdef1234567890abcdef"));
             assert!(headers.contains("x-hangar-session: proj"));
             assert!(headers.contains("x-hangar-conversation: sid"));
+            assert_eq!(headers.contains("x-hangar-cleared: 1"), source == "clear");
             assert_eq!(
                 serde_json::from_str::<Value>(body).unwrap(),
                 json!({"action":"brief"})

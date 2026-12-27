@@ -16,7 +16,7 @@ use hangar_server::list::facts::FactsClient;
 use hangar_server::list::mux::Mux;
 use hangar_server::routes::{AppState, router};
 use hangar_server::runtime::gateway::RuntimeRegistry;
-use hangar_server::session_open::{SessionChange, record};
+use hangar_server::session_open::{ChangeReason, SessionChange, record};
 use serde_json::{Value, json};
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -129,7 +129,7 @@ async fn the_owner_turns_it_off_and_a_rewrite_from_an_older_spec_keeps_it() {
     let before = record::read(&srv.home, KEY).unwrap().unwrap();
     assert_eq!(srv.switch("s", OWNER, json!({"enabled": false})).await, (200, json!({"enabled": false})));
     assert_eq!(srv.spec()["auto_continue_off"], json!(true));
-    let change: SessionChange = serde_json::from_value(json!({"reason": "reload"})).unwrap();
+    let change = SessionChange { reason: ChangeReason::Reload, surface: None, account: None, permission_mode: None, model: None, effort: None, service_tier: None };
     record::write(&srv.home, &before.with(&change)).unwrap();
     assert_eq!(srv.spec()["auto_continue_off"], json!(true), "regravar o spec lido antes da rota não religa");
     let recorded = record::read(&srv.home, KEY).unwrap().unwrap();

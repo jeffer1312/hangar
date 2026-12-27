@@ -15,17 +15,19 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, PENDING_ANSWER_MAX, PendingState, Round,
+    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, PENDING_ANSWER_MAX, PendingState,
     RoundStatus,
     RoundTrigger, SessionMention, Settings, Status, WatchMode, WatchedContact, WhatsappNumber,
 };
-use hangar_assistant::{Error, Next, Store, next_round, stamp};
-use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
+use hangar_assistant::{Error, HostFuture, Next, Store, next_round, stamp};
+use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, config_fingerprint};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::with_store;
+use super::service::CardDesk;
+use super::service::steps::{logo_of, with_steps};
+use super::{shared, with_store};
 use crate::mcp::integrations::{self as checked, SendError};
 use crate::routes::AppState;
 
@@ -42,36 +44,31 @@ struct Routes {
     tools: Arc<crate::mcp::tools::Tools>,
 }
 
-/// As rotas daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`); o método desconhecido
-/// recebe 404 aqui mesmo, sem repasse.
-pub fn matches(path: &str) -> bool {
-    path == "/api/assistant" || path.strip_prefix("/api/assistant/").is_some_and(|rest| !rest.is_empty())
-}
-
 pub fn router(st: Arc<AppState>, api: Router, tools: Arc<crate::mcp::tools::Tools>) -> Router {
     let routes = Arc::new(Routes { st: st.clone(), api, tools });
-    st.assistant.set_cards(CardDesk(Arc::downgrade(&routes)));
+    st.assistant.set_cards(Arc::new(RouteDesk(Arc::downgrade(&routes))));
     Router::new()
         .route("/api/assistant", any(route))
         .route("/api/assistant/{*rest}", any(route))
         .with_state(routes)
 }
 
-/// O Aprovar e o Descartar das rotas para a decisão que chega por fora delas (a resposta do dono no WhatsApp do
-/// agente): o mesmo caminho, com as mesmas conferências. Fraco: o roteador é quem guarda as rotas.
-#[derive(Clone)]
-pub(crate) struct CardDesk(Weak<Routes>);
+/// O Aprovar e o Descartar destas rotas. Fraco: o roteador é quem guarda as rotas.
+struct RouteDesk(Weak<Routes>);
 
-impl CardDesk {
-    pub(crate) async fn approve(&self, id: &str) -> Result<Value, Error> {
-        let routes = self.0.upgrade().ok_or_else(Error::unavailable)?;
-        approve_detached(&routes, id.to_owned()).await
+impl CardDesk for RouteDesk {
+    fn approve<'a>(&'a self, id: &'a str) -> HostFuture<'a, Result<Value, Error>> {
+        Box::pin(async move {
+            let routes = self.0.upgrade().ok_or_else(Error::unavailable)?;
+            approve_detached(&routes, id.to_owned()).await
+        })
     }
 
-    /// O "Agora não": só esconde, sem resolver a pendência nem entrar no "não sugira".
-    pub(crate) async fn dismiss(&self, id: &str) -> Result<Value, Error> {
-        let routes = self.0.upgrade().ok_or_else(Error::unavailable)?;
-        dismiss_card(&routes.st, id.to_owned(), DismissReason::Later, None).await
+    fn dismiss<'a>(&'a self, id: &'a str) -> HostFuture<'a, Result<Value, Error>> {
+        Box::pin(async move {
+            let routes = self.0.upgrade().ok_or_else(Error::unavailable)?;
+            dismiss_card(&routes.st, id.to_owned(), DismissReason::Later, None).await
+        })
     }
 }
 
@@ -429,7 +426,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
         ("GET", ["rounds", id]) => {
             let id = (*id).to_owned();
             let round = with_store(st, move |store| store.round(&id)).await?;
-            Ok(json!(with_steps(st, round)))
+            Ok(json!(with_steps(&**st, round)))
         }
         ("PUT", ["settings"]) => {
             // Campo ausente fica como está gravado: o cliente manda só o que mudou, e o antigo não apaga o que não conhece.
@@ -522,7 +519,7 @@ async fn answer_pending(st: &Arc<AppState>, id: String, text: &str, seen: &str, 
     if ask.reply != seen || taken {
         return Err(moved());
     }
-    match super::followup::asking(st, &ask.session).await {
+    match super::followup::asking(&shared(st), &ask.session).await {
         Ok(reply) if reply == ask.reply => {}
         Ok(_) | Err(NotAsking::Busy) => return Err(moved()),
         Err(NotAsking::Gone) => return Err(Error::new(409, "assistant_ask_gone", "A sessão foi fechada ou mudou de nome.")),
@@ -598,7 +595,7 @@ async fn status(st: &Arc<AppState>) -> Result<Value, Error> {
     for integration in &mut integrations {
         integration.used = !settings.excluded_integrations.contains(&integration.id);
     }
-    let mut status = json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations });
+    let mut status = json!(Status { settings, machine: crate::dream::this_machine(&st.memory_state()), running, next_run_at, integrations });
     status["settings"] = with_legacy_budget(status["settings"].take());
     Ok(status)
 }
@@ -631,30 +628,6 @@ fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Inte
         let id = app.filter(|app| served(app)).unwrap_or(manual);
         Integration { id: id.to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false, used: true }
     }).collect()
-}
-
-/// O logo de uma integração configurada: o da marca do preset dela ou do endereço (`brand_for`).
-pub(super) fn logo_of(config: &IntegrationConfig) -> Option<IntegrationLogo> {
-    let url = match &config.transport {
-        Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-        Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
-    };
-    brand_for(config.preset.as_deref(), url).and_then(|brand| IntegrationLogo::from_icon(&brand.icon))
-}
-
-/// A rodada com as linhas de "O que ele conferiu" (`Round::steps`), montadas agora: no fuso da máquina e com cada
-/// integração configurada e o logo do preset dela, para a de id que não diz o serviço (`trabalho` com preset do Slack)
-/// e a que parece outro (`slack-export` de outro preset).
-pub(super) fn with_steps(st: &AppState, mut round: Round) -> Round {
-    let logos: HashMap<String, Option<IntegrationLogo>> = match st.integrations.registry.list() {
-        Ok(configs) => configs.iter().map(|config| (config.id.clone(), logo_of(config))).collect(),
-        Err(error) => {
-            tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
-            HashMap::new()
-        }
-    };
-    round.steps = hangar_assistant::round_steps(&round.calls, &round.actions, super::round::local_zone(), &logos);
-    round
 }
 
 /// Páginas de `conversations.list` lidas para a lista dos canais.
@@ -1227,7 +1200,7 @@ fn follow_started(st: &Arc<AppState>, card: &Card) {
     };
     let (st, card_id) = (st.clone(), card.id.clone());
     tokio::spawn(async move {
-        super::followup::Order::Opens.done(&st, Some(&target), None, Some(card_id)).await;
+        super::followup::Order::Opens.done(&shared(&st), Some(&target), None, Some(card_id)).await;
     });
 }
 
@@ -1238,7 +1211,7 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
     dropped: &str) -> Card {
     let (st, tools, card, cut) = (routes.st.clone(), routes.tools.clone(), approved.clone(), dropped.to_owned());
     let ran = tokio::spawn(async move {
-        let order = super::followup::Order::before(&st, &tool, &raw, true).await;
+        let order = super::followup::Order::before(&shared(&st), &tool, &raw, true).await;
         let (result, _, failure, _) = crate::mcp::tools::observed(tools.call_as_assistant(&tool, raw)).await;
         let opened = result.structured_content.as_ref().and_then(|answer| answer["target"].as_str()).map(str::to_owned);
         let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
@@ -1247,7 +1220,7 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
         let reason = if state == CardState::Uncertain { reason.map(|reason| format!("{cut} ({reason})")) } else { reason };
         let finished = finish_card(&st, &card, state, reason).await;
         if state == CardState::Sent {
-            order.done(&st, opened.as_deref(), None, Some(card.id.clone())).await;
+            order.done(&shared(&st), opened.as_deref(), None, Some(card.id.clone())).await;
         }
         finished
     })
@@ -1411,8 +1384,8 @@ async fn normalize_mentions(st: &Arc<AppState>, mentions: Vec<SessionMention>) -
 }
 
 /// `POST /api/assistant/uploads` (o arquivo cru no corpo, o nome em `X-Filename` ou `?name=`) e
-/// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o teto, o nome publicado e a
-/// poda são os do anexo de sessão; o anexo do Assistente não tem sessão, por isso a rota é outra.
+/// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o nome publicado e a
+/// poda são os do anexo de sessão, e o teto é o comum, também para vídeo; o anexo do Assistente não tem sessão, por isso a rota é outra.
 async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
     let query: std::collections::HashMap<String, String> =
         form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()).into_owned().collect();
@@ -1428,15 +1401,16 @@ async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
 }
 
 async fn upload(st: &Arc<AppState>, query: std::collections::HashMap<String, String>, req: Request) -> Response {
-    use crate::uploads::http::{publish, retention, storage_error, upload_body, upload_name};
+    use crate::uploads::http::{applied_cap, publish, retention, storage_error, upload_body, upload_name};
     let filename = upload_name(&req, &query);
     let store = match super::uploads(st) {
         Ok(store) => store,
         Err(error) => return storage_error(error, false),
     };
     let retention = retention(st).await;
+    let cap = applied_cap(&req);
     let (length, stream) = upload_body(req);
-    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, length, stream).await {
+    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, cap, length, stream).await {
         Ok(path) => {
             let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             hangar_core::http::json_response(StatusCode::OK, json!({"file": file}))

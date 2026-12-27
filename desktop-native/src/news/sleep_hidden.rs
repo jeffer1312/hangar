@@ -67,7 +67,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let list = div().w(px(list_width)).flex().flex_col().gap(px(2.))
         .child(row("a", tr_shared("news_tags_sample_session", &[]), "claude", "idle", false, None))
         .child(row("b", tr_shared("news_rename_sample_generic", &[]), "claude", "idle", false, None))
-        .child(app::group_header_look(div(), tr("sidebar_hidden_group").replace("{n}", "1"), true, None, 0))
+        .child(app::group_header_look(div(), tr("sidebar_hidden_group"), 1., 1, 0))
         .child(row("hidden", tr_shared("news_tags_sample_session_other", &[]), "codex", state, f.asleep, sub));
     div().id("news-sleep-hidden").relative().w(width).h(px(STAGE_HEIGHT)).p(px(pad)).rounded(px(9.)).border_1()
         .border_color(theme::border().alpha(0.06)).overflow_hidden().text_color(theme::text())

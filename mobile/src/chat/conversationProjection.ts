@@ -1,6 +1,6 @@
 import {
-  agruparConversa, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSubagentAsk, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
+  agruparConversa, asksOwner, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
+  isAgentSpeech, isComputerRun, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSendUserFile, isSubagentAsk, reachedAgent, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -24,6 +24,8 @@ export interface ProjectionInput {
   /** Terminal e Claude Desktop: toda sequência de chamadas vira grupo, mesmo com uma só. */
   everyRun?: boolean;
   tasksEnabled: boolean;
+  /** Os eventos vêm sem as ferramentas (`toolFilter`): a troca refaz a lista inteira. */
+  hideTools?: boolean;
   pagesEnabled: boolean;
   running: ReadonlySet<string>;
   queuePanel?: QueuePanel;
@@ -58,8 +60,8 @@ export interface ConversationProjection {
 
 const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate' || ev.tool_name === 'TodoWrite');
 
-/** Tira a conferência automática e as respostas `[coord-interno]` lendo só a cauda nova; a lista volta a mesma quando não há nenhuma. */
-export function internalReplyFilter(): (events: ChatEvent[], revision?: number) => ChatEvent[] {
+/** Tira os eventos escondidos lendo só a cauda nova; a lista volta a mesma quando não há nenhum. */
+function tailFilter(hidden: (ev: ChatEvent) => boolean): (events: ChatEvent[], revision?: number) => ChatEvent[] {
   let seen: ChatEvent[] = [];
   let seenRevision: number | undefined;
   let out: ChatEvent[] = [];
@@ -67,7 +69,7 @@ export function internalReplyFilter(): (events: ChatEvent[], revision?: number) 
     const last = seen.length - 1;
     const grew = revision !== undefined && revision === seenRevision && last >= 0 && events.length > last && events[last] === seen[last];
     const added = grew ? events.slice(seen.length) : events;
-    const kept = added.filter((ev) => !isHiddenInternalMessage(ev));
+    const kept = added.filter((ev) => !hidden(ev));
     if (kept.length === added.length && (!grew || out === seen)) out = events;
     else if (!grew) out = kept;
     else if (kept.length) out = [...out, ...kept];
@@ -76,6 +78,16 @@ export function internalReplyFilter(): (events: ChatEvent[], revision?: number) 
     return out;
   };
 }
+
+/** A conferência automática e as respostas `[coord-interno]`. */
+export const internalReplyFilter = () => tailFilter(isHiddenInternalMessage);
+
+/** Raciocínios e chamadas, menos o que a conversa desenha por conta própria: subagente, página, arquivo enviado, pergunta ou
+ *  plano e, com a lista ligada, tarefas. */
+export const toolFilter = (tasksEnabled: boolean) => tailFilter((ev) => ev.kind === 'work'
+  || (ev.kind === 'thinking' && !isProgressUpdate(ev))
+  || (ev.kind === 'tool_use' && !isAgentCall(ev) && !isSubagentAsk(ev) && !isHtmlRenderTool(ev.tool_name)
+    && !isSendUserFile(ev) && !asksOwner(ev) && !(tasksEnabled && isTask(ev))));
 
 /** Enquanto há passos abertos, a lista fica no fim absoluto da conversa, abaixo de mensagens e ações. */
 function activeTasksSlot(rows: readonly MessageRow[]): number {
@@ -139,7 +151,7 @@ const sameCalls = (a: SubagentCall[] = [], b: SubagentCall[] = []) => a.length =
 const emptyGroup = (): GroupState => ({ mode: null, count: 0, first: '' });
 
 function configKey(input: ProjectionInput): string {
-  return JSON.stringify([input.pref, input.merge, !!input.everyRun, input.tasksEnabled, input.pagesEnabled,
+  return JSON.stringify([input.pref, input.merge, !!input.everyRun, !!input.hideTools, input.tasksEnabled, input.pagesEnabled,
     [...input.running].sort(), input.queuePanel?.entries.map((e) => e.id).sort() ?? []]);
 }
 
@@ -147,10 +159,10 @@ function sameRow(a: MessageRow, b: MessageRow, results: Map<string, ChatEvent>, 
   if (a.type !== b.type || a.dayTs !== b.dayTs) return false;
   if (a.type === 'event') return b.type === 'event' && a.ev === b.ev;
   if (a.type === 'tasks') return b.type === 'tasks' && a.tasks === b.tasks;
-  if (a.type === 'page') return b.type === 'page' && a.ev === b.ev
+  if (a.type === 'page' || a.type === 'computer') return (b.type === 'page' || b.type === 'computer') && a.ev === b.ev
     && results.get(a.ev.tool_use_id ?? '') === before.get(a.ev.tool_use_id ?? '');
   if (a.type === 'agents') return b.type === 'agents' && a.parts.length === b.parts.length && a.parts.every((ev, i) => ev === b.parts[i]) && sameCalls(a.calls, b.calls);
-  return b.type === 'fold' && a.source === b.source && a.parts.length === b.parts.length
+  return b.type === 'fold' && a.parts.length === b.parts.length
     && a.parts.every((ev, i) => ev === b.parts[i]
       && results.get(ev.tool_use_id ?? '') === before.get(ev.tool_use_id ?? ''));
 }
@@ -201,7 +213,7 @@ export function projectConversation(before: ConversationProjection | null, input
   };
   // Só o trecho da cauda exclusivo desta chamada pode crescer sem copiar seus recipientes.
   let editableFold: MessageRow | undefined;
-  const addFold = (ev: ChatEvent, id: string, source: 'tool' | 'group' | 'pensamento', extend: boolean) => {
+  const addFold = (ev: ChatEvent, id: string, extend: boolean) => {
     const index = rows.length - 1;
     let last = rows[index];
     if (last?.type === 'fold' && (input.merge || extend)) {
@@ -215,7 +227,7 @@ export function projectConversation(before: ConversationProjection | null, input
       remember(ev, index);
       return index;
     }
-    editableFold = { type: 'fold', id: `f-${id}`, parts: [ev], ...(!input.merge && { source }), summary: appendFoldSummary(undefined, [ev], resultOf(next.results)), resultOf: resultOf(next.results) };
+    editableFold = { type: 'fold', id: `f-${id}`, parts: [ev], summary: appendFoldSummary(undefined, [ev], resultOf(next.results)), resultOf: resultOf(next.results) };
     rows.push(editableFold);
     remember(ev, rows.length - 1);
     return rows.length - 1;
@@ -228,7 +240,7 @@ export function projectConversation(before: ConversationProjection | null, input
       const day = new Date(ev.ts * 1000).toDateString();
       if (day !== next.lastDay) { dayTs = ev.ts; next.lastDay = day; }
     }
-    if (kind === 'user_msg' && !ev.id.startsWith('queued-') && ev.ts) next.lastSent = ev.ts * 1000;
+    if (reachedAgent(ev) && ev.ts) next.lastSent = ev.ts * 1000;
     if (kind === 'tool_result') continue;
     if (next.seenIds.has(ev.id) || (next.duplicateIds && /#\d+$/.test(ev.id))) {
       normalizeKeys = true;
@@ -253,16 +265,23 @@ export function projectConversation(before: ConversationProjection | null, input
       || inQueuePanel(ev, input)) continue;
     const batch = batches?.batchOf(ev);
     const g = next.group;
-    if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
-      && !isHtmlRenderTool(ev.tool_name) && entraNoPensamento(input.pref, ev.tool_name))) {
+    if (kind === 'work') {
+      next.group = emptyGroup();
+      addFold(ev, `w-${ev.id}`, false);
+    } else if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
+      && !isHtmlRenderTool(ev.tool_name) && !isComputerRun(ev) && entraNoPensamento(input.pref, ev.tool_name))) {
       const extend = g.mode === 'thought';
-      addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, 'pensamento', extend);
+      addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, extend);
       if (!extend) g.first = ev.id;
       g.mode = 'thought';
       g.count = 0;
     } else if (batch) {
       next.group = emptyGroup();
       pushToBatch(rows, batch, ev, batches?.callOf(ev));
+      remember(ev, rows.length - 1);
+    } else if (kind === 'tool_use' && isComputerRun(ev)) {
+      next.group = emptyGroup();
+      rows.push({ type: 'computer', id: `c-${ev.id}`, ev, resultOf: resultOf(next.results) });
       remember(ev, rows.length - 1);
     } else if (kind === 'tool_use' && ev.tool_name !== 'Agent' && !isHtmlRenderTool(ev.tool_name)) {
       const extend = g.mode === 'run';
@@ -276,8 +295,9 @@ export function projectConversation(before: ConversationProjection | null, input
             lines: [...left.lines, ...right.lines], counts: left.counts.map((count, i) => count + right.counts[i]),
             calls: left.calls + right.calls, thoughts: left.thoughts + right.thoughts,
             failures: left.failures + right.failures, memories: left.memories + right.memories, live: new Set([...left.live, ...right.live]),
+            summarized: left.summarized || right.summarized,
           };
-          const row: MessageRow = { type: 'fold', id: `f-g-${g.first}`, source: 'group',
+          const row: MessageRow = { type: 'fold', id: `f-g-${g.first}`,
             parts: [...first.parts, ...second.parts, ev],
             summary: accumulateFoldSummary(summary, [ev], resultOf(next.results)), resultOf: resultOf(next.results) };
           rows.splice(rows.length - 2, 2, row);
@@ -285,7 +305,7 @@ export function projectConversation(before: ConversationProjection | null, input
           for (const part of row.parts) remember(part, rows.length - 1);
         }
       } else {
-        const index = addFold(ev, g.count >= groupMin ? `g-${g.first}` : ev.id, g.count >= groupMin ? 'group' : 'tool', extend && g.count > groupMin);
+        const index = addFold(ev, g.count >= groupMin ? `g-${g.first}` : ev.id, extend && g.count > groupMin);
         if (input.merge && !everyRun && g.count === 3 && rows[index].id === `f-${g.first}`) {
           rows[index].id = `f-g-${g.first}`;
         }
@@ -297,7 +317,7 @@ export function projectConversation(before: ConversationProjection | null, input
       if (page) {
         rows.push({ type: 'page', id: `p-${ev.id}`, ev, page });
         remember(ev, rows.length - 1);
-      } else addFold(ev, ev.id, 'tool', false);
+      } else addFold(ev, ev.id, false);
     } else {
       next.group = emptyGroup();
       rows.push({ type: 'event', id: ev.id, ev, ...(ev.orq && { dayTs }) });
@@ -317,6 +337,7 @@ export function projectConversation(before: ConversationProjection | null, input
       if (row.type === 'fold') rows[index] = { ...row, parts: row.parts.slice(),
         summary: row.summary && updateFoldSummary(row.summary, uses, before?.results.get(id) ?? null, next.results.get(id) ?? null),
         resultOf: resultOf(next.results) };
+      else if (row.type === 'computer') rows[index] = { ...row, resultOf: resultOf(next.results) };
     }
   }
   // Uma página que acabou de chegar corta apenas o trecho que a continha.
@@ -339,7 +360,7 @@ export function projectConversation(before: ConversationProjection | null, input
     next.toolRows.clear(); next.eventRows.clear();
     rows.forEach((row, i) => {
       if (row.type === 'fold' || row.type === 'agents') row.parts.forEach((ev) => remember(ev, i));
-      else if (row.type === 'event' || row.type === 'page') remember(row.ev, i);
+      else if (row.type === 'event' || row.type === 'page' || row.type === 'computer') remember(row.ev, i);
     });
   }
   if (normalizeKeys) {
@@ -363,11 +384,12 @@ export function projectConversation(before: ConversationProjection | null, input
     rows.splice(0, rows.length, ...normalized.map((r) => ({ ...r,
       ...(r.type === 'event' && r.ev.orq && { dayTs: days.get(r.ev) }),
       ...(r.type === 'fold' && { summary: appendFoldSummary(undefined, r.parts, resultOf(next.results)), resultOf: resultOf(next.results) }),
+      ...(r.type === 'computer' && { resultOf: resultOf(next.results) }),
     })));
     next.toolRows.clear(); next.eventRows.clear();
     rows.forEach((row, i) => {
       if (row.type === 'fold' || row.type === 'agents') row.parts.forEach((ev) => remember(ev, i));
-      else if (row.type === 'event' || row.type === 'page') remember(row.ev, i);
+      else if (row.type === 'event' || row.type === 'page' || row.type === 'computer') remember(row.ev, i);
     });
   }
   if (tasksChanged && input.tasksEnabled) {
@@ -397,14 +419,12 @@ export function projectConversation(before: ConversationProjection | null, input
 }
 
 
-const opensTurn = (ev: ChatEvent) => ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:');
-
 // A mensagem digitada do Claude vem sem hora: o turno começa na primeira fala datada dele; sem nenhuma, não conta.
-function turnStart(rows: MessageRow[], i: number): number | null {
+export function turnStart(rows: readonly ListRow[], i: number): number | null {
   for (let j = i; j < rows.length; j++) {
     const row = rows[j];
-    if (row.type !== 'event' || row.ev.id.startsWith('queued-') || row.ev.id.startsWith('held:')) continue;
-    if (j > i && opensTurn(row.ev)) return null;
+    if (row.type !== 'event' || row.ev.kind === 'user_msg' && !reachedAgent(row.ev)) continue;
+    if (j > i && row.ev.kind === 'user_msg') return null;
     if (row.ev.ts != null) return row.ev.ts * 1000;
   }
   return null;
@@ -422,7 +442,7 @@ export function placeVisualRows(rows: MessageRow[], pairs: readonly VisualPair[]
   const lastAgent: number[] = [];
   const lastRow: number[] = [];
   rows.forEach((row, i) => {
-    const start = row.type === 'event' && opensTurn(row.ev) ? turnStart(rows, i) : null;
+    const start = row.type === 'event' && reachedAgent(row.ev) ? turnStart(rows, i) : null;
     if (start !== null && row.type === 'event') {
       starts.push(start);
       opener.push(row.ev.id);

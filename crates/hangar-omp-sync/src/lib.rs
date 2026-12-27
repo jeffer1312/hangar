@@ -37,9 +37,6 @@ pub trait Runner: Send + Sync {
         timeout: Duration,
     ) -> BoxFuture<'a, Result<Output, String>>;
 }
-pub fn parse_record(raw: &str) -> Result<Value, String> {
-    io::parse(raw)
-}
 fn err(s: &str) -> String {
     s.into()
 }

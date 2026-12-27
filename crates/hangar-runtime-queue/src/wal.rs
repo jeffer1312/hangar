@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
@@ -64,7 +64,6 @@ CREATE TABLE IF NOT EXISTS queue_meta (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS queue_sessions_owner_key ON queue_sessions(owner_key);
 ";
 
 enum RegistryEntry {
@@ -290,9 +289,6 @@ pub(crate) struct UpsertPatch {
     pub(crate) ops_json: Option<Vec<u8>>,
     pub(crate) used_json: Option<Vec<u8>>,
     pub(crate) runtime_json: Option<Vec<u8>>,
-    pub(crate) waiting_count: u64,
-    pub(crate) delivery_uncertain: bool,
-    pub(crate) updated_at: f64,
     pub(crate) full_insert: bool,
     pub(crate) has_coalesced: bool,
     pub(crate) state: Arc<State>,
@@ -335,7 +331,6 @@ struct WriterQueue {
     immediate: bool,
     /// Sincronização explícita no disco (`flush_slot` ou encerramento) via `synchronous = FULL`.
     durable_sync: bool,
-    flush_visible: bool,
     coalesce_deadline: Option<Instant>,
     shutdown: bool,
     /// Erros de commits coalescidos ou falhos por slot; bloqueiam patches parciais até `unfence`.
@@ -496,7 +491,6 @@ impl WalHandle {
                 in_flight_slots: HashSet::new(),
                 immediate: false,
                 durable_sync: false,
-                flush_visible: false,
                 coalesce_deadline: None,
                 shutdown: false,
                 failed_slots: HashMap::new(),
@@ -655,7 +649,6 @@ impl WalHandle {
                 return Ok(());
             }
             let waiter = SyncWaiter::new();
-            guard.flush_visible = true;
             guard.visible_waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
                 report_failed_slots: true,
@@ -676,7 +669,6 @@ impl WalHandle {
                 return Ok(());
             }
             let waiter = SyncWaiter::new();
-            guard.flush_visible = true;
             guard.visible_waiters.push(WaiterEntry {
                 slot: None,
                 report_failed_slots: false,
@@ -728,7 +720,6 @@ impl WalHandle {
                 }
                 if guard.in_flight_slots.contains(slot) {
                     let waiter = SyncWaiter::new();
-                    guard.flush_visible = true;
                     guard.visible_waiters.push(WaiterEntry {
                         slot: Some(slot.to_owned()),
                         report_failed_slots: false,
@@ -1244,7 +1235,6 @@ fn writer_loop(
                     .is_some_and(|deadline| Instant::now() >= deadline);
                 if guard.shutdown
                     || guard.immediate
-                    || guard.flush_visible
                     || due
                     || !guard.waiters.is_empty()
                     || !guard.visible_waiters.is_empty()
@@ -1315,7 +1305,6 @@ fn writer_loop(
             let shutting_down = guard.shutdown;
             guard.immediate = false;
             guard.durable_sync = false;
-            guard.flush_visible = false;
             if guard.pending.is_empty() {
                 guard.coalesce_deadline = None;
             }
@@ -1614,8 +1603,7 @@ fn execute_transaction(conn: &mut Connection, batch: &BTreeMap<String, PendingOp
                          revision = ?7, \
                          rows_json = COALESCE(?8, rows_json), \
                          ops_json = COALESCE(?9, ops_json), \
-                         used_json = COALESCE(?10, used_json), \
-                         waiting_count = ?11, delivery_uncertain = ?12, updated_at = ?13 \
+                         used_json = COALESCE(?10, used_json) \
                          WHERE slot = ?1",
                     )
                     .map_err(map_sqlite_err)?
@@ -1630,9 +1618,6 @@ fn execute_transaction(conn: &mut Connection, batch: &BTreeMap<String, PendingOp
                         patch.rows_json.as_deref(),
                         patch.ops_json.as_deref(),
                         patch.used_json.as_deref(),
-                        patch.waiting_count as i64,
-                        i64::from(patch.delivery_uncertain),
-                        patch.updated_at,
                     ])
                     .map_err(map_sqlite_err)?
                 };
@@ -1652,18 +1637,14 @@ fn execute_transaction(conn: &mut Connection, batch: &BTreeMap<String, PendingOp
                     tx.prepare_cached(
                         "INSERT INTO queue_sessions ( \
                          slot, owner_key, version, generation, name, next_seq, revision, \
-                         rows_json, ops_json, used_json, \
-                         waiting_count, delivery_uncertain, updated_at \
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                         rows_json, ops_json, used_json \
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
                          ON CONFLICT(slot) DO UPDATE SET \
                          owner_key = excluded.owner_key, version = excluded.version, \
                          generation = excluded.generation, name = excluded.name, \
                          next_seq = excluded.next_seq, revision = excluded.revision, \
                          rows_json = excluded.rows_json, ops_json = excluded.ops_json, \
-                         used_json = excluded.used_json, \
-                         waiting_count = excluded.waiting_count, \
-                         delivery_uncertain = excluded.delivery_uncertain, \
-                         updated_at = excluded.updated_at",
+                         used_json = excluded.used_json",
                     )
                     .map_err(map_sqlite_err)?
                     .execute(params![
@@ -1677,9 +1658,6 @@ fn execute_transaction(conn: &mut Connection, batch: &BTreeMap<String, PendingOp
                         rows,
                         ops,
                         used,
-                        patch.waiting_count as i64,
-                        i64::from(patch.delivery_uncertain),
-                        patch.updated_at,
                     ])
                     .map_err(map_sqlite_err)?;
                 }
@@ -1739,12 +1717,6 @@ fn build_patch(
         .then(|| serde_json::to_vec(&state.runtime_state))
         .transpose()?;
 
-    let waiting_count = waiting_ids(&state, 0.0).len() as u64;
-    let delivery_uncertain = state.delivery_uncertain();
-    let updated_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
-
     Ok(UpsertPatch {
         slot: slot.to_owned(),
         owner_key: state.owner_key.clone(),
@@ -1757,9 +1729,6 @@ fn build_patch(
         ops_json,
         used_json,
         runtime_json,
-        waiting_count,
-        delivery_uncertain,
-        updated_at,
         full_insert,
         has_coalesced,
         state,
@@ -2090,11 +2059,10 @@ enum CoalesceKind {
     Immediate,
     UnlessBarrier,
     SameGeneration { target_gen: u64 },
-    FinishEntry,
 }
 
 impl ActionHint {
-    pub(crate) fn of(action: &crate::queue::Action, _before: &State) -> Self {
+    pub(crate) fn of(action: &crate::queue::Action) -> Self {
         use crate::queue::Action;
         let rows = match action {
             Action::Prepare { .. }
@@ -2123,15 +2091,13 @@ impl ActionHint {
             | Action::ConfirmOccurrence { .. }
             | Action::ConfirmLegacy { .. }
             | Action::Prune { .. }
-            | Action::Reconcile { .. }
             | Action::GiveUpUnproved { .. }
             | Action::BumpAttempts { .. }
-            | Action::LateRpcResolution { .. }
-            | Action::SetRuntimeState { .. } => CoalesceKind::UnlessBarrier,
+            | Action::SetRuntimeState { .. }
+            | Action::Finish { status: Status::Confirmed, .. } => CoalesceKind::UnlessBarrier,
             Action::AdvanceLifecycle { generation, .. } => CoalesceKind::SameGeneration {
                 target_gen: *generation,
             },
-            Action::Finish { status: Status::Confirmed, .. } => CoalesceKind::FinishEntry,
             _ => CoalesceKind::Immediate,
         };
         Self {
@@ -2169,7 +2135,6 @@ impl ActionHint {
             "preserve_binding",
             "terminal_lifecycle",
             "claude_lifecycle_intent",
-            "conversation_reset",
             "codex_life",
         ];
         let critical_runtime_changed = CRITICAL_RUNTIME_KEYS
@@ -2180,7 +2145,7 @@ impl ActionHint {
         }
         match self.coalesce {
             CoalesceKind::Immediate => Urgency::Immediate,
-            CoalesceKind::UnlessBarrier | CoalesceKind::FinishEntry => Urgency::Coalesced,
+            CoalesceKind::UnlessBarrier => Urgency::Coalesced,
             CoalesceKind::SameGeneration { target_gen } => {
                 if target_gen == before.generation && before.name == after.name {
                     Urgency::Coalesced

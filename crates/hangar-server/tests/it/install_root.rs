@@ -8,25 +8,13 @@ fn launch(home: &Path, args: &[&str]) -> std::process::Output {
 
 /// Sem `current` o lançador cai no checkout acima do próprio binário (modo desenvolvedor). No CI o
 /// target fica dentro do repositório: a recusa sem `current` só se prova com uma cópia fora dele.
-/// Reutiliza um caminho determinístico em `temp_dir` chaveado por tamanho/mtime para evitar copiar
-/// o binário inteiro a cada teste e não vazar diretórios temporários a cada execução.
+/// A cópia sai com o teste: guardada entre execuções, a de cada build se acumulava no temporário.
 fn launch_outside_checkout(home: &Path, args: &[&str]) -> std::process::Output {
-    static OUTSIDE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    let copy = OUTSIDE.get_or_init(|| {
-        let src = Path::new(env!("CARGO_BIN_EXE_hangar-server"));
-        let meta = std::fs::metadata(src).unwrap();
-        let mtime = meta.modified().ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
-        let dir = std::env::temp_dir().join(format!("hangar-it-outside-{}-{}", meta.len(), mtime));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dst = dir.join(src.file_name().unwrap());
-        if std::fs::metadata(&dst).map_or(true, |m| m.len() != meta.len()) {
-            crate::copy_executable(src, &dst);
-        }
-        dst
-    });
-    launch_program(copy, home, args).output().unwrap()
+    let src = Path::new(env!("CARGO_BIN_EXE_hangar-server"));
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join(src.file_name().unwrap());
+    crate::copy_executable(src, &copy);
+    launch_program(&copy, home, args).output().unwrap()
 }
 
 fn launch_command(home: &Path, args: &[&str]) -> std::process::Command {
@@ -67,13 +55,11 @@ fn direct_version(home: &Path) -> std::path::PathBuf {
 #[cfg(unix)]
 #[test]
 fn a_direct_version_runs_its_server_in_its_backend_or_else_in_the_version_root() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let real = direct_version(home);
     let server = home.join("server-falso");
-    std::fs::write(&server, "#!/bin/sh\npwd -P > \"$HOME/cwd\"\n").unwrap();
-    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(&server, "#!/bin/sh\npwd -P > \"$HOME/cwd\"\n");
     let cwd = || {
         let out = launch_command(home, &["backend"]).env("CP_RUST_SERVER_BIN", &server).output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -228,14 +214,12 @@ fn b19_launch_without_a_server_binary_exits_3_and_records_the_failure() {
 #[cfg(unix)]
 #[test]
 fn launch_exec_failure_exits_126_and_records_the_failure() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     direct_version(home);
     // Interpretador que não existe: o `exec` falha com ENOENT, sem o `/bin/sh` que o `execvp` tenta no ENOEXEC.
     let broken = home.join("hangar-server-quebrado");
-    std::fs::write(&broken, "#!/nao/existe/interpretador\n").unwrap();
-    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(&broken, "#!/nao/existe/interpretador\n");
     let out = launch_command(home, &["backend"]).env("CP_RUST_SERVER_BIN", &broken).output().unwrap();
     assert_eq!(out.status.code(), Some(126), "{out:?}");
     let lines = diary(home);
@@ -386,7 +370,7 @@ fn b35_killing_the_launcher_takes_the_server_along_and_frees_the_port() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     direct_version(home);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = crate::connect_port::free_port().port();
     let config = home.join(".hangar").join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join(".env"), format!("CP_PORT={port}\nCP_AUTH_TOKEN=proof\n")).unwrap();

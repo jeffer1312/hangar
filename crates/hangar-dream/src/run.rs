@@ -327,7 +327,6 @@ pub struct Job<'a> {
 pub struct Outcome {
     pub files: BTreeMap<String, String>,
     pub retired: usize,
-    pub organizer_reply: String,
     /// Entradas que o teto deixou sem análise; as sessões delas voltam na próxima noite.
     pub deferred: BTreeSet<String>,
     /// Gasto dos analisadores e o tamanho do que eles chegaram a ler, para medir a taxa do projeto.
@@ -428,9 +427,9 @@ pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) 
         .replace("{notes_before}", &before.to_string())
         .replace("{notes_cap}", &notes_cap(before).to_string())
         .replace("{large_notes}", &oversized(&mem)?);
-    let reply = payer.call(model, CallKind::Organizer, "organizer", &prompt, job.workdir, |spent| organizer_call_cap(cap, spent)).await?;
+    payer.call(model, CallKind::Organizer, "organizer", &prompt, job.workdir, |spent| organizer_call_cap(cap, spent)).await?;
     let (files, retired) = collect(job.workdir, job.scrub)?;
-    Ok(Outcome { files, retired, organizer_reply: reply.text, deferred, analyzer_usd, analyzed_chars })
+    Ok(Outcome { files, retired, deferred, analyzer_usd, analyzed_chars })
 }
 
 /// Nome montado a partir de dados de outras máquinas: só `[A-Za-z0-9._-]`, sem começar por ponto.

@@ -14,7 +14,6 @@ const roteiro = require('../shell/jev_roteiro.cjs');
 const logs = require('../shell/log.cjs');
 
 const DIR = join(homedir(), '.hangar', 'nav');
-const PRONTO_MS = 20_000;
 // Endereço do navegador da sessão, para a frase de reabertura quando o app cai no meio do comando.
 let urlAberta = '';
 
@@ -247,9 +246,6 @@ function ownerToken(sair = erro) {
   return (ownerTokenCache = token);
 }
 
-// O prazo que o servidor espera o app; o `open` espera o navegador ficar pronto, o `login` espera a pessoa.
-const deadlineFor = (verbo) => (verbo === 'login' ? 110_000 : verbo === 'open' ? PRONTO_MS : 45_000);
-
 // Calculado uma vez no início do comando: o app que abre no meio não rouba um objetivo em curso.
 let remote = false;
 
@@ -261,7 +257,7 @@ async function callServer(nome, verbo, cmdArgs, aba = flags.aba, sair = erro) {
     warnedRemote = true;
     process.stderr.write('usando o navegador do app desktop de outra máquina, onde a sessão está aberta\n');
   }
-  const prazo = deadlineFor(verbo);
+  const prazo = 45_000; // o que o servidor espera o app
   let r, texto;
   try {
     r = await fetch(`${BACKEND}/api/sessions/${encodeURIComponent(nome)}/browser-cmd`, {
@@ -289,7 +285,6 @@ async function callServer(nome, verbo, cmdArgs, aba = flags.aba, sair = erro) {
 // Para quem não pode encerrar o processo (as leituras depois do laço): a falha vira exceção.
 const lancar = (msg) => { throw new Error(msg); };
 
-// `aba` explícito (o batch manda por linha) vence o flag global.
 async function chamar(chave, verbo, cmdArgs, aba = flags.aba, sair = erro) {
   if (remote) return callServer(chave, verbo, cmdArgs, aba, sair);
   const { porta, token } = srv(sair);

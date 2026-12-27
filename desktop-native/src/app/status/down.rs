@@ -1,7 +1,7 @@
 //! Servidor parado (spec, bloco "Servidor parado"; mock, estado "Servidor parado"). Com o servidor selecionado
 //! nesta máquina fora do ar, a página Status lê o serviço pelo `hangar-local-server` e oferece subir e consertar;
 //! servidor de outra máquina fora só ganha o aviso, sem Subir. Leitura e ações rodam fora da thread da janela.
-use hangar_local_server::{DEFAULT_PORT, Failure as LocalFailure, Listeners, LocalServer, LocalState, Os, PortHolder, Versions};
+use hangar_local_server::{Failure as LocalFailure, Listeners, LocalServer, LocalState, Os, PortHolder, Versions};
 
 use super::*;
 use super::super::device::DeviceReply;
@@ -75,7 +75,6 @@ pub(in crate::app) enum LocalReply {
 }
 
 struct Local {
-    port: u16,
     probe: Option<Probe>,
     tried: bool,
     /// Uma ação roda; o painel mostra a subida até a primeira leitura depois dela.
@@ -288,6 +287,18 @@ pub(super) fn local_server(home: &std::path::Path) -> (LocalServer, Option<Strin
     (server, issue)
 }
 
+/// Reinicia o servidor desta máquina pelo gerenciador de serviços; o erro já vem no texto da tela. Bloqueia por minutos.
+/// `port`: a da conexão do app. Diferente da do serviço, é um túnel ou outro servidor, e o reinício derrubaria o errado.
+pub(in crate::app) fn restart_local_server(port: Option<u16>) -> Result<(), String> {
+    let home = std::env::home_dir().ok_or_else(|| action_error_text("local_server_io", "HOME"))?;
+    let (server, issue) = local_server(&home);
+    if let Some(issue) = issue { return Err(action_error_text("port_doubtful", &issue)); }
+    if port != Some(server.port) {
+        return Err(fill(tr("status_down_error_other_port"), &[("port", &port.map_or_else(|| "?".to_owned(), |p| p.to_string())), ("service", &server.port.to_string())]));
+    }
+    server.restart().map_err(|e| action_error_text(e.code(), &e.detail()))
+}
+
 fn read(home: &std::path::Path) -> Probe {
     let (server, port_issue) = local_server(home);
     let state = server.probe();
@@ -359,8 +370,7 @@ impl Hangar {
             (None, Some(_)) => self.device.status.down = None,
             (Some((key, _)), Some(open)) if open == key => return false,
             (Some((key, loopback)), _) => {
-                let port = url::Url::parse(&key).ok().and_then(|url| url.port_or_known_default()).unwrap_or(DEFAULT_PORT);
-                let local = loopback.then(|| Local { port, probe: None, tried: false, busy: false, error: None, generation: 0, task: None });
+                let local = loopback.then(|| Local { probe: None, tried: false, busy: false, error: None, generation: 0, task: None });
                 self.device.status.down = Some(Down { key, local, tick: None });
                 if loopback { self.local_run(None); }
             }
@@ -413,8 +423,6 @@ impl Hangar {
             }
             LocalReply::Probe(probe) => {
                 back = probe.state == LocalState::Running && local.probe.as_ref().is_none_or(|p| p.state != LocalState::Running);
-                // A do serviço, que o "Ver processos…" também lê.
-                local.port = probe.port;
                 local.probe = Some(*probe);
                 local.busy = false;
             }
@@ -477,7 +485,7 @@ impl Hangar {
     /// "Ver processos…": quem escuta na porta agora. O diálogo abre lendo; a leitura roda fora da thread da janela.
     fn show_listeners(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
-        let Some(port) = self.local_mut().map(|local| local.port) else { return };
+        let Some(port) = self.local_probe().map(|probe| probe.port) else { return };
         let read: std::rc::Rc<std::cell::RefCell<Option<Listeners>>> = Default::default();
         match std::env::home_dir() {
             Some(home) => {
@@ -911,7 +919,7 @@ mod tests {
         let codes = ["local_server_unsupported", "local_server_dev_mode", "local_server_not_installed", "local_server_service_unreadable",
             "update_locked", "local_server_running", "local_server_unknown_version", "local_server_no_binary", "local_server_holder_changed",
             "local_server_other_user", "local_server_terminate_refused", "local_server_port_still_held", "local_server_current_changed",
-            "local_server_version_mismatch", "local_server_command_failed", "local_server_io", "local_server_current_left_on"];
+            "local_server_version_mismatch", "local_server_command_failed", "local_server_io", "local_server_current_left_on", "local_server_restart_failed"];
         for code in codes {
             assert!(dicts.iter().all(|d| d.contains_key(&format!("native_status_down_error_{code}"))), "{code}");
         }

@@ -54,7 +54,7 @@ export function userMessageFiles(text: string, imageCount: number): UserMessageF
 }
 
 // Eco da fila e envio desistido são desenhados por outra bolha, sem o evento real: ficam fora.
-function heldBack(ev: ChatEvent): boolean {
+export function heldBack(ev: ChatEvent): boolean {
   return ev.id.startsWith('queued-') || ev.id.startsWith('held:') || !!ev.desistiu || ev.hook_error != null;
 }
 

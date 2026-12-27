@@ -52,6 +52,32 @@ async fn declared_body_over_100_mib_is_413_before_login() {
     assert!(text.contains("content-type: text/plain; charset=utf-8"), "{text}");
 }
 
+/// O teto maior é só do vídeo anexado a uma sessão: outro arquivo, outra rota e vídeo acima dele levam 413.
+#[tokio::test]
+async fn only_a_session_video_may_declare_more_than_100_mib() {
+    let (python, _) = spawn_fake().await;
+    let server = spawn_server_for(&python, config("127.0.0.1")).await;
+    for (path, name, length, expected) in [
+        ("/api/sessions/s/upload?media=later", "IMG_1.MOV", 1_073_741_824u64, "401"),
+        ("/api/sessions/s/upload?media=later", "IMG_1.MOV", 4_294_967_297, "erro_video_grande"),
+        ("/api/sessions/s/upload", "pacote.zip", 1_073_741_824, "erro_arquivo_grande"),
+        ("/api/assistant/uploads", "IMG_1.MOV", 1_073_741_824, "erro_arquivo_grande"),
+    ] {
+        let mut s = tokio::net::TcpStream::connect(server).await.unwrap();
+        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: h\r\nX-Filename: {name}\r\nContent-Length: {length}\r\n\r\nx").as_bytes())
+            .await.unwrap();
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 1024];
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !String::from_utf8_lossy(&seen).contains(expected) {
+                let n = s.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "{path} {name}: {}", String::from_utf8_lossy(&seen));
+                seen.extend_from_slice(&chunk[..n]);
+            }
+        }).await.unwrap_or_else(|_| panic!("{path} {name}: sem {expected}"));
+    }
+}
+
 /// I-18 (r09, r11) e decisão 19: caminho sem handler é 404 do Rust para o dono, com CORS; quem não é
 /// o dono leva a recusa de sempre (r08: 401 `erro_nao_autorizado`), e nada vai ao Python.
 #[tokio::test]
@@ -110,16 +136,6 @@ async fn server_failure_writes_the_access_line_with_masked_route_and_cause() {
     assert!(!rows.iter().any(|row| row["evento"] == "api.servidor" && row["codigo"] == "404"), "{rows:?}");
 }
 
-/// A tela da migração saiu: o dono pedindo o status leva o 404 de rota inexistente, como qualquer
-/// caminho que o servidor não tem.
-#[tokio::test]
-async fn migration_status_is_gone() {
-    let (python, _) = spawn_fake().await;
-    let server = spawn_server_for(&python, config("127.0.0.1")).await;
-    let r = client().get(format!("http://{server}/api/migration/status")).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(r.status(), 404);
-}
-
 /// D-22: o pedido a `/api/diag*` que falha no servidor não ganha a linha `api.servidor` (o diário se
 /// alimentaria do próprio envio; o Python cortava pelo `startswith("/api/diag")`). A falha de outra rota,
 /// feita depois, ganha a dela: a ausência não é atraso de gravação.
@@ -130,10 +146,7 @@ async fn diag_failure_writes_no_access_line() {
     state.diag = python.bind_diary(state.diag.clone());
     state.side.locate = python.locate();
     let home = tempfile::tempdir().unwrap();
-    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map([
-        ("HOME".into(), home.path().to_string_lossy().into_owned()),
-        ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-    ].into()));
+    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::for_home(home.path()));
     // Porta fechada: o worker dos relatórios fora do ar é 502 `diag_report_unreachable`.
     state.diag_report_base = "http://127.0.0.1:9".into();
     let server = spawn_state(state).await;

@@ -12,7 +12,6 @@ name = "linux_keyring"
 required-features = ["system-keyring-test"]
 
 [dependencies]
-hangar-core.workspace = true
 futures-util.workspace = true
 ring.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }

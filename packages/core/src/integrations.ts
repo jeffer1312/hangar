@@ -344,14 +344,6 @@ export function parseScopes(raw: string): string[] {
   return raw.split(/\s+/).map((s) => s.trim()).filter(Boolean);
 }
 
-/** Valida nome de cabeçalho HTTP segundo RFC 9110 (`tchar`) e recusa os reservados do MCP. */
-export function isValidHeaderName(name: string): boolean {
-  return name.length > 0
-    && name.length <= MAX_HEADER_NAME_BYTES
-    && HEADER_NAME_RE.test(name)
-    && !RESERVED_HTTP_HEADERS.has(name.toLowerCase());
-}
-
 /** Lê linhas `Nome: Valor`, diferenciando linha malformada, nome inválido/reservado e valor inválido. */
 export function parseHeaders(raw: string): ParseHeadersResult {
   const names: string[] = [];
@@ -419,11 +411,10 @@ const isEscapedInDoubleQuotes = (text: string, idx: number): boolean =>
 
 function splitUnquotedLines(
   trimmed: string,
-): { ok: true; lines: string[]; multiLine: boolean } | { ok: false; unclosedQuote: '"' | "'" } {
+): { ok: true; lines: string[] } | { ok: false; unclosedQuote: '"' | "'" } {
   const lines: string[] = [];
   let cur = '';
   let quote: '"' | "'" | null = null;
-  let multiLine = false;
 
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i];
@@ -443,7 +434,6 @@ function splitUnquotedLines(
     } else if (ch === '\\' && i + 1 < trimmed.length && /[ \t"'\\]/.test(trimmed[i + 1])) {
       cur += ch + trimmed[++i];
     } else if (ch === '\n') {
-      multiLine = true;
       const line = cur.trim();
       if (line) lines.push(line);
       cur = '';
@@ -455,7 +445,7 @@ function splitUnquotedLines(
   if (quote !== null) return { ok: false, unclosedQuote: quote };
   const last = cur.trim();
   if (last) lines.push(last);
-  return { ok: true, lines, multiLine };
+  return { ok: true, lines };
 }
 
 function tokenizeSingleLineArgs(trimmed: string): string[] {
@@ -652,13 +642,6 @@ export const agentMcpAgentName = (agent: string): string =>
 /** Só vai ao formulário o que tem transporte que o Hangar fala e ainda não está nas Integrações. */
 export const canAddAgentMcpServer = (s: AgentMcpServer): boolean => !!s.transport && !s.unsupported && !s.added_as;
 
-/** Endereço da linha: a URL, ou o comando juntado com espaço. */
-export function agentMcpAddress(s: AgentMcpServer): string {
-  const t = s.transport;
-  if (!t) return '';
-  return t.kind === 'remote_http' ? t.url : t.command.join(' ');
-}
-
 /** Origem resumida, como "Claude, Codex · 6 arquivos"; com um arquivo só, sem a contagem. */
 export function agentMcpSourcesSummary(s: Pick<AgentMcpServer, 'sources'>): string {
   const present = new Set<string>(s.sources.map((src) => src.agent));
@@ -842,10 +825,6 @@ export function answerIntegrationApproval(
     { method: 'POST', body: JSON.stringify(answer) },
     READ_MS,
   );
-}
-
-export function cancelIntegrationApproval(s: Server, requestId: string): Promise<{ ok: boolean }> {
-  return integrationsFetchForServer<{ ok: boolean }>(s, approvalPath(requestId), { method: 'DELETE' }, READ_MS);
 }
 
 /** C7: as outras máquinas do dono com o que cada uma repassa a esta. Servidor sem a rota (404/405): lista vazia. */

@@ -7,7 +7,7 @@ import type { Server } from './servers';
 
 export type SealedBlob = { iv: string; data: string };
 
-/** Par do `deriveKeys` de frontend/src/lib/sync.ts (PBKDF2-SHA256 + HKDF `cp-auth`/`cp-enc`) e do AES-GCM do cofre. */
+/** As contas já criadas dependem desta derivação (PBKDF2-SHA256 + HKDF `cp-auth`/`cp-enc`) e do AES-GCM do cofre. */
 export interface SyncCrypto {
   deriveKeys(password: string, salt: string, iterations: number): Promise<{ authHash: string; encKey: Uint8Array }>;
   decryptJson<T>(encKey: Uint8Array, blob: SealedBlob): T;

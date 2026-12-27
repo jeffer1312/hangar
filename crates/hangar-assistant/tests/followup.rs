@@ -174,7 +174,7 @@ fn a_queued_outcome_outlives_the_deadline() {
 #[test]
 fn only_the_rounds_own_words_count_as_told() {
     let s = setup(true);
-    let round = s.store.start_round(RoundTrigger::Manual, None, now()).unwrap();
+    let round = s.store.start_round_from(RoundTrigger::Manual, None, None, now()).unwrap();
     s.store.add_done(Some(&round.id), DoneAction::default(), now()).unwrap();
     assert!(!s.store.round_told_owner(&round.id).unwrap(), "a linha da ação é do servidor");
     s.store.add_message(MessageKind::Assistant, "pronto", Some(&round.id), None, now()).unwrap();
@@ -191,7 +191,7 @@ fn a_disabled_assistant_follows_nothing() {
 #[test]
 fn one_open_card_per_followed_session() {
     let s = setup(true);
-    let round = s.store.start_round(RoundTrigger::Manual, None, now()).unwrap();
+    let round = s.store.start_round_from(RoundTrigger::Manual, None, None, now()).unwrap();
     let send = |text: &str| CardBody::Action {
         integration: "Hangar".into(),
         tool: "send".into(),

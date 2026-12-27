@@ -1,15 +1,17 @@
-import { comTeto, errorDetail, getConfigForServer, isLocalMachineUrl, isNoResponse, normalizeMachineUrl, probeServerResponse, tailscaleHost, verifyServerIdentity, type LanInfo, type Server } from '@hangar/core';
+import {
+  checkedMachineUrl as normalizeUrl, comTeto, ensureActive, getConfigForServer, isNoResponse, machineRequest as request, ownerAddress, parseMachinePeers as peers,
+  peerSecret, readMachinePeers as readPeers, readReach, registerPeer, tailscaleHost, validMachineIdentifier as validIdentifier, verifyServerIdentity, type LanInfo, type MachinePeer as Peer, type MachineReach as Reach, type Server,
+} from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+export { ensureActive, normalizeUrl, ownerAddress, readPeers, readReach, registerPeer, validIdentifier, type Peer, type Reach };
 
 export type MachineId = { identificador: string; lan_url: string };
 export type Warning = { id: string; estado: string; motivo: string };
-export type Peer = { id: string; base_url: string; enabled: boolean };
 export type Check = { estado: 'ok' | 'estranho' | 'falhou' | 'recusou' | 'nao_configurado'; identificador: string; motivo: string; tempo_ms: number | null };
-export type Reach = { loopback: boolean; bind: string; enderecos: { tipo: 'nesta_maquina' | 'rede_local' | 'tailscale' | 'publico'; url: string; estado: string; tempo_ms: number | null; motivo: string }[] };
 export type Discovered = { nome: string; base_url: string; hosts?: string[]; connect_error?: string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const duration = (value: unknown) => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
-export const validIdentifier = (value: string) => value === '' || /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value);
 const invalid = () => new Error(m.mobile_machines_invalid_response());
 export const reason = (error: unknown) => error instanceof Error
   ? error.message === 'machine_address_duplicate' ? m.mobile_machines_duplicate_address() : error.message
@@ -19,33 +21,6 @@ export function tailscaleFailure(error: unknown, baseUrl: string): string | null
   if (!host) return null;
   const hint = m.login_tailscale_sem_acesso({ host });
   return error instanceof Error && error.message ? `${hint}\n\n${error.message}` : hint;
-}
-export function ensureActive(signal: AbortSignal) {
-  if (signal.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
-}
-
-export function normalizeUrl(raw: string): string {
-  try { return normalizeMachineUrl(raw); }
-  catch { throw new Error(m.mobile_machines_invalid_url()); }
-}
-
-export const isLoopback = isLocalMachineUrl;
-
-async function request(server: Server, path: string, signal: AbortSignal, method = 'GET', body?: unknown, timeout = 15_000): Promise<unknown> {
-  ensureActive(signal);
-  const response = await probeServerResponse(server, path, {
-    method, signal: comTeto(signal, timeout), ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (!response.ok) throw Object.assign(new Error(`${response.status}: ${await errorDetail(response)}`), { status: response.status });
-  let value: unknown;
-  try { value = await response.json(); }
-  catch (error) {
-    ensureActive(signal);
-    if (error instanceof SyntaxError) throw invalid();
-    throw error;
-  }
-  ensureActive(signal);
-  return value;
 }
 
 export async function readIdentifier(server: Server, signal: AbortSignal): Promise<MachineId> {
@@ -78,18 +53,6 @@ export async function saveIdentifier(server: Server, identificador: string, sign
   return value as { identificador: string; avisos: Warning[] };
 }
 
-/** `GET`/`PUT /api/web-ui`. `null`: servidor anterior à rota (404/405), que não oferece a escolha. */
-export async function webUi(server: Server, signal: AbortSignal, on?: boolean): Promise<boolean | null> {
-  let value: unknown;
-  try { value = await request(server, '/api/web-ui', signal, on === undefined ? 'GET' : 'PUT', on === undefined ? undefined : { web_ui: on }); }
-  catch (error) {
-    if ([404, 405].includes((error as { status?: number }).status ?? 0)) return null;
-    throw error;
-  }
-  if (!object(value) || typeof value.web_ui !== 'boolean') throw invalid();
-  return value.web_ui;
-}
-
 export type DevMode = { developer: boolean; channel: string; checkout: string };
 
 /** O modo da máquina migrada, do `GET /api/atualizacao`. `null`: servidor sem a troca pela tela ou máquina sem migrar. */
@@ -114,12 +77,6 @@ export async function switchDevMode(server: Server, on: boolean, checkout: strin
   return { pid: value.pid };
 }
 
-function peers(value: unknown): Peer[] {
-  if (!Array.isArray(value) || !value.every((p) => object(p) && typeof p.id === 'string' && validIdentifier(p.id) && !!p.id
-    && typeof p.base_url === 'string' && (p.enabled === undefined || typeof p.enabled === 'boolean'))) throw invalid();
-  // O token da listagem é uma máscara, nunca uma credencial utilizável.
-  return value.map((p) => ({ id: p.id, base_url: normalizeUrl(p.base_url), enabled: p.enabled !== false }));
-}
 /** A regra do `install_id` no servidor (`redeem_from` em `hangar-connect`). */
 export const validInstallField = (value: string) => /^[A-Za-z0-9_-]{1,64}$/.test(value);
 
@@ -148,19 +105,11 @@ export async function removeDevice(s: Server, id: string, signal: AbortSignal): 
 export async function vouchAccountDevice(s: Server, deviceId: string, deviceSecret: string, signal: AbortSignal): Promise<void> {
   await request(s, '/api/connect/account-devices/self', signal, 'POST', { device_id: deviceId, device_secret: deviceSecret });
 }
-export async function readPeers(s: Server, signal: AbortSignal): Promise<Peer[]> { return peers(await request(s, '/api/peers', signal)); }
 export async function enablePeer(s: Server, id: string, enabled: boolean, signal: AbortSignal): Promise<Peer[]> {
   return peers(await request(s, `/api/peers/${encodeURIComponent(id)}/enabled`, signal, 'PUT', { enabled }));
 }
 export async function removePeer(s: Server, id: string, signal: AbortSignal): Promise<Peer[]> {
   return peers(await request(s, `/api/peers/${encodeURIComponent(id)}`, signal, 'DELETE'));
-}
-export async function registerPeer(s: Server, id: string, url: string, token: string, signal: AbortSignal): Promise<Peer[]> {
-  if (!id || !validIdentifier(id)) throw new Error(m.mobile_machines_identifier_hint());
-  const base_url = normalizeUrl(url);
-  if (isLoopback(base_url)) throw new Error(m.mobile_machines_no_reachable_address());
-  if (!token.trim()) throw new Error(m.mobile_machines_token_required());
-  return peers(await request(s, '/api/peers', signal, 'POST', { id, base_url, token }));
 }
 export async function checkPeer(s: Server, url: string, id: string, signal: AbortSignal): Promise<Check> {
   const value = await request(s, `/api/peers/check?url=${encodeURIComponent(normalizeUrl(url))}&id=${encodeURIComponent(id)}`, signal, 'GET', undefined, 30_000);
@@ -169,13 +118,6 @@ export async function checkPeer(s: Server, url: string, id: string, signal: Abor
   const check = value as Check;
   return check.estado === 'ok' && check.identificador !== id
     ? { ...check, estado: 'estranho', motivo: check.motivo || `${id} ≠ ${check.identificador}` } : check;
-}
-export async function readReach(s: Server, signal: AbortSignal): Promise<Reach> {
-  const value = await request(s, '/api/alcance', signal, 'GET', undefined, 30_000);
-  if (!object(value) || typeof value.loopback !== 'boolean' || typeof value.bind !== 'string' || !Array.isArray(value.enderecos)
-    || !value.enderecos.every((a) => object(a) && ['nesta_maquina', 'rede_local', 'tailscale', 'publico'].includes(String(a.tipo))
-      && typeof a.url === 'string' && typeof a.estado === 'string' && typeof a.motivo === 'string' && duration(a.tempo_ms))) throw invalid();
-  return value as Reach;
 }
 export async function discover(s: Server, signal: AbortSignal): Promise<Discovered[]> {
   const value = await request(s, '/api/peers/descobrir', signal, 'GET', undefined, 30_000);
@@ -186,23 +128,6 @@ export async function discover(s: Server, signal: AbortSignal): Promise<Discover
     return { nome: d.nome, base_url: normalizeUrl(d.base_url), ...(d.hosts ? { hosts: d.hosts } : {}), ...(failure ? { connect_error: failure } : {}) };
   });
 }
-export async function ownerAddress(s: Server, signal: AbortSignal): Promise<string> {
-  const base = normalizeUrl(s.baseUrl);
-  if (!isLoopback(base)) return base;
-  const reach = await readReach(s, signal);
-  const port = new URL(base).port;
-  const address = reach.enderecos.filter((a) => {
-    if (a.estado !== 'ok' || a.tipo === 'nesta_maquina' || !a.url) return false;
-    try { const url = normalizeUrl(a.url); return !isLoopback(url) && (!new URL(url).port || new URL(url).port === port); }
-    catch { return false; }
-  }).sort((a, b) => (a.tempo_ms ?? Infinity) - (b.tempo_ms ?? Infinity))[0];
-  if (!address) throw new Error(m.mobile_machines_no_reachable_address());
-  return normalizeUrl(address.url);
-}
-
-// Token de aparelho é deste celular: gravado no `peers.json` de outra máquina, viraria credencial dela.
-const peerSecret = (server: Server) => (server.credential === 'device' ? server.ownerToken : server.token);
-
 export async function registerBoth(owner: Server, remote: Server, remoteId: string, signal: AbortSignal): Promise<{ directions: Directions; partial: string }> {
   const identity = await readIdentifier(owner, signal);
   if (!identity.identificador || !remoteId) throw new Error(m.mobile_machines_identifier_required());

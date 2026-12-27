@@ -50,7 +50,6 @@ type Downloads = Rc<DownloadMap>;
 
 /// O que aconteceu com uma janela nova pedida pela página, na ordem dos `Event::NewTab` da aba que pediu.
 #[cfg(target_os = "windows")]
-#[allow(dead_code)]
 pub enum TabRequest {
     /// A aba nova, com a página já a caminho, o canal próprio dela, a célula do número que ela vai ter na faixa (os
     /// downloads dela já a usam) e a vaga reservada até ela entrar.
@@ -581,13 +580,11 @@ impl Engine {
 
     /// Resultado da próxima janela nova pedida por esta página, um para cada `Event::NewTab` que ela mandou.
     #[cfg(target_os = "windows")]
-    #[allow(dead_code)]
     pub fn take_tab_request(&self) -> Option<TabRequest> { self.requests.borrow_mut().pop_front() }
 
     /// Cancela um download de qualquer aba do painel (a lista é do `Starter`), mesmo da que já fechou; o fim
     /// (`Canceled`) chega pelo canal de downloads como os outros.
     #[cfg(target_os = "windows")]
-    #[allow(dead_code)]
     pub fn cancel_download(&self, guid: &str) -> Result<(), String> {
         // Copiado antes: o `Cancel` pode avisar o fim na hora, e o aviso mexe nesta lista.
         let operation = self.downloads.borrow().get(guid).cloned().ok_or("download nao encontrado")?;
@@ -768,10 +765,6 @@ impl Engine {
     #[cfg(target_os = "windows")]
     pub fn texture_replaced(&self) -> bool { self.page.as_ref().is_some_and(|page| page.frames.commit()) }
     #[cfg(not(target_os = "windows"))]
-    pub fn pointer(&self, _kind: Pointer, _at: Point<Pixels>, _clicks: usize, _modifiers: &Modifiers) {}
-    #[cfg(not(target_os = "windows"))]
-    pub fn wheel(&self, _at: Point<Pixels>, _delta: Point<Pixels>) {}
-    #[cfg(not(target_os = "windows"))]
     pub fn mouse(&self, _kind: Pointer, _button: MouseButton, _at: Point<Pixels>, _clicks: usize, _modifiers: &Modifiers) {}
     #[cfg(not(target_os = "windows"))]
     pub fn scroll(&self, _at: Point<Pixels>, _delta: Point<Pixels>, _modifiers: &Modifiers) {}
@@ -779,8 +772,6 @@ impl Engine {
     pub fn key(&self, _down: bool, _keystroke: &Keystroke) {}
     #[cfg(not(target_os = "windows"))]
     pub fn insert_text(&self, _text: &str) {}
-    #[cfg(not(target_os = "windows"))]
-    pub fn set_zoom(&self, _zoom: f32) {}
     /// O WebView nasce sem foco no Windows: sem mover o foco aqui, o que se digita depois do Enter na barra não chega.
     #[cfg(target_os = "windows")]
     pub fn focus(&self, focused: bool) { if focused && self.page.is_none() { self.report(self.view.focus()); } }

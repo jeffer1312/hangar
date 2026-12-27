@@ -1,10 +1,11 @@
-import { FirstPromptAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
+import { FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledHiddenAnimation } from './ScheduledHiddenAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
+import { ScheduledWebhookAnimation } from './ScheduledWebhookAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import { SlackAppAnimation } from './SlackAppAnimation';
@@ -25,9 +26,12 @@ import { AntigravityTermsAnimation } from './AntigravityTermsAnimation';
 import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnimation';
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
+import { ComputerStepsAnimation } from './ComputerStepsAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
+import { CompactLimitAnimation } from './CompactLimitAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
 import { LiveLineAnimation } from './LiveLineAnimation';
+import { ToolSummaryAnimation } from './ToolSummaryAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { DrawerRedoAnimation } from './DrawerRedoAnimation';
@@ -38,6 +42,7 @@ import { ConnectDevicesAnimation } from './ConnectDevicesAnimation';
 import { ConversationGalleryAnimation } from './ConversationGalleryAnimation';
 import { DreamAnimation } from './DreamAnimation';
 import { FolderBranchAnimation } from './FolderBranchAnimation';
+import { GitPanelAnimation } from './GitPanelAnimation';
 import { HideFromListAnimation } from './HideFromListAnimation';
 import { ImageRevealAnimation } from './ImageRevealAnimation';
 import { LoginPasswordAnimation } from './LoginPasswordAnimation';
@@ -71,6 +76,7 @@ import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
+import { SessionMenuAnimation } from './SessionMenuAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { SessionTreeAnimation } from './SessionTreeAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
@@ -97,6 +103,9 @@ import { BenchDuelAnimation } from './BenchDuelAnimation';
 import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
+import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
+import { ShareIntoAnimation } from './ShareIntoAnimation';
+import { MainMachineAnimation } from './MainMachineAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -119,6 +128,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'scheduled-tasks': ScheduledTasksAnimation,
   'tarefas-agendadas-ocultas': ScheduledHiddenAnimation,
   'sessao-da-tarefa-agendada': ScheduledSessionAnimation,
+  'tarefa-por-webhook': ScheduledWebhookAnimation,
   'tarefas-de-todas-as-maquinas': ScheduledMachinesAnimation,
   'adormecer-ocultas': SleepHiddenAnimation,
   'avisos-do-claude': ClaudeNoticesAnimation,
@@ -126,6 +136,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'settings-groups': SettingsGroupsAnimation,
   'atualizacoes-e-manual': UpdatesManualAnimation,
   'branch-no-celular': FolderBranchAnimation,
+  'painel-git-do-celular': GitPanelAnimation,
   'cliproxy-assistente': CliproxyWizardAnimation,
   'velocidade-ultra-fast': SpeedChoiceAnimation,
   'atualizar-cliproxy': ProxyUpdateAnimation,
@@ -133,8 +144,10 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'cofre-de-senhas': VaultAnimation,
   'codex-atividade': CodexActivityAnimation,
   'compactar-parada': CompactIdleAnimation,
+  'limite-do-autocompact': CompactLimitAnimation,
   'bolinha-do-trabalho': WorkingOrbAnimation,
   'linha-ao-vivo': LiveLineAnimation,
+  'resumo-das-ferramentas': ToolSummaryAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,
@@ -156,6 +169,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'private-memory': PrivateMemoryAnimation,
   'memory-team': TeamDecisionAnimation,
   'memory-first-prompt': FirstPromptAnimation,
+  'memory-habits': MemoryHabitsAnimation,
   'memory-sync': MemorySyncAnimation,
   'memory-semantic': SemanticSearchAnimation,
   'sugestao-de-nome': RenameSuggestionAnimation,
@@ -178,6 +192,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'descricao-da-sessao': SessionDescriptionAnimation,
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
+  'menus-do-celular': SessionMenuAnimation,
   'ordem-manual': SessionOrderAnimation,
   'arvore-das-sessoes': SessionTreeAnimation,
   'ordem-das-contas': AccountOrderAnimation,
@@ -204,6 +219,10 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'modo-noite': NightModeAnimation,
   'modelo-com-arroba': ModelMentionAnimation,
   'atividade-do-celular': ActivityScreenAnimation,
+  'computer-steps': ComputerStepsAnimation,
+  'modelos-transcricao': TranscriptionModelsAnimation,
+  'compartilhar-para-o-hangar': ShareIntoAnimation,
+  'maquina-principal': MainMachineAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

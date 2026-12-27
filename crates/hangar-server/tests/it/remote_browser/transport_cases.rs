@@ -281,8 +281,7 @@ pub const CASES: &str = r###"{"cases":[
 ]}
 "###;
 
-pub const SUPPLEMENT: &str = r###"{"comparison":{"command_timeout_seconds":[9.9,12],"ping_timeout_seconds":[19.9,23],"five_screenshot_intervals_seconds":[2,3.2]},
-"observed":{
+pub const SUPPLEMENT: &str = r###"{"observed":{
 "query_numbers":[{"name":"width_huge","params":{"w":"⟦100×9⟧"},"width":1400,"quality":45},{"name":"quality_huge","params":{"q":"⟦100×9⟧"},"width":0,"quality":90},{"name":"width_negative_huge","params":{"w":"-⟦100×9⟧"},"width":0,"quality":45},{"name":"quality_negative_huge","params":{"q":"-⟦100×9⟧"},"width":0,"quality":45},{"name":"width_underscores","params":{"w":"1_000"},"width":1000,"quality":45},{"name":"quality_underscores","params":{"q":"8_0"},"width":0,"quality":80},{"name":"width_bad_underscores","params":{"w":"1__0"},"width":0,"quality":45},{"name":"quality_bad_underscores","params":{"q":"8__0"},"width":0,"quality":45}],
 "input_numeric_separators":[{"name":"mouse_valid_modifier","message":{"t":"m","acao":"press","mod":"1_0"},"commands":[{"method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":0,"y":0,"button":"left","clickCount":1,"modifiers":10}}]},{"name":"mouse_invalid_modifier","message":{"t":"m","acao":"press","mod":"1__0"},"error":{"type":"ValueError","message":"invalid literal for int() with base 10: '1__0'","repr":"ValueError(\"invalid literal for int() with base 10: '1__0'\")"},"commands":[]},{"name":"key_invalid_code","message":{"t":"k","key":"custom","code":"_1"},"error":{"type":"ValueError","message":"invalid literal for int() with base 10: '_1'","repr":"ValueError(\"invalid literal for int() with base 10: '_1'\")"},"commands":[]},{"name":"wheel_valid_delta","message":{"t":"w","dy":"1_0.5"},"commands":[{"method":"Input.dispatchMouseEvent","params":{"type":"mouseWheel","x":0,"y":0,"deltaX":0.0,"deltaY":10.5,"button":"none","clickCount":0,"modifiers":0}}]},{"name":"wheel_invalid_delta","message":{"t":"w","dy":"1__0.5"},"error":{"type":"ValueError","message":"could not convert string to float: '1__0.5'","repr":"ValueError(\"could not convert string to float: '1__0.5'\")"},"commands":[]},{"name":"mouse_valid_coordinate","message":{"t":"m","acao":"press","x":"0_0.5"},"commands":[{"method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":400,"y":0,"button":"left","clickCount":1,"modifiers":0}}]},{"name":"mouse_invalid_coordinate","message":{"t":"m","acao":"press","x":"0__0.5"},"commands":[{"method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":0,"y":0,"button":"left","clickCount":1,"modifiers":0}}]}],
 "preaccept_http":{"status":403,"body_hex":""},
@@ -290,10 +289,8 @@ pub const SUPPLEMENT: &str = r###"{"comparison":{"command_timeout_seconds":[9.9,
 "closed_cdp":{"message":"o navegador desta sessão fechou","repr":"ConnectionError('o navegador desta sessão fechou')"},
 "queue_pressure":{"count":64,"first":{"method":"Page.frameNavigated","params":{"frame":{"url":"http://contract.test/37"}}},"last_method":"Page.screencastFrame","last_frame":{"data":"⟦FRAME⟧","metadata":{"offsetTop":0,"pageScaleFactor":1,"deviceWidth":800,"deviceHeight":600,"scrollOffsetX":0,"scrollOffsetY":0,"timestamp":1793180155.712894,"monotonicTimestamp":159007.839432},"sessionId":1},"padding_characters":1048577},
 "concurrent_input":{"text":"ação 😀"},
-"screenshot_still_waiting":true,
 "screenshot_cadence":{"frames":6,"first_event":{"t":"q","d":"⟦SCREENSHOT⟧","w":1280,"h":800,"lento":true}},
 "subframe_urls":[{"t":"url","url":"http://contract.test/top"}],
-"default_close_timeout_seconds":10,
 "ping_timeout":{"code":1011,"reason":"keepalive ping timeout"}
 }}
 "###;

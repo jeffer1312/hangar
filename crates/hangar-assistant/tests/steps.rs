@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use hangar_api::assistant::{IntegrationLogo, RoundCall, RoundStep, RoundStepApp};
 use hangar_api::assistant::{RoundStatus, RoundTrigger};
-use hangar_assistant::{Store, reading_source, round_steps};
+use hangar_assistant::{RoundOutcome, Store, reading_source, round_steps};
 use serde_json::{Value, json};
 
 /// Numa máquina em São Paulo, sem integração configurada com id fora do preset.
@@ -226,8 +226,8 @@ fn the_store_keeps_only_the_calls_and_never_builds_steps() {
     let path = dir.path().join("assistant.sqlite3");
     let store = Store::open(&path).unwrap();
     let start = chrono::DateTime::parse_from_rfc3339("2026-12-16T12:00:00Z").unwrap().to_utc();
-    let round = store.start_round(RoundTrigger::Schedule, None, start).unwrap();
-    let done = store.finish_round(&round.id, RoundStatus::Done, None, vec![call("machines", json!({}))], start).unwrap();
+    let round = store.start_round_from(RoundTrigger::Schedule, None, None, start).unwrap();
+    let done = store.finish_round_with(&round.id, RoundStatus::Done, None, vec![call("machines", json!({}))], RoundOutcome::default(), start).unwrap();
     // Quem serve a rodada monta as linhas com o fuso e as integrações de agora; a leitura em lote (visão geral) não paga.
     assert!(done.steps.is_empty());
     assert!(store.rounds_since(start).unwrap()[0].steps.is_empty());

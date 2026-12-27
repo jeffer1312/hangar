@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useCallback, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { createContext, forwardRef, useCallback, useContext, useLayoutEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { ActionSheetIOS, ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet as NativeStyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent, type TextInput, type TextStyle, type ViewProps } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import * as Haptics from 'expo-haptics';
@@ -11,21 +11,45 @@ import { RecordingWave } from '../ui/RecordingWave';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../ui/haptics';
+import type { DictationLimit } from '../features/ditado/useDitado';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { reportTourAction } from '../features/tour/anchors';
 import { deliveryModeLabel, deliveryOptions, type DeliveryControls, type DeliveryMode } from './queueDelivery';
 
 const ComposerSpace = createContext<number | null>(null);
 
-export function ComposerViewport({ children }: { children: ReactNode }) {
+type Popup = { node: ReactNode; bottom: number; overlap: number };
+const PopupHost = createContext<((popup: Popup | null) => void) | null>(null);
+const POPUP_GAP = 6;
+const POPUP_MIN_HEIGHT = 200;
+// O título e uma linha: com texto longo numa tela baixa, o campo rola antes para a lista caber.
+const POPUP_ROOM = 104;
+
+// A lista de sugestões é desenhada aqui, e não na caixa: o vidro recorta o que sai dele, e o Android não rola uma lista
+// que passa dos limites de quem a contém. `above` fica fora da área medida, mas a lista pode cobri-lo.
+export function ComposerViewport({ above, children }: { above?: ReactNode; children: ReactNode }) {
   const [height, setHeight] = useState<number | null>(null);
+  const [frameHeight, setFrameHeight] = useState(0);
+  const [popup, setPopup] = useState<Popup | null>(null);
   const measure = useCallback((e: LayoutChangeEvent) => setHeight(e.nativeEvent.layout.height), []);
-  return <View style={styles.viewport} testID="composer-viewport" onLayout={measure}>
-    <ComposerSpace.Provider value={height}>{children}</ComposerSpace.Provider>
+  return <View style={styles.viewport} onLayout={(e) => setFrameHeight(e.nativeEvent.layout.height)}>
+    {above}
+    <View style={styles.viewport} testID="composer-viewport" onLayout={measure}>
+      <PopupHost.Provider value={setPopup}>
+        <ComposerSpace.Provider value={height}>{children}</ComposerSpace.Provider>
+      </PopupHost.Provider>
+    </View>
+    {popup ? <View testID="composer-popup" pointerEvents="box-none" style={[styles.popupLayer, { bottom: popupBottom(popup, frameHeight) }]}>{popup.node}</View> : null}
   </View>;
 }
 
-const dockCap = (available: number) => Math.max(96, available - 96);
+/** Sem espaço acima da caixa, a lista desce sobre os anexos (`overlap`), nunca sobre o texto. */
+export const popupBottom = ({ bottom, overlap }: Pick<Popup, 'bottom' | 'overlap'>, frameHeight: number) =>
+  Math.max(bottom - overlap, Math.min(bottom, frameHeight - POPUP_GAP - POPUP_MIN_HEIGHT));
+
+// Um anexo, três linhas e os botões: com pouco espaço, a faixa da conversa cede até sobrar um alvo de toque.
+const DOCK_COMFORT = 212;
+const dockCap = (available: number) => Math.max(96, available - 96, Math.min(available - 44, DOCK_COMFORT));
 
 export function ComposerDock({ style, ...props }: ViewProps) {
   const availableHeight = useContext(ComposerSpace);
@@ -37,13 +61,24 @@ export function ComposerDock({ style, ...props }: ViewProps) {
 // Cabe um anexo inteiro: o trecho com conteúdo nunca encolhe abaixo disso; quem cede é o campo, que rola por dentro.
 const SECTION_MIN_HEIGHT = 96;
 const FIELD_MIN_HEIGHT = 40;
-const RECORDING_MIN_HEIGHT = 92;
+// Cabeçalho, onda e linha do limite; no último minuto entra a linha do aviso.
+const RECORDING_MIN_HEIGHT = 104;
+const LAST_MINUTE_HEIGHT = 48;
+const recordingHeight = (lastMinute: boolean) => RECORDING_MIN_HEIGHT + (lastMinute ? LAST_MINUTE_HEIGHT : 0);
 
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
 // `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
 // sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
-export function ComposerBox({ focused, children, field, below, footer, recording = false }: {
+export function ComposerBox({ focused, children, field, below, footer, popup, underBox = 0, above = 0, recording = false, lastMinute = false }: {
+  /** Sugestões soltas acima da caixa; fora de um `ComposerViewport` (miniaturas), entram no fluxo. */
+  popup?: ReactNode;
+  /** Espaço entre a caixa e o pé do `ComposerViewport`. */
+  underBox?: number;
+  /** Sem `field`: onde o campo começa dentro da caixa, para a lista poder cobrir o que vem antes dele. */
+  above?: number;
   focused: boolean; children?: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode; recording?: boolean;
+  /** Último minuto do ditado: a faixa de gravação ganha uma linha. */
+  lastMinute?: boolean;
 }) {
   const { theme } = useUnistyles();
   const accent = hexParaRgb(theme.tokens.accent.base);
@@ -54,45 +89,66 @@ export function ComposerBox({ focused, children, field, below, footer, recording
   const sectionMin = Math.min(SECTION_MIN_HEIGHT, (availableHeight ?? Infinity) / 4);
   const [belowHeight, setBelowHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
+  const [boxHeight, setBoxHeight] = useState(0);
+  const [sectionHeight, setSectionHeight] = useState(0);
+  const [scrolled, setScrolled] = useState(0);
+  const overlap = field === undefined ? Math.max(0, above - theme.base.space[3] - scrolled) : sectionHeight;
+  const host = useContext(PopupHost);
+  const measureBox = (e: LayoutChangeEvent) => setBoxHeight(e.nativeEvent.layout.height);
+  useLayoutEffect(() => {
+    host?.(popup ? { node: popup, bottom: boxHeight + underBox + POPUP_GAP, overlap } : null);
+  }, [host, popup, boxHeight, underBox, overlap]);
+  useLayoutEffect(() => () => host?.(null), [host]);
+  const inline = host || !popup ? null : <View style={styles.popupInline}>{popup}</View>;
   const border = focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null;
   if (field !== undefined) {
     // Sem piso o Yoga espreme a caixa e o recorte do vidro come o Enviar; com ele, quem cede altura são os mods.
     // O piso cabe no teto da doca: o que falta sai dos trechos de cima e de baixo, nunca do campo nem dos botões.
     const gap = theme.base.space[1];
-    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + (recording ? RECORDING_MIN_HEIGHT : FIELD_MIN_HEIGHT)
-      + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
+    const fieldMin = recording ? recordingHeight(lastMinute) : FIELD_MIN_HEIGHT;
+    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + fieldMin + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
     const wanted = Math.min(aboveHeight, sectionMin) + Math.min(belowHeight, sectionMin);
     const room = Math.max(0, dockCap(availableHeight ?? height) - fixed);
     const scale = wanted > room ? room / wanted : 1;
     const aboveMin = Math.min(aboveHeight, sectionMin) * scale;
     const belowMin = Math.min(belowHeight, sectionMin) * scale;
     const minHeight = fixed + aboveMin + belowMin;
-    return <Glass variant="chrome" style={[styles.box, styles.splitBox, { minHeight }, border]}>
-      <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
+    // O Yoga não encolhe o campo quando o trecho de cima já está no piso: sem este teto, texto longo com anexo cobre os botões.
+    const available = availableHeight ?? height;
+    const boxMax = popup ? Math.min(dockCap(available), available - POPUP_ROOM - 2 * POPUP_GAP - underBox) : dockCap(available);
+    const fieldMax = Math.max(fieldMin, boxMax - minHeight + fieldMin);
+    return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, styles.splitBox, { minHeight }, border]}>
+      <ScrollView testID="composer-above" onLayout={(e) => setSectionHeight(e.nativeEvent.layout.height)} style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
         {children}
       </ScrollView>
       {aboveHeight > 0 ? <View style={styles.sectionGap} /> : null}
-      {field}
+      <View testID="composer-field" style={[styles.fieldSlot, { minHeight: fieldMin, maxHeight: fieldMax }]}>{field}</View>
       {belowHeight > 0 ? <View style={styles.sectionGap} /> : null}
       <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: belowMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setBelowHeight(h)}>
         {below}
       </ScrollView>
       {footer ? <View style={styles.splitFooter} onLayout={(e) => setFooterHeight(e.nativeEvent.layout.height)}>{footer}</View> : null}
-    </Glass>;
+    </Glass></>;
   }
-  return <Glass variant="chrome" style={[styles.box, border]}>
-    <ScrollView style={styles.boxScroll} contentContainerStyle={footer ? styles.boxContentAbove : styles.boxContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+  return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, border]}>
+    <ScrollView style={styles.boxScroll} scrollEventThrottle={32} onScroll={(e) => setScrolled(e.nativeEvent.contentOffset.y)} contentContainerStyle={footer ? styles.boxContentAbove : styles.boxContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
       {children}
     </ScrollView>
     {footer ? <View style={styles.boxFooter}>{footer}</View> : null}
-  </Glass>;
+  </Glass></>;
 }
+
+/** Um pedaço do campo e a marca dele; os pedaços juntos são o texto inteiro. */
+export type FieldMark = { text: string; style?: TextStyle };
 
 export const ComposerInput = forwardRef<TextInput, ComponentProps<typeof MultilineInput> & {
   recording: boolean; rms: SharedValue<number>; onCancelRecording: () => void;
-}>(function ComposerInput({ recording, rms, onCancelRecording, ...props }, ref) {
+  limit?: DictationLimit | null;
+  /** Realça trechos do próprio campo, que continua editável. */
+  marks?: FieldMark[] | null;
+}>(function ComposerInput({ recording, rms, onCancelRecording, limit, marks, ...props }, ref) {
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
   const availableHeight = useContext(ComposerSpace);
@@ -102,17 +158,18 @@ export const ComposerInput = forwardRef<TextInput, ComponentProps<typeof Multili
   ]);
   const [textHeight, setTextHeight] = useState(40);
   const measureText = useCallback((e: LayoutChangeEvent) => setTextHeight(Math.ceil(e.nativeEvent.layout.height)), []);
-  return <View style={[styles.inputWrap, recording && styles.recordingWrap]}>
+  return <View style={[styles.inputWrap, recording && { minHeight: recordingHeight(!!limit?.lastMinute) }]}>
     {/* O tamanho do input pode não mudar ao receber ditado; a medida precisa independer dele. */}
     <Text style={[styles.inputText, { fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontVariant, letterSpacing }, styles.measureText]} onLayout={measureText} pointerEvents="none"
       accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       allowFontScaling={props.allowFontScaling} maxFontSizeMultiplier={props.maxFontSizeMultiplier}>
       {`${props.value ?? ''}\u200b`}
     </Text>
-    <MultilineInput {...props} ref={ref} maxHeight={maxHeight} measuredHeight={textHeight}
+    {/* O TextInput aceita o texto como filhos no lugar do `value`: mesmo campo, sem desmontar nem perder foco ou cursor. */}
+    <MultilineInput {...props} {...(marks ? { value: undefined, children: marks.map((mark, i) => <Text key={i} style={mark.style}>{mark.text}</Text>) } : {})} ref={ref} maxHeight={maxHeight} measuredHeight={textHeight}
       style={[styles.inputText, styles.shrinkInput, props.style, recording && styles.hidden]} editable={!recording && props.editable !== false}
       accessibilityElementsHidden={recording} importantForAccessibility={recording ? 'no-hide-descendants' : 'auto'} />
-    {recording ? <View style={styles.wave}><RecordingWave rms={rms} onCancel={onCancelRecording} /></View> : null}
+    {recording ? <View style={styles.wave}><RecordingWave rms={rms} onCancel={onCancelRecording} limit={limit} /></View> : null}
   </View>;
 });
 
@@ -224,6 +281,8 @@ function withModeMenu(menu: ReturnType<typeof modeMenuHandlers>, ios: boolean, s
 
 const styles = StyleSheet.create((theme) => ({
   viewport: { flex: 1, minHeight: 0 },
+  popupLayer: { position: 'absolute', top: POPUP_GAP, left: theme.base.space[2], right: theme.base.space[2], justifyContent: 'flex-end' },
+  popupInline: { marginHorizontal: theme.base.space[2], marginBottom: POPUP_GAP },
   box: { flexShrink: 1, marginHorizontal: theme.base.space[2], borderRadius: theme.base.radius.xl },
   boxScroll: { flexGrow: 0, flexShrink: 1 },
   // Fila, anexos e áudio também precisam ficar alcançáveis quando juntos excedem a área útil.
@@ -232,6 +291,7 @@ const styles = StyleSheet.create((theme) => ({
   boxFooter: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
   splitBox: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3] },
   section: { gap: theme.base.space[1] },
+  fieldSlot: { flexShrink: 1 },
   sectionGap: { height: theme.base.space[1] },
   splitFooter: { paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
   inputWrap: { flexShrink: 1, minHeight: FIELD_MIN_HEIGHT, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
@@ -240,7 +300,6 @@ const styles = StyleSheet.create((theme) => ({
   measureText: { position: 'absolute', top: 0, left: theme.base.space[1], right: theme.base.space[1], opacity: 0 },
   // Montado e sem altura: com display none o Fabric desmonta o campo nativo e ele perde o foco.
   hidden: { height: 0, paddingVertical: 0, opacity: 0 },
-  recordingWrap: { minHeight: RECORDING_MIN_HEIGHT },
   wave: { justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   spacer: { flex: 1, minWidth: 0 },

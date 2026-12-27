@@ -236,6 +236,10 @@ impl Hangar {
                     }
                     Ok(Ok((session, sent))) => {
                         this.drafts.remove(&back);
+                        // Retomar leva só o texto: a fala à espera vai para o campo da sessão nova.
+                        if let Some(key) = SessionKey::for_open_chat(&identity, &session) { this.dictation.move_voices(&back, &key); }
+                        if sent.is_ok() { this.dictation.drop_clips(&back); }
+                        else if let Some(key) = SessionKey::for_open_chat(&identity, &session) { this.dictation.adopt_clips(&back, &key, &text); }
                         this.forget_recent(&entry.session_id);
                         this.reopened(identity, session, text, sent, current, window, cx);
                     }
@@ -256,7 +260,8 @@ impl Hangar {
             this.recents.folder = None;
             if let ResumeFolderEvent::Chosen(cwd) = event {
                 this.recents.cwd = Some(cwd.clone());
-                this.send_reopen(window, cx);
+                // Pelo Enviar: um ditado começado com a escolha aberta termina antes.
+                this.submit(false, false, window, cx);
             }
             cx.notify();
         });
@@ -279,7 +284,11 @@ impl Hangar {
             return;
         };
         self.drafts.remove(&back);
+        // Aberta agora, o texto dela está no campo: o rascunho guardado é o de quando se saiu dela.
+        if self.selected_key().as_ref() == Some(&key) { self.keep_draft(cx); }
         self.append_draft(key.clone(), &text);
+        if let Some(draft) = self.drafts.get(&key) { self.dictation.adopt_clips(&back, &key, draft); }
+        self.dictation.move_voices(&back, &key);
         if !current {
             // Ela pode ser a aberta agora: o campo mostra o rascunho somado.
             if self.selected_key().as_ref() == Some(&key) && let Some(draft) = self.drafts.get(&key).cloned() {
@@ -296,26 +305,26 @@ impl Hangar {
         *draft = if draft.trim().is_empty() { text.to_owned() } else { format!("{draft}\n\n{text}") };
     }
 
+    /// O rascunho da tela sem sessão em que se está: a conversa nova ou a conversa fechada.
+    pub(super) fn view_draft_key(&self) -> SessionKey {
+        match &self.reopen {
+            Some(entry) => reopen_key(self.server.as_deref().unwrap_or_default(), &entry.session_id),
+            None => super::create::new_chat_key(),
+        }
+    }
+
     /// Guarda o campo da tela sem sessão em que se está (nova conversa ou conversa fechada) antes de sair dela: cada uma tem
     /// o próprio texto. O texto em voo da retomada não fica em nenhuma: o resultado dela decide onde ele vai parar.
     pub(super) fn stash_view_draft(&mut self, cx: &mut Context<Self>) {
-        if self.selected.is_some() { return; }
-        let key = match &self.reopen {
-            Some(_) if self.recents.sending => return,
-            Some(entry) => reopen_key(self.server.as_deref().unwrap_or_default(), &entry.session_id),
-            None => super::create::new_chat_key(),
-        };
+        if self.selected.is_some() || self.reopen.is_some() && self.recents.sending { return; }
+        let key = self.view_draft_key();
         let text = self.composer.read(cx).value().to_string();
         if text.is_empty() { self.drafts.remove(&key); } else { self.drafts.insert(key, text); }
     }
 
     /// O campo passa a mostrar o rascunho da tela sem sessão que acabou de abrir.
     pub(super) fn load_view_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = match &self.reopen {
-            Some(entry) => reopen_key(self.server.as_deref().unwrap_or_default(), &entry.session_id),
-            None => super::create::new_chat_key(),
-        };
-        let text = self.drafts.get(&key).cloned().unwrap_or_default();
+        let text = self.drafts.get(&self.view_draft_key()).cloned().unwrap_or_default();
         self.composer.update(cx, |input, cx| input.set_value(text, window, cx));
     }
 
@@ -397,7 +406,7 @@ impl Hangar {
             RecentItem::Header => div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
                 .child(chrome::section_label(web("conversas_recentes"))).into_any_element(),
             RecentItem::Loading => div().id("recents-loading").role(Role::Status).aria_label(tr("loading"))
-                .flex().flex_col().gap(px(2.)).children((0..3).map(|row| div().h(px(29.)).px(px(8.)).flex().items_center()
+                .flex().flex_col().gap(px(2.)).children((0..3).map(|row| div().h(px(32.)).px(px(8.)).flex().items_center()
                     .child(chrome::Skeleton::new(("recents-skeleton", row)).row(row).w(relative(0.7)).h(px(12.)).rounded(px(4.)))))
                 .into_any_element(),
             RecentItem::Error(error) => div().px(px(8.)).py(px(4.)).flex().flex_col().items_start().gap(px(6.))
@@ -413,8 +422,8 @@ impl Hangar {
                 let provider = if entry.provider.is_empty() { "claude" } else { entry.provider.as_str() };
                 let label = format!("{title} · {} · {}", agent_name(provider), entry.meta());
                 let (click, key) = (entry.clone(), entry.clone());
-                div().id(SharedString::from(format!("recent-row-{}", entry.session_id))).flex_shrink_0().h(px(29.))
-                    .px(px(8.)).py(px(6.)).flex().items_center().gap(px(10.)).rounded(px(8.)).text_color(if on { theme::text() } else { theme::muted() }).cursor_pointer()
+                div().id(SharedString::from(format!("recent-row-{}", entry.session_id))).flex_shrink_0().h(px(32.))
+                    .px(px(8.)).flex().items_center().gap(px(10.)).rounded(px(9.)).text_color(if on { theme::text() } else { theme::muted() }).cursor_pointer()
                     .when_some(focus, |el, focus| el.track_focus(focus))
                     .when(focus.is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
                     .when(on, |el| el.bg(selection))
@@ -424,9 +433,9 @@ impl Hangar {
                     // Mais apagado que nas sessões: conversa fechada não tem estado.
                     .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().opacity(0.6)
                         .child(chrome::agent_mark(provider, 14.)))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(title))
-                    .child(div().flex_shrink_0().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
-                        .child(super::side::ago(chrono::Local::now().timestamp() as f64 - entry.mtime)))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).line_height(px(20.)).child(title))
+                    .child(div().flex_shrink_0().text_size(px(12.)).line_height(px(20.)).text_color(theme::faint())
+                        .child(super::side::since(entry.mtime)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_closed(click.clone(), window, cx)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         if !matches!(event.keystroke.key.as_str(), "enter" | "space") { return; }

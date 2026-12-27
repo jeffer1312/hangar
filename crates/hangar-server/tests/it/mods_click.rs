@@ -40,8 +40,11 @@ fn far() -> Instant { Instant::now() + Duration::from_secs(30) }
 
 /// Um pedido do app como o `spawn` o atende, sem a tarefa: o pedido e depois a limpeza.
 async fn run(mods: &Mods, pane: &FakePane, until: Instant, call: ModsCall) -> Result<Value, ModsError> {
-    let (limits, undo, clicked) = (Limits::quick(), Undo::default(), Mutex::default());
-    let ctx = Ctx { name: S, pane, mods, limits: &limits, until, undo: &undo, life: 1, clicked: &clicked };
+    run_with(&Limits::quick(), mods, pane, until, call).await
+}
+async fn run_with(limits: &Limits, mods: &Mods, pane: &FakePane, until: Instant, call: ModsCall) -> Result<Value, ModsError> {
+    let (undo, clicked) = (Undo::default(), Mutex::default());
+    let ctx = Ctx { name: S, pane, mods, limits, until, undo: &undo, life: 1, clicked: &clicked };
     let result = click::dispatch(&ctx, call).await;
     click::finish(&ctx).await;
     result
@@ -180,10 +183,7 @@ async fn without_a_terminal_the_window_is_stretched_and_given_back() {
 async fn wheel_without_the_label_goes_down_then_up_and_refuses() {
     // Sem tempo para o teclado (o anel caro demais), as duas pontas sem o rótulo são recusa.
     let (mods, pane) = setup("tmux-230-longo-topo-150", longo());
-    let (limits, undo, clicked) = (Limits { ring_step: Duration::from_secs(60), ..Limits::quick() }, Undo::default(), Mutex::default());
-    let ctx = Ctx { name: S, pane: &pane, mods: &mods, limits: &limits, until: far(), undo: &undo, life: 1, clicked: &clicked };
-    let result = click::dispatch(&ctx, press_call("vitrine-longo", "V37-meio")).await;
-    click::finish(&ctx).await;
+    let result = run_with(&Limits { ring_step: Duration::from_secs(60), ..Limits::quick() }, &mods, &pane, far(), press_call("vitrine-longo", "V37-meio")).await;
     assert_eq!(code(result), "erro_mod_painel_nao_alcancavel");
     assert_eq!(pane.actions(), ["wheel 20 115 true", "wheel 20 115 false"]);
 }
@@ -357,13 +357,10 @@ fn keys(pane: &FakePane) -> Vec<String> { pane.actions().into_iter().filter_map(
 async fn keyboard_reaches_the_pane_presses_and_comes_back() {
     let (mods, pane) = setup("tmux-14-ciclo-4-prompt", pm());
     pane.mouse(false);
-    to_mr(&pane);
-    pane.on_keys("Tab", vec![Focus("pm-mock-mr", "mr-a", false)]);
-    pane.on_keys("Enter", vec![Pressed("pm-mock-mr", "mr-a")]);
-    back_from_mr(&pane);
+    keyboard_to_mr(&pane);
     press(&mods, &pane, "pm-mock-mr", "mr-a").await.unwrap();
     assert_eq!(keys(&pane), ["C-x Tab", "C-x Tab", "C-x Tab", "Tab", "Enter", "C-x Tab", "C-x Tab"]);
-    assert_eq!(mods.armed_focus(S), None, "o alvo é desarmado no fim");
+    assert_eq!(mods_support::armed_focus(&mods, S), None, "o alvo é desarmado no fim");
 }
 
 /// Com o plugin, a limpeza volta ao prompt pelo pedido a ele: nenhum `ctrl+x tab` depois do `Enter`, e a aba
@@ -515,7 +512,7 @@ async fn the_keyboard_never_starts_without_time_for_the_enter() {
     let result = run(&mods, &pane, Instant::now() + Duration::from_millis(500), press_call("pm-mock-mr", "mr-a")).await;
     assert_eq!(code(result), "erro_mod_clique_sem_resposta");
     assert!(keys(&pane).is_empty(), "{:?}", pane.actions());
-    assert_eq!(mods.armed_focus(S), None);
+    assert_eq!(mods_support::armed_focus(&mods, S), None);
 }
 
 #[tokio::test]
@@ -529,12 +526,12 @@ async fn a_cut_in_the_middle_of_the_keyboard_goes_back_and_disarms() {
     pane.stall_on("keys Tab");
     let (task, _answer) = click::spawn(parts(&mods, &pane), press_call("pm-mock-mr", "mr-a"), far());
     until(|| keys(&pane).contains(&"Tab".to_string())).await;
-    assert!(mods.armed_focus(S).is_some() && pane.held());
+    assert!(mods_support::armed_focus(&mods, S).is_some() && pane.held());
     // A tarefa some com o teclado no painel e o alvo armado: a limpeza volta ao prompt e desarma.
     task.abort();
     until(|| !pane.held()).await;
     assert_eq!(keys(&pane), ["C-x Tab", "C-x Tab", "C-x Tab", "Tab", "C-x Tab", "C-x Tab"]);
-    assert_eq!(mods.armed_focus(S), None, "o próximo ctrl+x tab da pessoa não é reescrito");
+    assert_eq!(mods_support::armed_focus(&mods, S), None, "o próximo ctrl+x tab da pessoa não é reescrito");
 }
 
 /// O espelho `pm()` com a árvore do painel do MR trocada.
@@ -549,10 +546,7 @@ fn mr_button(key: &str, label: &str) -> Value { mods_support::pane::button(key, 
 /// caminho de `keyboard_reaches_the_pane_presses_and_comes_back`.
 async fn press_by_keyboard_with_mouse_on(tree: Value) {
     let (mods, pane) = setup("tmux-14-ciclo-4-prompt", pm_with_mr(tree));
-    to_mr(&pane);
-    pane.on_keys("Tab", vec![Focus("pm-mock-mr", "mr-a", false)]);
-    pane.on_keys("Enter", vec![Pressed("pm-mock-mr", "mr-a")]);
-    back_from_mr(&pane);
+    keyboard_to_mr(&pane);
     press(&mods, &pane, "pm-mock-mr", "mr-a").await.unwrap();
     assert!(pane.actions().iter().all(|a| a.starts_with("keys ")), "nenhuma ação de mouse: {:?}", pane.actions());
     assert_eq!(keys(&pane), ["C-x Tab", "C-x Tab", "C-x Tab", "Tab", "Enter", "C-x Tab", "C-x Tab"]);
@@ -644,7 +638,7 @@ async fn a_failed_return_keeps_the_pane_held() {
     assert!(renewal_after_enter(&pane) >= click::UNDO_MAX.as_millis() as u64);
     assert!(pane.held(), "o teclado ficou num painel: a fila não pode entregar");
     assert!(!pane.log().contains(&"release".to_string()), "{:?}", pane.log());
-    assert_eq!(mods.armed_focus(S), None);
+    assert_eq!(mods_support::armed_focus(&mods, S), None);
 }
 
 #[tokio::test]
@@ -717,9 +711,9 @@ async fn a_late_band_focus_refuses_instead_of_pressing_with_the_focus_ahead() {
     let late = {
         let mods = mods.clone();
         tokio::spawn(async move {
-            until(|| mods.armed_focus(S).is_some()).await;
+            until(|| mods_support::armed_focus(&mods, S).is_some()).await;
             tokio::time::sleep(Duration::from_millis(150)).await;
-            if let Some(attempt) = mods.armed_focus(S) { mods.focused(S, &attempt, "above-prompt", None, Some("pm-abrir"), false); }
+            if let Some(attempt) = mods_support::armed_focus(&mods, S) { mods.focused(S, &attempt, "above-prompt", None, Some("pm-abrir"), false); }
         })
     };
     assert_eq!(code(press(&mods, &pane, "above-prompt", "pm-abrir").await), "erro_mod_clique_sem_resposta");
@@ -833,12 +827,7 @@ async fn the_keyboard_ring_with_a_dozen_band_buttons_fits_the_deadline() {
     pane.on_keys("Enter", vec![Pressed("pm-mock-mr", "mr-a")]);
     back_from_mr(&pane);
     let started = Instant::now();
-    let (limits, undo, clicked) = (Limits::default(), Undo::default(), Mutex::default());
-    let ctx = Ctx { name: S, pane: &pane, mods: &mods, limits: &limits, until: started + Duration::from_millis(7500), undo: &undo, life: 1,
-        clicked: &clicked };
-    let result = click::dispatch(&ctx, press_call("pm-mock-mr", "mr-a")).await;
-    click::finish(&ctx).await;
-    result.unwrap();
+    run_with(&Limits::default(), &mods, &pane, started + Duration::from_millis(7500), press_call("pm-mock-mr", "mr-a")).await.unwrap();
     assert_eq!(keys(&pane).iter().filter(|k| *k == "C-x Tab").count(), 14 + 2, "o anel inteiro e a volta ao prompt");
     assert!(keys(&pane).contains(&"Enter".to_string()));
 }
@@ -861,11 +850,7 @@ async fn a_button_beyond_the_wheel_goes_to_the_keyboard() {
     let (mods, pane) = setup("tmux-02-apos-clicar-mr-150", pm_with_far_button());
     for offset in 1..=40 { pane.on_wheel(vec![Scroll("pm-mock-mr", offset)]); }
     keyboard_to_mr(&pane);
-    let (limits, undo, clicked) = (Limits { wheel_events: 16, ..Limits::quick() }, Undo::default(), Mutex::default());
-    let ctx = Ctx { name: S, pane: &pane, mods: &mods, limits: &limits, until: far(), undo: &undo, life: 1, clicked: &clicked };
-    let result = click::dispatch(&ctx, press_call("pm-mock-mr", "mr-a")).await;
-    click::finish(&ctx).await;
-    result.unwrap();
+    run_with(&Limits { wheel_events: 16, ..Limits::quick() }, &mods, &pane, far(), press_call("pm-mock-mr", "mr-a")).await.unwrap();
     assert_eq!(pane.actions().iter().filter(|a| a.starts_with("wheel ")).count(), 16);
     assert_eq!(keys(&pane), ["C-x Tab", "C-x Tab", "C-x Tab", "Tab", "Enter", "C-x Tab", "C-x Tab"]);
 }
@@ -995,13 +980,8 @@ async fn the_ring_does_not_wait_the_screen_on_band_buttons_that_are_not_drawn() 
     pane.on_keys("Tab", vec![Focus("pm-mock-pm", "pm-a", false)]);
     pane.on_keys("Enter", vec![Pressed("pm-mock-pm", "pm-a")]);
     pane.on_keys("C-x Tab", vec![Show("tmux-14-ciclo-9-prompt")]);
-    let (limits, undo, clicked) = (Limits::default(), Undo::default(), Mutex::default());
     let started = Instant::now();
-    let ctx = Ctx { name: S, pane: &pane, mods: &mods, limits: &limits, until: started + Duration::from_millis(7500), undo: &undo, life: 1,
-        clicked: &clicked };
-    let result = click::dispatch(&ctx, press_call("pm-mock-pm", "pm-a")).await;
-    click::finish(&ctx).await;
-    result.unwrap();
+    run_with(&Limits::default(), &mods, &pane, started + Duration::from_millis(7500), press_call("pm-mock-pm", "pm-a")).await.unwrap();
     assert!(started.elapsed() < Duration::from_millis(12 * 300), "{:?}", started.elapsed());
 }
 
@@ -1035,11 +1015,7 @@ async fn a_pane_the_wheel_does_not_roll_goes_to_the_keyboard() {
     // o teclado, o `Tab` dele rola até o botão, em vez de recusar.
     let (mods, pane) = setup("tmux-02-apos-clicar-mr-150", pm_with_far_button());
     keyboard_to_mr(&pane);
-    let (limits, undo, clicked) = (Limits::quick(), Undo::default(), Mutex::default());
-    let ctx = Ctx { name: S, pane: &pane, mods: &mods, limits: &limits, until: far(), undo: &undo, life: 1, clicked: &clicked };
-    let result = click::dispatch(&ctx, press_call("pm-mock-mr", "mr-a")).await;
-    click::finish(&ctx).await;
-    result.unwrap();
+    press(&mods, &pane, "pm-mock-mr", "mr-a").await.unwrap();
     assert_eq!(pane.actions().iter().filter(|a| a.starts_with("wheel ")).count(), 2, "para baixo e para cima");
     assert!(keys(&pane).contains(&"Enter".to_string()));
 }

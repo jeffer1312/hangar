@@ -135,7 +135,7 @@ fn call_title(call: &ChatEvent) -> &str {
 /// O agente corrigiu a chamada no mesmo turno e a página de mesmo título saiu: a recusa anterior não vira aviso, segue
 /// como chamada comum. Casa pela chamada, porque o resultado nem sempre repete o nome da ferramenta.
 fn retried(title: &str, after: &[ChatEvent]) -> bool {
-    let turn = || after.iter().take_while(|e| e.kind != "user_msg" || e.queued());
+    let turn = || after.iter().take_while(|e| !e.reached_agent());
     turn().filter(|call| call.kind == "tool_use" && call.tool_use_id.is_some() && conversation::is_page_call(call.tool_name.as_deref()) && call_title(call) == title).any(|call| {
         turn().find(|e| e.kind == "tool_result" && e.tool_use_id == call.tool_use_id)
             .and_then(|e| page_from_result(call.tool_name.as_deref()?, e.result.as_deref()?)).is_some()

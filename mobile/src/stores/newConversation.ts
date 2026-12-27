@@ -1,18 +1,24 @@
 import { create } from 'zustand';
 import {
   basename, createSessionForServer, fetchSessionsForServer, getCreationProgress, getHistory, isInputRefusal, placementElsewhereBody,
-  sanitizeSessionName, sendInputForServer, transitionFirstConversation, uniqueSessionName,
+  composeWithContextRefs, sanitizeSessionName, sendInputForServer, transitionFirstConversation, uniqueSessionName,
 } from '@hangar/core';
 import type {
   ChatEvent, CreateSessionBody, FirstConversationAttempt, FirstConversationEvent, Server, SessionInfo,
 } from '@hangar/core';
+import { contextRefsKey, contextRefsSnapshot, holdMentionRefs, reconcileSessionContextRefs, refsSeenFrom, type DraftContextRef } from './contextRefs';
 import { prefs } from './prefs';
 import { useServers } from './servers';
-import { clearDraft, keepRecoverable, pendingMediaUpload, readDraft, withoutUpload, writeDraft, type DraftAttachment } from './drafts';
+import {
+  clearDraft, dictatedSchema, pendingMediaUpload, readDraft, retireDraft, withoutUpload, writeDraft, type Dictations, type DraftAttachment,
+} from './drafts';
 import { resetCreatedChat, submitConversationDraft } from './chat';
+import { recordOpenCodeModel } from './openCodePicker';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { uploadAttachment } from './attachmentUpload';
+import { uploadAttachment, uploadGone } from './attachmentUpload';
 import { ensureAiConsent, hasAiConsent } from '../features/aiConsent/aiConsent';
+import { forgetDictations, setDictationBusy, usePendingDictations } from './pendingDictations';
+import { voiceRequest } from './voiceRequest';
 
 // O servidor expande na abertura: o app não sabe a pasta do usuário e ela costuma estar fora das raízes.
 export const NO_PROJECT_CWD = '~';
@@ -35,6 +41,10 @@ export type NewConversationInput = {
   text: string;
   // Escolhidos antes de a sessão existir: o upload é por sessão, então eles sobem depois que ela nasce.
   attachments?: DraftAttachment[];
+  // Os ditados que estão no texto, com o áudio ainda no aparelho.
+  dictated?: Dictations;
+  // As menções (`@`) que estão no texto.
+  refs?: DraftContextRef[];
   // "Abrir na <máquina>" da regra de projeto: o pedido vai a `via` (id do app), que o encaminha à máquina `machine`
   // (o identificador que ela informa). A tentativa, a primeira mensagem e a conversa são da máquina da regra.
   forward?: { via: string; machine: string } | null;
@@ -45,6 +55,8 @@ export const attachInsert = (attach: DraftAttachment, path: string) => [
   `📎 ${attach.kind === 'image' ? m.board_imagem() : m.board_arquivo()}: ${path}`,
   ...(attach.uploadedFrames ?? []).map((frame) => `📎 ${m.board_imagem()}: ${frame}`),
   ...(attach.uploadedSpeech?.trim() ? [m.composer_fala_video({ texto: attach.uploadedSpeech.replace(/\s+/g, ' ').trim() })] : []),
+  // Depois do caminho, que a bolha lê até o primeiro espaço: a frase vai ao agente e a conversa mostra só o áudio.
+  ...(attach.voiceId ? [voiceRequest(attach.durationMs)] : []),
 ].join(' ');
 export const withAttach = (text: string, insert: string) => (text ? `${text} — ${insert}` : insert);
 
@@ -61,6 +73,29 @@ export function attemptAttachments(attempt: FirstConversationAttempt): DraftAtta
   const list: unknown[] = Array.isArray(attachments) ? attachments : attachment ? [attachment] : [];
   return list.filter(isDraftAttachment);
 }
+
+/** Os ditados do texto desta tentativa. */
+export const attemptDictated = (attempt: FirstConversationAttempt): Dictations =>
+  dictatedSchema.safeParse((attempt as { dictated?: unknown }).dictated).data ?? {};
+
+/** As menções do texto desta tentativa, como a bandeja da conversa nova as guarda. */
+export function attemptMentions(attempt: FirstConversationAttempt): DraftContextRef[] {
+  const { refs } = attempt as { refs?: unknown };
+  return Array.isArray(refs) ? refs as DraftContextRef[] : [];
+}
+const attemptRefs = (attempt: FirstConversationAttempt): DraftContextRef[] => refsSeenFrom(attemptMentions(attempt), attempt.serverId,
+  !!useServers.getState().servers.find((s) => s.id === attempt.serverId)?.invite);
+
+/** As menções, o texto digitado e a citação dos anexos (`inserts`). */
+function messageWith(attempt: FirstConversationAttempt, inserts: readonly string[] = []): string {
+  const refs = attemptRefs(attempt);
+  const typed = refs.length ? composeWithContextRefs(refs, attempt.text) : attempt.text;
+  return inserts.length ? withAttach(typed.trim(), inserts.join(' ')) : typed;
+}
+
+/** Áudios presos a uma criação em curso ou incerta: o texto deles está nela, e não no campo. */
+export const recordingsInCreation = (attempts: Record<string, FirstConversationAttempt>): Set<string> =>
+  new Set(Object.values(attempts).flatMap((a) => (a.phase === 'draft' ? [] : (attemptDictated(a).recordings ?? []).map((r) => r.id))));
 
 // O upload mora no rascunho da sessão, onde o composer da conversa também o grava: caminho e, no
 // vídeo, quadros e fala ou o id da mídia ainda pendente.
@@ -82,16 +117,16 @@ function remainingAttachments(attempt: FirstConversationAttempt): DraftAttachmen
   return draft ? all.filter((a) => draft.attachments.some((d) => d.uri === a.uri)) : all;
 }
 
-// A primeira mensagem como ela sai: o texto digitado e, com os anexos já enviados, a citação de todos,
+// A primeira mensagem como ela sai: as menções, o texto digitado e, com os anexos já enviados, a citação de todos,
 // na ordem da escolha e numa linha só, como o composer da conversa.
 export function firstInputMessage(attempt: FirstConversationAttempt): string {
   const inserts: string[] = [];
   for (const attach of remainingAttachments(attempt)) {
     const kept = uploadedCopy(attempt, attach);
-    if (!kept?.uploadedPath) return attempt.text;
+    if (!kept?.uploadedPath) return messageWith(attempt);
     inserts.push(attachInsert(kept, kept.uploadedPath));
   }
-  return inserts.length ? withAttach(attempt.text.trim(), inserts.join(' ')) : attempt.text;
+  return messageWith(attempt, inserts);
 }
 
 type State = {
@@ -123,28 +158,66 @@ function isAttempt(value: unknown, serverId: string): value is FirstConversation
     && typeof body.name === 'string' && typeof body.cwd === 'string';
 }
 
+const voiceIds = (list: readonly DraftAttachment[] = []) => list.flatMap((a) => a.voiceId ?? []);
+
+// Outra máquina pode estar criando com o mesmo áudio: a reserva dela fica.
+function releaseVoice(serverId: string, list: readonly DraftAttachment[] | undefined): void {
+  const held = Object.values(useNewConversation.getState().attempts)
+    .flatMap((a) => (a.serverId !== serverId && a.phase !== 'draft' && !a.sessionName ? voiceIds(attemptAttachments(a)) : []));
+  setDictationBusy(voiceIds(list).filter((id) => !held.includes(id)), false);
+}
+
+// A fala que vai como anexo fica presa enquanto a criação corre ou está incerta. Nada nasceu: volta a esperar na tela. A
+// sessão nasceu: o arquivo passa a ser anexo do rascunho dela, que só o solta com o envio confirmado.
+function settleVoice(attempt: FirstConversationAttempt): void {
+  const list = attemptAttachments(attempt);
+  const ids = voiceIds(list);
+  if (attempt.sessionName) {
+    const moved = [...ids, ...(attemptDictated(attempt).recordings ?? []).map((r) => r.id)];
+    if (moved.length) forgetDictations(moved);
+    return;
+  }
+  if (!ids.length) return;
+  if (attempt.phase === 'draft') releaseVoice(attempt.serverId, list);
+  else setDictationBusy(ids, true);
+}
+
+// Com a sessão criada, as menções esperam na bandeja dela, junto do rascunho, até a entrega. Só na mudança de fase: gravar
+// de novo a mesma não devolve a que a pessoa tirou.
+function settleMentions(attempt: FirstConversationAttempt, before: FirstConversationAttempt | undefined): void {
+  if (!attempt.sessionName || (before?.id === attempt.id && before.phase === attempt.phase)) return;
+  const key = contextRefsKey(attempt.serverId, attempt.sessionName);
+  if (attempt.phase === 'sent') {
+    // O que a pessoa já escreveu depois desta mensagem continua citando.
+    let text = '';
+    try { text = readDraft(attempt.serverId, attempt.sessionName)?.text ?? ''; } catch { /* sem rascunho legível, nada a citar */ }
+    reconcileSessionContextRefs(key, text);
+  } else if (attempt.phase !== 'sending') {
+    // Numa recusa depois da primeira, a conta que a pessoa trocou na bandeja vale mais que a da tentativa.
+    const kept = before?.id === attempt.id && before.sessionName ? contextRefsSnapshot(key) : [];
+    holdMentionRefs(key, attemptRefs(attempt).filter((ref) => ref.kind !== 'model' || !kept.some((r) => r.kind === 'model' && r.token === ref.token)));
+  }
+}
+
 // Grava antes de publicar na memória: o que a tela mostra sempre existe no disco.
 function persist(attempt: FirstConversationAttempt): void {
   prefs.set(KEY(attempt.serverId), JSON.stringify(attempt));
   // O ACK da criação fica guardado mesmo se a transferência ao rascunho falhar.
   if (attempt.sessionName && !readDraft(attempt.serverId, attempt.sessionName)) {
+    const { recordings, ...dictated } = attemptDictated(attempt);
+    // Tirado do campo depois do envio, ou já entregue a outra conversa, o áudio não vem.
+    const kept = usePendingDictations.getState().items.filter((x) => recordings?.some((r) => r.id === x.id)).map(({ id, uri }) => ({ id, uri }));
+    const sent = attempt.phase === 'sent';
     writeDraft(attempt.serverId, attempt.sessionName, {
-      version: 1, text: attempt.phase === 'sent' ? '' : attempt.text, revision: 1,
-      transcript: null, attachments: attempt.phase === 'sent' ? [] : attemptAttachments(attempt), submission: null,
+      version: 1, text: sent ? '' : attempt.text, revision: 1,
+      transcript: null, attachments: sent ? [] : attemptAttachments(attempt), submission: null,
+      ...(sent ? {} : { ...dictated, ...(kept.length ? { recordings: kept } : {}) }),
     });
   }
+  const before = useNewConversation.getState().attempts[attempt.serverId];
   useNewConversation.setState((s) => ({ attempts: { ...s.attempts, [attempt.serverId]: attempt } }));
-}
-
-// Nome reaproveitado: o rascunho de outra sessão que teve o nome escondia os anexos desta primeira mensagem.
-// O texto dele fica no "rascunho anterior" da conversa, que oferece recuperar.
-function retireStaleDraft(serverId: string, name: string): void {
-  const stale = readDraft(serverId, name);
-  if (!stale) return;
-  // O envio incerto já tirou o texto do campo: ele volta como texto do rascunho anterior.
-  const kept = stale.submission && !stale.text.trim() ? { ...stale, text: stale.submission.text, submission: null } : stale;
-  if (kept.text.trim() || kept.attachments.length || kept.recordings?.length) keepRecoverable(serverId, name, kept);
-  clearDraft(serverId, name);
+  settleVoice(attempt);
+  settleMentions(attempt, before);
 }
 
 // Só aplica o evento se a tentativa gravada ainda é a mesma: resultado antigo nunca pisa na nova.
@@ -219,6 +292,11 @@ export function restoreAttempt(serverId: string): FirstConversationAttempt | nul
   return attempt;
 }
 
+/** As tentativas de todas as máquinas: a que ficou noutra também segura o áudio que leva, e sem lê-la ele teria dois donos. */
+export function restoreAttempts(): void {
+  for (const { id } of useServers.getState().servers) restoreAttempt(id);
+}
+
 async function runCreate(serverId: string, input: NewConversationInput, retried = false): Promise<void> {
   const current = useNewConversation.getState().attempts[serverId] ?? restoreAttempt(serverId);
   if (!current && prefs.getString(KEY(serverId)) !== undefined) return;
@@ -228,6 +306,8 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
   const creator = input.forward ? serverById(input.forward.via) : server;
   if (!server || !creator) { setIssue(serverId, { kind: 'local', message: m.nova_conversa_servidor_ausente() }); return; }
 
+  // Antes da lista de nomes: um "transcrever de novo" nessa espera tiraria do disco o áudio que esta mensagem leva.
+  setDictationBusy(voiceIds(input.attachments), true);
   // Nome escolhido pela pessoa não ganha sufixo: conflito volta como 409 e ela decide.
   const explicit = input.body.name?.trim();
   const id = newId();
@@ -245,9 +325,11 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
   const draft: FirstConversationAttempt = Object.assign({
     id, serverId, text: input.text, phase: 'draft' as const, sessionName: null,
     body: input.forward ? placementElsewhereBody(body, input.forward.machine) : body,
-  }, input.attachments?.length ? { attachments: input.attachments } : {});
+  }, input.attachments?.length ? { attachments: input.attachments } : {}, input.dictated ? { dictated: input.dictated } : {},
+  input.refs?.length ? { refs: input.refs } : {});
   const creating = transitionFirstConversation(draft, { type: 'begin' });
   try { persist(creating); } catch {
+    releaseVoice(serverId, input.attachments);
     setIssue(serverId, { kind: 'local', message: m.nova_conversa_salvar_erro() });
     return;
   }
@@ -257,6 +339,7 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
   try {
     session = await createSessionForServer(creator, creating.body);
     resetCreatedChat(serverId, session.name);
+    recordOpenCodeModel(creating.body.provider, creating.body.model);
   } catch (cause) {
     const status = statusOf(cause);
     // 4xx definitivo não criou nada; 409, 408, 5xx e rede podem ter criado. Nome em uso é recusa:
@@ -276,7 +359,8 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
     return;
   }
   try {
-    retireStaleDraft(serverId, session.name);
+    // Nome reaproveitado: o rascunho de outra sessão que teve o nome esconderia os anexos desta primeira mensagem.
+    retireDraft(serverId, session.name);
     apply(creating, { type: 'create_ok', sessionName: session.name });
   } catch {
     // Mantém uma recuperação por leitura disponível, sem publicar destino sem rascunho durável.
@@ -350,7 +434,7 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
     const inserts: string[] = [];
     for (const attach of attaches) {
       const kept = uploadedCopy(attempt, attach);
-      if (kept?.uploadedPath && !kept.uploadedMediaId) {
+      if (kept?.uploadedPath && !kept.uploadedMediaId && !(await uploadGone(server, sessionName, kept.uploadedPath))) {
         inserts.push(attachInsert(kept, kept.uploadedPath));
         continue;
       }
@@ -368,15 +452,7 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
         return;
       }
     }
-    const message = inserts.length ? withAttach(attempt.text.trim(), inserts.join(' ')) : attempt.text;
-    // Com anexo o texto enviado difere do rascunho; a revisão explícita deixa o ACK limpar o campo.
-    let draftRevision: number | undefined;
-    if (attaches.length) {
-      try {
-        const current = readDraft(serverId, sessionName);
-        if (current && current.text.trim() === attempt.text.trim()) draftRevision = current.revision;
-      } catch { /* sem revisão, o ACK só não limpa o campo */ }
-    }
+    const message = messageWith(attempt, inserts);
     const sentUris = new Set(attaches.map((a) => a.uri));
     const releaseAttachments = () => {
       if (!sentUris.size) return;
@@ -395,6 +471,14 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
     }
     if (!sending) return;
     setIssue(serverId, null);
+    // Depois do `send_begin`, que recria o rascunho apagado. Com anexo ou menção o texto enviado difere do rascunho; a revisão explícita deixa o ACK limpar o campo.
+    let draftRevision: number | undefined;
+    if (message !== attempt.text) {
+      try {
+        const current = readDraft(serverId, sessionName);
+        if (current && current.text.trim() === attempt.text.trim()) draftRevision = current.revision;
+      } catch { /* sem revisão, o ACK só não limpa o campo */ }
+    }
 
     // O catch da rede não pode interpretar uma falha posterior no disco como recusa do servidor.
     let posted = false;
@@ -510,7 +594,7 @@ export function adoptCandidate(serverId: string, attemptId: string): boolean {
   if (issue?.kind !== 'candidate' || attempt?.id !== attemptId) return false;
   let next: FirstConversationAttempt | null;
   try {
-    retireStaleDraft(serverId, issue.session.name);
+    retireDraft(serverId, issue.session.name);
     next = apply(attempt, { type: 'create_ok', sessionName: issue.session.name });
   } catch {
     setIssue(serverId, { kind: 'local', message: m.nova_conversa_salvar_erro() });
@@ -546,6 +630,7 @@ export function discardAttempt(serverId: string, attemptId: string): void {
   const attempt = useNewConversation.getState().attempts[serverId];
   if (attempt?.id !== attemptId) return;
   prefs.remove(KEY(serverId));
+  releaseVoice(serverId, attemptAttachments(attempt));
   useNewConversation.setState((s) => {
     const attempts = { ...s.attempts };
     delete attempts[serverId];

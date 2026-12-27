@@ -114,6 +114,29 @@ async fn devices_share_one_hub_and_late_one_gets_snapshot() {
     assert_eq!(next_named(&mut b, "stats").await.data, stats);
 }
 
+/// Um Write de dezenas de MB travava a abertura da conversa no celular.
+#[tokio::test]
+async fn giant_tool_input_is_cut_for_devices_and_stays_whole_on_disk() {
+    let (_dir, jsonl, _offs, _fake, srv) = setup(0..1, "sess-giant").await;
+    let content = "x".repeat(3 * 1024 * 1024);
+    append_raw(&jsonl, &format!("{}\n", json!({"type":"assistant","uuid":"w1","timestamp":"2026-10-23T12:00:02Z","message":{"id":"m1","role":"assistant",
+        "content":[{"type":"tool_use","id":"t1","name":"Write","input":{"file_path":"/a.txt","content":content}}]}})));
+
+    let r = client().get(format!("http://{srv}/api/sessions/s/history?limit=400")).bearer_auth(OWNER).send().await.unwrap();
+    let history: Vec<Value> = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+    let mut es = sse(open_events(srv, "s", "", &[]).await);
+    let live: Value = serde_json::from_str(&messages(&mut es, 2).await[1].data).unwrap();
+    for event in [history.last().unwrap(), &live] {
+        assert_eq!(event["tool_input"]["file_path"], "/a.txt");
+        let sent = event["tool_input"]["content"].as_str().unwrap();
+        assert!(sent.len() < 200 * 1024 && sent.starts_with("xxx") && sent.contains("[cortado pelo Hangar"), "{} bytes", sent.len());
+    }
+
+    let info: InternalInfo = serde_json::from_value(info_json("claude", &jsonl)).unwrap();
+    let whole = merged_history(&info.history_request(None).unwrap()).unwrap();
+    assert_eq!(whole.last().unwrap().tool_input.as_ref().unwrap()["content"].as_str().unwrap().len(), content.len());
+}
+
 /// Lê até a mensagem marcadora (linha `id` do transcript) e falha se no caminho vier outro `reset`.
 async fn no_reset_until_line(es: &mut Events, id: &str) {
     loop {

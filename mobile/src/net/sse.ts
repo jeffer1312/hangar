@@ -69,7 +69,8 @@ export function createEventSource(
   // silêncio (ping do backend é 10s) = fecha e avisa os handlers de error do consumidor.
   let es: EventSource;
   try {
-    es = new EventSource(url, { headers: opts.headers, pollingInterval: 3_000 });
+    // O padrão da lib atrasa toda conexão. Zero ainda abre depois deste tick, com os ouvintes já registrados.
+    es = new EventSource(url, { headers: opts.headers, pollingInterval: 3_000, timeoutBeforeConnection: 0 });
   } catch (e) {
     falhou('abertura');
     throw e;
@@ -129,13 +130,6 @@ export function createEventSource(
     if (type !== 'error' && type !== 'close' && type !== 'open') chegou();
     fn(ev);
   };
-  // emenda 3: chave por type+fn — mesma função em dois tipos não colide
-  const maps = new Map<string, WeakMap<Function, Function>>();
-  function getMap(type: string): WeakMap<Function, Function> {
-    let m = maps.get(type);
-    if (!m) { m = new WeakMap(); maps.set(type, m); }
-    return m;
-  }
   return {
     addEventListener(type, fn) {
       // emenda 2: só eventos de dados passam por wrapData
@@ -145,12 +139,7 @@ export function createEventSource(
         type === 'pensamento' || type === 'ferramenta' || type === 'plugin_toast' ||
         type === 'plugin_ui' || type === 'plugin_ui_delta';
       const w = isData ? wrapData(fn as never) : wrapRaw(fn as never, type);
-      getMap(type as string).set(fn as Function, w as unknown as Function);
       es.addEventListener(type as never, w as never);
-    },
-    removeEventListener(type, fn) {
-      const w = getMap(type as string).get(fn as Function);
-      if (w) es.removeEventListener(type as never, w as never);
     },
     close() {
       fechar();

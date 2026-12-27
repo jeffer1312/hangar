@@ -16,11 +16,6 @@ vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsy
 
 const server = { id: 'own', label: 'Own', baseUrl: 'http://owner.test', token: 'test' };
 const roots: Root[] = [];
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(yes => { resolve = yes; });
-  return { promise, resolve };
-}
 const catalog = (model: string, levels: [string, ...string[]]): CodexModelsResponse => ({
   current: { model, effort: levels[0] }, models: [{ model, displayName: model, description: null, defaultEffort: levels[0], efforts: levels.map(value => ({ value, description: null })) }],
 });
@@ -48,8 +43,8 @@ afterEach(async () => {
 });
 
 it.each([false, true])('resposta antiga não troca os níveis nem o modelo novo, antiga primeiro=%s', async oldFirst => {
-  const old = deferred<CodexModelsResponse>();
-  const latest = deferred<CodexModelsResponse>();
+  const old = Promise.withResolvers<CodexModelsResponse>();
+  const latest = Promise.withResolvers<CodexModelsResponse>();
   let active = 'model-a';
   api.read.mockImplementation(() => active === 'model-a' ? old.promise : latest.promise);
   const container = document.createElement('div');

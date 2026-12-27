@@ -69,10 +69,6 @@ export interface CreateWebhookInput {
   target_path?: string;
   scope?: WebhookScope;
   session_name?: string;
-  allowed_methods?: string[];
-  rate_limit_per_min?: number;
-  max_body_bytes?: number;
-  allowed_ips?: string[];
 }
 
 export interface WebhooksListResponse {

@@ -137,7 +137,6 @@ pub struct TermView {
     typography: (crate::appearance::CodeFont, u16),
     selection_anchor: Option<TermPoint>,
     wheel_remainder: f32,
-    fixture_loopback: bool,
 }
 
 pub struct KeyResult { pub handled: bool, pub redraw: bool }
@@ -155,17 +154,7 @@ impl TermView {
             line_cache: Rc::new(RefCell::new(LineCache::default())),
             cell_width: terminal_size() * 0.6, line_height: terminal_line_height(terminal_size()),
             typography: (appearance.terminal_font, appearance.terminal_size),
-            selection_anchor: None, wheel_remainder: 0., fixture_loopback: false }
-    }
-
-    /// A fixture é opt-in; nenhum dado da sessão real entra nesta vista de prova.
-    pub fn from_fixture_env(cols: usize, rows: usize) -> std::io::Result<Option<Self>> {
-        let Some(path) = std::env::var_os("HANGAR_NATIVE_TERM_FIXTURE") else { return Ok(None) };
-        let bytes = std::fs::read(path)?;
-        let mut view = Self::new(cols, rows);
-        view.fixture_loopback = true;
-        view.feed(&bytes);
-        Ok(Some(view))
+            selection_anchor: None, wheel_remainder: 0. }
     }
 
     fn refresh_snapshot(&mut self) {
@@ -176,13 +165,6 @@ impl TermView {
     pub fn feed(&mut self, bytes: &[u8]) -> bool {
         if bytes.is_empty() { return false; }
         self.parser.advance(&mut self.term, bytes);
-        if self.fixture_loopback {
-            for reply in self.output.drain() {
-                self.parser.advance(&mut self.term, &reply);
-                let escaped: String = reply.iter().flat_map(|byte| std::ascii::escape_default(*byte)).map(char::from).collect();
-                self.parser.advance(&mut self.term, format!("\r\n[terminal] {escaped}\r\n").as_bytes());
-            }
-        }
         let changed = {
             let before = self.cached_snapshot.as_ref();
             let cols = self.term.grid().columns();
@@ -228,20 +210,6 @@ impl TermView {
     /// A T66 envia cada bloco drenado pelo mesmo WebSocket do terminal.
     pub fn take_output(&self) -> Vec<Vec<u8>> { self.output.drain() }
 
-    fn send_input(&mut self, bytes: &[u8]) -> bool {
-        if self.fixture_loopback {
-            let mut echo = Vec::with_capacity(bytes.len());
-            for byte in bytes {
-                match *byte {
-                    b'\r' => echo.extend_from_slice(b"\r\n"),
-                    0x7f => echo.extend_from_slice(b"\x08 \x08"),
-                    _ => echo.push(*byte),
-                }
-            }
-            self.feed(&echo)
-        } else { self.output.push(bytes); false }
-    }
-
     pub fn typography_changed(&self) -> bool {
         let appearance = crate::appearance::get();
         self.typography != (appearance.terminal_font, appearance.terminal_size)
@@ -283,9 +251,9 @@ impl TermView {
         };
         let redraw = self.term.grid().display_offset() != 0;
         self.term.scroll_display(Scroll::Bottom);
-        let echoed = self.send_input(&bytes);
-        if redraw && !echoed { self.refresh_snapshot(); }
-        KeyResult { handled: true, redraw: redraw || echoed }
+        self.output.push(&bytes);
+        if redraw { self.refresh_snapshot(); }
+        KeyResult { handled: true, redraw }
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
@@ -295,14 +263,12 @@ impl TermView {
             let mut bytes = b"\x1b[200~".to_vec();
             bytes.extend_from_slice(text.replace('\x1b', "").as_bytes());
             bytes.extend_from_slice(b"\x1b[201~");
-            let echoed = self.send_input(&bytes);
-            if redraw && !echoed { self.refresh_snapshot(); }
-            redraw || echoed
+            self.output.push(&bytes);
         } else {
-            let echoed = self.send_input(text.as_bytes());
-            if redraw && !echoed { self.refresh_snapshot(); }
-            redraw || echoed
+            self.output.push(text.as_bytes());
         }
+        if redraw { self.refresh_snapshot(); }
+        redraw
     }
 
     pub fn scroll_lines(&mut self, lines: i32) -> bool { self.scroll(Scroll::Delta(lines)) }
@@ -338,11 +304,10 @@ impl TermView {
         let Some(bytes) = bytes else { return self.scroll_lines(lines) };
         let redraw = self.term.grid().display_offset() != 0;
         self.term.scroll_display(Scroll::Bottom);
-        let mut echoed = false;
         // Rajada da roda limitada: cada passo vira bytes na fila de envio, que é curta.
-        for _ in 0..lines.unsigned_abs().min(5) { echoed |= self.send_input(&bytes); }
-        if redraw && !echoed { self.refresh_snapshot(); }
-        redraw || echoed
+        for _ in 0..lines.unsigned_abs().min(5) { self.output.push(&bytes); }
+        if redraw { self.refresh_snapshot(); }
+        redraw
     }
 
     fn scroll(&mut self, amount: Scroll) -> bool {
@@ -829,30 +794,6 @@ d");
         view.mouse_down(view.cell_width * 4.5, 0., 1);
         assert!(view.mouse_drag(0., 0.));
         assert_eq!(view.selected_text().as_deref(), Some("alpha"));
-    }
-
-    #[test]
-    fn fixture_echoes_input_and_prints_terminal_replies() {
-        let mut view = TermView::new(40, 4);
-        view.fixture_loopback = true;
-        assert!(view.key_down(&key("a", Some("a"), Modifiers::default())).redraw);
-        assert_eq!(view.snapshot().cells[0].c, 'a');
-        assert!(view.take_output().is_empty());
-        view.feed(b"\x1b[6n\x1b[c");
-        let visible: String = view.snapshot().cells.iter().map(|cell| cell.c).collect();
-        assert!(visible.contains("[terminal] \\x1b[1;2R"));
-        assert!(visible.contains("[terminal] \\x1b[?6c"));
-
-        let mut input = TermView::new(40, 4);
-        input.fixture_loopback = true;
-        for (name, ch) in [("a", Some("a")), ("b", Some("b")), ("c", Some("c")),
-            ("backspace", None), ("d", Some("d")), ("enter", None), ("o", Some("o")), ("k", Some("k"))] {
-            assert!(input.key_down(&key(name, ch, Modifiers::default())).handled);
-        }
-        let cells = &input.snapshot().cells;
-        let lines: Vec<String> = cells.chunks(40).map(|row| row.iter().map(|cell| cell.c)
-            .collect::<String>().trim_end().to_string()).collect();
-        assert_eq!(&lines[..2], &["abd", "ok"]);
     }
 
     #[test]

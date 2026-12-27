@@ -6,8 +6,8 @@ const s = (name: string, serverId: string, cwd: string, state: AggSession['state
   ({ name, serverId, serverLabel: serverId, serverColor: '#123', cwd, state } as AggSession);
 
 describe('agruparSessoes', () => {
-  const rows = [s('b', 'A', '/x/repo1'), s('a', 'A', '/x/repo1', 'awaiting_input'), s('c', 'B', '/y/repo2')];
-  it('none = um grupo só, ordenado por sortSessions', () => {
+  const rows = [s('b', 'A', '/x/repo1', 'awaiting_input'), s('a', 'A', '/x/repo1'), s('c', 'B', '/y/repo2')];
+  it('none = um grupo só, por nome, sem adiantar quem espera', () => {
     const g = agruparSessoes(rows, 'none');
     expect(g).toHaveLength(1);
     expect(g[0].sessions.map((x) => x.name)).toEqual(['a', 'b', 'c']);

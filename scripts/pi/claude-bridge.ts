@@ -1,7 +1,7 @@
 // A ponte converte lacunas do Claude; plugins nativos continuam com o instalador do harness.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentContext } from "./lib/agent-context";
-import type { FrontmatterParser, ParsedFrontmatter } from "./lib/frontmatter";
+import type { ParsedFrontmatter } from "./lib/frontmatter";
 import { getAgentContext } from "./lib/agent-context";
 import { loadFrontmatterParser } from "./lib/frontmatter";
 import * as fs from "node:fs";
@@ -60,13 +60,7 @@ function convertModel(raw: unknown, modelMap: Record<string, string>): string | 
 	return model;
 }
 
-export function convertAgent(content: string, config: Config, harness: AgentContext["harness"], parse: FrontmatterParser): { name: string; content: string; droppedTools: string[] } | null {
-	let parsed: ParsedFrontmatter;
-	try { parsed = parse(content); } catch { return null; }
-	return convertParsedAgent(parsed, config, harness);
-}
-
-function convertParsedAgent(parsed: ParsedFrontmatter, config: Config, harness: AgentContext["harness"]) {
+export function convertParsedAgent(parsed: ParsedFrontmatter, config: Config, harness: AgentContext["harness"]) {
 	const fm = parsed.frontmatter;
 	const name = typeof fm.name === "string" ? fm.name.trim() : "";
 	const description = typeof fm.description === "string" ? fm.description : "";
@@ -99,13 +93,7 @@ function convertParsedAgent(parsed: ParsedFrontmatter, config: Config, harness: 
 	return { name, content: lines.join("\n"), droppedTools: dropped };
 }
 
-export function convertCommand(content: string, fileName: string, config: Config, parse: FrontmatterParser): { name: string; content: string } | null {
-	let parsed: ParsedFrontmatter;
-	try { parsed = parse(content); } catch { return null; }
-	return convertParsedCommand(parsed, fileName, config);
-}
-
-function convertParsedCommand(parsed: ParsedFrontmatter, fileName: string, config: Config) {
+export function convertParsedCommand(parsed: ParsedFrontmatter, fileName: string, config: Config) {
 	const name = path.basename(fileName, ".md");
 	if (config.commands?.exclude?.includes(name)) return null;
 	const body = parsed.body.trim();
@@ -150,22 +138,6 @@ function listMd(dir: string): string[] {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
-}
-
-function listMdDeep(dir: string, base = dir): string[] {
-	let entries: fs.Dirent[];
-	try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-	catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	const files: string[] = [];
-	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-		const full = path.join(dir, entry.name);
-		if (entry.isDirectory()) files.push(...listMdDeep(full, base));
-		else if (entry.isFile() && entry.name.endsWith(".md")) files.push(path.relative(base, full));
-	}
-	return files;
 }
 
 function latestVersionDir(pluginDir: string): string | null {
@@ -299,34 +271,10 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 		return target;
 	}
 
-	// O manifesto v1 só listava nomes de prompts, e agents/claude-bridge/ era inteira da ponte —
-	// os dois já eram sobrescritos e apagados por ela. Adotar uma vez, lendo o disco, é o que
-	// impede toda instalação existente de virar conflito permanente na primeira rodada v2.
-	function adoptLegacy(prompts: unknown[]): Manifest {
-		const owned: Manifest = {};
-		const adopt = (relative: string, kind: Kind) => {
-			const full = path.join(agentDir, relative);
-			let stat: fs.Stats;
-			try { stat = fs.lstatSync(full); }
-			catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-				throw error;
-			}
-			if (stat.isFile()) owned[relative] = { kind, content: fs.readFileSync(full, "utf8") };
-		};
-		for (const name of prompts) {
-			if (typeof name === "string" && /^[^\\/]+\.md$/.test(name)) adopt(path.join("prompts", name), "commands");
-		}
-		const legacyAgents = path.join("agents", "claude-bridge");
-		for (const file of listMdDeep(path.join(agentDir, legacyAgents))) adopt(path.join(legacyAgents, file), "agents");
-		return owned;
-	}
-
 	function readManifest(): Manifest {
 		const content = readOptional(manifestPath);
 		if (content === undefined) return {};
 		const parsed = JSON.parse(content);
-		if (parsed && Array.isArray(parsed.prompts) && parsed.version === undefined) return adoptLegacy(parsed.prompts);
 		if (parsed?.version !== 2 || !parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) throw new Error("Manifesto da ponte inválido");
 		for (const [relative, record] of Object.entries(parsed.files)) {
 			const entry = record as OwnedFile;
@@ -528,11 +476,12 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 		return stopping;
 	}
 
-	function startRecall(identity: string, query: string) {
-		if (acceptedTurn || !query || Buffer.byteLength(query) > 1024 || query.includes("\0")) return;
+	function startRecall(identity: string, prompt: string) {
+		// O servidor confere o pedido inteiro antes de buscar; o que não cabe na chamada fica sem busca.
+		if (acceptedTurn || !prompt || prompt.includes("\0") || Buffer.byteLength(prompt) > 64 * 1024) return;
 		const turn = randomUUID();
 		// A primeira chamada ao provedor segue sem esperar sequer a confirmação local da busca.
-		const started = requestMemory({ action: "recall_start", turn_id: turn, query });
+		const started = requestMemory({ action: "recall_start", turn_id: turn, query: prompt });
 		active = { identity, turn, started, userSeen: false };
 		void started.then(reply => {
 			if (reply?.accepted === true) acceptedTurn = turn;

@@ -9,10 +9,6 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// pedido de fundo (versão, nomear contas) não repete uma senha que já falhou.
 static REJECTED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Teste que grava ou lê `REJECTED` segura esta vez: o registro guarda uma senha só e é do processo inteiro.
-#[cfg(test)]
-pub(crate) static REJECTED_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 pub fn rejected(key: &str) -> bool {
     REJECTED.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(key)
 }
@@ -220,7 +216,6 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_401_marks_the_key_as_refused() {
-        let _turn = REJECTED_TESTS.lock().await;
         let (base, server) = answer_once("403 Forbidden");
         let m = Management { base_url: base, key: "chave-403".into() };
         assert_eq!(status(&m, "abc").await, Err(Error::Rejected));

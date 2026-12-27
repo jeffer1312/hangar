@@ -15,6 +15,10 @@ pub const REQUEST_BUDGET: Duration = Duration::from_millis(7500);
 pub const TOASTS_KEPT: usize = 20;
 pub const TOAST_MAX_MS: f64 = 5.0 * 60.0 * 1000.0;
 
+/// A âncora da faixa dos mods (`tree::anchor`, o começo do primeiro texto dela): o elo do `Mods` a
+/// escreve a cada `/ui` do plugin, e o executor a lê para reconhecer na tela a faixa inteira focada.
+pub type ModsAnchor=std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
 /// Tempo que resta a um aviso: o 0 seria "sem prazo" para o app, então quem está no último
 /// milissegundo ainda leva 1.
 pub fn remaining_ms(until: Instant, now: Instant) -> u64 {

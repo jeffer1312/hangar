@@ -9,7 +9,6 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 hangar-core.workspace = true
-http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

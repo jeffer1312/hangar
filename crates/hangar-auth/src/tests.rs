@@ -45,11 +45,30 @@ fn capacity_cases(owner: &str) -> [Value; 3] {
     ]
 }
 
+/// Loopback nunca conta: depois de oito senhas erradas em cada perfil, a certa ainda entra.
+fn loopback_cases(owner: &str) -> [Value; 3] {
+    let outputs = [
+        ("http", json!({"raised": {"status_code": 401}}), json!({"return": null})),
+        ("browser_ws", json!({"return": false}), json!({"return": true})),
+        ("voice_ws", json!({"return": false}), json!({"return": true})),
+        ("terminal_ws", json!({"return": null}), json!({"return": [80, 24, "isolated-session"]})),
+    ];
+    [("loopback_ipv4", "127.0.0.1"), ("loopback_ipv6", "::1"), ("loopback_literal", "localhost")].map(|(name, ip)| {
+        let step = |profile: &str, token: &str, output: &Value| json!({"input": {"profile": profile, "ip": ip, "token": token, "now": 1000},
+            "output": output, "origins": []});
+        let mut steps = Vec::new();
+        for (profile, refused, _) in &outputs { steps.extend(std::iter::repeat_n(step(profile, "auth-reference-wrong-fake", refused), 8)); }
+        for (profile, _, accepted) in &outputs { steps.push(step(profile, owner, accepted)); }
+        json!({"name": name, "setup": [], "setup_origins": [], "steps": steps})
+    })
+}
+
 #[test]
 fn every_timestamp_origin_and_insertion_position_is_kept() {
     let owner = "auth-reference-owner-fake";
     let mut cases: Vec<Value> = serde_json::from_str(cases::CASES).unwrap();
-    assert_eq!(cases.len(), 15);
+    assert_eq!(cases.len(), 12);
+    cases.extend(loopback_cases(owner));
     cases.extend(capacity_cases(owner));
     let owner = owner.as_bytes();
     for case in &cases {

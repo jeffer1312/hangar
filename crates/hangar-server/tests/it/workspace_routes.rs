@@ -641,7 +641,7 @@ async fn full_write_slots_answer_busy_without_python() {
     let log = std::process::Command::new("git").arg("-C").arg(&repo).args(["log", "--oneline"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&log.stdout).lines().count(), 1, "o Rust não pode ter commitado");
     for push in pushes {
-        assert_ne!(push.await.unwrap().unwrap().text().await.unwrap(), "python-reserva");
+        push.await.unwrap().unwrap();
     }
 }
 
@@ -851,8 +851,6 @@ impl TransferredFiles {
     pub(super) fn put_sidecar(&self, meta: &Value) {
         hangar_server::runtime::codex_sidecar::put(self.sidecar.parent().unwrap(), "fixture", meta.as_object().unwrap()).unwrap();
     }
-    pub(super) fn no_python(&self) {
-    }
 }
 
 #[tokio::test]
@@ -889,7 +887,6 @@ async fn task3_f03_verified_raw_rows_authorize_old_and_active_files_without_a_vi
         let response = c.get(h.url("file/text", file)).bearer_auth(OWNER).send().await.unwrap();
         assert_eq!(response.status(), 403, "{file}");
     }
-    h.no_python();
 }
 
 #[tokio::test]
@@ -909,7 +906,6 @@ async fn task3_f03_archive_relocation_uses_account_thread_not_the_old_name() {
     let response = client().get(h.url("file/text", "historical-report.md")).bearer_auth(OWNER).send().await.unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.json::<Value>().await.unwrap()["text"], "original");
-    h.no_python();
 }
 
 #[tokio::test]
@@ -942,7 +938,6 @@ async fn task3_f03_clear_and_other_account_do_not_inherit_frozen_citations() {
         assert_eq!(post.status(), 403, "other_account={other_account}");
         assert_eq!(std::fs::read_to_string(h.old.join("historical-report.md")).unwrap(), "original");
     }
-    h.no_python();
 }
 
 #[cfg(unix)]
@@ -977,7 +972,6 @@ async fn task3_f03_snapshot_alias_to_git_is_denied_and_partial_active_line_is_no
     let get = c.get(h.url("file/text", "uncited.md")).bearer_auth(OWNER).send().await.unwrap();
     assert_eq!(get.status(), 403);
     assert_eq!(std::fs::read_to_string(h.old.join(".git/config")).unwrap(), "private");
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1021,7 +1015,6 @@ async fn task3_f03_corrupt_source_and_boundary_refuse_before_cache_or_write() {
         std::fs::write(&h.snapshot, &snapshot).unwrap();
         std::fs::write(&h.rollout, &rollout).unwrap();
     }
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1041,7 +1034,6 @@ async fn reads_the_python_guarded_answer_busy_while_the_transfer_runs() {
         assert_eq!(response.json::<Value>().await.unwrap(), json!({"detail":{"code":"session_transfer_busy",
             "msg":"A sessão está trocando de agente; tente novamente quando terminar.","params":{}}}), "{route}");
     }
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1067,7 +1059,6 @@ async fn task3_review_p2_unrelated_corrupt_transfer_does_not_block_healthy_codex
     let resolved=c.post(format!("http://{}/api/sessions/fixture/files/resolver",h.f.addr)).bearer_auth(OWNER)
         .json(&json!({"caminhos":[target]})).send().await.unwrap();
     let status=resolved.status().as_u16(); assert_eq!(status,200,"{}",resolved.text().await.unwrap());
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1085,7 +1076,7 @@ async fn task3_review_p1_missing_indexed_transfer_record_never_authorizes_import
     assert_eq!([get_status,post_status],[409,409],"GET={get_body}; POST={post_body}");
     let invalid=json!({"detail":{"code":"session_transfer_history_invalid","params":{},"msg":"histórico da transferência indisponível"}});
     assert_eq!(get_body,invalid); assert_eq!(post_body,invalid);
-    assert_eq!(std::fs::read_to_string(target).unwrap(),"private"); h.no_python();
+    assert_eq!(std::fs::read_to_string(target).unwrap(),"private");
 }
 
 #[tokio::test]
@@ -1096,7 +1087,7 @@ async fn task3_f03_incomplete_destination_never_reads_imported_account_citations
     let get=client().get(h.url("file/text",path.to_str().unwrap())).bearer_auth(OWNER).send().await.unwrap();
     assert_eq!(get.status(),409,"o destino incompleto não autoriza linhas importadas do rollout cru");
     assert_eq!(get.json::<Value>().await.unwrap(),json!({"detail":{"code":"session_transfer_history_invalid","params":{},"msg":"histórico da transferência indisponível"}}));
-    assert_eq!(std::fs::read_to_string(path).unwrap(),"private"); h.no_python();
+    assert_eq!(std::fs::read_to_string(path).unwrap(),"private");
 }
 
 #[tokio::test]
@@ -1109,7 +1100,7 @@ async fn task3_f03_rewritten_prefix_with_restored_mtime_is_rejected_before_304()
     assert_ne!(raw,changed); assert_eq!(raw.len(),changed.len());
     std::fs::write(&h.rollout,changed).unwrap(); std::fs::OpenOptions::new().write(true).truncate(false).open(&h.rollout).unwrap().set_modified(modified).unwrap();
     let denied=c.get(h.url("file","historical-report.md")).bearer_auth(OWNER).header("if-none-match",etag).send().await.unwrap();
-    assert_eq!(denied.status(),409); assert_eq!(denied.json::<Value>().await.unwrap()["detail"]["code"],"session_transfer_history_invalid"); h.no_python();
+    assert_eq!(denied.status(),409); assert_eq!(denied.json::<Value>().await.unwrap()["detail"]["code"],"session_transfer_history_invalid");
 }
 
 #[tokio::test]
@@ -1126,7 +1117,6 @@ async fn task3_f03_literal_unicode_line_separators_remain_original_citations() {
         let response=client().get(h.url("file/text",path.to_str().unwrap())).bearer_auth(OWNER).send().await.unwrap();
         assert_eq!(response.status(),200); assert_eq!(response.json::<Value>().await.unwrap(),json!({"path":path,"text":"original","size":8,"truncated":false,"digest":ORIGINAL_DIGEST}));
     }
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1287,6 +1277,37 @@ async fn owner_adds_a_scan_root_and_the_server_confirms_the_real_folder() {
 }
 
 #[tokio::test]
+async fn owner_reads_the_project_folders_and_removes_one_until_the_list_stays_empty() {
+    let dir=tempfile::tempdir().unwrap(); let root=&hangar_workspace::real(dir.path()); let home=root.join("home");
+    for folder in [home.join(".claude"),home.join("one"),home.join("Projetos/site/.git")] {std::fs::create_dir_all(folder).unwrap();}
+    let f=workspace_fixture::fixture_with_home(root,Some(&home)).await;
+    let c=client(); let roots=format!("http://{}/api/fs/roots",f.addr); let page=format!("http://{}/api/fs/project-folders",f.addr);
+    let config=home.join(".claude/runtime-config.json");
+    std::fs::write(&config,json!({"scan_roots":"~/one,~/gone"}).to_string()).unwrap();
+    assert_eq!(c.get(&page).send().await.unwrap().status(),401);
+    let read=async || c.get(&page).bearer_auth(OWNER).send().await.unwrap().json::<Value>().await.unwrap();
+    let names=|list:&Value| list.as_array().unwrap().iter().map(|f|(f["entry"].as_str().unwrap().to_owned(),f["exists"]==true)).collect::<Vec<_>>();
+    // A que sumiu do disco continua na lista, dita como sumida; a sugerida é a que parece de projeto.
+    let folders=read().await;
+    assert_eq!(names(&folders["listed"]),vec![("~/one".into(),true),("~/gone".into(),false)]);
+    assert_eq!(folders["found"][0]["path"],json!(home.join("Projetos")));
+    assert_eq!(folders["found"][0]["repos"],1);
+    let remove=async |entry:&str| {
+        let mut url=reqwest::Url::parse(&roots).unwrap(); url.query_pairs_mut().append_pair("entry",entry);
+        c.delete(url).bearer_auth(OWNER).send().await.unwrap().status()
+    };
+    assert_eq!(c.delete(&roots).bearer_auth(OWNER).send().await.unwrap().status(),422);
+    assert_eq!(remove("~/gone").await,200);
+    assert_eq!(names(&read().await["listed"]),vec![("~/one".into(),true)]);
+    // Tirada a última, a lista fica vazia em vez de voltar ao padrão do servidor.
+    assert_eq!(remove(home.join("one").to_str().unwrap()).await,200);
+    assert_eq!(read().await["listed"],json!([]));
+    assert_eq!(c.get(&roots).bearer_auth(OWNER).send().await.unwrap().json::<Value>().await.unwrap(),json!([]));
+    assert_eq!(c.post(&roots).bearer_auth(OWNER).json(&json!({"path":"~/one"})).send().await.unwrap().status(),200);
+    assert_eq!(read().await["listed"].as_array().unwrap().len(),1);
+}
+
+#[tokio::test]
 async fn task3_f02_public_digest_binary_path_and_search_errors_keep_envelopes() {
     let dir=tempfile::tempdir().unwrap(); let resolved=hangar_workspace::real(dir.path()); let root=resolved.as_path();
     std::fs::write(root.join("read.txt"),"original").unwrap(); std::fs::write(root.join("late.bin"),[vec![b'a';8192],vec![0]].concat()).unwrap();
@@ -1401,7 +1422,7 @@ async fn task3_remaining_missing_git_probe_and_search_failures_are_visible_witho
 #[cfg(unix)]
 #[tokio::test]
 async fn task3_remaining_search_launch_failure_after_successful_probe_keeps_both_modes() {
-    use std::{os::unix::fs::PermissionsExt,process::Command};
+    use std::process::Command;
     const TEST:&str="workspace_routes::task3_remaining_search_launch_failure_after_successful_probe_keeps_both_modes";
     if let Ok(mode)=std::env::var("HANGAR_TASK3_AFTER_PROBE_MODE") {
         let root=std::path::PathBuf::from(std::env::var_os("HANGAR_TASK3_AFTER_PROBE_ROOT").unwrap());
@@ -1414,8 +1435,7 @@ async fn task3_remaining_search_launch_failure_after_successful_probe_keeps_both
     for mode in ["names","contents"] {
         let dir=tempfile::tempdir().unwrap(); let root=dir.path().join("repo"); let bin=dir.path().join("bin"); std::fs::create_dir(&root).unwrap(); std::fs::create_dir(&bin).unwrap();
         git(&root,&["init","-q","-b","main"]); let shim=bin.join("git");
-        std::fs::write(&shim,"#!/bin/sh\ncase \"$*\" in *'rev-parse --is-inside-work-tree'*) /bin/mv \"$HANGAR_TASK3_AFTER_PROBE_GIT\" \"$HANGAR_TASK3_AFTER_PROBE_GIT.disabled\"; printf 'true\\n'; exit 0;; esac\nexec /usr/bin/git \"$@\"\n").unwrap();
-        std::fs::set_permissions(&shim,std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_executable(&shim, "#!/bin/sh\ncase \"$*\" in *'rev-parse --is-inside-work-tree'*) /bin/mv \"$HANGAR_TASK3_AFTER_PROBE_GIT\" \"$HANGAR_TASK3_AFTER_PROBE_GIT.disabled\"; printf 'true\\n'; exit 0;; esac\nexec /usr/bin/git \"$@\"\n");
         let child=Command::new(std::env::current_exe().unwrap()).args(["--exact",TEST,"--nocapture"])
             .env("PATH",bin).env("HANGAR_TASK3_AFTER_PROBE_MODE",mode).env("HANGAR_TASK3_AFTER_PROBE_ROOT",root).env("HANGAR_TASK3_AFTER_PROBE_GIT",shim).output().unwrap();
         assert!(child.status.success(),"{mode}: {}\n{}",String::from_utf8_lossy(&child.stdout),String::from_utf8_lossy(&child.stderr));
@@ -1425,7 +1445,7 @@ async fn task3_remaining_search_launch_failure_after_successful_probe_keeps_both
 #[cfg(unix)]
 #[tokio::test]
 async fn task3_f01_git_failures_keep_status_and_hide_stderr() {
-    use std::{os::unix::fs::PermissionsExt,process::Command};
+    use std::process::Command;
     const TEST:&str="workspace_routes::task3_f01_git_failures_keep_status_and_hide_stderr";
     if let Ok(kind)=std::env::var("HANGAR_TASK3_FAIL_KIND") {
         let root=std::path::PathBuf::from(std::env::var_os("HANGAR_TASK3_FAIL_ROOT").unwrap());
@@ -1447,8 +1467,7 @@ async fn task3_f01_git_failures_keep_status_and_hide_stderr() {
     for args in [&["init","-q","-b","main"][..],&["config","user.name","Teste"],&["config","user.email","teste@example.invalid"],&["config","commit.gpgSign","false"]] {git(&root,args);}
     std::fs::write(root.join("tracked.txt"),"one\n").unwrap(); git(&root,&["add","tracked.txt"]); git(&root,&["commit","-qm","initial"]); std::fs::write(root.join("tracked.txt"),"changed\n").unwrap();
     let shim=bin.join("git");
-    std::fs::write(&shim,"#!/bin/sh\ncase \"$HANGAR_TASK3_FAIL_KIND:$*\" in\nnumstat:*--numstat*|head:*--numstat*|head:*--verify*|search:*grep*|diff:*' diff '*) printf '/private/fixture: synthetic-secret\\n' >&2; exit 128;;\nhead-timeout:*--numstat*) sleep 60; exit 128;;\nesac\nexec /usr/bin/git \"$@\"\n").unwrap();
-    std::fs::set_permissions(&shim,std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(&shim, "#!/bin/sh\ncase \"$HANGAR_TASK3_FAIL_KIND:$*\" in\nnumstat:*--numstat*|head:*--numstat*|head:*--verify*|search:*grep*|diff:*' diff '*) printf '/private/fixture: synthetic-secret\\n' >&2; exit 128;;\nhead-timeout:*--numstat*) sleep 60; exit 128;;\nesac\nexec /usr/bin/git \"$@\"\n");
     let path=std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     for kind in ["numstat","head","search","diff","head-timeout"] {
         let child=Command::new(std::env::current_exe().unwrap()).args(["--exact",TEST,"--nocapture"])
@@ -1490,11 +1509,7 @@ async fn task3_g03_public_read_bodies_match_frozen_original_capture() {
         ("git/last-message".to_owned(),json!({"message":"Inicial"})),
         ("git/log".to_owned(),json!({"commits":[{"hash":HASH,"short":"20bc9e7","parents":[],"refs":"HEAD -> main","author":"Teste","ts":1577836800,
             "rel":relative,"subject":"Inicial","body":"","local":false,"col":0,"passthrough":[],"edges":[]}],"ahead":null,"behind":null})),
-        (format!("{revision}/files"),json!({"files":[{"path":"outro.txt","code":"A"},{"path":"sub/ação.txt","code":"A"}]})),
-        (format!("{revision}/diff?path=sub%2Fa%C3%A7%C3%A3o.txt"),json!({"path":"sub/ação.txt","diff":added})),
         (format!("{revision}/diff-full"),json!({"sha":HASH,"diff":full,"truncated":false})),
-        (format!("{revision}/diff-worktree"),json!({"sha":HASH,"diff":modified,"truncated":false})),
-        (format!("{revision}/branches"),json!({"local":["main"],"remote":[]})),
     ];
     for (route,expected) in cases {
         let response=c.get(format!("http://{addr}/api/sessions/fixture/{route}")).bearer_auth(OWNER).send().await.unwrap();
@@ -1653,7 +1668,7 @@ fn task3_external_citation_rows_do_not_panic() {
     runner.run(&".{0,256}",|text| {
         let rows=vec![json!({"cwd":"/fixture","text":text}).to_string()];
         let needles=vec![text.clone(),"config.json".into(),"config.json.bak".into()];
-        let value=hangar_workspace::citations::cwds(hangar_workspace::citations::Transcript::Rows(&rows),&needles);
+        let value=hangar_workspace::citations::trace(hangar_workspace::citations::Transcript::Rows(&rows),&needles,&[],&|_,_|false).0;
         prop_assert!(value.is_object());
         Ok(())
     }).unwrap();

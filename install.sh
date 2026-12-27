@@ -7,7 +7,6 @@
 #   ./install.sh --avancado   # pergunta cada extra (o padrão instala o recomendado sem perguntar)
 #   ./install.sh --agentes=codex,pi   # agentes de código a instalar (claude, codex, pi, omp, kimi, antigravity)
 #   ./install.sh --update        # re-aplica só o que um `git pull` não atualiza sozinho
-#   ./install.sh --no-frontend   # só o backend (o PWA já roda noutro lugar)
 #   ./install.sh --no-wrapper --no-services --no-hangar-send   # pula partes
 #   ./install.sh --app --tailscale=sim|nao --sem-nativo   # assistente do app nativo: sem perguntas, marcas ##HANGAR-*
 #
@@ -17,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 REPO=$(pwd)
 # Modo pacote: esta pasta é uma versão extraída (manifest.json sem .git, o critério do install_root).
-# Binários e tela vieram prontos: nada de git nem build da tela.
+# Os binários vieram prontos: nada de git.
 PACOTE=0
 [ -f manifest.json ] && [ ! -e .git ] && PACOTE=1
 # Dados do usuário: no pacote (e depois da migração) o `.env` mora em ~/.hangar/config; antes, aqui.
@@ -25,7 +24,7 @@ PACOTE=0
 ENV_FILE=backend/.env
 if [ "$PACOTE" = 1 ] || [ -f "$HOME/.hangar/config/.env" ]; then ENV_FILE="$HOME/.hangar/config/.env"; fi
 
-YES=0; CHECK=0; UPDATE=0; WRAPPER=1; SERVICES=1; CPSEND=1; FRONTEND=1; AVANCADO=0; AGENTES=''
+YES=0; CHECK=0; UPDATE=0; WRAPPER=1; SERVICES=1; CPSEND=1; PEDE_NODE=1; AVANCADO=0; AGENTES=''
 APP=0; TAILSCALE=''; SEM_NATIVO=0
 for arg in "$@"; do
   case "$arg" in
@@ -39,7 +38,7 @@ for arg in "$@"; do
     --tailscale=*) echo "--tailscale aceita sim ou nao"; exit 1 ;;
     --sem-nativo)  SEM_NATIVO=1 ;;
     # --update: modo do hook post-merge. Re-aplica o que o `git pull` NÃO atualiza (units com
-    # caminho cravado, o bloco de protocolo no ~/.claude/CLAUDE.md, build do front) e NÃO toca em nada que peça senha ou decisão: sem instalar dependência, sem token,
+    # caminho cravado, o bloco de protocolo no ~/.claude/CLAUDE.md) e NÃO toca em nada que peça senha ou decisão: sem instalar dependência, sem token,
     # sem firewall, sem Tailscale. Um hook que para pedindo sudo no meio de um pull é pior que
     # hook nenhum.
     --update)      UPDATE=1; YES=1 ;;
@@ -47,7 +46,8 @@ for arg in "$@"; do
     --no-services) SERVICES=0 ;;
     # O nome antigo do flag segue aceito: está no histórico de comando de quem já instala assim.
     --no-hangar-send|--no-cp-send)  CPSEND=0 ;;
-    --no-frontend) FRONTEND=0 ;;
+    # Não há mais tela a pular; o flag segue aceito e só dispensa o Node, como já fazia.
+    --no-frontend) PEDE_NODE=0 ;;
     # O painel saiu; o flag segue aceito, sem efeito, pelo mesmo motivo do --no-cp-send.
     --no-panel)    ;;
     --help|-h)
@@ -78,12 +78,12 @@ if [ -n "$AGENTES" ] && ! agentes_validos "$AGENTES"; then
 fi
 
 say() {
-  # Título numerado ("3/8 ...") ganha a barra de progresso; os demais seguem só em negrito.
+  # Título numerado ("3/7 ...") ganha a barra de progresso; os demais seguem só em negrito.
   local t="$*"
-  if [[ $t =~ ^([0-9]+)/8\  ]]; then
+  if [[ $t =~ ^([0-9]+)/7\  ]]; then
     local n=${BASH_REMATCH[1]}
     printf '\n  \033[1;36m[%s%s] %s\033[0m\n' \
-      "$(printf '%*s' "$n" '' | tr ' ' '#')" "$(printf '%*s' "$((8-n))" '' | tr ' ' '-')" "$t"
+      "$(printf '%*s' "$n" '' | tr ' ' '#')" "$(printf '%*s' "$((7-n))" '' | tr ' ' '-')" "$t"
   else
     printf '\n\033[1m%s\033[0m\n' "$t"
   fi
@@ -300,7 +300,7 @@ sudo_error_code() { # sudo_error_code <arquivo com a saída>
 }
 
 # Duas gravidades, e a diferença é o que acontece com os passos seguintes:
-#  - ESSENCIAL falhou -> para na hora (fail): backend, token e frontend sustentam todos os
+#  - ESSENCIAL falhou -> para na hora (fail): backend e token sustentam todos os
 #    passos seguintes, e seguir adiante só enterrava a causa;
 #  - EXTRA que a pessoa PEDIU falhou -> anota_problema: o app funciona sem ele, mas a falha
 #    entra na lista do fim, que diz "terminou com pendências" em vez de "Pronto". Falha que só
@@ -439,7 +439,15 @@ PKG=$(detecta_pkg)
 
 # Onde o fnm deixa o Node padrão (o mesmo caminho da unit). Só o .bashrc o põe no PATH, e ele não
 # carrega fora de terminal interativo: um Node instalado por uma rodada anterior seria dado como ausente.
-FNM_NODE="$HOME/.local/share/fnm/aliases/default/bin"
+# A raiz sai na ordem do próprio fnm: criar a dele em outra pasta esconderia os Nodes que a pessoa já tem.
+FNM_ROOT="${FNM_DIR:-}"
+if [ -z "$FNM_ROOT" ]; then
+  FNM_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/fnm"
+  for dir in "$FNM_ROOT" "$HOME/.fnm" "$HOME/Library/Application Support/fnm"; do
+    if [ -d "$dir" ]; then FNM_ROOT=$dir; break; fi
+  done
+fi
+FNM_NODE="$FNM_ROOT/aliases/default/bin"
 [ -d "$FNM_NODE" ] && export PATH="$PATH:$FNM_NODE"
 # Mesmo motivo: o Claude Code de uma rodada anterior fica em ~/.local/bin. No fim, para não passar na frente do sistema.
 [ -d "$HOME/.local/bin" ] && export PATH="$PATH:$HOME/.local/bin"
@@ -450,7 +458,7 @@ linger_falta() {
   ! loginctl show-user "${USER:-$(id -un)}" -p Linger 2>/dev/null | grep -qx 'Linger=yes'
 }
 
-# Cedo porque o 6/8 também precisa dela (o `tailscale serve` publica ESTA porta), não só o resumo.
+# Cedo porque o 5/7 também precisa dela (o `tailscale serve` publica ESTA porta), não só o resumo.
 PORTA_FIM=$(grep '^CP_PORT=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)
 PORTA_FIM=${PORTA_FIM:-8765}
 
@@ -463,7 +471,7 @@ if [ "$UPDATE" = 0 ] && [ "$CHECK" = 0 ]; then
   echo "  +--------------------------------------------------+"
 fi
 
-# ── 0/8 Antes de começar ─────────────────────────────────────────────────────
+# ── 0/7 Antes de começar ─────────────────────────────────────────────────────
 # As DUAS decisões que são da pessoa (token e "vou usar fora de casa?") vêm juntas, na frente:
 # depois disto o instalador segue sozinho, e o que restar de senha já foi anunciado aqui.
 # O --check não entra: ele não pode gravar nada no disco, token incluído.
@@ -490,7 +498,7 @@ token_proibido() {
   return 1
 }
 if [ "$UPDATE" = 0 ] && [ "$CHECK" = 0 ]; then
-say "0/8 Antes de começar"
+say "0/7 Antes de começar"
 echo "  No máximo duas perguntas agora, e depois o instalador segue sozinho até o fim."
 echo "  Ele pode pedir sua senha de administrador (pergunta antes, cada vez) para:"
 echo "  instalar o programa que mantém as sessões abertas (tmux), liberar a porta do"
@@ -640,7 +648,7 @@ precisa_home() { # precisa_home <rótulo> <cmd> <comando de instalação> <pra q
     com_vivo "$cmd" $PRAZO 900 bash -c "$instalacao" </dev/null || rc=$?
     # O instalador põe em ~/.local/bin (e o fnm em aliases/default/bin), fora do PATH DESTE shell:
     # sem terminal interativo o .bashrc que os acrescenta não carrega.
-    export PATH="$HOME/.local/bin:$HOME/.local/share/fnm:$FNM_NODE:$PATH"
+    export PATH="$HOME/.local/bin:$FNM_ROOT:$FNM_NODE:$PATH"
     hash -r 2>/dev/null || true
     if command -v "$cmd" >/dev/null; then ok "$rotulo instalado"; mark_item "$cmd" ok "$rotulo"; return 0; fi
   fi
@@ -689,10 +697,10 @@ precisa_root() { # precisa_root <rótulo> <cmd> <pacote> <pra quê>
   erro "$rotulo continua faltando"; mark_item "$cmd" falhou "$rotulo"; PENDENTE+=("$rotulo"); return 1
 }
 
-# ── 1/8 Dependências ─────────────────────────────────────────────────────────
+# ── 1/7 Dependências ─────────────────────────────────────────────────────────
 [ "$UPDATE" = 1 ] && say "Modo --update: só o que um git pull não atualiza sozinho" || true
 mark_step preparar fazendo
-say "1/8 Dependências"
+say "1/7 Dependências"
 # macOS: o tmux pronto do tmux/tmux-builds vai pro $HOME em segundos, sem sudo; o brew compila tudo
 # num Mac Intel. Download que falha ou binário que não roda (macOS antigo) deixa a vez para o brew.
 tmux_pronto_macos() {
@@ -735,7 +743,7 @@ if [ -z "$AGENTES" ] && [ "$AVANCADO" = 1 ] && [ "$TEM_TTY" = 1 ] && [ "$UPDATE"
     erro "não conheço algum desses — use: ${TODOS_AGENTES// /, }"
   done
 fi
-# Escolhidos que faltam e não são o Claude: o comando oficial deles roda no 2/8, com o backend
+# Escolhidos que faltam e não são o Claude: o comando oficial deles roda no 2/7, com o backend
 # pronto, pela mesma tabela do painel de Harnesses (harness_setup::commands).
 AGENTES_NOVOS=''
 if [ -n "$AGENTES" ]; then
@@ -747,7 +755,7 @@ if [ -n "$AGENTES" ]; then
     elif [ "$CHECK" = 1 ] || [ "$UPDATE" = 1 ]; then
       falta "$(nome_agente "$a") — agente escolhido"; mark_item "$a" fila "$(nome_agente "$a")"; PENDENTE+=("$(nome_agente "$a")")
     else
-      AGENTES_NOVOS="$AGENTES_NOVOS $a"; mark_item "$a" fila "$(nome_agente "$a")"; nota "$(nome_agente "$a"): instalado no passo 2/8"
+      AGENTES_NOVOS="$AGENTES_NOVOS $a"; mark_item "$a" fila "$(nome_agente "$a")"; nota "$(nome_agente "$a"): instalado no passo 2/7"
     fi
   done
 elif [ -n "$ACHADOS" ]; then
@@ -756,16 +764,15 @@ elif [ -n "$ACHADOS" ]; then
 else
   precisa_home "Claude Code" claude "$CLAUDE_INSTALL" 'nenhum agente de código encontrado; o Claude Code é o padrão' || true
 fi
-# No pacote a tela vem pronta; o Node segue servindo à statusline do Claude e ao hangar-preview.
-PRA_QUE_NODE='o frontend é Svelte'
-[ "$PACOTE" = 1 ] && PRA_QUE_NODE='statusline do Claude e hangar-preview'
-if [ "$FRONTEND" = 0 ]; then
+PRA_QUE_NODE='hangar-preview'
+if [ "$PEDE_NODE" = 0 ]; then
   ok "Node: dispensado (--no-frontend)"
-elif ! command -v npm >/dev/null; then
-  # O instalador do fnm para sem o unzip; curl ele já tem, porque chegou por curl.
+elif ! command -v node >/dev/null; then
+  # O instalador do fnm para sem o unzip; curl ele já tem, porque chegou por curl. O
+  # --force-install dispensa o Homebrew no Mac.
   precisa_root "unzip" unzip unzip 'o instalador do Node (fnm) descompacta com ele' || true
   precisa_home "Node 20+" node \
-    "curl -fsSL $CURL_PARADO https://fnm.vercel.app/install | bash"' && "$HOME/.local/share/fnm/fnm" install 22 && "$HOME/.local/share/fnm/fnm" default 22' \
+    "export FNM_DIR=$(printf %q "$FNM_ROOT"); curl -fsSL $CURL_PARADO https://fnm.vercel.app/install | bash"' -s -- --install-dir "$FNM_DIR" --force-install && "$FNM_DIR/fnm" install 22 && "$FNM_DIR/fnm" default 22' \
     "$PRA_QUE_NODE" || true
 elif ! node -e 'process.exit(parseInt(process.versions.node) >= 20 ? 0 : 1)' 2>/dev/null; then
   erro "Node 20+ é necessário (atual: $(node --version))"; mark_item node falhou "Node 20+"; PENDENTE+=("Node 20+")
@@ -777,7 +784,7 @@ if command -v git >/dev/null; then ok "git"; mark_item git ok git
 else falta "git ausente — o painel de git e o chip de branch ficam vazios"; mark_item git pendente git; fi
 
 # Tailscale entra aqui, junto das outras dependências: a decisão já foi tomada no passo 0, e o
-# 6/8 só publica. Falhar aqui não derruba a instalação — o app ainda funciona no Wi-Fi de casa.
+# 5/7 só publica. Falhar aqui não derruba a instalação — o app ainda funciona no Wi-Fi de casa.
 # `UPDATE = 0` nos dois: o --update é o hook do `git pull` e nada ali pode parar pedindo senha.
 # O app liga cada item à última etapa que começou: a Tailscale abre a dela e devolve a vez.
 [ -n "$TS_STATE" ] && mark_step tailscale fazendo
@@ -868,9 +875,9 @@ fi
 [ ${#PENDENTE[@]} -eq 0 ] || fail_with "$DEPS_ERROR" "faltam: ${PENDENTE[*]}"
 mark_step preparar ok
 
-# ── 2/8 Backend ──────────────────────────────────────────────────────────────
+# ── 2/7 Backend ──────────────────────────────────────────────────────────────
 mark_step instalar fazendo
-say "2/8 Backend"
+say "2/7 Backend"
 mark_item backend ok "servidor do Hangar"
 
 # ── Binários Rust (hangar-server e hangar-cano, release server-latest) ───────
@@ -882,7 +889,7 @@ else com_vivo rust $PRAZO 900 ./scripts/install-server-binaries.sh </dev/null ||
 case "$RUST_RC" in
   pacote) ok "hangar-server e hangar-cano: vieram no pacote"; mark_item rust ok "servidor rápido" ;;
   0) ok "hangar-server e hangar-cano em ~/.hangar/bin"; mark_item rust ok "servidor rápido" ;;
-  2) anota_problema "sem binários Rust para esta máquina — sem eles a tela web e o ditado não funcionam"; mark_item rust pendente "servidor rápido (não há para esta máquina)" ;;
+  2) anota_problema "sem binários Rust para esta máquina — sem eles o Hangar não sobe"; mark_item rust pendente "servidor rápido (não há para esta máquina)" ;;
   *) if prazo_estourou "$RUST_RC" 900; then
        anota_problema "binários Rust não baixaram (o download passou de 15 min e foi parado) — sem eles o Hangar não sobe (tente: ./scripts/install-server-binaries.sh)" download-parado
      else
@@ -890,15 +897,6 @@ case "$RUST_RC" in
      fi
      mark_item rust pendente "servidor rápido" ;;
 esac
-# Sem o par VAPID o push para o celular sai calado e o celular nem se inscreve. Depois dos
-# binários: no checkout novo o hangar-server só existe a partir daqui.
-if [ "$PACOTE" = 1 ]; then
-  "$SRV" vapid-setup \
-    || anota_problema "chaves do push para o celular não geradas — rode: ~/.hangar/current/bin/hangar-server vapid-setup" push
-else
-  server_or_warn "chaves do push" vapid-setup --root "$REPO" \
-    || anota_problema "chaves do push para o celular não geradas — rode: ./scripts/hangar-server-command vapid-setup --root \"$REPO\"" push
-fi
 
 for a in $AGENTES_NOVOS; do
   mark_item "$a" fazendo "$(nome_agente "$a")"
@@ -924,10 +922,10 @@ TEM_AGENTE=0
 for a in $TODOS_AGENTES; do command -v "$(programa_agente "$a")" >/dev/null && TEM_AGENTE=1; done
 [ "$TEM_AGENTE" = 1 ] || fail_with sem-agente "nenhum agente de código instalado — o Hangar precisa de pelo menos um (./install.sh --agentes=claude)"
 
-# ── 3/8 Token de acesso ──────────────────────────────────────────────────────
+# ── 3/7 Token de acesso ──────────────────────────────────────────────────────
 # O trabalho foi feito no passo 0: token e Tailscale são as DUAS decisões da pessoa, e elas
 # vêm antes de qualquer instalação — depois o instalador segue sozinho.
-say "3/8 Token de acesso"
+say "3/7 Token de acesso"
 # Confere o que o passo 0 gravou, em vez de anunciar sucesso de memória: sem TTY o passo 0 não
 # pergunta nada, e um `.env` sem token deixa o celular de fora sem ninguém ver.
 if grep -q '^CP_AUTH_TOKEN=.\+' "$ENV_FILE" 2>/dev/null \
@@ -940,99 +938,8 @@ else
   fail "o token não foi gravado em $ENV_FILE — sem ele o celular não entra"
 fi
 
-# ── 4/8 Frontend ─────────────────────────────────────────────────────────────
-# O CI compila o front a cada push na main e publica o resultado na release `dist-latest`. Baixar
-# de lá evita o passo mais lento e mais frágil da instalação (o `npm ci` + build local).
-DIST_URL=https://github.com/jeffer1312/hangar/releases/download/dist-latest
-# Cada desistência diz o MOTIVO: só o sucesso falava, então quem via o `npm ci` de um minuto e meio
-# rodando não tinha como saber se o download nem foi tentado, se o CI ainda não publicou aquele
-# commit, ou se foi a própria árvore que o desqualificou.
-baixar_dist() { # 0 = frontend/dist agora tem o build publicado pelo CI
-  command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 \
-    || { nota "dist do CI não usado: falta curl ou tar"; return 1; }
-  local sha_local sha_remoto tmp
-  sha_local=$(git rev-parse HEAD 2>/dev/null) \
-    || { nota "dist do CI não usado: sem git, não dá pra saber de que commit ele é"; return 1; }
-  # Árvore suja no front = quem está editando quer o SEU código na tela, não o do CI. `packages`
-  # junto porque metade das fontes da tela mora no `@hangar/core`: olhando só `frontend`, uma
-  # edição em api.ts/format.ts seria apagada por um dist do CI que não a contém.
-  [ -z "$(git status --porcelain -- frontend packages 2>/dev/null)" ] \
-    || { nota "dist do CI não usado: frontend/ ou packages/ tem mudança local — ele apagaria ela da tela"; return 1; }
-  sha_remoto=$(curl -fsSL --max-time 15 "$DIST_URL/frontend-dist.sha" 2>/dev/null) \
-    || { nota "dist do CI não usado: não consegui ler o frontend-dist.sha (rede ou release fora)"; return 1; }
-  # Commit diferente NÃO cancela mais o download: o dist mais recente do CI é melhor que um build
-  # local, que é o passo mais frágil da instalação. Só dizemos de que commit ele é.
-  [ "$sha_remoto" = "$sha_local" ] \
-    || nota "o dist do CI é do commit ${sha_remoto:0:8} e este checkout está em ${sha_local:0:8}"
-  tmp=$(mktemp -d "frontend/.dist-baixado.XXXXXX") \
-    || { nota "dist do CI não usado: não consegui criar a pasta temporária em frontend/ (permissão ou disco cheio)"; return 1; }
-  # Extrai ao LADO do dist e só então troca: um download interrompido no meio não pode deixar a
-  # máquina sem front nenhum — o build local depois nem roda, porque este caminho já disse "ok".
-  if curl -fsSL --max-time 180 "$DIST_URL/frontend-dist.tar.gz" 2>/dev/null | tar -xzf - -C "$tmp" \
-     && [ -f "$tmp/index.html" ]; then
-    rm -rf frontend/dist && mv "$tmp" frontend/dist && return 0
-  fi
-  rm -rf "$tmp"
-  nota "dist do CI não usado: o frontend-dist.tar.gz não baixou ou veio incompleto"
-  return 1
-}
-say "4/8 Frontend"
-if [ "$PACOTE" = 1 ]; then
-  # O install-package baixa a tela da chave do pacote (~/.hangar/ui/<dist_key>), e o backend a serve;
-  # a falha do download lá é só nota, então a prova é a pasta.
-  DIST_KEY=$(sed -n 's/.*"dist_key"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' manifest.json | head -1)
-  if grep -q '"web_ui"[[:space:]]*:[[:space:]]*false' "$HOME/.hangar/web-ui.json" 2>/dev/null; then
-    ok "tela web desligada nesta máquina (~/.hangar/web-ui.json)"
-  elif [ -n "$DIST_KEY" ] && [ -f "$HOME/.hangar/ui/$DIST_KEY/index.html" ]; then
-    ok "a tela vem pronta com o pacote (nada a compilar)"
-  else
-    anota_problema "a tela web do pacote não está em ~/.hangar/ui/${DIST_KEY:-<sem dist_key no manifest.json>} — use o app nativo, ou o Atualizar do app para baixá-la"
-  fi
-elif [ "$FRONTEND" = 0 ]; then
-  ok "pulado (--no-frontend)"
-  nota "UM frontend atende VÁRIOS backends: ele guarda a lista de servidores no próprio"
-  nota "navegador (chave cp_servers) e você adiciona cada máquina pelo menu de conta."
-  nota "Então dá pra ter o PWA numa VPS e só o backend em cada máquina de trabalho —"
-  nota "menos porta aberta e nenhum processo node de graça por aqui."
-  nota "Pra ligar este backend ao front que você já usa: abra o PWA, adicione o servidor"
-  nota "com a URL que o backend imprime no QR, e cole o token de $ENV_FILE."
-else
-# Só rebuilda se houver motivo: dist ausente, ou alguma fonte/lockfile mais novo que ele. Num
-# re-run logo após um `git pull` sem mudança de front, isso economiza o `npm ci` inteiro.
-# `packages/core/src` na lista porque a tela é buildada a partir das DUAS árvores: sem ele, um pull
-# que mexe só no `@hangar/core` responde "nada mudou" e serve o dist velho, calado.
-DIST=frontend/dist/index.html
-if [ -f "$DIST" ] && [ -z "$(find frontend/src packages/core/src package-lock.json \
-                              frontend/index.html \
-                              frontend/vite.config.* -newer "$DIST" -print -quit 2>/dev/null)" ]; then
-  ok "frontend já buildado e atualizado (nada mudou desde o último build)"
-elif baixar_dist; then
-  ok "dist baixado do CI (não precisou compilar aqui)"
-elif [ "$UPDATE" = 1 ]; then
-  # Atualização NUNCA compila o front. O build local é o passo mais frágil que existe aqui — na VM
-  # Windows ele nem roda, porque o `npm ci` de um lock feito no Linux não traz a dependência nativa
-  # do rollup e o build morre. Sem o dist do CI, a tela fica na versão anterior e o resto segue.
-  anota_problema "frontend não atualizado: o dist do CI não pôde ser baixado — a tela continua na versão anterior"
-else
-  # Só o modo interativo chega aqui (o --update parou no ramo acima), então o --silent é sempre bom:
-  # ele existe pra não poluir o terminal de quem instala.
-  QUIETO=--silent
-  # A flag vai ANTES do nome do script: no npm 11 `npm run build --silent` não é mais consumida
-  # pelo npm, ela é repassada ao script e chega no `vite build`, que morre com CACError.
-  # `npm ci` na RAIZ (`frontend` não tem lockfile próprio, e o `@hangar/core` só existe como link
-  # criado por instalação na raiz) e SELETIVO: o app nativo também é workspace — precisa ser, senão
-  # o EAS Build não detecta o monorepo —, e sem os dois `--workspace` isto baixaria o toolchain do
-  # React Native na máquina de quem só quer usar o Hangar. O build dele é no Expo.
-  build_front() { npm ci --workspace=@hangar/core --workspace=frontend $QUIETO && npm run $QUIETO build -w frontend; }
-  gira "npm ci + build do frontend" build_front \
-    && [ -f "$DIST" ] && ok "buildado em frontend/dist/" \
-    || fail "o build do frontend falhou — corrige o erro acima e re-roda (ele continua de onde parou)"
-fi
-fi
-[ "$FRONTEND" = 1 ] && mark_item frontend ok "tela do Hangar"
-
 # ── App nativo (desktop-native, release native-latest) ───────────────────────
-# É a única janela de desktop instalada. Falhar aqui não derruba a instalação: o Hangar segue no navegador.
+# É a única janela de desktop instalada. Falhar aqui não derruba a instalação: o servidor segue, e o app do celular entra nele.
 say "App nativo"
 # A libmpv do player de vídeo vem do gerenciador de pacotes, com root: pelo app_sudo, para o --app pedir a senha
 # na janela dele. Falhar só avisa: o vídeo abre no player do sistema. Depois disso o install-libmpv.sh só confere.
@@ -1067,7 +974,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 if [ -z "$NATIVO_APP" ]; then
   ./scripts/install-native.sh || true
-  falta "sem app nativo para esta máquina — use o Hangar pelo navegador"
+  falta "sem app nativo para esta máquina — use o app do celular ou o de outro computador"
 else
   NATIVO_RC=0
   com_vivo nativo $PRAZO 900 ./scripts/install-native.sh </dev/null || NATIVO_RC=$?
@@ -1083,21 +990,21 @@ else
     mark_item nativo ok "app do Hangar (versão anterior)"
     echo "##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes"
   elif prazo_estourou "$NATIVO_RC" 900; then
-    anota_problema "o app nativo não instalou (o download passou de 15 min e foi parado) — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)" download-parado
+    anota_problema "o app nativo não instalou (o download passou de 15 min e foi parado) — tente de novo: ./scripts/install-native.sh" download-parado
     mark_item nativo pendente "app do Hangar"
   else
-    anota_problema "o app nativo não instalou — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)"
+    anota_problema "o app nativo não instalou — tente de novo: ./scripts/install-native.sh"
     mark_item nativo pendente "app do Hangar"
   fi
 fi
 fi
 
-# ── 5/8 Wrappers do claude e do codex ────────────────────────────────────────
+# ── 4/7 Wrappers do claude e do codex ────────────────────────────────────────
 # Sem eles um `claude` que VOCÊ abre no terminal é invisível pro app: sem --session-id o backend
 # não sabe qual transcript é daquela sessão, e fora do tmux não há pane pra ler estado nem
 # receber input. Sessão criada PELO app funciona de qualquer jeito; isto é a outra direção.
 WRAP_N=${#PROBLEMAS[@]}
-say "5/8 Wrappers do claude e do codex"
+say "4/7 Wrappers do claude e do codex"
 # Já instalado -> nem pergunta. Re-rodar o install.sh depois de um `git pull` deve pegar só o
 # que falta, sem obrigar a responder S/n pro que já está de pé.
 # Já instalado -> RE-RODA sem perguntar, em vez de pular. "Instalado" não é "atualizado": os
@@ -1116,10 +1023,10 @@ else
 fi
 mark_item_since wrappers "$WRAP_N" "sessão aberta no terminal aparece no app"
 
-# ── 6/8 Acesso pelo celular ──────────────────────────────────────────────────
+# ── 5/7 Acesso pelo celular ──────────────────────────────────────────────────
 mark_step celular fazendo
 CEL_N=${#PROBLEMAS[@]}
-say "6/8 Acesso pelo celular"
+say "5/7 Acesso pelo celular"
 # Escutar em todas as interfaces é o que deixa os clientes usarem a rede local antes do Tailscale.
 # 0.0.0.0 e nunca 'auto': 'auto' tira o loopback, e o `tailscale serve` fala com localhost. Valor
 # escolhido à mão (um IP específico) fica; só o padrão só-local é trocado. Vale no --update.
@@ -1153,25 +1060,15 @@ porta_liberada() { # 0 = já tem regra pra esta porta
   return 1
 }
 if command -v ufw >/dev/null || command -v firewall-cmd >/dev/null; then
-  # A 5173 só entra quando ESTA máquina tem serviço de front (instalação antiga que ficou no
-  # `vite preview`). Sem ele quem serve a interface é o backend, na 8765, e abrir uma porta que
-  # ninguém escuta é furo aberto de graça. Mesma pergunta que o services-setup.sh faz depois.
-  PORTAS=(8765)
-  [ "$FRONTEND" = 1 ] && [ -f "$HOME/.config/systemd/user/hangar-frontend.service" ] && PORTAS+=(5173)
-  LISTA="${PORTAS[*]}"
-  FALTA=0
-  for p in "${PORTAS[@]}"; do porta_liberada "$p" || FALTA=1; done
-  if [ "$FALTA" = 0 ]; then
-    ok "porta(s) $LISTA já liberada(s) no firewall"
+  if porta_liberada 8765; then
+    ok "porta 8765 já liberada no firewall"
     mark_item firewall ok "porta do Wi-Fi liberada"
   else
     nota "Liberar precisa de senha de administrador. Por fora seria:"
-    for p in "${PORTAS[@]}"; do nota "    sudo ./scripts/lan-setup.sh $p"; done
-    if ask_senha "Liberar a(s) porta(s) $LISTA agora (vai pedir a senha)?"; then
-      OK_FW=1
-      for p in "${PORTAS[@]}"; do app_sudo "liberar a porta $p no firewall" ./scripts/lan-setup.sh "$p" || OK_FW=0; done
-      if [ "$OK_FW" = 1 ]; then ok "portas liberadas"; mark_item firewall ok "porta do Wi-Fi liberada"
-      else anota_problema "liberar portas no firewall falhou"; mark_item firewall pendente "porta do Wi-Fi liberada"; fi
+    nota "    sudo ./scripts/lan-setup.sh 8765"
+    if ask_senha "Liberar a porta 8765 agora (vai pedir a senha)?"; then
+      if app_sudo "liberar a porta 8765 no firewall" ./scripts/lan-setup.sh 8765; then ok "porta liberada"; mark_item firewall ok "porta do Wi-Fi liberada"
+      else anota_problema "liberar a porta no firewall falhou"; mark_item firewall pendente "porta do Wi-Fi liberada"; fi
     fi
   fi
 else
@@ -1266,22 +1163,21 @@ fi
 
 fi
 
-# ── 7/8 Rodar sozinho + sessões-irmãs ────────────────────────────────────────
+# ── 6/7 Rodar sozinho + sessões-irmãs ────────────────────────────────────────
 mark_step instalar fazendo
-say "7/8 Serviços e hangar-send"
+say "6/7 Serviços e hangar-send"
 # No --app ninguém vai subir o backend na mão: sem systemd de usuário o assistente não termina.
 if [ "$APP" = 1 ] && [ "$(uname -s)" != Darwin ] && ! systemctl --user show-environment >/dev/null 2>&1; then
   fail_with sem-systemd "sem systemd de usuário nesta máquina — o Hangar não tem como iniciar sozinho"
 fi
 SERV_N=${#PROBLEMAS[@]}
 run_services_setup() { # run_services_setup [quieto]: a falha e o prazo estourado viram pendência
-  local only='' rc=0
-  [ "$FRONTEND" = 0 ] && only=--backend-only
-  com_vivo servicos quiet_if "${1:-}" $PRAZO 900 ./scripts/services-setup.sh $only </dev/null || rc=$?
+  local rc=0
+  com_vivo servicos quiet_if "${1:-}" $PRAZO 900 ./scripts/services-setup.sh </dev/null || rc=$?
   if prazo_estourou "$rc" 900; then anota_problema "services-setup.sh passou de 15 min e foi parado"
   elif [ "$rc" != 0 ]; then anota_problema "services-setup.sh falhou (exit $rc)"; fi
 }
-# macOS: o serviço é um LaunchAgent (scripts/services-launchd.sh); o backend serve a interface.
+# macOS: o serviço é um LaunchAgent (scripts/services-launchd.sh).
 if [ "$(uname -s)" = Darwin ]; then
   if [ -f "$HOME/Library/LaunchAgents/br.dev.hangar.backend.plist" ]; then
     # O caminho do node fica cravado no PATH do plist: re-rodar o grava de novo, e o script só
@@ -1303,7 +1199,7 @@ if [ "$(uname -s)" = Darwin ]; then
     nota "pulado — rodando na mão, fechar o terminal derruba o backend"
   fi
 elif ! command -v systemctl >/dev/null; then
-  nota "serviços: sem systemd nesta máquina — rode backend e frontend na mão"
+  nota "serviços: sem systemd nesta máquina — rode o backend na mão"
 elif systemctl --user list-unit-files hangar-backend.service >/dev/null 2>&1 &&
      systemctl --user cat hangar-backend.service >/dev/null 2>&1; then
   # O caminho do node e o WorkingDirectory ficam CRAVADOS dentro da unit — git pull não os
@@ -1317,7 +1213,7 @@ elif systemctl --user list-unit-files hangar-backend.service >/dev/null 2>&1 &&
     || anota_problema "serviços atualizados mas o hangar-backend não está active"
 elif [ "$UPDATE" = 1 ]; then
   :   # não instala coisa nova num --update; isso é decisão, não atualização
-elif [ "$SERVICES" = 1 ] && ask "Rodar backend+frontend como serviços de usuário (sobrevivem a fechar o terminal)?"; then
+elif [ "$SERVICES" = 1 ] && ask "Rodar o Hangar como serviço de usuário (sobrevive a fechar o terminal)?"; then
   run_services_setup
   [ "$(systemctl --user is-active hangar-backend.service 2>/dev/null)" = active ] \
     || anota_problema "serviços instalados mas o hangar-backend não está active"
@@ -1405,7 +1301,9 @@ mark_item_since hangar-send "$SEND_N" "sessões conversam entre si"
 # Sessões sobrevivendo a reboot: TPM + resurrect + continuum + um timer systemd que salva.
 # Fica DEPOIS dos serviços de propósito — é o único passo aqui que clona repositório de
 # terceiro (os plugins do tmux), então merece pergunta própria mesmo com --yes já dito.
-if [ -d "$HOME/.tmux/plugins/tmux-resurrect" ]; then
+if [ "$(uname -s)" = Darwin ]; then
+  nota "persistência de sessões pulada: o salvamento dela usa o systemd, que só o Linux tem"
+elif [ -d "$HOME/.tmux/plugins/tmux-resurrect" ]; then
   ./scripts/tmux-persist-setup.sh >/dev/null && ok "persistência de sessões atualizada" || erro "persistência de sessões falhou ao atualizar"
 elif [ "$UPDATE" = 1 ]; then
   :   # não instala coisa nova num --update; isso é decisão, não atualização
@@ -1473,12 +1371,12 @@ else
   fi
 fi
 
-# ── 8/8 Checagem de fumaça ───────────────────────────────────────────────────
+# ── 7/7 Checagem de fumaça ───────────────────────────────────────────────────
 # Até aqui foi tudo instalação. Este passo separa "instalou" de "funciona": o hangar-server que
 # os atalhos e os hooks chamam precisa executar nesta máquina.
 mark_step instalar ok
 mark_step final fazendo
-say "8/8 Checagem de fumaça"
+say "7/7 Checagem de fumaça"
 server_or_warn "checagem do hangar-server" install-token >/dev/null \
   || fail "o hangar-server não executa nesta máquina — sem ele os atalhos e os hooks param"
 # Binário antigo sem o subcomando: a checagem não rodou, e o item fica pendente, nunca ok.
@@ -1546,7 +1444,7 @@ else
   say "Pronto"
 fi
 if [ "${ABRIR_NATIVO:-0}" = 1 ]; then
-  # O passo 7/8 acabou de reiniciar o backend; abrir antes da porta voltar mostra a tela de
+  # O passo 6/7 acabou de reiniciar o backend; abrir antes da porta voltar mostra a tela de
   # "não consegui carregar a interface" (medido: serviço active às :53, janela aberta no mesmo
   # segundo, porta ainda fechada). Espera até 20s; sem serviço a porta nunca abre e aí a janela
   # mesmo mostra o que falta.
@@ -1563,12 +1461,12 @@ if [ "${ABRIR_NATIVO:-0}" = 1 ]; then
   if kill -0 "$PID_NATIVO" 2>/dev/null || pgrep -x hangar-native >/dev/null 2>&1; then
     ok "janela do Hangar aberta"
   else
-    falta "o app Hangar fechou logo ao abrir — use o Hangar pelo navegador (endereço no resumo abaixo)"
+    falta "o app Hangar fechou logo ao abrir — abra de novo pelo lançador \"Hangar\" ou use o app do celular"
   fi
 fi
 URL_FIM=$(grep '^CP_PUBLIC_URL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)
 # O valor do token só aparece com terminal: sem TTY isto roda em provisionamento e o stdout
-# vira log — mesma regra do passo 3/8.
+# vira log — mesma regra do passo 3/7.
 TOKEN_FIM="(está em $ENV_FILE)"
 [ "$TEM_TTY" = 1 ] && TOKEN_REAL=$(grep '^CP_AUTH_TOKEN=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)
 echo
@@ -1581,7 +1479,16 @@ echo "   local   : http://127.0.0.1:$PORTA_FIM"
 if [ -n "$URL_FIM" ]; then echo "   celular : $URL_FIM"
 else echo "   celular : não publicado no Tailscale"; fi
 echo "  +---------------------------------------------------------------"
-[ -n "$URL_FIM" ] || URL_FIM="http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PORTA_FIM"
+if [ -z "$URL_FIM" ]; then
+  # O `-I` só existe no hostname do Debian: no Arch e no macOS ele falha, e o pipefail derrubaria o fim.
+  IP_FIM=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  [ -n "$IP_FIM" ] || IP_FIM=$(ip route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}' || true)
+  if [ -z "$IP_FIM" ] && [ "$(uname -s)" = Darwin ]; then
+    REDE_FIM=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}' || true)
+    IP_FIM=$(ipconfig getifaddr "${REDE_FIM:-en0}" 2>/dev/null || true)
+  fi
+  URL_FIM="http://${IP_FIM:-IP-DESTE-PC}:$PORTA_FIM"
+fi
 QR_MOSTRADO=0
 if [ "$TEM_TTY" = 1 ] && [ "$UPDATE" = 0 ]; then
   echo
@@ -1600,10 +1507,11 @@ PRIMEIRO_AGENTE=''
 for a in $TODOS_AGENTES; do p=$(programa_agente "$a"); command -v "$p" >/dev/null && { PRIMEIRO_AGENTE=$p; break; }; done
 echo "   1. No PC: abra um terminal, digite  ${PRIMEIRO_AGENTE:-claude}  e faça o login (só na primeira vez)."
 if [ "$QR_MOSTRADO" = 1 ]; then
-  echo "   2. No celular: leia o QR acima (ou abra $URL_FIM e digite o token)."
+  echo "   2. No celular: abra o app Hangar e leia o QR acima (ou digite $URL_FIM e o token)."
 else
-  echo "   2. No celular: abra $URL_FIM e digite o token."
+  echo "   2. No celular: abra o app Hangar e digite $URL_FIM e o token."
 fi
+echo "      O app: iPhone na App Store; Android em Configurações > Instalar no celular, no app do computador."
 ITEM=3
 [ "$QUER_TAILSCALE" = 1 ] && { echo "   $ITEM. No celular: instale o app Tailscale e entre com a MESMA conta do PC."; ITEM=$((ITEM + 1)); }
 if [ "$ACESSO" = connect ]; then

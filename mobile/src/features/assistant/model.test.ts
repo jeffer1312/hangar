@@ -1,6 +1,12 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import type { AssistantPending } from '@hangar/core';
-import { applyAssistantEvent, mergeAssistantPendings, ownerOpenCards, setAssistantCounts, useAssistantLive, useAssistantSnapshot } from './model';
+import { prefs } from '../../stores/prefs';
+import { applyAssistantEvent, mergeAssistantPendings, ownerUnseenCards, patchAssistantDraft, setAssistantCounts, useAssistantLive, useAssistantSnapshot } from './model';
+
+const phone = vi.hoisted(() => new Map<string, string>());
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
+  getString: (key: string) => phone.get(key), set: (key: string, value: string) => { phone.set(key, value); },
+}) }));
 
 beforeEach(() => useAssistantLive.setState({ byServer: {} }));
 
@@ -21,13 +27,24 @@ it('evento assistant guarda cartões, conta mudanças e ignora frame torto', () 
   expect(useAssistantLive.getState().byServer.casa?.reading).toBeNull();
 });
 
+it('o texto do campo volta com o app reaberto; sem ir ao disco, quem o escreveu fica sabendo', async () => {
+  const mentions = [{ token: '@site', target: 'maquina::site', name: 'site' }];
+  expect(patchAssistantDraft('casa', { text: 'fala ditada', mentions, sending: true })).toBe(true);
+  const write = vi.spyOn(prefs, 'set').mockImplementationOnce(() => { throw new Error('disco cheio'); });
+  expect(patchAssistantDraft('casa', { text: 'fala ditada e outra' })).toBe(false);
+  write.mockRestore();
+  vi.resetModules();
+  const reopened = await import('./model');
+  expect(reopened.assistantDraft('casa')).toEqual({ text: 'fala ditada', mentions, sending: false });
+});
+
 it('a contagem do botão é só a da dona, não a soma das máquinas', () => {
   applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 1 }));
   applyAssistantEvent('trabalho', JSON.stringify({ messages_changed: false, open_cards: 3 }));
   const { byServer } = useAssistantLive.getState();
-  expect(ownerOpenCards(byServer, 'casa')).toBe(1);
-  expect(ownerOpenCards(byServer, 'vps')).toBe(0);
-  expect(ownerOpenCards(byServer, null)).toBe(0);
+  expect(ownerUnseenCards(byServer, 'casa')).toBe(1);
+  expect(ownerUnseenCards(byServer, 'vps')).toBe(0);
+  expect(ownerUnseenCards(byServer, null)).toBe(0);
 });
 
 it('a leitura atrasada não desfaz a pendência gravada depois; a igual mantém o mesmo objeto', () => {

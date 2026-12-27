@@ -1,6 +1,5 @@
 // Contrato do Assistente: espelha `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
 import { apiFetchForServer, personMessageHeaders, postUpload, uploadUrlNativeAt } from './api';
-import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
 import type { WatchedContact } from './zap';
@@ -253,18 +252,6 @@ export interface AssistantStatus {
   /** Próxima rodada agendada (RFC 3339, UTC), calculada no fuso da máquina dona; `null` fora de `assistantActive` ou sem horário. */
   next_run_at: string | null;
   integrations: AssistantIntegration[];
-}
-/** Evento `assistant` do SSE da lista. */
-/** `pendings_rev` sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra. `reading`: o que a rodada
- * em curso lê agora, texto pronto do servidor ("Slack", "suas sessões"). */
-export interface AssistantListEvent {
-  messages_changed: boolean; open_cards: number;
-  /** Cartões e pendências abertos ainda não vistos desde a última abertura do Assistente; ausente em servidor anterior a `ASSISTANT_CARDS_INBOX_API`. */
-  unseen_cards?: number;
-  running: boolean; open_pendings?: number; pendings_rev?: number; reading?: string | null;
-  /** O que espera o dono: pendências abertas mais os cartões abertos que nenhuma delas cita; ausente em servidor anterior a
-   * `ASSISTANT_PENDING_INBOX_API`. */
-  inbox?: number;
 }
 
 const root = '/api/assistant';
@@ -559,13 +546,6 @@ export function assistantBetaMachine(found: AssistantDiscovery, activeId: string
     return null;
   }
   return target.status ? { server: target.server, status: target.status } : null;
-}
-
-/** "08:00, 14:00" → ["08:00","14:00"], sem repetidos e em ordem; qualquer horário inválido (ou nenhum) devolve null. */
-export function parseAssistantTimes(text: string): string[] | null {
-  const parts = text.split(/[,;\s]+/).filter(Boolean);
-  if (!parts.length || !parts.every(validDreamHour)) return null;
-  return [...new Set(parts)].sort();
 }
 
 /** Texto da mensagem partido nos links de cartão (`[título](assistant-card:id)`): o resto continua markdown. */

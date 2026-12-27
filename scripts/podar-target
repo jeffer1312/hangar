@@ -47,17 +47,18 @@ perfis() {
     return 0
 }
 
-# Nomes dos alvos e dos pacotes do workspace dono do target, como aparecem nos arquivos (- vira _).
+# Os nomes que o filtro jq $2 tira do workspace dono do target.
 membros() {
     local manifesto="$1/../Cargo.toml"
     [[ -f "$manifesto" ]] || { echo "podar-target: sem Cargo.toml ao lado de $1" >&2; return 1; }
     cargo metadata --no-deps --format-version 1 --manifest-path "$manifesto" |
-        jq -r '.packages[] | .name, .targets[].name' | sort -u
+        jq -r "$2" | tr -d '\r' | sort -u   # o jq do Windows fecha a linha com CRLF
 }
 
 podar_cache() {
-    local t="$1" p n d nomes
-    nomes="$(membros "$t")" || return 1
+    local t="$1" p n d packages targets
+    packages="$(membros "$t" '.packages[].name')" || return 1
+    targets="$(membros "$t" '.packages[].targets[].name')" || return 1
     rm -rf "$t"/flycheck*
     while IFS= read -r p; do
         rm -rf "$p/incremental" "$p/examples"
@@ -70,9 +71,12 @@ podar_cache() {
                 if [[ "${d##*/}" =~ ^"$n"-[0-9a-f]+$ ]]; then rm -rf "$d"; fi
             done
             rm -rf "$p/build/$n"
-            n="${n//-/_}"
-            rm -f "$p/deps/$n"-* "$p/deps/lib$n"-*
-        done <<< "$nomes"
+            rm -f "$p/deps/lib${n//-/_}"-*
+        done <<< "$packages"
+        # Alvo só nos executáveis: há teste daqui com o nome de crate de terceiros (`http`, `notify`, `windows`).
+        while IFS= read -r n; do
+            [[ -z "$n" ]] || rm -f "$p/deps/${n//-/_}"-*
+        done <<< "$targets"
     done < <(perfis "$t")
 }
 

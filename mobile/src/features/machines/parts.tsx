@@ -17,7 +17,7 @@ export function MachineSheet({ title, onClose, onCloseTap, children, open = true
   const insets = useSafeAreaInsets();
   return <Sheet open={open} sizes={['large']} scrollable onDismiss={onClose}>
     <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
         <MachineSheetHeading title={title} onClose={onCloseTap ?? onClose} />
         {children}
       </ScrollView>
@@ -33,14 +33,6 @@ export function MachineSheetHeading({ title, onClose }: { title: string; onClose
       <Icon name="X" size={21} color={c.muted} />
     </Pressable>
   </View>;
-}
-
-export function ConnectionDot({ label, loaded, error }: { label: string; loaded: boolean; error?: string | null }) {
-  const { theme } = useUnistyles();
-  const c = useSettingsColors();
-  const status = error ? error === 'offline' ? m.mobile_machines_offline() : error : loaded ? m.mobile_machines_connected() : '';
-  return <View accessible accessibilityLabel={status ? `${label}, ${status}` : label}
-    style={{ width: 8, height: 8, borderRadius: theme.base.radius.full, backgroundColor: error ? theme.tokens.status.error : loaded ? theme.tokens.status.success : c.faint }} />;
 }
 
 export function Field({ label, ...props }: TextInputProps & { label: string }) {

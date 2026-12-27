@@ -581,7 +581,6 @@ impl Render for Compare {
         let html_id = shot.as_ref().filter(|s| prints && s.html).map(|s| s.id.clone());
         let here = self.hangar.upgrade().is_some_and(|h| h.read(cx).visual_browser_here());
         let page_buttons = html_id.map(|id| {
-            #[allow(unused_mut)]
             let mut row = div().flex_shrink_0().flex().items_center().gap(px(6.));
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             {

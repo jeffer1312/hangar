@@ -83,7 +83,6 @@ export default function AskSheet() {
       mounted.current = false;
       chat.closeAsk();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat]);
 
   // resposta dada pelo terminal, /clear, ou sucesso -> store fecha e folha sai da pilha
@@ -136,7 +135,7 @@ export default function AskSheet() {
   }
 
   const handleSubmit = async (answers: AnswerItem[], displayed: AskQuestionPayload) => {
-    if (!hasAiConsent() && !(await ensureAiConsent())) return;
+    if (!hasAiConsent(askServer?.baseUrl) && !(await ensureAiConsent())) return;
     if (!current() || askKey(displayed) !== request.key || inFlight.current === request) return;
     const target = useServers.getState().servers.find((s) => s.id === serverId);
     if (!target) { setRouteError(m.chat_servidor_removido()); return; }

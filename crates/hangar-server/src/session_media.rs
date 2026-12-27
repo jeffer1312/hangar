@@ -1,7 +1,6 @@
 //! Leituras de mídia da sessão que o chat pede sob demanda: etapas ao vivo de uma ferramenta MCP
 //! (`tool-progress`) e a imagem colada no terminal, guardada em base64 no transcript.
 use std::{
-    io::{BufRead, BufReader},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -13,6 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
+use hangar_api::computer_use::{self, ComputerPhase};
 use serde_json::{Value, json};
 
 use crate::{
@@ -54,8 +54,9 @@ fn py_splitlines(text: &str) -> Vec<&str> {
 }
 
 /// As etapas gravadas: as últimas 200 linhas (contadas antes de descartar as inválidas), cada
-/// mensagem cortada em 500 caracteres. Linha que não é UTF-8 conta como uma linha inválida.
-pub fn parse_steps(bytes: &[u8]) -> Vec<Value> {
+/// mensagem cortada em 500 caracteres. Linha que não é UTF-8 conta como uma linha inválida. Etapa do Computer Use
+/// leva também a fase ou a ação e a idade; das fases ficam só a primeira linha, que marca o começo, e a última.
+pub fn parse_steps(bytes: &[u8], now: f64) -> Vec<Value> {
     let mut chunks: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
     if chunks.last().is_some_and(|c| c.is_empty()) {
         chunks.pop();
@@ -68,17 +69,48 @@ pub fn parse_steps(bytes: &[u8]) -> Vec<Value> {
             Err(_) => lines.push(None),
         }
     }
-    let skip = lines.len().saturating_sub(STEPS_KEPT);
-    lines[skip..]
-        .iter()
-        .flatten()
-        .filter_map(|line| {
-            let Ok(Value::Object(mut item)) = serde_json::from_str::<Value>(line) else { return None };
-            let Some(Value::String(message)) = item.remove("message") else { return None };
-            let message: String = message.chars().take(MESSAGE_CHARS).collect();
-            Some(json!({"t": item.remove("t").unwrap_or(Value::Null), "message": message}))
+    let last = lines.len().saturating_sub(1);
+    let mut acting: Option<String> = None;
+    let mut steps: Vec<Option<Value>> = lines.into_iter().enumerate()
+        .filter_map(|(i, line)| {
+            let Some((t, message)) = line.and_then(step_line) else { return Some(None) };
+            let phase = computer_use::phase(&message);
+            let action = computer_use::action(&message);
+            // Ação recusada volta igual depois de só reler a tela, uma vez por segundo enquanto a pessoa usa o computador.
+            // ponytail: o MCP não marca a retentativa, então a repetida de propósito por um roteiro gravado também conta uma
+            // vez só; quando ele marcar, a marca decide aqui.
+            if action.is_some() {
+                if acting.as_ref() == Some(&message) { return None; }
+                acting = Some(message.clone());
+            } else if phase != Some(ComputerPhase::Reading) {
+                acting = None;
+            }
+            if phase.is_some() && i != 0 && i != last { return None; }
+            let mut item = json!({"t": t, "message": message.chars().take(MESSAGE_CHARS).collect::<String>()});
+            if phase.is_some() || action.is_some() {
+                let (action, target) = action.unzip();
+                let age_s = t.as_f64().map(|t| (now - t).max(0.0));
+                item["age_s"] = json!(age_s);
+                if let Some(phase) = phase { item["phase"] = json!(phase); }
+                if let Some(action) = action { item["action"] = json!(action); }
+                if let Some(target) = target.flatten() { item["target"] = json!(target); }
+            }
+            Some(Some(item))
         })
-        .collect()
+        .collect();
+    let skip = steps.len().saturating_sub(STEPS_KEPT);
+    // O relógio dos apps conta da primeira linha: ela fica mesmo quando as etapas passam do teto.
+    let start = match steps.first_mut() {
+        Some(first) if skip > 0 && first.as_ref().is_some_and(|step| step.get("phase").is_some()) => first.take(),
+        _ => None,
+    };
+    start.into_iter().chain(steps.into_iter().skip(skip).flatten()).collect()
+}
+
+fn step_line(line: &str) -> Option<(Value, String)> {
+    let Ok(Value::Object(mut item)) = serde_json::from_str::<Value>(line) else { return None };
+    let Some(Value::String(message)) = item.remove("message") else { return None };
+    Some((item.remove("t").unwrap_or(Value::Null), message))
 }
 
 pub async fn tool_progress(
@@ -100,81 +132,13 @@ async fn serve_tool_progress(st: &AppState, name: &str, id: &str, headers: &Head
     }
     let file = st.hangar_dir.join("tool-progress").join(format!("{id}.jsonl"));
     match tokio::fs::read(&file).await {
-        Ok(bytes) => json_response(StatusCode::OK, Value::Array(parse_steps(&bytes))),
+        Ok(bytes) => json_response(StatusCode::OK, Value::Array(parse_steps(&bytes, hangar_core::clock::wall_now()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json_response(StatusCode::OK, json!([])),
         Err(_) => route_failed(st, headers, "rust.tool_progress_failed", name, "tool_progress_io", "as etapas da ferramenta não puderam ser lidas"),
     }
 }
 
-/// `base64.b64decode` sem `validate`: ignora o que não é do alfabeto; `=` só vale depois do último
-/// caractere de dado, e falta de preenchimento é erro.
-pub fn py_b64decode(text: &str) -> Option<Vec<u8>> {
-    use base64::Engine;
-    let mut data = Vec::with_capacity(text.len());
-    let mut pads = 0;
-    for b in text.bytes() {
-        if b == b'=' {
-            pads += 1;
-        } else if b.is_ascii_alphanumeric() || b == b'+' || b == b'/' {
-            data.push(b);
-            pads = 0;
-        }
-    }
-    let ok = match data.len() % 4 {
-        0 => true,
-        2 => pads >= 2,
-        3 => pads >= 1,
-        _ => false,
-    };
-    ok.then(|| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&data).ok()).flatten()
-}
-
-/// Só imagem raster passa: SVG executa script e o resto não é imagem.
-pub(crate) fn served_media(media: Option<&str>) -> &'static str {
-    match media.map(str::to_ascii_lowercase).as_deref() {
-        None => "image/png",
-        Some("image/png") => "image/png",
-        Some("image/jpeg") => "image/jpeg",
-        Some("image/gif") => "image/gif",
-        Some("image/webp") => "image/webp",
-        Some(_) => "application/octet-stream",
-    }
-}
-
-/// A `idx`-ésima imagem base64 de topo da mensagem `uuid`: a primeira linha com esse uuid decide.
-pub fn find_image(jsonl: &Path, uuid: &str, idx: i64) -> std::io::Result<Option<(Vec<u8>, &'static str)>> {
-    let file = match std::fs::File::open(jsonl) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let needle = memchr::memmem::Finder::new(uuid.as_bytes());
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(None);
-        }
-        // Só a linha que contém o uuid vira JSON: decodificar todas custava segundos por imagem.
-        if needle.find(&line).is_none() {
-            continue;
-        }
-        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line)) else { continue };
-        if obj.get("uuid").and_then(Value::as_str) != Some(uuid) {
-            continue;
-        }
-        let Some(content) = obj.get("message").and_then(|m| m.get("content")).and_then(Value::as_array) else {
-            return Ok(None);
-        };
-        let images: Vec<&Value> = content.iter().filter(|it| it.get("type").and_then(Value::as_str) == Some("image")).collect();
-        let Some(image) = usize::try_from(idx).ok().and_then(|i| images.get(i)) else { return Ok(None) };
-        let source = image.get("source");
-        let Some(data) = source.and_then(|s| s.get("data")).and_then(Value::as_str) else { return Ok(None) };
-        let media = served_media(source.and_then(|s| s.get("media_type")).and_then(Value::as_str));
-        return Ok(py_b64decode(data).map(|raw| (raw, media)));
-    }
-}
+pub use hangar_transcript::images::{find_image, py_b64decode, served_media};
 
 fn int_parsing(input: &str) -> Response {
     json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": [{"type": "int_parsing", "loc": ["path", "idx"],
@@ -497,37 +461,6 @@ async fn serve_bash_output(st: &AppState, name: &str, req: Request) -> Response 
         Ok(Err(code)) => list_unavailable(st, "rust.bash_output_failed", name, code, "pastas das contas indisponíveis"),
         Err(_) => route_failed(st, &headers, "rust.bash_output_failed", name, "bash_output_panic", "a leitura da saída caiu no servidor"),
     }
-}
-
-/// Anexos, `/transcribe`, saída de ferramenta e imagem do transcript (fora a da conversa transferida).
-pub fn is_media(method: &axum::http::Method, path: &str) -> bool {
-    use axum::http::Method;
-    let Some((_, tail)) = path.strip_prefix("/api/sessions/").and_then(|p| p.split_once('/')) else { return false };
-    crate::uploads::http::matches(method, path)
-        || (*method == Method::POST && matches!(tail, "bash-output" | "transcribe"))
-        || (*method == Method::GET && (tail.starts_with("tool-progress/") || tail.starts_with("transcript-image/")))
-}
-
-/// Rotas de mídia da sessão que chegam pelas portas do Python (Connect, convidado com login), já
-/// autenticadas lá. `guest` diz se quem pediu é convidado.
-pub async fn serve_forwarded(st: &Arc<AppState>, path: &str, req: Request, guest: bool) -> Option<Response> {
-    let decode = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8().ok().map(|s| s.into_owned());
-    let (name, tail) = path.strip_prefix("/api/sessions/")?.split_once('/')?;
-    let name = decode(name)?;
-    let method = req.method().clone();
-    let get = method == axum::http::Method::GET;
-    let parts: Vec<&str> = tail.split('/').collect();
-    Some(match (parts.as_slice(), method == axum::http::Method::POST) {
-        (["tool-progress", id], false) if get => serve_tool_progress(st, &name, &decode(id)?, req.headers()).await,
-        (["transcript-image", uuid, idx], false) if get => {
-            let uuid = decode(uuid)?;
-            serve_transcript_image(st, &name, uuid, &decode(idx)?, req.headers()).await
-        }
-        (["bash-output"], true) => serve_bash_output(st, &name, req).await,
-        (["transcribe"], true) => crate::uploads::transcribe::serve(st, &name, req, guest).await,
-        _ if crate::uploads::http::matches(&method, path) => crate::uploads::http::public(st.clone(), req).await,
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

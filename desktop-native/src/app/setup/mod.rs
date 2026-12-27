@@ -1,8 +1,9 @@
 //! Assistente de instalação (spec `2026-10-06-instalador-grafico-design.md`): a entrada que acha o Hangar deste computador e
-//! as cinco etapas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
+//! as etapas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
 //! de endereço + token.
 use super::*;
 
+mod account_step;
 pub(crate) mod agent;
 mod app_copy;
 mod askpass;
@@ -10,6 +11,7 @@ mod codes;
 mod entry;
 mod failure;
 mod flow;
+mod folders_step;
 mod local;
 mod marks;
 mod phone;
@@ -20,8 +22,10 @@ pub(crate) mod run;
 mod screens;
 pub(crate) mod system;
 mod tail;
+mod welcome;
 mod wizard;
 
+pub(super) use welcome::Door;
 pub(super) use wizard::SetupWizard;
 pub(crate) use app_copy::target as installed_app_target;
 pub(crate) use report::{Secrets, scrub};

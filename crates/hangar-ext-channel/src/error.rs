@@ -17,16 +17,4 @@ pub enum ChannelError {
     /// JSON inválido em um quadro recebido.
     #[error("quadro JSON inválido no canal IPC: {0}")]
     InvalidFrame(#[from] serde_json::Error),
-
-    /// Conexão encerrada pelo par antes de completar o quadro ou o handshake.
-    #[error("conexão IPC encerrada")]
-    Closed,
-
-    /// Token recusado durante o `register`.
-    #[error("token de autenticação recusado no canal IPC")]
-    AuthRejected,
-
-    /// Handshake inválido (primeira mensagem não é `register`, versão incompatível ou campos obrigatórios vazios).
-    #[error("handshake inválido no canal IPC: {0}")]
-    InvalidHandshake(String),
 }

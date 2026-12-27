@@ -45,12 +45,6 @@ impl AdminError {
     pub fn code(&self) -> &'static str { self.kind.as_str() }
 }
 
-impl std::fmt::Display for AdminError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}: {}", self.code(), self.message) }
-}
-
-impl std::error::Error for AdminError {}
-
 /// Falha de uma leitura pelo host: o conector não pode ser usado, ou respondeu com erro.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallError {
@@ -81,9 +75,3 @@ impl CallError {
 
 impl From<AdminError> for CallError { fn from(error: AdminError) -> Self { CallError::Admin(error) } }
 impl From<ConnectorError> for CallError { fn from(error: ConnectorError) -> Self { CallError::Connector(error) } }
-
-impl std::fmt::Display for CallError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}: {}", self.code(), self.message()) }
-}
-
-impl std::error::Error for CallError {}

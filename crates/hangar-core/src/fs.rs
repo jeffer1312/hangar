@@ -10,9 +10,44 @@ pub struct QueueRefusal(pub &'static str);
 impl std::fmt::Display for QueueRefusal { fn fmt(&self, f:&mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) } }
 impl std::error::Error for QueueRefusal {}
 
+/// `realpath` quando o arquivo existe; senão o próprio caminho.
+pub fn real_text(path: &str) -> String {
+    std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Os dois caminhos levam ao mesmo arquivo existente (links e grafias resolvidos).
 pub fn same_file(left: &Path, right: &Path) -> bool {
     matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
+}
+
+/// Os dois arquivos têm o mesmo conteúdo, lido em pedaços até a primeira diferença.
+pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    use io::Read;
+    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (Vec::with_capacity(1 << 16), Vec::with_capacity(1 << 16));
+    loop {
+        x.clear();
+        y.clear();
+        (&mut a).take(1 << 16).read_to_end(&mut x)?;
+        (&mut b).take(1 << 16).read_to_end(&mut y)?;
+        if x != y {
+            return Ok(false);
+        }
+        if x.is_empty() {
+            return Ok(true);
+        }
+    }
+}
+
+/// Disco e `/proc` sem prender a thread que atende o relógio e a rede, quando o runtime tem várias.
+pub fn off_runtime<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
 }
 
 pub fn invalid(message: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, QueueRefusal(message)) }
@@ -80,6 +115,13 @@ fn held(error: &io::Error) -> bool {
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_inner(path,bytes, |_| Ok(()))
+}
+/// `atomic_write` que mantém o modo do arquivo de antes.
+pub fn write_preserving(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mode = fs::metadata(path).ok().map(|m| m.permissions());
+    atomic_write(path, bytes)?;
+    if let Some(mode) = mode { fs::set_permissions(path, mode)?; }
+    Ok(())
 }
 #[cfg(any(test, feature = "test-support"))]
 pub fn atomic_write_inspected(path:&Path,bytes:&[u8],before:impl FnOnce(&File)->io::Result<()>)->io::Result<()> {atomic_write_inner(path,bytes,before)}
@@ -262,4 +304,19 @@ pub fn lock_file_with_parent(path: &Path) -> io::Result<File> {
     let file = std::fs::OpenOptions::new().read(true).append(true).create(true).open(path)?;
     file.lock()?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_work_leaves_the_runtime_answering() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        let (release, released) = std::sync::mpsc::channel();
+        let answered = runtime.block_on(runtime.spawn(async move {
+            // Na única thread do runtime, esta tarefa só roda se o trabalho demorado a soltar.
+            tokio::spawn(async move { release.send(()).unwrap() });
+            super::off_runtime(|| released.recv_timeout(std::time::Duration::from_secs(30)))
+        }));
+        assert_eq!(answered.unwrap(), Ok(()));
+    }
 }

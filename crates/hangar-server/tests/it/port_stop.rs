@@ -1,17 +1,13 @@
 //! Parar o servidor de uma porta (`POST /api/sessions/{name}/ports/{port}/stop`) pelo listener de
 //! verdade: porta que não é da sessão, processo protegido, credencial e a porta do convidado sem a rota.
-use crate::fake::{OWNER, client, config, spawn_fake};
+use crate::fake::{AliveLife, OWNER, client, config, share_state, spawn_fake};
 use crate::list_support;
 
-use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use hangar_server::routes::{AppState, guest_router};
-use hangar_server::share::ShareState;
 use hangar_server::share::gate::GuestConn;
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::Real;
@@ -69,30 +65,12 @@ async fn a_wrong_token_is_401() {
     assert_eq!(status, 401);
 }
 
-/// Toda sessão é viva, com a chave `L-<nome>`.
-struct Alive;
-
-impl LifeProbe for Alive {
-    fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> { Box::pin(async { None }) }
-    fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> { Box::pin(async { Some(true) }) }
-    fn sidecar(&self, name: &str) -> Option<(String, bool)> { Some((format!("L-{name}"), false)) }
-    fn sidecar_exists(&self, _name: &str) -> bool { false }
-}
-
 /// A 8766 não tem a rota: o convite da própria sessão não chega ao handler.
 #[tokio::test(flavor = "multi_thread")]
 async fn guest_port_has_no_stop() {
     let dir = tempfile::tempdir().unwrap();
-    let facts = Arc::new(LifeFacts::default());
-    facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
-    let share = Arc::new(ShareState { access_requests: Default::default(),
-        store: ShareStore::open(dir.path().join("shares.json"), Arc::new(|| 100.0)),
-        pairs: PairStore::open(dir.path().join("external_pairs.json")),
-        lives: Lives::new(Arc::new(Alive), facts),
-        tailscale: Arc::new(Real),
-        tunnel: Default::default(),
-        connect: None,
-    });
+    let share = share_state(ShareStore::open(dir.path().join("shares.json"), Arc::new(|| 100.0)),
+        PairStore::open(dir.path().join("external_pairs.json")), Arc::new(AliveLife), Arc::new(Real));
     let invite = share.store.create_redeemed("s0", Some("k:L-s0".into()), Kind::Share).unwrap().1;
     let (python, _) = spawn_fake().await;
     let mut state = AppState::new(config("127.0.0.1"));

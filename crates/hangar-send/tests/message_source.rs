@@ -67,6 +67,24 @@ fn message_source_cli_uses_caller_not_text_for_direct_group_and_child() {
 }
 
 #[test]
+fn only_a_declared_notice_carries_the_header() {
+    let server = FakeServer::start(vec![eligible(), Route::new("POST", "/api/sessions/", 200, r#"{"ok":true,"held":true,"notice":true}"#)]);
+    let home = Home::new(server.port, "");
+    for (args, header) in [
+        (&["--notice", "outra", "mesclei"][..], Some("1")),
+        (&["--tmux", "--notice", "outra", "mesclei"], Some("1")),
+        (&["outra", "--notice", "mesclei"], None),
+        (&["outra", "mesclei"], None),
+    ] {
+        let done = home.run(args, SESSION, &plain_host());
+        assert_eq!(done.code, 0, "{}", done.stderr);
+        let request = server.requests().pop().unwrap();
+        assert_eq!(request.header("x-hangar-notice"), header, "{args:?}");
+        assert!(request.path.ends_with("/outra/input"));
+    }
+}
+
+#[test]
 fn message_source_cli_forwards_only_classification_to_a_peer() {
     let local = FakeServer::start(vec![eligible(), Route::new("GET", "/api/external-pairs", 200, "[]")]);
     let remote = FakeServer::start(vec![Route::new("POST", "/api/sessions", 200, r#"{"name":"outra"}"#)]);

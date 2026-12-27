@@ -23,7 +23,7 @@ pub(in crate::app) const CODEX_PERMISSIONS: [&str; 3] = ["Ask for approval", "Ap
 const OPENCODE_PERMISSIONS: [&str; 4] = ["manual", "acceptEdits", "plan", "bypassPermissions"];
 
 /// O nome do modo como o seletor da conversa mostra; o do Codex já vem escrito, e o vazio é o padrão da conta (no OpenCode,
-/// que não tem conta, as regras dele).
+/// quando o servidor não diz o modo, as regras dele).
 fn permission_label(mode: &str, provider: &str) -> String {
     if mode.is_empty() { tr(if provider == "opencode" { "create_permission_default_opencode" } else { "create_permission_default" }) }
     else if provider == "kimi" { tr(&format!("kimi_mode_{mode}")) }
@@ -94,7 +94,7 @@ async fn spread_one(api: Api, write: SpreadWrite) -> Result<bool, Failure> {
                 if !has_engine(&engines, &engine) || account.is_some_and(|a| !has_engine_account(&engines, &engine, a)) { return Ok(false); }
             }
             let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            api.save_session_default(&scope, value.clone(), false).await?;
+            api.save_session_default(&scope, value.clone()).await?;
             if let Some((model, effort, permission)) = value.filter(|_| mirror) {
                 api.server_send(reqwest::Method::POST, &["claude", "defaults"],
                     Some(json!({"model": model, "effort": effort, "permission": permission})), 10).await?;
@@ -118,6 +118,10 @@ pub(in crate::app) struct ModelOption {
     #[serde(default, rename = "supports_fast")] fast: bool,
     /// Motor no proxy: o servidor já conferiu a conta fixa (Pro ou Pro Max) e a regra do proxy.
     #[serde(default, rename = "supports_ultrafast")] ultrafast: bool,
+    /// Só o OpenCode manda: o nome do provedor do modelo e se ele é de graça.
+    provider_name: Option<String>,
+    #[serde(default)] free: bool,
+    offer: Option<hangar_api::agent_models::ModelOffer>,
 }
 
 impl ModelOption {
@@ -131,9 +135,26 @@ impl ModelOption {
     pub(in crate::app) fn label(&self) -> String { self.name.clone().unwrap_or_else(|| self.id.clone()) }
     fn hint(&self) -> String {
         let context = self.context.clone().or_else(|| self.context_length.map(|n| format!("{}K", (n / 1000.).round())));
-        [self.name.as_ref().filter(|n| **n != self.id).map(|_| self.id.clone()), self.provider.clone(), context,
+        [self.name.as_ref().filter(|n| **n != self.id).map(|_| self.id.clone()), self.provider.clone(), self.provider_name.clone(), context,
             (self.vision.or(self.images) == Some(true)).then(|| "👁".to_owned())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
+    fn origin(&self) -> controls::picker::Origin { controls::picker::Origin::of(&self.id, self.provider_name.as_deref().unwrap_or_default(), self.free) }
+}
+
+/// A chave de favorito de um modelo do OpenCode, a mesma do seletor da conversa.
+fn opencode_key(model: &ModelOption) -> String { format!("opencode:{}", model.value()) }
+
+/// Os blocos do menu do OpenCode: os favoritos (`None`), na ordem em que foram marcados, e um por provedor, onde o favorito
+/// também continua. Na busca ficam só os provedores.
+fn opencode_blocks<'a>(catalog: &'a [ModelOption], favorites: &[String], query: &str) -> Vec<(Option<String>, Vec<&'a ModelOption>)> {
+    let found: Vec<&ModelOption> = catalog.iter().filter(|m| m.id != "default" && wanted(query, &m.label(), &m.hint())).collect();
+    let starred: Vec<&ModelOption> = if query.is_empty() {
+        favorites.iter().filter_map(|key| found.iter().copied().find(|m| opencode_key(m) == *key)).collect()
+    } else { Vec::new() };
+    let mut blocks = Vec::new();
+    if !starred.is_empty() { blocks.push((None, starred)); }
+    blocks.extend(controls::picker::by_provider(found, |m| m.origin().name).into_iter().map(|(title, list)| (Some(title), list)));
+    blocks
 }
 
 pub(super) struct Catalog { models: Vec<ModelOption>, reduced: bool }
@@ -282,10 +303,15 @@ impl QuotaLine {
         if self.state != "lida" { return None; }
         self.windows().find(|(w, _)| w.label == "7d").map(|(w, pct)| if w.reset_ts.is_some_and(|r| r <= now) { (0., None) } else { (pct, w.reset_ts) })
     }
-    /// "5h 42% · 7d 18%", vazio sem leitura (`resumoCota`).
-    fn summary(&self) -> String {
+    /// "5h 42% · 7d 18%, renova em 5 dias", vazio sem leitura (`resumoCota`). Os dias saem só na semana, com `now`.
+    fn summary(&self, now: Option<f64>) -> String {
         if self.state != "lida" { return String::new(); }
-        self.windows().map(|(w, p)| format!("{} {}%", w.label, p.round())).collect::<Vec<_>>().join(" · ")
+        self.windows().map(|(w, p)| {
+            let usage = format!("{} {}%", w.label, p.round());
+            let Some(now) = now.filter(|now| w.label == "7d" && w.reset_ts.is_some_and(|r| r.is_finite() && r > *now)) else { return usage };
+            let days = super::super::accounts::reset_days_text(w.reset_ts, now);
+            format!("{usage}, {}", tr_shared("ctx_renova_em", &[("tempo", &days)]))
+        }).collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -468,7 +494,7 @@ impl NewSession {
         self.engine_account = selected;
         let choices: Vec<ModelChoice> = self.proxy_accounts().unwrap_or_default().iter().filter(|a| eligible_engine_account(a)).map(|a| ModelChoice {
             id: a.account.clone(), label: if a.label.is_empty() { a.email.clone() } else { a.label.clone() },
-            hint: [Some(a.email.clone()), self.quota_of(&a.credential_id).map(QuotaLine::summary)]
+            hint: [Some(a.email.clone()), self.quota_of(&a.credential_id).map(|q| q.summary(None))]
                 .into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
         }).collect();
         let at = choices.iter().position(|a| a.id == self.engine_account);
@@ -507,12 +533,10 @@ impl NewSession {
         if self.provider == "antigravity" { query.push(("conta".into(), self.agy_route().to_owned())); }
         // A primeira leitura do OpenCode sobe o serviço dele antes de listar.
         let seconds = if self.provider == "opencode" { 60 } else { 30 };
-        let default_key = self.default_key();
         let scope = self.default_scope();
         self.request(cx, move |api, send| Box::pin(async move {
-            let legacy = tokio::task::spawn_blocking(move || crate::appearance::harness_default(&default_key)).await.unwrap_or_default();
             let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let (saved, account_mode) = match api.read_session_default_and_mode(&scope, legacy).await {
+            let (saved, account_mode) = match api.read_session_default_and_mode(&scope).await {
                 Ok((saved, mode)) => (Ok(saved), mode),
                 Err(error) => (Err(error), Default::default()),
             };
@@ -526,11 +550,6 @@ impl NewSession {
     }
 
     /// A conta do proxy também separa o padrão: seu catálogo pode ser diferente.
-    fn default_key(&self) -> String {
-        let key = format!("{}:{}:{}", self.link.api.identity(), self.provider, if self.provider == "claude" { self.engine.as_str() } else { "" });
-        if self.proxy_accounts().is_some() { format!("{key}:account:{}", self.engine_account) } else { key }
-    }
-
     fn default_scope(&self) -> Vec<(&'static str, String)> {
         let mut query = vec![("provider", self.provider.to_owned())];
         if self.provider == "claude" && !self.engine.is_empty() {
@@ -567,7 +586,7 @@ impl NewSession {
                 }
                 this.request(cx, move |api, send| Box::pin(async move {
                     let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                    let result = api.save_session_default(&scope, value.clone(), false).await;
+                    let result = api.save_session_default(&scope, value.clone()).await;
                     let saved = result.is_ok();
                     send(CreateReply::HarnessDefaultSaved(save_seq, scope_seq, result)).await;
                     if let Some((model, effort, permission)) = value.filter(|_| saved && mirror) {
@@ -871,10 +890,10 @@ impl NewSession {
         self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.wish = None; this.effort = id; }, window, cx));
     }
 
-    /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
+    /// O nome do modo no seletor. O "padrão" do Antigravity e do OpenCode diz o modo que o servidor vai usar.
     pub(super) fn permission_shown(&self, mode: &str) -> String {
         let account = if self.headless_on() && !self.headless_inherited() { &self.account_mode.headless } else { &self.account_mode.terminal };
-        match account.as_deref().filter(|_| mode.is_empty() && self.provider == "antigravity") {
+        match account.as_deref().filter(|_| mode.is_empty() && matches!(self.provider, "antigravity" | "opencode")) {
             Some(account) => tr("create_permission_default_as").replace("{mode}", &permission_label(account, self.provider)),
             None => permission_label(mode, self.provider),
         }
@@ -899,10 +918,10 @@ impl NewSession {
         self.permission_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["permission_mode"]); (this.permission, this.permission_touched) = (id, true); }, window, cx));
     }
 
-    /// A conta Claude com a cota de cada uma na dica ("atual · 5h 42% · 7d 18%").
-    /// A dica da conta Claude: "atual · 5h 42% · 7d 18%".
+    /// A dica da conta Claude: "atual · 5h 42% · 7d 18%, renova em 5 dias".
     pub(super) fn config_hint(&self, c: &ConfigDir) -> String {
-        let quota = self.quota_of(&format!("claude:{}", c.path)).map(QuotaLine::summary).unwrap_or_default();
+        let now = chrono::Local::now().timestamp() as f64;
+        let quota = self.quota_of(&format!("claude:{}", c.path)).map(|q| q.summary(Some(now))).unwrap_or_default();
         [c.active.then(|| tr("create_current")), Some(quota).filter(|q| !q.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
@@ -941,11 +960,97 @@ impl NewSession {
             .when(!self.effort.is_empty(), |el| el.child(muted(format!("{}: {}", tr("create_effort"), self.effort))))
     }
 
+    /// A busca vai abrir num menu ou trocar de agente: o campo diz o que acha, e os favoritos são os de agora.
+    pub(super) fn prepare_menu_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opencode = self.menu.get() == Some(Menu::Model) && self.provider == "opencode";
+        if opencode {
+            self.favorites = controls::picker::read_favorites();
+            self.offers = controls::offers::State::opened(&self.model);
+        }
+        let hint = if opencode { controls::picker::search_label("opencode") } else { tr("ctl_search") };
+        self.menu_query.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+    }
+
+    /// Linha de modelo do menu; `slot` separa a mesma linha mostrada nos favoritos e no provedor dela.
+    fn model_row(&self, slot: &str, glyph: &str, id: String, name: AnyElement, end: Option<AnyElement>, cx: &mut Context<Self>) -> Button {
+        // Só o `[1m]` casa com um id diferente do escolhido: procurar no catálogo em toda linha pesaria numa lista longa.
+        let on = self.model == id || self.model.ends_with("[1m]")
+            && matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model).is_some_and(|m| m.value() == id);
+        controls::picker::row_view(SharedString::from(format!("new-chat-model-{slot}{id}")), glyph, name, on, false, end, None)
+            .disabled(self.creating || (self.proxy_accounts().is_some() && !self.engine_ready()))
+            .on_click(cx.listener(move |this, _, window, cx| this.choose_model(&id, window, cx)))
+    }
+
+    /// O menu fica aberto: o raciocínio, ao lado, costuma ser a escolha seguinte.
+    fn choose_model(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_choice_touched = true;
+        self.wish = None;
+        self.model = chosen_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model, id);
+        if !self.fast_available() { self.service_tier = None; }
+        if !self.levels().contains(&self.effort) { self.effort.clear(); }
+        self.build_effort_pick(window, cx);
+        cx.notify();
+    }
+
+    /// As ofertas do catálogo do OpenCode; `None` com servidor antigo, que não as manda.
+    fn offered(&self) -> Option<Vec<controls::offers::Offered>> {
+        if self.provider != "opencode" { return None; }
+        let models: Option<Vec<_>> = self.catalog().iter().filter(|m| m.id != "default")
+            .map(|m| Some(controls::offers::Offered { id: m.value(), label: m.label(), offer: m.offer.clone()? })).collect();
+        models.filter(|list| !list.is_empty())
+    }
+
+    fn offer_step(&mut self, step: controls::offers::Step, cx: &mut Context<Self>) {
+        self.offers.apply(step, &self.link.runtime);
+        cx.notify();
+    }
+
+    /// Linha da lista agrupada do OpenCode, a mesma do seletor da conversa.
+    fn offer_row(&self, found: &[controls::offers::Offered], row: controls::offers::Row, cx: &mut Context<Self>) -> AnyElement {
+        use crate::app::controls::{offers::{self, favorite_key, Row}, picker};
+        let nested = row.nested();
+        if let (Some(step), Some(button)) = (row.step(), offers::step_row("new-chat", &row, false)) {
+            return offers::nested_row(button.on_click(cx.listener(move |this, _, _, cx| this.offer_step(step.clone(), cx))), nested).into_any_element();
+        }
+        let Row::Model { label, routes, all, .. } = row else { return div().into_any_element() };
+        let shown = &found[routes.iter().copied().find(|&n| found[n].id == self.model).unwrap_or(routes[0])];
+        let (favorite, keys) = offers::star_keys(all.iter().map(|&n| favorite_key(&found[n].id)), favorite_key(&shown.id), self.favorites.as_deref().unwrap_or_default());
+        let slot = if nested { "nested-" } else { "" };
+        let group = SharedString::from(format!("new-chat-star-{slot}{}", shown.id));
+        let star = div().when(!favorite, |el| el.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+            .child(picker::star_button(&format!("{slot}{}", favorite_key(&shown.id)), favorite).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                for key in &keys { this.favorites = picker::toggle_star(key.clone(), &this.link.runtime); }
+                cx.notify();
+            })));
+        let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(label).into_any_element();
+        let row = self.model_row(slot, "", shown.id.clone(), name, Some(offers::model_end(&shown.offer, false, star.into_any_element())), cx);
+        offers::nested_row(row, nested).group(group).into_any_element()
+    }
+
+    /// Linha de modelo do OpenCode: nos favoritos ela diz o provedor, que no bloco dele já é o título.
+    fn opencode_row(&self, model: &ModelOption, in_favorites: bool, name: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        use crate::app::controls::picker;
+        let (id, origin, key) = (model.value(), model.origin(), opencode_key(model));
+        let favorite = self.favorites.as_ref().is_some_and(|list| list.contains(&key));
+        let slot = if in_favorites { "favorite-" } else { "" };
+        let group = SharedString::from(format!("new-chat-star-{slot}{id}"));
+        let star = div().when(!favorite, |el| el.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+            .child(picker::star_button(&key, favorite).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.favorites = picker::toggle_star(key.clone(), &this.link.runtime);
+                cx.notify();
+            })));
+        let end = picker::row_end(in_favorites.then_some(origin.name), star.into_any_element());
+        div().flex_none().group(group).child(self.model_row(slot, "", id, picker::with_free(name, origin.free), Some(end), cx)).into_any_element()
+    }
+
     /// O menu da pílula de modelo, no mesmo desenho do seletor da conversa: os agentes no trilho, a busca e a lista no
     /// meio, o raciocínio ao lado e, embaixo, a velocidade e a permissão; o padrão do servidor fecha o menu.
     pub(super) fn render_model_menu(&self, cx: &mut Context<Self>) -> Div {
-        use crate::app::controls::picker;
+        use crate::app::controls::{offers, picker};
         let query = self.menu_filter(cx);
+        let found = self.offered();
         // Lista de permissões que deixou de existir (o modo trocou na releitura): volta aos modelos.
         let access_open = self.access_open && self.permissions().is_some();
         let rail = (!self.is_transfer()).then(|| picker::rail_view(PROVIDERS.iter().map(|&p| {
@@ -978,6 +1083,27 @@ impl NewSession {
             _ if self.models.loading || self.models.value.is_none() => popup::skeleton("new-chat-models", 5).into_any_element(),
             Some(Err(error)) => Self::menu_failure("new-chat-models-error", format!("{}: {error}", tr("create_models_failed")),
                 |this, window, cx| this.load_models(window, cx), cx),
+            _ if self.provider == "opencode" => {
+                let default = tr("create_default");
+                let mut rows = Vec::new();
+                if wanted(&query, &default, "") {
+                    rows.push(self.model_row("", "", String::new(), name("", default, String::new()), None, cx).into_any_element());
+                }
+                if let Some(found) = &found {
+                    let starred = offers::starred(self.favorites.as_deref().unwrap_or_default());
+                    for offers::Line { title, row } in offers::lines(found, &self.offers, true, &query, &starred, 0) {
+                        rows.extend(title.map(|block| picker::group_title(offers::block_title(block)).into_any_element()));
+                        rows.push(self.offer_row(found, row, cx));
+                    }
+                } else { for (title, models) in opencode_blocks(self.catalog(), self.favorites.as_deref().unwrap_or_default(), &query) {
+                    let in_favorites = title.is_none();
+                    rows.push(picker::group_title(title.unwrap_or_else(|| tr("picker_favorites"))).into_any_element());
+                    for model in models {
+                        rows.push(self.opencode_row(model, in_favorites, name(&model.value(), model.label(), model.hint()), cx));
+                    }
+                } }
+                Self::menu_list("new-chat-model-list", rows)
+            }
             _ => {
                 let provider = self.provider;
                 let rows = std::iter::once((String::new(), tr("create_default"), String::new()))
@@ -985,20 +1111,8 @@ impl NewSession {
                     .filter(|(id, _, _)| !(self.is_transfer() && provider == "claude" && id.is_empty()))
                     .filter(|(_, label, hint)| wanted(&query, label, hint))
                     .map(|(id, label, hint)| {
-                        let on = self.model == id || matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model)
-                            .is_some_and(|m| m.value() == id);
-                        picker::row_view(SharedString::from(format!("new-chat-model-{id}")), provider, name(&id, label, hint), on, false, None, None)
-                            .disabled(self.creating || (self.proxy_accounts().is_some() && !self.engine_ready()))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                // O menu fica aberto: o raciocínio, ao lado, costuma ser a escolha seguinte.
-                                this.model_choice_touched = true;
-                                this.wish = None; this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
-                                if !this.fast_available() { this.service_tier = None; }
-                                if !this.levels().contains(&this.effort) { this.effort.clear(); }
-                                this.build_effort_pick(window, cx);
-                                cx.notify();
-                            }))
-                            .into_any_element()
+                        let name = name(&id, label, hint);
+                        self.model_row("", provider, id, name, None, cx).into_any_element()
                     }).collect();
                 Self::menu_list("new-chat-model-list", rows)
             }
@@ -1014,7 +1128,18 @@ impl NewSession {
                     .into_any_element()
             }).collect()
         };
-        let reasoning = picker::reasoning_view(model_label, efforts);
+        let routes: Vec<&offers::Offered> = found.iter().flat_map(|found| offers::routes(found, &self.model).into_iter().map(|n| &found[n])).collect();
+        let priced = routes.iter().any(|route| offers::priced(&route.offer));
+        let names = offers::route_names(&routes.iter().map(|route| (route.id.as_str(), &route.offer)).collect::<Vec<_>>());
+        let routes = routes.into_iter().zip(names).map(|(route, name)| {
+            let id = route.id.clone();
+            offers::route_row("new-chat", &route.id, name, &route.offer, route.id == self.model).disabled(self.creating)
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_model(&id, window, cx))).into_any_element()
+        }).collect();
+        let reasoning = picker::side_view(model_label, routes, priced, efforts);
+        let filters = found.as_ref().filter(|_| !access_open).map(|found| offers::filters_view(offers::filters(found, &self.offers).into_iter().map(|filter| {
+            offers::filter_button("new-chat", &filter, cx).on_click(cx.listener(move |this, _, _, cx| this.offer_step(offers::Step::Filter(filter.id.clone()), cx)))
+        }).collect()));
         let engine = (self.compact && self.provider == "claude").then(|| {
             let body = if self.engines.loading { popup::skeleton("new-chat-engines", 1).into_any_element() }
                 else if let Some(Err(error)) = &self.engines.value {
@@ -1028,10 +1153,10 @@ impl NewSession {
         });
         // Busca do seletor da conversa: sem caixa, com um traço fino na cor de destaque.
         let search = div().mx(px(4.)).mb(px(6.)).border_b_1().border_color(theme::accent())
-            .child(Input::new(&self.menu_query).appearance(false).h(px(40.)).text_size(px(16.)).aria_label(tr("picker_search"))
+            .child(Input::new(&self.menu_query).appearance(false).h(px(40.)).text_size(px(16.)).aria_label(picker::search_label(self.provider))
                 .prefix(chrome::small_icon(IconName::Search, 16., theme::faint())));
         let center = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).px(px(4.)).children(engine)
-            .when(!access_open, |el| el.child(search)).child(list);
+            .when(!access_open, |el| el.child(search)).children(filters).child(list);
         let access = self.permissions().map(|_| {
             let shown = self.permission_shown(&self.permission);
             Button::new("new-chat-access").ghost().small().selected(access_open).disabled(self.creating)
@@ -1642,7 +1767,7 @@ impl NewSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModelOption, QuotaLine, exhausted, quota_switch, until};
+    use super::{ModelOption, QuotaLine, exhausted, quota_switch, tr, tr_shared, until};
 
     #[test]
     fn transfer_models_resolve_a_concrete_default_without_replacing_an_explicit_choice() {
@@ -1865,10 +1990,41 @@ mod tests {
         assert_eq!(until(Some(50.), 100.), "");
         let q: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/x", "estado": "lida",
             "janelas": [{"rotulo": "5h", "pct": 42.4}, {"rotulo": "7d", "pct": 18.0}, {"rotulo": "x", "pct": null}]})).unwrap();
-        assert_eq!(q.summary(), "5h 42% · 7d 18%");
+        assert_eq!(q.summary(Some(1000.)), "5h 42% · 7d 18%");
+        let summary = |reset: f64| serde_json::from_value::<QuotaLine>(serde_json::json!({"id": "claude:/x", "estado": "lida",
+            "janelas": [{"rotulo": "5h", "pct": 3.0, "reset_ts": 9000.0}, {"rotulo": "7d", "pct": 2.0, "reset_ts": reset}]})).unwrap().summary(Some(1000.));
+        let week = |key: &str, n: &str| format!("5h 3% · 7d 2%, {}",
+            tr_shared("ctx_renova_em", &[("tempo", &tr(key).replace("{n}", n))]));
+        assert_eq!(summary(1000. + 5.5 * 86_400.), week("accounts_summary_days", "5"));
+        assert_eq!(summary(1000. + 86_400.), week("accounts_reset_one_day", ""));
+        assert_eq!(summary(1000. + 3600.), week("accounts_reset_less_day", ""));
+        assert_eq!(summary(900.), "5h 3% · 7d 2%", "janela que já virou não mostra dias");
         let m: ModelOption = serde_json::from_value(serde_json::json!({"id": "k3", "name": "Kimi K3", "provider": "kimi-coding",
             "context_length": 256000, "images": true})).unwrap();
         assert_eq!((m.value(), m.hint()), ("kimi-coding/k3".to_owned(), "k3 · kimi-coding · 256K · 👁".to_owned()));
+    }
+
+    #[test]
+    fn opencode_menu_puts_favorites_first_and_searches_by_provider() {
+        let models: Vec<ModelOption> = serde_json::from_value(serde_json::json!([
+            {"id": "go/qwen", "name": "Qwen", "provider_name": "OpenCode Go", "free": false},
+            {"id": "kimi/k3", "name": "K3", "provider_name": "Kimi For Coding"},
+            {"id": "go/step", "name": "Step", "provider_name": "OpenCode Go", "free": true},
+            {"id": "antigo/m1", "name": "M1"},
+        ])).unwrap();
+        let shown = |favorites: &[&str], query: &str| {
+            let favorites: Vec<String> = favorites.iter().map(|f| (*f).to_owned()).collect();
+            super::opencode_blocks(&models, &favorites, query).into_iter()
+                .map(|(title, list)| (title.unwrap_or_else(|| "favoritos".into()), list.iter().map(|m| m.label()).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>()
+        };
+        let pairs = |list: &[(&str, &str)]| list.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect::<Vec<_>>();
+        let providers = [("OpenCode Go", "Qwen Step"), ("Kimi For Coding", "K3"), ("antigo", "M1")];
+        assert_eq!(shown(&[], ""), pairs(&providers));
+        let mut starred = vec![("favoritos", "K3 Qwen")];
+        starred.extend(providers);
+        assert_eq!(shown(&["opencode:kimi/k3", "codex:gpt", "opencode:go/qwen"], ""), pairs(&starred));
+        assert_eq!(shown(&["opencode:kimi/k3"], "for coding"), pairs(&[("Kimi For Coding", "K3")]), "na busca o bloco dos favoritos some");
+        assert!(models[2].origin().free && !models[1].origin().free);
     }
 
     #[test]

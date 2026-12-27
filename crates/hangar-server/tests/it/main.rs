@@ -74,7 +74,14 @@ mod mods_terminal_routes;
 mod mods_terminal_state;
 mod mods_tree;
 mod plugin_loopback;
-mod remote_browser;
+/// Só o apoio: os testes do navegador remoto rodam no `it_surface`.
+#[allow(dead_code)]
+mod remote_browser {
+    pub(crate) mod support;
+    mod transport_cases;
+    mod transport_gaps_cases;
+    mod url_cases;
+}
 mod runtime_boot;
 mod runtime_cano;
 #[cfg(target_os = "linux")]
@@ -83,7 +90,6 @@ mod runtime_claude_reopen;
 mod runtime_claude_terminal;
 #[cfg(unix)]
 mod runtime_codex_watch;
-mod runtime_contract;
 mod runtime_diagnostics;
 mod runtime_gateway;
 mod runtime_ingress;
@@ -92,7 +98,6 @@ mod runtime_open;
 mod runtime_process;
 mod runtime_protocol;
 mod runtime_queue;
-mod runtime_quota;
 mod runtime_recovery;
 mod runtime_side_events;
 mod scheduled_tasks;

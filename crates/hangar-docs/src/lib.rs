@@ -6,7 +6,7 @@ mod manual;
 mod news;
 
 pub use manual::{manual, slug};
-pub use news::{date_from_id, has_more, history, history_item, news_item, summary};
+pub use news::{date_from_id, has_more, history, news_item, summary};
 
 use std::collections::HashMap;
 use std::io;

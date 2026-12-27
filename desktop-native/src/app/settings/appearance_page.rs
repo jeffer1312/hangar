@@ -761,8 +761,7 @@ impl Hangar {
             .child(self.section(SECTIONS[4], IconName::BookOpen, (!live).then(|| tr("settings_reading_desc")), None, reading_body, cx))
             .child(self.section(SECTIONS[5], IconName::Type, None, None, text_body, cx))
             .child(self.section(SECTIONS[6], IconName::MessageSquare, None, None, conversation_body, cx))
-            .child(self.section(SECTIONS[7], IconName::PanelLeft, None, None, sidebar_body, cx))
-            .child(div().mt(px(14.)).text_size(px(12.5)).text_color(theme::faint()).child(tr("settings_web_only")));
+            .child(self.section(SECTIONS[7], IconName::PanelLeft, None, None, sidebar_body, cx));
         SettingsPage::new(header, body)
     }
 }

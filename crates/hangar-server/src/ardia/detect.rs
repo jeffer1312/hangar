@@ -45,24 +45,17 @@ pub struct Detection {
     pub state: InstallState,
     pub cli_path: Option<PathBuf>,
     pub skill_installed: bool,
-    pub bundled_cli_dir: Option<PathBuf>,
     pub platform_supported: bool,
 }
 
 pub fn detect(home: &Path, hangar_dir: &Path) -> Detection {
-    detect_with_path(home, hangar_dir, std::env::var_os("PATH").as_deref())
-}
-
-pub fn detect_with_path(home: &Path, hangar_dir: &Path, path_env: Option<&OsStr>) -> Detection {
     let state = detect_browser(home, hangar_dir);
-    let bundled_cli_dir = state.path().and_then(find_bundled_cli_dir);
-    let cli_path = find_cli(home, path_env);
+    let cli_path = find_cli(home, std::env::var_os("PATH").as_deref());
     let skill_installed = has_skill(home);
     Detection {
         state,
         cli_path,
         skill_installed,
-        bundled_cli_dir,
         platform_supported: platform_supported(),
     }
 }
@@ -255,60 +248,6 @@ pub fn has_skill(home: &Path) -> bool {
     .any(|p| p.is_file())
 }
 
-/// Garante que o Antigravity também enxergue a skill `ardia` instalada pelo CLI do Ardia em `~/.claude/skills/ardia`,
-/// sem jamais sobrescrever uma pasta real criada pela pessoa.
-pub fn sync_agent_skills(home: &Path) {
-    let source = home.join(".claude/skills/ardia");
-    if !source.join("SKILL.md").is_file() {
-        return;
-    }
-    let agy = hangar_antigravity::Account::default();
-    let agy_root = agy.data_dir(home);
-    if !agy_root.is_dir() {
-        return;
-    }
-    let target = agy_root.join("skills/ardia");
-    match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            if fs::read_link(&target).is_ok_and(|link| link == source) {
-                return;
-            }
-            // Só refaz link quebrado; link da pessoa para outra pasta fica intacto.
-            if target.try_exists().unwrap_or(true) {
-                return;
-            }
-            #[cfg(windows)]
-            let removed = if meta.is_dir() { fs::remove_dir(&target) } else { fs::remove_file(&target) };
-            #[cfg(not(windows))]
-            let removed = fs::remove_file(&target);
-            if let Err(error) = removed {
-                tracing::warn!(%error, path = %target.display(), "ardia: não consegui remover link quebrado da skill");
-                return;
-            }
-        }
-        Ok(_) => return,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(%error, path = %target.display(), "ardia: erro ao inspecionar pasta de skill do Antigravity");
-            return;
-        }
-    }
-    if let Some(parent) = target.parent() {
-        if let Err(error) = fs::create_dir_all(parent) {
-            tracing::warn!(%error, path = %parent.display(), "ardia: não consegui criar pasta de skills do Antigravity");
-            return;
-        }
-    }
-    #[cfg(unix)]
-    if let Err(error) = std::os::unix::fs::symlink(&source, &target) {
-        tracing::warn!(%error, "ardia: não consegui ligar a skill para o Antigravity");
-    }
-    #[cfg(windows)]
-    if let Err(error) = std::os::windows::fs::symlink_dir(&source, &target) {
-        tracing::warn!(%error, "ardia: não consegui ligar a skill para o Antigravity");
-    }
-}
-
 fn is_executable(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else { return false };
     if !meta.is_file() {
@@ -377,33 +316,5 @@ mod tests {
             detect_browser_linux(&home, &hangar, &[&sys]),
             InstallState::Managed { path: managed, version: Some("0.2.53".into()) }
         );
-    }
-
-    #[test]
-    fn sync_agent_skills_links_to_antigravity_without_overwriting_user_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        fs::create_dir_all(home.join(".claude/skills/ardia")).unwrap();
-        fs::write(home.join(".claude/skills/ardia/SKILL.md"), "# Ardia\n").unwrap();
-        fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
-
-        sync_agent_skills(home);
-        let agy_skill = home.join(".gemini/antigravity-cli/skills/ardia");
-        // No Windows sem Developer Mode, `symlink_dir` falha com permissão e o código só loga.
-        #[cfg(windows)]
-        if !agy_skill.exists() {
-            return;
-        }
-        assert!(agy_skill.join("SKILL.md").is_file());
-
-        // Se a pessoa tiver uma pasta própria, nunca sobrescreve.
-        #[cfg(windows)]
-        fs::remove_dir(&agy_skill).unwrap();
-        #[cfg(not(windows))]
-        fs::remove_file(&agy_skill).unwrap();
-        fs::create_dir_all(&agy_skill).unwrap();
-        fs::write(agy_skill.join("SKILL.md"), "# Minha skill\n").unwrap();
-        sync_agent_skills(home);
-        assert_eq!(fs::read_to_string(agy_skill.join("SKILL.md")).unwrap(), "# Minha skill\n");
     }
 }

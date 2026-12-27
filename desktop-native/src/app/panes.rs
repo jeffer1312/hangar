@@ -2,7 +2,7 @@
 // redesenha as outras. O estado continua no `Hangar`; cada view só guarda o desenho dela entre quadros.
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 use gpui_kit::{prelude::FluentBuilder, *};
-use super::Hangar;
+use super::{Hangar, central_parts::{ComposerGlow, GlowLook, TunnelLogo, TunnelLook}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Area { Nav, Conversation, Bottom, Side, Top, Dictation }
@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -159,7 +159,7 @@ impl Hangar {
                 side.unwrap_or_else(|| div().into_any_element())
             }
             Area::Top => self.render_topbar(self.panes.top_beside.get(), window, cx),
-            Area::Dictation => self.render_dictation_pill(),
+            Area::Dictation => self.render_dictation_pill(cx),
         }
     }
 
@@ -284,11 +284,15 @@ pub(super) fn cached_selectable(view: AnyView, style: StyleRefinement) -> AnyEle
 const ELAPSED_WIDTH: f32 = 52.;
 
 impl Hangar {
+    /// A lista em que os lugares de `area` ficam: os da conversa ao lado são do painel que a desenha.
+    fn mark_area(&self, area: Area) -> Area { if self.side_in_place() { Area::Side } else { area } }
+
     /// Todo lugar das áreas nasce aqui: a conversa ao lado é desenhada pelo painel, e os dela são dele, com chave própria,
     /// senão apagariam os da conversa principal.
     fn place(&self, area: Area, key: impl Into<SharedString>, draw: Floating) -> AnyElement {
         let key = key.into();
-        let (area, key) = if self.side_in_place() { (Area::Side, SharedString::from(format!("beside-{key}"))) } else { (area, key) };
+        let key = if self.side_in_place() { SharedString::from(format!("beside-{key}")) } else { key };
+        let area = self.mark_area(area);
         mark_place(self.panes.marks.clone(), area, key, draw).into_any_element()
     }
 
@@ -296,6 +300,11 @@ impl Hangar {
     /// caixa gravou, pelo `working_mark_float` da mesma área.
     pub(super) fn working_mark_slot(&self, area: Area, key: impl Into<SharedString>, size: f32, color: Hsla) -> AnyElement {
         div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::Mark(color))).into_any_element()
+    }
+
+    /// O anel que gira no passo de agora do Computer Use, pintado fora da view guardada como a marca.
+    pub(super) fn spin_ring_slot(&self, area: Area, key: impl Into<SharedString>, size: f32, color: Hsla) -> AnyElement {
+        div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::SpinRing(color))).into_any_element()
     }
 
     /// O avatar da sessão: trabalhando ou com subagente rodando, ele é pintado fora da view guardada (a animação não
@@ -363,10 +372,20 @@ impl Hangar {
         self.place(area, key, Floating::SlideBar(color))
     }
 
+    /// O logo do túnel da Central, pintado fora da view guardada: a tela inteira não se refaz a cada passo dele.
+    pub(super) fn tunnel_slot(&self, key: impl Into<SharedString>, width: f32, height: f32, look: TunnelLook) -> AnyElement {
+        div().w(px(width)).h(px(height)).flex_shrink_0().child(self.place(Area::Bottom, key, Floating::Tunnel(look))).into_any_element()
+    }
+
+    /// Os pontinhos em volta do campo da Central; o lugar é a caixa do campo, e o desenho passa dela na folga dele.
+    pub(super) fn glow_slot(&self, key: impl Into<SharedString>, look: GlowLook) -> AnyElement {
+        div().absolute().inset_0().child(self.place(Area::Bottom, key, Floating::Glow(look))).into_any_element()
+    }
+
     /// As marcas são pintadas depois da área inteira: o que a área abre por cima do conteúdo põe isto como primeiro
     /// filho, ou elas aparecem sobre ele. Recorta as já gravadas; as de dentro de quem cobre vêm depois e ficam inteiras.
     pub(super) fn mark_cover(&self, area: Area) -> impl IntoElement + use<> {
-        let places = self.panes.marks.clone();
+        let (places, area) = (self.panes.marks.clone(), self.mark_area(area));
         canvas(move |cover, _, _| places.borrow_mut().retain_mut(|place| {
             if place.area != area { return true; }
             let clip = uncovered(place.at, place.clip, cover);
@@ -463,7 +482,7 @@ impl Element for FloatingMark {
             // parado na linha: entrar com o fade apagaria o logo.
             let t = if self.reduce_motion || !matches!(place.draw, Floating::Mark(_) | Floating::SlideBar(_)) { 1. }
                 else { crate::motion::ease_out((place.born.elapsed().as_secs_f32() / self.fade.as_secs_f32()).min(1.)) };
-            let width = f32::from(place.at.size.width);
+            let (width, height) = (f32::from(place.at.size.width), f32::from(place.at.size.height));
             let inner = match place.draw {
                 Floating::Mark(color) => super::chrome::WorkingMark::new(place.key.clone(), width, color).into_any_element(),
                 Floating::Avatar(look) => super::chrome::LiveAvatar::new(place.key.clone(), look, width).into_any_element(),
@@ -473,6 +492,9 @@ impl Element for FloatingMark {
                 Floating::OrbLabel(activity, text, style) => super::working_orb::OrbLabel::new(place.key.clone(), activity, text, style).into_any_element(),
                 Floating::BrainPulse(icon_size) => super::chrome::BrainPulse::new(place.key.clone(), icon_size).into_any_element(),
                 Floating::SlideBar(color) => super::chrome::SlideBar::new(place.key.clone(), color).into_any_element(),
+                Floating::SpinRing(color) => super::chrome::SpinRing::new(place.key.clone(), width, color).into_any_element(),
+                Floating::Tunnel(look) => TunnelLogo::new(place.key.clone(), width, height, look).into_any_element(),
+                Floating::Glow(look) => ComposerGlow::new(place.key.clone(), look).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {
@@ -495,7 +517,96 @@ impl Element for FloatingMark {
 mod tests {
     use super::{uncovered, Area, AreaSet};
     use core::prelude::v1::test;
+    use gpui::{Context, Entity, IntoElement, Render, StyleRefinement, TestAppContext, Window, deferred, div, prelude::*};
     use gpui_kit::{point, px, Bounds, Pixels};
+
+    struct Leaf { renders: usize }
+
+    impl Render for Leaf {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            div().size_full().child("leaf")
+        }
+    }
+
+    struct Popover { leaf: Entity<Leaf> }
+
+    impl Render for Popover {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(deferred(div().absolute().top_0().left_0().size(px(40.))
+                .child(self.leaf.clone().cached(StyleRefinement::default().size_full()))))
+        }
+    }
+
+    struct Root { popover: Entity<Popover>, lines: usize }
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+                .children((0..self.lines).map(|n| div().child(format!("line {n}"))))
+                .child(div().absolute().top_0().left_0().size(px(100.))
+                    .child(self.popover.clone().cached(StyleRefinement::default().size_full())))
+        }
+    }
+
+    struct Slots { places: super::MarkPlaces, renders: usize }
+
+    impl Render for Slots {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            let look = super::TunnelLook { color: gpui::red(), speed: 1., pulse: 0.1, paused: false };
+            div().size_full().child(super::mark_place(self.places.clone(), Area::Bottom, "logo".into(), super::Floating::Tunnel(look)))
+        }
+    }
+
+    struct Stage { slots: Entity<Slots>, renders: usize }
+
+    impl Render for Stage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            let places = self.slots.read(cx).places.clone();
+            div().size_full()
+                .child(div().absolute().top_0().left_0().size(px(100.)).child(self.slots.clone().cached(StyleRefinement::default().size_full())))
+                .child(super::float_marks(places, Area::Bottom, std::time::Duration::from_millis(1), false))
+        }
+    }
+
+    #[gpui::test]
+    fn a_floating_logo_animates_without_redrawing_its_area(cx: &mut TestAppContext) {
+        let (stage, cx) = cx.add_window_view(|_, cx| Stage { slots: cx.new(|_| Slots { places: Default::default(), renders: 0 }), renders: 0 });
+        cx.run_until_parked();
+        let slots = stage.read_with(cx, |stage, _| stage.slots.clone());
+        let (frames, area) = (stage.read_with(cx, |stage, _| stage.renders), slots.read_with(cx, |slots, _| slots.renders));
+        for _ in 0..5 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(40));
+            cx.run_until_parked();
+        }
+        assert!(stage.read_with(cx, |stage, _| stage.renders) > frames, "o logo anda");
+        assert_eq!(slots.read_with(cx, |slots, _| slots.renders), area, "a área em cache não redesenha");
+    }
+
+    #[gpui::test]
+    fn a_cached_view_in_a_popover_redraws_after_its_area_was_reused(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let leaf = cx.new(|_| Leaf { renders: 0 });
+            Root { popover: cx.new(|_| Popover { leaf }), lines: 8 }
+        });
+        let popover = root.read_with(cx, |root, _| root.popover.clone());
+        let leaf = popover.read_with(cx, |popover, _| popover.leaf.clone());
+        let drawn = leaf.read_with(cx, |leaf, _| leaf.renders);
+        // A área é reusada inteira num quadro com menos texto que o anterior.
+        root.update(cx, |root, cx| { root.lines = 0; cx.notify(); });
+        cx.run_until_parked();
+        assert_eq!(leaf.read_with(cx, |leaf, _| leaf.renders), drawn, "a área em cache não redesenha");
+        // Redesenhada, ela não pode reusar o que a view de dentro gravou dois quadros antes.
+        popover.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(leaf.read_with(cx, |leaf, _| leaf.renders), drawn + 1);
+        // Pintada no quadro anterior, volta a ser reusada.
+        popover.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(leaf.read_with(cx, |leaf, _| leaf.renders), drawn + 1);
+    }
 
     fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {
         Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))

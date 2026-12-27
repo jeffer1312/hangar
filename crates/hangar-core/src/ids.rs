@@ -7,6 +7,15 @@ pub fn random_hex(bytes: usize) -> String {
     buffer.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// UUID v4 de 16 bytes aleatórios em hexadecimal.
+pub fn uuid4(hex: &str) -> String {
+    let mut h: Vec<char> = hex.chars().take(32).collect();
+    h[12] = '4';
+    h[16] = ['8', '9', 'a', 'b'][h[16].to_digit(16).unwrap_or(0) as usize % 4];
+    let s: String = h.into_iter().collect();
+    format!("{}-{}-{}-{}-{}", &s[..8], &s[8..12], &s[12..16], &s[16..20], &s[20..32])
+}
+
 /// Nome de sessão do Hangar: 1 a 64 bytes de `[A-Za-z0-9._-]`.
 pub fn valid_session_name(name: &str) -> bool {
     (1..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))

@@ -254,7 +254,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `sidebar_group` | `none`, `project`, `machine` | PC |
 | `session_order` | `auto`, `manual`: a ordem das sessões automática ou escolhida à mão | PC, celular |
 | `list_group` | `none`, `server`, `project` | celular |
-| `list_organize` | `sessions`, `conversations` | celular |
+| `list_organize` | `sessions`, `conversations` | celular, só versões antigas: a opção saiu em 26/12/2026 |
 | `home_screen` | `sessions`, `new_conversation` | celular |
 | `tablet_bar` | `left`, `bottom`, `top` | só tablet |
 | `language` | `system`, `pt`, `en` | PC, celular |
@@ -327,12 +327,12 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
 | `psmux_version` | na queda da leitura direta do psmux: `below_min` (abaixo da 3.3.8), `min_or_newer` ou `unreadable` (o `-V` não respondeu ou não traz a versão do psmux); o texto do `-V` não sai |
 | `psmux_mismatch` | na divergência entre a leitura direta do psmux e a do CLI: `cli_failed`, `empty_servers`, `non_utf8`, `crlf`, `trailing_newline`, `line_count`, `order` ou `field_diff`; a saída bruta nunca sai |
-| `frame_0` … `frame_7` | na queda nativa do iPhone (`native_crash`): até oito quadros da pilha, de cima para baixo, como `<biblioteca>:<deslocamento em hex>` (`react:2158a8`, `hangar:584c`), sem as bibliotecas do sistema que só lançam e despacham (`*.dylib`, `dyld`, `CoreFoundation`, `Foundation`, `UIKitCore`, `GraphicsServices`, `QuartzCore`). Com o dSYM da mesma versão, o endereço diz a função; quadro fora desse formato sai `other` |
+| `frame_0` … `frame_7` | na queda nativa do iPhone (`native_crash`): até oito quadros da pilha, de cima para baixo, como `<biblioteca>:<deslocamento em hex>` (`react:2158a8`, `hangar:584c`), sem as bibliotecas do sistema que só lançam e despacham (`*.dylib`, `dyld`, `CoreFoundation`, `Foundation`, `UIKitCore`, `GraphicsServices`, `QuartzCore`). Com o dSYM da mesma versão, o endereço diz a função; quadro fora desse formato sai `other`; no servidor travado (`server_stalled`), só os endereços do próprio `hangar-server` (`hangar-server:3399ef0`), sem conteúdo, argumento nem caminho |
 | `browser_verb` | nas falhas das ferramentas MCP do navegador embutido (`browser`, `browser_batch`, `browser_open`): o verbo fechado que falhou (`snapshot`, `click`, `fill`, `eval`, `goto`, `open`…; fora da lista sai `other`); argumentos e URLs nunca saem |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo do catálogo (motor sai `engine`; `unavailable` quando a lista não sabe o modelo, como no Codex, Kimi, Pi e omp), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
 | `client`, `client_version`, `runtime`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números (o celular e o desktop nativo mandam em toda linha), no celular o número do binário (`runtime`, o `native-N` sem o prefixo, que a atualização pelo ar não troca) e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
 | `accounts`, `no_login`, `spent`, `quota_unread`, `full` | troca de conta sem folga: quantas contas havia e quantas sem login, gastas, com cota não lida e cheias |
-| `exit`, `io`, `panic_at` | como o processo terminou (`code_0`, `code_1`, `sigkill`…; na queda do servidor, a última saída do processo principal no journal do systemd ou o código que o lançador do Windows viu, com violação de acesso e estouro de pilha em `sigsegv` e a parada do `abort` em `sigabrt`), o tipo do erro de entrada e saída (`timed_out`, `permission_denied`…) e o lugar do pânico no código do Hangar (`crates.hangar-server.src.<arquivo>:<linha>`, ou `dependency`; nunca a mensagem). O app de desktop manda o lugar da própria queda no `app.crash` (`desktop-native.src.<arquivo>:<linha>`, `crates.<crate>…` ou `dependency.<crate>`, a biblioteca de fora onde caiu). O app do iPhone manda no `app.crash` da queda nativa (`native_crash`) o sinal em `exit` (`sigabrt`, `sigtrap` do erro fatal do Swift, `sigbus`, `sigsegv`, `sigkill`, `signal_other` ou `none`) e os quadros do código do app em `frame_0` a `frame_7`; motivo e nome da exceção ficam no aparelho |
+| `exit`, `panic_at` | como o processo terminou (`code_0`, `code_1`, `sigkill`…; na queda do servidor, a última saída do processo principal no journal do systemd ou o código que o lançador do Windows viu, com violação de acesso e estouro de pilha em `sigsegv` e a parada do `abort` em `sigabrt`) e o lugar do pânico no código do Hangar (`crates.hangar-server.src.<arquivo>:<linha>`, ou `dependency`; nunca a mensagem). O app de desktop manda o lugar da própria queda no `app.crash` (`desktop-native.src.<arquivo>:<linha>`, `crates.<crate>…` ou `dependency.<crate>`, a biblioteca de fora onde caiu). O app do iPhone manda no `app.crash` da queda nativa (`native_crash`) o sinal em `exit` (`sigabrt`, `sigtrap` do erro fatal do Swift, `sigbus`, `sigsegv`, `sigkill`, `signal_other` ou `none`) e os quadros do código do app em `frame_0` a `frame_7`; motivo e nome da exceção ficam no aparelho |
 
 ### Causa
 
@@ -372,6 +372,7 @@ vínculo ainda chegando, não sai).
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
 | `psmux_direct_off` | a lista do Windows deixou de ler o psmux direto e voltou a abrir o `tmux.exe` | versão do psmux abaixo da 3.3.8 ou ilegível, resposta direta diferente da do CLI (com a classe em `psmux_mismatch`), servidor do psmux sem resposta ou com registro ilegível… (o código `psmux_direct_*`). Sai uma vez por motivo, até a leitura direta voltar |
 | `server_exit` | o servidor caiu, também antes de ficar pronto (a vida que não chegou a atender, vista pela subida seguinte em até 1 h, com a hora em que nasceu) | falta de memória, pânico, sinal, código de saída, vigia do sistema (no Windows, o lançador que encerrou o servidor travado), reinício ou desligamento do sistema (`os_reboot`), lançador do Windows encerrado no mesmo boot sem gravar a saída (`launcher_gone`), falha ao acompanhar o processo no lançador (`launch_wait_failed`)… |
+| `server_stalled` | no Linux com systemd, o aviso de vida ao sistema parou de sair; registrado uma vez por parada, pouco antes de o systemd encerrar o servidor | o que as threads do servidor faziam no segundo seguinte: `thread_running` (uma executando), `thread_disk` (uma presa no disco), `all_waiting` (todas esperando) ou `threads_unread`. O retrato leva em `frame_0` … `frame_7` onde a mais ocupada estava; a presa no disco pode não responder, e aí ele sai sem os endereços |
 | `server_stopped` | o servidor foi parado sem o Hangar pedir (o reinício e a atualização do Hangar ficam fora) | `system`: sinal ou evento do console; `unknown`: parada sem causa gravada |
 | `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |
 | `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa e conta (`login_needed_*`, uma vez por credencial, até ela mudar ou o servidor reiniciar) | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
@@ -409,7 +410,8 @@ nomes de servidores, projetos, cartões ou conteúdo das notas.
 `not_found`, `already_exists`, `timed_out`, `io_error`…), a trava do `.claude.json` ocupada (`lock_busy`) ou largada por um
 processo que morreu (`lock_abandoned`), causas fechadas de domínio (`empty_file`, `json_invalid`, `mcp_servers_invalid`,
 `env_invalid`, `file_changed`, `file_displaced`, `not_migrated`, `config_unreadable`, `accounts_unavailable`,
-`target_unavailable`, recusas `queue_*` da fila do runtime e classes de divergência do psmux) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
+`target_unavailable`, a recusa da API que escreve a memória: `billing`, `auth`, `parameter_refused`, `model_not_found`,
+`prompt_too_long` e `request_invalid`, recusas `queue_*` da fila do runtime e classes de divergência do psmux) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
 `http_5xx`). O `state_feed_binding_unavailable` (o estado de uma sessão aberta não provou a conversa) diz qual conferência
 recusou: sem entrada da sessão no registro (`no_runtime_entry`), a recusa da entrada (`unbound_duplicate_name`,
 `unbound_terminal_stale`, `unbound_conversation_empty`, `unbound_live_error`, `unbound_binding_key`,
@@ -444,7 +446,7 @@ outros campos e o nome da sessão nunca são lidos.
 ### Linhas de aviso e erro do servidor
 
 - Os avisos (`WARN`) e erros (`ERROR`) que o servidor escreve no próprio log depois do início da
-  coleta vão no campo `logs` do pacote do dia: nível, módulo (`hangar_server::list`), mensagem limpa
+  coleta vão no campo `logs` do pacote do dia: nível, módulo (`hangar_runtime::list`), mensagem limpa
   e quantas vezes apareceu. A captura guarda até 256 linhas à espera da limpeza; numa rajada maior,
   as que não cabem saem e somam `log_dropped`.
 - A limpeza roda na máquina antes de gravar: trecho entre aspas vira `"…"`; as regras do "Reportar
@@ -461,11 +463,9 @@ outros campos e o nome da sessão nunca são lidos.
   total do dia até ali, e o receptor troca as linhas do mesmo `batch_id`.
 - O que foi capturado antes do aceite não entra, e a revogação apaga as linhas junto com a fila.
 
-Fora das linhas limpas acima, o pacote não inclui texto de conversa, erro livre, saída de comando, pilha (fora os endereços da queda nativa acima), caminhos, nomes de sessão,
-conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Os
-contadores antigos de avisos e quedas, sem horário comprovado, ficam fora (o de turnos voltou com a prova de
-horário e de dono descrita no `turn_finished`); as falhas do servidor
-saem pelos registros acima. O diário local,
+Fora das linhas limpas acima, o pacote não inclui texto de conversa, erro livre, saída de comando, pilha (fora os endereços da queda nativa e do servidor travado acima), caminhos, nomes de sessão,
+conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Avisos
+na tela e quedas não têm contador: as falhas do servidor saem pelos registros acima. O diário local,
 o log bruto e o envio manual de relatório continuam separados.
 
 ## Quando sai
@@ -509,7 +509,7 @@ No Windows, `~` é a pasta do seu usuário.
   opção B e para o retrato de preferências. Um sim antigo (sem escopo ou do escopo 2) não liga nada;
   o não antigo vale. Com servidor que anuncia só o escopo 2 ou nenhum escopo, o app mostra o aviso
   daquela versão (veja "Servidores legados"). Não há segunda tentativa sem escopo depois de uma
-  recusa. A PWA não oferece o ajuste.
+  recusa.
 - `PUT {"consent":false}` revoga, mesmo de um cliente antigo, e apaga a fila de B e as das versões
   anteriores (`~/.hangar/telemetry/` e `~/.hangar/telemetry-scope-2/`). O que o receptor já recebeu
   não é apagado pela revogação.

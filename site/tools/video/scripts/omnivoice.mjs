@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import voices from '../voices.json' with { type: 'json' };
 import { directory } from './media.mjs';
 import { cachedClips } from './voice-clips.mjs';
-export { cacheDir } from './voice-clips.mjs';
 
 const engine = 'omnivoice==0.2.1';
 const worker = join(directory, 'colab/omnivoice_job.py');

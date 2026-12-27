@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::crypto::{self, Keys};
 use crate::fake::{Fake, body, header, host, json, path};
 use crate::{
-    AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, Error, NameLookup, Request, Response, SignInResult,
+    AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, EntrySecret, Error, NameLookup, Request, Response, SignInResult,
     VaultServer,
 };
 
@@ -349,6 +349,27 @@ async fn pre_approved_ticket_delivers_the_token_without_waiting_or_notice() {
     assert_eq!(body(&calls[1]), json!({"ticket": "tk", "signature": "sg", "secret": secret, "device_name": "Hangar PC", "install_id": "inst-1"}));
     assert!(calls[1..].iter().all(|call| header(call, "Authorization").is_none()));
     assert_eq!(body(&calls[2]), json!({"device_id": "d1", "secret": secret}));
+}
+
+/// O bilhete veio de um computador da conta: nada vai ao serviço, e o segredo só à máquina que o bilhete indica.
+#[tokio::test]
+async fn a_ticket_from_another_computer_enters_without_the_account() {
+    let approved = || vec![json(200, json!({"status": "approved", "token": "t"}))];
+    let secret = EntrySecret::new().unwrap();
+    let ticket = |url: &str| json!({"url": url, "ticket": "tk", "signature": "sg"});
+    let client = machine_flow(approved(), "");
+    let entry = client.enter_with_ticket(&machine(), "PC", None, &secret, &ticket("https://casa.ana.hangar.dev.br"), || {}).await.unwrap();
+    assert_eq!((entry.token.as_str(), entry.base_url.as_str()), ("t", "https://casa.ana.hangar.dev.br"));
+    let calls = client.transport.calls();
+    assert!(calls.iter().all(|call| host(call) == "casa.ana.hangar.dev.br"));
+    let sent = body(&calls[0])["secret"].as_str().unwrap().to_owned();
+    let hash: String = ring::digest::digest(&ring::digest::SHA256, sent.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(secret.verifier(), hash);
+
+    let client = machine_flow(approved(), "");
+    let refused = client.enter_with_ticket(&machine(), "PC", None, &secret, &ticket("https://outra.ana.hangar.dev.br"), || {}).await;
+    assert_eq!(code(refused), Code::ConnectResponseInvalid);
+    assert!(client.transport.calls().is_empty());
 }
 
 #[tokio::test]

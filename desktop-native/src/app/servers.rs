@@ -84,7 +84,10 @@ pub(super) fn read_saved_at(path: &std::path::Path) -> Result<SavedMachines, Str
     };
     let (mut servers, mut unread) = (Vec::new(), Vec::new());
     for raw in list {
-        match <ServerEntry as serde::Deserialize>::deserialize(raw) { Ok(entry) => servers.push(entry), Err(_) => unread.push(raw.clone()) }
+        match <ServerEntry as serde::Deserialize>::deserialize(raw) {
+            Ok(mut entry) => { mend_label(&mut entry); servers.push(entry) }
+            Err(_) => unread.push(raw.clone()),
+        }
     }
     Ok(SavedMachines { active, servers: Some(servers), unread })
 }
@@ -140,10 +143,26 @@ pub(super) fn include_active(list: &mut Vec<ServerEntry>, (address, token): &(St
 /// Mesma máquina escrita de dois jeitos (barra final, maiúsculas) é o mesmo servidor.
 pub(crate) fn norm(address: &str) -> String { address.trim().trim_end_matches('/').to_ascii_lowercase() }
 
-/// `label` padrão do web: o primeiro pedaço do host.
+/// Este computador, pelo endereço de loopback.
+pub(crate) fn is_this_computer(address: &str) -> bool {
+    url::Url::parse(address.trim()).is_ok_and(|url| crate::api::is_loopback(&url))
+}
+
+/// O nome que a máquina ganha sozinha: o deste computador no loopback, o IP inteiro, ou o primeiro pedaço do host.
 pub(crate) fn default_label(address: &str) -> String {
-    url::Url::parse(address.trim()).ok().and_then(|u| u.host_str().map(|h| h.split('.').next().unwrap_or(h).to_owned()))
-        .filter(|h| !h.is_empty()).unwrap_or_else(|| address.to_owned())
+    if is_this_computer(address) && let Some(name) = super::invite::computer_name() { return name; }
+    let Ok(url) = url::Url::parse(address.trim()) else { return address.to_owned() };
+    match url.host() {
+        Some(url::Host::Domain(name)) => name.split('.').next().unwrap_or(name).to_owned(),
+        Some(ip) => ip.to_string(),
+        None => address.to_owned(),
+    }
+}
+
+/// Rótulo gravado quando o nome automático era o primeiro pedaço até de um IP ("127", "192"): ganha o de agora.
+fn mend_label(entry: &mut ServerEntry) {
+    let ip = url::Url::parse(entry.address.trim()).ok().and_then(|u| match u.host() { Some(url::Host::Ipv4(ip)) => Some(ip), _ => None });
+    if ip.is_some_and(|ip| ip.octets()[0].to_string() == entry.label) { entry.label = default_label(&entry.address); }
 }
 
 /// Entra na lista ou atualiza o de mesmo endereço; o rótulo existente fica quando o novo vem vazio.
@@ -295,6 +314,7 @@ impl Hangar {
         }
         // Máquina nova ou reconectada já conta como "No PC" sem esperar o próximo sinal.
         self.presence_beat();
+        self.main_machine_list_changed(cx);
     }
 
     /// Lista boa da máquina `key`; devolve o mesmo que `receive_remote`.
@@ -656,14 +676,16 @@ impl Hangar {
         let active = Some((self.server.clone().unwrap_or_default(), self.active_token.clone())).filter(|(a, t)| !a.is_empty() && !t.is_empty());
         let servers = persistable(&self.servers);
         let (connection, tx) = (self.connection, self.tx.clone());
-        let (unread, readded) = (self.saved_unread.clone(), self.readded.clone());
+        let (unread, readded, ticket) = (self.saved_unread.clone(), self.readded.clone(), save_ticket());
         self.runtime.spawn(async move {
             let saved = tokio::task::spawn_blocking(move || {
                 if let Some(reason) = unread { return Err(reason); }
                 let path = saved_connection_path().ok_or("sem pasta de configuração")?;
-                // Sem conexão ativa a lista grava do mesmo jeito, mantendo a conexão que o arquivo já tinha.
-                let (address, token) = active.or_else(load_connection).unwrap_or_default();
-                save_connection(&path, &address, &token, &servers, &readded).map_err(|e| e.to_string())
+                save_in_order(&LAST_SAVE, ticket, || {
+                    // Sem conexão ativa a lista grava do mesmo jeito, mantendo a conexão que o arquivo já tinha.
+                    let (address, token) = active.or_else(load_connection).unwrap_or_default();
+                    save_connection(&path, &address, &token, &servers, &readded).map_err(|e| e.to_string())
+                })
             }).await;
             if let Err(error) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
                 let _ = tx.send(Envelope { connection, selection: None, payload: Payload::ConnectionNotSaved(error) }).await;
@@ -692,19 +714,21 @@ impl Hangar {
 
     /// Cabeçalho do bloco de uma máquina, como o do web: seta, ponto na cor da máquina, nome em caixa alta e a contagem numa
     /// pílula. Clicar recolhe; a falha vem por extenso embaixo. O clique direito e o arrasto mudam a ordem das máquinas.
-    pub(super) fn render_server_header(&self, id: &str, key: &str, label: &str, count: usize, invite: bool, error: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_server_header(&self, id: &str, key: &str, label: &str, count: usize, awaiting: usize, invite: bool, error: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let group = format!("server:{key}");
+        let awaiting = (awaiting > 0).then(|| format!("{awaiting} {}", tr("sidebar_awaiting_short")));
         let open = !self.sidebar.is_collapsed(&group);
         let shown = self.sidebar_machine_keys();
         let header = div().id(SharedString::from(format!("server-header-{key}"))).flex_shrink_0().mt(px(8.)).px(px(8.)).py(px(4.)).rounded(px(8.))
             .flex().flex_col().gap(px(2.)).cursor_pointer().text_color(theme::faint()).hover(|el| el.text_color(theme::muted()))
-            .role(Role::Button).aria_expanded(open).aria_label(format!("{label} · {count}"))
+            .role(Role::Button).aria_expanded(open).aria_label([Some(format!("{label} · {count}")), awaiting.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · "))
             .child(div().flex().items_center().gap(px(8.))
                 .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::faint()))
                 .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(id)))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(label.to_uppercase()))
                 .when(invite, |el| el.child(div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::accent_dim())
                     .text_size(px(10.5)).text_color(theme::accent_text()).child(tr("invite_badge"))))
+                .children(awaiting.map(|text| div().flex_shrink_0().text_size(px(11.)).text_color(theme::warning()).child(text)))
                 .when(count > 0, |el| el.child(div().flex_shrink_0().min_w(px(18.)).px(px(6.)).rounded_full().bg(theme::inset())
                     .flex().justify_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(count.to_string()))))
             .when_some(error, |el, text| el.child(div().pl(px(24.)).text_xs().text_color(theme::warning()).truncate().child(text)))
@@ -888,6 +912,21 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!((list[0].label.as_str(), list[0].token.as_str()), ("PC", "b"));
         assert_eq!(default_label("https://notebook-jefferson.tailcac351.ts.net"), "notebook-jefferson");
+    }
+
+    #[test]
+    fn ip_addresses_never_become_a_piece_of_a_name() {
+        assert_eq!(default_label("http://192.168.15.28:8765"), "192.168.15.28");
+        let here = default_label("http://127.0.0.1:8765");
+        assert_ne!(here, "127");
+        assert_eq!(default_label("http://localhost:8765/"), super::super::invite::computer_name().unwrap_or_else(|| "localhost".into()));
+        assert!(is_this_computer("http://[::1]:8765") && !is_this_computer("http://192.168.15.28:8765"));
+        // O nome curto gravado antes se conserta; o que a pessoa escolheu fica.
+        let entry = |label: &str, address: &str| ServerEntry { label: label.into(), address: address.into(), ..Default::default() };
+        let mended = |mut e: ServerEntry| { mend_label(&mut e); e.label };
+        assert_eq!(mended(entry("127", "http://127.0.0.1:8765")), here);
+        assert_eq!(mended(entry("192", "http://192.168.15.28:8765")), "192.168.15.28");
+        assert_eq!(mended(entry("casa", "http://192.168.15.28:8765")), "casa");
     }
 
     #[test]

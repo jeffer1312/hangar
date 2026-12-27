@@ -19,15 +19,11 @@ const MAX_BODY: usize = 256 * 1024;
 pub trait Notify: Send + Sync + 'static {
     fn send(&self, session: String, text: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
     fn send_bound(&self, session: String, _key: Option<String>, text: String) -> std::pin::Pin<Box<dyn std::future::Future<Output=()> + Send>> {self.send(session,text)}
-    fn groups(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<crate::model::Group>, Error>> + Send>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
+    fn groups(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<crate::model::Group>, Error>> + Send>>;
     fn fetch_evidence(&self, _server: String, _path: String) -> std::pin::Pin<Box<dyn std::future::Future<Output=Result<(String,Vec<u8>),Error>> + Send>> {
         Box::pin(async {Err(Error::new(Kind::Unavailable,"ticket_remote_unavailable","a outra máquina não está disponível"))})
     }
-    fn identity(&self, _session: String) -> std::pin::Pin<Box<dyn std::future::Future<Output=Result<Option<String>,Error>> + Send>> {
-        Box::pin(async {Ok(None)})
-    }
+    fn identity(&self, session: String) -> std::pin::Pin<Box<dyn std::future::Future<Output=Result<Option<String>,Error>> + Send>>;
     fn adopt(&self, store: Arc<Store>, connector: String, ticket: String, link: Link, expected: Option<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output=Result<(crate::model::Item,bool),Error>> + Send + '_>> {
         Box::pin(async move {
             let key=self.identity(link.session.clone()).await?;
@@ -194,7 +190,7 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
                     match blocking(state,move|store|store.import_evidence(&name,&bytes,&evidence.caption)).await {Ok(entry)=>imported.push(entry),Err(error)=>return failure(&error)}
                 }
             }
-            item(blocking(state, move |store| store.report_imported(&linked.connector,&linked.ticket_id,&session,report,imported,Some(binding))).await)
+            item(blocking(state, move |store| store.report_imported(&linked.connector,&linked.ticket_id,&session,report,imported,binding)).await)
         }
         (Method::GET, ["api", "mission", "evidence", id]) => {
             let id = (*id).to_owned();

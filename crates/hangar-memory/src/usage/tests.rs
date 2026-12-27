@@ -57,8 +57,8 @@ fn usage_counts_each_day_apart() {
     assert!(days[5].date < days[6].date);
     let line = &days[6].counts[0];
     assert_eq!((line.project.as_str(), line.provider.as_str(), line.layer), ("p1", "claude", Layer::Project));
-    assert_eq!(last_used(root, "p1"), Some(now));
-    assert_eq!(last_used(root, "p2"), None);
+    assert_eq!(last_used_all(root).unwrap().get("p1").copied(), Some(now));
+    assert_eq!(last_used_all(root).unwrap().get("p2").copied(), None);
     assert_eq!(last_used_all(root).unwrap(), BTreeMap::from([("p1".to_owned(), now)]));
 }
 
@@ -117,7 +117,7 @@ fn usage_keeps_reads_and_shown_apart() {
     // O dono aparece nas últimas ações, mas não soma no dia nem na nota.
     assert_eq!(count(&daily(root, 1, now).unwrap()[0], Action::Read), Counts { hit: 1, empty: 0 });
     assert_eq!(recent(root, 1).unwrap()[0].provider, OWNER);
-    assert_eq!(last_used(root, "p1"), Some(now + 60));
+    assert_eq!(last_used_all(root).unwrap().get("p1").copied(), Some(now + 60));
 }
 
 #[test]
@@ -178,12 +178,12 @@ fn usage_rewrites_a_corrupted_file_from_zero() {
     assert!(daily(root, 1, now).unwrap()[0].counts.is_empty());
     assert_eq!(note_uses(root, "p1", &ids(&["a"]), now).unwrap()["a"], NoteUses::default());
     assert!(recent(root, 10).unwrap().is_empty());
-    assert_eq!(last_used(root, "p1"), None);
+    assert_eq!(last_used_all(root).unwrap().get("p1").copied(), None);
     record(root, &event(now, Action::Read, Outcome::Hit, &["a"])).unwrap();
     assert_eq!(count(&daily(root, 1, now).unwrap()[0], Action::Read), Counts { hit: 1, empty: 0 });
     assert_eq!(note_uses(root, "p1", &ids(&["a"]), now).unwrap()["a"].reads, 1);
     assert_eq!(recent(root, 10).unwrap().len(), 1);
-    assert_eq!(last_used(root, "p1"), Some(now));
+    assert_eq!(last_used_all(root).unwrap().get("p1").copied(), Some(now));
     for path in [&day, &notes] {
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap();
     }
@@ -311,7 +311,7 @@ fn usage_ignores_a_search_without_text() {
     }
     assert!(daily(root, 1, now).unwrap()[0].counts.is_empty());
     assert!(recent(root, 10).unwrap().is_empty());
-    assert_eq!(last_used(root, "p1"), None);
+    assert_eq!(last_used_all(root).unwrap().get("p1").copied(), None);
     let mut search = event(now, Action::Search, Outcome::Hit, &["a"]);
     search.label = Some("retenção".into());
     record(root, &search).unwrap();

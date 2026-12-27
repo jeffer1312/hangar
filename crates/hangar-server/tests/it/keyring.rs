@@ -62,8 +62,8 @@ async fn owner_unlocks_and_the_list_publishes_the_change() {
     let dir = tempfile::tempdir().unwrap();
     let srv = server(dir.path(), 1).await;
     let keyring = locked();
-    srv.list.keyring.set_backend(keyring.clone());
-    srv.list.keyring.refresh();
+    srv.hub.keyring.set_backend(keyring.clone());
+    srv.hub.keyring.refresh();
     let mut es = open(srv.addr).await;
     let ev = next_named(&mut es, "keyring").await;
     assert_eq!(serde_json::from_str::<Value>(&ev.data).unwrap(), json!({"state": "locked"}));
@@ -86,7 +86,7 @@ async fn accepted_but_still_locked_restarts_the_daemon_once() {
     let srv = server(dir.path(), 1).await;
     let keyring = locked();
     *keyring.stuck.lock().unwrap() = true;
-    srv.list.keyring.set_backend(keyring.clone());
+    srv.hub.keyring.set_backend(keyring.clone());
     let (status, body) = post(srv.addr, Some(OWNER), &[], json!({"password": PASSWORD})).await;
     assert_eq!((status, body), (200, json!({"state": "unlocked"})));
     assert_eq!(*keyring.restarts.lock().unwrap(), 1);
@@ -98,7 +98,7 @@ async fn only_the_owner_and_never_forwarded() {
     let dir = tempfile::tempdir().unwrap();
     let srv = server(dir.path(), 1).await;
     let keyring = locked();
-    srv.list.keyring.set_backend(keyring.clone());
+    srv.hub.keyring.set_backend(keyring.clone());
     let body = json!({"password": PASSWORD});
     assert_eq!(post(srv.addr, None, &[], body.clone()).await.0, 401);
     assert_eq!(post(srv.addr, Some("outro"), &[], body.clone()).await.0, 401);
@@ -116,11 +116,11 @@ async fn a_default_that_stays_locked_is_a_conflict_with_its_own_code() {
     let srv = server(dir.path(), 1).await;
     let keyring = locked();
     *keyring.default_apart.lock().unwrap() = true;
-    srv.list.keyring.set_backend(keyring.clone());
-    srv.list.keyring.refresh();
+    srv.hub.keyring.set_backend(keyring.clone());
+    srv.hub.keyring.refresh();
     let (status, body) = post(srv.addr, Some(OWNER), &[], json!({"password": PASSWORD})).await;
     assert_eq!((status, body["detail"]["code"].clone()), (409, json!("keyring_default_locked")));
     assert!(!*keyring.locked.lock().unwrap(), "o login abriu");
-    assert_eq!(srv.list.keyring.current(), KeyringState::Locked);
+    assert_eq!(srv.hub.keyring.current(), KeyringState::Locked);
     assert_eq!(*keyring.restarts.lock().unwrap(), 0);
 }

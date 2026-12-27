@@ -1,7 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { _resetApiEnvForTests, configureApi } from './apiEnv';
 import * as m from './paraglide/messages';
-import { projectMemory } from './privateMemory';
 import {
   draftReady, mayKeepRevision, memoryTeamOwner, publishedBinding, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft, teamFailure,
   type TeamDecision, type TeamRegistry, type TeamStatus,
@@ -53,38 +52,6 @@ it('expirar o acesso conserva o rascunho privado e remove decisões, prévia e d
   expect(teamCommand({op:'recover'},binding)).toEqual({op:'recover',project:binding.project});
   expect(teamCommand({op:'draft',draft:sample.draft},null)).toEqual({op:'draft',draft:sample.draft,project:null});
   expect(() => teamCommand({op:'withdraw',id:'a',expected_revision:3},null)).toThrow('memory_scope_changed');
-});
-
-it('confirma o texto com o recibo da prévia no mesmo projeto privado e coletivo', async () => {
-  const server = {id:'origem', baseUrl:'https://memory.test', label:'Máquina', token:'owner'};
-  const scope = {session:'teste', lifecycle_id:'vida'};
-  const api = projectMemory(server,scope);
-  _resetApiEnvForTests();
-  configureApi({getBaseUrl:() => '', getToken:() => null, onUnauthorized() {}, origin:null, createEventSource:vi.fn()});
-  const fetch = vi.spyOn(globalThis,'fetch');
-  const timeout = vi.spyOn(AbortSignal,'timeout');
-  try {
-    await expect(api.team({op:'status'},null)).rejects.toMatchObject({code:'memory_scope_changed'});
-    expect(fetch).not.toHaveBeenCalled();
-    fetch.mockResolvedValueOnce(Response.json({scope_id:'local',notes:[],paused:false,team_supported:true}));
-    await api.search('');
-    expect(timeout).toHaveBeenCalledWith(8_000);
-    expect(timeout).not.toHaveBeenCalledWith(90_000);
-    timeout.mockClear();
-    fetch.mockResolvedValueOnce(Response.json({...sample,scope_id:'local'}));
-    const response = await api.team({op:'preview',draft:reviseDecision(decision)},binding);
-    expect(timeout).toHaveBeenCalledWith(90_000);
-    const preview = response.registry!.preview!;
-    fetch.mockResolvedValueOnce(Response.json({...sample,scope_id:'outro'}));
-    await expect(api.team({op:'publish',...preview},binding)).rejects.toMatchObject({code:'memory_scope_changed'});
-    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
-      ...scope,scope_id:'local',action:'team',command:{op:'publish',project:binding.project,token:'token',draft:preview.draft},
-    });
-  } finally {
-    timeout.mockRestore();
-    fetch.mockRestore();
-    _resetApiEnvForTests();
-  }
 });
 
 it('na renovação, restringe o texto em edição ao mesmo projeto, pessoa e revisão autorizada', () => {

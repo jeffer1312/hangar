@@ -1,10 +1,12 @@
 //! Operações de arquivos e Git compartilhadas pelo servidor e pelo desktop.
 pub mod altered_repos;
+pub mod backward;
 pub mod citations;
 pub mod files;
 pub mod folder_state;
 pub mod git;
 pub mod process;
+pub mod project_folders;
 pub mod repo_layout;
 pub mod worktrees;
 pub mod worktree_settings;
@@ -97,22 +99,6 @@ pub enum Operation {
         cwd: String,
         branch: String,
     },
-    CreateWorktree {
-        cwd: String,
-        branch: String,
-        name: String,
-        allowed_root: String,
-        #[serde(default)]
-        new_branch: bool,
-        #[serde(default)]
-        base: Option<String>,
-    },
-    RemoveWorktree {
-        cwd: String,
-        path: String,
-        #[serde(default)]
-        force: bool,
-    },
     GitAction {
         cwd: String,
         action: String,
@@ -130,9 +116,6 @@ pub enum Operation {
         #[serde(default = "fourteen")]
         n: usize,
     },
-    AssignLanes {
-        commits: Vec<Value>,
-    },
     ChangedFiles {
         cwd: String,
     },
@@ -148,15 +131,6 @@ pub enum Operation {
         cwd: String,
         path: String,
     },
-    CommitFiles {
-        cwd: String,
-        sha: String,
-    },
-    CommitFileDiff {
-        cwd: String,
-        sha: String,
-        path: String,
-    },
     PathDiff {
         cwd: String,
         path: String,
@@ -166,19 +140,6 @@ pub enum Operation {
         cwd: String,
         sha: String,
     },
-    RevertCommit {
-        cwd: String,
-        sha: String,
-    },
-    CherryPick {
-        cwd: String,
-        sha: String,
-    },
-    ResetTo {
-        cwd: String,
-        sha: String,
-        mode: String,
-    },
     CreateBranchAt {
         cwd: String,
         name: String,
@@ -187,24 +148,8 @@ pub enum Operation {
         #[serde(default)]
         switch_after: bool,
     },
-    CreateTag {
-        cwd: String,
-        name: String,
-        #[serde(default)]
-        sha: Option<String>,
-        #[serde(default)]
-        message: Option<String>,
-    },
-    DiffVsWorktree {
-        cwd: String,
-        sha: String,
-    },
     SequencerState {
         cwd: String,
-    },
-    BranchesContaining {
-        cwd: String,
-        sha: String,
     },
     FolderStatus {
         cwd: String,
@@ -323,27 +268,6 @@ pub enum Operation {
     ListRoots {
         roots: Vec<String>,
     },
-    CitationCwds {
-        jsonl: String,
-        needles: Vec<String>,
-        #[serde(default)]
-        rows: Option<Vec<String>>,
-    },
-    CitedElsewhere {
-        jsonl: String,
-        path: String,
-        #[serde(default)]
-        rows: Option<Vec<String>>,
-    },
-    FindElsewhere {
-        jsonl: String,
-        cwd: Option<String>,
-        path: String,
-        worked: Vec<String>,
-        siblings: bool,
-        #[serde(default)]
-        rows: Option<Vec<String>>,
-    },
     ResolveCited {
         cwd: String,
         jsonl: String,
@@ -353,26 +277,6 @@ pub enum Operation {
         #[serde(default)]
         rows: Option<Vec<String>>,
     },
-    ListWorktrees {
-        cwds: Vec<String>,
-        sessions: Vec<worktrees::Session>,
-        #[serde(default)]
-        roots: Option<Vec<String>>,
-        #[serde(default)]
-        repo: Option<String>,
-        #[serde(default = "yes")]
-        measure: bool,
-        #[serde(default)]
-        project_bases: Vec<String>,
-    },
-    WorktreeStatus {
-        path: String,
-        sessions: Vec<worktrees::Session>,
-        #[serde(default = "yes")]
-        measure: bool,
-        #[serde(default)]
-        project_bases: Vec<String>,
-    },
 }
 
 impl Operation {
@@ -380,14 +284,8 @@ impl Operation {
         matches!(
             self,
             Self::SwitchBranch { .. }
-                | Self::CreateWorktree { .. }
-                | Self::RemoveWorktree { .. }
                 | Self::DiscardFile { .. }
-                | Self::RevertCommit { .. }
-                | Self::CherryPick { .. }
-                | Self::ResetTo { .. }
                 | Self::CreateBranchAt { .. }
-                | Self::CreateTag { .. }
                 | Self::FolderFetch { .. }
                 | Self::FolderPull { .. }
                 | Self::FolderSwitch { .. }
@@ -407,71 +305,21 @@ impl Operation {
 pub fn execute(op: Operation) -> Result<Value> {
     use Operation::*;
     match op {
-        ListWorktrees {
-            cwds,
-            sessions,
-            roots,
-            repo,
-            measure,
-            project_bases,
-        } => Ok(worktrees::list_all(
-            &cwds,
-            &sessions,
-            roots.as_deref(),
-            repo.as_deref(),
-            measure,
-            &project_bases,
-        )),
-        WorktreeStatus {
-            path,
-            sessions,
-            measure,
-            project_bases,
-        } => Ok(worktrees::status_of(&path, &sessions, measure, &project_bases)),
         HeadInfo { cwd } => Ok(json!(git::head_info(cwd.as_deref()))),
         BranchOf { cwd } => Ok(json!(git::head_info(cwd.as_deref()).0)),
         GitSummary { cwd } => Ok(git::summary(cwd.as_deref(), false)),
         GitDiffstat { cwd } => Ok(git::summary(cwd.as_deref(), true)),
         ListBranches { cwd } => git::branches_with_upstreams(Path::new(&cwd)),
         SwitchBranch { cwd, branch } => git::switch(Path::new(&cwd), &branch),
-        CreateWorktree {
-            cwd,
-            branch,
-            name,
-            allowed_root,
-            new_branch,
-            base,
-        } => git::create_worktree(
-            Path::new(&cwd),
-            &branch,
-            &name,
-            Path::new(&allowed_root),
-            new_branch,
-            base.as_deref(),
-        ),
-        RemoveWorktree { cwd, path, force } => git::remove_worktree(Path::new(&cwd), &path, force),
         GitAction { cwd, action } => git::action(Path::new(&cwd), &action),
         GitLog { cwd, n, grep } => git::log(Path::new(&cwd), n, grep.as_deref()),
         GitLogSince { cwd, desde, n } => Ok(git::log_since(Path::new(&cwd), desde, n)),
-        AssignLanes { commits } => Ok(git::lanes(commits)),
         ChangedFiles { cwd } => git::changed(Path::new(&cwd)),
         AlteredRepos { dirs, jsonl } => altered_repos::altered(&dirs, jsonl.as_deref()),
         FileDiff { cwd, path } => git::file_diff(Path::new(&cwd), &path),
         DiscardFile { cwd, path } => git::discard(Path::new(&cwd), &path),
-        CommitFiles { cwd, sha } => git::commit_files(Path::new(&cwd), &sha),
-        CommitFileDiff { cwd, sha, path } => git::commit_file_diff(Path::new(&cwd), &sha, &path),
         PathDiff { cwd, path, escopo } => git::path_diff(Path::new(&cwd), &path, &escopo),
         CommitDiff { cwd, sha } => git::commit_diff(Path::new(&cwd), &sha),
-        RevertCommit { cwd, sha } => {
-            git::revision_action(Path::new(&cwd), &sha, &["revert", "--no-edit"])
-        }
-        CherryPick { cwd, sha } => git::revision_action(Path::new(&cwd), &sha, &["cherry-pick"]),
-        ResetTo { cwd, sha, mode } => {
-            if !["soft", "mixed", "hard"].contains(&mode.as_str()) {
-                return Err(error(400, "modo inválido"));
-            }
-            git::revision_action(Path::new(&cwd), &sha, &["reset", &format!("--{mode}")])
-        }
         CreateBranchAt {
             cwd,
             name,
@@ -479,28 +327,11 @@ pub fn execute(op: Operation) -> Result<Value> {
             switch_after,
         } => git::create_ref(
             Path::new(&cwd),
-            "heads",
             &name,
             sha.as_deref(),
-            None,
             switch_after,
         ),
-        CreateTag {
-            cwd,
-            name,
-            sha,
-            message,
-        } => git::create_ref(
-            Path::new(&cwd),
-            "tags",
-            &name,
-            sha.as_deref(),
-            message.as_deref(),
-            false,
-        ),
-        DiffVsWorktree { cwd, sha } => git::diff_worktree(Path::new(&cwd), &sha),
         SequencerState { cwd } => git::sequencer(Path::new(&cwd)),
-        BranchesContaining { cwd, sha } => git::containing(Path::new(&cwd), &sha),
         FolderStatus { cwd } => git::folder_status(Path::new(&cwd)),
         FolderFetch { cwd } => {
             git::network_checked(Path::new(&cwd), &["fetch", "--all", "--prune"])?;
@@ -593,34 +424,6 @@ pub fn execute(op: Operation) -> Result<Value> {
         TrashPath { cwd, path } => files::trash(Path::new(&cwd), &path),
         CreatePath { cwd, path, name, dir } => files::create(Path::new(&cwd), path.as_deref(), &name, dir),
         ListRoots { roots } => files::roots(&roots),
-        CitationCwds {
-            jsonl,
-            needles,
-            rows,
-        } => Ok(citations::cwds(transcript(&jsonl, &rows), &needles)),
-        CitedElsewhere { jsonl, path, rows } => {
-            Ok(citations::elsewhere(transcript(&jsonl, &rows), &path))
-        }
-        FindElsewhere {
-            jsonl,
-            cwd,
-            path,
-            worked,
-            siblings,
-            rows,
-        } => {
-            let jsonl = transcript(&jsonl, &rows);
-            let result = if let Some(cwd) = cwd {
-                citations::find_elsewhere(jsonl, Path::new(&cwd), &path, &worked, siblings)
-            } else {
-                citations::elsewhere(jsonl, &path)[0]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from)
-            };
-            Ok(json!(result.map(|p| p.to_string_lossy().into_owned())))
-        }
         ResolveCited {
             cwd,
             jsonl,

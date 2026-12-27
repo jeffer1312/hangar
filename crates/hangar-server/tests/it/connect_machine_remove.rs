@@ -1,6 +1,7 @@
 //! Apagar outra máquina da conta também a tira do `peers.json` desta, e a lista dos aparelhos diz qual
 //! credencial foi dada a qual máquina. Serviço falso em porta livre; nada toca o serviço real nem espera relógio.
-use crate::fake::{Fake, OWNER, client, config, spawn_fake, spawn_state};
+use crate::connect_peers::{holds_the_key, linked_as};
+use crate::fake::{OWNER, client, config, spawn_state};
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -12,16 +13,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::delete;
 use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use hangar_server::connect::devices::Store;
-use hangar_server::connect::state::{self, Linked};
+use hangar_server::connect::state;
 use hangar_server::connect::supervisor::Supervisor;
 use hangar_server::routes::AppState;
 use serde_json::{Value, json};
-
-const MACHINE_KEY: &str = "chave-de-maquina-de-teste";
-
-fn vector() -> Value {
-    serde_json::from_str(include_str!("../fixtures/connect-ticket-vector.json")).unwrap()
-}
 
 /// As máquinas que a conta apagou, na ordem dos pedidos.
 #[derive(Default)]
@@ -31,7 +26,7 @@ struct Account {
 
 /// `sumida`: a conta já não tem a máquina e responde como o serviço; `fora-do-servico`: 404 de quem está no caminho.
 async fn remove(State(account): State<Arc<Account>>, UrlPath(id): UrlPath<String>, headers: HeaderMap) -> Response {
-    if !headers.get(header::AUTHORIZATION).is_some_and(|value| value.as_bytes() == format!("Bearer {MACHINE_KEY}").as_bytes()) {
+    if !holds_the_key(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match id.as_str() {
@@ -54,18 +49,10 @@ async fn spawn_service() -> (Arc<Account>, SocketAddr) {
     (account, addr)
 }
 
-fn linked_at(service: SocketAddr) -> Linked {
-    Linked { service_url: format!("http://{service}"), account: "acme".into(), machine_id: "pc-a".into(), machine_key: MACHINE_KEY.into(),
-        host: "pc-a.acme.hangar.dev.br".into(), guest_host: "pc-a--guest.acme.hangar.dev.br".into(), preview_host: "pc-a--preview.acme.hangar.dev.br".into(),
-        frps_addr: "frps.hangar.dev.br:443".into(), frps_token: "token-do-frps-de-teste".into(),
-        service_public_key: vector()["public_key"].as_str().unwrap().to_owned(), hook_host: None, guest_published: false, preview_published: false, hook_published: false }
-}
-
 struct Machine {
     main: SocketAddr,
     store: Arc<Store>,
     account: Arc<Account>,
-    _python: Arc<Fake>,
     dir: tempfile::TempDir,
 }
 
@@ -88,13 +75,12 @@ async fn machine() -> Machine {
     let (account, service) = spawn_service().await;
     let dir = crate::physical_tempdir();
     let connect_dir = dir.path().join("connect");
-    let linked = linked_at(service);
+    let linked = linked_as("pc-a", service);
     state::write(&connect_dir, &linked).unwrap();
     let settings = dir.path().join(".hangar/config");
     std::fs::create_dir_all(&settings).unwrap();
     std::fs::write(settings.join("peers.json"), "{}").unwrap();
     std::fs::write(settings.join(".env"), "").unwrap();
-    let (python, _) = spawn_fake().await;
     let mut app = AppState::with_server_id(config("127.0.0.1"), "pc-a".to_owned());
     let root = dir.path().to_str().unwrap();
     app.accounts = AccountService::new(AccountEnvironment::from_pairs([("HOME", root), ("USERPROFILE", root)]));
@@ -102,7 +88,7 @@ async fn machine() -> Machine {
     app.connect_devices = store.clone();
     app.connect_supervisor = Arc::new(Supervisor::new(connect_dir, dir.path().join("logs"), store.clone(), 1));
     let main = spawn_state(app).await;
-    Machine { main, store, account, _python: python, dir }
+    Machine { main, store, account, dir }
 }
 
 /// A entrada que a ligação pela conta grava para `pc-b`, com a chave do identificador dela (`notebook`), não do nome na conta.

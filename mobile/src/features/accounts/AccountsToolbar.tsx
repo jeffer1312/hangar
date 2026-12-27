@@ -69,13 +69,13 @@ export const FilterChips = memo(function FilterChips({ value, counts, onChange }
   );
 });
 
-export const AccountSearch = memo(function AccountSearch({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export const AccountSearch = memo(function AccountSearch({ value, onChange, label = m.accounts_list_search() }: { value: string; onChange: (v: string) => void; label?: string }) {
   const c = useSettingsColors();
   return (
     <View style={[styles.search, { borderColor: c.borderStrong, backgroundColor: c.inset }]}>
       <Icon name="Search" size={15} color={c.faint} />
-      <TextInput value={value} onChangeText={onChange} placeholder={m.accounts_list_search()} placeholderTextColor={c.faint}
-        accessibilityLabel={m.accounts_list_search()} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
+      <TextInput value={value} onChangeText={onChange} placeholder={label} placeholderTextColor={c.faint}
+        accessibilityLabel={label} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
         clearButtonMode="while-editing" style={[styles.input, { color: c.text }]} />
     </View>
   );

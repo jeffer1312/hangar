@@ -62,6 +62,7 @@ function somarBucket(alvo: DimBucket, b: Partial<DimBucket>): void {
   alvo.cache_write_1h = (alvo.cache_write_1h ?? 0) + (b.cache_write_1h ?? 0);
   alvo.regravado = (alvo.regravado ?? 0) + (b.regravado ?? 0);
   alvo.custo_regravado = (alvo.custo_regravado ?? 0) + (b.custo_regravado ?? 0);
+  alvo.free_tokens = (alvo.free_tokens ?? 0) + (b.free_tokens ?? 0);
 }
 
 function juntarDim(destino: Map<string, DimBucket>, lista: DimBucket[] | undefined): void {
@@ -216,8 +217,9 @@ export function tarifasPorModelo(rates: RateInfo[]): Map<string, RateInfo | null
 // A pergunta é a mesma do `tarifasPorModelo`, mas aqui feita ao BALDE, e é assim que ela vale
 // fora do eixo de modelo — um provedor cujos modelos sejam todos desconhecidos vinha mostrando
 // US$ 0,00 como se fosse gasto real.
-export function custoDesconhecido(b: DimBucket): boolean {
-  return b.input + b.output + b.cache_write + b.cache_read > 0 && b.cost === 0;
+// O zero que o agente informou (`free_tokens`) é custo conhecido e fica de fora.
+export function custoDesconhecido(b: Pick<DimBucket, 'input' | 'output' | 'cache_write' | 'cache_read' | 'cost' | 'free_tokens'>): boolean {
+  return b.input + b.output + b.cache_write + b.cache_read > (b.free_tokens ?? 0) && b.cost === 0;
 }
 
 // Tier GRÁTIS pelo id: `free`, `-free`, `:free` ou `free:thinking` (o Pi gruda o nível de

@@ -71,15 +71,11 @@ pub fn new_gateway() -> String {
 
 /// O ouvinte rodando. Soltar ou [`ZapListener::stop`] encerra as tarefas.
 pub struct ZapListener {
-    gateway: String,
     events: broadcast::Sender<ZapEvent>,
     redeliver: mpsc::UnboundedSender<i64>,
-    queue_error: QueueError,
     starts: watch::Receiver<u64>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
-
-type QueueError = Arc<Mutex<Option<String>>>;
 
 impl ZapListener {
     /// Sobe o ouvinte do zap de `client` com o `gateway` desta vida do servidor. Os pedidos chegam
@@ -89,33 +85,21 @@ impl ZapListener {
         let (redeliver, redelivered) = mpsc::unbounded_channel();
         let (requests, received) = mpsc::channel(REQUEST_BUFFER);
         let wake = Wake::default();
-        let queue_error = QueueError::default();
         let (started, starts) = watch::channel(0);
         let reader = Reader {
             client: client.clone(),
-            gateway: gateway.clone(),
+            gateway,
             name: options.agent_name,
             wake: wake.clone(),
             redelivered,
             requests,
             backoff: options.backoff,
             pause: Arc::clone(&options.pause),
-            error: Arc::clone(&queue_error),
             started,
         };
         let watcher = Watcher { client, wake, events: events.clone(), backoff: options.backoff, pause: options.pause };
         let tasks = vec![tokio::spawn(reader.run()), tokio::spawn(watcher.run())];
-        (Self { gateway, events, redeliver, queue_error, starts, tasks: Mutex::new(tasks) }, received)
-    }
-
-    pub fn gateway(&self) -> &str {
-        &self.gateway
-    }
-
-    /// O último erro ao ler a fila do agente (a conta não é de agente, `conta.toml` inválido, zap
-    /// fora); `None` depois de uma leitura que deu certo.
-    pub fn queue_error(&self) -> Option<String> {
-        self.queue_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        (Self { events, redeliver, starts, tasks: Mutex::new(tasks) }, received)
     }
 
     /// Quantos `/agente/iniciar` o zap aceitou; muda a cada um. Depois de um, o zap pode ter marcado
@@ -250,7 +234,6 @@ struct Reader {
     requests: mpsc::Sender<AgentRequest>,
     backoff: Backoff,
     pause: Pause,
-    error: QueueError,
     started: watch::Sender<u64>,
 }
 
@@ -265,9 +248,7 @@ impl Reader {
             while let Ok(seq) = self.redelivered.try_recv() {
                 forget(&mut delivered, seq);
             }
-            let result = self.read(&mut started, &mut delivered).await;
-            *self.error.lock().unwrap_or_else(PoisonError::into_inner) = result.as_ref().err().map(ToString::to_string);
-            match result {
+            match self.read(&mut started, &mut delivered).await {
                 Ok(()) => {
                     retry = None;
                     delays.reset();
@@ -348,7 +329,6 @@ fn changes_queue(event: &ZapEvent) -> bool {
     match event {
         ZapEvent::Message(_) => true,
         ZapEvent::Other(name) => matches!(name.as_str(), "mensagem" | "conversa" | "recarregar"),
-        ZapEvent::Pairing(_) => false,
     }
 }
 

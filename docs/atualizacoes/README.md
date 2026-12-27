@@ -77,7 +77,6 @@ Passos marcados:
 | `2026-10-02-electron-removido-linux` | remove o Electron |
 | `2026-10-02-electron-removido-windows` | remove o Electron |
 | `2026-10-09-python3-antes-da-loja` | ordem do `PATH` no Windows |
-| `2026-10-10-chaves-do-push-no-celular` | chaves no `.env` |
 | `2026-10-12-navegador-linux-motor-enxuto` | Chromium |
 | `2026-10-20-backend-abre-o-proprio-log` | tarefa agendada do Windows |
 | `2026-10-21-orq-durable-cleanup` | dados em `~/.hangar` |
@@ -111,8 +110,7 @@ um `.claude.json` que nenhuma instalação por pacote regravaria.
 ## O que o botão faz sozinho, e o que só um passo faz
 
 O botão Atualizar **não roda mais o instalador inteiro**. Sozinho ele faz: `git fetch` +
-fast-forward, troca o `frontend/dist` pelo build do CI, `npm ci` quando o
-`package-lock.json` mudou (e só onde já existe `node_modules`), no Linux o `install-chromium.sh`
+fast-forward, no Linux o `install-chromium.sh`
 quando há um chrome-headless-shell baixado (ele não se atualiza como o Chrome da distro), reinício
 do serviço/tarefa e prova de vida por pid. Todo o resto só acontece quando um commit declara o passo aqui — e o pre-commit e
 o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-de-atualizacao.sh`). No pre-commit,

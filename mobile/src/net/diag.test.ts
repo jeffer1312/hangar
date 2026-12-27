@@ -17,7 +17,7 @@ vi.mock('../stores/servers', () => ({ useServers: {
   getState: () => ({ servers: estado.servidores, active: () => estado.servidores.find((s) => s.baseUrl === estado.base) }),
   subscribe: (fn: () => void) => { estado.changed = fn; },
 } }));
-import { DIAG_HOLD_GRACE_MS, holdDiagUploads, iniciarDiag, isDiagUploadHeld, onTelemetrySaved, withMachineRequestDiagnostics, _resetDiagHoldForTests } from './diag';
+import { DIAG_HOLD_GRACE_MS, iniciarDiag, onTelemetrySaved, withMachineRequestDiagnostics, _resetDiagHoldForTests } from './diag';
 
 // O servidor ativo é estado do módulo: um teste que o troca não pode valer para o seguinte.
 afterEach(() => { _resetDiagHoldForTests(); vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); estado.base = 'https://a.test'; });
@@ -284,6 +284,4 @@ it('segura envios de diagnóstico e telemetria durante a janela de graça e libe
   expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/api/telemetry') && init?.method === 'POST')).toHaveLength(1);
   expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/api/diag') && init?.method === 'POST')).toHaveLength(1);
   fresh._resetDiagHoldForTests();
-  void holdDiagUploads;
-  void isDiagUploadHeld;
 });

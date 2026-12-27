@@ -53,6 +53,7 @@ const mocks = vi.hoisted(() => {
     soModificados: true,
     buscaCortada: false,
     loading: false,
+    drafts: new Map(),
   };
   const setFileState = (patch: Partial<typeof fileState>) => Object.assign(fileState, patch);
   const use = Object.assign((selector: (value: typeof fileState) => unknown) => selector(fileState), {
@@ -66,9 +67,6 @@ const mocks = vi.hoisted(() => {
     abrirCitado: vi.fn().mockResolvedValue(undefined),
     buscar: vi.fn().mockResolvedValue(undefined),
     salvar: vi.fn().mockResolvedValue(null),
-    recarregar: vi.fn().mockResolvedValue(undefined),
-    recarregarDiff: vi.fn().mockResolvedValue(undefined),
-    descartar: vi.fn().mockResolvedValue(undefined),
     alternarPasta: vi.fn().mockResolvedValue(undefined),
     setOnlyModified: vi.fn().mockResolvedValue(undefined),
     trocarEscopo: vi.fn().mockResolvedValue(undefined),
@@ -119,7 +117,6 @@ describe('FilesSheet — deep-link', () => {
     mocks.api.abrirCitado.mockClear();
     mocks.api.buscar.mockClear();
     mocks.api.setOnlyModified.mockClear();
-    mocks.api.recarregar.mockClear();
     mocks.api.use.setState.mockClear();
     document.body.innerHTML = '';
   });
@@ -196,7 +193,6 @@ describe('FilesSheet — deep-link', () => {
 
     expect(mocks.api.setOnlyModified).toHaveBeenCalledWith(false);
     expect(mocks.api.use.setState).not.toHaveBeenCalled();
-    expect(mocks.api.recarregar).not.toHaveBeenCalled();
     root.unmount();
   });
 

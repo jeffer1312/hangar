@@ -17,7 +17,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 fn query(raw: Option<&str>) -> HashMap<String, String> {
@@ -168,16 +168,14 @@ async fn session_catalog(
     st: &Arc<AppState>,
     row: &SessionRow,
     pid: Option<u32>,
-) -> Result<(Value, PathBuf), ModelError> {
+) -> Result<Value, ModelError> {
     let config = config_dir(st, pid).await;
-    let c = config.clone();
     let jsonl = row.jsonl.clone().unwrap_or_default();
-    let value = tokio::task::spawn_blocking(move || pure::pi_catalog(&jsonl, &c))
+    tokio::task::spawn_blocking(move || pure::pi_catalog(&jsonl, &config))
         .await
         .ok()
         .flatten()
-        .ok_or_else(|| catalog_error(&row.provider))?;
-    Ok((value, config))
+        .ok_or_else(|| catalog_error(&row.provider))
 }
 async fn global_catalog(
     st: &Arc<AppState>,
@@ -334,7 +332,7 @@ pub(super) async fn serve_with_catalogs(
             )
             .response();
         };
-        return super::inbox::websocket(st, peer, request).await;
+        return super::inbox::websocket(st.cfg.listen, &st.cfg.auth_token, peer, request).await;
     }
     let result = if request.uri().path() == "/api/model-options" {
         global_catalog(st, request.uri().query().map(str::to_owned), &catalogs).await
@@ -358,7 +356,7 @@ async fn session(st: &Arc<AppState>, request: Request) -> Result<Value, ModelErr
         let (row, pid) = discovered(st, &name).await?;
         validate_kind(&row, provider)?;
         if provider == "pi" {
-            return Ok(pure::pi_response(&session_catalog(st, &row, pid).await?.0));
+            return Ok(pure::pi_response(&session_catalog(st, &row, pid).await?));
         }
         if provider == "antigravity" {
             if row.headless { return headless_agy(st, &name, None).await; }
@@ -427,7 +425,7 @@ async fn session(st: &Arc<AppState>, request: Request) -> Result<Value, ModelErr
    return driver::agy_switch(&io,id,timing).await;
   }
   if provider=="pi"{
-   let (catalog,_)=session_catalog(&st,&current,pid).await?;let mut commands=vec![];
+   let catalog=session_catalog(&st,&current,pid).await?;let mut commands=vec![];
    let model=body["model"].as_str().filter(|v|!v.is_empty());let selected=body["provider"].as_str().filter(|v|!v.is_empty());let effort=body["effort"].as_str().filter(|v|!v.is_empty());
    if let Some(model)=model{let provider=selected.ok_or_else(||ModelError::text(422,"provider obrigatorio junto com model"))?;pure::check_pi(&catalog,provider,model)?;commands.push(pure::model_command(provider,model)?);}
    if let Some(effort)=effort{commands.push(pure::think_command(effort)?);}
@@ -762,5 +760,34 @@ pub fn kimi_working(config_dirs: &[PathBuf], jsonl: Option<&str>) -> bool {
             }
             latest.is_some_and(|mtime| mtime > marker.ts + 2.)
         }
+    }
+}
+
+/// Publica o endereço da linha da extensão nas contas que a lista conhece.
+pub async fn install_endpoint(st: Arc<AppState>) {
+    let address = st.cfg.listen;
+    let token = st.cfg.auth_token.clone();
+    let list = st.list.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let dirs = list
+            .state_dirs_blocking()
+            .map(|(v, _)| v.as_ref().clone())
+            .map_err(|error| error.code);
+        super::inbox::prepare_endpoint(
+            dirs,
+            address,
+            &token,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|v| v.as_secs_f64())
+                .unwrap_or(0.),
+        );
+    })
+    .await;
+    if result.is_err() {
+        tracing::warn!(
+            code = "pi_inbox_endpoint_failed",
+            "não consegui preparar o endpoint da extensão; tarefa interrompida"
+        );
     }
 }

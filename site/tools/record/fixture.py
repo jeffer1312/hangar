@@ -1,4 +1,4 @@
-"""Synthetic backend for landing-page screenshots. Reuses task14 fixture handler; replaces sessions."""
+"""Base do live.py: textos, painel e handler das gravações da landing. Reuses task14 fixture handler; replaces sessions."""
 import copy, pathlib, time
 TOOLS = pathlib.Path(__file__).resolve().parents[3] / "desktop-native" / "tools"
 import sys; sys.path.insert(0, str(TOOLS))
@@ -25,7 +25,7 @@ SCENE_TEXT = {
         "cr_answer": "Splitting the card into line items and totals.",
         "group": "Checkout redesign",
         "cr_label": "Editing CheckoutSummary.tsx",
-        "rv_prompt": "[from: checkout-redesign] Summary card is done. Can you review the diff before I push?",
+        "rv_prompt": "[de: checkout-redesign] Summary card is done. Can you review the diff before I push?",
         "rv_diff_desc": "Diff summary",
         "rv_answer": ("Reviewed the diff. **Two findings, one blocking:**\n\n1. **Blocking** — `money.ts:41` rounds each line item before summing, "
                       "so a 3-item cart can be off by one cent.\n2. Minor — the discount row still renders when the discount is `0`.\n\n"
@@ -142,19 +142,8 @@ def rows(t):
     ]
 
 
-ROWS = rows(SCENE_TEXT["en"])
-
 SESSIONS.clear()
-for name, prov, st, cwd, events, extra, sextra in ROWS:
-    data = info(name, prov, state=st, **{k: v for k, v in extra.items() if k != "last_activity"})
-    data["cwd"] = cwd
-    data["last_activity"] = extra.get("last_activity", NOW)
-    SESSIONS[name] = {"info": data, "state": state(st, **sextra), "events": [dict(e) for e in events], "stats": None, "modes": [],
-                      "model": {"claude": "Opus 5.5", "codex": "gpt-6", "pi": "kimi-k3", "kimi": "K3"}[prov]}
-BASE["bump"]()
-
 BASE["R4"]["behind"] = 0
-SESSIONS["api-rate-limit"]["stats"] = {"turns": 3, "steps": 14, "in_tok": 184000, "out_tok": 6200, "llm_ms": 38200, "tool_ms": 9100, "tok_s": 64, "cache_pct": 91, "ttft_ms": 1800}
 from urllib.parse import unquote, urlparse
 def shortcuts(t):
     return {"items": [
@@ -299,9 +288,6 @@ def orq_sessions(t):
     add("exec-t2", "kimi", "idle", dict(**G), [msg("assistant_msg", "e21", t["e2_answer"])])
 
 
-orq_sessions(SCENE_TEXT["en"])
-for n in ("checkout-redesign", "checkout-review"): SESSIONS.pop(n, None)
-BASE["bump"]()
 class H(NS["Handler"]):
     def do_GET(self):
         parts = [unquote(x) for x in urlparse(self.path).path.strip("/").split("/")]
@@ -341,6 +327,3 @@ class H(NS["Handler"]):
             q = parse_qs(urlparse(self.path).query)
             self.send_json(report(q.get("period", ["30d"])[0])); return
         super().do_GET()
-server = BASE["ThreadingHTTPServer"](("127.0.0.1", 47123), H)
-print(f"Fixture URL: http://127.0.0.1:{server.server_port}", flush=True)
-server.serve_forever()

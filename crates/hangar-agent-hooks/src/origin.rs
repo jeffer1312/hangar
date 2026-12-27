@@ -164,7 +164,8 @@ pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Pat
         let minutes = ((now - ts(last)) / 60.0).round().max(0.0) as u64;
         return Some(line(format!("[hangar] Recado de sessão, não do dono. O dono falou por último {how}, há {minutes} min."), advice));
     }
-    let wanted = start(prompt);
+    // Os avisos guardados foram no fim da mensagem depois de ela ser registrada.
+    let wanted = start(&hangar_core::handoff::strip_notices(prompt));
     if wanted.is_empty() { return None; }
     let entries = read(&file(home));
     let matches = |entry: &Value| now - ts(entry) < MATCH_SECS
@@ -200,7 +201,8 @@ mod tests {
         let phone = text("faz o mock da tela", me("s1"), home.path(), 120.0).unwrap();
         assert!(phone.contains("pelo celular") && phone.contains("127.0.0.1"), "{phone}");
         assert_eq!(text("faz o mock da tela", me("s1"), home.path(), 130.0), None, "o registro vale para uma mensagem só");
-        assert_eq!(text("outra coisa", me("s2"), home.path(), 120.0).as_deref(),
+        let carried = format!("outra coisa{}", hangar_core::handoff::notices_block(&["[24/12 14:03] [grupo: api] terminei".into()]));
+        assert_eq!(text(&carried, me("s2"), home.path(), 120.0).as_deref(),
             Some("[hangar] O dono mandou esta mensagem pelo app desktop desta máquina."));
         assert_eq!(text("faz o mock da tela", me("s2"), home.path(), 120.0), None, "registro de outra sessão não vale");
         let far = text("de longe", me("s3"), home.path(), 120.0).unwrap();

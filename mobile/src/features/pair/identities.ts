@@ -38,7 +38,6 @@ export function useIdentities(servers: Server[]) {
     read();
     return () => { controller.abort(); clearTimeout(timer); };
     // `keys` resume `own`: o array novo a cada render reabriria a leitura sem mudar máquina.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keys]);
   return useMemo(() => {
     const identities = new Map<string, string>();
@@ -50,6 +49,5 @@ export function useIdentities(servers: Server[]) {
     }
     return { identities, loading };
     // `version` avisa que os mapas do módulo mudaram; `own` já entra por `keys`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keys, version]);
 }

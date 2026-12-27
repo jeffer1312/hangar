@@ -14,19 +14,9 @@ pub struct Store {
 }
 
 impl Store {
-    /// Cria um armazenamento apontando diretamente para `path`.
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
     /// Cria um armazenamento no caminho padrão `<home>/.hangar/limit-switch.json`.
     pub fn for_home(home: &Path) -> Self {
-        Self::new(home.join(".hangar").join("limit-switch.json"))
-    }
-
-    /// Caminho do arquivo de configuração gerenciado por este armazenamento.
-    pub fn path(&self) -> &Path {
-        &self.path
+        Self { path: home.join(".hangar").join("limit-switch.json") }
     }
 
     /// Carrega e valida a configuração em disco; quando o arquivo não existe, retorna o padrão.
@@ -82,7 +72,7 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let store = Store::for_home(home.path());
         assert_eq!(
-            store.path(),
+            store.path,
             home.path().join(".hangar").join("limit-switch.json")
         );
     }
@@ -135,7 +125,7 @@ mod tests {
         let result = store.save(&invalid);
         assert!(matches!(result, Err(LimitSwitchError::MissingHarness(_))));
         assert!(
-            !store.path().exists(),
+            !store.path.exists(),
             "configuração inválida não deve criar arquivo em disco"
         );
     }
@@ -144,8 +134,8 @@ mod tests {
     fn store_load_rejects_invalid_json() {
         let home = tempfile::tempdir().expect("tempdir");
         let store = Store::for_home(home.path());
-        std::fs::create_dir_all(store.path().parent().expect("parent")).expect("mkdir");
-        std::fs::write(store.path(), b"{\"enabled\":").expect("write");
+        std::fs::create_dir_all(store.path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&store.path, b"{\"enabled\":").expect("write");
 
         let result = store.load();
         assert!(matches!(result, Err(LimitSwitchError::InvalidJson(_))));
@@ -155,9 +145,9 @@ mod tests {
     fn store_load_rejects_invalid_config_semantics() {
         let home = tempfile::tempdir().expect("tempdir");
         let store = Store::for_home(home.path());
-        std::fs::create_dir_all(store.path().parent().expect("parent")).expect("mkdir");
+        std::fs::create_dir_all(store.path.parent().expect("parent")).expect("mkdir");
         std::fs::write(
-            store.path(),
+            &store.path,
             br#"{"harness_order":["claude","claude","codex","kimi"]}"#,
         )
         .expect("write");

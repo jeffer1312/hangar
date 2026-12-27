@@ -142,7 +142,7 @@ async fn echo_roundtrip() {
     // O eco do tty sozinho já devolveria o texto; ele tem que ter chegado ao pane.
     until("texto no pane", || tmux.run(&["capture-pane", "-p", "-t", "=s1:"]).contains("eco-7391")).await;
     assert_eq!(tmux.clients("s1").len(), 1);
-    assert_eq!(srv.terms.active(), vec!["s1".to_string()]);
+    assert!(srv.terms.is_active("s1"));
 }
 
 #[tokio::test]
@@ -194,7 +194,7 @@ async fn teardown_detaches_own_client_and_restores_size() {
     assert!(tmux.raw(&["has-session", "-t", "=s4"]).status.success(), "a sessão morreu ao fechar o painel");
     until("tamanho reposto", || tmux.window("s4") == before).await;
     until("opção limpa", || tmux.option("s4").is_empty()).await;
-    until("painel fora da lista", || srv.terms.active().is_empty()).await;
+    until("painel fora da lista", || !srv.terms.is_active("s4")).await;
 
     // Um `tmux attach` nativo ao lado: a desmontagem solta só o nosso.
     let native = portable_pty::native_pty_system().openpty(portable_pty::PtySize { rows: 40, cols: 100, ..Default::default() }).unwrap();
@@ -227,7 +227,7 @@ async fn ping_timeout_closes_and_tears_down() {
     // Quem não lê nunca devolve o pong.
     let _mute = connect(srv.addr, "/api/sessions/s6/term?token=dono").await.expect("abre");
     until("anexados", || tmux.clients("s6").len() == 1 && tmux.clients("s6b").len() == 1).await;
-    until("painel mudo desmontado", || tmux.clients("s6").is_empty() && srv.terms.active() == vec!["s6b".to_string()]).await;
+    until("painel mudo desmontado", || tmux.clients("s6").is_empty() && !srv.terms.is_active("s6") && srv.terms.is_active("s6b")).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(tmux.clients("s6b").len(), 1, "o que responde segue aberto");
     reading.abort();

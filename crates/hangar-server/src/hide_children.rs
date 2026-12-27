@@ -107,7 +107,7 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
     let writer = state.clone();
     // Gravar e publicar na mesma tarefa, sob a trava: se o cliente cair no meio, ela ainda termina.
     let done = tokio::task::spawn_blocking(move || match save {
-        Some(Save { enabled, if_absent, known, version }) => writer.list.hide_children.save(|| match version {
+        Some(Save { enabled, if_absent, known, version }) => writer.hub.hide_children.save(|| match version {
             Some(Version { stamp, origin }) => hangar_hide_children::receive(&home, Choice { enabled, stamp, origin }),
             None => {
                 let source = if if_absent { Source::Kept } else { Source::Made { known } };
@@ -149,11 +149,11 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     tracing::debug!(%error, "Escolha de esconder as filhas ilegível na entrega");
                 },
                 // Escolha nova no meio da entrega: não espera a máquina que demora a responder.
-                () = st.list.hide_children.wake.notified() => continue,
+                () = st.hub.hide_children.wake.notified() => continue,
             }
             tokio::select! {
                 () = tokio::time::sleep(RETRY) => {}
-                () = st.list.hide_children.wake.notified() => {}
+                () = st.hub.hide_children.wake.notified() => {}
             }
         }
     })
@@ -181,7 +181,7 @@ async fn push(st: &Arc<AppState>, delivery: &mut Delivery) -> std::io::Result<()
                     let st = st.clone();
                     let saved = tokio::task::spawn_blocking(move || {
                         let home = st.accounts.env.home.to_path_buf();
-                        st.list.hide_children.save(|| hangar_hide_children::receive(&home, theirs))
+                        st.hub.hide_children.save(|| hangar_hide_children::receive(&home, theirs))
                     }).await;
                     if !matches!(saved, Ok(Ok(_))) {
                         tracing::warn!(code = "hide_children_unavailable", ?saved, "falha ao gravar a escolha de esconder as filhas vinda de outra máquina");
@@ -231,7 +231,7 @@ mod tests {
     }
 
     async fn reaches(machine: &Machine, enabled: bool) {
-        let list = &machine.st.list.hide_children;
+        let list = &machine.st.hub.hide_children;
         tokio::time::timeout(Duration::from_secs(30), async {
             while machine.enabled() != Some(enabled) { list.changed.notified().await; }
         }).await.expect("a escolha não chegou");
@@ -249,7 +249,7 @@ mod tests {
                 .json(&json!({"enabled": enabled})).send().await.unwrap();
             assert_eq!(saved.status(), 200);
             reaches(&vps, enabled).await;
-            let event: Value = serde_json::from_str(&vps.st.list.hide_children.read().await.unwrap()).unwrap();
+            let event: Value = serde_json::from_str(&vps.st.hub.hide_children.read().await.unwrap()).unwrap();
             assert_eq!(event["enabled"], json!(enabled), "os aparelhos ligados a ela recebem");
         }
     }

@@ -37,6 +37,9 @@ describe('eventProjection', () => {
     expect(project([queued, head, changed], 2, 'codex').queuePanel.entries).toEqual([{ id: 'q', text: 'antes', ts: null }]);
     expect(project([head, changed], 3, 'codex').queuePanel.entries).toEqual([]);
     expect(project([head], 3, 'codex').proposedPlan).toBeNull();
+    const notice = event('local-notice-1', 'user_msg', { text: '[grupo: api] terminei' });
+    expect(project([head, changed, notice], 5, 'codex').proposedPlan).toEqual({ id: 'reply', plan: '# Novo' });
+    expect(project([head, changed, event('real', 'user_msg', { text: 'ok' })], 6, 'codex').proposedPlan).toBeNull();
     const reset = project([], 4, 'codex');
     expect(reset).toEqual({ queuePanel: { entries: [], actions: false }, pendingAsk: null, proposedPlan: null, replyPlan: null });
     expect(project([old], 4, 'codex').replyPlan).toEqual({ id: 'reply', plan: 'antiga' });

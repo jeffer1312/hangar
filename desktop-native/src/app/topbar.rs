@@ -189,14 +189,21 @@ impl Hangar {
                 .accessibility_label(format!("{}: {label}", tr("ring_account")))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_top_usage_card(cx)))
         });
+        // Algo difere entre as máquinas: o ponto fica na engrenagem, e o clique leva direto a Máquinas.
+        let differing = self.machines_differ();
+        let gear_page = if differing { settings::Page::Servers } else { settings::Page::Appearance };
+        let gear_label = if differing { format!("{}. {}", tr("settings"), crate::api::main_machine::pending_text()) } else { tr("settings") };
         let gear = Button::new("topbar-settings").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
             .icon(chrome::small_icon(IconName::Settings, 16., theme::muted())).size(px(28.)).rounded(px(6.)).selected(settings_open)
-            .accessibility_label(tr("settings")).tooltip_with_action(tr("settings_open"), &OpenSettings, None)
-            .on_click(cx.listener(|this, _, window, cx| {
+            .accessibility_label(gear_label).tooltip_with_action(tr("settings_open"), &OpenSettings, None)
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if this.settings.is_some() && !this.settings_live() { this.close_settings(window, cx) }
-                else { this.open_settings(settings::Page::Appearance, window, cx) }
+                else { this.open_settings(gear_page, window, cx) }
             }));
+        let gear = div().relative().child(gear).when(differing, |el| popup::anchor(el, crate::tour::anchors::MACHINE_DIFFERENCES)
+            .child(div().absolute().right(px(1.)).top(px(1.)).size(px(8.)).rounded_full().bg(theme::warning())
+                .shadow(vec![BoxShadow { color: theme::background(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }])));
         let tours = self.render_tours_button(cx);
         let voice = self.render_voice_pill(cx);
         let presence = self.render_presence_button(cx);
@@ -294,8 +301,9 @@ impl Hangar {
                     // ele, invadem o vazio do chat sem empurrar a busca.
                     Some(side) if side > 0. => el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search.min_w(px(140.))).child(div().flex_1()))
                         .child(if cleaning { controls.flex_shrink_0().min_w(px(side)) } else { controls.flex_shrink_0().w(px(side)) }),
+                    // Sem `min_w_0`: mais estreitos que os botões, os controles avançavam por cima da busca.
                     _ => el.child(div().flex_1()).child(search.min_w(px(140.)))
-                        .child(if cleaning { controls.flex_shrink_0() } else { controls.flex_1().min_w_0() }),
+                        .child(if cleaning { controls.flex_shrink_0() } else { controls.flex_1() }),
                 }
             })
             .when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));

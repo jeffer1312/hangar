@@ -7,15 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void };
-
 const mocks = vi.hoisted(() => {
-  const deferred = <T,>(): Deferred<T> => {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-    return { promise, resolve, reject };
-  };
   const params = { server: 'server-1', name: 'fixture-a' };
   const servers = { ready: true, servers: [{ id: 'server-1', label: 'casa' }, { id: 'server-2', label: 'lab' }] };
   // A outra máquina chega pela lista já aberta no app; o identificador, pela leitura de cada máquina.
@@ -68,7 +60,7 @@ const mocks = vi.hoisted(() => {
   const markLeavingPair = vi.fn(() => undo);
   const anchoredPairs = vi.fn((_server: string, _name: string): unknown[] => []);
   const haptic = { selection: vi.fn(), success: vi.fn(), error: vi.fn() };
-  return { deferred, params, setPeers, useSessions, useServers, identities, back, alert, core, reset, undo, markLeavingPair, anchoredPairs, haptic };
+  return { params, setPeers, useSessions, useServers, identities, back, alert, core, reset, undo, markLeavingPair, anchoredPairs, haptic };
 });
 
 vi.mock('../../ui/haptics', () => ({ haptic: mocks.haptic }));
@@ -138,7 +130,7 @@ async function mount() {
 }
 
 async function startPair<T>() {
-  const pending = mocks.deferred<T>();
+  const pending = Promise.withResolvers<T>();
   mocks.core.pairSession.mockReturnValue(pending.promise);
   await mount();
   click('pick');
@@ -273,7 +265,7 @@ describe('PairSheet — ação em voo sobrevive à atualização de pair_peers',
 
   it('falha ao sair do grupo aparece mesmo com pair_peers esvaziando no meio do POST', async () => {
     mocks.reset(['fixture-b']);
-    const pending = mocks.deferred<{ warning?: string }>();
+    const pending = Promise.withResolvers<{ warning?: string }>();
     mocks.core.unpairSession.mockReturnValue(pending.promise);
     await mount();
 

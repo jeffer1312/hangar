@@ -52,17 +52,6 @@ pub enum Phase {
 }
 
 impl Phase {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Stopping => "stopping",
-            Self::Interrupted => "interrupted",
-            Self::Stopped => "stopped",
-            Self::Done => "done",
-        }
-    }
-
     pub(crate) const fn is_active(self) -> bool {
         matches!(self, Self::Running | Self::Stopping)
     }
@@ -1421,8 +1410,8 @@ impl Service {
 
     /// `GET competitors`.
     #[must_use]
-    pub fn competitors(&self, suite: Option<&Path>, file: Option<&Path>) -> Value {
-        newrun::competitors(&self.root, file, suite)
+    pub fn competitors(&self, file: Option<&Path>) -> Value {
+        newrun::competitors(&self.root, file)
     }
 
     /// `POST competitors`: grava o competidor novo no arquivo e devolve como ele ficou.
@@ -2192,7 +2181,7 @@ mod tests {
         choose(&[&left]);
         choose(&[]);
         let last = ask("m3");
-        let list = service.competitors(None, None);
+        let list = service.competitors(None);
         let has = |id: &str| list["competitors"].as_array().unwrap().iter().any(|c| c["id"] == id);
         assert_eq!((has(&left), has(&unsaved), has(&last)), (true, true, true), "{list}");
     }
@@ -2532,7 +2521,7 @@ mod tests {
         let request = |name: &str| NewCompetitor { harness: "claude".into(), model: "solve".into(), effort: Some("high".into()), account: None, name: name.into(), file: None };
         let made = service.add_competitor(&request("Novo")).unwrap();
         assert_eq!(made["id"], "novo");
-        let listed = service.competitors(None, None);
+        let listed = service.competitors(None);
         let ids: Vec<&str> = listed["competitors"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["a", "novo"]);
         assert!(matches!(service.add_competitor(&request("novo")), Err(ServiceError::CompetitorExists(_))));

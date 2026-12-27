@@ -1,6 +1,6 @@
 // Opções de abertura de sessão, as mesmas do backend (model_args.py). Uma cópia só: a folha de
 // nova sessão, a orquestração e o app nativo divergiam quando cada um tinha a sua.
-import type { ModelOption, ModelOptionsResponse } from './api';
+import type { ModelOption } from './api';
 import type { Provider } from './types';
 
 export const SESSION_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'pi', 'kimi', 'omp'];
@@ -17,10 +17,13 @@ export const EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** Níveis de esforço do provider. Os do Codex e do OpenCode são POR MODELO e vêm do provedor; sem modelo
- * escolhido a lista é vazia, porque inventar uma ofereceria nível que o modelo pode não aceitar. */
+ * escolhido a lista é vazia, porque inventar uma ofereceria nível que o modelo pode não aceitar. O Claude
+ * também diz os de cada modelo, mas servidor antigo não os repassa: aí vale a lista fixa, como no "Padrão", que abre o modelo
+ * salvo na máquina, não o da linha `default`. */
 export function effortLevels(provider: string, models: readonly ModelOption[], model: string): readonly string[] {
   if (provider === 'codex' || provider === 'opencode') return models.find((m) => m.id === model || `${m.provider}/${m.id}` === model)?.efforts ?? [];
-  return EFFORT_LEVELS[provider] ?? [];
+  const known = provider === 'claude' ? models.find((m) => m.id === model)?.efforts : undefined;
+  return known ?? EFFORT_LEVELS[provider] ?? [];
 }
 
 // Do mais contido ao mais livre: a ordem é a própria escala de autonomia.
@@ -32,7 +35,7 @@ export const CLAUDE_PERMISSION_MODES = [
 // pergunta antes de agir, e o agy só o tem sem terminal.
 export const ANTIGRAVITY_PERMISSION_MODES = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions'] as const;
 
-// OpenCode com os nomes do Claude; sem escolha valem as regras da configuração dele.
+// OpenCode com os nomes do Claude; sem escolha o servidor diz o modo em `accountPermission`.
 export const OPENCODE_PERMISSION_MODES = ['plan', 'manual', 'acceptEdits', 'bypassPermissions'] as const;
 
 export const KIMI_PERMISSION_MODES = ['manual', 'yolo', 'auto'] as const;
@@ -60,18 +63,3 @@ export const canChooseSurface = (provider: string) => provider === 'claude' || p
 export const directChat = (provider: string | null | undefined, headless: boolean | null | undefined) =>
   provider === 'opencode' || !!headless;
 
-const CONTEXT_SUFFIX = '[1m]';
-/** Janela de 1M do Claude com motor GPT: o backend lê só o sufixo do `model` (engines.catalog_model). */
-export function contextModel(model: string, on: boolean): string {
-  const base = model.endsWith(CONTEXT_SUFFIX) ? model.slice(0, -CONTEXT_SUFFIX.length) : model;
-  return on ? base + CONTEXT_SUFFIX : base;
-}
-export const hasContext = (model: string) => model.endsWith(CONTEXT_SUFFIX);
-
-/** Troca de modelo numa sessão de motor: mantém o 1M quando a sessão já está nele e o modelo novo
- * aceita (controls.rs engine_model_choice). */
-export function engineModelChoice(res: ModelOptionsResponse, id: string): string {
-  const on = res.kind === 'engine' && hasContext(res.current?.model ?? '');
-  const accepts = res.models.find((x) => x.id === id)?.supports_fast === true;
-  return on && accepts ? contextModel(id, true) : id;
-}

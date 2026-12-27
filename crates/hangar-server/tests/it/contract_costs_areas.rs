@@ -128,7 +128,7 @@ fn usage_helpers_keep_python_tokenization_and_skill_semantics() {
     assert_eq!(comando_bash("sudo\u{a0}env\u{2003}X=1 /usr/bin/pytest"), "pytest");
     assert_eq!(comando_bash("cd here\nFOO=$(git status)"), "git");
     assert_eq!(comando_bash("123foo -q env"), "?");
-    assert_eq!(comando_bash("²x\u{1c}pytest"), "pytest");
+    assert_eq!(comando_bash("2x\u{1c}pytest"), "pytest");
     assert_eq!(candidates("X='a.py' ./foo/bar -x.py https://x/y $PWD/z .hidden ../x"), ["a.py", "./foo/bar", "../x"]);
     assert_eq!(skill_do_caminho(r"C:\a\skills\my\references\x.md"), Some(("my".into(), false)));
     assert_eq!(skill_do_caminho("/skills/foo/notes.md"), Some(("foo".into(), false)));
@@ -398,7 +398,7 @@ impl hangar_server::costs::index::Fold for SavedAreasFold {
             provider: "".into(), model: "m".into(), project: "p".into(), session_id: "s".into(),
             input: 11, output: 7, cache_write: 5, cache_read: 3, cache_write_1h: 2,
             subagente: false, account_id: None, codex_long_context: false, fast: false,
-            regravado: 0, regravado_1h: 0,
+            regravado: 0, regravado_1h: 0, reported_usd: None,
         };
         let tool = UsoLinha { dia: "d".into(), cwd: "p".into(), model: "m".into(),
             tipo: "tool".into(), nome: "Read".into(), chamadas: 1, ..UsoLinha::default() };

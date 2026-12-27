@@ -2,7 +2,8 @@ import { fileURLToPath } from 'node:url';
 import { getPrebuildConfigAsync } from '@expo/prebuild-config';
 import { getConfig } from 'expo/config';
 import { AndroidConfig, IOSConfig, compileModsAsync } from 'expo/config-plugins';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import easConfig from '../eas.json';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
 const { exp: config } = getConfig(projectRoot);
@@ -60,17 +61,17 @@ describe('OTA na configuração nativa', () => {
 });
 
 // O introspect roda os config plugins sem prebuild, como o `expo config --type introspect`.
-async function generatedNative() {
-  const { exp } = await getPrebuildConfigAsync(projectRoot, { platforms: ['ios', 'android'] });
+async function generatedNative(platforms: ('ios' | 'android')[] = ['ios', 'android']) {
+  const { exp } = await getPrebuildConfigAsync(projectRoot, { platforms });
   const out = await compileModsAsync(exp, {
     projectRoot,
     introspect: true,
-    platforms: ['ios', 'android'],
+    platforms,
     assertMissingModProviders: false,
   });
   // Campo interno do Expo, o mesmo que o `expo config --type introspect` lê.
   const results = (out as any)._internal.modResults;
-  return { plist: results.ios.infoPlist, entitlements: results.ios.entitlements, manifest: results.android.manifest };
+  return { plist: results.ios.infoPlist, entitlements: results.ios.entitlements, manifest: results.android?.manifest };
 }
 
 const pluginOptions = (name: string) => {
@@ -123,6 +124,38 @@ describe('native-4: tablet, ditado em segundo plano e push', () => {
     expect(entitlements).toBeDefined();
     expect(entitlements).not.toHaveProperty('aps-environment');
   });
+
+  it('o perfil da App Store no eas.json, e só ele, sai com o entitlement de push', async () => {
+    const { build } = easConfig as { build: Record<string, { env?: Record<string, string> }> };
+    expect(Object.keys(build).filter((name) => build[name].env?.HANGAR_IOS_PUSH)).toEqual(['production']);
+    vi.stubEnv('HANGAR_IOS_PUSH', build.production.env!.HANGAR_IOS_PUSH);
+    try {
+      expect((await generatedNative(['ios'])).entitlements).toHaveProperty('aps-environment');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  it('Android recebe do Compartilhar um arquivo ou vários, de qualquer tipo', () => {
+    const activity = AndroidConfig.Manifest.getMainActivityOrThrow(native.manifest);
+    for (const action of ['android.intent.action.SEND', 'android.intent.action.SEND_MULTIPLE']) {
+      const filter = activity['intent-filter']?.find((f) => f.action?.some((a) => a.$['android:name'] === action));
+      expect(filter?.data?.map((d) => d.$['android:mimeType'])).toEqual(['*/*']);
+    }
+  });
+
+  it('a extensão do Compartilhar no iOS sai só no perfil da App Store', async () => {
+    const { build } = easConfig as { build: Record<string, { env?: Record<string, string> }> };
+    expect(Object.keys(build).filter((name) => build[name].env?.HANGAR_IOS_SHARE)).toEqual(['production']);
+    const groups = 'com.apple.security.application-groups';
+    expect(native.entitlements).not.toHaveProperty(groups);
+    vi.stubEnv('HANGAR_IOS_SHARE', '1');
+    try {
+      expect((await generatedNative(['ios'])).entitlements[groups]).toEqual(['group.com.hangar.mobile']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
 
   it('lê o google-services.json do ambiente do EAS', () => {
     const previous = process.env.GOOGLE_SERVICES_JSON;

@@ -87,12 +87,17 @@ impl InternalInfo {
     }
 }
 
+#[derive(Default)]
 struct Parsed {
     /// `(ts, is_queue, order, event)` — `order` é o byte offset da linha no arquivo (crescente) ou 0 na fila.
     items: Vec<(f64, bool, u64, ChatEvent)>,
     committed: HashMap<String, f64>,
     prev_ts: f64,
     start_ts: f64,
+    /// Byte onde a leitura começou.
+    from: u64,
+    /// Até esta hora faltam notas que a leitura do começo traria.
+    unsure_until: f64,
 }
 
 /// `merged_history` + o corte `evs[-limit:]` da rota. Transcript ausente dá histórico vazio.
@@ -104,6 +109,127 @@ pub fn merged_history(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
 /// última resposta (lista, retorno da filha, ditado, leitura em voz) tomaria uma nota `⚙️` pela resposta.
 pub fn merged_history_with_notices(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
     merged_history_impl(req, u64::MAX, true, true)
+}
+
+/// Uma página do meio da conversa, lida do fim para trás até bastar. `page` recebe os últimos eventos e a posição a partir
+/// da qual eles são, comprovadamente, os da conversa inteira na mesma ordem (0 = leu tudo). `None` pede uma janela maior ou,
+/// com tudo lido, diz que a página não existe.
+pub fn read_page<T>(req: &HistoryRequest, limit: Option<usize>, mut page: impl FnMut(Vec<ChatEvent>, usize) -> Option<T>) -> io::Result<Option<T>> {
+    // A prova é pela hora das linhas, que só estes gravam sempre no mesmo formato.
+    let dated = req.provider.claude_lines() || req.provider == Provider::Codex;
+    let mut probe = match (File::open(&req.jsonl), limit) {
+        (Ok(file), Some(_)) if dated => file,
+        (Err(e), _) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {
+            let whole = parse_from(req, 0, 0.0, true)?;
+            return Ok(page(settled(req, whole, 0.0)?.0, 0));
+        }
+    };
+    let size = probe.metadata()?.len();
+    let mut window = req.tail_window.max(1);
+    // Do mais novo para o mais antigo: o que já foi lido não é lido de novo quando a janela cresce.
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut loaded_from = size;
+    let (mut times, mut start_ts) = (None, None);
+    loop {
+        let off = tail_offset_in(&mut probe, size, window)?;
+        window = window.saturating_mul(2);
+        // A janela ainda não passou do começo de uma linha gigante.
+        if off == loaded_from && off > 0 { continue; }
+        chunks.push(parse_range(req, off, (!chunks.is_empty()).then_some(loaded_from), true)?);
+        loaded_from = off;
+        if chunks_need_reparse_rev(&chunks) {
+            chunks = vec![parse_range(req, off, None, true)?];
+            // Sumido entre as duas leituras, o arquivo viria vazio e sem erro.
+            std::fs::metadata(&req.jsonl)?;
+            window = window.saturating_mul(2);
+        }
+        if off > 0 && chunks.iter().all(|chunk| chunk.items.is_empty()) { continue; }
+        let start_ts = if off == 0 || req.queue.is_none() { 0.0 } else { *start_ts.get_or_insert_with(|| transcript_start_ts(&req.jsonl)) };
+        let parsed = Parsed { from: off, ..assemble_chunks(chunks.iter().rev().cloned().collect(), start_ts) };
+        let unread = if off == 0 { 0.0 } else {
+            let times = match &mut times { Some(times) => times, none => none.insert(UnreadTimes::read(&req.jsonl, off)?) };
+            times.newest_before(off)?.max(parsed.unsure_until)
+        };
+        let (events, trusted) = settled(req, parsed, unread)?;
+        let found = page(events, trusted);
+        if found.is_some() || off == 0 { return Ok(found); }
+    }
+}
+
+/// Os eventos na ordem da conversa, com a fila, e a posição confiável deles (0 = leitura desde o começo do arquivo).
+fn settled(req: &HistoryRequest, mut parsed: Parsed, unread: f64) -> io::Result<(Vec<ChatEvent>, usize)> {
+    if let Some(queue) = &req.queue {
+        merge_queue(queue, &mut parsed)?;
+    }
+    sort_items(&mut parsed.items);
+    let whole = parsed.from == 0;
+    // Mais novo que todas as linhas não lidas: nenhuma delas cairia no meio, nem descartaria este como regravado.
+    let newer = if whole { 0 } else { parsed.items.partition_point(|(ts, ..)| *ts <= unread).max(1) };
+    let guessed = settle_coord(req, 0, newer, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
+    let trusted = if whole { 0 } else { newer.max(guessed) };
+    Ok((parsed.items.into_iter().map(|(_, _, _, ev)| ev).collect(), trusted))
+}
+
+/// A maior hora gravada do começo do arquivo até o fim de cada bloco: a janela que cresce pergunta de novo sem reler tudo.
+struct UnreadTimes<'a> {
+    path: &'a Path,
+    marks: Vec<(u64, Option<f64>)>,
+}
+
+impl<'a> UnreadTimes<'a> {
+    fn read(path: &'a Path, end: u64) -> io::Result<Self> {
+        let mut marks = Vec::new();
+        scan_times(path, 0, end, |at, newest| marks.push((at, newest)))?;
+        Ok(Self { path, marks })
+    }
+
+    /// A maior hora nos bytes antes de `end`; infinito quando nenhuma é reconhecida.
+    fn newest_before(&self, end: u64) -> io::Result<f64> {
+        let known = self.marks.partition_point(|(at, _)| *at <= end).checked_sub(1).map(|i| self.marks[i]);
+        let (from, mut newest) = known.unwrap_or((0, None));
+        if from < end {
+            // Volta um pouco: a hora que cai na emenda não está na marca.
+            scan_times(self.path, from.saturating_sub(TIME_REACH as u64), end, |_, ts| newest = newest.into_iter().chain(ts).reduce(f64::max))?;
+        }
+        Ok(newest.unwrap_or(f64::INFINITY))
+    }
+}
+
+/// O que cabe da chave ao fim da hora.
+const TIME_REACH: usize = 64;
+
+/// Passa `[from, end)` por blocos e dá, no fim de cada um, a maior hora vista até ali.
+fn scan_times(path: &Path, from: u64, end: u64, mut mark: impl FnMut(u64, Option<f64>)) -> io::Result<()> {
+    const KEY: &[u8] = b"\"timestamp\":\"";
+    // Só neste formato a ordem do texto, até os segundos, é a da hora.
+    let plain = |text: &str| text.len() >= 20 && text.ends_with('Z') && text.as_bytes()[4] == b'-' && text.as_bytes()[10] == b'T';
+    let finder = memchr::memmem::Finder::new(KEY);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut file = file.take(end - from);
+    let (mut buf, mut kept, mut at) = (vec![0; BACK_BLOCK as usize + TIME_REACH], 0, from);
+    let (mut newest, mut newest_ts) = (String::new(), None);
+    loop {
+        let read = file.read(&mut buf[kept..])?;
+        if read == 0 { return Ok(()); }
+        let filled = kept + read;
+        for hit in finder.find_iter(&buf[..filled]) {
+            let value = &buf[hit + KEY.len()..filled];
+            // Sem o fim da hora ainda: ela está no pedaço guardado para a volta seguinte.
+            let Some(len) = memchr::memchr(b'"', value).filter(|len| *len < TIME_REACH - KEY.len()) else { continue };
+            let Ok(text) = std::str::from_utf8(&value[..len]) else { continue };
+            if plain(text) && plain(&newest) && text.get(..19) < newest.get(..19) { continue; }
+            if let Some(ts) = py::iso_timestamp(&text.replace('Z', "+00:00")) && newest_ts.is_none_or(|newest| ts > newest) {
+                newest_ts = Some(ts);
+                newest = text.to_owned();
+            }
+        }
+        at += read as u64;
+        mark(at, newest_ts);
+        kept = filled.min(TIME_REACH);
+        buf.copy_within(filled - kept..filled, 0);
+    }
 }
 
 /// Como `merged_history`, mas a janela com `limit` para em `max_window` bytes mesmo sem `limit`
@@ -136,7 +262,7 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
     }
     sort_items(&mut parsed.items);
     // Antes do filtro: as ferramentas dizem se o recado chegou no meio do turno.
-    settle_coord(req, 0, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
+    settle_coord(req, 0, 0, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
     let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, _, ev)| ev)
         .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
         .collect();
@@ -148,20 +274,8 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
 /// curso não relê o arquivo inteiro quando a cauda não tem o que procura.
 pub fn tail_events(provider: Provider, jsonl: &Path, window: u64) -> io::Result<Vec<ChatEvent>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue: None, limit: None, tail_window: window };
-    let (_, parsed) = read_window(&req, window.max(1))?;
+    let parsed = parse_from(&req, tail_offset(jsonl, window.max(1)), 0.0, false)?;
     Ok(parsed.items.into_iter().map(|(_, _, _, ev)| ev).collect())
-}
-
-/// Os últimos `window` bytes a partir da primeira linha inteira, com a fila juntada; devolve onde a leitura começou.
-/// O relógio do começo do transcript só serve à fila: sem ela, não é lido.
-fn read_window(req: &HistoryRequest, window: u64) -> io::Result<(u64, Parsed)> {
-    let off = tail_offset(&req.jsonl, window);
-    let start = if off > 0 && req.queue.is_some() { transcript_start_ts(&req.jsonl) } else { 0.0 };
-    let mut parsed = parse_from(req, off, start, false)?;
-    if let Some(queue) = &req.queue {
-        merge_queue(queue, &mut parsed)?;
-    }
-    Ok((off, parsed))
 }
 
 fn sort_items(items: &mut [(f64, bool, u64, ChatEvent)]) {
@@ -184,17 +298,21 @@ pub(crate) fn opened_by_owner_before(provider: Provider, jsonl: &Path, before: u
         .ok().flatten().as_ref().and_then(opened_by_owner)
 }
 
-/// Acerta os eventos a partir de `cut`; os de antes serão descartados e só dizem quem abriu o turno.
-fn settle_coord<'a>(req: &HistoryRequest, cut: usize, evs: impl Iterator<Item = &'a mut ChatEvent>) {
+/// Acerta os eventos a partir de `cut`; os de antes serão descartados e só dizem quem abriu o turno. Devolve a posição
+/// depois do último acertado sem a certeza disso (0 = nenhum); nada antes de `trusted` dá essa certeza.
+fn settle_coord<'a>(req: &HistoryRequest, cut: usize, trusted: usize, evs: impl Iterator<Item = &'a mut ChatEvent>) -> usize {
     let mut turn = CoordTurn::default();
+    let mut guessed = 0;
     for (i, ev) in evs.enumerate() {
         if i < cut {
             turn.see(ev);
             continue;
         }
         let offset = ev.offset;
-        turn.apply(ev, || opened_by_owner_before(req.provider, &req.jsonl, offset?));
+        if turn.apply(ev, || opened_by_owner_before(req.provider, &req.jsonl, offset?)) { guessed = i + 1; }
+        if i < trusted { turn.doubt(); }
     }
+    guessed
 }
 
 fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {
@@ -218,7 +336,7 @@ fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: 
     sort_items(&mut items);
     let mut evs: Vec<(f64, ChatEvent)> = items.into_iter().map(|(ts, _, _, ev)| (ts, ev)).collect();
     let cut = req.limit.filter(|_| truncate).map_or(0, |limit| evs.len().saturating_sub(limit));
-    settle_coord(req, cut, evs.iter_mut().map(|(_, ev)| ev));
+    settle_coord(req, cut, 0, evs.iter_mut().map(|(_, ev)| ev));
     evs.drain(..cut);
     Ok(evs)
 }
@@ -519,6 +637,25 @@ fn seed_agy(path: &Path, agy: &mut super::AgyStream, from: u64, to: u64) {
     }
 }
 
+/// O fim do trecho antes da janela: o tamanho da compactação pode estar nele, com o resumo já dentro da janela.
+fn seed_compact(path: &Path, compact: &mut claude::CompactSize, offset: u64) -> io::Result<()> {
+    // A linha do tamanho lista as mensagens mantidas e chega a dezenas de KB; sobra para as que a CLI grava até o resumo.
+    const REACH: u64 = 256 * 1024;
+    let from = offset.saturating_sub(REACH);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut raw = Vec::new();
+    file.take(offset - from).read_to_end(&mut raw)?;
+    for line in raw.split(|byte| *byte == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        if !line.contains("compact_boundary") && !line.contains("isCompactSummary") { continue; }
+        if let Some(Value::Object(obj)) = pyjson::loads_lossless(&line) {
+            compact.apply(&obj, &mut []);
+        }
+    }
+    Ok(())
+}
+
 /// Passa `[from, to)` só pelo fold das notas: a janela do `/history` que começa no meio do turno conta as falhas
 /// desde o começo dele, como a cauda ao vivo. O filtro de reescrita é à parte: não muda o que a janela mostra.
 fn seed_notices(path: &Path, fold: &mut claude::NoticeFold, from: u64, to: u64) {
@@ -571,8 +708,7 @@ fn tail_offset_in(f: &mut File, size: u64, window: u64) -> io::Result<u64> {
         return Ok(0);
     }
     f.seek(SeekFrom::Start(size - window))?;
-    let mut partial = Vec::new();
-    let n = BufReader::new(f).read_until(b'\n', &mut partial)?;
+    let n = BufReader::new(f).skip_until(b'\n')?;
     Ok((size - window + n as u64).min(size))
 }
 
@@ -611,6 +747,7 @@ pub fn transcript_start_ts(path: &Path) -> f64 {
     }
 }
 
+#[derive(Clone)]
 struct ChunkItem {
     ts: f64,
     /// `true` quando a linha não tinha relógio próprio e estava antes do primeiro relógio do bloco:
@@ -620,13 +757,21 @@ struct ChunkItem {
     ev: ChatEvent,
 }
 
+#[derive(Clone)]
 struct Chunk {
+    /// Até onde a leitura foi.
+    end: u64,
     items: Vec<ChunkItem>,
     first_ts: f64,
     last_ts: f64,
     rewrite_max: f64,
-    rewrite_min_ts: Option<f64>,
+    /// Marca das linhas que o filtro do `--resume` ainda compara no fim do bloco.
+    rewrite_recent: Vec<u64>,
+    /// Hora e marca das linhas que o filtro deixou passar.
+    rewrite_kept: Vec<(f64, u64)>,
+    /// Alguma nota do bloco depende do turno que começou no anterior.
     notice_unsynced_at_start: bool,
+    unsure_until: f64,
     final_notices: Option<claude::NoticeFold>,
     /// Para Pi/omp: evento retido na fronteira direita de um bloco intermediário.
     pi_tail: Option<(super::PiStream, f64, bool, u64)>,
@@ -639,24 +784,22 @@ thread_local! {
     static TEST_PARSED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn is_dedup_id(id: &str) -> bool {
+pub(crate) fn is_dedup_id(id: &str) -> bool {
     id.starts_with("held:") || id.starts_with("delivery:") || id.starts_with("repl-eval:")
 }
 
 /// Verifica se alguma fronteira de `chunks` (armazenados do mais novo para o mais antigo) tem estado
 /// cross-bloco que exige `parse_from` contínuo a partir de `loaded_from`.
 fn chunks_need_reparse_rev(chunks_rev: &[Chunk]) -> bool {
-    let mut running_rewrite_max = 0.0f64;
+    let (mut max, mut recent) = (0.0f64, HashSet::new());
     for (idx, chunk) in chunks_rev.iter().rev().enumerate() {
-        if idx > 0
-            && ((running_rewrite_max > 0.0 && chunk.rewrite_min_ts.is_some_and(|min_ts| min_ts <= running_rewrite_max))
-                || chunk.notice_unsynced_at_start)
-        {
+        // Descartada com o bloco anterior lido junto: velha demais, ou igual a uma linha que ele ainda compara.
+        let rewritten = |(ts, mark): &(f64, u64)| *ts < max - REWRITE_WINDOW_S || recent.contains(mark);
+        if idx > 0 && (chunk.notice_unsynced_at_start || chunk.rewrite_kept.iter().any(rewritten)) {
             return true;
         }
-        if chunk.rewrite_max > running_rewrite_max {
-            running_rewrite_max = chunk.rewrite_max;
-        }
+        max = max.max(chunk.rewrite_max);
+        recent.extend(chunk.rewrite_recent.iter().copied());
     }
     false
 }
@@ -677,13 +820,13 @@ fn read_incremental_tail(
     let mut probe = match File::open(&req.jsonl) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts: 0.0 });
+            return Ok(Parsed::default());
         }
         Err(e) => return Err(e),
     };
     let size = probe.metadata()?.len();
     if size == 0 {
-        return Ok(Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts: 0.0 });
+        return Ok(Parsed::default());
     }
     let mut window = req.tail_window.max(1).min(max_window);
     let mut loaded_from = size;
@@ -745,22 +888,23 @@ fn read_incremental_tail(
     }
     let start_ts = get_start_ts(loaded_from);
     if chunks.is_empty() {
-        return Ok(Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts });
+        return Ok(Parsed { start_ts, from: loaded_from, ..Parsed::default() });
     }
     if chunks_need_reparse_rev(&chunks) {
         return parse_from(req, loaded_from, start_ts, notices);
     }
     chunks.reverse();
-    Ok(assemble_chunks(chunks, start_ts))
+    Ok(Parsed { from: loaded_from, ..assemble_chunks(chunks, start_ts) })
 }
 
 fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
-    let mut p = Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts };
+    let mut p = Parsed { start_ts, ..Parsed::default() };
     let mut held_ids = HashSet::new();
     let mut final_notices: Option<claude::NoticeFold> = None;
     let mut pending_pi: Option<(super::PiStream, f64, bool, u64)> = None;
 
     for mut chunk in chunks {
+        p.unsure_until = p.unsure_until.max(chunk.unsure_until);
         if let Some((at, hook_val)) = chunk.pi_head.take()
             && let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take()
         {
@@ -810,7 +954,7 @@ fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
 /// `start_ts`: relógio da primeira linha do arquivo quando `offset > 0` (0.0 quando lê do início).
 fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -> io::Result<Parsed> {
     let chunk = parse_range(req, offset, None, notices)?;
-    Ok(assemble_chunks(vec![chunk], start_ts))
+    Ok(Parsed { from: offset, ..assemble_chunks(vec![chunk], start_ts) })
 }
 
 /// Parseia apenas as linhas com início em `[offset, end_at)` (ou até EOF quando `end_at` é `None`).
@@ -821,29 +965,34 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
 /// Quanto o filtro do `--resume` olha para trás: quem lê do meio começa esse tempo antes.
 pub const REWRITE_WINDOW_S: f64 = claude::WINDOW_S;
 
-/// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico.
-/// `offset` é o início de uma linha.
-pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
-    parse_range_with(req, offset, None, false, Some(&mut visit)).map(|_| ())
+/// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico. `visit` recebe a hora do evento e a
+/// do relógio do filtro do `--resume`, que só anda com fala e resposta; sem o filtro, as duas são a mesma.
+/// `offset` é o início de uma linha. Para no fim da linha em que `visit` devolve `false`; o retorno é até onde leu.
+pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, f64, ChatEvent) -> bool) -> io::Result<u64> {
+    parse_range_with(req, offset, None, false, Some(&mut visit)).map(|chunk| chunk.end)
 }
 
 fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool,
-                    mut visit: Option<&mut dyn FnMut(f64, ChatEvent)>) -> io::Result<Chunk> {
+                    mut visit: Option<&mut dyn FnMut(f64, f64, ChatEvent) -> bool>) -> io::Result<Chunk> {
     let mut chunk = Chunk {
+        end: offset,
         items: Vec::new(),
         first_ts: 0.0,
         last_ts: 0.0,
         rewrite_max: 0.0,
-        rewrite_min_ts: None,
+        rewrite_recent: Vec::new(),
+        rewrite_kept: Vec::new(),
         notice_unsynced_at_start: false,
+        unsure_until: 0.0,
         final_notices: None,
         pi_tail: None,
         pi_head: None,
     };
     // Só a ausência é histórico vazio: um 200 vazio com ETag faria o aparelho apagar a conversa.
+    // Sumido depois de lida a parte nova, o vazio passaria pelo começo da conversa.
     let file = match File::open(&req.jsonl) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(chunk),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && end_at.is_none() => return Ok(chunk),
         Err(e) => return Err(e),
     };
     let cap = end_at
@@ -878,6 +1027,10 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         }
     }
     let mut repl = super::code_mode::ReplLinks::default();
+    let mut compact = claude::CompactSize::default();
+    if offset > 0 && req.provider.claude_lines() {
+        seed_compact(&req.jsonl, &mut compact, offset)?;
+    }
     let mut raw = Vec::new();
     let mut next_at = offset;
     let mut prev_ts = 0.0f64;
@@ -908,7 +1061,9 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
             Some(Some(att)) => (py::iso_timestamp(&att.replace('Z', "+00:00")).unwrap_or(0.0), Vec::new()),
             Some(None) => (0.0, Vec::new()),
             None => {
-                let Some(value) = pyjson::loads_lossless(&line) else {
+                // Só o chat pede as notas: os outros leitores precisam do texto inteiro da ferramenta.
+                let small = if notices_fold.is_some() { super::wire::shrink_line(&line) } else { line.as_ref().into() };
+                let Some(value) = pyjson::loads_lossless(&small) else {
                     if !strip(&line).is_empty() {
                         SKIPPED_LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -928,17 +1083,13 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                     if !rw.keep(obj) {
                         continue;
                     }
-                    if matches!(obj.get("type").and_then(Value::as_str), Some("user" | "assistant"))
-                        && let Some(t) = obj.get("timestamp").and_then(Value::as_str)
-                        && let Some(ts) = py::iso_timestamp(&t.replace('Z', "+00:00"))
-                    {
-                        chunk.rewrite_min_ts = Some(chunk.rewrite_min_ts.map_or(ts, |m| m.min(ts)));
-                    }
+                    if visit.is_none() { chunk.rewrite_kept.extend(rw.last_kept()); }
                 }
                 let mut evs = match req.provider {
                     Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
                         let mut evs = claude::parse_obj(obj, peer::name_of_pid);
                         repl.apply(&mut evs, Some(&req.jsonl), line_at);
+                        compact.apply(obj, &mut evs);
                         evs
                     }
                     Provider::Codex => codex::parse_rollout_obj(&value),
@@ -962,29 +1113,40 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
             }
             prev_ts = line_ts;
         }
+        if notices_fold.as_ref().is_some_and(claude::NoticeFold::misses_notes) { chunk.unsure_until = chunk.unsure_until.max(prev_ts); }
         if evs.is_empty() {
             continue;
         }
         let needs_carry_ts = line_ts == 0.0 && prev_ts == 0.0;
         let ts = if line_ts != 0.0 { line_ts } else { prev_ts };
         prev_ts = ts;
+        let mut more = true;
         for ev in evs {
             if let Some(visit) = visit.as_mut() {
-                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(ts), ev);
+                let ts = ev.ts.filter(|t| *t != 0.0).unwrap_or(ts);
+                more &= visit(ts, rewrite.as_ref().map_or(ts, claude::RewriteFilter::max_ts), ev);
             } else {
                 chunk.items.push(ChunkItem { ts, needs_carry_ts, order: line_at, ev });
             }
         }
+        if !more {
+            chunk.end = next_at;
+            return Ok(chunk);
+        }
     }
+    chunk.end = next_at;
+    chunk.notice_unsynced_at_start &= notices_fold.as_ref().is_some_and(claude::NoticeFold::guessed_turn);
     chunk.last_ts = prev_ts;
     if let Some(rw) = &rewrite {
         chunk.rewrite_max = rw.max_ts();
+        chunk.rewrite_recent = rw.recent_marks().collect();
     }
     if end_at.is_none() {
         let needs_carry_ts = prev_ts == 0.0;
         for ev in pi.flush() {
             if let Some(visit) = visit.as_mut() {
-                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(prev_ts), ev);
+                let ts = ev.ts.filter(|t| *t != 0.0).unwrap_or(prev_ts);
+                visit(ts, ts, ev);
             } else {
                 chunk.items.push(ChunkItem { ts: prev_ts, needs_carry_ts, order: next_at, ev });
             }
@@ -1090,6 +1252,11 @@ fn is_conversation(entry: &Map<String, Value>) -> bool {
     entry.get("conversation") == Some(&Value::Bool(true))
 }
 
+/// O aviso guardado é recado de outra sessão: na conversa ele aparece como os outros, e não como fala do agente.
+fn is_held_notice(entry: &Map<String, Value>) -> bool {
+    is_local_output(entry) && entry.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with(hangar_api::chat::HELD_NOTICE))
+}
+
 /// `_entry_event` (pqueue.py:210).
 pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
     let id = entry.get("id").map_or_else(|| "None".to_string(), py::py_str);
@@ -1098,6 +1265,8 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
     let mut ev = if let Some(hook_error) = hook_error {
         let notice = entry.get("notice").and_then(Value::as_str).unwrap_or("hook_failed");
         ChatEvent { text: Some(notice.into()), hook_error: Some(hook_error.into()), ..event(ChatKind::Notice, format!("local-{id}")) }
+    } else if is_held_notice(entry) {
+        ChatEvent { text, queued_ts: entry.get("ts").and_then(py::number), ..event(ChatKind::UserMsg, format!("local-{id}")) }
     } else if is_local_output(entry) {
         ChatEvent { text, ..event(ChatKind::AssistantMsg, format!("local-{id}")) }
     } else {
@@ -1143,7 +1312,8 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
         }
         let cap = strip(&strip_attach(text)).to_string();
         let committed = |k: &str| p.committed.get(k).copied().unwrap_or(-1.0);
-        let committed_at = committed(text).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
+        let shown = hangar_core::handoff::strip_notices(text);
+        let committed_at = committed(text).max(committed(strip(&shown))).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
         if committed_at >= ts {
             continue;
         }
@@ -1232,6 +1402,21 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_opens_at_the_summary_keeps_the_compaction_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("s.jsonl");
+        let before = format!("{}\n{}\n", serde_json::json!({"type":"system","subtype":"compact_boundary","uuid":"b","compactMetadata":{"trigger":"auto","preTokens":518590}}),
+            serde_json::json!({"type":"progress","uuid":"p"}));
+        std::fs::write(&jsonl, &before).unwrap();
+        let mut compact = super::claude::CompactSize::default();
+        super::seed_compact(&jsonl, &mut compact, before.len() as u64).unwrap();
+        let summary = serde_json::json!({"type":"user","uuid":"s","isCompactSummary":true,"message":{"role":"user","content":"resumo"}});
+        let mut events = super::claude::parse_obj(summary.as_object().unwrap(), |_| None);
+        compact.apply(summary.as_object().unwrap(), &mut events);
+        assert_eq!(events[0].compacted_tokens, Some(518_590));
+    }
+
+    #[test]
     fn trailing_coordination_marker_follows_who_opened_the_turn() {
         use crate::{LineParser, Provider};
         let user = |id: &str, text: &str| serde_json::json!({"type":"user","uuid":id,"timestamp":"2026-12-22T23:00:00Z","message":{"role":"user","content":text}});
@@ -1295,6 +1480,15 @@ mod tests {
         // Entrada da pessoa com o campo forjado não vira aviso.
         let user = serde_json::json!({"id":"q1","text":"oi","delivered":false,"notice_meta":{"key":"x"}});
         assert!(super::entry_event(user.as_object().unwrap()).notice_meta.is_none());
+    }
+
+    #[test]
+    fn a_held_notice_shows_as_the_message_of_who_sent_it() {
+        let row = serde_json::json!({"id":"notice-1","text":"[grupo: api] terminei","ts":7.0,"papel":"assistant","confirmed":true,"notice_meta":null});
+        let event = super::entry_event(row.as_object().unwrap());
+        assert_eq!((&event.kind, event.id.as_str(), event.text.as_deref()), (&hangar_api::chat::ChatKind::UserMsg, "local-notice-1", Some("[grupo: api] terminei")));
+        assert!(event.is_held_notice() && !event.reached_agent());
+        assert!(event.notice_meta.is_none(), "com o mapa, os apps o desenhariam como linha de aviso, sem quem o mandou");
     }
 
     /// "Na conversa": a bolha leva a marca; a entrada comum fica como era, sem o campo no JSON.
@@ -1463,6 +1657,185 @@ mod tests {
 
         assert_eq!(got, expected, "leitura incremental em blocos deve devolver exatamente os mesmos eventos");
         assert!(parsed_small <= total_lines, "não deve reparsear linhas já lidas: {parsed_small} > {total_lines}");
+    }
+
+    use super::ChatEvent;
+
+    fn stamped(mut line: serde_json::Value, second: usize) -> String {
+        line["timestamp"] = serde_json::json!(format!("2026-01-01T{:02}:{:02}:{:02}.5Z", second / 3600, second / 60 % 60, second % 60));
+        line.to_string() + "\n"
+    }
+    fn said(role: &str, id: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({"type":role,"uuid":id,"entrypoint":"cli","message":{"id":id,"role":role,"content":[{"type":"text","text":text}]}})
+    }
+    fn called(id: &str, name: &str) -> serde_json::Value {
+        serde_json::json!({"type":"assistant","uuid":id,"entrypoint":"cli","message":{"id":id,"role":"assistant",
+            "content":[{"type":"tool_use","id":format!("t-{id}"),"name":name,"input":{"file_path":"/a","content":"x".repeat(200)}}]}})
+    }
+    fn answered(id: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({"type":"user","uuid":format!("r-{id}"),"entrypoint":"cli","message":{"role":"user",
+            "content":[{"type":"tool_result","tool_use_id":format!("t-{id}"),"content":text}]}})
+    }
+
+    fn page_of(events: &[ChatEvent], before: &str, summary: bool, limit: usize, trusted: usize) -> Option<Vec<ChatEvent>> {
+        use crate::work_summary::{page_before, summarized_page};
+        if summary { summarized_page(events, before, Some(limit), trusted) } else { page_before(events, before, Some(limit), trusted) }
+    }
+
+    /// Lê a página pelo fim e confere com a do histórico inteiro `all`.
+    fn checked_page(req: &HistoryRequest, all: &[ChatEvent], before: &str, summary: bool, limit: usize) -> Vec<ChatEvent> {
+        let page = super::read_page(req, Some(limit), |events, trusted| page_of(&events, before, summary, limit, trusted)).unwrap();
+        assert_eq!(page, page_of(all, before, summary, limit, 0), "antes de {before}, resumo {summary}");
+        page.expect("o cursor está na conversa")
+    }
+
+    fn whole(jsonl: std::path::PathBuf) -> (HistoryRequest, Vec<ChatEvent>) {
+        let req = HistoryRequest { provider: Provider::Claude, jsonl, queue: None, limit: None, tail_window: 2048 };
+        let all = super::merged_history_with_notices(&req).unwrap();
+        (req, all)
+    }
+
+    #[test]
+    fn older_pages_match_the_whole_history_without_rereading_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("long.jsonl");
+        let (mut lines, mut copies): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        for turn in 0..1000 {
+            lines.push(stamped(said("user", &format!("u{turn}"), &format!("pedido {turn}")), lines.len()));
+            if turn < 100 { copies.push(stamped(said("user", &format!("copia{turn}"), &format!("pedido {turn}")), lines.len() - 1)); }
+            let id = |call: usize| format!("c{turn}-{call}");
+            for call in 0..turn % 13 {
+                lines.push(stamped(called(&id(call), ["Read", "Bash", "Agent", "Edit", "ToolSearch"][(turn + call) % 5]), lines.len()));
+                if call % 2 == 1 {
+                    // O resultado da anterior chega depois da chamada seguinte.
+                    for done in [call, call - 1] { lines.push(stamped(answered(&id(done), "ok"), lines.len())); }
+                }
+            }
+            if turn % 50 == 49 {
+                lines.push(stamped(said("assistant", &format!("atrasada{turn}"), "hora antiga"), lines.len() - 300));
+                let notice = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>fim</summary>\n</task-notification>";
+                lines.push(stamped(said("user", &format!("aviso{turn}"), notice), lines.len()));
+            }
+            lines.push(stamped(said("assistant", &format!("a{turn}"), &format!("resposta {turn}")), lines.len()));
+            lines.push(stamped(serde_json::json!({"type":"system","subtype":"turn_duration","uuid":format!("d{turn}"),"entrypoint":"cli"}), lines.len()));
+            // O `--resume` regravou o começo da conversa aqui, com a hora de antes.
+            if turn == 980 { lines.append(&mut copies); }
+        }
+        std::fs::write(&jsonl, lines.concat()).unwrap();
+        let (req, all) = whole(jsonl);
+        assert!(!all.iter().any(|event| event.id.starts_with("copia") || event.id.starts_with("atrasada")));
+
+        // Do fim da conversa, e perto do começo até acabar.
+        for (summary, start) in [(false, all.len() - 30), (true, all.len() - 30), (false, 45), (true, 45)] {
+            let mut before = all[start].id.clone();
+            for number in 0..20 {
+                super::TEST_PARSED_LINES.with(|c| c.set(0));
+                let page = checked_page(&req, &all, &before, summary, 30);
+                let read = super::TEST_PARSED_LINES.with(|c| c.get());
+                assert!(start == 45 || number > 0 || read < lines.len() / 2, "a primeira página leu {read} de {} linhas", lines.len());
+                let Some(first) = page.first() else { break };
+                before.clone_from(&first.id);
+            }
+            assert_eq!(before == all[0].id, start == 45, "parou em {before}");
+        }
+        assert!(super::read_page(&req, Some(30), |events, trusted| page_of(&events, "sumiu", false, 30, trusted)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_page_that_depends_on_an_earlier_turn_start_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let retry = serde_json::json!({"type":"system","subtype":"api_error","uuid":"falha","entrypoint":"cli","retryAttempt":1,"maxRetries":10,
+            "error":{"formatted":"529"}});
+        // O pedido do dono fica longe, antes de mais de 4 MiB do mesmo turno: a filha que fala no meio não o tira dele.
+        let mut lines = vec![said("user", "dono", "como está?"), called("grande", "Bash"), answered("grande", &"x".repeat(4_500_000)),
+            retry, called("b", "Bash"), said("user", "filha", "[de: filha] [filha] PRONTO"), called("c", "Bash"),
+            said("assistant", "resposta", "Nada mesclado.\n\n[coord-update]")];
+        for i in 0..12 {
+            lines.push(said("user", &format!("u{i}"), "segue"));
+            lines.push(said("assistant", &format!("a{i}"), "certo"));
+        }
+        let jsonl = dir.path().join("turn.jsonl");
+        std::fs::write(&jsonl, lines.into_iter().enumerate().map(|(second, line)| stamped(line, second)).collect::<String>()).unwrap();
+        let (req, all) = whole(jsonl);
+        assert!(all.iter().any(|event| event.id == "retry:falha"));
+        assert_eq!(all.iter().find(|event| event.id == "resposta").unwrap().text.as_deref(), Some("Nada mesclado."));
+        for event in all.iter().skip(1) {
+            for summary in [false, true] { checked_page(&req, &all, &event.id, summary, 2); }
+        }
+    }
+
+    #[test]
+    fn a_growing_window_does_not_reread_what_it_already_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("headless.jsonl");
+        // Sem terminal não há `turn_duration`, e a saída grande deixa o começo do turno fora de alcance.
+        let mut lines = vec![said("user", "u", "começa"), called("grande", "Bash"), answered("grande", &"x".repeat(4_500_000))];
+        for i in 0..600 {
+            lines.push(called(&format!("c{i}"), "Bash"));
+            lines.push(answered(&format!("c{i}"), "ok"));
+            if i % 5 == 4 { lines.push(said("assistant", &format!("a{i}"), &format!("resposta {i}"))); }
+        }
+        for _ in 0..20 { lines.push(serde_json::json!({"type":"progress","uuid":"p"})); }
+        let count = lines.len();
+        // Cada hora se repete em três linhas seguidas, como nos blocos de uma mesma resposta.
+        let text: String = lines.into_iter().enumerate().map(|(at, mut line)| { line["entrypoint"] = "sdk-cli".into(); stamped(line, at / 3) }).collect();
+        std::fs::write(&jsonl, text).unwrap();
+        let (req, all) = whole(jsonl);
+        // O fim sem nenhum evento não chega a `page`: não haveria posição confiável.
+        let mut asked = Vec::new();
+        super::read_page(&HistoryRequest { tail_window: 64, ..req.clone() }, Some(1), |events, trusted| { asked.push((events.len(), trusted)); (events.len() > 5).then_some(()) }).unwrap();
+        assert!(!asked.is_empty() && asked.iter().all(|(len, trusted)| trusted <= len), "{asked:?}");
+        for at in [all.len() - 20, all.len() / 2, 40] {
+            for summary in [false, true] {
+                super::TEST_PARSED_LINES.with(|c| c.set(0));
+                checked_page(&req, &all, &all[at].id, summary, 30);
+                let read = super::TEST_PARSED_LINES.with(|c| c.get());
+                assert!(read <= count, "antes do item {at}, resumo {summary}: leu {read} de {count} linhas");
+            }
+        }
+    }
+
+    #[test]
+    fn the_newest_unread_time_is_found_across_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let time = r#""timestamp":"2026-01-01T00:00:09.250Z""#;
+        let newest = |end: usize| super::UnreadTimes::read(&path, end as u64).unwrap().newest_before(end as u64).unwrap();
+        for split in 0..=time.len() {
+            // A hora cai na emenda dos blocos em cada posição.
+            let pad = "x".repeat(super::BACK_BLOCK as usize + 64 - split);
+            let text = format!(r#"{pad}{time},"timestamp":"2026-01-01T00:00:01Z","fim":1"#);
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(newest(text.len()), crate::ts_of_iso("2026-01-01T00:00:09.250Z").unwrap(), "{split}");
+            // Perguntada depois para um trecho menor, com a hora ainda dentro ou já cortada.
+            let times = super::UnreadTimes::read(&path, text.len() as u64).unwrap();
+            assert_eq!(times.newest_before((pad.len() + time.len()) as u64).unwrap(), crate::ts_of_iso("2026-01-01T00:00:09.250Z").unwrap(), "{split}");
+            assert_eq!(times.newest_before((pad.len() + time.len() - 1) as u64).unwrap(), f64::INFINITY, "{split}");
+        }
+        assert_eq!(newest(100), f64::INFINITY);
+        // Hora de outro fuso, maior só como texto.
+        let text = r#"{"timestamp":"2026-01-01T20:00:00+09:00"}{"timestamp":"2026-01-01T12:00:00Z"}"#;
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(newest(text.len()), crate::ts_of_iso("2026-01-01T12:00:00Z").unwrap());
+    }
+
+    #[test]
+    fn a_rewritten_prompt_does_not_say_who_opened_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("turn.jsonl");
+        // A cópia do pedido do dono, com a hora de antes, cai no turno que a filha abriu.
+        let mut lines = vec![(0, said("user", "dono", "como está?")), (1, said("assistant", "a", "Está indo.")),
+            (200, said("user", "filha", "[de: filha] [filha] PRONTO")), (0, said("user", "copia", "como está?")),
+            (201, called("b", "Bash")), (202, said("assistant", "resposta", "Nada mesclado.\n\n[coord-update]"))];
+        for i in 0..12 { lines.push((203 + i, said("user", &format!("u{i}"), "segue"))); }
+        std::fs::write(&jsonl, lines.into_iter().map(|(second, line)| stamped(line, second)).collect::<String>()).unwrap();
+        let (mut req, all) = whole(jsonl);
+        assert_eq!(all.iter().find(|event| event.id == "resposta").unwrap().text.as_deref(), Some("[coord-update]\nNada mesclado."));
+        // Cada tamanho começa a janela numa linha diferente.
+        for tail_window in (100..4000).step_by(50) {
+            req.tail_window = tail_window;
+            for event in &all { checked_page(&req, &all, &event.id, false, 1); }
+        }
     }
 
     #[test]

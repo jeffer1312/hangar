@@ -203,17 +203,10 @@ async fn cleanup_known_repo_is_safe_when_another_discovery_root_is_missing() {
             ("CP_SCAN_ROOTS".into(),format!("{},{}",root.display(),root.join("unavailable").display())),
         ].into()));
     let mux = home.join(if cfg!(windows) { "mux.cmd" } else { "mux" });
-    std::fs::write(&mux, if cfg!(windows) { "@echo off\r\nexit /b 0\r\n" } else { "#!/bin/sh\nexit 0\n" }).unwrap();
-    #[cfg(unix)] {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&mux, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    #[cfg(windows)] std::fs::write(&mux, "@echo off\r\nexit /b 0\r\n").unwrap();
+    #[cfg(unix)] crate::write_executable(&mux, "#!/bin/sh\nexit 0\n");
     let mut env = ListEnv::from_env();
-    env.dirs = hangar_server::list::bridge::parse_dirs(&serde_json::json!({
-        "home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),
-        "omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")
-    }).to_string());
+    env.dirs = hangar_server::list::bridge::parse_dirs(&crate::fake::dirs_json(&home));
     env.mux = Mux::with_program(&mux, Duration::from_secs(5));
     state.list = Arc::new(ListBridge::new(env, FactsClient::new()));
     let settings=hangar_workspace::worktree_settings::WorktreeSettings { delete_unchanged: true, ..Default::default() };
@@ -421,8 +414,7 @@ fn t4_location_native_transcripts_preserve_worktree_and_opening_identity() {
     git(&other, &["init", "-b", "main"]);
     git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "other"]);
     let home = root.join("home");
-    let dirs = parse_dirs(&serde_json::json!({"home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string()).unwrap();
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home)).unwrap();
     let tool = |cwd: &std::path::Path, name, input:Value| serde_json::json!({"type":"assistant","cwd":cwd,
         "message":{"content":[{"type":"tool_use","name":name,"input":input}]}}).to_string();
     let call = |input:Value| serde_json::json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":input.to_string()}}).to_string();
@@ -496,8 +488,7 @@ fn t4_remaining_reader_io_failure_keeps_the_opening_checkout() {
     let error = std::fs::File::open(&unreadable).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     let home = root.join("home");
-    let dirs = parse_dirs(&serde_json::json!({"home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string()).unwrap();
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home)).unwrap();
     for provider in ["claude", "codex"] {
         let mut problems = Problems::default();
         let location = locate(provider, repo.to_str(), unreadable.to_str(), &dirs, &mut problems);
@@ -1121,7 +1112,7 @@ async fn anonymous_worktree_requests_reach_auth_and_record_failures() {
         if n%2==1 {req=req.bearer_auth("token-errado");}
         assert_eq!(req.send().await.unwrap().status(),401);
     }
-    assert!(!state.auth.is_owner(ip,Some(OWNER.as_bytes())),"as recusas entram no bloqueio de autenticação");
+    assert!(!state.auth.owner(ip,Some(OWNER.as_bytes())).await.unwrap(),"as recusas entram no bloqueio de autenticação");
 }
 
 #[tokio::test]
@@ -1358,8 +1349,8 @@ async fn manual_delete_refuses_unknown_terminal_inventory() {
     } else {
         format!("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 0\n[ -e '{}' ] && exit 1\n: > '{}'\nexit 0\n",called.display(),called.display())
     };
-    std::fs::write(&missing,script).unwrap();
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&missing,std::fs::Permissions::from_mode(0o700)).unwrap(); }
+    #[cfg(windows)] std::fs::write(&missing,script).unwrap();
+    #[cfg(unix)] crate::write_executable(&missing,script);
     let f=workspace_fixture::fixture_with_mux(&root,Some(home.path()),Some(&missing)).await;
     let path=root.join("repo-wt");
     let body=serde_json::json!({"repo":root.join("repo"),"path":path,"confirm":true});

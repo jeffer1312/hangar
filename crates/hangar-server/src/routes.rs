@@ -23,7 +23,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::auth::{self, Auth};
 use crate::config::Config;
-use crate::proxy::{self, Forward, HttpClient};
+use crate::proxy::Forward;
 use crate::share::caller::{Caller, SessionPath};
 use crate::share::pair_routes::PairState;
 use crate::side::{Binding, Hub, Hubs, Lease, Out, Queued, SideCtx};
@@ -39,7 +39,6 @@ pub struct AppState {
     pub desktop_theme: Arc<hangar_desktop_theme::DesktopTheme>,
     pub startup: crate::startup::Readiness,
     pub startup_producers: Arc<crate::startup::Producers>,
-    pub config_sync_context: Option<crate::config_sync::export::Context>,
     settings_snapshot: std::sync::OnceLock<Arc<crate::machine_peers::dotenv::SettingsSnapshot>>,
     pub login_guests: Arc<crate::login_guests::Service>,
     pub omp_sync: Arc<std::sync::OnceLock<Arc<crate::omp_sync::Service>>>,
@@ -61,7 +60,6 @@ pub struct AppState {
     pub remote_browser: Arc<crate::remote_browser::layout::Layouts>,
     /// Apps de outra máquina que emprestam o navegador às sessões daqui (`/api/browser-host`).
     pub browser_host: Arc<hangar_browser_host::Registry>,
-    pub http: HttpClient,
     pub side: SideCtx,
     pub terminal: crate::terminal_control::TerminalPool,
     /// Segundo socket da porta pública, em `[::]` dual-stack; atende como o primeiro.
@@ -102,11 +100,8 @@ pub struct AppState {
     pub origins_home: std::path::PathBuf,
     /// `~/.hangar`: etapas de ferramenta e cofre de anexos; o teste troca por uma pasta temporária.
     pub hangar_dir: std::path::PathBuf,
-    pub(crate) recall: crate::memory::recall::Service,
-    pub(crate) memory_sync: crate::memory::replication::Service,
-    pub(crate) team_locks: crate::memory::team::RegistryLocks,
-    pub(crate) team_transport: crate::memory::team::transport::Service,
-    pub(crate) embeddings: crate::memory::embedding::Service,
+    /// O que a memória guarda entre os usos ([`AppState::memory_state`]).
+    pub(crate) memory: hangar_memory_service::Services,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
     /// Quadros e fala dos vídeos subidos com `media=later`.
@@ -205,6 +200,8 @@ pub struct AppState {
     pub placement_reservations: Arc<crate::placement::context::Reservations>,
     /// Cache em memória + disco da frota de máquinas do dono.
     pub fleet: Arc<crate::fleet::Fleet>,
+    /// A máquina principal: o papel desta e o andamento da rodada com ela.
+    pub main_machine: Arc<crate::main_machine::MainMachine>,
     /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
     /// O Assistente: o banco e o token de cada rodada em curso (`/mcp/assistant/`).
@@ -257,6 +254,14 @@ impl AppState {
         Arc::new(crate::shortcut_transfer::ServerHost(self.clone()))
     }
 
+    /// O cofre com o que ele pede a este servidor. Montado na hora: os testes trocam os campos antes.
+    pub(crate) fn vault_service(self: &Arc<Self>) -> Arc<crate::vault::Service> {
+        Arc::new(crate::vault::Service {
+            edge: self.edge(), vault: self.vault.clone(), vault_requests: self.vault_requests.clone(), peers: self.peers.clone(),
+            hangar_dir: self.hangar_dir.clone(), server_id: self.server_id.clone(), host: Arc::new(crate::vault_host::ServerHost(self.clone())),
+        })
+    }
+
     pub fn new(cfg: Config) -> AppState {
         Self::with_server_id(cfg, String::new())
     }
@@ -268,9 +273,9 @@ impl AppState {
 
     pub fn set_server_id(&self, id: String) {
         if let Some(groups) = &self.groups { groups.set_server_id(id.clone()); }
-        self.list.tags.bind(self.accounts.clone(), id.clone());
-        self.list.notice_ignores.bind(self.accounts.env.home.to_path_buf());
-        self.list.hide_children.bind(self.accounts.env.home.to_path_buf());
+        self.hub.tags.bind(self.accounts.clone(), id.clone());
+        self.hub.notice_ignores.bind(self.accounts.env.home.to_path_buf());
+        self.hub.hide_children.bind(self.accounts.env.home.to_path_buf());
         *self.machine_identity.write().unwrap_or_else(|e| e.into_inner()) = Some(id);
     }
 
@@ -304,7 +309,6 @@ impl AppState {
                       costs: Arc<crate::costs::collect::Collector>, fx: Arc<crate::costs::fx::Fx>, server_id: String,
                       list_env: crate::list::bridge::ListEnv) -> AppState {
         crate::transcript::set_orq_parser(crate::orchestration::timeline::parse_obj);
-        let http = proxy::client();
         let mission_notify = Arc::new(crate::mission_notify::SessionNotify { state: Default::default() });
         let mods = crate::mods::state::Mods::default();
         let interactions = Arc::new(crate::interactions::InteractionStore::default());
@@ -359,7 +363,7 @@ impl AppState {
         let vault_requests = Arc::new(crate::vault::requests::Requests::default());
         let integrations = Arc::new(crate::integrations::IntegrationsService::system(&hangar_dir));
         let accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture());
-        let search = crate::search::Index::server(accounts.clone());
+        let search = crate::search::Index::server(crate::search_host::agents(&accounts.env));
         let nav_home = accounts.env.home.clone();
         let webhooks = Arc::new(hangar_webhooks::Webhooks::open(hangar_dir.join("webhooks.json")));
         // O build de demonstração já nasce com as sessões simuladas e o ritmo delas.
@@ -370,7 +374,7 @@ impl AppState {
         let coordination_beta = Arc::new(std::sync::atomic::AtomicBool::new(
             hangar_delegation::coord_beta::is_enabled(&accounts.env.home),
         ));
-        AppState { assistant: Arc::default(), agent_call: Arc::default(), coordination_beta, scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
+        AppState { assistant: Arc::default(), agent_call: Arc::default(), coordination_beta, scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
             interactions, plugin,
@@ -379,7 +383,6 @@ impl AppState {
             browser_host: Arc::new(hangar_browser_host::Registry::with_local(move |session| hangar_browser_host::Local {
                 open: matches!(hangar_nav_client::local_app(&nav_home), Ok(true)), focus: hangar_nav_client::local_focus(&nav_home, session) })),
             transcription: Arc::default(),
-            config_sync_context: None,
             omp_sync: Arc::default(),
             codex_setup: Arc::default(),
             harness_installer: Arc::default(),
@@ -398,6 +401,7 @@ impl AppState {
             connect_devices,
             connect_supervisor,
             fleet: Arc::default(),
+            main_machine: Arc::default(),
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
@@ -427,11 +431,7 @@ impl AppState {
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
             hangar_dir,
-            recall: Default::default(),
-            memory_sync: Default::default(),
-            team_locks: Default::default(),
-            team_transport: Default::default(),
-            embeddings: Default::default(),
+            memory: Default::default(),
             upload_naming: Default::default(),
             upload_media: Default::default(),
             origins: std::sync::Mutex::new(indexmap::IndexMap::new()),
@@ -529,9 +529,9 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
             state.startup.wait().await;
             let _maintenance = main_startup.then(|| crate::AbortOnDrop(tokio::spawn(crate::startup::maintenance(state.clone()))));
     // Ligado com o estado final: o evento lê as mesmas contas que a rota `/api/tags`.
-    state.list.tags.bind(state.accounts.clone(), state.server_id.clone());
-    state.list.notice_ignores.bind(state.accounts.env.home.to_path_buf());
-    state.list.hide_children.bind(state.accounts.env.home.to_path_buf());
+    state.hub.tags.bind(state.accounts.clone(), state.server_id.clone());
+    state.hub.notice_ignores.bind(state.accounts.env.home.to_path_buf());
+    state.hub.hide_children.bind(state.accounts.env.home.to_path_buf());
     let has_runtime = crate::config::Config::runtime_instance().ok().flatten().is_some();
     let omp_sync = has_runtime.then(|| {
         let service = crate::omp_sync::start(state.clone());
@@ -547,7 +547,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     };
     let inbox_endpoint = async {
         if has_runtime {
-            crate::provider_models::inbox::install_endpoint(state.clone()).await;
+            crate::provider_models::install_endpoint(state.clone()).await;
         }
     };
     let policy_migrate = async {
@@ -568,11 +568,11 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
         crate::machine_move::outgoing::recover_at_start(&state),
     );
     let _worktree_sweep=crate::AbortOnDrop(crate::worktree_policy::spawn(state.clone()));
-    let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.list.keyring.clone()));
+    let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.hub.keyring.clone()));
     // A curva da última hora da tela Status existe com ou sem tela aberta.
     let _status_sampler = crate::AbortOnDrop(crate::status::spawn_sampler(&state));
     let _fleet_refresh = crate::AbortOnDrop(crate::fleet::spawn(state.clone()));
-    let _vault_backup = crate::AbortOnDrop(crate::vault::backup::spawn(state.clone()));
+    let _vault_backup = crate::AbortOnDrop(crate::vault::backup::spawn(state.vault_service()));
     let _vault_files = crate::AbortOnDrop(tokio::spawn(crate::vault::files::sweep_at_start()));
     let _auto_report = crate::AbortOnDrop(crate::diag_report::auto::spawn(state.clone()));
     let _telemetry: Vec<crate::AbortOnDrop> = crate::telemetry_routes::spawn(&state).into_iter().map(crate::AbortOnDrop).collect();
@@ -591,11 +591,13 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _night = crate::AbortOnDrop(crate::night::spawn(state.clone(), restoration.clone()));
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _scheduled_watch=crate::AbortOnDrop(crate::scheduled_tasks::watch::spawn(state.clone()));
-    let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
-    let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.clone()));
+    let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.memory_state()));
+    let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.memory_state()));
     let _hide_children = crate::AbortOnDrop(crate::hide_children::spawn(state.clone()));
-    let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.clone()));
-    let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
+    let _main_machine = crate::AbortOnDrop(crate::main_machine::cycle::spawn(state.clone()));
+    let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.memory_state()));
+    let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.memory_state()));
+    let _memory_habits = crate::AbortOnDrop(crate::memory::habits::spawn(state.memory_state()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
     let _link_return = crate::groups::link_return::spawn(state.clone()).map(crate::AbortOnDrop);
     let _idle_parent = crate::AbortOnDrop(crate::groups::idle_parent::spawn(state.clone()));
@@ -684,13 +686,25 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     result
 }
 
-/// A porta do front (`CP_FRONT_PORT`) de quem servia a tela pelo `vite preview`: na máquina migrada
-/// (pacote ou modo desenvolvedor) esta porta entrega a mesma tela e a mesma API, e o navegador
-/// guarda o que já tinha nessa origem. Máquina no git segue com o `vite`.
+/// A porta fixa do `vite preview`; no serviço antigo da tela o `CP_FRONT_PORT` só montava o endereço do QR.
+pub(crate) const VITE_PORT: u16 = 5173;
+
+/// A porta do front (`CP_FRONT_PORT`) de quem servia a tela pelo `vite preview`, que também repassava a
+/// API: o aparelho pareado por ela e o `tailscale serve` apontado para ela seguem atendidos.
 pub fn front_address(home: &std::path::Path, listen: SocketAddr) -> Option<SocketAddr> {
-    if std::fs::symlink_metadata(crate::install_root::current(home)).is_err() { return None; }
-    let port = crate::user_data::env_port(home, None, "CP_FRONT_PORT")
-        .inspect_err(|e| tracing::warn!("porta do front ilegível: {e}")).ok().flatten()?;
+    let backend = crate::install_root::root(home).map(|root| root.join("backend"));
+    let env_port = |key: &str| crate::user_data::env_port(home, backend.as_deref(), key)
+        .inspect_err(|e| tracing::warn!("porta do front ilegível: {e}")).ok();
+    // Vazia ou 0 é o jeito de desligar a porta à mão, e vence o serviço antigo no disco.
+    let off = crate::user_data::env_value(home, backend.as_deref(), "CP_FRONT_PORT").ok().flatten().is_some_and(|value| matches!(value.trim(), "" | "0"));
+    if off { return None; }
+    let port = if crate::update::migrate::vite_served_front(home) { VITE_PORT } else { env_port("CP_FRONT_PORT").flatten()? };
+    // Um segundo servidor na mesma HOME não toma a porta do servidor da máquina.
+    let installed = env_port("CP_PORT")?.unwrap_or(8765);
+    if installed != listen.port() {
+        tracing::warn!(code = "front_port_other_server", port, installed, "a porta do front fica com o servidor da CP_PORT do .env");
+        return None;
+    }
     // Se o front ganhasse a porta, o Caddy entregaria a internet com o par real, que é local.
     if port == crate::connect::CONNECT_PORT {
         tracing::warn!(code = "front_port_is_connect", port, "CP_FRONT_PORT é a porta do Connect: a porta do front fica fechada");
@@ -721,7 +735,7 @@ where F: FnMut(SocketAddr) -> Fut, Fut: std::future::Future<Output = std::io::Re
     }
 }
 
-/// Liga quando a porta solta: o `vite` que a migração desligou pode ainda segurá-la por instantes.
+/// Liga quando a porta solta: o `vite` legado pode ainda segurá-la por instantes.
 async fn bind_when_free(addr: SocketAddr) -> TcpListener {
     let mut warned = false;
     loop {
@@ -857,7 +871,7 @@ fn guest_router_with(state: Arc<AppState>, pair: Option<Arc<PairState>>) -> Rout
     session_routes(pass_registered).fallback(pass_any).with_state(state.clone())
         .merge(crate::share::guest_routes::guest_router(share.clone(), crate::share::guest_routes::owner_name()))
         .merge(crate::share::pair_routes::guest_pair_router(pair))
-        .merge(crate::memory::team::guest_router(state.clone()))
+        .merge(crate::memory::team::guest_router(state.memory_state()))
         .layer(axum::middleware::from_fn_with_state(Arc::new(crate::share::gate::Gate::new(share)), crate::share::gate::guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::startup::guard))
         .layer(axum::middleware::from_fn_with_state(state, guest_edge_rules))
@@ -885,8 +899,9 @@ fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> R
         None => orgs.merge(webhooks),
     };
     combined
-        .merge(crate::memory::router(state.clone()))
-        .merge(crate::api_keys::routes::router(state.clone()))
+        .merge(crate::memory::router(state.memory_state()))
+        .merge(crate::api_keys::routes::router(state.memory_state()))
+        .merge(crate::opencode_providers::router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
@@ -921,8 +936,6 @@ where H: axum::handler::Handler<T, Arc<AppState>>, T: 'static {
         .route("/api/sessions/{name}/shell/", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/open-editor", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/open-editor/", axum::routing::any(crate::session_tools::public))
-        .route("/api/sessions/{name}/open-terminal", axum::routing::any(crate::session_tools::public))
-        .route("/api/sessions/{name}/open-terminal/", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/workflows", axum::routing::any(workflows))
         .route("/api/sessions/{name}/workflows/", axum::routing::any(workflows))
         .route("/api/sessions/{name}/workflows/{*rest}", axum::routing::any(workflows))
@@ -981,7 +994,6 @@ where H: axum::handler::Handler<T, Arc<AppState>>, T: 'static {
         .route("/api/sessions/{name}/codex/terminate", axum::routing::post(crate::session_write::codex::terminate).fallback(fallback.clone()))
         // Também na 8766: o Python não tem mais a rota, e o convidado completo inicia o plano por aqui.
         .route("/api/sessions/{name}/codex/plan/implement", axum::routing::post(crate::session_write::codex::plan_implement).fallback(fallback.clone()))
-        .route("/api/orq/{exec_id}/conductor", get(crate::orq_conductor::public).fallback(fallback.clone()))
         .route("/api/sessions/{name}/navegador", get(crate::remote_browser::url::route).head(pass_any).fallback(pass_any))
         .route("/api/sessions/{name}/commands", get(crate::commands::route).fallback(fallback.clone()))
         .route("/api/sessions/{name}/codex-permissions", get(crate::session_write::codex::permissions).fallback(fallback.clone()))
@@ -1002,7 +1014,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let api = public_routes(state.clone(), pair);
     let _ = state.mission_notify.state.set(Arc::downgrade(&state));
-    crate::integrations::sync::install(&state);
+    crate::integrations::sync::install(state.clone());
     // O MCP chama as tools pelas mesmas rotas que o `hangar-send` chama: o roteador público inteiro.
     // Um cliente HTTP só para as tools do Hangar que o Assistente chama, na rodada e no Aprovar.
     let assistant_tools = Arc::new(crate::mcp::tools::Tools::new(state.clone(), api.clone()));
@@ -1027,21 +1039,28 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
 /// `/api/*` já davam (`share::gate::preflight`): recusa rede privada e aceita qualquer método pedido.
 async fn edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
     if let Some(response) = crate::share::gate::preflight(&req) { return response; }
-    body_cap_and_access_line(&st, req, next).await
+    let cap = crate::uploads::http::body_cap(&req);
+    body_cap_and_access_line(&st, req, next, cap).await
 }
 
-/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); o teto e a linha são os mesmos.
+/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); a linha é a mesma, e o teto é sempre o comum.
 async fn guest_edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
-    body_cap_and_access_line(&st, req, next).await
+    body_cap_and_access_line(&st, req, next, crate::http_body_limit::MAX_BYTES).await
 }
 
-async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next) -> Response {
-    if crate::http_body_limit::precheck(req.headers()).is_some() {
-        return declared_too_large(req);
+fn capped(req: Request, cap: usize) -> Request {
+    let mut req = req.map(|body| Body::new(http_body_util::Limited::new(body, cap)));
+    req.extensions_mut().insert(crate::uploads::http::AppliedCap(cap as u64));
+    req
+}
+
+async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next, cap: usize) -> Response {
+    if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() {
+        return declared_too_large(req, cap);
     }
     let (method, path, correlation) = (req.method().clone(), req.uri().path().to_owned(), diag_req(&req));
     // Corpo em partes acima do teto: o leitor recebe o erro de limite, que vira 413.
-    let req = req.map(|body| Body::new(http_body_util::Limited::new(body, crate::http_body_limit::MAX_BYTES)));
+    let req = capped(req, cap);
     let started = Instant::now();
     let response = next.run(req).await;
     access_line(st, &method, &path, &correlation, response, started.elapsed()).await
@@ -1050,23 +1069,27 @@ async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middl
 /// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo, o do Assistente também, e
 /// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por um tempo
 /// curto: fechar com dados ainda chegando vira RST, e o cliente perde a resposta.
-fn declared_too_large(req: Request) -> Response {
+fn declared_too_large(req: Request, cap: usize) -> Response {
     let path = req.uri().path();
     let file = *req.method() == Method::POST
         && (crate::uploads::http::tail(path).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"))
             || matches!(path, "/api/assistant/uploads" | "/api/assistant/uploads/"));
     let mut response = if file {
-        crate::uploads::http::failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
+        crate::uploads::http::too_large(cap as u64)
     } else {
         hangar_core::http::too_large(req.headers())
     };
     crate::http_cors::apply(req.headers(), &mut response);
-    let mut body = req.into_body();
+    drain(req.into_body());
+    response
+}
+
+/// Lê e descarta por um tempo curto o corpo de um pedido recusado, para a resposta chegar.
+pub(crate) fn drain(mut body: Body) {
     tokio::spawn(tokio::time::timeout(Duration::from_secs(2), async move {
         use http_body_util::BodyExt;
         while let Some(Ok(_)) = body.frame().await {}
     }));
-    response
 }
 
 /// A linha `api.servidor` de todo pedido: só 5xx ou 1 s até os cabeçalhos. O diário da tela fica de
@@ -1175,6 +1198,7 @@ fn masked_route(path: &str) -> String {
 }
 
 fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
+    let search = state.search_host();
     session_routes(pass_registered)
         .route("/api/credenciais/cookie", axum::routing::any(crate::auxiliary::handle))
         .route("/api/credenciais/cookie/", axum::routing::any(crate::auxiliary::handle))
@@ -1226,14 +1250,13 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/bastao/dossie", axum::routing::any(crate::session_open::baton::serve))
         // Retomar do Arquivo e o `/resume` ao vivo: a abertura e a reabertura do Rust, com a conversa que já existe.
         .route("/api/archive/{project}/{session_id}/resume", axum::routing::post(crate::session_open::server::archive_resume).fallback(pass_registered))
-        // Ler a conversa do Arquivo e a imagem dela: só o dono; os demais levam a recusa.
+        // Ler a conversa do Arquivo: só o dono; os demais levam a recusa.
         // O Arquivo (pastas, recentes, uma pasta, um cwd): só o dono; `recent` antes da pasta.
-        .route("/api/archive", get(crate::archive_list::folders).fallback(pass_registered))
-        .route("/api/archive/recent", get(crate::archive_list::recent).fallback(pass_registered))
-        .route("/api/archive/{project}", get(crate::archive_list::folder).fallback(pass_registered))
-        .route("/api/archive-por-cwd", get(crate::archive_list::by_cwd).fallback(pass_registered))
-        .route("/api/archive/{project}/{session_id}/history", get(crate::archive_history::history).fallback(pass_registered))
-        .route("/api/archive/{project}/{session_id}/transcript-image/{uuid}/{idx}", get(crate::archive_history::image).fallback(pass_registered))
+        .route("/api/archive", get(crate::archive_list::folders).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive/recent", get(crate::archive_list::recent).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive/{project}", get(crate::archive_list::folder).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive-por-cwd", get(crate::archive_list::by_cwd).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/archive/{project}/{session_id}/history", get(crate::archive_history::history).with_state(search.clone()).fallback(pass_registered))
         // Broadcast do dono para as sessões escolhidas.
         .route("/api/broadcast", axum::routing::post(crate::session_write::input::broadcast).fallback(pass_registered))
         .route("/api/sessions/{name}/engine/model", axum::routing::post(crate::session_write::engine::model).fallback(pass_registered))
@@ -1243,9 +1266,9 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/costs/week/local", get(crate::costs_routes::week_machine).fallback(pass_registered))
         .route("/api/cotacao", get(crate::costs_routes::cotacao).fallback(pass_registered))
         .route("/api/uso", get(crate::costs_routes::usage).fallback(pass_registered))
-        .route("/api/search", get(crate::search::http::route).fallback(pass_registered))
-        .route("/api/ask-history", axum::routing::post(crate::search::ask::route).fallback(pass_registered))
-        .route("/api/search/context", get(crate::search_context::route).fallback(pass_registered))
+        .route("/api/search", get(crate::search::http::route).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/ask-history", axum::routing::post(crate::search::ask::route).with_state(search.clone()).fallback(pass_registered))
+        .route("/api/search/context", get(crate::search_context::route).with_state(search.clone()).fallback(pass_registered))
         // Novidades e avisos da próxima atualização: só o dono, nunca repassado (o Python não tem a rota).
         .route("/api/update/notes", get(crate::update_notes::route))
         // O que as atualizações já trouxeram e cada aparelho ainda não viu: só o dono, nunca repassado.
@@ -1326,6 +1349,17 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/hide-children", axum::routing::get(crate::hide_children::handle).put(crate::hide_children::handle))
+        .route("/api/main-machine", axum::routing::get(crate::main_machine::routes::handle).put(crate::main_machine::routes::handle))
+        .route("/api/main-machine/conflicts/seen", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/entries", get(crate::main_machine::routes::handle))
+        .route("/api/main-machine/deposit", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/wake", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy", get(crate::main_machine::routes::handle).post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/sync", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy/copy", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/copy", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/ignore", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/undo", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
         // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/themes", axum::routing::get(crate::themes_routes::collection).post(crate::themes_routes::collection))
@@ -1345,7 +1379,6 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/push/{*path}", axum::routing::any(crate::push::http::route))
         .route("/api/push/vapid", axum::routing::any(crate::push::http::route))
         .route("/api/push/settings", axum::routing::any(crate::push::http::route))
-        .route("/api/push/subscribe", axum::routing::any(crate::push::http::route))
         .route("/api/push/mute", axum::routing::any(crate::push::http::route))
         .route("/api/push/quiet-hours", axum::routing::any(crate::push::http::route))
         .route("/api/presence", get(crate::presence::route).fallback(pass_registered))
@@ -1409,7 +1442,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
                         state.hangar_dir.clone(),
                         state.accounts.env.home.clone(),
                         state.connectors.clone(),
-                        Some(repo_paths),
+                        repo_paths,
                     )
                 })
                 .clone(),
@@ -1441,24 +1474,11 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Janelas flutuantes dos plugins do canal IPC: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/ext-floats/{op}", axum::routing::post(crate::ext_floats::route).options(pass_any))
         // Cofre de senhas: só o dono; o preflight do CORS cai no caminho sem rota.
-        .route("/api/vault/status", get(crate::vault::http::status).options(pass_any))
-        .route("/api/vault/config", axum::routing::put(crate::vault::http::config).options(pass_any))
-        .route("/api/vault/entries", get(crate::vault::http::entries).post(crate::vault::http::entries).options(pass_any))
-        .route("/api/vault/entries/{id}", axum::routing::patch(crate::vault::http::entry).delete(crate::vault::http::entry).options(pass_any))
-        .route("/api/vault/entries/{id}/password", get(crate::vault::http::password).options(pass_any))
-        .route("/api/vault/use", axum::routing::post(crate::vault::http::use_entry).options(pass_any))
-        .route("/api/vault/ask-entry", axum::routing::post(crate::vault::http::ask_entry).options(pass_any))
-        .route("/api/vault/requests/{id}", axum::routing::post(crate::vault::http::request).delete(crate::vault::http::request).options(pass_any))
-        .route("/api/vault/requests/{id}/wait", get(crate::vault::http::wait).options(pass_any))
-        .route("/api/vault/recovery", axum::routing::post(crate::vault::http::recovery).options(pass_any))
-        .route("/api/vault/restore", axum::routing::post(crate::vault::http::restore).options(pass_any))
-        .route("/api/vault/backup/{server_id}", get(crate::vault::http::backup_copy).put(crate::vault::http::backup_copy).options(pass_any))
+        .merge(crate::vault::http::router(state.vault_service(), axum::routing::options(pass_any)))
         // Integrações MCP externas: catálogo, configuração, OAuth e aprovações.
         .merge(crate::integrations::http::router(state.clone()))
         // Relatório de diagnóstico: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/diag/report", axum::routing::post(crate::diag_report::report_route).options(pass_any))
-        // Tela web ligada ou não: só o dono, nunca repassado.
-        .route("/api/web-ui", get(crate::ui::setting).put(crate::ui::setting))
         // Consentimento do relatório automático da atualização: só o dono, nunca repassado.
         .route("/api/auto-report", get(crate::diag_report::auto::setting).put(crate::diag_report::auto::setting))
         // Telemetria anônima: a escolha e o dono comum entre as máquinas; só o dono, nunca repassado.
@@ -1473,10 +1493,10 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/update/accept", axum::routing::post(crate::update::http::accept))
         // Canal de testes: canal publicado no pacote ou branch do checkout.
         .route("/api/update-channel", axum::routing::any(crate::update::git_engine::http::channel))
-        // A tela web é servida aqui; o que não é dela leva o 404 ou a recusa do caminho sem rota.
-        .fallback(crate::ui::fallback)
+        .fallback(without_route)
         .with_state(state.clone())
         .merge(owner_share_router(&state, pair))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::main_machine::routes::notice_writes))
         .layer(axum::middleware::from_fn(request_auth))
         .layer(axum::middleware::from_fn_with_state(state.clone(),crate::engines::cors_layer))
 }
@@ -1509,17 +1529,10 @@ fn plugin_router(state: Arc<AppState>) -> Router {
 }
 
 async fn health(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let owns: Vec<_> = crate::session_write::table::owned_modes().into_iter()
-        .map(|(provider, headless)| serde_json::json!({"provider": provider.name(), "headless": headless})).collect();
     let mut body = serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION"),
         "protocol": crate::INTERNAL_PROTOCOL,
         // A prova de vida do atualizador (`update::HttpHealth`): pid novo = processo novo.
         "pid": std::process::id(),
-        "owns": owns,
-        // O painel de terminal real é do Rust em todas as plataformas.
-        "terminal_panel": true,
-        // Sem as pastas da lista não há serviço de grupos: as rotas dele respondem 503.
-        "groups": st.groups.is_some(),
         "guest_port_bound": st.guest_bound.load(Ordering::Relaxed)});
     // Versão e commit do pacote de onde este processo subiu; ausentes no modo desenvolvedor.
     if let Some(package) = crate::update::running_package() {
@@ -1760,6 +1773,40 @@ fn login_catalog_read(req: &Request) -> bool {
         && matches!(req.uri().path(), "/api/engines" | "/api/providers" | "/api/model-options")
 }
 
+/// Caminho que não é da API nem das páginas do servidor: o `/` de um navegador, um favorito da tela antiga.
+pub(crate) fn outside_api(path: &str) -> bool {
+    let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    let path = decoded.as_ref();
+    !["/api", "/internal", "/__hangar_server", "/mcp", "/convite", "/par", "/docs", "/redoc", "/openapi.json"].iter()
+        .any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// O navegador que instalou a página antiga só a larga com um worker novo: 404 em `/sw.js` mantém o registrado.
+/// Sem o `#`, a navegação recarrega a página em vez de só trocar a âncora.
+const RETIRED_WORKER: &str = "addEventListener('install', () => skipWaiting());
+addEventListener('activate', event => event.waitUntil((async () => {
+  for (const key of await caches.keys()) await caches.delete(key);
+  await registration.unregister();
+  for (const page of await clients.matchAll({ type: 'window' })) page.navigate(page.url.split('#')[0]).catch(() => {});
+})()));
+";
+
+/// Fora da API o 404 sai antes da conferência da senha, que contaria a visita do navegador como tentativa errada.
+async fn without_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    if !outside_api(req.uri().path()) { return pass_any(State(st), ConnectInfo(peer), req).await; }
+    if let Some(response) = crate::share::gate::preflight(&req) { return response; }
+    const GONE: &str = "O Hangar não tem mais tela no navegador: use o app do computador ou do celular.";
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let mut response = match req.uri().path() {
+        // O Atualizar do checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx em `/`.
+        "/" if read => GONE.into_response(),
+        "/sw.js" if read => ([(header::CONTENT_TYPE, "text/javascript"), (header::CACHE_CONTROL, "no-cache")], RETIRED_WORKER).into_response(),
+        _ => crate::session_write::detail(StatusCode::NOT_FOUND, "web_ui_removed", GONE, serde_json::json!({})),
+    };
+    cors(req.headers(), response.headers_mut());
+    response
+}
+
 pub(crate) async fn pass_any(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1888,6 +1935,12 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         match who(&st, peer, &req).await { Ok((_, caller)) => caller, Err(e) => return crate::auth::unavailable(e) }
     } else { None };
     if matches!(&caller, Some(Caller::Owner)) || (uploads && session_ok(&caller)) {
+        // A borda dá o teto do vídeo antes de saber quem pede; ele é só do dono.
+        let req = if uploads && !matches!(&caller, Some(Caller::Owner)) {
+            let cap = crate::http_body_limit::MAX_BYTES;
+            if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() { return declared_too_large(req, cap); }
+            capped(req, cap)
+        } else { req };
         let upload_epoch = crate::telemetry_hooks::upload_epoch(&st, &req, caller.as_ref());
         let headers = req.headers().clone();
         let path = req.uri().path().to_owned();
@@ -1929,7 +1982,7 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         return crate::reviews::route(st, peer, req).await;
     }
     if crate::dream::routes::matches(req.method(), req.uri().path()) {
-        return crate::dream::routes::route(st, peer, req).await;
+        return crate::dream::routes::route(st.memory_state(), peer, req).await;
     }
     if crate::computer_control::matches(req.method(), req.uri().path()) {
         return crate::computer_control::route(st, peer, req).await;
@@ -2036,8 +2089,8 @@ pub(crate) async fn history(
         },
     };
     // Página anterior a um evento: o celular sobe a conversa aos poucos, sem baixar o transcript inteiro.
-    let before = auth::query_param(req.uri().query(), "before").filter(|id| !id.is_empty());
-    let read_limit = if before.is_some() { None } else { limit };
+    let cut = HistoryCut::from_query(req.uri().query());
+    let read_limit = if cut == HistoryCut::Tail { limit } else { None };
     let Ok(info) = st.info(&name).await else {
         return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
     };
@@ -2069,10 +2122,10 @@ pub(crate) async fn history(
                 return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
             }
         };
-        let Some(events) = page_before(events, before.as_deref(), limit) else { return history_cursor_missing(req.headers()) };
-        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
+        let Some(events) = cut.apply(events, limit, 0) else { return history_cursor_missing(req.headers()) };
+        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events)));
         cors(req.headers(), response.headers_mut());
-        if before.is_some() { mark_history_page(req.headers(), response.headers_mut()); }
+        if let Some(mark) = cut.mark() { mark_history_page(req.headers(), response.headers_mut(), mark); }
         return response;
     }
     if info.jsonl.as_ref().is_none_or(|path| path.as_os_str().is_empty()) { return missing(req.headers()) }
@@ -2093,11 +2146,11 @@ pub(crate) async fn history(
         hreq.provider,
         st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
     );
-    let paged = before.is_some();
-    // `None` = o evento de `before` não está no histórico.
+    let mark = cut.mark();
+    // `None` = o evento do cursor não está no histórico.
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>)>> {
         // A página depende do cursor, que o ETag não cobre.
-        let etag = if before.is_some() { None } else { history_etag(&hreq) };
+        let etag = if cut == HistoryCut::Tail { history_etag(&hreq) } else { None };
         if etag.is_some() && etag == inm {
             return Ok(Some((etag, None)));
         }
@@ -2105,6 +2158,19 @@ pub(crate) async fn history(
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
         let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
         let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
+        if composed.is_none() && cut != HistoryCut::Tail {
+            let page = crate::transcript::history::read_page(&hreq, limit, |mut events, trusted| {
+                let newest = events.len() - trusted;
+                if let Some(home) = &handoff_home {
+                    crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut events);
+                }
+                // O divisor entra antes: a posição confiável se conta do fim.
+                let trusted = if trusted == 0 { 0 } else { events.len() - newest };
+                cut.apply(events, limit, trusted)
+            })?;
+            tail::log_skipped(&log_name, skipped);
+            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?)))).transpose();
+        }
         let was_composed = composed.is_some();
         let mut evs = match composed { Some(events)=>events, None=>merged_history_with_notices(&hreq)? };
         let mut etag = etag;
@@ -2113,8 +2179,8 @@ pub(crate) async fn history(
             etag = None;
         }
         tail::log_skipped(&log_name, skipped);
-        let Some(evs) = page_before(evs, before.as_deref(), limit) else { return Ok(None) };
-        Ok(Some((etag, Some(serde_json::to_vec(&evs)?))))
+        let Some(evs) = cut.apply(evs, limit, 0) else { return Ok(None) };
+        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?))))
     })
     .await;
     let (etag, body) = match done {
@@ -2144,7 +2210,7 @@ pub(crate) async fn history(
         resp.headers_mut().insert(header::ETAG, v);
     }
     cors(req.headers(), resp.headers_mut());
-    if paged { mark_history_page(req.headers(), resp.headers_mut()); }
+    if let Some(mark) = mark { mark_history_page(req.headers(), resp.headers_mut(), mark); }
     resp
 }
 
@@ -2275,7 +2341,7 @@ pub(crate) async fn peek(
         .skip(count.saturating_sub(tail))
         .collect();
     let (events, char_truncated) = match max_chars {
-        Some(budget) => clip_peek_events(window, budget),
+        Some(budget) => hangar_transcript::peek::clip_peek_events(window, budget),
         None => (window, false),
     };
     let mut payload = serde_json::json!({
@@ -2291,36 +2357,6 @@ pub(crate) async fn peek(
     response
 }
 
-pub(crate) fn clip_peek_events(
-    events: Vec<hangar_api::chat::ChatEvent>,
-    max_chars: usize,
-) -> (Vec<hangar_api::chat::ChatEvent>, bool) {
-    let mut kept_rev: Vec<hangar_api::chat::ChatEvent> = Vec::with_capacity(events.len());
-    let mut used = 0usize;
-    let mut truncated = false;
-    for mut ev in events.into_iter().rev() {
-        let trimmed = ev.text.as_deref().unwrap_or_default().trim().to_owned();
-        let len = trimmed.chars().count();
-        if used + len <= max_chars {
-            used += len;
-            ev.text = Some(trimmed);
-            kept_rev.push(ev);
-        } else if kept_rev.is_empty() {
-            let mut clipped: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-            clipped.push('…');
-            ev.text = Some(clipped);
-            kept_rev.push(ev);
-            truncated = true;
-            break;
-        } else {
-            truncated = true;
-            break;
-        }
-    }
-    kept_rev.reverse();
-    (kept_rev, truncated)
-}
-
 fn history_handoff_home(
     provider: crate::transcript::Provider,
     home: Option<std::path::PathBuf>,
@@ -2328,24 +2364,54 @@ fn history_handoff_home(
     crate::speech::history::transfer_history::is_agent(provider).then_some(home).flatten()
 }
 
-/// Diz ao cliente que a página veio pelo cursor: servidor antigo ignora `before` e devolveria a cauda.
+/// Diz ao cliente que a resposta é a parte pedida: servidor antigo ignora o parâmetro e devolveria a cauda ou tudo.
 const HISTORY_PAGE_HEADER: &str = "x-hangar-history-page";
 
-/// Os `limit` eventos logo antes do de id `before`; sem cursor, os eventos como vieram (o corte da cauda já foi
-/// feito na leitura). `None` quando o evento não está no histórico.
-fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: Option<&str>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
-    let Some(before) = before else { return Some(events) };
-    let end = events.iter().position(|event| event.id == before)?;
-    events.truncate(end);
-    if let Some(limit) = limit {
-        events.drain(..events.len().saturating_sub(limit));
+/// A parte do histórico pedida na rota.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HistoryCut {
+    /// A cauda, já cortada na leitura.
+    Tail,
+    /// O que vem antes do evento `id`; com `summary`, cada trecho de ferramentas vira um resumo.
+    Before { id: String, summary: bool },
+    /// As chamadas de um trecho resumido, a partir de `from`.
+    Work { from: String, to: String },
+}
+
+impl HistoryCut {
+    fn from_query(query: Option<&str>) -> Self {
+        let param = |name| auth::query_param(query, name).filter(|value| !value.is_empty());
+        if let (Some(from), Some(to)) = (param("work_from"), param("work_to")) {
+            return Self::Work { from, to };
+        }
+        param("before").map_or(Self::Tail, |id| Self::Before { id, summary: param("work").as_deref() == Some("summary") })
     }
-    Some(events)
+
+    /// `trusted` é a posição que o `read_page` dá (0 = `events` é a conversa inteira). `None` = página que não existe ou que
+    /// a leitura parcial não prova.
+    fn apply(&self, events: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>, trusted: usize) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+        use crate::transcript::work_summary::{page_before, summarized_page, work_detail};
+        match self {
+            Self::Tail => Some(events),
+            Self::Before { id, summary: false } => page_before(&events, id, limit, trusted),
+            Self::Before { id, summary: true } => summarized_page(&events, id, limit, trusted),
+            Self::Work { from, to } => work_detail(&events, from, to, limit, trusted),
+        }
+    }
+
+    /// Valor do `HISTORY_PAGE_HEADER`.
+    fn mark(&self) -> Option<&'static str> {
+        match self {
+            Self::Tail => None,
+            Self::Before { .. } => Some("before"),
+            Self::Work { .. } => Some("work"),
+        }
+    }
 }
 
 /// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
-fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap) {
-    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static("before"));
+fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap, mark: &'static str) {
+    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static(mark));
     if req.contains_key(header::ORIGIN) {
         resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag, X-Hangar-History-Page"));
     }
@@ -2553,14 +2619,26 @@ mod tests {
 
     #[test]
     fn page_before_takes_the_events_just_before_the_cursor() {
+        use crate::transcript::work_summary::page_before;
         let events: Vec<_> = (0..6).map(|i| hangar_api::chat::ChatEvent { id: format!("e{i}"), ..Default::default() }).collect();
         let ids = |page: Option<Vec<hangar_api::chat::ChatEvent>>| page.map(|p| p.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        assert_eq!(ids(page_before(events.clone(), Some("e4"), Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), Some("e1"), Some(5))), Some(vec!["e0".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), Some("e0"), Some(5))), Some(vec![]));
-        assert_eq!(ids(page_before(events.clone(), Some("e3"), None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), Some("sumiu"), Some(5))), None);
-        assert_eq!(ids(page_before(events, None, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+        assert_eq!(ids(page_before(&events, "e4", Some(2), 0)), Some(vec!["e2".to_owned(), "e3".to_owned()]));
+        assert_eq!(ids(page_before(&events, "e1", Some(5), 0)), Some(vec!["e0".to_owned()]));
+        assert_eq!(ids(page_before(&events, "e0", Some(5), 0)), Some(vec![]));
+        assert_eq!(ids(page_before(&events, "e3", None, 0)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
+        assert_eq!(ids(page_before(&events, "sumiu", Some(5), 0)), None);
+        assert_eq!(ids(HistoryCut::Tail.apply(events, Some(2), 0)).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+    }
+
+    #[test]
+    fn the_history_query_picks_tail_page_summary_or_one_run() {
+        let before = |summary| HistoryCut::Before { id: "a b".into(), summary };
+        assert_eq!(HistoryCut::from_query(Some("limit=400")), HistoryCut::Tail);
+        assert_eq!(HistoryCut::from_query(Some("before=&work=summary")), HistoryCut::Tail);
+        assert_eq!(HistoryCut::from_query(Some("before=a%20b&limit=400")), before(false));
+        assert_eq!(HistoryCut::from_query(Some("before=a%20b&work=summary")), before(true));
+        assert_eq!(HistoryCut::from_query(Some("work_from=x&work_to=y")), HistoryCut::Work { from: "x".into(), to: "y".into() });
+        assert_eq!((before(true).mark(), HistoryCut::Tail.mark()), (Some("before"), None));
     }
 
     /// B-08: a porta do convidado (e as do Connect) abre com `SO_REUSEADDR` só fora do Windows; lá a

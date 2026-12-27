@@ -30,8 +30,7 @@ async fn rig(root: &str, sees_owner: bool, claimed: &[&str]) -> Rig {
     let claude = home.join(".claude");
     std::fs::create_dir_all(home.join(".hangar")).unwrap();
     let mut state = AppState::new(crate::fake::config(""));
-    state.accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.to_string_lossy().into_owned()),
-        ("USERPROFILE".into(), home.to_string_lossy().into_owned())].into()));
+    state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
     state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&program, Duration::from_secs(5)), capture_program: program.into_os_string(),
         procs: Arc::new(hangar_server::list::procs::SystemProcs::default()),
         dirs: parse_dirs(&json!({"home": home, "claude": claude, "codex_home": home.join(".codex"), "pi_sessions": home.join(".pi/agent/sessions"),

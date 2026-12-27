@@ -7,6 +7,7 @@ import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
 import { TutorialLink } from '../tutorials/TutorialLink';
+import { CONNECT_MARK_ARCS } from './markArcs';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
@@ -17,13 +18,6 @@ function Arc({ d, length, progress }: { d: string; length: number; progress: Sha
   const props = useAnimatedProps(() => ({ strokeDashoffset: (length + 1) * (1 - progress.value) }));
   return <AnimatedPath d={d} strokeDasharray={[length, length + 2]} animatedProps={props} />;
 }
-
-// Os três arcos da marca da página (`assets/brand/mark.svg`), com o comprimento de cada um (raio × 240°, 216°, 192°).
-const CONNECT_MARK_ARCS = [
-  { d: 'M 34.18 154.00 A 76.00 76.00 0 1 1 165.82 154.00', length: 319 },
-  { d: 'M 49.59 132.38 A 53.00 53.00 0 1 1 150.41 132.38', length: 200 },
-  { d: 'M 70.16 119.14 A 30.00 30.00 0 1 1 129.84 119.14', length: 101 },
-] as const;
 
 /** A marca do Hangar se desenhando de fora para dentro, uma vez, ao abrir. */
 export function ConnectMark({ size = 72 }: { size?: number }) {
@@ -58,7 +52,11 @@ export function ConnectHero({ notice, onCreate, onLogin }: { notice?: string; on
   return <View style={[styles.card, { borderColor: c.border }]}>
     <ConnectMark />
     <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.connect_title()}</Text>
-    <Text style={[styles.subtitle, { color: c.muted }]}>{m.connect_hero_subtitle()}</Text>
+    <Text style={[styles.subtitle, { color: c.muted }]}>{m.connect_hero_phone_subtitle()}</Text>
+    <View style={[styles.needs, { backgroundColor: c.accentDim }]}>
+      <Icon name="Laptop" size={20} color={c.accentText} />
+      <Text style={[styles.perkText, { color: c.text }]}><Text style={styles.needsStrong}>{m.connect_needs_computer()}</Text>{` ${m.connect_needs_computer_body()}`}</Text>
+    </View>
     <View style={[styles.badge, { backgroundColor: c.accentDim }]}><Text style={[styles.badgeText, { color: c.accentText }]}>{m.connect_free()}</Text></View>
     {notice ? <Text accessibilityRole="alert" style={[styles.notice, { color: theme.tokens.status.error }]}>{notice}</Text> : null}
     <View style={styles.perks}>
@@ -81,6 +79,8 @@ const styles = StyleSheet.create((theme) => ({
   card: { alignItems: 'center', gap: theme.base.space[3], padding: theme.base.space[5], borderRadius: theme.base.radius.lg, borderWidth: 1 },
   title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold },
   subtitle: { fontSize: theme.base.text.base, textAlign: 'center', lineHeight: 22 },
+  needs: { alignSelf: 'stretch', flexDirection: 'row', gap: theme.base.space[3], padding: theme.base.space[3], borderRadius: theme.base.radius.md },
+  needsStrong: { fontWeight: theme.base.weight.bold },
   badge: { borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1] },
   badgeText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   notice: { fontSize: theme.base.text.sm, textAlign: 'center' },

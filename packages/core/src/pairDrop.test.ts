@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { canPair, canLeave, pairAnchor } from './pairDrop';
+import { canPair, pairAnchor } from './pairDrop';
 import type { AggSession } from './types';
 import fixtures from './pairGroups.fixtures.json';
 
@@ -68,20 +68,3 @@ describe('canPair (fixture compartilhada com o nativo)', () => {
   });
 });
 
-describe('canLeave', () => {
-  it('true com pair_gid mesmo sem peers (sidecar legado sem gid vem de outro caminho)', () => {
-    expect(canLeave(s({ pair_gid: 'g1', pair_peers: null }))).toBe(true);
-  });
-
-  it('false para a linha do orquestrador, mesmo com grupo', () => {
-    expect(canLeave(s({ provider: 'orq', pair_gid: 'g1', pair_peers: ['b'] }))).toBe(false);
-  });
-
-  it('true com pair_peers mesmo sem gid (par cross-server)', () => {
-    expect(canLeave(s({ pair_gid: null, pair_peers: ['srv2::outra'] }))).toBe(true);
-  });
-
-  it('false sem gid e sem peers', () => {
-    expect(canLeave(s({ pair_gid: null, pair_peers: null }))).toBe(false);
-  });
-});

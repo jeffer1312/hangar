@@ -3,8 +3,10 @@
 //! Dados (`contract/send_cases.json`): os 241 casos `send/*.json` capturados do script da base
 //! 2ad8e335e (argv, ambiente, arquivos antes, saída, código e pedidos HTTP), com as rotas dos
 //! servidores falsos, o livro de peers falso (`hangar-server peers|conta`) e o stub do tmux tirados de
-//! `capture_r34.py` da mesma captura (fase python-fora-do-pacote). Placeholders: `$T` (pasta do
-//! caso), `$HTTP_LOCAL`, `$HTTP_PEER_<ID>`, `$DEAD_PORT`.
+//! `capture_r34.py` da mesma captura (fase python-fora-do-pacote). Mais cinco escritos à mão:
+//! `new__remote-conta-path`, `-prefix-only`, `-first-row` e `-repeated-label`, e
+//! `new__headless-codex-permission`.
+//! Placeholders: `$T` (pasta do caso), `$HTTP_LOCAL`, `$HTTP_PEER_<ID>`, `$DEAD_PORT`.
 //!
 //! Comparados em todo caso não pulado: código, stdout, stderr e, por servidor, a lista de pedidos
 //! (método, caminho cru, `Authorization`, presença do `Content-Type` e corpo como JSON). O que mudou
@@ -78,6 +80,8 @@ fn without_provider_lookup(name: &str) -> Value {
     http
 }
 
+const USAGE: &str = "uso: hangar-send [--notice] <sessao|servidor::sessao> <mensagem...>\n";
+
 fn overrides() -> BTreeMap<&'static str, Override> {
     let lookup_gone = "padrão de abertura do servidor: o provedor omitido não é mais escolhido pelo cliente";
     let unreadable_send = |target: &str| format!("erro: resposta ilegível do envio para {target} {UNREADABLE_SEND}");
@@ -115,7 +119,9 @@ fn overrides() -> BTreeMap<&'static str, Override> {
         ("msg__unknown-flag-is-target", why("D14.3").code(2).stdout("")
             .stderr("erro: opção desconhecida '--foo' (veja hangar-send --help)\n").no_http()),
         ("msg__no-target", why("D14.2: erro de uso sai com 2")
-            .code(2).stderr("uso: hangar-send [--tmux] <sessao|servidor::sessao> <mensagem...>\n")),
+            .code(2).stderr(USAGE)),
+        ("msg__no-message", why("o uso mostra --notice").stderr(USAGE)),
+        ("msg__stdin-ignored", why("o uso mostra --notice").stderr(USAGE)),
         // Resposta ilegível do envio não vira "na fila".
         ("msg__response-not-json", why("R3-D05").code(1).stdout("").stderr(&unreadable_send("alvo"))),
         ("msg__response-empty", why("R3-D05").code(1).stdout("").stderr(&unreadable_send("alvo"))),
@@ -135,7 +141,6 @@ fn overrides() -> BTreeMap<&'static str, Override> {
         ("close__delete-response-not-json", why("surpresa 16 corrigida: resposta do DELETE ilegível é ignorada").stderr("")),
         ("new__headless-with-pi", why("o OpenCode também abre sem terminal")
             .stderr("erro: --headless só vale com provider claude, codex, antigravity ou opencode (veio: pi)\n")),
-        ("new__providers-unreadable", why("R3-D02").stderr("erro: resposta ilegível de /api/providers\n")),
         ("new__response-not-json", why("R3-D02")
             .stderr("aviso: a criação foi confirmada, mas não consegui ler os avisos da resposta\n")),
         ("new__link-unreadable", why("R3-D02").stderr(
@@ -444,5 +449,12 @@ fn every_captured_case_matches_or_has_a_decision() {
         }
     });
     assert!(failures.is_empty(), "{} divergências em {compared} casos ({skipped} pulados):\n{}", failures.len(), failures.join("\n"));
-    assert_eq!(compared + skipped, 241);
+    assert_eq!(compared + skipped, 246);
+}
+
+#[test]
+fn the_help_names_headless_panel_and_contract() {
+    for name in ["--headless", "HANGAR_SEND_PAINEL", "--contrato"] {
+        assert!(hangar_send::HELP.contains(name), "{name}");
+    }
 }

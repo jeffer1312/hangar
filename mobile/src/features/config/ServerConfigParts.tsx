@@ -2,7 +2,9 @@ import { useState, type ReactNode } from 'react';
 import { Pressable, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { COMPACT_LIMIT_KEY, compactPoint, idleNeverRuns } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
+import { CompactLimitControl, tokensLabel } from '../compactLimit/CompactLimit';
 import { superficie } from '../../theme/superficie';
 import { Pagina } from './Pagina';
 import { Pill } from './PageHeader';
@@ -89,8 +91,10 @@ export function Chip({ text, tone = 'muted' }: { text: string; tone?: 'muted' | 
   return <View style={[styles.chip, { backgroundColor: bg }]}><Text style={[styles.chipText, { color: fg }]}>{text}</Text></View>;
 }
 
-/** Abre e fecha um trecho, como o `<details>` do web. */
-export function Disclosure({ open, label, onChange, small }: { open: boolean; label: string; onChange: (open: boolean) => void; small?: boolean }) {
+/** Abre e fecha um trecho, como o `<details>` do web. `vertical`: a seta aponta para onde a lista cresce. */
+export function Disclosure({ open, label, onChange, small, vertical }: {
+  open: boolean; label: string; onChange: (open: boolean) => void; small?: boolean; vertical?: boolean;
+}) {
   const c = useSettingsColors();
   return (
     <Pressable
@@ -101,7 +105,7 @@ export function Disclosure({ open, label, onChange, small }: { open: boolean; la
       hitSlop={8}
       style={styles.disclosure}
     >
-      <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={small ? 13 : 15} color={c.accentText} />
+      <Icon name={vertical ? (open ? 'ChevronUp' : 'ChevronDown') : open ? 'ChevronDown' : 'ChevronRight'} size={small ? 13 : 15} color={c.accentText} />
       <Text style={[small ? styles.disclosureSmall : styles.disclosureText, { color: c.accentText }]}>{label}</Text>
     </Pressable>
   );
@@ -163,6 +167,19 @@ export function useInputStyle() {
   return { style: [styles.input, { borderColor: c.borderStrong, backgroundColor: c.inset, color: c.text }], placeholderTextColor: c.faint };
 }
 
+const limitOf = (cfg: ServerConfig): number | null => {
+  const limit = cfg.current(COMPACT_LIMIT_KEY);
+  return typeof limit === 'number' ? limit : null;
+};
+
+/** O mínimo da conversa parada que fica acima do ponto em que o limite já compacta nunca chega a valer. */
+function idleConflict(cfg: ServerConfig, k: string): string | null {
+  const limit = limitOf(cfg);
+  const idleMin = parseInt(textOf(cfg.current(k)), 10);
+  if (k !== 'compactar_parada_min_mil' || cfg.current('compactar_parada') !== true || limit === null || !idleNeverRuns(idleMin, limit)) return null;
+  return m.compact_limit_idle_conflict({ at: tokensLabel(compactPoint(limit)) });
+}
+
 /** A linha de um campo de FIELDS (`config_row` do Rust). `removable`: Remover/Desfazer, só na Voz. */
 export function ConfigRow({ cfg, k, removable }: { cfg: ServerConfig; k: string; removable?: boolean }) {
   const { theme } = useUnistyles();
@@ -190,6 +207,10 @@ export function ConfigRow({ cfg, k, removable }: { cfg: ServerConfig; k: string;
         <Text style={[styles.help, { color: c.muted }]}>{kind.suffix()}</Text>
       </View>
     );
+  } else if (kind.t === 'compact-limit') {
+    // Com `erro`, a frase do servidor sai embaixo.
+    control = error ? null : off ? <Text style={[styles.help, { color: c.muted }]}>{m.compact_limit_unsupported()}</Text>
+      : <CompactLimitControl limit={limitOf(cfg)} title={false} onChange={(v) => { cfg.stage(k, v); }} />;
   } else if (kind.t === 'choice') {
     const options = kind.values.map((v) => ({ v, label: v || kind.empty() }));
     control = <Segmented options={options} value={textOf(cfg.current(k))} label={label} onChange={(v) => { if (!off) cfg.stage(k, v); }} />;
@@ -216,6 +237,7 @@ export function ConfigRow({ cfg, k, removable }: { cfg: ServerConfig; k: string;
   }
 
   const verdict = VERDICTS[k];
+  const conflict = idleConflict(cfg, k);
   return (
     <RowShell icon={field.icon} title={label} chips={<ScopeChips cfg={cfg} k={k} />} help={field.help()} right={right}>
       {verdict || control || removable || error ? (
@@ -230,6 +252,7 @@ export function ConfigRow({ cfg, k, removable }: { cfg: ServerConfig; k: string;
             </View>
           ) : null}
           {control}
+          {conflict ? <Text style={[styles.help, { color: theme.tokens.status.warning }]}>{conflict}</Text> : null}
           {removable && removing ? (
             <View style={styles.titleLine}>
               <Text accessibilityLiveRegion="polite" style={[styles.help, { color: theme.tokens.status.warning }]}>{m.native_server_remove_on_save()}</Text>

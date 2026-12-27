@@ -40,9 +40,9 @@ textLen=()=>(document.body&&document.body.innerText||'').trim().length";
 /// A cópia em HTML da página (`assets/snapshot.js`); `__DEADLINE_MS__` é o tempo para embutir imagens e fontes.
 const SNAPSHOT: &str = include_str!("../assets/snapshot.js");
 
-/// O que a cópia em HTML mediu: a janela em que a página foi vista.
+/// O que a cópia em HTML mediu: a largura da janela em que a página foi vista.
 #[derive(Clone, Copy, Debug, Default)]
-struct Viewport { vw: u32, vh: u32 }
+struct Viewport { vw: u32 }
 
 /// Para animações, transições, rolagem suave e o cursor piscando (inclusive nos shadow roots do Next.js para o selo
 /// não mudar de largura entre a medição e o print), e devolve a rolagem, o tamanho da viewport, as caixas (com folga
@@ -477,7 +477,7 @@ impl Visual {
         let mut v: serde_json::Value = ok_value(&answer).and_then(|t| serde_json::from_str(&t).ok()).ok_or("a cópia em HTML voltou vazia")?;
         if let Some(error) = v["error"].as_str() { return Err(format!("cópia em HTML recusada: {error}")) }
         let serde_json::Value::String(html) = v["html"].take() else { return Err("a cópia em HTML veio sem html".into()) };
-        let viewport = Viewport { vw: v["vw"].as_u64().unwrap_or(0) as u32, vh: v["vh"].as_u64().unwrap_or(0) as u32 };
+        let viewport = Viewport { vw: v["vw"].as_u64().unwrap_or(0) as u32 };
         let tree = v["tree"].take();
         // Até alguns MB em disco: fora das threads do runtime.
         let (store, name, id, side, tree_text) = (self.store.clone(), name.to_owned(), id.to_owned(), side.to_owned(), (side == "before").then(|| tree.to_string()));
@@ -764,7 +764,7 @@ impl Visual {
             // O par do dono e a repetição entram no turno em que foram fechados, não no do antes.
             let created_at = if p.owner() || p.repeat_of.is_some() { now_ms() } else { p.created_at };
             let meta = CompleteMeta { id: &p.id, url: &p.url, source: p.source, created_at, life: p.life,
-                before_masks: &p.masks, after_masks: &after_masks, vw: viewport.vw, vh: viewport.vh, html_error: html_error.as_deref() };
+                before_masks: &p.masks, after_masks: &after_masks, vw: viewport.vw, html_error: html_error.as_deref() };
             store.complete_captured(&name, meta, keep_unchanged)
         })
         .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;

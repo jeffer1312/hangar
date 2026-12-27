@@ -469,7 +469,6 @@ impl OAuthManager {
         state: &str,
         code: Option<&str>,
         error: Option<&str>,
-        _error_description: Option<&str>,
     ) -> Result<OAuthCallbackResult, OAuthError> {
         if state.trim().is_empty() {
             return Err(OAuthError::InvalidState);
@@ -991,25 +990,21 @@ impl OAuthManager {
         integration_id: &str,
         expected_access: &Zeroizing<String>,
         expected_refresh: Option<&Zeroizing<String>>,
-    ) -> Result<bool, OAuthError> {
+    ) -> Result<(), OAuthError> {
         let expected_access = expected_access.clone();
         let expected_refresh = expected_refresh.cloned();
-        let marked = self
-            .secrets
+        self.secrets
             .update_with(integration_id, move |slot| {
                 if let Some(secrets) = slot.as_mut()
                     && let Some(oauth) = secrets.oauth.as_mut()
+                    && oauth_tokens_match(oauth, &expected_access, expected_refresh.as_ref())
                 {
-                    if !oauth_tokens_match(oauth, &expected_access, expected_refresh.as_ref()) {
-                        return Ok(false);
-                    }
                     oauth.auth_expired = true;
-                    return Ok(true);
                 }
-                Ok(false)
+                Ok(())
             })
             .await?;
-        Ok(marked)
+        Ok(())
     }
 
     /// Marca o login como expirado se `access_token` ainda for o do cofre: reconexão mais nova não é marcada.
@@ -1017,22 +1012,19 @@ impl OAuthManager {
     /// # Errors
     ///
     /// Erros do cofre de segredos.
-    pub async fn mark_token_rejected(&self, integration_id: &str, access_token: &str) -> Result<bool, OAuthError> {
+    pub async fn mark_token_rejected(&self, integration_id: &str, access_token: &str) -> Result<(), OAuthError> {
         let rejected = Zeroizing::new(access_token.to_owned());
-        let marked = self
-            .secrets
+        self.secrets
             .update_with(integration_id, move |slot| {
-                let Some(oauth) = slot.as_mut().and_then(|secrets| secrets.oauth.as_mut()) else {
-                    return Ok(false);
-                };
-                if oauth.access_token.as_str() != rejected.as_str() {
-                    return Ok(false);
+                if let Some(oauth) = slot.as_mut().and_then(|secrets| secrets.oauth.as_mut())
+                    && oauth.access_token.as_str() == rejected.as_str()
+                {
+                    oauth.auth_expired = true;
                 }
-                oauth.auth_expired = true;
-                Ok(true)
+                Ok(())
             })
             .await?;
-        Ok(marked)
+        Ok(())
     }
 
     async fn discover_metadata(
@@ -2453,6 +2445,21 @@ mod tests {
         assert!(super::validate_google_endpoints(&wrong_endpoint).is_err());
     }
 
+    fn server_metadata(
+        issuer: Option<&str>,
+        authorization_endpoint: &str,
+        token_endpoint: &str,
+    ) -> super::AuthorizationServerMetadata {
+        super::AuthorizationServerMetadata {
+            issuer: issuer.map(str::to_owned),
+            authorization_endpoint: authorization_endpoint.to_owned(),
+            token_endpoint: token_endpoint.to_owned(),
+            registration_endpoint: None,
+            client_id_metadata_document_supported: None,
+            code_challenge_methods_supported: None,
+        }
+    }
+
     #[test]
     fn https_mcp_discovery_rejects_plaintext_http_oauth_endpoints() {
         let mcp_is_https = parse_http_url("https://mcp.example.com/mcp", false)
@@ -2460,38 +2467,22 @@ mod tests {
             .scheme
             == "https";
         let expected_issuer = "https://auth.example.com";
-        let meta = super::AuthorizationServerMetadata {
-            issuer: Some(expected_issuer.to_owned()),
-            authorization_endpoint: "http://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let authorize = "https://auth.example.com/authorize";
+        let token = "https://auth.example.com/token";
+        let meta = server_metadata(Some(expected_issuer), "http://auth.example.com/authorize", token);
         let err = validate_discovered_as_metadata(&meta, expected_issuer, mcp_is_https)
             .expect_err("MCP https:// deve rejeitar authorization_endpoint http://");
         assert!(matches!(err, OAuthError::DiscoveryFailed(_)), "{err:?}");
 
-        let meta_http_token = super::AuthorizationServerMetadata {
-            issuer: Some(expected_issuer.to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "http://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_http_token = server_metadata(Some(expected_issuer), authorize, "http://auth.example.com/token");
         assert!(matches!(
             validate_discovered_as_metadata(&meta_http_token, expected_issuer, mcp_is_https),
             Err(OAuthError::DiscoveryFailed(_))
         ));
 
         let meta_http_reg = super::AuthorizationServerMetadata {
-            issuer: Some(expected_issuer.to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
             registration_endpoint: Some("http://auth.example.com/register".to_owned()),
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
+            ..server_metadata(Some(expected_issuer), authorize, token)
         };
         assert!(matches!(
             validate_discovered_as_metadata(&meta_http_reg, expected_issuer, mcp_is_https),
@@ -2499,14 +2490,7 @@ mod tests {
         ));
 
         // Emissor divergente ou ausente também deve ser recusado (RFC 8414).
-        let meta_wrong_issuer = super::AuthorizationServerMetadata {
-            issuer: Some("https://auth.example.com/tenant-a".to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_wrong_issuer = server_metadata(Some("https://auth.example.com/tenant-a"), authorize, token);
         assert!(matches!(
             validate_discovered_as_metadata(
                 &meta_wrong_issuer,
@@ -2516,14 +2500,7 @@ mod tests {
             Err(OAuthError::DiscoveryFailed(_))
         ));
 
-        let meta_missing_issuer = super::AuthorizationServerMetadata {
-            issuer: None,
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_missing_issuer = server_metadata(None, authorize, token);
         assert!(matches!(
             validate_discovered_as_metadata(&meta_missing_issuer, expected_issuer, mcp_is_https),
             Err(OAuthError::DiscoveryFailed(_))
@@ -2541,14 +2518,11 @@ mod tests {
             ),
             Err(OAuthError::DiscoveryFailed(_))
         ));
-        let meta_remote_http_token = super::AuthorizationServerMetadata {
-            issuer: Some("http://127.0.0.1:9000".to_owned()),
-            authorization_endpoint: "http://127.0.0.1:9000/authorize".to_owned(),
-            token_endpoint: "http://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_remote_http_token = server_metadata(
+            Some("http://127.0.0.1:9000"),
+            "http://127.0.0.1:9000/authorize",
+            "http://auth.example.com/token",
+        );
         assert!(
             matches!(
                 validate_discovered_as_metadata(
@@ -2560,27 +2534,17 @@ mod tests {
             ),
             "MCP local não pode aceitar token_endpoint remoto por HTTP em texto claro"
         );
-        let meta_local_loopback = super::AuthorizationServerMetadata {
-            issuer: Some("http://127.0.0.1:9000".to_owned()),
-            authorization_endpoint: "http://127.0.0.1:9000/authorize".to_owned(),
-            token_endpoint: "http://127.0.0.1:9000/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_local_loopback = server_metadata(
+            Some("http://127.0.0.1:9000"),
+            "http://127.0.0.1:9000/authorize",
+            "http://127.0.0.1:9000/token",
+        );
         assert!(
             validate_discovered_as_metadata(&meta_local_loopback, "http://127.0.0.1:9000", false)
                 .is_ok(),
             "MCP http:// local deve aceitar token_endpoint em loopback"
         );
-        let meta_issuer_slash = super::AuthorizationServerMetadata {
-            issuer: Some("https://auth.example.com/tenant".to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_issuer_slash = server_metadata(Some("https://auth.example.com/tenant"), authorize, token);
         assert!(
             matches!(
                 validate_discovered_as_metadata(
@@ -2692,7 +2656,7 @@ mod tests {
         );
 
         let err = oauth
-            .handle_callback("state-a1", Some("code-1"), None, None)
+            .handle_callback("state-a1", Some("code-1"), None)
             .await
             .expect_err("state cancelado não pode ser aceito");
         assert_eq!(err, OAuthError::InvalidState);
@@ -2744,7 +2708,7 @@ mod tests {
         registry.delete("integ-del").unwrap();
 
         let err_del = oauth
-            .handle_callback("state-del", Some("code-del"), None, None)
+            .handle_callback("state-del", Some("code-del"), None)
             .await
             .expect_err("callback após delete deve ser rejeitado");
         assert_eq!(err_del, OAuthError::NotFound("integ-del".to_owned()));
@@ -2772,7 +2736,7 @@ mod tests {
             .unwrap();
 
         let err_auth = oauth
-            .handle_callback("state-bearer", Some("code-bearer"), None, None)
+            .handle_callback("state-bearer", Some("code-bearer"), None)
             .await
             .expect_err("callback após troca para Bearer deve falhar");
         assert_eq!(err_auth, OAuthError::UnsupportedAuth);
@@ -2801,7 +2765,7 @@ mod tests {
 
         tokio::time::resume();
         let err_race = oauth
-            .handle_callback("state-race", Some("code-race"), None, None)
+            .handle_callback("state-race", Some("code-race"), None)
             .await
             .expect_err("delete durante /token deve impedir gravação órfã");
         assert_eq!(err_race, OAuthError::NotFound("integ-race".to_owned()));

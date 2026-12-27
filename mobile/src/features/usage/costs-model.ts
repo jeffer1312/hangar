@@ -1,4 +1,4 @@
-import { custoDesconhecido, intlLocale, isFree, type ComboLocal, type DimBucket, type RelatorioMesclado } from '@hangar/core';
+import { intlLocale, type ComboLocal, type DimBucket, type RelatorioMesclado } from '@hangar/core';
 
 export const dollars = (value: number) => `US$ ${value.toLocaleString(intlLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -51,7 +51,7 @@ export function outlierDays(values: { key: string; value: number }[]): string[] 
   return sd > 0 ? values.filter((v) => v.value > mean + 2 * sd).map((v) => v.key) : [];
 }
 export const rawTokens = (b: { input: number; output: number; cache_write: number; cache_read: number }) => b.input + b.output + b.cache_write + b.cache_read;
-const fields = ['input', 'output', 'cache_write', 'cache_read', 'cost', 'cost_input', 'cost_output', 'cost_cache_write', 'cost_cache_read', 'cache_write_1h', 'regravado', 'custo_regravado'] as const;
+const fields = ['input', 'output', 'cache_write', 'cache_read', 'cost', 'cost_input', 'cost_output', 'cost_cache_write', 'cost_cache_read', 'cache_write_1h', 'regravado', 'custo_regravado', 'free_tokens'] as const;
 const zero = (key: string): DimBucket => ({ key, sessions: 0, input: 0, output: 0, cache_write: 0, cache_read: 0, cost: 0, cost_input: 0, cost_output: 0, cost_cache_write: 0, cost_cache_read: 0 });
 
 // Sem combinações, os totais por dimensão não permitem cruzamentos.
@@ -106,7 +106,4 @@ export function comparison(report: RelatorioMesclado, filter: CostFilter, dim: D
     const view = costView(report, { ...rest, [dim]: [key] });
     return { key, total: report.combos.length ? view.total : dimensionBuckets(report, dim).find((b) => b.key === key) ?? zero(key), days: report.combos.length ? view.days : [] };
   });
-}
-export function priceLabel(bucket: Pick<DimBucket, 'input' | 'output' | 'cache_write' | 'cache_read' | 'cost'>, model?: string): 'unknown' | 'free' | 'priced' {
-  return custoDesconhecido({ ...zero(''), ...bucket }) ? model && isFree(model) ? 'free' : 'unknown' : 'priced';
 }

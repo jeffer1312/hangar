@@ -144,8 +144,15 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 | Ajuste | Onde | Por quê |
 |---|---|---|
 | `max_offset_for_scrollbar` conta o `padding` da lista | gpui `elements/list.rs` (`max_scroll_offset`) | a conversa reserva espaço embaixo para a pílula de coordenação, e a rolagem parava antes dele, com a última linha atrás da pílula |
+| `ListState::scroll_to_grown_item` (`PendingScroll::FromEnd`) | gpui `elements/list.rs` | a página anterior entra dentro do grupo do topo da conversa, que cresce para cima; contada do começo da linha, a leitura pulava |
 | Blocos fora da tela não são montados em documento sem rolagem própria | gpui-base `text/block_column.rs`, `text/document.rs`, `text/state.rs` | a linha da conversa guarda a mensagem inteira: cada quadro montava, posicionava e pintava até o que estava fora da tela |
 | `TextViewState::markdown_with_extensions` | gpui-base `text/state.rs` | criar o estado já com as extensões de Markdown evita parsear sem extensões e logo em seguida re-parsear no primeiro prepaint |
+
+## View em cache
+
+| Ajuste | Onde | Por quê |
+|---|---|---|
+| View em cache só é reusada se pintou no quadro anterior (`ViewElementState::painted_in`, `Window::draw_count`) | gpui `view.rs`/`window.rs` | view em cache num `deferred` reusava faixas velhas e o app fechava; sai quando o `gpui` trouxer zed-industries/gpui#648 |
 
 ## Highlighters de código
 

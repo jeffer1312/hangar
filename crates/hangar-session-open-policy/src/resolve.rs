@@ -165,7 +165,7 @@ pub fn valid_model_of(provider: AgentProvider, model: &str) -> bool {
     opencode_name(model) && model.split_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty())
 }
 static CODEX_EFFORT_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[a-z]{2,32}\z").unwrap());
-const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_PI: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /// `tmux` troca `.` por `_`, e o Rust já recusa nome maior que isso ao reabrir.
 const NAME_MAX: usize = 64;
@@ -209,12 +209,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let creator_info = match creator { Some(name) => facts.creator(name)?, None => None };
     // Provedor omitido: opção exclusiva de um provedor decide; senão o da criadora (o par quer o mesmo
     // agente), e só sem criadora o padrão do servidor.
-    let (provider, provider_source) = match &request.provider {
-        Some(name) => (AgentProvider::parse(name)
-            .ok_or_else(|| OpenError::new(400, "erro_provider_sessao_invalido", "provider invalido"))?, None),
-        None if request.config_dir.is_some() || truthy(&request.engine) || request.subagent_model.is_some() => (AgentProvider::Claude, None),
-        None if request.codex_account.is_some() => (AgentProvider::Codex, None),
-        None if truthy(&request.omp_profile) => (AgentProvider::Omp, None),
+    let (provider, provider_source) = match decided_provider(request)? {
+        Some(provider) => (provider, None),
         None => match &creator_info {
             Some(info) => (info.provider, Some("inherited")),
             None => {
@@ -313,6 +309,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     }
     // Fora do `permission`: o pedido explícito num Codex com terminal continua recusado, o herdado não.
     let mut inherited_codex_mode = None;
+    let mut creator_mode_unknown = false;
     let mut source = if explicit_account { AccountSource::Explicit } else { AccountSource::Default };
 
     if let Some(creator) = creator {
@@ -348,6 +345,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                         None => warnings.push(format!("não consegui ler o modo de permissão de '{creator}'; vale o padrão da conta")),
                     }
                 }
+                if permission.is_none() && provider == AgentProvider::OpenCode
+                    && matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode)
+                {
+                    match creator_opencode_mode(info) {
+                        Some(mode) => permission = Some(mode.name().to_owned()),
+                        None => creator_mode_unknown = true,
+                    }
+                }
                 if permission.is_none() && (saved_codex_mode.is_none() || !saved_first) && provider == AgentProvider::Codex
                     && matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex)
                 {
@@ -361,7 +366,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     }
 
     let inherited_codex_mode = if saved_first { saved_codex_mode.or(inherited_codex_mode) } else { inherited_codex_mode.or(saved_codex_mode) };
-    if permission.is_none() && matches!(provider, AgentProvider::Claude | AgentProvider::Kimi) {
+    if permission.is_none() && matches!(provider, AgentProvider::Claude | AgentProvider::Kimi | AgentProvider::OpenCode) {
         permission = saved_permission.filter(|_| !saved_first);
     }
 
@@ -487,19 +492,19 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
-        // Sem escolha valem as regras da configuração do próprio OpenCode.
-        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode),
+        // Ficam nas regras do próprio OpenCode a retomada sem escolha, que ninguém abriu em bypass agora, e a filha de quem
+        // não tem modo conhecido, que não pode nascer mais solta que a criadora.
+        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode).or_else(|| {
+            if request.resume_existing || creator_mode_unknown { return None; }
+            // O padrão salvo do dono vale também para o convidado: sem isso ele abriria mais solto que o dono.
+            let owner = if guest { facts.saved_defaults(provider, "", "").ok()?.and_then(|saved| PermissionMode::opencode(&saved.permission)) } else { None };
+            owner.or_else(|| machine_default("OpenCode", facts, &mut warnings))
+        }),
         // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
             .filter(|mode| headless || *mode != PermissionMode::Manual)
             .or(guest_mode)
-            .or_else(|| {
-                let claude = facts.account_mode(None);
-                if let Err(reason) = &claude {
-                    warnings.push(format!("não consegui ler o modo padrão do Claude ({reason}); o Antigravity abre no padrão dele"));
-                }
-                antigravity_default(&claude)
-            }),
+            .or_else(|| machine_default("Antigravity", facts, &mut warnings)),
         _ => None,
     };
     let cwd = facts.existing_dir(&request.cwd).unwrap_or_else(|| request.cwd.clone());
@@ -567,6 +572,40 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
 /// A recusa do modo pedido pelo convidado (abertura e rotas de troca de modo).
 pub const GUEST_MODE_REFUSED: &str = "erro_convidado_modo_permissao";
 
+/// `_session_provider_catalog` com os logins já lidos: conectado se algum login diz que sim (Claude
+/// também com motor configurado); desconectado só se todos dizem que não. Ilegível não conta.
+pub fn provider_catalog(available: Vec<AgentProvider>, claude_logins: &[Option<bool>], engines: bool,
+                        codex_states: &[String], remembered: Option<String>) -> ProviderCatalog {
+    let (mut connected, mut disconnected) = (Vec::new(), Vec::new());
+    if available.contains(&AgentProvider::Claude) {
+        if claude_logins.contains(&Some(true)) || engines {
+            connected.push(AgentProvider::Claude);
+        } else if !claude_logins.is_empty() && claude_logins.iter().all(|login| *login == Some(false)) {
+            disconnected.push(AgentProvider::Claude);
+        }
+    }
+    if available.contains(&AgentProvider::Codex) {
+        if codex_states.iter().any(|s| s == "connected") {
+            connected.push(AgentProvider::Codex);
+        } else if !codex_states.is_empty() && codex_states.iter().all(|s| s == "disconnected") {
+            disconnected.push(AgentProvider::Codex);
+        }
+    }
+    ProviderCatalog { available, connected, disconnected, remembered }
+}
+
+/// O provedor que o próprio pedido decide: o nomeado ou, sem nome, o dono da opção exclusiva.
+pub fn decided_provider(request: &SessionOpenRequest) -> Result<Option<AgentProvider>, OpenError> {
+    Ok(match &request.provider {
+        Some(name) => Some(AgentProvider::parse(name)
+            .ok_or_else(|| OpenError::new(400, "erro_provider_sessao_invalido", "provider invalido"))?),
+        None if request.config_dir.is_some() || truthy(&request.engine) || request.subagent_model.is_some() => Some(AgentProvider::Claude),
+        None if request.codex_account.is_some() => Some(AgentProvider::Codex),
+        None if truthy(&request.omp_profile) => Some(AgentProvider::Omp),
+        None => None,
+    })
+}
+
 /// `session_defaults.choose_provider`.
 pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
     let remembered = catalog.remembered.as_deref().and_then(AgentProvider::parse)
@@ -575,6 +614,34 @@ pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
         .or_else(|| catalog.available.iter().copied().find(|p| catalog.connected.contains(p)))
         .or_else(|| catalog.available.first().copied())
         .unwrap_or(AgentProvider::Claude)
+}
+
+/// Como a conta entrou, para quem decide gasto sem uma pessoa na tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Login { Subscription, ApiKey, SignedOut, Unknown }
+
+/// Sem conta escolhida, a abertura parte da padrão ou, com ela deslogada, da primeira conectada, e só sai dela para uma
+/// de cota lida, que a conta por chave não tem: decide a conta de partida. `logins` vem com a padrão na frente.
+/// Login que não se leu conta como chave: na dúvida, o dono decide.
+pub fn charged_by_key(logins: &[Login]) -> bool { matches!(first_login(logins), Some(Login::ApiKey | Login::Unknown)) }
+
+fn first_login(logins: &[Login]) -> Option<Login> { logins.iter().copied().find(|login| *login != Login::SignedOut) }
+
+/// O agente da tarefa agendada que não diz qual. O último usado fica de fora: qualquer sessão aberta no app o troca. Login
+/// ilegível não tira o Claude, para uma falha de leitura não gravar outro; sem assinatura nenhuma, não há escolha.
+pub fn task_provider(available: &[AgentProvider], claude: &[Login], codex: &[Login]) -> Option<AgentProvider> {
+    let signed_out = !claude.is_empty() && claude.iter().all(|login| *login == Login::SignedOut);
+    if available.contains(&AgentProvider::Claude) && !signed_out && first_login(claude) != Some(Login::ApiKey) {
+        return Some(AgentProvider::Claude);
+    }
+    if available.contains(&AgentProvider::Codex) && first_login(codex) == Some(Login::Subscription) {
+        return Some(AgentProvider::Codex);
+    }
+    // Máquina que nunca teve Claude nem Codex continua rodando as tarefas dela.
+    if available.contains(&AgentProvider::Claude) || available.contains(&AgentProvider::Codex) {
+        return None;
+    }
+    [AgentProvider::Kimi, AgentProvider::Antigravity].into_iter().find(|provider| available.contains(provider))
 }
 
 /// `_creator_permission_mode` / `_codex_as_claude_mode`: o modo da criadora no nome do `--permission-mode`.
@@ -589,6 +656,15 @@ pub fn creator_mode(info: &CreatorFacts) -> Option<PermissionMode> {
         });
     }
     PermissionMode::claude(if raw == "default" { "manual" } else { raw }).filter(|m| *m != PermissionMode::Plan)
+}
+
+/// Modo da criadora numa sessão OpenCode, que não tem os modos auto e não perguntar do Claude: eles viram o que pergunta.
+fn creator_opencode_mode(info: &CreatorFacts) -> Option<PermissionMode> {
+    if !matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex) { return info.permission_mode.as_deref().and_then(PermissionMode::opencode); }
+    Some(match creator_mode(info)? {
+        mode @ (PermissionMode::BypassPermissions | PermissionMode::AcceptEdits) => mode,
+        _ => PermissionMode::Manual,
+    })
 }
 
 /// Modo da criadora numa sessão Codex: a nova nunca é mais permissiva que ela. Codex para Codex pelo
@@ -607,9 +683,18 @@ pub fn creator_codex_mode(info: &CreatorFacts) -> Option<PermissionMode> {
     })
 }
 
-/// O "padrão" do Antigravity é o do Claude principal da máquina (`permissions.defaultMode`; sem ele, o bypass, como
-/// na sessão Claude). Bypass, aceitar edições e plano valem no `agy`; manual, auto e não perguntar ficam no padrão
-/// do próprio `agy`. Settings ilegível não impede abrir: fica o padrão do `agy`.
+/// O modo de quem não escolheu nem salvou padrão; settings ilegível vira aviso da abertura.
+fn machine_default(agent: &str, facts: &dyn OpenFacts, warnings: &mut Vec<String>) -> Option<PermissionMode> {
+    let claude = facts.account_mode(None);
+    if let Err(reason) = &claude {
+        warnings.push(format!("não consegui ler o modo padrão do Claude ({reason}); o {agent} abre no padrão dele"));
+    }
+    antigravity_default(&claude)
+}
+
+/// O "padrão" do Antigravity e do OpenCode é o do Claude principal da máquina (`permissions.defaultMode`; sem ele, o
+/// bypass, como na sessão Claude). Bypass, aceitar edições e plano valem nos dois; manual, auto e não perguntar ficam no
+/// padrão do próprio agente. Settings ilegível não impede abrir: fica o padrão do agente.
 pub fn antigravity_default(claude_mode: &Result<Option<String>, String>) -> Option<PermissionMode> {
     let mode = match claude_mode {
         Ok(Some(raw)) => PermissionMode::claude(if raw == "default" { "manual" } else { raw })?,

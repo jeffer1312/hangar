@@ -240,7 +240,7 @@ impl ShadowScreen {
                 budget_exceeded: true,
             };
         }
-        let needs_resync_and_budget = {
+        let (needs_resync, budget_exceeded) = {
             let mut handler = ShadowHandler::new(
                 &mut self.term,
                 &mut self.seeded_in_alternate,
@@ -254,23 +254,11 @@ impl ShadowScreen {
                 }
             }
             #[cfg(test)]
-            let input_calls = handler.input_calls;
-            #[cfg(test)]
             {
-                (handler.needs_resync, handler.budget_exceeded, input_calls)
+                self.last_input_calls = handler.input_calls;
             }
-            #[cfg(not(test))]
-            {
-                (handler.needs_resync, handler.budget_exceeded)
-            }
+            (handler.needs_resync, handler.budget_exceeded)
         };
-        #[cfg(test)]
-        let (needs_resync, budget_exceeded) = {
-            self.last_input_calls = needs_resync_and_budget.2;
-            (needs_resync_and_budget.0, needs_resync_and_budget.1)
-        };
-        #[cfg(not(test))]
-        let (needs_resync, budget_exceeded) = needs_resync_and_budget;
         self.budget_exceeded = budget_exceeded;
         self.revision = self.revision.saturating_add(1);
         FeedOutcome {

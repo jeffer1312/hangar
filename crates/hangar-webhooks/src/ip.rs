@@ -1,5 +1,5 @@
 //! Validação e comparação de IPs e CIDRs (IPv4 e IPv6) na lista opcional de origens permitidas.
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use axum::http::HeaderMap;
 
@@ -77,9 +77,6 @@ pub(crate) fn extract_source_ip(headers: &HeaderMap, peer: Option<IpAddr>) -> Op
     }
     peer.map(normalize_ip)
 }
-
-#[allow(dead_code)]
-fn _assert_types(_: Ipv4Addr, _: Ipv6Addr) {}
 
 #[cfg(test)]
 mod tests {

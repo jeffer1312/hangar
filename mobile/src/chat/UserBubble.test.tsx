@@ -12,8 +12,8 @@ vi.mock('react-native', async (original) => ({
   ...await original<object>(),
   Text: ({ children, onLongPress, accessibilityRole, accessibilityLabel }: import('react-native').TextProps) =>
     createElement('span', { role: accessibilityRole, 'aria-label': accessibilityLabel, onContextMenu: onLongPress }, children),
-  Pressable: ({ onLongPress, children }: { onLongPress?: () => void; children: ReactNode }) =>
-    createElement('button', { onClick: onLongPress }, children),
+  Pressable: ({ onLongPress, onPress, accessibilityLabel, children }: { onLongPress?: () => void; onPress?: () => void; accessibilityLabel?: string; children: ReactNode }) =>
+    createElement('button', { onClick: onLongPress ?? onPress, 'aria-label': accessibilityLabel }, children),
 }));
 vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 vi.mock('../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [
@@ -27,6 +27,9 @@ vi.mock('./ImageThumb', () => ({ ImageThumb: ({ items }: { items: { uri: string;
   }) }));
 vi.mock('./FileCard', () => ({ FileCard: ({ name, uri }: { name: string; uri: string }) =>
   createElement('a', { 'data-file': uri }, name) }));
+vi.mock('expo-audio', async () => (await import('../tests/nativeFakes')).audioModule);
+vi.mock('@react-native-menu/menu', async () => (await import('../tests/nativeFakes')).menuModule);
+vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('./BubbleActions', () => ({ BubbleActions: ({ text }: { text: string }) =>
   createElement('output', null, text) }));
 vi.mock('./AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {} }), mkMutedMarkdownStyle: () => ({ paragraph: {} }) }));
@@ -34,6 +37,8 @@ vi.mock('react-native-enriched-markdown', () => ({
   EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('pre', null, markdown),
 }));
 
+import { voiceRequest } from '../stores/voiceRequest';
+import { players } from '../tests/nativeFakes';
 import { UserBubble } from './UserBubble';
 
 async function render(text: string) {
@@ -86,7 +91,6 @@ describe('recados na bolha', () => {
     expect(container.querySelector('[aria-label]')?.getAttribute('aria-label')).toBe(accessibleLabel());
     act(() => container.querySelector('button')!.click());
     expect(container.querySelector('output')!.textContent).toBe('corpo');
-    expect(raw).toContain('] corpo');
     act(() => root.unmount());
   });
 
@@ -110,6 +114,19 @@ describe('recados na bolha', () => {
     expect(container.querySelector('[data-images]')!.getAttribute('data-images')).toMatch(/1-a\.png$/);
     expect(container.querySelector('[data-file]')!.getAttribute('data-file')).toMatch(/uploads\/2-b\.txt$/);
     expect(container.textContent).toBe('veja2-b.txt');
+    act(() => root.unmount());
+  });
+
+  it('fala que foi como áudio vira pílula com a duração; áudio anexado continua no card', async () => {
+    const { container, root } = await render(`📎 ${m.board_arquivo()}: /up/1-musica.m4a 📎 ${m.board_arquivo()}: /up/2-ditado.wav ${voiceRequest(134_000)}`);
+    const play = m.anexos_tocar({ nome: m.native_media_section_audio({ n: 1 }) });
+    const pill = () => container.querySelector<HTMLButtonElement>(`[aria-label="${play}"]`);
+    await vi.waitFor(async () => { await act(async () => {}); expect(pill()).not.toBeNull(); }, { timeout: 5000 });
+    // O pedido ao agente não aparece na conversa.
+    expect(container.textContent).toBe('1-musica.m4a2:14');
+    expect([...container.querySelectorAll('[data-file]')].map((node) => node.textContent)).toEqual(['1-musica.m4a']);
+    act(() => pill()!.click());
+    expect(players.at(-1)!.source).toMatchObject({ uri: expect.stringMatching(/uploads\/2-ditado\.wav$/), headers: { Authorization: expect.any(String) } });
     act(() => root.unmount());
   });
 

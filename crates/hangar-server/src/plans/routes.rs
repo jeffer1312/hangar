@@ -22,17 +22,11 @@ use crate::session_write::{busy_body, detail_body, json_response, session_name, 
 /// Corpo das escritas de plano: um stem e um índice, nunca mais que isto.
 const BODY_LIMIT: usize = 64 * 1024;
 
-/// O fim do caminho de cada rota e o método dela: uma tabela para o roteador e para a ponte.
+/// O fim do caminho de cada rota e o método dela, para o roteador.
 const ROUTES: [(&str, Method); 6] = [
     ("plan", Method::GET), ("plans", Method::GET), ("plan-preview", Method::GET),
     ("plan-pin", Method::POST), ("plan-step", Method::POST), ("plan-archive", Method::POST),
 ];
-
-/// Caminho e método que estas rotas atendem.
-pub fn matches(method: &Method, path: &str) -> bool {
-    let Some(tail) = path.strip_prefix("/api/sessions/").and_then(|p| p.split_once('/')).map(|(_, t)| t) else { return false };
-    ROUTES.iter().any(|(t, m)| *t == tail && m == method)
-}
 
 /// As rotas na porta pública, cada uma com o repasse do que não é dela.
 pub fn router() -> axum::Router<Arc<AppState>> {
@@ -80,11 +74,6 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
 
 fn refused(status: StatusCode, code: &'static str, msg: &str, params: Value) -> Response {
     crate::diag::coded(json_response(status, detail_body(code, msg, params)), code)
-}
-
-/// O 422 do FastAPI para o corpo, no formato que os clientes já leem.
-pub(crate) fn unprocessable_body(msg: &str) -> Response {
-    json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": [{"type": "value_error", "loc": ["body"], "msg": msg, "input": null}]}))
 }
 
 async fn session(st: &AppState, name: &str) -> Result<SessionRow, Response> {
@@ -201,7 +190,7 @@ pub(crate) async fn enter(st: &AppState, name: &str) -> Result<Option<crate::run
 async fn write(st: &Arc<AppState>, name: &str, tail: &str, bytes: &[u8]) -> Response {
     // A trava vem antes do corpo, como a dependência `_transfer_guard` antes da validação.
     let _pass = match enter(st, name).await { Ok(pass) => pass, Err(r) => return r };
-    let op = match parse_write(tail, bytes) { Ok(op) => op, Err(msg) => return unprocessable_body(&msg) };
+    let op = match parse_write(tail, bytes) { Ok(op) => op, Err(msg) => return hangar_core::http::unprocessable_body(&msg) };
     let cwd = match session_cwd(st, name).await { Ok(cwd) => cwd, Err(r) => return r };
     let at = cwd.clone();
     let Some(dirs) = (match blocking(move || plans_dirs(&at)).await { Ok(dirs) => dirs, Err(r) => return r }) else { return no_plans_dir() };

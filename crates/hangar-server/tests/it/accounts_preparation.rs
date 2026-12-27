@@ -8,7 +8,6 @@ use hangar_server::accounts::{
 };
 use serde_json::{Value, json};
 use std::{
-    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, UNIX_EPOCH},
 };
@@ -20,36 +19,21 @@ struct NativeSetup {
     release: Option<Arc<tokio::sync::Semaphore>>,
 }
 impl CodexSetup for NativeSetup {
-    fn update(self: Arc<Self>, force: bool) -> BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move {
-            self.calls.lock().unwrap().push(format!("source:{force}"));
-            Ok(json!({"estado":"ok"}))
-        })
+    fn update(self: Arc<Self>, _force: bool) -> BoxFuture<'static, Result<Value, String>> {
+        Box::pin(async move { Ok(json!({"estado":"ok"})) })
     }
     fn repair(
         self: Arc<Self>,
-        account: Account,
+        _account: Account,
     ) -> BoxFuture<'static, Result<Option<bool>, String>> {
-        Box::pin(async move {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("repair:{}", account.id));
-            Ok(Some(true))
-        })
+        Box::pin(async move { Ok(Some(true)) })
     }
     fn project(
         self: Arc<Self>,
         _account: Account,
         _cwd: String,
     ) -> BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move {
-            self.calls.lock().unwrap().push("project".into());
-            Ok(())
-        })
-    }
-    fn status(&self) -> Result<Value, String> {
-        Ok(json!({"estado":"ok"}))
+        Box::pin(async move { Ok(()) })
     }
     fn inherit(
         self: Arc<Self>,
@@ -98,12 +82,6 @@ fn bind_native(
     *service.codex_setup.lock().unwrap() = Some(Arc::downgrade(&native));
     (setup, receive)
 }
-fn environment(root: &Path) -> AccountEnvironment {
-    let home = root.to_string_lossy().into_owned();
-    AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-    )
-}
 fn bridge() -> AccountsBridge {
     AccountsBridge::new("instance".into())
 }
@@ -136,14 +114,14 @@ async fn started(receive: &mut tokio::sync::mpsc::UnboundedReceiver<bool>) -> bo
 #[test]
 fn preparation_routes_belong_to_rust() {
     use axum::http::Method;
-    use hangar_server::owned_routes::rust_route;
-    assert!(rust_route(&Method::POST, "/api/claude-configs"));
-    assert!(rust_route(&Method::GET, "/api/codex-contas"));
+    use hangar_server::accounts::http::matches;
+    assert!(matches(&Method::POST, "/api/claude-configs"));
+    assert!(matches(&Method::GET, "/api/codex-contas"));
 }
 #[tokio::test]
 async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker() {
     let root = tempfile::tempdir().unwrap();
-    let service = AccountService::new(environment(root.path()));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let (native, mut receive) = bind_native(&service, "ready", Some(release.clone()));
     let account = service
@@ -158,7 +136,7 @@ async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker()
     assert!(receive.try_recv().is_err());
     assert_eq!(
         service
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap()["status"],
         "running"
@@ -166,7 +144,7 @@ async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker()
     assert!(!started(&mut receive).await);
     assert_eq!(
         service
-            .prepare(&account, bridge.clone(), true, None)
+            .prepare(&account, bridge.clone(), true)
             .await
             .unwrap()["status"],
         "running"
@@ -198,7 +176,7 @@ async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker()
 #[tokio::test]
 async fn background_refresh_keeps_the_last_result_until_someone_forces() {
     let root = tempfile::tempdir().unwrap();
-    let service = AccountService::new(environment(root.path()));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let release = Arc::new(tokio::sync::Semaphore::new(1));
     let (_native, mut receive) = bind_native(&service, "ready", Some(release.clone()));
     let account = service
@@ -206,7 +184,7 @@ async fn background_refresh_keeps_the_last_result_until_someone_forces() {
         .unwrap();
     let bridge = bridge();
     service
-        .prepare(&account, bridge.clone(), false, None)
+        .prepare(&account, bridge.clone(), false)
         .await
         .unwrap();
     assert!(!started(&mut receive).await);
@@ -221,7 +199,7 @@ async fn background_refresh_keeps_the_last_result_until_someone_forces() {
         "ready"
     );
     let forced = service
-        .prepare(&account, bridge.clone(), true, None)
+        .prepare(&account, bridge.clone(), true)
         .await
         .unwrap();
     assert_eq!(forced["status"], "running");
@@ -232,7 +210,7 @@ async fn background_refresh_keeps_the_last_result_until_someone_forces() {
 #[tokio::test]
 async fn newer_legacy_state_is_not_hidden_by_coordinator_result() {
     let root = tempfile::tempdir().unwrap();
-    let env = environment(root.path());
+    let env = AccountEnvironment::for_home(root.path());
     let service = AccountService::new(env.clone());
     let account = service
         .create(Provider::Codex, "extra", |_| Ok(()))
@@ -292,7 +270,7 @@ async fn newer_legacy_state_is_not_hidden_by_coordinator_result() {
 #[tokio::test]
 async fn default_account_with_only_a_partial_marker_stays_partial() {
     let root = tempfile::tempdir().unwrap();
-    let service = AccountService::new(environment(root.path()));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let account = service.resolve(Provider::Codex, "default").unwrap();
     std::fs::create_dir_all(&account.home).unwrap();
     let bridge = bridge();
@@ -310,14 +288,14 @@ async fn default_account_with_only_a_partial_marker_stays_partial() {
 #[tokio::test]
 async fn ready_preparation_is_reused_after_restart_until_explicit_force() {
     let root = tempfile::tempdir().unwrap();
-    let env = environment(root.path());
+    let env = AccountEnvironment::for_home(root.path());
     let first = AccountService::new(env.clone());
     let (_native, mut receive) = bind_native(&first, "ready", None);
     let account = first.create(Provider::Codex, "extra", |_| Ok(())).unwrap();
     let bridge = bridge();
     assert_eq!(
         first
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap()["status"],
         "running"
@@ -329,7 +307,7 @@ async fn ready_preparation_is_reused_after_restart_until_explicit_force() {
     let (_native, mut receive) = bind_native(&restarted, "ready", None);
     assert_eq!(
         restarted
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap()["status"],
         "ready"
@@ -337,7 +315,7 @@ async fn ready_preparation_is_reused_after_restart_until_explicit_force() {
     assert!(receive.try_recv().is_err());
     assert_eq!(
         restarted
-            .prepare(&account, bridge.clone(), true, None)
+            .prepare(&account, bridge.clone(), true)
             .await
             .unwrap()["status"],
         "running"
@@ -352,7 +330,7 @@ async fn ready_preparation_is_reused_after_restart_until_explicit_force() {
 #[tokio::test]
 async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
     let root = tempfile::tempdir().unwrap();
-    let env = environment(root.path());
+    let env = AccountEnvironment::for_home(root.path());
     let service = AccountService::new(env.clone());
     let (_native, mut receive) = bind_native(&service, "partial", None);
     let account = service.resolve(Provider::Codex, "default").unwrap();
@@ -415,7 +393,7 @@ async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
 #[tokio::test]
 async fn preparation_error_refuses_session_open() {
     let root = tempfile::tempdir().unwrap();
-    let service = AccountService::new(environment(root.path()));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let (_native, _receive) = bind_native(&service, "error", None);
     let account = service
         .create(Provider::Codex, "extra", |_| Ok(()))
@@ -441,7 +419,7 @@ async fn preparation_error_refuses_session_open() {
 #[tokio::test]
 async fn a_prepared_account_opens_after_a_failed_preparation() {
     let root = tempfile::tempdir().unwrap();
-    let env = environment(root.path());
+    let env = AccountEnvironment::for_home(root.path());
     let service = AccountService::new(env.clone());
     let (_native, _receive) = bind_native(&service, "ready", None);
     let account = service.create(Provider::Codex, "extra", |_| Ok(())).unwrap();
@@ -450,7 +428,7 @@ async fn a_prepared_account_opens_after_a_failed_preparation() {
     settled(&service, &account, &bridge).await;
     let restarted = AccountService::new(env);
     let (_native, _receive) = bind_native(&restarted, "error", None);
-    restarted.prepare(&account, bridge.clone(), true, None).await.unwrap();
+    restarted.prepare(&account, bridge.clone(), true).await.unwrap();
     assert_eq!(settled(&restarted, &account, &bridge).await["status"], "error");
     assert!(account.home.join(".hangar-prepared-v1").is_file(), "a falha não apaga a marca");
     let opened = restarted.prepare_for_session(&account, bridge.clone(), Duration::ZERO).await.unwrap();
@@ -461,7 +439,7 @@ async fn a_prepared_account_opens_after_a_failed_preparation() {
 async fn first_open_waits_for_preparation_and_expired_birth_budget_refuses_open() {
     for id in ["default", "extra"] {
         let root = tempfile::tempdir().unwrap();
-        let service = AccountService::new(environment(root.path()));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let (_native, mut receive) = bind_native(&service, "ready", None);
         let account = if id == "default" {
             service.resolve(Provider::Codex, id).unwrap()
@@ -523,7 +501,7 @@ fn interrupted(service: &AccountService, account: &Account, force: bool) -> std:
 #[tokio::test]
 async fn stale_operation_is_interrupted_without_restarting_from_status_read() {
     let root = tempfile::tempdir().unwrap();
-    let service = AccountService::new(environment(root.path()));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let (_native, mut receive) = bind_native(&service, "ready", None);
     let account = service
         .create(Provider::Codex, "extra", |_| Ok(()))
@@ -544,7 +522,7 @@ async fn stale_operation_is_interrupted_without_restarting_from_status_read() {
 #[tokio::test]
 async fn pending_force_survives_interrupted_operation() {
     let root = tempfile::tempdir().unwrap();
-    let service = AccountService::new(environment(root.path()));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let (_native, mut receive) = bind_native(&service, "ready", None);
     let account = service
         .create(Provider::Codex, "extra", |_| Ok(()))
@@ -572,7 +550,7 @@ async fn pending_force_survives_interrupted_operation() {
 async fn pretrust_requires_prepared_account_and_valid_directory() {
     for status in ["ready", "partial"] {
         let root = tempfile::tempdir().unwrap();
-        let service = AccountService::new(environment(root.path()));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let (native, _receive) = bind_native(&service, status, None);
         let account = service
             .create(Provider::Codex, "extra", |_| Ok(()))
@@ -595,7 +573,7 @@ async fn pretrust_requires_prepared_account_and_valid_directory() {
                 .any(|c| c.starts_with("trust:"))
         );
         service
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap();
         assert_eq!(settled(&service, &account, &bridge).await["status"], status);
@@ -616,15 +594,7 @@ async fn pretrust_requires_prepared_account_and_valid_directory() {
         ] {
             assert_eq!(
                 service
-                    .pretrust(&account, bridge.clone(), invalid.clone())
-                    .await
-                    .unwrap_err()
-                    .code,
-                "account_prepare_cwd_invalid"
-            );
-            assert_eq!(
-                service
-                    .prepare(&account, bridge.clone(), false, Some(invalid))
+                    .pretrust(&account, bridge.clone(), invalid)
                     .await
                     .unwrap_err()
                     .code,

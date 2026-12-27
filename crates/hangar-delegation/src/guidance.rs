@@ -49,13 +49,8 @@ pub fn unlinked_notice(parent: &str, uncertain: bool) -> String {
     format!("A ligação com '{parent}' {what}: a sua resposta final não volta sozinha; mande-a a ele por `hangar-send {parent}` (ou a tool `send`).")
 }
 
-/// O prompt da filha ligada com a linha dela na frente. Espaço, não quebra de linha: o prompt de uma linha
-/// continua de uma linha no pane.
-pub fn with_child_prefix(parent: &str, prompt: &str) -> String {
-    with_child_prefix_for(parent, prompt, false)
-}
-
-/// O prompt da filha ligada com a linha dela na frente, conforme o estado do Beta "Nova coordenação".
+/// O prompt da filha ligada com a linha dela na frente, conforme o estado do Beta "Nova coordenação". Espaço, não
+/// quebra de linha: o prompt de uma linha continua de uma linha no pane.
 pub fn with_child_prefix_for(parent: &str, prompt: &str, verified: bool) -> String {
     format!("{} {prompt}", child_prefix_for(parent, verified))
 }

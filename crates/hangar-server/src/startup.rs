@@ -1,20 +1,9 @@
 //! Barreira da preparação inicial; a saúde permanece disponível enquanto os passos executam.
-use axum::{extract::{Request, State}, middleware::Next, response::{IntoResponse, Response}};
+use axum::{extract::{Request, State}, middleware::Next, response::Response};
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
-pub struct Readiness(tokio::sync::watch::Sender<bool>, bool);
-impl Default for Readiness { fn default() -> Self { Self(tokio::sync::watch::channel(true).0, false) } }
-impl Readiness {
-    pub fn pending() -> Self { Self(tokio::sync::watch::channel(false).0, true) }
-    pub fn prepares(&self) -> bool { self.1 }
-    pub fn is_ready(&self) -> bool { *self.0.borrow() }
-    pub fn finish(&self) { self.0.send_replace(true); }
-    pub async fn wait(&self) {
-        let mut receiver = self.0.subscribe();
-        let _ = receiver.wait_for(|ready| *ready).await;
-    }
-}
+pub use hangar_core::startup::{Readiness, unavailable};
+
 /// Quanto um serviço espera as sessões voltarem na subida antes de seguir sem elas.
 const RESTORATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -51,9 +40,6 @@ impl Producers {
 pub(crate) struct ProducerScope(Arc<Producers>);
 impl Drop for ProducerScope { fn drop(&mut self) { self.0.cancel(); } }
 
-pub fn unavailable() -> Response {
-    (axum::http::StatusCode::SERVICE_UNAVAILABLE, [(axum::http::header::CONTENT_TYPE, "application/json")], "{\"detail\":\"server_starting\"}").into_response()
-}
 pub async fn guard(State(state): State<Arc<crate::routes::AppState>>, request: Request, next: Next) -> Response {
     if !state.startup.is_ready() && !(request.uri().path() == "/__hangar_server/health" && matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD)) { return unavailable(); }
     next.run(request).await
@@ -70,7 +56,6 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
                 crate::machine_peers::pairing::print_boot(
                     &settings,
                     &crate::machine_peers::network::lan_ip(),
-                    // stdout pertence ao anúncio privado lido pelo Supervisor.
                     std::io::stderr().is_terminal(),
                     &mut std::io::stderr().lock(),
                 )
@@ -82,7 +67,7 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
         Err(error) => tracing::warn!(code = "pairing_config_failed", %error, "pareamento sem configuração válida"),
     }
     // `~/.hangar/plugin.json` e `plugin-dir`: a sessão aberta fora do Hangar e o lançador acham a ponte por eles.
-    tokio::spawn(crate::config_sync::plugin_publish::publish_for_state(state.clone()));
+    tokio::spawn(crate::config_sync::state::publish_plugin(state.clone()));
     crate::plugins::spawn_repair(state.clone());
     // Migração do Jev, depois o hcu (instala se faltar, atualiza de hora em hora) e o registro do MCP,
     // nessa ordem, numa tarefa só que não segura a subida; falha vai ao diário.
@@ -102,16 +87,20 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     // tarefa: parar a manutenção para a poda junto.
     // Servidor de ensaio não grava nas contas da máquina.
     let _codex_maintenance = std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
-        .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::maintenance::run(state.clone()))));
+        .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::service_binding::maintain(state.clone()))));
     let _sidecar_prune = crate::AbortOnDrop(tokio::spawn(crate::sidecar_prune::run(state.clone())));
     if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1") && let Some(home) = std::env::home_dir() {
         tokio::task::spawn_blocking(move || {
             if let Err(error) = hangar_registration::claude_md_block::refresh(&home) {
                 tracing::warn!(code = "claude_md_block_failed", %error, "bloco Sessões-irmãs do CLAUDE.md não atualizado");
             }
+            // Depois do bloco: onde o link não pôde ser criado, o Claude lê a cópia.
+            if let Err(error) = crate::config_sync::rules::refresh_copies(&home, &home.join(".claude")) {
+                tracing::warn!(code = "claude_rule_copies_failed", %error, "cópias das regras do Claude não atualizadas");
+            }
         });
     }
-    // Só aqui, nunca no `serve_until`: os testes sobem servidores contra o tmux de verdade.
+    // Só aqui, nunca no `serve_until_with_state`: os testes sobem servidores contra o tmux de verdade.
     #[cfg(unix)]
     tokio::spawn({
         let term = state.term.clone();
@@ -138,15 +127,11 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     std::future::pending::<()>().await;
 }
 
-pub async fn prepare_sessions(env: crate::accounts::environment::AccountEnvironment) {
-    prepare_sessions_with(env, None).await;
-}
-
 /// Prepara sessões, chegada da atualização e limpeza de reservas em paralelo, preservando a ordem entre
 /// `settle_switches` (que pode ajustar sidecars) e as leituras de `claude-headless/` (`clean_receipts` e `sweep_orphans`).
 pub async fn prepare_sessions_with(
     env: crate::accounts::environment::AccountEnvironment,
-    prewarm: Option<&crate::prewarm::Store>,
+    prewarm: &crate::prewarm::Store,
 ) {
     // Fora do caminho da subida: nada nela depende da origem gravada.
     let origin_home = env.home.clone();
@@ -175,9 +160,7 @@ pub async fn prepare_sessions_with(
         }
         // `clean_receipts` encerra processos e limpa rastros de reservas antes de `sweep_orphans` varrer `/proc`,
         // evitando que o cano morra antes de `remove_traces` encerrar o grupo de processos da reserva.
-        if let Some(store) = prewarm {
-            store.clean_receipts().await;
-        }
+        prewarm.clean_receipts().await;
         // Órfãos do cano têm dono só: com o runtime ligado, o Rust varre uma vez, antes de anunciar o
         // gateway (o Python só abre sessões depois do anúncio). Só aqui, pelo mesmo motivo do tmux acima.
         // `CP_RUST_NO_ORPHAN_SWEEP=1`: o teste que sobe este binário de verdade nunca varre processos da máquina.

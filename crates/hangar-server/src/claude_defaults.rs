@@ -32,7 +32,7 @@ fn settings_mode(permission: &str) -> Option<&'static str> {
 
 /// O Code Mode já ligado pelo `env` do settings.json principal: o app mostra a opção como ligada fora dele.
 fn code_mode_in_settings(home: &Path) -> bool {
-    crate::config_sync::runtime::main_claude_settings(home)
+    crate::runtime::claude_settings::main_claude_settings(home)
         .is_some_and(|settings| crate::config_sync::runtime::env_on(&settings, crate::session_open::claude::CODE_MODE_ENV))
 }
 

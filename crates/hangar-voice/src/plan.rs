@@ -39,7 +39,6 @@ impl PlanFile {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use core::prelude::v1::test;
 
     #[test]
     fn file_name_is_sanitized_and_dated() {

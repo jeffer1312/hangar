@@ -2,7 +2,7 @@
 // filtro/ordenação multi-máquina com detecção de nomes repetidos, inserção/reconciliação de chips e
 // fatiamento da bolha enviada para renderizar chips inline clicáveis.
 import type { AssistantSessionMention } from './assistant';
-import type { State } from './types';
+import type { Provider, State } from './types';
 
 export interface SessionMentionCandidate {
   /** Alvo canônico relativo à máquina hospedeira: `nome` (local) ou `server_id::nome` (remota). */
@@ -11,6 +11,8 @@ export interface SessionMentionCandidate {
   /** Identificador da máquina (`server_id`); `null` quando é a máquina hospedeira/dona. */
   machine: string | null;
   machineLabel: string;
+  /** O agente da marca (`agentGlyph`); ausente, a linha mostra a marca do Hangar. */
+  agent?: Provider;
   /** `server.id` do app, para abrir a sessão e resolver identidade. */
   serverId: string;
   state: State;

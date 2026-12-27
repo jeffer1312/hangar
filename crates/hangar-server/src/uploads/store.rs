@@ -16,6 +16,8 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
+/// Gravação do celular passa fácil do teto comum; quem entra acima dele é compactado depois (`media::compact`).
+pub const MAX_VIDEO_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const TEMP_PREFIX: &str = ".upload-";
 
 #[derive(Debug, Serialize)]
@@ -160,6 +162,10 @@ fn absolute_lexical(path: &Path) -> io::Result<PathBuf> {
     Ok(result)
 }
 
+pub fn max_bytes(filename: &str) -> u64 {
+    if super::media::is_video(Path::new(filename)) { MAX_VIDEO_BYTES } else { MAX_UPLOAD_BYTES }
+}
+
 fn component(name: &str) -> io::Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -179,7 +185,7 @@ fn upload_filename(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn extension(filename: &str) -> String {
+pub(super) fn extension(filename: &str) -> String {
     let name = Path::new(filename)
         .file_name()
         .unwrap_or_default()
@@ -785,9 +791,58 @@ impl UploadStore {
         self.publish_named(project, session, filename, None, stream, Some(filename)).await
     }
 
-    async fn publish_named<S>(&self, project: &str, session: &str, filename: &str, length: Option<u64>, stream: S, named: Option<&str>) -> io::Result<PathBuf>
+    /// Troca o conteúdo de um anexo que já existe, sem mudar o caminho que a conversa cita. Quem está lendo o
+    /// arquivo termina de ler o antigo. `source` é o arquivo de que o conteúdo novo saiu: se ele mudou, nada é trocado.
+    pub async fn replace<S>(&self, project: &str, session: &str, filename: &str, source: &fs::Metadata, stream: S) -> io::Result<()>
     where S: Stream<Item = io::Result<Bytes>> {
-        if length.is_some_and(|n| n > MAX_UPLOAD_BYTES) {
+        upload_filename(filename)?;
+        let mut partial = self.receive(project, session, filename, None, stream).await?;
+        // Anexo podado no meio não volta. A data é a do envio: dela saem a retenção, a ordem da galeria e a janela do
+        // `Fallback`.
+        let current = partial.directory.open_file(filename, false)?.metadata()?;
+        let sent = current.modified()?;
+        if current.len() != source.len() || sent != source.modified()? {
+            return Err(io::Error::other("o anexo mudou durante a troca"));
+        }
+        partial.file.as_ref().unwrap().set_modified(sent)?;
+        partial.directory.verify()?;
+        if !partial.directory.owns_temporary(&partial.name, &partial.identity) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let from = std::ffi::CString::new(partial.name.as_str())?;
+            let to = std::ffi::CString::new(filename)?;
+            let folder = partial.directory.handle.as_raw_fd();
+            // SAFETY: os dois nomes são CString vivas e o descritor da pasta é do `partial`.
+            if unsafe { libc::renameat(folder, from.as_ptr(), folder, to.as_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Já não há temporário para a limpeza do `Drop` procurar.
+            partial.file.take();
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            // O Windows não renomeia arquivo aberto sem partilha de exclusão, e sem o handle o `Drop` não limpa.
+            partial.file.take();
+            let temporary = partial.directory.path.join(&partial.name);
+            let target = partial.directory.path.join(filename);
+            tokio::task::spawn_blocking(move || {
+                hangar_core::fs::replace(&temporary, &target).inspect_err(|_| {
+                    let _ = fs::remove_file(&temporary);
+                })
+            })
+            .await
+            .map_err(io::Error::other)?
+        }
+    }
+
+    async fn receive<S>(&self, project: &str, session: &str, filename: &str, length: Option<u64>, stream: S) -> io::Result<PartialUpload>
+    where S: Stream<Item = io::Result<Bytes>> {
+        let max = max_bytes(filename);
+        if length.is_some_and(|n| n > max) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         let directory = self.session(project, session, true)?;
@@ -809,7 +864,7 @@ impl UploadStore {
             size = size
                 .checked_add(block.len() as u64)
                 .ok_or(io::ErrorKind::FileTooLarge)?;
-            if size > MAX_UPLOAD_BYTES {
+            if size > max {
                 return Err(io::ErrorKind::FileTooLarge.into());
             }
             // Blocos pequenos limitam a escrita e dão oportunidade ao cancelamento.
@@ -826,6 +881,12 @@ impl UploadStore {
         tokio::task::spawn_blocking(move || file.sync_all())
             .await
             .map_err(io::Error::other)??;
+        Ok(partial)
+    }
+
+    async fn publish_named<S>(&self, project: &str, session: &str, filename: &str, length: Option<u64>, stream: S, named: Option<&str>) -> io::Result<PathBuf>
+    where S: Stream<Item = io::Result<Bytes>> {
+        let partial = self.receive(project, session, filename, length, stream).await?;
         let ext = extension(filename);
         let timestamp = (self.naming.now)().floor() as i64;
         for _ in 0..128 {
@@ -994,7 +1055,8 @@ fn prune_directory(directory: &Arc<Directory>, cutoff: f64) -> io::Result<usize>
     let mut removed = 0;
     let area = RemovalArea::new(directory)?;
     for name in directory.entries()? {
-        if name.starts_with(TEMP_PREFIX) {
+        // O temporário de um servidor encerrado no meio do envio sai com a mesma idade dos anexos.
+        if name.starts_with(TEMP_PREFIX) && !name.ends_with(".tmp") {
             continue;
         }
         if let Ok(child) = directory.child(&name, false) {
@@ -1203,6 +1265,10 @@ mod removal_tests {
         assert_eq!(
             fs::read(fixture.path().join("moved.bin")).unwrap(),
             b"original"
+        );
+        assert_eq!(
+            fs::metadata(&area.directory.path).unwrap().mode() & 0o777,
+            0o700
         );
         drop(area);
         assert_eq!(names(fixture.path()), ["moved.bin", "target.bin"]);
@@ -1431,72 +1497,6 @@ mod removal_tests {
         assert_eq!(
             fs::read(directory.path.join("previous.bin")).unwrap(),
             b"anterior"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn native_claim_restores_divergent_identity_without_overwrite() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let fixture = tempfile::tempdir().unwrap();
-        let directory = Directory::open_root(fixture.path()).unwrap();
-        let area = RemovalArea::new(&directory).unwrap();
-        let mut original = directory.open_file("target.bin", true).unwrap();
-        original.write_all(b"original").unwrap();
-        let identity = original.metadata().unwrap();
-        fs::rename(
-            directory.path.join("target.bin"),
-            directory.path.join("moved.bin"),
-        )
-        .unwrap();
-        fs::write(directory.path.join("target.bin"), b"substituto").unwrap();
-        let foreign = fs::metadata(directory.path.join("target.bin")).unwrap();
-        assert_ne!(foreign.ino(), identity.ino());
-        assert!(
-            !directory
-                .remove_captured("target.bin", &original, &identity, &area, None)
-                .unwrap()
-        );
-        assert_eq!(
-            fs::metadata(directory.path.join("target.bin"))
-                .unwrap()
-                .ino(),
-            foreign.ino()
-        );
-        assert_eq!(
-            fs::read(directory.path.join("target.bin")).unwrap(),
-            b"substituto"
-        );
-        assert_eq!(
-            fs::read(directory.path.join("moved.bin")).unwrap(),
-            b"original"
-        );
-        fs::write(
-            area.directory.path.join("captured-test"),
-            b"substituto capturado",
-        )
-        .unwrap();
-        assert_eq!(
-            rename_exclusive(&area.directory, "captured-test", &directory, "target.bin")
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(
-            fs::read(area.directory.path.join("captured-test")).unwrap(),
-            b"substituto capturado"
-        );
-        assert_eq!(
-            fs::read(directory.path.join("target.bin")).unwrap(),
-            b"substituto"
-        );
-        assert_eq!(
-            fs::metadata(&area.directory.path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
         );
     }
 

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Server, VaultStatus } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -35,29 +34,13 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));vi.mock('../../ui/Toast',
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: () => {}, success: () => {}, error: () => {} } }));
 
 import Cofre from '../../../app/config/cofre';
+import { mountElement, setFieldValue, unmountAll } from '../../tests/dom';
 
 const owner = { role: 'owner', state: 'open', owner: 'a' } as VaultStatus;
-const roots = new Set<Root>();
-async function mount() {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(Cofre)));
-  return container;
-}
-async function unmountAll() {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-}
+const mount = () => mountElement(createElement(Cofre));
 const buttons = (c: HTMLElement, label: string) => [...c.querySelectorAll<HTMLButtonElement>(`[aria-label="${label}"]`)];
 const field = (c: HTMLElement, label: string) => c.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
-async function type(c: HTMLElement, label: string, value: string) {
-  await act(async () => {
-    const input = field(c, label);
-    input.value = value;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
+const type = (c: HTMLElement, label: string, value: string) => act(async () => setFieldValue(field(c, label), value));
 
 beforeEach(() => {
   vi.resetAllMocks();

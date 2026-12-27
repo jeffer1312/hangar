@@ -6,6 +6,9 @@ const probe = vi.hoisted(() => vi.fn());
 vi.mock('@hangar/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@hangar/core')>()),
   registrarDiag: diag,
+}));
+vi.mock('@hangar/core/src/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@hangar/core/src/api')>()),
   probeServerResponse: probe,
 }));
 vi.mock('expo-secure-store', () => ({
@@ -16,6 +19,7 @@ vi.mock('expo-secure-store', () => ({
 
 import * as SecureStore from 'expo-secure-store';
 import { _resetServersForTests, ownServers, useServers } from './servers';
+import { DEMO_BASE_URL, DEMO_TOKEN } from '../net/demo';
 
 beforeEach(() => {
   _resetServersForTests();
@@ -26,13 +30,6 @@ beforeEach(() => {
   vi.mocked(SecureStore.setItemAsync).mockReset().mockImplementation(async (k, v) => { vault.set(k, v); });
   vi.mocked(SecureStore.deleteItemAsync).mockReset().mockImplementation(async (k) => { vault.delete(k); });
 });
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -347,7 +344,7 @@ describe('proteção do cofre', () => {
 
   test('add antes da primeira leitura sobrevive, junta o salvo e deduplica load em voo', async () => {
     vault.set(VAULT_KEY, JSON.stringify(SAVED));
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     const added = useServers.getState().add({ baseUrl: 'http://10.0.0.4:8765', token: 'memory-token' });
     const loading = useServers.getState().load();
@@ -459,7 +456,7 @@ describe('proteção do cofre', () => {
     vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('bloqueado'));
     await useServers.getState().load();
     useServers.getState().limparAviso();
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     useServers.getState().rememberLan(SAVED_SERVER.id, { url: '', id: '' });
     useServers.getState().setActive(SAVED_SERVER.id);
@@ -488,7 +485,7 @@ describe('proteção do cofre', () => {
   });
 
   test('vários adds durante load mantêm tokens novos e o ID salvo para a mesma base', async () => {
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     const loading = useServers.getState().load();
     const updated = useServers.getState().add({ baseUrl: `${SAVED_SERVER.baseUrl}/`, token: 'fresh-token', label: 'não substituir' });
@@ -513,7 +510,7 @@ describe('proteção do cofre', () => {
     await useServers.getState().load();
     const other = { ...SAVED_SERVER, id: 'other', baseUrl: 'http://10.0.0.5:8765', token: 'other-token' };
     const unseen = { ...SAVED_SERVER, id: 'unseen', baseUrl: 'http://10.0.0.6:8765', token: 'unseen-token' };
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     useServers.getState().remove(SAVED_SERVER.id);
     useServers.getState().rememberLan(other.id, { url: '', id: 'updated-machine' });
@@ -527,7 +524,7 @@ describe('proteção do cofre', () => {
   });
 
   test('remover add com ID provisório remove também a base descoberta no cofre', async () => {
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     const loading = useServers.getState().load();
     const added = useServers.getState().add({ baseUrl: SAVED_SERVER.baseUrl, token: 'fresh' });
@@ -542,7 +539,7 @@ describe('proteção do cofre', () => {
     vault.set(VAULT_KEY, JSON.stringify(SAVED));
     vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('bloqueado'));
     await useServers.getState().load();
-    const write = deferred<void>();
+    const write = Promise.withResolvers<void>();
     vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (key, raw) => {
       await write.promise;
       vault.set(key, raw);
@@ -629,7 +626,7 @@ describe('avisos independentes', () => {
   test.each([true, false])('token e leitura recusada coexistem, token primeiro: %s', async (tokenFirst) => {
     vault.set(VAULT_KEY, JSON.stringify(SAVED));
     await useServers.getState().load();
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise).mockRejectedValue(new Error('bloqueado'));
     const loading = useServers.getState().load();
     if (tokenFirst) useServers.getState().markInvalid(SAVED_SERVER.id);
@@ -658,7 +655,7 @@ describe('avisos independentes', () => {
   test.each([true, false])('token e persistência recusada coexistem, token primeiro: %s', async (tokenFirst) => {
     vault.set(VAULT_KEY, JSON.stringify(SAVED));
     await useServers.getState().load();
-    const write = deferred<void>();
+    const write = Promise.withResolvers<void>();
     vi.mocked(SecureStore.setItemAsync).mockReturnValueOnce(write.promise).mockRejectedValue(new Error('disco cheio'));
     useServers.getState().setActive(SAVED_SERVER.id);
     if (tokenFirst) useServers.getState().markInvalid(SAVED_SERVER.id);
@@ -714,7 +711,7 @@ describe('diário seguro do cofre', () => {
 describe('label no add', () => {
   test('sem nome explícito usa rótulo neutro e persiste o identificador da máquina', async () => {
     await useServers.getState().load();
-    const response = deferred<Response>();
+    const response = Promise.withResolvers<Response>();
     probe.mockReturnValueOnce(response.promise);
     const m = await import('@hangar/core/src/paraglide/messages');
 
@@ -746,7 +743,7 @@ describe('label no add', () => {
 
   test.each(['outro nome', 'mesmo rótulo neutro'])('resposta atrasada não substitui edição manual: %s', async (edit) => {
     await useServers.getState().load();
-    const response = deferred<Response>();
+    const response = Promise.withResolvers<Response>();
     probe.mockReturnValueOnce(response.promise);
     const added = useServers.getState().add({ baseUrl: 'http://10.0.2.2:8765', token: 'abc' });
     await settle();
@@ -762,7 +759,7 @@ describe('label no add', () => {
 
   test.each(['endereço', 'token', 'remover e recadastrar'])('resposta atrasada não alcança cadastro alterado: %s', async (edit) => {
     await useServers.getState().load();
-    const response = deferred<Response>();
+    const response = Promise.withResolvers<Response>();
     probe.mockReturnValueOnce(response.promise);
     const added = useServers.getState().add({ baseUrl: 'http://10.0.2.2:8765', token: 'abc' });
     await settle();
@@ -783,11 +780,11 @@ describe('label no add', () => {
 
   test('resposta durante releitura aguarda o cofre antes de persistir o identificador', async () => {
     await useServers.getState().load();
-    const response = deferred<Response>();
+    const response = Promise.withResolvers<Response>();
     probe.mockReturnValueOnce(response.promise);
     const added = useServers.getState().add({ baseUrl: 'http://10.0.2.2:8765', token: 'abc' });
     await settle();
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     const loading = useServers.getState().load();
 
@@ -804,11 +801,11 @@ describe('label no add', () => {
 
   test.each([false, true])('falha durante releitura aguarda o cofre e respeita edição manual: %s', async (edited) => {
     await useServers.getState().load();
-    const response = deferred<Response>();
+    const response = Promise.withResolvers<Response>();
     probe.mockReturnValueOnce(response.promise);
     const added = useServers.getState().add({ baseUrl: 'http://10.0.2.2:8765', token: 'abc' });
     await settle();
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     const loading = useServers.getState().load();
 
@@ -841,7 +838,7 @@ describe('label no add', () => {
   });
 
   test('cadastro salvo descoberto durante load conserva apelido e não consulta nome', async () => {
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     const loading = useServers.getState().load();
     const saved = { ...SAVED_SERVER, baseUrl: 'http://10.0.2.2:8765', label: '10' };
@@ -944,6 +941,63 @@ describe('entradas de par externo', () => {
   });
 });
 
+describe('a demonstração sai quando chega outra entrada', () => {
+  const DEMO = { id: 'demo', label: 'Demonstração', baseUrl: DEMO_BASE_URL, token: DEMO_TOKEN };
+  const MACHINE = { id: 'pc', label: 'pc', baseUrl: 'https://pc.test', token: 'pc-token' };
+  const saveDemo = () => vault.set(VAULT_KEY, JSON.stringify({ servers: [DEMO], activeId: DEMO.id }));
+
+  test('sozinha, ela fica e continua ativa', async () => {
+    saveDemo();
+    await useServers.getState().load();
+    expect(useServers.getState()).toMatchObject({ servers: [DEMO], activeId: DEMO.id });
+  });
+
+  test.each([
+    ['adicionar máquina', () => useServers.getState().add({ baseUrl: MACHINE.baseUrl, token: MACHINE.token, label: 'pc' }), MACHINE.baseUrl],
+    ['importar', () => useServers.getState().appendImported([MACHINE]), MACHINE.baseUrl],
+    ['entrar pelo Connect', () => useServers.getState().addConnected(MACHINE), MACHINE.baseUrl],
+    ['aceitar convite', () => useServers.getState().addInvite({ address: 'https://ana.test', token: 'guest', owner: 'Ana', session: 's1' }), 'https://ana.test'],
+    ['convite aceito sem ativar', () => useServers.getState().addInvite({ address: 'https://ana.test', token: 'guest', owner: 'Ana', session: 's1' }, false), 'https://ana.test'],
+  ])('%s tira a demonstração e acerta a ativa', async (_name, enter, baseUrl) => {
+    saveDemo();
+    await useServers.getState().load();
+    enter();
+    await settle();
+    expect(useServers.getState().servers.map((s) => s.baseUrl)).toEqual([baseUrl]);
+    expect(useServers.getState().active()?.baseUrl).toBe(baseUrl);
+    const saved = JSON.parse(vault.get(VAULT_KEY)!);
+    expect(saved.servers.map((s: { baseUrl: string }) => s.baseUrl)).toEqual([baseUrl]);
+    expect(saved.activeId).toBe(useServers.getState().activeId);
+  });
+
+  test('par de fora também a tira', async () => {
+    saveDemo();
+    await useServers.getState().load();
+    useServers.getState().applyPairs([PAIR]);
+    expect(useServers.getState().servers.map((s) => s.baseUrl)).toEqual([PAIR.address]);
+    expect(useServers.getState().active()?.baseUrl).toBe(PAIR.address);
+  });
+
+  test('máquina adicionada com o cofre ainda sem ler tira a guardada', async () => {
+    saveDemo();
+    const read = Promise.withResolvers<string>();
+    vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
+    const loading = useServers.getState().load();
+    const added = useServers.getState().add({ baseUrl: MACHINE.baseUrl, token: MACHINE.token, label: 'pc' });
+    read.resolve(vault.get(VAULT_KEY)!);
+    await loading;
+    expect(useServers.getState()).toMatchObject({ servers: [added], activeId: added.id });
+    expect(JSON.parse(vault.get(VAULT_KEY)!)).toEqual({ servers: [added], activeId: added.id });
+  });
+
+  test('lista guardada com as duas é limpa ao abrir e fica gravada', async () => {
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [DEMO, SAVED_SERVER], activeId: DEMO.id }));
+    await useServers.getState().load();
+    expect(useServers.getState()).toMatchObject(SAVED);
+    expect(JSON.parse(vault.get(VAULT_KEY)!)).toEqual(SAVED);
+  });
+});
+
 describe('importação só acrescenta', () => {
   const imported = { id: 'saved', label: 'fixture-imported', baseUrl: 'https://imported.test', token: 'imported-token' };
 
@@ -962,7 +1016,7 @@ describe('importação só acrescenta', () => {
   });
 
   test('reaplica importação durante hidratação contra a lista recuperada sem sobrescrevê-la', async () => {
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
     const loading = useServers.getState().load();
     useServers.getState().appendImported([{ ...SAVED_SERVER, token: 'overwrite' }, imported]);
@@ -1086,7 +1140,7 @@ describe('update de máquina própria', () => {
     vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('bloqueado'));
     await useServers.getState().load();
     useServers.getState().limparAviso();
-    const read = deferred<string>();
+    const read = Promise.withResolvers<string>();
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
 
     useServers.getState().update(SAVED_SERVER.id, { label: 'Máquina recuperada' });

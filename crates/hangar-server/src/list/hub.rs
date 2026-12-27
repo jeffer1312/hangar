@@ -9,7 +9,7 @@
 //! Entre os tiques, o produtor observa as pastas de estado das contas (marcador, registro nativo,
 //! pergunta aberta): escrita nelas reclassifica só a sessão do arquivo e publica na hora, com a
 //! rajada juntada em 150 ms. O observador que falha vai ao diário e o tique continua valendo.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -22,14 +22,14 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use hangar_api::status::{ConnectStage, ConnectStep};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use super::bridge::{ListBridge, ListError, Partial, Produced};
+pub use super::bridge::HeadlessSource;
+use super::bridge::{ListBridge, ListError, Partial, Produced, TICK};
 use super::facts_files;
 use super::sig;
 use crate::connect::supervisor::{Status as ConnectStatus, Supervisor};
@@ -41,8 +41,6 @@ use crate::share::access_requests::{AccessRequests, Request as AccessRequest};
 use crate::share::store::{Guest, Kind};
 use crate::tail::{comment_frame, ping_frame, sse_frame};
 
-/// O tique do `_ListRefresher`, contado do fim do trabalho.
-pub(crate) const TICK: Duration = Duration::from_millis(1500);
 const PING_EVERY: Duration = Duration::from_secs(8);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
 /// Envio preso por 30 s fecha a conexão, como o `send_timeout` do Python.
@@ -51,15 +49,6 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const COALESCE: Duration = Duration::from_millis(150);
 /// Avisos de arquivo entre duas rodadas; cheia, os avisos se perdem e a rodada é a inteira.
 const WAKE_QUEUE: usize = 256;
-
-/// Retrato do runtime das sessões sem terminal, por chave da sessão.
-pub trait HeadlessSource: Send + Sync {
-    fn snapshots(&self) -> BoxFuture<'_, BTreeMap<String, Value>>;
-}
-
-impl HeadlessSource for crate::runtime::gateway::RuntimeRegistry {
-    fn snapshots(&self) -> BoxFuture<'_, BTreeMap<String, Value>> { Box::pin(self.list_snapshots_readonly()) }
-}
 
 /// O que o produtor publicou por último, em quadros prontos: cada conexão só clona o `Bytes`.
 /// Os `*_seq` andam quando o quadro deve sair de novo.
@@ -149,6 +138,14 @@ pub struct ListHub {
     assistant: std::sync::OnceLock<(Arc<crate::assistant::Assistant>, PathBuf)>,
     /// O andamento da bancada; ligado com o estado do servidor.
     bench: std::sync::OnceLock<watch::Receiver<hangar_bench::Feed>>,
+    /// Chaveiro desta máquina: a lista do dono publica o estado dele.
+    pub keyring: Arc<crate::keyring::Keyring>,
+    /// Etiquetas de máquina e contas: a lista do dono publica o evento `tags`.
+    pub tags: crate::tags::Feed,
+    /// Avisos da CLI ignorados nesta máquina: a lista do dono publica o evento `notice_ignores`.
+    pub notice_ignores: crate::notice_ignores::Feed,
+    /// Escolha de esconder as filhas: a lista do dono publica o evento `hide_children`.
+    pub hide_children: crate::hide_children::Feed,
 }
 
 impl Default for ListHub {
@@ -162,6 +159,10 @@ impl Default for ListHub {
             connect: std::sync::OnceLock::new(),
             assistant: std::sync::OnceLock::new(),
             bench: std::sync::OnceLock::new(),
+            keyring: Arc::new(crate::keyring::Keyring::system()),
+            tags: Default::default(),
+            notice_ignores: Default::default(),
+            hide_children: Default::default(),
         }
     }
 }
@@ -180,8 +181,6 @@ impl Drop for Subscription {
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl ListHub {
-    pub fn with_vault(vault: watch::Receiver<Arc<crate::vault::requests::Feed>>) -> Self { Self { vault, ..Self::default() } }
-
     pub fn with_feeds(
         vault: watch::Receiver<Arc<crate::vault::requests::Feed>>,
         integrations_approvals: watch::Receiver<Arc<hangar_integrations::approvals::ApprovalFeed>>,
@@ -302,7 +301,7 @@ async fn supervise(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Regist
 async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry>, diag: DiagClient) {
     let mut last = Last::default();
     let mut files = FileWake::new();
-    let mut keyring = list.keyring.subscribe();
+    let mut keyring = hub.keyring.subscribe();
     let mut floats = list.floats.subscribe();
     // A única leitura do arquivo, fora do runtime e sem segurar o laço: disco travado não para a lista
     // das sessões. Terminada, o `changed` publica o retrato sem esperar o tique.
@@ -367,7 +366,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         publish_bench(&hub.tx, &mut last, current_bench(&mut bench));
         // Só a lista do dono recebe: sem ela (convidado, assinatura interna) nada é lido.
         if clients > 0 {
-            publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
+            publish_tags(&hub.tx, &mut last, hub.tags.read().await, &diag);
             if let Some(dirs) = list.env().dirs.as_ref()
                 && last.login_expiring_read.is_none_or(|at| at.elapsed() >= LOGIN_EXPIRING_EVERY)
                 && !login_reading.swap(true, Ordering::AcqRel) {
@@ -383,8 +382,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     reading.store(false, Ordering::Release);
                 });
             }
-            publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
-            publish_hide_children(&hub.tx, &mut last, list.hide_children.read().await);
+            publish_notice_ignores(&hub.tx, &mut last, hub.notice_ignores.read().await, &diag);
+            publish_hide_children(&hub.tx, &mut last, hub.hide_children.read().await);
             publish_floats(&hub.tx, &mut last, floats.borrow_and_update().clone());
             publish_engine_reviews(&hub.tx, &mut last, review.as_deref());
             // Aparelho novo acorda pelo `changed`; aqui a primeira publicação e o aviso lido com a trava ocupada (o
@@ -435,16 +434,16 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts}));
                     continue;
                 }
-                () = list.tags.changed.notified(), if clients > 0 => {
-                    publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
+                () = hub.tags.changed.notified(), if clients > 0 => {
+                    publish_tags(&hub.tx, &mut last, hub.tags.read().await, &diag);
                     continue;
                 }
-                () = list.notice_ignores.changed.notified(), if clients > 0 => {
-                    publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
+                () = hub.notice_ignores.changed.notified(), if clients > 0 => {
+                    publish_notice_ignores(&hub.tx, &mut last, hub.notice_ignores.read().await, &diag);
                     continue;
                 }
-                () = list.hide_children.changed.notified(), if clients > 0 => {
-                    publish_hide_children(&hub.tx, &mut last, list.hide_children.read().await);
+                () = hub.hide_children.changed.notified(), if clients > 0 => {
+                    publish_hide_children(&hub.tx, &mut last, hub.hide_children.read().await);
                     continue;
                 }
                 Ok(()) = floats.changed(), if clients > 0 => {
@@ -1419,6 +1418,11 @@ async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Servic
     }
 }
 
+/// Os grupos `orq` da última lista; sem lista ainda, nenhum.
+pub(crate) fn current_orq_groups(st: &AppState) -> Vec<String> {
+    st.list.last_rows().map(|rows| super::reply::orq_groups(rows.iter())).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,7 +1484,7 @@ mod tests {
 
     fn with_rows(tx: &watch::Sender<Arc<Published>>, rows: &[(&str, &str)]) {
         let rows = rows.iter().map(|(name, life)| serde_json::from_value(json!({"name": name, "lifecycle_id": life})).unwrap()).collect();
-        let produced = Produced { rows: Arc::new(rows), facts: Arc::new(crate::list::facts::ListFacts { unknown: false, ..Default::default() }), facts_ok: true };
+        let produced = Produced { rows: Arc::new(rows), facts: Arc::new(crate::list::facts::ListFacts { unknown: false, ..Default::default() }) };
         let mut next = (**tx.borrow()).clone();
         next.rows = Some(produced);
         tx.send_replace(Arc::new(next));
@@ -1530,42 +1534,39 @@ mod tests {
         assert_eq!(renamed, json!({"reviews": {}}));
     }
 
-    #[tokio::test]
-    async fn the_work_reviews_event_reaches_the_owner_list_and_never_a_guest() {
+    /// O que o dono e o convidado recebem ao abrir a lista deste hub.
+    async fn owner_and_guest_frames(hub: Arc<ListHub>) -> (Vec<Bytes>, Vec<Bytes>) {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
             codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
             omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
         let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
-        let hub = Arc::new(ListHub::default());
-        with_rows(&hub.tx, &[("a", "l1")]);
-        publish_work_reviews(&hub.tx, &mut Last::default(), 0, summaries(&[("a", "l1", "waiting")]));
         let (owner_tx, owner_rx) = mpsc::channel(16);
         tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
         let (guest_tx, guest_rx) = mpsc::channel(16);
         let rx = hub.tx.subscribe();
         tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
-        assert!(work_reviews_body(&drain(owner_rx).await).is_some());
-        assert!(work_reviews_body(&drain(guest_rx).await).is_none());
+        (drain(owner_rx).await, drain(guest_rx).await)
+    }
+
+    #[tokio::test]
+    async fn the_work_reviews_event_reaches_the_owner_list_and_never_a_guest() {
+        let hub = Arc::new(ListHub::default());
+        with_rows(&hub.tx, &[("a", "l1")]);
+        publish_work_reviews(&hub.tx, &mut Last::default(), 0, summaries(&[("a", "l1", "waiting")]));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
+        assert!(work_reviews_body(&owner).is_some());
+        assert!(work_reviews_body(&guest).is_none());
     }
 
     #[tokio::test]
     async fn the_hide_children_event_reaches_the_owner_list_and_never_a_guest() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let hub = Arc::new(ListHub::default());
         publish_hide_children(&hub.tx, &mut Last::default(), Some(r#"{"enabled":true,"stamp":5}"#.into()));
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let sent = |frames: Vec<Bytes>| frames.iter().any(|f| f.starts_with(b"event: hide_children\r\n"));
-        assert!(sent(drain(owner_rx).await));
-        assert!(!sent(drain(guest_rx).await));
+        assert!(sent(owner));
+        assert!(!sent(guest));
     }
 
     #[test]
@@ -1676,23 +1677,14 @@ mod tests {
     #[tokio::test]
     async fn the_vault_event_reaches_the_owner_list_and_never_a_guest() {
         assert!(crate::side::owner_only(b"event: vault\r\ndata: {}\r\n\r\n"), "no chat também é só do dono");
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let requests = crate::vault::requests::Requests::default();
-        let hub = Arc::new(ListHub::with_vault(requests.feed()));
+        let hub = Arc::new(ListHub { vault: requests.feed(), ..ListHub::default() });
         requests.note_state(crate::vault::State::Open);
         publish_vault(&hub.tx, &mut Last::default(), hub.vault.clone().borrow_and_update().clone());
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_vault = |f: &Bytes| f.starts_with(b"event: vault\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_vault));
-        assert!(!drain(guest_rx).await.iter().any(is_vault));
+        assert!(owner.iter().any(is_vault));
+        assert!(!guest.iter().any(is_vault));
     }
 
     #[test]
@@ -1721,17 +1713,6 @@ mod tests {
             crate::side::owner_only(b"event: integrations_approvals\r\ndata: {}\r\n\r\n"),
             "no chat também é só do dono"
         );
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs {
-            home: tmp.path().into(),
-            claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"),
-            pi_sessions: tmp.path().join("pi"),
-            omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"),
-            kimi_home: tmp.path().join("kimi"),
-        };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let approvals = hangar_integrations::ApprovalStore::new();
         let hub = Arc::new(ListHub::with_feeds(watch::channel(Arc::default()).1, approvals.feed()));
         let _waiter = approvals.open_request(hangar_integrations::OpenApprovalRequest {
@@ -1744,14 +1725,10 @@ mod tests {
             reason: "criar issue".into(),
         }).unwrap();
         publish_integrations_approvals(&hub.tx, &mut Last::default(), hub.integrations_approvals.clone().borrow_and_update().clone());
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_approvals = |f: &Bytes| f.starts_with(b"event: integrations_approvals\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_approvals));
-        assert!(!drain(guest_rx).await.iter().any(is_approvals));
+        assert!(owner.iter().any(is_approvals));
+        assert!(!guest.iter().any(is_approvals));
     }
 
     fn outbox_feed(ids: &[&str]) -> Arc<hangar_whatsapp::outbox::Feed> {
@@ -1807,25 +1784,16 @@ mod tests {
     #[tokio::test]
     async fn the_whatsapp_outbox_event_reaches_the_owner_list_and_never_a_guest() {
         assert!(crate::side::owner_only(b"event: whatsapp_outbox\r\ndata: {}\r\n\r\n"), "no chat também é só do dono");
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let (feed_tx, feed_rx) = watch::channel(Some(outbox_feed(&[])));
         let hub = Arc::new(ListHub::default());
         hub.bind_whatsapp(feed_rx);
         feed_tx.send_replace(Some(outbox_feed(&["d1"])));
         let mut outbox = hub.whatsapp.get().cloned();
         publish_whatsapp_outbox(&hub.tx, &mut Last::default(), current_outbox(&mut outbox));
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_outbox = |f: &Bytes| f.starts_with(b"event: whatsapp_outbox\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_outbox));
-        assert!(!drain(guest_rx).await.iter().any(is_outbox));
+        assert!(owner.iter().any(is_outbox));
+        assert!(!guest.iter().any(is_outbox));
     }
 
     /// Os hosts dos quadros `connect`, em ordem.
@@ -1875,7 +1843,7 @@ mod tests {
         assert!(observer.rows().is_none());
         let row: SessionRow = serde_json::from_value(json!({"name": "s1", "state": "working"})).unwrap();
         let produced = |unknown| Produced { rows: Arc::new(vec![row.clone()]),
-            facts: Arc::new(crate::list::facts::ListFacts { unknown, ..Default::default() }), facts_ok: true };
+            facts: Arc::new(crate::list::facts::ListFacts { unknown, ..Default::default() }) };
         let mut last = Last::default();
         publish(&hub.tx, &mut last, Ok(produced(true)), &DiagClient::new(), None);
         observer.changed().await.unwrap();
@@ -1897,22 +1865,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_assistant_event_reaches_the_owner_list_and_never_a_guest() {
         let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let hub = Arc::new(ListHub::default());
         let feed = assistant_feed(&tmp.path().join("hangar"));
         let paused = tokio::time::Instant::now();
         publish_assistant(&hub.tx, &mut Last::default(), Some(&feed), false, paused, &DiagClient::new()).await;
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_assistant = |f: &Bytes| f.starts_with(b"event: assistant\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_assistant));
-        assert!(!drain(guest_rx).await.iter().any(is_assistant));
+        assert!(owner.iter().any(is_assistant));
+        assert!(!guest.iter().any(is_assistant));
     }
 
     /// Sem banco a lista publica zero e não o cria. Banco que existe e não abre: a lista só tenta de novo passado o

@@ -455,7 +455,6 @@ export default function Harnesses() {
       controller.current.abort();
       Object.values(timers.current).forEach(clearTimeout);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server?.id, server?.baseUrl, server?.token]);
 
   const toggleWhy = (key: string) => setWhy((w) => (w.includes(key) ? w.filter((k) => k !== key) : [...w, key]));

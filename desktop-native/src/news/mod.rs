@@ -35,6 +35,8 @@ mod new_coordination;
 mod codex_activity;
 mod code_comments;
 mod compact_idle;
+mod compact_limit;
+mod computer_steps;
 mod context_chips;
 mod expanded_top_actions;
 mod assistant_engines;
@@ -78,6 +80,7 @@ mod scheduled_tasks;
 mod scheduled_hidden;
 mod scheduled_machines;
 mod scheduled_session;
+mod scheduled_webhook;
 mod hide_from_list;
 mod group_tags;
 mod health_icon;
@@ -105,6 +108,7 @@ mod speed_choice;
 mod session_vault;
 mod telemetry_consent;
 mod tour;
+mod transcription_models;
 mod tours_by_area;
 mod tree_actions;
 mod settings_groups;
@@ -159,6 +163,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "custos-desde-renovacao" => Some(costs_renewal::render),
         "custos-limite-contas" => Some(costs_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "computer-steps" => Some(computer_steps::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
@@ -184,18 +189,21 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "hangar-connect" => Some(connect_approval::render),
         "worktree-atualizada" => Some(worktree_fresh::render),
         "compactar-parada" => Some(compact_idle::render),
+        "limite-do-autocompact" => Some(compact_limit::render),
         "plugins-do-claude" => Some(plugins::render),
         "revisoes-pr-mr" => Some(reviews::render),
         "tickets-board" => Some(tickets::render),
         "scheduled-tasks" => Some(scheduled_tasks::render),
         "tarefas-agendadas-ocultas" => Some(scheduled_hidden::render),
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
+        "tarefa-por-webhook" => Some(scheduled_webhook::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "settings-groups" => Some(settings_groups::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
+        "memory-habits" => Some(private_memory::habits),
         "memory-team" => Some(private_memory::team),
         "memory-first-prompt" => Some(private_memory::first_prompt),
         "memory-sync" => Some(private_memory::sync),
@@ -281,6 +289,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "bolinha-do-trabalho" => Some(working_orb::render),
         "linha-ao-vivo" => Some(live_line::render),
         "modelo-com-arroba" => Some(model_mention::render),
+        "modelos-transcricao" => Some(transcription_models::render),
+        "maquina-principal" => Some(crate::app::main_machine::news::render),
         _ => None,
     }
 }

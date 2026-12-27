@@ -31,6 +31,10 @@ const PROMPT_SETTLE: Duration = Duration::from_millis(20);
 const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(40);
 const READY_POLL: Duration = Duration::from_millis(100);
 const PROOF_INTERVAL: Duration = Duration::from_millis(25);
+/// A TUI recém-aberta desenha a caixa antes de ler o teclado: o texto digitado leva segundos para aparecer.
+const OPENING_PROOF_WAIT: Duration = Duration::from_secs(8);
+const INPUT_PROOF_WAIT: Duration = Duration::from_secs(2);
+const OPENING_SECS: f64 = 60.0;
 static READY_WARNED: LazyLock<Mutex<HashSet<(String, u64, String)>>> =
     LazyLock::new(Default::default);
 
@@ -124,6 +128,10 @@ async fn write_io(
 ) -> Result<(), RuntimeError> {
     io.write(target, value, literal, guard).await
 }
+/// Aberta há tempo, a TUI ecoa na hora: esperar mais só seguraria Parar e fechar quando o texto não aparece.
+pub(crate) fn input_proof_wait(agent_birth: f64, now: f64) -> Duration {
+    if now - agent_birth < OPENING_SECS { OPENING_PROOF_WAIT } else { INPUT_PROOF_WAIT }
+}
 pub fn blocked(target: &OtherTarget, frame: &OtherFrame) -> bool {
     let analysis = screen(target.provider, &frame.text);
     analysis.overlay || analysis.state == "awaiting_input"
@@ -143,7 +151,6 @@ fn composer_for(provider: hangar_transcript::Provider, frame: &OtherFrame) -> Op
     let pane = CapturedPane {
         text: &frame.text,
         typed: frame.typed.as_deref(),
-        styled: frame.styled.as_deref(),
         editor: frame.editor.as_deref(),
     };
     hangar_other_terminal_policy::composer(provider, pane).map(|composer| ComposerSnapshot {
@@ -539,7 +546,8 @@ async fn prompt_inner(
     } else {
         io.wait_change(if multiline { PROMPT_MULTILINE_SETTLE } else { PROMPT_SETTLE }).await;
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let deadline = Instant::now() + input_proof_wait(target.agent_birth, now);
     let mut positive = false;
     loop {
         match capture_fast(target, io).await {
@@ -1955,10 +1963,7 @@ pub async fn control(
     let guarded = matches!(
         kind,
         "select"
-            | "select_submit"
-            | "select/submit"
             | "submit_selected"
-            | "answer"
             | "answer_questions"
     );
     let expected = if guarded {
@@ -1996,12 +2001,12 @@ pub async fn control(
                 agy_select_question(&mut context, payload, false).await
             }
             "select" => pi_select(&mut context, payload).await,
-            "select_submit" | "select/submit" | "submit_selected"
+            "submit_selected"
                 if target.provider == hangar_transcript::Provider::Kimi =>
             {
                 kimi_answer(&mut context, payload, true).await
             }
-            "select_submit" | "select/submit" | "submit_selected"
+            "submit_selected"
                 if target.provider == hangar_transcript::Provider::Antigravity
                     && context
                         .expected
@@ -2010,20 +2015,20 @@ pub async fn control(
             {
                 agy_select_question(&mut context, payload, true).await
             }
-            "select_submit" | "select/submit" | "submit_selected" => {
+            "submit_selected" => {
                 generic_select(&mut context, payload, true).await
             }
-            "answer" | "answer_questions"
+            "answer_questions"
                 if target.provider == hangar_transcript::Provider::Kimi =>
             {
                 kimi_answer(&mut context, payload, false).await
             }
-            "answer" | "answer_questions"
+            "answer_questions"
                 if target.provider == hangar_transcript::Provider::Antigravity =>
             {
                 agy_answer(&mut context, payload).await
             }
-            "answer" | "answer_questions" => pi_answer(&mut context, payload).await,
+            "answer_questions" => pi_answer(&mut context, payload).await,
             "interrupt" => {
                 context.write("Escape", false, false).await?;
                 if payload["clear"] == true {
@@ -2032,7 +2037,7 @@ pub async fn control(
                 }
                 Ok(context.reply(RuntimeDisposition::Accepted, json!({"ok":true})))
             }
-            "keys" | "key" | "navigation_key" | "interactive_key" => {
+            "navigation_key" | "interactive_key" => {
                 let key = payload["key"]
                     .as_str()
                     .and_then(|key| {
@@ -2045,7 +2050,7 @@ pub async fn control(
                 context.write(key, false, false).await?;
                 Ok(context.reply(RuntimeDisposition::Accepted, json!({"ok":true})))
             }
-            "term_input" | "term-input" | "terminal_input" => {
+            "terminal_input" => {
                 if let Some(key) = payload["key"].as_str() {
                     let key = allowed_key(key, true).ok_or_else(|| failure("key_not_allowed"))?;
                     context.write(key, false, false).await?;
@@ -2072,7 +2077,7 @@ pub async fn control(
             {
                 kimi_permission(&mut context, payload, kind == "set_permission_mode").await
             }
-            "steer" | "steer_queue" | "steer_entry" => {
+            "steer" | "steer_queue" => {
                 let (hint, key) = steer_key(target.provider);
                 // O quadro guardado pode ser de antes de a mensagem entrar na fila da TUI: relê antes de concluir.
                 let waiting = |frame: &Result<OtherFrame, RuntimeError>| {

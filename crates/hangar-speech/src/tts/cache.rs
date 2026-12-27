@@ -124,7 +124,7 @@ pub(super) fn store(directory: &Path, hash: &str, audio: AudioFile) -> Result<()
 
 #[cfg(test)]
 pub(super) fn clean(directory: &Path, now: SystemTime) -> bool {
-    clean_with_selection(directory, now, Instant::now(), None)
+    clean_with_selection(directory, now, Instant::now(), &Mutex::default())
 }
 
 const RETENTION: Duration = Duration::from_secs(30 * 86400);
@@ -133,7 +133,7 @@ fn clean_with_selection(
     directory: &Path,
     now: SystemTime,
     selected_now: Instant,
-    selected: Option<&Mutex<std::collections::HashMap<String, Instant>>>,
+    selected: &Mutex<std::collections::HashMap<String, Instant>>,
 ) -> bool {
     let Some(cutoff) = now.checked_sub(RETENTION) else {
         return true;
@@ -150,34 +150,30 @@ fn clean_with_selection(
         let result = (|| -> std::io::Result<()> {
             let entry = entry?;
             let name = entry.file_name();
-            let owned = name
+            let Some((hash, _)) = name
                 .to_str()
                 .and_then(|name| name.rsplit_once('.'))
-                .is_some_and(|(hash, extension)| {
+                .filter(|(hash, extension)| {
                     hash.len() == 64
                         && hash
                             .bytes()
                             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                        && matches!(extension, "mp3" | "wav")
-                });
-            if !owned || !entry.file_type()?.is_file() {
+                        && matches!(*extension, "mp3" | "wav")
+                })
+            else {
+                return Ok(());
+            };
+            if !entry.file_type()?.is_file() {
                 return Ok(());
             }
             // A seleção e a remoção usam a mesma exclusão; quem já começou a leitura fica protegido.
             let selections = selected
-                .map(|selected| selected.lock())
-                .transpose()
+                .lock()
                 .map_err(|_| std::io::Error::other("controle de retenção indisponível"))?;
-            let hash = name
-                .to_str()
-                .and_then(|name| name.rsplit_once('.'))
-                .unwrap()
-                .0;
-            if selections.as_ref().is_some_and(|selections| {
-                selections
-                    .get(hash)
-                    .is_some_and(|used| selected_now.saturating_duration_since(*used) < RETENTION)
-            }) {
+            if selections
+                .get(hash)
+                .is_some_and(|used| selected_now.saturating_duration_since(*used) < RETENTION)
+            {
                 return Ok(());
             }
             let metadata = fs::symlink_metadata(entry.path())?;
@@ -269,7 +265,7 @@ impl Maintenance {
             }
         }
         let success =
-            clean_with_selection(directory, SystemTime::now(), now, Some(&state.selected));
+            clean_with_selection(directory, SystemTime::now(), now, &state.selected);
         *next = Some(now + Duration::from_secs(if success { 3600 } else { 60 }));
         true
     }

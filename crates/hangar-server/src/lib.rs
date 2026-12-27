@@ -4,15 +4,14 @@ pub mod scheduled_tasks;
 mod session_tools;
 mod projects_routes;
 pub mod accounts;
-pub mod api_keys;
+pub use hangar_memory_service::{api_keys, dream};
 pub mod auto_continue;
 mod auxiliary;
-pub mod central;
-pub mod archive_history;
+pub use hangar_central as central;
+pub use hangar_search::{archive_history, archive_list, search_context};
 pub mod assistant;
 pub mod agent_call;
 pub mod agent_models;
-pub mod archive_list;
 pub mod artifacts;
 pub use hangar_core::auth;
 pub mod remote_browser;
@@ -21,10 +20,7 @@ mod browser_host;
 pub mod config;
 pub mod config_sync;
 pub mod connect;
-pub mod command_capture;
-pub mod cli_probe;
 pub mod commands;
-pub mod orq_conductor;
 mod owner_ask;
 pub use hangar_orq::storage as orq_storage;
 pub mod claude_customizations;
@@ -45,39 +41,40 @@ pub(crate) mod diag_report;
 pub use hangar_core::display_env;
 pub mod fleet;
 pub mod groups;
-pub mod integrations;
+pub use hangar_integrations_service as integrations;
+mod integrations_host;
 pub mod interactions;
 pub(crate) use hangar_core::json_envelope;
 pub mod list;
-pub mod locate;
 pub mod loops;
 pub mod mcp;
 pub mod mermaid;
-mod memory;
+use hangar_memory_service::memory;
+mod memory_host;
 pub mod mods;
 pub mod ext_channel;
 pub mod ext_floats;
 pub mod orgs;
 pub mod webhooks;
 pub mod nav_requests;
-pub mod owned_routes;
 pub mod pages;
 pub mod port_stop;
 pub mod port_tunnel;
 pub mod prewarm;
-pub(crate) mod queue_confirm;
-pub(crate) mod queue_feed;
 pub mod plugin;
-pub mod problem_gate;
 pub mod proxy;
 pub use hangar_core::query;
-pub mod queue_panel;
 mod plugin_listener;
 pub mod routes;
-pub mod runtime;
-pub mod search;
-pub mod search_context;
+pub use hangar_runtime::{locate, queue_panel, runtime, side, stats, tail};
+pub(crate) use hangar_runtime::queue_feed;
+pub mod runtime_host;
+pub use hangar_search as search;
+pub mod search_host;
 pub mod session_open;
+pub use hangar_session_base::{
+    cli_probe, command_capture, model_picker, permission_control, problem_gate, terminal_control, terminal_facts, terminal_input,
+};
 pub mod session_description;
 pub mod session_rename;
 pub mod session_defaults;
@@ -86,6 +83,7 @@ pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
 pub mod hide_children;
+pub mod main_machine;
 pub mod notice_ignores;
 pub mod themes_routes;
 pub mod night;
@@ -101,11 +99,9 @@ pub mod push_expo;
 pub mod session_media;
 pub mod session_write;
 pub mod share_reach;
-pub mod side;
 pub mod share;
 pub mod state;
 pub mod speech;
-pub mod stats;
 pub mod status;
 pub mod telemetry_routes;
 pub mod telemetry_hooks;
@@ -116,20 +112,15 @@ mod telemetry_ctx;
 pub mod usage_cli;
 pub mod send_cli;
 pub mod subagents;
-pub mod tail;
 pub mod term;
 pub use hangar_core::terminal_state;
-pub mod terminal_control;
 pub use hangar_core::terminal_lock;
-pub mod provider_accounts;
+pub use hangar_accounts_service::{provider_accounts, provider_discovery};
 pub mod provider_info;
 pub mod provider_models;
 pub mod omp_sync;
+mod opencode_providers;
 pub mod orchestration;
-pub mod terminal_input;
-pub mod permission_control;
-pub mod model_picker;
-pub mod terminal_facts;
 use hangar_core::terminal_process;
 mod thumbnail;
 pub use hangar_transcript as transcript;
@@ -150,13 +141,12 @@ pub mod machine_peers;
 pub mod machine_move;
 pub mod install_root;
 pub mod update;
-pub mod ui;
-pub mod vault;
+pub use hangar_vault as vault;
+mod vault_host;
 pub mod voice;
 pub mod plans;
 pub mod worktree_routes;
 pub mod reviews;
-pub mod dream;
 mod computer_control;
 mod computer_control_install;
 mod whatsapp_update;
@@ -166,22 +156,11 @@ mod worktree_fetch;
 pub mod worktree_policy;
 use hangar_core::warn_limit;
 
-/// Versão do contrato da porta privada (canal do estado, runtime) anunciada na saúde.
-pub const INTERNAL_PROTOCOL: u32 = 113;
+/// Versão interna anunciada na saúde e no pacote: é por ela que a atualização por git casa o código com o binário.
+pub const INTERNAL_PROTOCOL: u32 = 114;
 
 pub use hangar_core::net::http_client;
 pub(crate) use hangar_core::net::{AbortOnDrop, nodelay};
-
-/// Lê o cano até o fim ou erro: quem segura a outra ponta fechou.
-pub async fn parent_gone<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) {
-    use tokio::io::AsyncReadExt;
-    let mut buf = [0u8; 64];
-    while let Ok(n) = pipe.read(&mut buf).await {
-        if n == 0 {
-            return;
-        }
-    }
-}
 
 /// O que pede a parada ordenada: sinal do sistema (systemd, Ctrl+C, fechamento no Windows). O stdin
 /// não diz nada: sob o systemd é `/dev/null` e acabaria na hora. Os tratadores entram na chamada,
@@ -233,14 +212,6 @@ fn shutdown_signal() -> impl std::future::Future<Output = &'static str> + Send +
 
 /// `routes::serve` até `stop` terminar. Sem esperar as conexões abertas: SSE nunca fecha sozinho.
 /// `Ok(())` só quando parou por `stop`.
-pub async fn serve_until(
-    listener: tokio::net::TcpListener,
-    cfg: config::Config,
-    stop: impl std::future::Future<Output = ()>,
-) -> std::io::Result<()> {
-    serve_until_with_state(listener, routes::AppState::new(cfg), stop).await
-}
-
 pub async fn serve_until_with_state(
     listener: tokio::net::TcpListener,
     state: routes::AppState,
@@ -331,11 +302,9 @@ pub async fn serve_until_with_guest(
         }
     }));
     if let Some(instance) = config::Config::runtime_instance().map_err(std::io::Error::other)? {
-        let private = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = private.local_addr()?.port();
-        let registry = std::sync::Arc::new(runtime::gateway::RuntimeRegistry::new(instance.clone()).with_diagnostics(state.diag.clone()).with_startup(state.startup.clone()).with_mods(state.mods.clone()).with_accounts(state.accounts.clone())
+        let registry = std::sync::Arc::new(runtime::gateway::RuntimeRegistry::new(instance).with_diagnostics(state.diag.clone()).with_startup(state.startup.clone()).with_mods(state.mods.clone()).with_accounts(state.accounts.clone())
             .with_interactions(state.interactions.clone()).with_plugin(state.plugin.clone())
-            .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone())
+            .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone()).with_agent_prep(runtime_host::agent_prep())
             .with_permissions(state.state.permissions.clone())
             .with_terminal_pool(state.state.pool.clone())
             .with_plugin_bridge(session_open::claude::PluginBridge { port: cfg.listen.port(), secret: cfg.auth_token.clone() }));
@@ -363,7 +332,7 @@ pub async fn serve_until_with_guest(
             let transfer_share = state.share.clone();
             async move {
                 readiness.wait().await;
-                tokio::spawn(accounts::antigravity::sweep_terms(accounts.env.clone()));
+                tokio::spawn(accounts::antigravity_routes::sweep_terms(accounts.env.clone()));
         // Sem catálogo legível não há janela a fechar; isso não pode impedir o servidor de subir.
         if let Err(error) = accounts.recover_claude_logins(accounts.claude_windows.clone()).await {
             tracing::warn!(code = "claude_login_recovery_failed", reason = error.code, "catálogo de contas ilegível na subida");
@@ -424,14 +393,6 @@ pub async fn serve_until_with_guest(
                 std::future::pending::<()>().await;
             }
         })));
-        println!("{}",runtime::gateway::startup_line(INTERNAL_PROTOCOL,&instance,port));
-        let gateway = runtime::gateway::serve(private,registry.clone(),cfg.internal_secret.clone(),instance,INTERNAL_PROTOCOL);
-        let result = tokio::select! {
-            result = routes::serve_with_guest(listener,state,guest) => result,
-            result = gateway => result,
-            () = stop => Ok(()),
-        };
-        return result;
     }
     tokio::select! {
         r = routes::serve_with_guest(listener, state, guest) => r,
@@ -627,15 +588,14 @@ mod tests {
 #[cfg(all(unix, test))]
 pub(crate) use hangar_core::terminal_process::write_test_executable;
 
+pub use hangar_harness_setup::cliproxy_config;
 pub mod codex_setup;
 pub mod codex_tui;
 
 pub mod harness_setup;
 pub mod provider_hooks;
 
-pub mod cliproxy_config;
 pub use hangar_core::value_coercion;
-pub mod provider_discovery;
 pub use hangar_core::http_contract;
 pub use hangar_core::http_cors;
 

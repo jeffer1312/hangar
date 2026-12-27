@@ -51,7 +51,6 @@ pub async fn route(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request) 
 
 async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request) -> Response {
     let path = crate::workspace_http::decoded(req.uri().path());
-    if path.trim_end_matches('/') == "/api/worktrees/fetch" { return crate::worktree_fetch::route(st, peer, req).await; }
     if let Some(response) = crate::http_cors::preflight(req.method(), req.headers()) { return response; }
     let decision = crate::http_contract::resolve(ROUTES, req.method().as_str(), &path);
     let forward = crate::routes::forward_for(&st, peer, &req);
@@ -169,13 +168,8 @@ fn refuse(st: &AppState, route: &str, code: &'static str, motivo: &str) -> Respo
     resp
 }
 
-pub async fn public(st: Arc<AppState>, req: Request) -> Response { public_as(st, req, None).await }
-
 async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_guests::store::Guest>) -> Response {
     let route = crate::workspace_http::decoded(req.uri().path()).into_owned();
-    if req.method() == Method::POST && route == "/api/worktrees/fetch" {
-        return crate::worktree_fetch::public_as(st, req, guest.as_ref().map(guest_root)).await;
-    }
     if route == "/api/worktrees/settings" {
         return settings(st, req).await;
     }
@@ -720,7 +714,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn t4_remaining_cancelled_creation_finishes_and_invalidates_the_list() {
-        use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::fs::PermissionsExt}};
+        use std::{io::{Read, Write}, os::fd::AsRawFd};
         use crate::{accounts::{AccountService, environment::AccountEnvironment}, config::Config,
             list::{bridge::{ListBridge, ListEnv, parse_dirs}, facts::FactsClient, mux::Mux}};
         if std::env::var_os("HANGAR_T4_CANCELLED_CREATION").is_none() {
@@ -758,12 +752,10 @@ mod tests {
             assert_eq!(unsafe { libc::mkfifo(path.as_ptr(),0o600) },0);
         }
         let hook = repo.join(".git/hooks/post-checkout");
-        std::fs::write(&hook, format!("#!/bin/sh\nprintf ready > '{}'\nIFS= read -r resumed < '{}'\n", ready.display(), release.display())).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::write_test_executable(&hook, format!("#!/bin/sh\nprintf ready > '{}'\nIFS= read -r resumed < '{}'\n", ready.display(), release.display()));
         git(&["config","core.hooksPath",repo.join(".git/hooks").to_str().unwrap()]);
         let mux = home.join("mux");
-        std::fs::write(&mux,"#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&mux,std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::write_test_executable(&mux, "#!/bin/sh\nexit 0\n");
         let location = root.join("chosen");
         hangar_workspace::worktree_settings::WorktreeSettings { location:location.to_string_lossy().into_owned(), ..Default::default() }
             .save_at(&home.join(".hangar/worktree-settings.json"),&home).unwrap();

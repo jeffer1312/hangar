@@ -26,7 +26,6 @@ use super::service::GroupService;
 use crate::routes::AppState;
 use crate::session_write::input::deliver_text;
 use crate::session_write::message_source::MessageContext;
-use crate::session_write::{detail_body, json_response};
 
 const OWNER_DOWN: &str = "erro_grupo_dono_indisponivel";
 
@@ -427,27 +426,6 @@ pub(super) async fn session_contract_put(State(st): State<Arc<AppState>>, Connec
     match written {
         Ok(mtime) => asked.reply(StatusCode::OK, json!({"mtime": mtime})),
         Err(Refusal(status, body)) => asked.reply(status, body),
-    }
-}
-
-// --- repasse da porta do Connect -------------------------------------------------------------
-
-/// Rotas desta parte sob `/api/groups/{gid}/`.
-pub fn owns_tail(tail: &str) -> bool { matches!(tail, "deliver" | "contract" | "tag") }
-
-/// Pedido que o Python das portas dele repassou (já autenticado como dono).
-pub(super) async fn serve_forwarded(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Response {
-    let (method, deliver_path) = (req.method().clone(), req.uri().path().ends_with("/deliver"));
-    if req.uri().path().ends_with("/tag") {
-        if method != Method::PUT {
-            return json_response(StatusCode::METHOD_NOT_ALLOWED, detail_body("erro_metodo_nao_permitido", "método não aceito nesta rota", json!({})));
-        }
-        return super::tag::owner_put(State(st), ConnectInfo(peer), req).await;
-    }
-    match (method, deliver_path) {
-        (Method::POST, true) => deliver(State(st), ConnectInfo(peer), req).await,
-        (Method::GET | Method::PUT, false) => owner_contract(State(st), ConnectInfo(peer), req).await,
-        _ => json_response(StatusCode::METHOD_NOT_ALLOWED, detail_body("erro_metodo_nao_permitido", "método não aceito nesta rota", json!({}))),
     }
 }
 

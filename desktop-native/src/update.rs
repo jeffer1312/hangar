@@ -696,6 +696,8 @@ struct ArrivedState {
     due: bool,
     /// Um `GET` já está a caminho: outro gatilho no meio não manda um segundo.
     reading: bool,
+    /// Havia o que mostrar e o modal não abriu.
+    held: bool,
 }
 
 /// A versão do servidor desta máquina mudou desde a leitura anterior; a primeira também conta (abertura do app).
@@ -817,10 +819,10 @@ impl Updater {
             let Ok(open) = this.update(cx, |this, _| this.receive_arrived(read)) else { return };
             let shown = open.map(|(news, through)| cx.update(|cx| confirm::show_news(news, cx)).then_some(through));
             let _ = this.update(cx, |this, cx| {
-                // Só com o modal aberto: sem janela, a próxima leitura do estado traz a lista de novo.
+                // Só com o modal aberto: sem ele, a próxima leitura do estado ou o fim da pergunta que o segurou traz a lista de novo.
                 match shown {
                     Some(Some(through)) => this.seen(api, device, through),
-                    Some(None) => this.arrived.version = None,
+                    Some(None) => (this.arrived.version, this.arrived.held) = (None, true),
                     None => {}
                 }
                 if this.arrived.due && !this.busy() { this.show_arrived(cx); }
@@ -849,6 +851,13 @@ impl Updater {
                 None
             }
         }
+    }
+
+    /// O que não abriu porque a pergunta da máquina principal estava na frente.
+    pub(crate) fn show_held_news(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.arrived.held) { return; }
+        self.arrived.due = true;
+        if !self.busy() { self.show_arrived(cx); }
     }
 
     fn seen(&mut self, api: Api, device: String, through: u64) {
@@ -1642,7 +1651,6 @@ mod tests {
         updater.channel_blocked = None;
         assert_eq!(updater.plan().server, ServerStep::Update);
         updater.channel_blocked = Some(local.identity());
-        updater.channel_blocked = Some(local.identity());
         updater.server_api = Some(1);
         assert!(!updater.plan().app, "servidor preso pelo canal não recebe app que exige mais que ele");
         updater.server_api = Some(2);
@@ -1668,6 +1676,19 @@ mod tests {
         assert!(matches!(updater.app_check(), AppCheck::Available(text) if text.contains("fixture")), "sem leitura, a linha diz por que falhou");
         updater.active_api = Some(REQUIRED_API);
         assert!(matches!(updater.app_check(), AppCheck::Available(text) if !text.contains("fixture")), "o servidor voltou: a falha some");
+    }
+
+    #[::gpui::test]
+    fn news_held_by_the_main_machine_question_are_read_again_once(cx: &mut ::gpui::TestAppContext) {
+        let updater = cx.new(|_| Updater { runtime: Arc::new(Runtime::new().unwrap()), client: reqwest::Client::new(), exe: None, exe_stamp: None,
+            offer: None, local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
+            run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
+            arrived: ArrivedState { held: true, ..Default::default() }, server_failures: 0, refresh_pending: false, unread: None });
+        // Sem servidor local a leitura não sai, e o pedido dela fica de pé.
+        updater.update(cx, |updater, cx| updater.show_held_news(cx));
+        assert!(updater.read_with(cx, |updater, _| updater.arrived.due && !updater.arrived.held));
+        updater.update(cx, |updater, cx| { updater.arrived.due = false; updater.show_held_news(cx); });
+        assert!(updater.read_with(cx, |updater, _| !updater.arrived.due), "nada segurado: nada a pedir");
     }
 
     #[test]
@@ -2002,17 +2023,16 @@ mod tests {
 
     #[test]
     fn follow_reads_each_outcome() {
-        let state = |v: Value| v;
-        assert_eq!(follow(&state(serde_json::json!({"fase": "rodando", "passo": 4, "total": 5, "texto": "deps"})), false, Some("t0")),
+        assert_eq!(follow(&serde_json::json!({"fase": "rodando", "passo": 4, "total": 5, "texto": "deps"}), false, Some("t0")),
             Follow::Running { step: 4, total: 5, text: "deps".into() });
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": true, "ts": "t0"})), false, Some("t0")), Follow::NotStarted,
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": true, "ts": "t0"}), false, Some("t0")), Follow::NotStarted,
             "o desfecho antigo não é o desta vez");
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": true, "ts": "t1"})), true, Some("t0")), Follow::Done(Outcome::Updated));
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": true, "reiniciar_manual": true, "ts": "t1"})), true, Some("t0")),
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": true, "ts": "t1"}), true, Some("t0")), Follow::Done(Outcome::Updated));
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": true, "reiniciar_manual": true, "ts": "t1"}), true, Some("t0")),
             Follow::Done(Outcome::UpdatedManual));
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": false, "erro": "npm ci falhou.", "ts": "t1"})), true, Some("t0")),
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": false, "erro": "npm ci falhou.", "ts": "t1"}), true, Some("t0")),
             Follow::Done(Outcome::Failed("npm ci falhou".into())));
-        let failed = |extra: Value| { let mut s = serde_json::json!({"fase": "pronto", "ok": false, "erro": "caiu.", "ts": "t1"}); s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); follow(&state(s), true, Some("t0")) };
+        let failed = |extra: Value| { let mut s = serde_json::json!({"fase": "pronto", "ok": false, "erro": "caiu.", "ts": "t1"}); s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); follow(&s, true, Some("t0")) };
         assert_eq!(failed(serde_json::json!({"relatorio": "abcd2345"})), Follow::Done(Outcome::Failed("caiu · Relatório enviado: abcd2345".into())));
         assert_eq!(failed(serde_json::json!({"relatorio": "pendente"})), Follow::Done(Outcome::Failed("caiu · Enviando relatório…".into())));
         assert_eq!(failed(serde_json::json!({"relatorio_erro": "diag_report_refused"})),

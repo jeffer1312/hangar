@@ -29,6 +29,7 @@
     "expo-glass-effect": "~57.0.1",
     "expo-haptics": "~57.0.1",
     "expo-image": "~57.0.3",
+    "expo-image-manipulator": "~57.0.0",
     "expo-image-picker": "~57.0.12",
     "expo-intent-launcher": "~57.0.1",
     "expo-linear-gradient": "~57.0.1",
@@ -40,7 +41,6 @@
     "expo-screen-orientation": "~57.0.3",
     "expo-secure-store": "~57.0.1",
     "expo-sharing": "~57.0.18",
-    "expo-status-bar": "~57.0.1",
     "expo-symbols": "~57.0.3",
     "expo-updates": "~57.0.26",
     "expo-video": "~57.0.3",
@@ -74,7 +74,8 @@
     "@inlang/paraglide-js": "^2.24.1",
     "@types/react": "~19.2.2",
     "react-dom": "19.2.3",
-    "typescript": "~6.0.3",
+    "tsrs": "7.1.0",
+    "typescript": "~7.1.2",
     "vitest": "^4.1.11"
   },
   "_comentario_react_dom": "react-dom só serve aos testes de componente e exige a MESMA versão do react, que aqui é fixada pelo Expo. Antes vinha hoisteado da raiz; sem workspace, tem que ser pinado à mão junto com o react.",
@@ -84,16 +85,23 @@
     "ios": "npm run i18n:compile && expo run:ios",
     "//eas-build-post-install": "Hook do EAS, roda depois do install e ANTES do bundle. Sem ele o build falha em 'Unable to resolve module .../paraglide/messages': a pasta paraglide é GERADA e gitignored, e o EAS copia só o que o git rastreia. Os outros scripts que compilam o i18n (test, pretypecheck, android) não são chamados por ele.",
     "eas-build-post-install": "npm run postinstall && npm run i18n:compile",
-    "//postinstall": "Protege a chamada nativa do @expo/ui que derruba o app quando a instância cai antes de o expo-modules-core registrar os métodos (scripts/patch-expo-ui.cjs). Corrige o unmount do React Native que derruba o app no iOS com NSRangeException (scripts/patch-react-native.cjs). Roda aqui e no gancho do EAS, que é quem monta o binário.",
-    "postinstall": "node scripts/patch-expo-ui.cjs && node scripts/patch-react-native.cjs",
+    "//postinstall": "Protege a chamada nativa do @expo/ui que derruba o app quando a instância cai antes de o expo-modules-core registrar os métodos (scripts/patch-expo-ui.cjs). Corrige o unmount do React Native que derruba o app no iOS com NSRangeException (scripts/patch-react-native.cjs). Destrava a pilha de telas do iOS quando uma transição não termina (scripts/patch-react-native-screens.cjs). Faz o teclado do iPhone descer animado ao arrastar uma lista (scripts/patch-scroll-view.cjs; só JavaScript, vai na OTA). Roda aqui e no gancho do EAS, que é quem monta o binário.",
+    "postinstall": "node scripts/patch-expo-ui.cjs && node scripts/patch-react-native.cjs && node scripts/patch-react-native-screens.cjs && node scripts/patch-scroll-view.cjs",
     "web": "expo start --web",
     "pretypecheck": "npm run i18n:compile",
     "prei18n:compile": "node scripts/build-terminal-document.cjs",
-    "typecheck": "NODE_OPTIONS=--max-old-space-size=6144 flock -w 900 /tmp/hangar-verificacao.lock tsc --noEmit",
+    "//typecheck": "Fica no tsrs: mesmos erros do tsc, com menos tempo e memória. Motivo em docs/decisoes/frontend.md.",
+    "typecheck": "flock -w 900 /tmp/hangar-verificacao.lock tsrs --noEmit",
     "test": "npm run i18n:compile && flock -w 900 /tmp/hangar-verificacao.lock vitest run",
-    "//i18n:compile": "O app usa as mensagens compiladas do @hangar/core (uma cópia só: duas estouravam o heap do tsc). Antes de compilar, apaga a cópia própria que checkouts antigos ainda têm, que o tsc continuaria lendo pelo allowJs.",
+    "//i18n:compile": "O app usa as mensagens compiladas do @hangar/core (uma cópia só: com duas, o tsc lê tudo em dobro). Antes de compilar, apaga a cópia própria que checkouts antigos ainda têm, que o tsc continuaria lendo pelo allowJs.",
     "i18n:compile": "node -e \"require('node:fs').rmSync('src/paraglide',{recursive:true,force:true})\" && node ../scripts/i18n-compile.mjs compile --project ../project.inlang --outdir ../packages/core/src/paraglide --strategy baseLocale --output-structure locale-modules",
     "prebuild": "expo prebuild --platform android"
+  },
+  "_comentario_typescript": "O Expo sugere uma versão mais antiga do TypeScript; sem o exclude, o expo install --fix desfaz a troca.",
+  "expo": {
+    "install": {
+      "exclude": ["typescript"]
+    }
   },
   "private": true
 }

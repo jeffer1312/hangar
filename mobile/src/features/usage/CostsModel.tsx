@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ScrollView } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
-import { Aquecendo, PERIODO_RENOVACAO, cashFormatter, custoSemCacheDe, equivalenteDe, fetchCostsWeekForServer, intlLocale, isFree, mergeReports, mergeUso, motivoDoServidor, tarifasPorModelo, type CostsWeek, type CostsWeekAccount, type DimBucket, type Renovacao } from '@hangar/core';
+import { Aquecendo, PERIODO_RENOVACAO, cashFormatter, custoDesconhecido, custoSemCacheDe, equivalenteDe, fetchCostsWeekForServer, intlLocale, isFree, mergeReports, mergeUso, motivoDoServidor, tarifasPorModelo, type CostsWeek, type CostsWeekAccount, type DimBucket, type Renovacao } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { DEMO_BASE_URL } from '../../net/demo';
@@ -11,7 +11,7 @@ import { useReports } from './useReports';
 import { machineState, weekAccountName } from './WeekLimit';
 
 type WeekLoad = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek; server: string };
-type Priced = Pick<DimBucket, 'input' | 'output' | 'cache_write' | 'cache_read' | 'cost'>;
+type Priced = Pick<DimBucket, 'input' | 'output' | 'cache_write' | 'cache_read' | 'cost' | 'free_tokens'>;
 
 export const dimensionNames = () => ({ provider: m.custos_dim_provedor(), source: m.custos_dim_fonte(), project: m.custos_dim_projeto(), model: m.custos_dim_modelo(), servidor: m.custos_dim_maquina() });
 export const typeNames = () => ({ input: m.custos_input_sem_cache(), output: m.custos_output_total(), cache_write: m.custos_tipo_cache_escrito(), cache_read: m.custos_tipo_cache_lido() });
@@ -65,10 +65,11 @@ function useCostsState() {
   const money = (value: number) => usdBrl !== null ? new Intl.NumberFormat(intlLocale(), { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value * usdBrl) : dollars(value);
   const moneyShort = (value: number) => compactMoney(usdBrl !== null ? value * usdBrl : value, intlLocale());
   const moneyAxis = (value: number) => `${usdBrl !== null ? 'R$' : 'US$'} ${moneyShort(value)}`;
-  const freeOnly = view.cross && view.rows.length > 0 && view.rows.every((row) => isFree(row.model));
-  const unknownCost = (bucket: Priced, model?: string) => (bucket === view.total && emptySelection) || (rawTokens(bucket) > 0 && bucket.cost === 0) && !isFree(model ?? '') && !((bucket === view.total || view.days.some((item) => item === bucket)) && freeOnly);
+  const freeOnly = view.cross && view.total.cost === 0 && rawTokens(view.total) > 0 && view.rows.every((row) => isFree(row.model) || !custoDesconhecido(row));
+  const unknownCost = (bucket: Priced, model = '') => (bucket === view.total && emptySelection) || custoDesconhecido(bucket) && !isFree(model) && !((bucket === view.total || view.days.some((item) => item === bucket)) && freeOnly);
   const cost = (bucket: Priced, model?: string) => unknownCost(bucket, model) ? '—' : money(bucket.cost);
-  const labelPrice = (bucket: DimBucket, model?: string) => bucket === view.total && emptySelection ? '' : isFree(model ?? '') || bucket === view.total && freeOnly ? m.custos_gratis() : unknownCost(bucket, model) ? m.custos_sem_tarifa() : '';
+  const labelPrice = (bucket: DimBucket, model = '') => bucket === view.total && emptySelection ? '' : unknownCost(bucket, model) ? m.custos_sem_tarifa()
+    : bucket.cost === 0 && (rawTokens(bucket) > 0 || isFree(model)) ? m.custos_gratis() : '';
   const total = view.total;
   const raw = rawTokens(total);
   const newTokens = total.input + total.output + total.cache_write;

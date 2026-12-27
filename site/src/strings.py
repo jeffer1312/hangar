@@ -3,18 +3,18 @@
 LANGS = ("pt", "en")
 BASE_URL = "https://hangar.dev.br"
 NATIVE = "https://github.com/jeffer1312/hangar/releases/download/native-latest"
-MOBILE = "https://github.com/jeffer1312/hangar/releases/download/mobile-latest"
 RELEASE_PAGE = "https://github.com/jeffer1312/hangar/releases/tag/native-latest"
 
 
 T = {
  'lang': ('pt-BR', 'en'),
  'new_badge': ('Novo', 'New'),
- 'new_iphone': ('Hangar para iPhone chegou na App Store', 'Hangar for iPhone is on the App Store'),
+ 'new_phone': ('Hangar na App Store e na Google Play', 'Now on the App Store and Google Play'),
  'dec_feat_p': ('Responda o agente, aprove comandos e acompanhe as sessões pelo iPhone.', 'Answer the agent, approve commands and follow your sessions from your iPhone.'),
  'cta_appstore': ('Baixar na App Store', 'Download on the App Store'),
- 'cta_apk': ('Baixar o app (.apk)', 'Get the app (.apk)'),
+ 'cta_play': ('Baixar no Google Play', 'Get it on Google Play'),
  'cta_iphone': ('Baixar para iPhone', 'Get it for iPhone'),
+ 'cta_android': ('Baixar para Android', 'Get it for Android'),
  'ap_state': ('aguardando', 'Awaiting input'),
  'ap_q': ('Arredondo por item ou uma vez só no total?', 'Round per line item or once on the total?'),
  'ap_o1': ('Uma vez no total (recomendado)', 'Once on the total (recommended)'),
@@ -54,7 +54,8 @@ T = {
  'bn_todo': ('a medir', 'to measure'),
  'bn_how': ('Medido em 28/11/2026 no mesmo notebook (Intel i7-1255U, 24 GB, CachyOS com Linux 7.3 e Hyprland): Hangar 0.1.0.12194, T3 Code 0.1.13 e Orca 1.4.281 (AppImages). O Hangar estava ligado a 4 máquinas, com 38 sessões na lista; T3 Code e Orca, na tela inicial, sem projeto. Abrir: do início do processo até a janela aparecer, três vezes; vale a mediana. Memória: soma do PSS de todos os processos do app (/proc/&lt;pid&gt;/smaps_rollup), 60 s depois de abrir, sem mexer. Download: tamanho do .deb na página de cada release.',
               'Measured on 2026-11-28 on the same laptop (Intel i7-1255U, 24 GB, CachyOS with Linux 7.3 and Hyprland): Hangar 0.1.0.12194, T3 Code 0.1.13 and Orca 1.4.281 (AppImages). Hangar was connected to 4 machines with 38 sessions listed; T3 Code and Orca sat on their start screen with no project. Open: from process start until the window shows, three times; the median counts. Memory: sum of the PSS of every app process (/proc/&lt;pid&gt;/smaps_rollup), 60 s after opening, untouched. Download: size of the .deb on each release page.'),
- 'title': ('Hangar: seus agentes de código num lugar só', 'Hangar: all your coding agents in one place'),
+ 'title': ('Hangar: app desktop para Claude Code, Codex e OpenCode', 'Hangar: desktop app for Claude Code, Codex and OpenCode'),
+ 'og_alt': ('Hangar: seus agentes de código num lugar só', 'Hangar: all your coding agents in one place'),
  'nav_label': ('Principal', 'Main'),
  'nav_features': ('Recursos', 'Features'),
  'nav_machines': ('Máquinas', 'Machines'),
@@ -145,8 +146,8 @@ T = {
  'p_h2': ('Levantou da mesa?\nA sessão vai junto', 'Left your desk?\nThe session comes along'),
  'p_p': ('Responda a pergunta que travou o agente, aprove uma permissão, interrompa, mande o próximo prompt ou dite por voz. No Wi-Fi de casa, pela Tailscale ou de qualquer rede pelo Hangar Connect.',
          'Answer the question that blocked the agent, approve a permission, interrupt, send the next prompt or dictate it. On your home Wi-Fi, over Tailscale, or from any network through Hangar Connect.'),
- 'p_app': ('O Android está em teste fechado na Play Store; enquanto isso, o .apk baixa aqui. No iPhone, o app está na App Store e, por enquanto, não recebe notificações. Se preferir não instalar nada, o PWA abre no navegador. No app, entre com a conta do Hangar Connect ou leia o QR do Hangar.',
-           'Android is in closed testing on the Play Store; meanwhile, the .apk downloads here. On iPhone, the app is on the App Store and, for now, gets no notifications. Prefer not to install anything? The PWA opens in the browser. In the app, sign in with your Hangar Connect account or scan the Hangar QR code.'),
+ 'p_app': ('No Android, o app está na Google Play. No iPhone, o app está na App Store e, por enquanto, não recebe notificações. No app, entre com a conta do Hangar Connect ou leia o QR do Hangar.',
+           'On Android, the app is on Google Play. On iPhone, the app is on the App Store and, for now, gets no notifications. In the app, sign in with your Hangar Connect account or scan the Hangar QR code.'),
  'cta_app': ('Baixar o app do celular', 'Get the phone app'),
  'h_h2': ('Três passos até\na primeira sessão', 'Three steps to\nyour first session'),
  'h_s1h': ('Instale na máquina dos agentes', 'Install it where your agents run'),
@@ -158,8 +159,8 @@ T = {
  'h_s3': ('Escolha pasta, agente e modelo. As sessões que você já tinha abertas no terminal aparecem sozinhas.', 'Pick a folder, agent and model. Sessions you already had open in the terminal show up on their own.'),
  'd_h2': ('Baixe o Hangar', 'Download Hangar'),
  'd_p': ('Grátis e open source. Baixe o app e abra: no Linux e no Windows, ele mesmo instala o servidor e o que faltar. No macOS, use o comando mais abaixo.', 'Free and open source. Download the app and open it: on Linux and Windows it installs the server and anything missing by itself. On macOS, use the command below.'),
- 'd_alt': (f'Outros Linux com glibc 2.39+: <a href="{NATIVE}/Hangar-linux-x86_64.rpm">.rpm</a> (Fedora 40+) ou <a href="{NATIVE}/Hangar-linux-x86_64.tar.gz">.tar.gz</a> (rode o install-linux.sh dentro dele). Notas e .sha256 na <a href="{RELEASE_PAGE}">página da release</a>.',
-           f'Other Linux with glibc 2.39+: <a href="{NATIVE}/Hangar-linux-x86_64.rpm">.rpm</a> (Fedora 40+) or <a href="{NATIVE}/Hangar-linux-x86_64.tar.gz">.tar.gz</a> (run the install-linux.sh inside it). Notes and .sha256 on the <a href="{RELEASE_PAGE}">release page</a>.'),
+ 'd_alt': (f'No Linux, os três pacotes pedem glibc 2.39+. No .tar.gz, extraia e rode o install-linux.sh que está dentro. Notas e .sha256 na <a href="{RELEASE_PAGE}">página da release</a>.',
+           f'On Linux, all three packages need glibc 2.39+. For the .tar.gz, extract it and run the install-linux.sh inside. Notes and .sha256 on the <a href="{RELEASE_PAGE}">release page</a>.'),
  'd_cli': ('No macOS, ou se preferir o terminal', 'On macOS, or if you prefer the terminal'),
  'd_cli_p': ('Um comando instala o servidor e o app. No macOS, o .zip sozinho só conecta a um Hangar que já roda em outra máquina.', 'One command installs the server and the app. On macOS, the .zip alone only connects to a Hangar already running on another machine.'),
  'tutorials': ('Tutoriais', 'Tutorials'),
@@ -178,13 +179,13 @@ T = {
  'd_req': ('Binários sem assinatura: no Windows, o SmartScreen avisa na primeira vez (Mais informações, Executar assim mesmo); no macOS, libere em Ajustes do Sistema, Privacidade e Segurança.',
            'Binaries are unsigned: on Windows, SmartScreen warns the first time (More info, Run anyway); on macOS, allow it in System Settings, Privacy &amp; Security.'),
  'close_h2': ('Traga seus agentes\npro mesmo hangar', 'Bring your agents\nunder one roof'),
- 'disclaimer': ('Ferramenta independente, licença AGPLv3. Não é afiliada nem endossada pela Anthropic, OpenAI, Google, Moonshot AI ou pelo projeto Pi.',
-                'Independent tool, AGPLv3 licensed. Not affiliated with or endorsed by Anthropic, OpenAI, Google, Moonshot AI or the Pi project.'),
+ 'disclaimer': ('Ferramenta independente, licença AGPLv3. Não é afiliada nem endossada pela Anthropic, OpenAI, Google, Moonshot AI nem pelos projetos Pi e OpenCode.',
+                'Independent tool, AGPLv3 licensed. Not affiliated with or endorsed by Anthropic, OpenAI, Google, Moonshot AI, or the Pi and OpenCode projects.'),
  'sponsored_by': ('Patrocinado por', 'Sponsored by'),
  'docs': ('Documentação', 'Docs'),
  'license': ('Licença', 'License'),
- 'description': ('Claude Code, Codex, Antigravity, Pi, omp e Kimi Code numa janela nativa e no celular. Open source, self-hosted.',
-                 'Claude Code, Codex, Antigravity, Pi, omp and Kimi Code in one native window and on your phone. Open source, self-hosted.'),
+ 'description': ('App desktop nativo para Claude Code, Codex e outros agentes: terminal, Git, orquestração e várias máquinas. Também no celular. Grátis e open source.',
+                 'Native desktop app for Claude Code, Codex and other agents: terminal, Git, orchestration and many machines. Also on your phone. Free and open source.'),
  'cta_for': ('Baixar para', 'Download for'),
  'cta_phone': ('Usar no celular', 'Use it on your phone'),
  'selected': ('Selecionado', 'Selected'),
@@ -232,12 +233,16 @@ SMALL = {  # 'i': ícone Lucide
 }
 
 DOWNLOADS = [  # (plataforma, nome pt/en, arquitetura pt/en, arquivo pt/en, destino)
-    ("linux", ("Linux", "Linux"), ("Ubuntu 24.04+ e Debian 13+ · .deb", "Ubuntu 24.04+ and Debian 13+ · .deb"),
+    ("linux", ("Ubuntu e Debian", "Ubuntu and Debian"), ("Linux · Ubuntu 24.04+ ou Debian 13+ · .deb", "Linux · Ubuntu 24.04+ or Debian 13+ · .deb"),
      ("Hangar-linux-x86_64.deb",) * 2, f"{NATIVE}/Hangar-linux-x86_64.deb"),
+    ("linux", ("Fedora", "Fedora"), ("Linux · Fedora 40+ · .rpm",) * 2, ("Hangar-linux-x86_64.rpm",) * 2, f"{NATIVE}/Hangar-linux-x86_64.rpm"),
+    ("linux", ("Arch e outros", "Arch and others"), ("Linux · Arch, CachyOS, Manjaro… · .tar.gz",) * 2,
+     ("Hangar-linux-x86_64.tar.gz",) * 2, f"{NATIVE}/Hangar-linux-x86_64.tar.gz"),
     ("windows", ("Windows", "Windows"), ("x64 · .exe",) * 2, ("Hangar-windows-x86_64.exe",) * 2, f"{NATIVE}/Hangar-windows-x86_64.exe"),
     ("macos", ("macOS", "macOS"), ("Apple Silicon · .zip",) * 2, ("Hangar-macos-aarch64.zip",) * 2, f"{NATIVE}/Hangar-macos-aarch64.zip"),
     ("macos", ("macOS", "macOS"), ("Intel · .zip",) * 2, ("Hangar-macos-x86_64.zip",) * 2, f"{NATIVE}/Hangar-macos-x86_64.zip"),
-    ("android", ("Android", "Android"), ("App nativo · .apk", "Native app · .apk"), ("hangar.apk",) * 2, f"{MOBILE}/hangar.apk"),
+    ("android", ("Android", "Android"), ("App nativo · Google Play", "Native app · Google Play"),
+     ("Baixar no Google Play", "Get it on Google Play"), "https://play.google.com/store/apps/details?id=br.dev.hangar"),
     ("iphone", ("iPhone", "iPhone"), ("App nativo · App Store", "Native app · App Store"),
      ("Baixar na App Store", "Download on the App Store"), "https://apps.apple.com/app/id6843352272"),
 ]
@@ -257,8 +262,8 @@ PHONE_CHIPS = (  # (ícone Lucide, pt, en)
     ("columns-2", "Diffs", "Diffs"),
 )
 
-AGENTS = (("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"))
-COMMANDS = {"claude": "claude", "codex": "codex", "antigravity": "agy", "pi": "pi", "omp": "omp", "kimi": "kimi"}
+AGENTS = (("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"), ("opencode", "OpenCode"))
+COMMANDS = {"claude": "claude", "codex": "codex", "antigravity": "agy", "pi": "pi", "omp": "omp", "kimi": "kimi", "opencode": "opencode"}
 
 DESKTOP, NOTEBOOK, SERVER = ("desktop", "desktop"), ("notebook", "notebook"), ("servidor", "server")
 SESSIONS = (  # (sessão, agente, estado, máquina); os estados são work, need e done
@@ -289,7 +294,7 @@ CLIPS = [
 
 DECEMBER = [  # (dia, ícone Lucide, pt, en), mais recente primeiro; o primeiro vira destaque
     (14, "apple", "Hangar para iPhone na App Store", "Hangar for iPhone on the App Store"),
-    (13, "brain", "Memória do projeto entre agentes (Beta)", "Project memory shared across agents (Beta)"),
+    (13, "brain", "Memória do projeto entre agentes", "Project memory shared across agents"),
     (13, "key-round", "Chaves de API num só lugar", "API keys in one place"),
     (12, "message-square-text", "Encontre suas mensagens na conversa", "Find your own messages in a conversation"),
     (11, "columns-2", "Comparação da página inteira, com o que mudou marcado", "Full-page comparison with the changes marked"),
@@ -325,8 +330,8 @@ NEWS_CARDS = [  # (vídeo, altura dele com 520 px de largura, título pt/en, tex
 
 FAQ = [
     {"q": ("O que é o Hangar?", "What is Hangar?"),
-     "a": ("Um app de desktop e de celular para acompanhar e controlar os agentes de código que já rodam nas suas máquinas. Ele não é um agente novo: cada sessão é o CLI original (Claude Code, Codex, Antigravity, Pi, omp ou Kimi Code), e o Hangar lê a conversa e manda o que você digita.",
-           "A desktop and phone app to follow and steer the coding agents already running on your machines. It is not a new agent: each session is the original CLI (Claude Code, Codex, Antigravity, Pi, omp or Kimi Code), and Hangar reads the conversation and sends what you type.")},
+     "a": ("Um app de desktop e de celular para acompanhar e controlar os agentes de código que já rodam nas suas máquinas. Ele não é um agente novo: cada sessão é o CLI original (Claude Code, Codex, Antigravity, Pi, omp, Kimi Code ou OpenCode), e o Hangar lê a conversa e manda o que você digita.",
+           "A desktop and phone app to follow and steer the coding agents already running on your machines. It is not a new agent: each session is the original CLI (Claude Code, Codex, Antigravity, Pi, omp, Kimi Code or OpenCode), and Hangar reads the conversation and sends what you type.")},
     {"q": ("Preciso pagar ou ter outra assinatura?", "Do I need to pay or get another subscription?"),
      "a": ("Não. O Hangar é grátis e de código aberto, com licença AGPLv3. Os agentes usam as contas que você já tem em cada CLI, com os limites de cada uma.",
            "No. Hangar is free and open source, AGPLv3 licensed. The agents use the accounts you already have in each CLI, with each one's limits.")},
@@ -342,7 +347,7 @@ FAQ = [
     {"q": ("Vários agentes podem trabalhar ao mesmo tempo?", "Can several agents work at the same time?"),
      "a": ("Sim. Cada sessão é um processo próprio, e dá para abrir cada uma numa branch e numa worktree separadas, para que não mexam nos mesmos arquivos. As sessões também mandam recado umas às outras e dividem um contrato quando estão pareadas.",
            "Yes. Each session is its own process, and you can open each one on its own branch and worktree so they never touch the same files. Sessions can also message each other and share a contract when paired.")},
-    {"q": ("Tem app para iPhone?", "Is there an iPhone app?"),
-     "a": ("Tem, na App Store. Por enquanto ele não recebe notificações. Sem instalar nada, o Hangar também abre no navegador do celular.",
-           "Yes, on the App Store. For now it gets no notifications. Without installing anything, Hangar also opens in the phone's browser.")},
+    {"q": ("Tem app para celular?", "Is there a phone app?"),
+     "a": ("Tem: na App Store para iPhone e na Google Play para Android. Por enquanto, no iPhone ele não recebe notificações.",
+           "Yes: on the App Store for iPhone and on Google Play for Android. For now, on iPhone it gets no notifications.")},
 ]

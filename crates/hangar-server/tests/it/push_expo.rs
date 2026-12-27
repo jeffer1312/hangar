@@ -2,8 +2,6 @@
 use axum::{Router, body::Bytes, extract::State, routing::post};
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     routes::AppState,
 };
 use serde_json::{Value, json};
@@ -83,13 +81,7 @@ impl Fixture {
         )
         .await;
         let home = tempfile::tempdir().unwrap();
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
         state.accounts = AccountService::new(AccountEnvironment::from_map(
             [
                 ("HOME".into(), home.path().to_string_lossy().into_owned()),
@@ -168,8 +160,7 @@ impl Fixture {
                         "s1".into()
                     }
                 })),
-                tag: None,
-                url: list.then(|| "/".into()),
+                list,
                 opens: None,
             })
             .await;
@@ -265,6 +256,7 @@ async fn session_notice_uses_label_locale_and_session_data() {
     assert_eq!(message["body"], "pronto");
     assert_eq!(message["data"], json!({"server": "casa", "session": "s1"}));
     assert_eq!(message["channelId"], "default");
+    assert_eq!(message["sound"], "default");
     assert_eq!(message["priority"], "high");
 }
 

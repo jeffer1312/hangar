@@ -458,15 +458,6 @@ export const dreamFactsText = (machines: string, newSessions: number | null, pro
 export const dreamLastText = (at: string | null, cost: number) =>
   at ? m.dream_last({ when: fmtWhen(Date.parse(at) / 1000), cost: dreamUsd(cost) }) : m.dream_never();
 
-/** "próximo sonho hoje às 03:00" ou, passado o horário, "amanhã". Hora inválida: vazio. */
-export function dreamNextText(hour: string, now = new Date()): string {
-  if (!validDreamHour(hour)) return '';
-  const [h, min] = hour.split(':').map(Number);
-  const today = h * 60 + min > now.getHours() * 60 + now.getMinutes();
-  // "à 01:00", "às 03:00": o português pede o singular para uma hora.
-  if (h === 1) return today ? m.memory_page_next_dream_today_one({ time: hour }) : m.memory_page_next_dream_tomorrow_one({ time: hour });
-  return today ? m.memory_page_next_dream_today({ time: hour }) : m.memory_page_next_dream_tomorrow({ time: hour });
-}
 export const validDreamHour = (hour: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(hour);
 /** `null` = campo vazio; `undefined` = inválido. Aceita vírgula decimal do teclado brasileiro. */
 export function parseDreamCap(text: string): number | null | undefined {

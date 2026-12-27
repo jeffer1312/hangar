@@ -8,7 +8,6 @@ mod contract_credenciais_cases;
 
 use axum::Router;
 use contract_credenciais_cases::{CASES, Case};
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -40,9 +39,7 @@ rl.on('line', text => {
 "#;
 
 fn executable(path: &Path, source: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, source).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(path, source);
 }
 
 fn now() -> f64 {
@@ -103,13 +100,7 @@ async fn run(case: &Case) -> Answer {
         executable(&bin.join("codex"), FAKE_CODEX);
     }
     let state = |listen| {
-        let mut state = AppState::new(Config {
-            listen,
-            internal_secret: "contract-internal".into(),
-            auth_token: "contract-only".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(listen, "contract-internal", "contract-only");
         // Sem isto, a limpeza de worktrees do servidor lê as configurações do HOME real.
         state.origins_home = home.clone();
         state.accounts = hangar_server::accounts::AccountService::new(
@@ -173,15 +164,14 @@ async fn credentials_answer_each_case() {
 }
 
 #[test]
-fn credentials_list_and_cookie_are_rust_owned() {
+fn only_the_credentials_list_is_an_account_route() {
     use axum::http::Method;
-    use hangar_server::owned_routes::rust_route;
-    assert!(rust_route(&Method::GET, "/api/credenciais"));
-    assert!(rust_route(&Method::PUT, "/api/credenciais/cookie"));
+    use hangar_server::accounts::http::matches;
+    assert!(matches(&Method::GET, "/api/credenciais"));
     for (method, path) in [(Method::PUT, "/api/credenciais/apelido"),
         (Method::POST, "/api/credenciais/sincronizar"), (Method::DELETE, "/api/credenciais/kimi/x"),
         (Method::POST, "/api/credenciais")] {
-        assert!(!rust_route(&method, path), "{method} {path} deveria seguir ao Python");
+        assert!(!matches(&method, path), "{method} {path} é de outra rota");
     }
 }
 
@@ -216,13 +206,7 @@ async fn quota_routes_answer_from_cache_while_a_read_is_slow() {
         json!({"lenta":{"base_url":format!("http://{source_addr}/v1"),"api_key":"k","model":"m"}}).to_string()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     let home_text = home.to_string_lossy().into_owned();
     state.accounts = hangar_server::accounts::AccountService::new(
         hangar_server::accounts::environment::AccountEnvironment::from_map([

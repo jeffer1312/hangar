@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use hangar_server::accounts::environment::AccountEnvironment;
-use hangar_server::cliproxy_config::client_key;
+use hangar_harness_setup::cliproxy_config::client_key;
 
 const CONFIG: &str = ".cli-proxy-api/config.yaml";
 

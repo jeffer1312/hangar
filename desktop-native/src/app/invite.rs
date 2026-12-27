@@ -42,9 +42,13 @@ pub(super) fn device_label() -> String { computer_name().unwrap_or_else(|| "Hang
 
 /// O nome do computador, sem o substituto de quando ele não se acha.
 pub(crate) fn computer_name() -> Option<String> {
-    let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok() }
-        else { std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok()) };
-    name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
+    // Lido uma vez: a barra pergunta a cada quadro.
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok() }
+            else { std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok()) };
+        name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
+    }).clone()
 }
 
 /// Este endereço já é um servidor do próprio usuário (não convite): o resgate nem sai, para não gastar o código, e a entrada

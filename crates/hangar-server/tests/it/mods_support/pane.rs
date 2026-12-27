@@ -127,11 +127,11 @@ impl FakePane {
                     self.mods.terminal_ui(&self.name, TerminalView { panes: Vec::new(), shown: None, ..(*view).clone() });
                 }
                 Effect::Focus(site, element, denied) => {
-                    let attempt = self.mods.armed_focus(&self.name).expect("alvo armado");
+                    let attempt = super::armed_focus(&self.mods, &self.name).expect("alvo armado");
                     self.mods.focused(&self.name, &attempt, site, None, Some(element), *denied);
                 }
                 Effect::FocusOf(site, plugin, element) => {
-                    let attempt = self.mods.armed_focus(&self.name).expect("alvo armado");
+                    let attempt = super::armed_focus(&self.mods, &self.name).expect("alvo armado");
                     self.mods.focused(&self.name, &attempt, site, Some(plugin), Some(element), false);
                 }
                 Effect::Scroll(site, offset) => self.mods.scrolled(&self.name, site, *offset),

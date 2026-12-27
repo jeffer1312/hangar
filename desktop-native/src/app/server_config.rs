@@ -4,17 +4,23 @@
 //! fora do rascunho: são gravadas no servidor e silenciam o push que chega no celular. A Voz usa o mesmo rascunho.
 use super::*;
 use super::device::Remote;
-use super::settings::{section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
+use super::settings::{page_column_width, row_text, section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListDelegate, SearchableListItem},
-    slider::{Slider, SliderEvent, SliderState}, switch::Switch, tooltip::Tooltip, combobox::{Combobox, ComboboxEvent, ComboboxState}, IndexPath};
+    slider::{SliderEvent, SliderState}, switch::Switch, tooltip::Tooltip, combobox::{Combobox, ComboboxEvent, ComboboxState}, IndexPath};
 use serde_json::Map;
+
+mod transcription_models;
+use transcription_models::{ModelsReply, TranscriptionModels};
+pub(crate) use transcription_models::{ModelFace, ModelTime, measure_button, model_button, model_row, models_bar, models_controls, models_head, models_narrow, models_table};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Toggle, Number(&'static str), Text,
     /// Entra mas não sai: o servidor devolve só a máscara, e o campo nunca a recebe — tocado, ela voltaria como chave.
     Secret,
     /// Lista fechada (`escolha` do web): os valores e o rótulo do vazio, que é o "padrão".
-    Choice(&'static [&'static str], &'static str) }
+    Choice(&'static [&'static str], &'static str),
+    /// Slider de `tunes`, com linha própria.
+    Slider }
 
 /// Opção de um campo `Choice`; o rótulo é lido a cada desenho, para seguir a troca de idioma.
 #[derive(Clone)]
@@ -78,14 +84,19 @@ fn provider_keeps_key(item: &Value, saved: &Value) -> bool {
 }
 
 /// Um ajuste da voz (`AJUSTES_VOZ` do web): chave, nome das mensagens, padrão, mínimo e máximo.
-struct Tune { key: &'static str, name: &'static str, default: i64, min: i64, max: i64 }
+struct Tune { key: &'static str, name: &'static str, default: i64, min: i64, max: i64, step: i64 }
 
 const TUNES: [Tune; 4] = [
-    Tune { key: "tts_stability", name: "stability", default: 50, min: 0, max: 100 },
-    Tune { key: "tts_similarity_boost", name: "similarity", default: 75, min: 0, max: 100 },
-    Tune { key: "tts_style", name: "style", default: 0, min: 0, max: 100 },
-    Tune { key: "tts_speed", name: "speed", default: 100, min: 70, max: 120 },
+    Tune { key: "tts_stability", name: "stability", default: 50, min: 0, max: 100, step: 1 },
+    Tune { key: "tts_similarity_boost", name: "similarity", default: 75, min: 0, max: 100, step: 1 },
+    Tune { key: "tts_style", name: "style", default: 0, min: 0, max: 100, step: 1 },
+    Tune { key: "tts_speed", name: "speed", default: 100, min: 70, max: 120, step: 1 },
 ];
+
+/// O limite do autocompact usa o mesmo slider dos ajustes da voz; sem limite, ele fica na ponta de quem guarda mais.
+const LIMIT: Tune = Tune { key: compact_limit::KEY, name: "", default: compact_limit::MAX, min: compact_limit::MIN, max: compact_limit::MAX, step: compact_limit::STEP };
+
+fn tunes() -> impl Iterator<Item = &'static Tune> { TUNES.iter().chain([&LIMIT]) }
 
 struct Field { key: &'static str, label: &'static str, help: &'static str, icon: IconName, kind: Kind, page: Page }
 
@@ -107,8 +118,8 @@ const FIELDS: [Field; 36] = [
         kind: Kind::Number("server_seconds"), page: Page::Notifications },
     Field { key: "automations", label: "server_automations", help: "server_automations_help", icon: IconName::Zap, kind: Kind::Toggle, page: Page::Advanced },
     Field { key: "mostrar_pensamento", label: "server_thinking", help: "server_thinking_help", icon: IconName::Eye, kind: Kind::Toggle, page: Page::Advanced },
-    Field { key: "traduzir_pensamento", label: "server_translate_thinking", help: "server_translate_thinking_help", icon: IconName::Languages,
-        kind: Kind::Toggle, page: Page::Advanced },
+    Field { key: compact_limit::KEY, label: "server_compact_limit", help: "server_compact_limit_help", icon: IconName::Gauge,
+        kind: Kind::Slider, page: Page::Advanced },
     Field { key: "compactar_parada", label: "server_idle_compaction", help: "server_idle_compaction_help", icon: IconName::Hourglass,
         kind: Kind::Toggle, page: Page::Advanced },
     Field { key: "compactar_parada_min_mil", label: "server_idle_compaction_min", help: "server_idle_compaction_min_help", icon: IconName::Hash,
@@ -129,7 +140,7 @@ const FIELDS: [Field; 36] = [
     Field { key: "jev_aux_esforco", label: "server_jev_aux_effort", help: "server_jev_aux_effort_help", icon: IconName::SlidersHorizontal,
         kind: Kind::Choice(&["", "low", "medium", "high"], "server_jev_aux_effort_default"), page: Page::Jev },
     // Voz, na ordem do `VozSettings.svelte`; a página as distribui pelas seções dela.
-    Field { key: "groq_api_key", label: "voice_groq", help: "voice_groq_help", icon: IconName::Key, kind: Kind::Secret, page: Page::Voice },
+    Field { key: "groq_api_key", label: "transcription_models_service", help: "voice_groq_help", icon: IconName::Key, kind: Kind::Secret, page: Page::Voice },
     Field { key: "transcription_base_url", label: "voice_transcription_endpoint", help: "voice_transcription_endpoint_help", icon: IconName::Globe,
         kind: Kind::Text, page: Page::Voice },
     Field { key: "transcription_model", label: "voice_transcription_model", help: "voice_transcription_model_help", icon: IconName::Bot,
@@ -168,13 +179,13 @@ const VERDICTS: [(&str, &str, &str); 3] = [("automations", "server_recommended_o
     ("llm_reasoning_effort", "voice_llm_effort_verdict", "voice_llm_effort_why"),
     ("tts_local_cmd", "voice_local_cmd_verdict", "voice_local_cmd_why")];
 
-/// Do bloco só leitura, o que Máquinas já mostra não se repete aqui.
-const READ_IN_MACHINES: [&str; 5] = ["port", "lan_bind_ip", "server_id", "public_url", "terminal_origem_ok"];
-const READ_LABELS: [&str; 3] = ["terminal_panel", "traducao_pensamento", "versao"];
+/// Do bloco só leitura, o que Máquinas já mostra não se repete aqui. `traducao_pensamento` só vem de servidor antigo.
+const READ_HIDDEN: [&str; 6] = ["port", "lan_bind_ip", "server_id", "public_url", "terminal_origem_ok", "traducao_pensamento"];
+const READ_LABELS: [&str; 2] = ["terminal_panel", "versao"];
 /// Códigos de descrição do `.env` que o web traduz (`DESCRICAO_ENV`); código fora daqui não vira texto nenhum.
-const ENV_CODES: [&str; 31] = ["terminal", "pricing_offline", "claude_config_dirs", "engines_file", "codex_sync_enabled", "auto_resume",
+const ENV_CODES: [&str; 27] = ["pricing_offline", "claude_config_dirs", "engines_file", "codex_sync_enabled", "auto_resume",
     "omp_plugin_sync", "omp_claude_context", "lan_bind_ip", "port", "auth_token", "projects_dir", "reload", "diag_term_input", "front_port",
-    "public_url", "server_id", "vapid_public", "vapid_private", "vapid_subject", "stall_poll_seconds", "omp_plugin_sync_interval", "sync",
+    "public_url", "server_id", "stall_poll_seconds", "omp_plugin_sync_interval", "sync",
     "sync_bootstrap", "sync_data", "sync_session_secret", "sync_rate_max", "sync_rate_window", "forwarded_allow_ips", "deploy_secret", "update_branch"];
 /// `ALERTA_ENV` do web: código do alerta e a mensagem dele.
 const ENV_ALERTS: [(&str, &str); 1] = [("codex_sync_desligado", "config_server_env_alerta_codex_sync")];
@@ -256,6 +267,10 @@ mod draft {
         pub(super) fn contains_key(&self, key: &str) -> bool { self.0.contains_key(key) }
         pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
         pub(super) fn snapshot(&self) -> Map<String, Value> { self.0.clone() }
+        /// Uma parte da chave que o servidor já gravou por outro caminho: muda no rascunho e no valor sobre o qual ele foi mexido.
+        pub(super) fn adjust(&mut self, key: &str, change: impl Fn(&mut Value)) {
+            for map in [&mut self.0, &mut self.1] { if let Some(value) = map.get_mut(key) { change(value); } }
+        }
         /// Sai só a chave cujo valor ainda é o enviado.
         pub(super) fn settle(&mut self, sent: &Map<String, Value>) {
             for (key, value) in sent {
@@ -285,11 +300,6 @@ pub(in crate::app) struct ServerConfig {
     /// `somente_leitura` e `variaveis_env` da última leitura; o POST devolve só o primeiro.
     read: Map<String, Value>,
     env: Vec<Value>,
-    /// Campo de "Adicionar" das pastas mapeadas.
-    root: Option<Entity<InputState>>,
-    /// Diálogo de pasta do sistema aberto: dois ao mesmo tempo voltariam fora de ordem.
-    picking: bool,
-    pick_error: Option<String>,
     choices: Vec<(&'static str, Picker)>,
     /// Chaves com o "por quê?" aberto.
     why: Vec<&'static str>,
@@ -323,7 +333,8 @@ pub(in crate::app) struct ServerConfig {
     /// Espera de cota de cada serviço, relida ao abrir a Voz.
     provider_status: Remote<Vec<ProviderStatus>>,
     dictation_catalog: Remote<Value>,
-    dictation_catalog_target: Option<String>,
+    /// Modelos do serviço de transcrição em uso, fora do rascunho: a troca na lista grava no clique.
+    models: TranscriptionModels,
     provider_tests: std::collections::HashMap<String, Remote<String>>,
     /// Serviços da última confirmação do servidor. Sobrevive à limpeza de `fields` ao reler: é com ela que um teste é comparado.
     confirmed_providers: Vec<Value>,
@@ -416,6 +427,7 @@ pub(super) enum ServerConfigReply {
     Usage(u64, Result<Value, Failure>),
     ProviderStatus(u64, Result<Value, Failure>),
     ProviderTest(String, u64, Option<Result<Value, Failure>>),
+    TranscriptionModels(ModelsReply),
     DictationModels(u64, String, Result<Value, Failure>),
     AuxCliproxy(u64, Result<Value, Failure>),
     AuxModels(u64, Result<Value, Failure>),
@@ -437,7 +449,7 @@ impl ServerConfig {
         (self.voices, self.usage, self.voice_picker) = (Remote::default(), Remote::default(), None);
         self.provider_status = Remote::default();
         self.dictation_catalog.reset();
-        self.dictation_catalog_target = None;
+        self.models.reset();
         self.provider_tests.clear();
         (self.aux_cliproxy, self.aux_models, self.computer_on) = (Remote::default(), Remote::default(), Remote::default());
     }
@@ -487,24 +499,6 @@ impl ServerConfig {
         Some((openrouter, url.unwrap_or_default(), model.unwrap_or_default()))
     }
 
-    /// `scan_roots` é a string "a,b" do `CP_SCAN_ROOTS`; a tela edita como lista.
-    fn roots(&self) -> Vec<String> {
-        text_of(&self.current("scan_roots")).split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect()
-    }
-
-    /// Devolve se adicionou: vazio ou repetido não mexe, e quem digitou não perde o texto.
-    fn add_root(&mut self, path: &str) -> bool {
-        let (path, mut list) = (path.trim(), self.roots());
-        if path.is_empty() || list.iter().any(|r| r == path) { return false; }
-        list.push(path.to_owned());
-        self.stage("scan_roots", Value::String(list.join(",")))
-    }
-
-    fn remove_root(&mut self, path: &str) {
-        let list: Vec<String> = self.roots().into_iter().filter(|r| r != path).collect();
-        self.stage("scan_roots", Value::String(list.join(",")));
-    }
-
     /// A única porta de escrita no rascunho: devolve `false` quando a chave não veio da última leitura boa.
     fn stage(&mut self, key: &str, value: Value) -> bool {
         let staged = self.draft.stage(&self.fields, key, value);
@@ -535,6 +529,9 @@ impl ServerConfig {
         let value = self.current(tune.key);
         value.as_i64().or_else(|| value.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(tune.default)
     }
+
+    /// O limite do autocompact, em milhares; `None` = o Claude escolhe.
+    fn limit(&self) -> Option<i64> { self.current(LIMIT.key).as_i64() }
 
     /// Nome da voz escolhida: o da lista carregada, senão o id, senão o padrão da máquina.
     fn voice_name(&self) -> String {
@@ -1030,7 +1027,8 @@ impl Hangar {
 
     fn save_server_config(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.server_config;
-        if s.saving || !s.dirty() || s.provider_missing_key() { return; }
+        // Com a troca de modelo em voo, o rascunho ainda leva o anterior.
+        if s.saving || s.models.selecting() || !s.dirty() || s.provider_missing_key() { return; }
         let Some(api) = self.api.clone() else { return };
         let mut sent = s.draft.snapshot();
         if s.cliproxy_key() { sent.insert("jev_aux_cliproxy".into(), Value::Bool(true)); }
@@ -1054,7 +1052,6 @@ impl Hangar {
         let target=format!("{}|{}|{:?}|{:?}",api.identity(),session.name,session.lifecycle_id,session.conta);
         let name=session.name.clone();
         let seq=self.server_config.dictation_catalog.start();
-        self.server_config.dictation_catalog_target=Some(target.clone());
         let done=self.server_config_send_later();
         self.runtime.spawn(async move{done(ServerConfigReply::DictationModels(seq,target,api.dictation_models(&name,fresh).await)).await;});
         cx.notify();
@@ -1117,6 +1114,7 @@ impl Hangar {
                     self.fill_config_inputs(window, cx);
                     self.load_dictation_style(cx);
                     self.load_dictation_models(false,cx);
+                    self.sync_transcription_models(cx);
                 }
             }
             ServerConfigReply::Saved(seq, sent, result) => {
@@ -1132,7 +1130,6 @@ impl Hangar {
                 match result {
                     Ok((campos, read)) => {
                         s.replace_fields(campos, sent.contains_key(PROVIDERS));
-                        // A tradução do raciocínio disponível muda com campo editável: a linha só leitura não fica velha.
                         if let Some(read) = read { s.read = read; }
                         s.settle(&sent);
                         s.draft.rebase(&s.fields);
@@ -1147,6 +1144,8 @@ impl Hangar {
                         }
                         self.fill_config_inputs(window, cx);
                         self.load_dictation_style(cx);
+                        self.server_config.models.refusal = None;
+                        self.sync_transcription_models(cx);
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(Duration::from_millis(2500)).await;
                             let _ = this.update(cx, |this, cx| if this.server_config.saved == Some(seq) { this.server_config.saved = None; cx.notify(); });
@@ -1264,6 +1263,7 @@ impl Hangar {
                 }
                 self.load_provider_status(cx);
             }
+            ServerConfigReply::TranscriptionModels(reply) => self.receive_transcription_models(reply, window, cx),
         }
         cx.notify();
     }
@@ -1312,14 +1312,10 @@ impl Hangar {
             });
             self.server_config._subscriptions.push(sub);
             self.server_config.model_box = Some(model_box);
-            let root = cx.new(|cx| InputState::new(window, cx).placeholder(tr("server_root_placeholder")));
-            let sub = cx.subscribe_in(&root, window, |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.add_typed_root(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            });
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("transcription_models_search", &[])).clean_on_escape());
+            let sub = cx.subscribe_in(&search, window, |_: &mut Hangar, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::Change) { cx.notify() });
             self.server_config._subscriptions.push(sub);
-            self.server_config.root = Some(root);
+            self.server_config.models.search = Some(search);
             for field in FIELDS.iter() {
                 let (key, Kind::Choice(values, empty)) = (field.key, field.kind) else { continue };
                 let items = values.iter().map(|&value| Choice { value, empty }).collect::<Vec<_>>();
@@ -1332,9 +1328,9 @@ impl Hangar {
                 self.server_config._subscriptions.push(sub);
                 self.server_config.choices.push((key, picker));
             }
-            for tune in &TUNES {
+            for tune in tunes() {
                 let key = tune.key;
-                let state = cx.new(|_| SliderState::new().min(tune.min as f32).max(tune.max as f32).step(1.).default_value(tune.default as f32));
+                let state = cx.new(|_| SliderState::new().min(tune.min as f32).max(tune.max as f32).step(tune.step as f32).default_value(tune.default as f32));
                 // Como o `oninput` do web: cada passo do arrasto vai ao rascunho.
                 let sub = cx.subscribe_in(&state, window, move |this: &mut Hangar, _, event: &SliderEvent, window, cx| {
                     let (SliderEvent::Change(v) | SliderEvent::Release(v)) = event;
@@ -1371,7 +1367,7 @@ impl Hangar {
     /// O slider no valor atual (o do rascunho ou do servidor, senão o padrão).
     fn show_tune(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.server_config;
-        let Some(tune) = TUNES.iter().find(|t| t.key == key) else { return };
+        let Some(tune) = tunes().find(|t| t.key == key) else { return };
         let Some((_, state, _)) = s.tunes.iter().find(|(k, ..)| *k == key) else { return };
         let value = s.tune_value(tune) as f32;
         state.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -1386,18 +1382,12 @@ impl Hangar {
         picker.update(cx, |state, cx| if known { state.set_selected_value(&id, window, cx) } else { state.set_selected_index(None, window, cx) });
     }
 
-    /// Teclado do slider, que o kit não dá: setas ±1, Home e End nas pontas. O valor vai ao rascunho pela mesma porta.
+    /// Teclado do slider, que o kit não dá: setas de um passo, Home e End nas pontas. O valor vai ao rascunho pela mesma porta.
     fn tune_key(&mut self, key: &'static str, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tune) = TUNES.iter().find(|t| t.key == key) else { return };
+        let Some(tune) = tunes().find(|t| t.key == key) else { return };
         if !self.server_config.fields.contains_key(key) { return; }
         let now = self.server_config.tune_value(tune);
-        let next = match event.keystroke.key.as_str() {
-            "left" | "down" => now - 1,
-            "right" | "up" => now + 1,
-            "home" => tune.min,
-            "end" => tune.max,
-            _ => return,
-        }.clamp(tune.min, tune.max);
+        let Some(next) = compact_limit::after_key(&event.keystroke.key, now, (tune.min, tune.max, tune.step)) else { return };
         cx.stop_propagation();
         if next == now { return; }
         self.server_config.stage(key, json!(next));
@@ -1429,47 +1419,6 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Só quem adicionou limpa o campo: digitar uma pasta que já está na lista não apaga o que foi escrito.
-    fn add_typed_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.server_config.root.clone() else { return };
-        let path = input.read(cx).value().to_string();
-        if self.server_config.add_root(&path) { input.update(cx, |state, cx| state.set_value("", window, cx)); }
-        cx.notify();
-    }
-
-    /// Seletor de pasta do sistema: a escolhida entra direto na lista, sem um segundo clique em "Adicionar". A pasta é
-    /// da máquina deste app; com um servidor remoto ela pode não existir lá, e o Salvar mostra a recusa dele (como o web).
-    fn pick_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let s = &mut self.server_config;
-        if s.picking { return; }
-        (s.picking, s.pick_error) = (true, None);
-        let owner = s.owner.clone();
-        let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = prompt.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let s = &mut this.server_config;
-                // Trocou de servidor com o diálogo aberto: a pasta era para o rascunho do anterior.
-                if s.owner != owner { return; }
-                s.picking = false;
-                match chosen {
-                    // Sem leitura boa a lista não é a do servidor: a escolha espera no campo de "Adicionar".
-                    Ok(Ok(Some(paths))) => if let Some(path) = paths.first().map(|p| p.to_string_lossy().into_owned()) {
-                        if !s.fields.contains_key("scan_roots") {
-                            if let Some(root) = s.root.clone() { root.update(cx, |state, cx| state.set_value(path, window, cx)); }
-                        } else { s.add_root(&path); }
-                    },
-                    Ok(Ok(None)) => {}
-                    // Como o web: a razão do sistema (portal ausente, recusa), não um "falhou" genérico.
-                    Ok(Err(error)) => s.pick_error = Some(error.to_string()),
-                    Err(_) => s.pick_error = Some(tr("picker_failed")),
-                }
-                cx.notify();
-            });
-        }).detach();
-        cx.notify();
-    }
-
     fn ensure_quiet_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.server_config.quiet.inputs.is_some() { return; }
         // O kit não tem campo de hora: a máscara só deixa entrar dígitos no formato do `<input type="time">`.
@@ -1489,7 +1438,7 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_server_page(&mut self, page: Page, cx: &mut Context<Self>) -> SettingsPage {
+    pub(super) fn render_server_page(&mut self, page: Page, window: f32, cx: &mut Context<Self>) -> SettingsPage {
         let s = &self.server_config;
         let body = if self.api.is_none() {
             div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))
@@ -1503,13 +1452,13 @@ impl Hangar {
         } else if page == Page::Jev {
             self.render_jev(cx)
         } else if page == Page::Voice {
-            self.render_voice(cx)
+            self.render_voice(page_column_width(window), cx)
         } else {
-            let rows = FIELDS.iter().filter(|f| f.page == page).map(|f| self.config_row(f, cx)).collect::<Vec<_>>();
+            let rows = FIELDS.iter().filter(|f| f.page == page).map(|f| if f.kind == Kind::Slider { self.limit_row(f, cx) } else { self.config_row(f, cx) }).collect::<Vec<_>>();
             div().flex().flex_col().gap(px(16.)).child(settings_box().children(rows))
-                .when(page == Page::Advanced, |el| el.child(self.render_roots(cx)).children(self.render_read()).children(self.render_env()))
+                .when(page == Page::Advanced, |el| el.children(self.render_read()).children(self.render_env()))
         };
-        let replaced = FIELDS.iter().filter(|f| f.page == page && s.replaced.contains(&f.label)).map(|f| tr(f.label)).collect::<Vec<_>>();
+        let replaced = FIELDS.iter().filter(|f| f.page == page && s.replaced.contains(&f.label)).map(|f| row_text(f.label)).collect::<Vec<_>>();
         let replaced = (!replaced.is_empty()).then(|| settings_alert_banner(theme::Alert::Warning,
             tr("server_draft_replaced").replace("{fields}", &replaced.join(", "))).id("server-config-replaced").role(Role::Status));
         let body = div().flex().flex_col().gap(px(16.)).child(body)
@@ -1750,16 +1699,18 @@ impl Hangar {
         // não cabem num campo estreito ao lado.
         let control = match field.kind {
             Kind::Toggle => Some(Switch::new(SharedString::from(format!("server-{key}"))).checked(s.current(key) == Value::Bool(true))
-                .accessibility_label(tr(field.label)).disabled(off)
+                .accessibility_label(row_text(field.label)).disabled(off)
                 .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_config_toggle(key, *on, cx))).into_any_element()),
             Kind::Number(suffix) => Some(div().flex().items_center().gap(px(8.))
-                .children(input.clone().map(|i| div().w(px(96.)).child(Input::new(&i).small().disabled(off).aria_label(tr(field.label)))))
+                .children(input.clone().map(|i| div().w(px(96.)).child(Input::new(&i).small().disabled(off).aria_label(row_text(field.label)))))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr(suffix)))
                 .into_any_element()),
             Kind::Choice(..) => s.choices.iter().find(|(k, _)| *k == key).map(|(_, picker)| div().w(px(200.))
-                .child(Select::new(picker).small().disabled(off).accessibility_label(tr(field.label))).into_any_element()),
-            Kind::Text | Kind::Secret => None,
+                .child(Select::new(picker).small().disabled(off).accessibility_label(row_text(field.label))).into_any_element()),
+            Kind::Text | Kind::Secret | Kind::Slider => None,
         };
+        // A chave da transcrição cabe numa linha: o seletor diz tudo, e o campo da chave só existe sem nenhuma ligada.
+        let compact = key == "groq_api_key";
         let key_picker = api_keys::Feature::from_config_key(key).map(|feature| {
             let picker_id: &'static str = match feature {
                 api_keys::Feature::JevMain => "api-key-picker-jev-main",
@@ -1772,7 +1723,8 @@ impl Hangar {
                 api_keys::Feature::MemoryDream => "api-key-picker-memory-dream",
             };
             div()
-                .mt(px(8.))
+                .when(!compact, |el| el.mt(px(8.)))
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -1787,10 +1739,10 @@ impl Hangar {
         let key_feature = api_keys::Feature::from_config_key(key);
         let bound_central = key_feature.is_some_and(|f| self.blocks_manual_secret(f));
         let removing = s.removing(key);
-        let below = custom.or_else(|| matches!(field.kind, Kind::Text | Kind::Secret).then_some(input).flatten().map(|i| {
+        let below = custom.or_else(|| (matches!(field.kind, Kind::Text | Kind::Secret) && !(compact && bound_central)).then_some(input).flatten().map(|i| {
             let mask = (field.kind == Kind::Secret && !removing).then(|| s.secret_mask(key)).flatten();
             div().mt(px(8.)).flex().items_center().gap(px(10.))
-                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off || bound_central).aria_label(tr(field.label))))
+                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off || bound_central).aria_label(row_text(field.label))))
                 .children(mask.map(|mask| div().id(SharedString::from(format!("server-{key}-mask"))).flex_shrink_0().flex().items_center().gap(px(6.))
                     .text_size(px(12.5)).text_color(theme::muted())
                     .child(div().font_family(theme::MONO).child(mask)).child(tr("server_secret_set"))
@@ -1804,7 +1756,7 @@ impl Hangar {
                 .child(div().text_color(theme::muted()).child(tr(verdict)))
                 .child(Disclosure::new(format!("server-{key}-why"), open, tr("accounts_engine_why"), true)
                     // Na Voz dois "por quê?" ficam à vista juntos: o nome diz de qual linha é, como nas Contas.
-                    .name(tr("accounts_engine_why_of").replace("{name}", &tr(field.label)))
+                    .name(tr("accounts_engine_why_of").replace("{name}", &row_text(field.label)))
                     .on_change(move |open, cx| { let _ = this.update(cx, |this, cx| {
                         let why = &mut this.server_config.why;
                         why.retain(|k| *k != key);
@@ -1821,21 +1773,33 @@ impl Hangar {
                 .into_any_element())
         } else if s.edited_in_app(key) && !bound_central {
             Some(div().flex().child(Button::new(SharedString::from(format!("server-{key}-remove"))).ghost().xsmall().label(tr("server_remove"))
-                .text_color(theme::danger()).accessibility_label(tr("server_root_remove").replace("{p}", &tr(field.label)))
+                .text_color(theme::danger()).accessibility_label(tr("server_root_remove").replace("{p}", &row_text(field.label)))
                 .on_click(cx.listener(move |this, _, window, cx| this.remove_config(key, window, cx))))
                 .into_any_element())
         } else { None }).flatten();
+        let failure = error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
+            .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()));
+        if compact {
+            // Com chave ligada, "editado" falaria do valor que o próprio vínculo gravou.
+            let badges = if bound_central { chip(tr("server_scope"), theme::muted(), theme::inset()).into_any_element() }
+                else { self.config_badges(key).into_any_element() };
+            let line = div().flex().items_center().gap(px(8.))
+                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(row_text(field.label))).child(badges)
+                .child(div().flex_1()).children(key_picker);
+            let row = div().min_h(px(58.)).px_4().py(px(14.)).flex().flex_col().justify_center()
+                .child(line).children(below).children(removal).children(failure);
+            return self.mark(row, field.label);
+        }
         // Com o campo embaixo a linha fica alta: o ícone sobe para junto do título em vez de flutuar no meio dela.
         let tall = below.is_some() || removal.is_some();
         let head = div().flex_1().min_w_0().flex().gap(px(14.)).map(|el| if tall { el.items_start() } else { el.items_center() })
             .when(!plain, |el| el.child(icon_box(field.icon)))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(tr(field.label))).child(self.config_badges(key)))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(row_text(field.label))).child(self.config_badges(key)))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
-                .children(verdict).children(key_picker).children(below).children(removal)
-                .children(error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
-                    .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()))));
+                .children(self.idle_note(key)).children(verdict).children(key_picker).children(below).children(removal)
+                .children(failure));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))
             .hover(|el| el.bg(theme::hover()))
             .child(head).children(control.map(|c| div().flex_shrink_0().child(c)));
@@ -1847,37 +1811,9 @@ impl Hangar {
         self.mark(section_head(icon, tr(key), Some(tr(help)), chips, px(16.)), key)
     }
 
-    /// Pastas mapeadas (`scan_roots`): lista, remover, adicionar pelo campo ou pelo seletor de pasta do sistema.
-    fn render_roots(&self, cx: &mut Context<Self>) -> Div {
-        let s = &self.server_config;
-        let line = || div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().px_4();
-        let roots = s.roots();
-        let rows = roots.iter().map(|path| {
-            let owned = path.clone();
-            line().gap(px(10.)).py(px(8.))
-                .child(chrome::small_icon(IconName::Folder, 16., theme::muted()))
-                .child(div().flex_1().min_w_0().truncate().font_family(theme::MONO).text_size(px(12.5)).child(path.clone()))
-                .child(Button::new(SharedString::from(format!("server-root-remove-{path}"))).ghost().small().icon(IconName::Close)
-                    .label(tr("server_remove")).accessibility_label(tr("server_root_remove").replace("{p}", path))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.server_config.remove_root(&owned); cx.notify(); })))
-        }).collect::<Vec<_>>();
-        let typed = s.root.as_ref().is_some_and(|i| !i.read(cx).value().trim().is_empty());
-        let add = line().gap(px(8.)).py(px(10.))
-            .children(s.root.as_ref().map(|i| div().flex_1().min_w_0().child(Input::new(i).small().aria_label(tr("server_root_new")))))
-            .child(Button::new("server-root-add").outline().small().label(tr("server_root_add")).disabled(!typed)
-                .on_click(cx.listener(|this, _, window, cx| this.add_typed_root(window, cx))))
-            .child(Button::new("server-root-pick").outline().small().icon(IconName::FolderOpen).label(tr("server_root_pick"))
-                .loading(s.picking).disabled(s.picking).on_click(cx.listener(|this, _, window, cx| this.pick_root(window, cx))));
-        let chips = self.config_badges("scan_roots");
-        div().child(settings_box().child(self.block_head(IconName::FolderOpen, "server_roots", "server_roots_help", Some(chips.into_any_element())))
-                .when(roots.is_empty(), |el| el.child(line().py(px(12.)).text_sm().text_color(theme::muted()).whitespace_normal().child(tr("server_roots_empty"))))
-                .children(rows).child(add))
-            .when_some(s.pick_error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).mt_2()))
-    }
-
     /// O que só a máquina decide: o app lê e não grava. Sem etiqueta de escopo, como no web.
     fn render_read(&self) -> Option<Div> {
-        let rows = self.server_config.read.iter().filter(|(k, _)| !READ_IN_MACHINES.contains(&k.as_str())).map(|(k, v)| {
+        let rows = self.server_config.read.iter().filter(|(k, _)| !READ_HIDDEN.contains(&k.as_str())).map(|(k, v)| {
             let label = if READ_LABELS.contains(&k.as_str()) { tr(&format!("server_read_{k}")) } else { k.clone() };
             div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_start().justify_between().gap(px(16.)).px_4().py(px(10.))
                 .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(label))
@@ -1919,21 +1855,23 @@ impl Hangar {
     }
 
     /// Voz (`VozSettings.svelte`), na ordem do caminho do áudio: transcrever, o que vem depois, organizar o texto.
-    fn render_voice(&self, cx: &mut Context<Self>) -> Div {
+    fn render_voice(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let s = &self.server_config;
         // O ícone de cada trecho fica no cabeçalho dele: as linhas das caixas vão sem o seu.
         let rows = |keys: &[&str], cx: &mut Context<Self>| settings_box().children(keys.iter().map(|k| self.config_row_plain(field(k), cx)).collect::<Vec<_>>());
         let transcribe = s.transcribe_status();
+        let own_service = SECTIONS[0].iter().copied().filter(|key| *key != "transcription_model" || !s.model_in_list(None)).collect::<Vec<_>>();
         div()
             .child(self.voice_head(IconName::Mic, "voice_transcribe", "voice_transcribe_help", transcribe).pt(px(0.)))
             .when(transcribe.is_none(), |el| el.child(div().mb(px(10.)).text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("voice_transcribe_no_key"))))
             .child(rows(&["groq_api_key"], cx))
+            .children(self.render_transcription_models(width, cx))
             .child(div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(12.))
                 .child(Button::new("voice-create-key").link().small().icon(IconName::ExternalLink).label(tr("voice_create_key"))
                     .on_click(|_, _, cx| cx.open_url("https://console.groq.com/keys")))
                 .child(self.section_toggle(0, "voice_transcribe_other", cx)))
-            .when(s.open[0], |el| el.child(div().mt(px(8.)).child(rows(SECTIONS[0], cx))))
+            .when(s.open[0], |el| el.child(div().mt(px(8.)).child(rows(&own_service, cx))))
             .children(self.render_providers(cx))
             .child(section_head(IconName::TextQuote, tr("voice_after"), None, None, px(0.)).pt(px(28.)).pb(px(10.)))
             .child(settings_box().child(self.hands_free_row(cx)).child(self.config_row_plain(field("ditado_vocabulario"), cx))
@@ -2036,7 +1974,7 @@ impl Hangar {
                     .child(div().font_family(theme::MONO).child(mask)).child(tr("server_secret_set"))))
                 .when(no_key, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("voice_provider_missing_key"))
                     .id(SharedString::from(format!("provider-{id}-no-key"))).role(Role::Status)))
-                .child(labeled("voice_provider_model", model))
+                .when(!s.model_in_list(Some(item)), |el| el.child(labeled("voice_provider_model", model)))
             });
             let kinds = div().flex().flex_wrap().gap(px(6.)).children([("openai", "voice_provider_kind_openai"), ("elevenlabs", "voice_provider_kind_elevenlabs"), ("whisper_cpp", "voice_provider_kind_whisper")]
                 .map(|(value, label)| {
@@ -2197,6 +2135,51 @@ impl Hangar {
             .child(head).child(div().flex_shrink_0().child(button))
     }
 
+    /// "Não chega a valer", no mínimo da conversa parada que fica acima do ponto em que o limite já compacta.
+    fn idle_note(&self, key: &str) -> Option<Div> {
+        let s = &self.server_config;
+        if key != "compactar_parada_min_mil" || s.current("compactar_parada") != Value::Bool(true) { return None; }
+        let note = compact_limit::idle_conflict(text_of(&s.current(key)).trim().parse().ok()?, s.limit())?;
+        Some(div().pt(px(4.)).flex().items_start().gap(px(6.)).child(chrome::small_icon(IconName::TriangleAlert, 14., theme::warning()))
+            .child(div().min_w_0().text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(note)))
+    }
+
+    /// O limite do autocompact: ícone e ajuda das linhas da página, com o slider entre as pontas embaixo.
+    fn limit_row(&self, field: &Field, cx: &mut Context<Self>) -> Div {
+        let s = &self.server_config;
+        let error = s.fields.get(field.key).and_then(|f| f.get("erro")).and_then(Value::as_str);
+        let (off, limit, label) = (!s.fields.contains_key(field.key) || error.is_some(), s.limit(), tr(field.label));
+        let key = field.key;
+        let slider = s.tunes.iter().find(|(k, ..)| *k == key).map(|(_, state, focus)|
+            compact_limit::slider_frame("server-compact-limit", state, focus, label.clone(), off).flex_1().min_w_0()
+                .when(off || limit.is_none(), |el| el.opacity(0.45))
+                .when(!off, |el| el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.tune_key(key, event, window, cx)))));
+        let end = |key: &str| div().w(px(96.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr_shared(key, &[]));
+        let auto = compact_limit::change_button("server-compact-limit-auto", if limit.is_some() { "compact_limit_let_claude" } else { "compact_limit_choose" })
+            .disabled(off).on_click(cx.listener(move |this, _, window, cx| {
+                this.server_config.stage(key, limit.map_or_else(|| json!(LIMIT.default), |_| Value::Null));
+                this.show_tune(key, window, cx);
+                cx.notify();
+            }));
+        let body = div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+            .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                .child(div().font_weight(FontWeight::MEDIUM).child(label.clone()))
+                .when(!off, |el| el.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(compact_limit::limit_label(limit))))
+                .child(self.config_badges(key)))
+            .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
+            .child(div().pt(px(4.)).flex().items_center().gap(px(10.)).child(end("compact_limit_left")).children(slider).child(end("compact_limit_right").text_right()))
+            .child(div().text_size(px(12.5)).text_color(if error.is_some() { theme::danger_text() } else { theme::accent_text() }).whitespace_normal()
+                .child(match error {
+                    Some(error) => error.to_owned(),
+                    None if off => tr_shared("compact_limit_unsupported", &[]),
+                    None => compact_limit::limit_outcome(limit, None),
+                }))
+            .child(div().flex().ml(px(-8.)).child(auto));
+        let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_start().gap(px(14.)).px_4().py(px(14.))
+            .hover(|el| el.bg(theme::hover())).child(icon_box(field.icon)).child(body);
+        self.mark(row, field.label)
+    }
+
     /// Um ajuste da voz: título com o valor, "voltar ao padrão", ajuda e o slider entre as pontas. O invólucro dá ao slider
     /// o nome e o teclado que o kit não dá.
     fn tune_row(&self, tune: &Tune, cx: &mut Context<Self>) -> Div {
@@ -2205,11 +2188,9 @@ impl Hangar {
         let label = tr(&format!("voice_tune_{name}"));
         let off = !s.fields.contains_key(key);
         let value = s.tune_value(tune);
-        let slider = s.tunes.iter().find(|(k, ..)| *k == key).map(|(_, state, focus)| div().id(SharedString::from(format!("voice-tune-{key}")))
-            .track_focus(focus).role(Role::Group).aria_label(label.clone()).flex_1().min_w_0().px(px(6.)).py(px(4.)).rounded(px(6.))
-            .border_1().border_color(transparent_black()).focus_visible(|el| el.border_color(theme::accent_focus()))
-            .when(!off, |el| el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.tune_key(key, event, window, cx))))
-            .child(Slider::new(state).accessibility_label(label.clone()).bg(theme::accent()).text_color(theme::text()).disabled(off)));
+        let slider = s.tunes.iter().find(|(k, ..)| *k == key).map(|(_, state, focus)|
+            compact_limit::slider_frame(SharedString::from(format!("voice-tune-{key}")), state, focus, label.clone(), off).flex_1().min_w_0()
+                .when(!off, |el| el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.tune_key(key, event, window, cx)))));
         // Pontas de largura fixa: os quatro sliders começam e terminam na mesma coluna, qualquer que seja o texto.
         let end = |side: &str| div().w(px(96.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).whitespace_normal()
             .when(side == "right", |el| el.text_right()).child(tr(&format!("voice_tune_{name}_{side}")));
@@ -2346,7 +2327,7 @@ impl Hangar {
                 .when(s.saved.is_some(), |el| el.child(div().id("machines-saved").role(Role::Status).text_size(px(12.5))
                     .text_color(theme::success()).child(tr("server_saved"))))
                 .when(dirty || s.saving, |el| el.child(Button::new("machines-config-save").primary().small()
-                    .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || blocked)
+                    .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || s.models.selecting() || blocked)
                     .on_click(cx.listener(|this, _, _, cx| this.save_server_config(cx)))))))
     }
 
@@ -2365,7 +2346,7 @@ impl Hangar {
                 .text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(tr("server_save_blocked_provider_key"))))
             .when(s.saved.is_some(), |el| el.child(div().text_size(px(12.5)).text_color(theme::success()).child(tr("server_saved"))))
             .when(dirty || s.saving, |el| el.child(Button::new("server-config-save").primary().small()
-                .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || blocked)
+                .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || s.models.selecting() || blocked)
                 .on_click(cx.listener(|this, _, _, cx| this.save_server_config(cx)))));
         Some(column)
     }
@@ -2437,32 +2418,13 @@ mod tests {
     }
 
     #[test]
-    fn roots_add_and_remove_like_the_web() {
-        let mut s = ServerConfig::default();
-        s.fields.insert("scan_roots".into(), json!({"valor": "/a, /b", "origem": "env"}));
-        assert_eq!(s.roots(), ["/a", "/b"]);
-        assert!(!s.add_root("  "), "vazio não adiciona");
-        assert!(!s.add_root("/b"), "repetido não adiciona");
-        assert!(s.draft.is_empty(), "e nada vai ao rascunho");
-        assert!(s.add_root(" /c "));
-        assert_eq!(s.draft.get("scan_roots"), Some(&json!("/a,/b,/c")));
-        s.remove_root("/a");
-        assert_eq!(s.roots(), ["/b", "/c"]);
-        s.remove_root("/b");
-        s.remove_root("/c");
-        assert_eq!(s.draft.get("scan_roots"), Some(&json!("")), "lista vazia grava vazio, não some do rascunho");
-    }
-
-    #[test]
     fn the_draft_only_takes_what_a_read_brought() {
         let mut s = ServerConfig::default();
         assert!(!s.stage("notify_dead", json!(false)), "nunca lido");
-        assert!(!s.add_root("/x"), "sem leitura a lista vazia não vira a do servidor");
-        s.remove_root("/x");
         assert!(s.draft.is_empty());
-        s.fields.insert("scan_roots".into(), json!({"valor": "/a"}));
-        assert!(s.add_root("/x"));
-        assert_eq!(s.draft.get("scan_roots"), Some(&json!("/a,/x")));
+        s.fields.insert("notify_dead".into(), json!({"valor": true}));
+        assert!(s.stage("notify_dead", json!(false)));
+        assert_eq!(s.draft.get("notify_dead"), Some(&json!(false)));
     }
 
     #[test]
@@ -2479,10 +2441,8 @@ mod tests {
         let mut state = ServerConfig::default();
         state.reconnected("servidor".into());
         let old = state.dictation_catalog.start();
-        state.dictation_catalog_target = Some("conversa-antiga".into());
         state.reconnected("servidor".into());
         assert!(!state.dictation_catalog.loading, "a resposta descartada não pode bloquear uma nova consulta");
-        assert!(state.dictation_catalog_target.is_none());
         let next = state.dictation_catalog.start();
         assert!(state.dictation_catalog.finish(next, Ok(json!({"models":[]}))));
         assert!(!state.dictation_catalog.finish(old, Ok(json!({"models":["antigo"]}))));

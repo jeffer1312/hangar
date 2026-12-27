@@ -1549,41 +1549,6 @@ pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     }))
 }
 
-// --- repasse da porta do Connect ---------------------------------------------------------------
-
-/// Rotas de grupo entre máquinas que o Python das portas dele (Connect) repassa a esta.
-pub fn forwarded_route(method: &axum::http::Method, path: &str) -> bool {
-    let groups = path.strip_prefix("/api/groups/").is_some_and(|rest| match rest.split_once('/') {
-        None => !rest.is_empty(),
-        Some((gid, tail)) => !gid.is_empty() && (tail == "ops" || tail == "unshared-check" || super::fed_notice::owns_tail(tail)),
-    });
-    let session = *method == axum::http::Method::GET && path.strip_prefix("/api/sessions/").and_then(|r| r.strip_suffix("/group")).is_some_and(|n| !n.is_empty() && !n.contains('/'));
-    groups || session
-}
-
-/// Pedido que o Python já autenticou como dono. Convidado nunca: recusa com código.
-pub async fn serve_forwarded(st: Arc<AppState>, peer: SocketAddr, mut req: Request, guest: bool) -> Response {
-    if guest { return reply(no(StatusCode::FORBIDDEN, "erro_fora_do_convite", "fora da sessao compartilhada", json!({}))); }
-    req.extensions_mut().insert(Bridged);
-    let (method, path) = (req.method().clone(), req.uri().path().to_owned());
-    let state = State(st);
-    let info = ConnectInfo(peer);
-    // O Python segura este pedido: o recado a sessão sem dono no Rust sai depois da rota, num prazo.
-    super::bridge::deferring(state.0.clone(), async move {
-        if path.starts_with("/api/sessions/") { return session_group(state, info, req).await; }
-        if path.rsplit_once('/').is_some_and(|(_, tail)| super::fed_notice::owns_tail(tail)) {
-            return super::fed_notice::serve_forwarded(state.0, peer, req).await;
-        }
-        match (method, path.ends_with("/ops"), path.ends_with("/unshared-check")) {
-            (axum::http::Method::POST, true, false) => ops(state, info, req).await,
-            (axum::http::Method::POST, false, true) => unshared_check(state, info, req).await,
-            (axum::http::Method::GET, false, false) => get_record(state, info, req).await,
-            (axum::http::Method::PUT, false, false) => put_record(state, info, req).await,
-            _ => reply(no(StatusCode::METHOD_NOT_ALLOWED, "erro_metodo_nao_permitido", "método não aceito nesta rota", json!({}))),
-        }
-    }).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1617,7 +1582,7 @@ mod tests {
         for (name, peers) in [("s0", ["s1", "lab::s3"]), ("s1", ["s0", "lab::s3"])] {
             dir.write_sidecar(name, &Sidecar { peers: peers.map(str::to_owned).to_vec(), gid: "g".into(), fed: fed.clone(), ..Sidecar::default() }).unwrap();
         }
-        let outbox = Outbox::open(root.join("groups"), Arc::new(Down)).unwrap();
+        let outbox = Outbox::open_with_ladder(root.join("groups"), Arc::new(Down), crate::groups::outbox::LADDER.to_vec()).unwrap();
         (dir, record, outbox)
     }
 

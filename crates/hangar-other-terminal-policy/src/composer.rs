@@ -49,7 +49,6 @@ const CODEX_PLACEHOLDER: &str = "Ask Codex to do anything";
 pub struct CapturedPane<'a> {
     pub text: &'a str,
     pub typed: Option<&'a str>,
-    pub styled: Option<&'a str>,
     pub editor: Option<&'a str>,
 }
 
@@ -64,7 +63,6 @@ pub fn agy_draft(screen: &str) -> Option<String> {
     let frame = CapturedPane {
         text: screen,
         typed: None,
-        styled: None,
         editor: None,
     };
     composer(Provider::Antigravity, frame).map(|composer| composer.content)
@@ -81,15 +79,7 @@ pub fn composer(provider: Provider, frame: CapturedPane<'_>) -> Option<Composer>
             placeholders: BTreeSet::new(),
         });
     }
-    let styled;
-    let text = if let Some(typed) = frame.typed {
-        typed
-    } else if let Some(value) = frame.styled {
-        styled = unstyle(value, false);
-        &styled
-    } else {
-        frame.text
-    };
+    let text = frame.typed.unwrap_or(frame.text);
     let mut lines: Vec<_> = text.lines().collect();
     while lines.last().is_some_and(|line| line.trim().is_empty()) {
         lines.pop();

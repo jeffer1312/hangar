@@ -7,6 +7,7 @@ import { OutboxRequestSheet, OutboxRequests, SessionOutboxRequests } from './Out
 import { openWhatsAppDraft, useWhatsAppTarget } from './target';
 import { useSessions } from '../../stores/sessions';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const mocks = vi.hoisted(() => ({ answer: vi.fn(), sendEdited: vi.fn(), status: vi.fn(), ok: vi.fn(), erro: vi.fn() }));
 
@@ -222,11 +223,7 @@ const recent = (extra: Partial<WhatsAppDraftRecent>): WhatsAppDraftRecent => ({
   from_me: false, sender: 'Carlos', at: '2026-11-24T14:02:00Z', text: '', kind: 'text', file_name: '', ...extra,
 });
 const field = () => container.querySelector<HTMLTextAreaElement>('textarea');
-// O React só vê a mudança pelo setter nativo do campo, não pela atribuição direta.
-const type = (value: string) => act(async () => {
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field()!, value);
-  field()!.dispatchEvent(new Event('input', { bubbles: true }));
-});
+const type = (value: string) => act(async () => setFieldValue(field()!, value));
 const openDraft = async (draftId: string, outboxEvent: WhatsAppOutboxEvent) => {
   await render([bucket('a')], { a: outboxEvent });
   await act(async () => { openWhatsAppDraft({ serverId: 'a', draftId }); });

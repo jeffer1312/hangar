@@ -8,7 +8,7 @@ import type { AgentModels, Server } from '@hangar/core';
 const read = vi.hoisted(() => vi.fn<(server: Server, waitMs?: number) => Promise<AgentModels | null>>());
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), getAgentModels: read }));
 
-import { useAgentModels, useAgentModelsStore } from './agentModels';
+import { ensureAgentModels, useAgentModels, useAgentModelsStore } from './agentModels';
 
 const server: Server = { id: 's1', label: 'casa', baseUrl: 'http://casa.test', token: 'fixture' };
 const whole: AgentModels = { agents: [], loading: [], failed: [] };
@@ -17,6 +17,15 @@ const Probe = ({ open }: { open: boolean }) => { useAgentModels(server, open); r
 
 beforeEach(() => { vi.useFakeTimers(); read.mockReset(); useAgentModelsStore.setState({ byServer: {} }); });
 afterEach(() => { vi.useRealTimers(); });
+
+it('tentar de novo relê sem esperar o prazo da última leitura', async () => {
+  read.mockResolvedValue({ ...whole, failed: [{ provider: 'codex', label: 'casa' }] });
+  await ensureAgentModels(server);
+  await ensureAgentModels(server);
+  expect(read).toHaveBeenCalledTimes(1);
+  await ensureAgentModels(server, true);
+  expect(read).toHaveBeenCalledTimes(2);
+});
 
 it('com conta ainda respondendo, relê enquanto o @ está aberto e para quando ele fecha ou a lista fica completa', async () => {
   read.mockResolvedValue(partial);

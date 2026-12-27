@@ -4144,6 +4144,7 @@ dependencies = [
  "dirs 6.0.0",
  "embed-resource",
  "eventsource-stream",
+ "fontconfig-parser",
  "futures",
  "gpui",
  "gpui-kit",
@@ -4233,9 +4234,9 @@ dependencies = [
 name = "hangar-workspace"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "hangar-api",
  "libc",
+ "memchr",
  "rayon",
  "regex",
  "ring",

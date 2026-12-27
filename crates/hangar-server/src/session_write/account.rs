@@ -224,7 +224,7 @@ pub async fn switch_route(State(st):State<Arc<AppState>>,ConnectInfo(peer):Conne
     }
     let destination=match asked {
         Some(Target::ConfigDir(dir))=>dir,
-        // A troca de provedor usa a mesma porta exclusiva do ciclo de vida (todos os 4 harnesses).
+        // A troca de provedor usa a mesma porta exclusiva do ciclo de vida (todos os harnesses que a transferência atende).
         Some(Target::Transfer)=>{
             let request=match serde_json::from_slice::<crate::runtime::claude_reopen::transfer::Request>(&bytes) {
                 Ok(request) if request.valid()=>request,
@@ -323,7 +323,7 @@ mod tests {
     fn without_a_claude_spec_the_refusal_is_the_python_one() {
         let code = |r: Option<(StatusCode, Value)>| r.map(|(s, b)| (s, b["detail"]["code"].clone()));
         assert_eq!(code(without_claude_spec(Ok(None))), Some((StatusCode::NOT_FOUND, json!("erro_sessao_inexistente"))));
-        for provider in ["pi", "omp", "kimi", "antigravity", "codex"] {
+        for provider in ["pi", "omp", "kimi", "antigravity", "codex", "opencode"] {
             assert_eq!(code(without_claude_spec(Ok(Some(provider)))), Some((StatusCode::CONFLICT, json!("erro_conta_so_claude"))), "{provider}");
         }
         assert_eq!(code(without_claude_spec(Err("erro_lista_indisponivel"))), Some((StatusCode::SERVICE_UNAVAILABLE, json!("erro_lista_indisponivel"))));

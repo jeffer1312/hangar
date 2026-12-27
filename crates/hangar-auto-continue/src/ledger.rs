@@ -165,7 +165,7 @@ impl Ledger {
     }
 
     /// Pode continuar? Não grava nada: quem continua de fato chama `record` depois de mandar o texto.
-    pub fn allow(&mut self, session: &str, _source: Source, key: &str, kind: StopKind, now: f64) -> Result<(), Cap> {
+    pub fn allow(&mut self, session: &str, key: &str, kind: StopKind, now: f64) -> Result<(), Cap> {
         let Some(entry) = self.doc.sessions.get(session) else { return Ok(()) };
         if entry.sent.iter().any(|sent| sent.key == key && now - sent.at < KEY_KEEP_S) {
             return Err(Cap::Once);
@@ -318,7 +318,7 @@ mod tests {
 
     /// Pergunta e, se pode, registra: o que o chamador faz a cada parada.
     fn try_continue(ledger: &mut Ledger, source: Source, key: &str, kind: StopKind, now: f64) -> Result<(), Cap> {
-        ledger.allow("s", source, key, kind, now)?;
+        ledger.allow("s", key, kind, now)?;
         ledger.record("s", source, key, kind, now);
         Ok(())
     }
@@ -328,10 +328,10 @@ mod tests {
         let (_home, mut ledger) = ledger();
         assert_eq!(try_continue(&mut ledger, Source::Transient, "line-1", StopKind::Network, 100.0), Ok(()));
         ledger.real_reply("s");
-        assert_eq!(ledger.allow("s", Source::Transient, "line-1", StopKind::Network, 200.0), Err(Cap::Once));
-        assert_eq!(ledger.allow("s", Source::Reboot, "line-1", StopKind::Other, 200.0), Err(Cap::Once));
-        assert_eq!(ledger.allow("s", Source::Transient, "line-2", StopKind::Network, 200.0), Ok(()));
-        assert_eq!(ledger.allow("other", Source::Transient, "line-1", StopKind::Network, 200.0), Ok(()));
+        assert_eq!(ledger.allow("s", "line-1", StopKind::Network, 200.0), Err(Cap::Once));
+        assert_eq!(ledger.allow("s", "line-1", StopKind::Other, 200.0), Err(Cap::Once));
+        assert_eq!(ledger.allow("s", "line-2", StopKind::Network, 200.0), Ok(()));
+        assert_eq!(ledger.allow("other", "line-1", StopKind::Network, 200.0), Ok(()));
     }
 
     #[test]
@@ -348,12 +348,12 @@ mod tests {
         let (_home, mut ledger) = ledger();
         try_continue(&mut ledger, Source::Transient, "a", StopKind::Network, 0.0).unwrap();
         try_continue(&mut ledger, Source::Transient, "b", StopKind::Network, 60.0).unwrap();
-        assert_eq!(ledger.allow("s", Source::Transient, "c", StopKind::Network, 120.0), Err(Cap::Chain));
+        assert_eq!(ledger.allow("s", "c", StopKind::Network, 120.0), Err(Cap::Chain));
         ledger.real_reply("s");
-        assert_eq!(ledger.allow("s", Source::Transient, "c", StopKind::Network, 120.0), Ok(()));
+        assert_eq!(ledger.allow("s", "c", StopKind::Network, 120.0), Ok(()));
         // Resposta de sessão sem registro não cria nada.
         ledger.real_reply("nobody");
-        assert_eq!(ledger.allow("nobody", Source::Transient, "a", StopKind::Network, 120.0), Ok(()));
+        assert_eq!(ledger.allow("nobody", "a", StopKind::Network, 120.0), Ok(()));
     }
 
     #[test]
@@ -361,7 +361,7 @@ mod tests {
         let (_home, mut ledger) = ledger();
         try_continue(&mut ledger, Source::Transient, "a", StopKind::Network, 0.0).unwrap();
         try_continue(&mut ledger, Source::Transient, "b", StopKind::Network, 100.0).unwrap();
-        assert_eq!(ledger.allow("s", Source::Transient, "c", StopKind::Network, 100.0 + CHAIN_RESET_S), Err(Cap::Chain));
+        assert_eq!(ledger.allow("s", "c", StopKind::Network, 100.0 + CHAIN_RESET_S), Err(Cap::Chain));
         let later = 100.0 + CHAIN_RESET_S + 1.0;
         assert_eq!(try_continue(&mut ledger, Source::Transient, "c", StopKind::Network, later), Ok(()));
         // A corrente nova tem lugar, mas a hora já tem três.
@@ -369,7 +369,7 @@ mod tests {
         let next_hour = later + HOURLY_WINDOW_S;
         assert_eq!(try_continue(&mut ledger, Source::Transient, "d", StopKind::Network, next_hour), Ok(()));
         assert_eq!(try_continue(&mut ledger, Source::Transient, "e", StopKind::Network, next_hour + 10.0), Ok(()));
-        assert_eq!(ledger.allow("s", Source::Transient, "f", StopKind::Network, next_hour + 20.0), Err(Cap::Chain));
+        assert_eq!(ledger.allow("s", "f", StopKind::Network, next_hour + 20.0), Err(Cap::Chain));
     }
 
     #[test]
@@ -381,20 +381,18 @@ mod tests {
         ledger.real_reply("s");
         try_continue(&mut ledger, Source::LimitSwitch, "c", StopKind::Other, 1200.0).unwrap();
         ledger.real_reply("s");
-        for source in [Source::Transient, Source::Reboot, Source::LimitSwitch, Source::LoginRetry, Source::OomButton] {
-            assert_eq!(ledger.allow("s", source, "d", StopKind::Network, 1800.0), Err(Cap::Hourly), "{source:?}");
-        }
-        assert_eq!(ledger.allow("s", Source::LoginRetry, "d", StopKind::Other, HOURLY_WINDOW_S + 1.0), Ok(()));
+        assert_eq!(ledger.allow("s", "d", StopKind::Network, 1800.0), Err(Cap::Hourly));
+        assert_eq!(ledger.allow("s", "d", StopKind::Other, HOURLY_WINDOW_S + 1.0), Ok(()));
     }
 
     #[test]
     fn a_server_5xx_continues_once_per_chain() {
         let (_home, mut ledger) = ledger();
         try_continue(&mut ledger, Source::Transient, "a", StopKind::Server5xx, 0.0).unwrap();
-        assert_eq!(ledger.allow("s", Source::Transient, "b", StopKind::Server5xx, 30.0), Err(Cap::Server5xx));
-        assert_eq!(ledger.allow("s", Source::Transient, "b", StopKind::Network, 30.0), Ok(()));
+        assert_eq!(ledger.allow("s", "b", StopKind::Server5xx, 30.0), Err(Cap::Server5xx));
+        assert_eq!(ledger.allow("s", "b", StopKind::Network, 30.0), Ok(()));
         ledger.real_reply("s");
-        assert_eq!(ledger.allow("s", Source::Transient, "c", StopKind::Server5xx, 60.0), Ok(()));
+        assert_eq!(ledger.allow("s", "c", StopKind::Server5xx, 60.0), Ok(()));
     }
 
     #[test]
@@ -407,18 +405,18 @@ mod tests {
         drop(ledger);
         assert!(file.exists());
         let mut ledger = Ledger::load(file.clone());
-        assert_eq!(ledger.allow("s", Source::Transient, "c", StopKind::Network, 20.0), Err(Cap::Chain));
-        assert_eq!(ledger.allow("s", Source::Transient, "a", StopKind::Network, 20.0), Err(Cap::Once));
+        assert_eq!(ledger.allow("s", "c", StopKind::Network, 20.0), Err(Cap::Chain));
+        assert_eq!(ledger.allow("s", "a", StopKind::Network, 20.0), Err(Cap::Once));
         ledger.real_reply("s");
         let mut ledger = Ledger::load(file.clone());
-        assert_eq!(ledger.allow("s", Source::Transient, "c", StopKind::Network, 20.0), Ok(()));
+        assert_eq!(ledger.allow("s", "c", StopKind::Network, 20.0), Ok(()));
         ledger.forget("s");
         let mut ledger = Ledger::load(file.clone());
-        assert_eq!(ledger.allow("s", Source::Transient, "a", StopKind::Network, 20.0), Ok(()));
+        assert_eq!(ledger.allow("s", "a", StopKind::Network, 20.0), Ok(()));
         // Arquivo estragado recomeça vazio em vez de travar.
         std::fs::write(&file, b"{nao e json").unwrap();
         let mut ledger = Ledger::load(file);
-        assert_eq!(ledger.allow("s", Source::Transient, "a", StopKind::Network, 20.0), Ok(()));
+        assert_eq!(ledger.allow("s", "a", StopKind::Network, 20.0), Ok(()));
     }
 
     #[test]
@@ -444,7 +442,7 @@ mod tests {
         let _ = ledger.take_problem();
         ledger.record("s", Source::Transient, "a", StopKind::Network, 0.0);
         assert_eq!(ledger.take_problem(), Some(SAVE_FAILED));
-        assert_eq!(ledger.allow("s", Source::Transient, "a", StopKind::Network, 10.0), Err(Cap::Once), "a memória segue valendo");
+        assert_eq!(ledger.allow("s", "a", StopKind::Network, 10.0), Err(Cap::Once), "a memória segue valendo");
     }
 
     #[test]
@@ -455,10 +453,10 @@ mod tests {
         ledger.record("old", Source::Transient, "a", StopKind::Network, 0.0);
         ledger.record("old", Source::Transient, "b", StopKind::Network, 10.0);
         ledger.rename("old", "new");
-        assert_eq!(ledger.allow("new", Source::Transient, "c", StopKind::Network, 20.0), Err(Cap::Chain));
-        assert_eq!(ledger.allow("old", Source::Transient, "c", StopKind::Network, 20.0), Ok(()));
+        assert_eq!(ledger.allow("new", "c", StopKind::Network, 20.0), Err(Cap::Chain));
+        assert_eq!(ledger.allow("old", "c", StopKind::Network, 20.0), Ok(()));
         let mut ledger = Ledger::load(file);
-        assert_eq!(ledger.allow("new", Source::Transient, "a", StopKind::Network, 20.0), Err(Cap::Once));
+        assert_eq!(ledger.allow("new", "a", StopKind::Network, 20.0), Err(Cap::Once));
     }
 
     #[test]
@@ -466,11 +464,11 @@ mod tests {
         let (_home, mut ledger) = ledger();
         try_continue(&mut ledger, Source::LoginRetry, "a", StopKind::Other, 0.0).unwrap();
         try_continue(&mut ledger, Source::LoginRetry, "b", StopKind::Other, 10.0).unwrap();
-        assert_eq!(ledger.allow("s", Source::LoginRetry, "c", StopKind::Other, 20.0), Err(Cap::Chain));
+        assert_eq!(ledger.allow("s", "c", StopKind::Other, 20.0), Err(Cap::Chain));
         ledger.person_wrote("s");
         assert_eq!(try_continue(&mut ledger, Source::LoginRetry, "c", StopKind::Other, 30.0), Ok(()));
         ledger.person_wrote("s");
-        assert_eq!(ledger.allow("s", Source::LoginRetry, "d", StopKind::Other, 40.0), Err(Cap::Hourly));
+        assert_eq!(ledger.allow("s", "d", StopKind::Other, 40.0), Err(Cap::Hourly));
     }
 
     #[test]
@@ -499,12 +497,12 @@ mod tests {
         let (_home, mut ledger) = ledger();
         try_continue(&mut ledger, Source::Transient, "a", StopKind::Network, 0.0).unwrap();
         try_continue(&mut ledger, Source::Transient, "b", StopKind::Network, 60.0).unwrap();
-        assert_eq!(ledger.allow("s", Source::Transient, "c", StopKind::Network, 120.0), Err(Cap::Chain));
+        assert_eq!(ledger.allow("s", "c", StopKind::Network, 120.0), Err(Cap::Chain));
         ledger.person_wrote("s");
         assert_eq!(try_continue(&mut ledger, Source::Transient, "c", StopKind::Network, 180.0), Ok(()));
         // Os outros tetos seguem: a hora já tem três.
         ledger.person_wrote("s");
-        assert_eq!(ledger.allow("s", Source::Transient, "d", StopKind::Network, 240.0), Err(Cap::Hourly));
+        assert_eq!(ledger.allow("s", "d", StopKind::Network, 240.0), Err(Cap::Hourly));
     }
 
     /// Logins recusados seguidos, cada um com sua linha, param na corrente.

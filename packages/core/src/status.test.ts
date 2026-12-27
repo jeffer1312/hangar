@@ -131,7 +131,7 @@ const BLOCKS = ['server', 'exits', 'update', 'machines', 'sessions', 'slow', 'ho
 
 const target = { id: 'b', label: 'Servidor B', baseUrl: 'https://b.test', token: 'token-b' };
 function stubSource(): EventSourceLike {
-  return { addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 };
+  return { addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 };
 }
 function setup(origin: string | null) {
   const create = vi.fn<ApiEnv['createEventSource']>(() => stubSource());
@@ -164,18 +164,6 @@ describe('retrato de status: contrato C1', () => {
     const snap = parseStatusEvent(JSON.stringify(MINIMAL));
     expect(snap).toEqual(MINIMAL);
     for (const block of BLOCKS) expect(snap?.[block], block).toBeUndefined();
-  });
-
-  it('o passo da ligação ao Connect (C3) casa com o tipo', () => {
-    const stages = [
-      { step: 'downloading_caddy', done_bytes: 12_582_912, total_bytes: 41_943_040 },
-      { step: 'tunnel_login' },
-      { step: 'failed', code: 'connect_download_failed', at: 'downloading_caddy' },
-    ];
-    for (const stage of stages) {
-      const raw = { ...MINIMAL, outside: { connect: { enabled: true, running: false, stage } } };
-      expect(snapshot(raw, '$'), stage.step).toEqual([]);
-    }
   });
 
   it('evento que não é retrato vira null', () => {

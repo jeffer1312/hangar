@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Executa o deploy real (scripts/deploy.sh) em clones descartáveis; serviços, builds e o hangar-server
-# são falsos. Cada cenário confere o commit final, o dist, os reinícios e que nada chama uv ou python3.
+# Executa o deploy real (scripts/deploy.sh) em clones descartáveis; serviços e o hangar-server são
+# falsos. Cada cenário confere o commit final, os reinícios e que nada chama npm, uv ou python3.
 #
 #   ./scripts/test-deploy.sh            # todos os cenários
 #   ./scripts/test-deploy.sh success    # só os dados
@@ -9,8 +9,8 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/deploy.sh"
 LOOKUP="$HERE/hangar-server-lookup"
-SCENARIOS=(success delayed boot_fail wrong_body nested_body same_pid flapping restart_fail rollback_fail build_fail
-  npm_ci_fail dirty front_fail self_update self_update_fail rollback_restart_fail)
+SCENARIOS=(success delayed boot_fail wrong_body nested_body same_pid flapping restart_fail rollback_fail
+  dirty self_update self_update_fail rollback_restart_fail)
 [ "$#" -gt 0 ] && SCENARIOS=("$@")
 
 FAILED=0
@@ -32,27 +32,16 @@ put() { printf '%s' "$2" > "$root/$1"; }
 has() { word=$1; shift; for arg; do [ "$arg" = "$word" ] && return 0; done; return 1; }
 case $name in
   sleep) exit 0 ;;
-  uv|python3) exit 97 ;;
+  npm|uv|python3) exit 97 ;;
   journalctl) echo 'Traceback: SyntaxError in rejected candidate' ;;
   hangar-server)
     [ "$1" = deploy-port ] && [ "$2" = --backend ] && [ "$3" = "$repo/backend" ] || exit 9
     echo 8766 ;;
-  npm)
-    if has build "$@"; then
-      mkdir -p "$repo/frontend/dist"
-      printf 'new dist' > "$repo/frontend/dist/index.html"
-      [ "$scenario" = build_fail ] && exit 1
-    elif has ci "$@" && [ "$scenario" = npm_ci_fail ] && [ "$candidate" = 1 ]; then
-      exit 1
-    fi ;;
   systemctl)
-    if has list-unit-files "$@"; then
-      [ "$scenario" = front_fail ] && exit 0 || exit 1
-    elif has show "$@"; then
+    if has show "$@"; then
       if [ "$scenario" = flapping ] && [ "$candidate" = 1 ]; then put pid $(( $(get pid) + 1 )); fi
       get pid; echo
     elif has is-active "$@"; then
-      if [ "$scenario" = front_fail ] && [ "$candidate" = 1 ] && has hangar-frontend.service "$@"; then exit 1; fi
       [ "$(get pid)" != 0 ] && exit 0 || exit 1
     elif has stop "$@"; then
       put pid 0
@@ -100,8 +89,8 @@ for SCENARIO in "${SCENARIOS[@]}"; do
     g init -b main
     g config user.name "Deploy test"
     g config user.email deploy@example.invalid
-    mkdir -p scripts backend frontend
-    printf 'frontend/dist*\nbackend/.env\n' > .gitignore
+    mkdir -p scripts backend
+    printf 'backend/.env\n' > .gitignore
     cp "$SCRIPT" scripts/deploy.sh
     cp "$LOOKUP" scripts/hangar-server-lookup
     printf old > revision
@@ -123,8 +112,6 @@ for SCENARIO in "${SCENARIOS[@]}"; do
     new="$(git rev-parse HEAD)"
     g push origin main
     g reset --keep "$old"
-    mkdir -p frontend/dist
-    printf 'old dist' > frontend/dist/index.html
     printf 'CP_PORT=8766\n' > backend/.env
     [ "$SCENARIO" = dirty ] && printf 'user edit' > revision
     printf 101 > "$root/pid"; printf 0 > "$root/restarts"; printf 0 > "$root/probes"
@@ -139,7 +126,7 @@ for SCENARIO in "${SCENARIOS[@]}"; do
     {
       echo "code=$code"; echo "head_new=$([ "$head" = "$new" ] && echo 1 || echo 0)"
       echo "head_old=$([ "$head" = "$old" ] && echo 1 || echo 0)"; echo "restarts=$restarts"
-      echo "dist=$(cat frontend/dist/index.html)"; echo "branch=$(git branch --show-current)"
+      echo "branch=$(git branch --show-current)"
       echo "revision=$(cat revision)"; echo "pid=$(cat "$root/pid")"
       echo "clean=$([ -z "$(git status --porcelain --untracked-files=no)" ] && echo 1 || echo 0)"
       echo "self=$([ -e candidate-script-executed ] && echo 1 || echo 0)"
@@ -153,7 +140,6 @@ for SCENARIO in "${SCENARIOS[@]}"; do
     success|delayed|self_update)
       [ "$(fact code)" = 0 ] || fail "saiu $(fact code): $out"
       [ "$(fact head_new)" = 1 ] || fail "não ficou no commit novo"
-      [ "$(fact dist)" = "new dist" ] || fail "dist: $(fact dist)"
       [ "$(fact restarts)" = 1 ] || fail "reinícios: $(fact restarts)" ;;
     dirty)
       [ "$(fact code)" != 0 ] || fail "devia recusar"
@@ -164,22 +150,17 @@ for SCENARIO in "${SCENARIOS[@]}"; do
       [ "$(fact code)" != 0 ] || fail "devia falhar: $out"
       [ "$(fact head_old)" = 1 ] || fail "não voltou ao commit antigo: $out"
       [ "$(fact branch)" = main ] || fail "branch: $(fact branch)"
-      [ "$(fact dist)" = "old dist" ] || fail "dist não voltou: $(fact dist)"
-      case $SCENARIO in build_fail|npm_ci_fail) want=0 ;; *) want=2 ;; esac
-      [ "$(fact restarts)" = "$want" ] || fail "reinícios $(fact restarts), esperado $want"
+      [ "$(fact restarts)" = 2 ] || fail "reinícios $(fact restarts), esperado 2"
       printf '%s' "$out" | grep -qi rollback || fail "sem rollback na saída"
-      printf '%s\n' "$calls" | grep -q '^npm ci' || fail "o front não foi reinstalado na volta"
       case $SCENARIO in rollback_fail|rollback_restart_fail)
         printf '%s' "$out" | grep -q CRITICO || fail "sem CRITICO"
         [ "$(fact pid)" = 0 ] || fail "serviço não parou" ;;
       esac
-      case $SCENARIO in build_fail|npm_ci_fail) ;; *)
-        printf '%s\n' "$calls" | grep -q '^journalctl' || fail "journal não capturado" ;;
-      esac ;;
+      printf '%s\n' "$calls" | grep -q '^journalctl' || fail "journal não capturado" ;;
   esac
   [ "$SCENARIO" = dirty ] || [ "$(fact clean)" = 1 ] || fail "árvore suja no fim"
   [ "$(fact self)" = 0 ] || fail "rodou o deploy.sh candidato"
-  if printf '%s\n' "$calls" | grep -Eq '^(uv|python3) '; then fail "chamou uv ou python3: $calls"; fi
+  if printf '%s\n' "$calls" | grep -Eq '^(npm|uv|python3) '; then fail "chamou npm, uv ou python3: $calls"; fi
   case $SCENARIO in dirty) ;; *)
     printf '%s\n' "$calls" | grep -q "^hangar-server deploy-port --backend $root/repo/backend\$" || fail "porta não veio do hangar-server" ;;
   esac

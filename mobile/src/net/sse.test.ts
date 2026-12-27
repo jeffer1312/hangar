@@ -1,5 +1,5 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { configureApi, configureDiag, openEventStream } from '@hangar/core';
+import { configureApi, configureDiag, openEventStreamForServer } from '@hangar/core';
 import { openingChat } from './chatOpen';
 
 let ultimo: {
@@ -55,7 +55,7 @@ test('reutiliza o ID do core na conexão e nos eventos sem gerar outro', () => {
   configureDiag({ registrar, novoReq });
   configureApi({ getBaseUrl: () => 'https://correlation.test', getToken: () => 'token-privado',
     origin: null, onUnauthorized() {}, createEventSource });
-  const es = openEventStream('sess', 'thread:42');
+  const es = openEventStreamForServer({ id: 's', label: 'S', baseUrl: 'https://correlation.test', token: 'token-privado' }, 'sess', undefined, 'thread:42');
   const url = new URL(ultimo!.url);
   expect(novoReq).toHaveBeenCalledTimes(1);
   expect(url.searchParams.get('diag_req')).toBe('core-mobile-1');
@@ -151,6 +151,12 @@ test('repassa data e lastEventId ao listener e não manda timeout de teto', () =
   mock.listeners.message[0]({ data: '{"a":1}', lastEventId: 'x:1' });
   expect(got[0]).toEqual({ data: '{"a":1}', lastEventId: 'x:1' });
   expect(mock.opts.timeout).toBeUndefined();
+});
+
+test('conecta sem a espera que a lib põe por padrão antes de cada conexão', () => {
+  const es = createEventSource('http://x/api/sessions/a/events?token=t', { withCredentials: false });
+  expect(ultimo!.opts.timeoutBeforeConnection).toBe(0);
+  es.close();
 });
 
 test.each(['plugin_ui', 'plugin_ui_delta'])('evento %s normaliza payload e rearma o watchdog', (type) => {

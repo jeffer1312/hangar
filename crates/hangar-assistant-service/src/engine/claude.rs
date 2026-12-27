@@ -1,0 +1,63 @@
+//! O que o `claude -p` da rodada escreve em `stream-json`; o fim dele quem lê é o servidor (`Host::claude_outcome`).
+use hangar_api::assistant::RoundCall;
+use serde_json::Value;
+
+/// Nome do servidor no `--mcp-config`: as ferramentas chegam ao modelo como `mcp__assistant__<nome>`.
+const MCP_PREFIX: &str = "mcp__assistant__";
+
+/// O `total_cost_usd` da linha final do `claude -p`.
+pub(super) fn result_cost(line: &str) -> Option<f64> {
+    if !line.starts_with("{\"type\":\"result\"") {
+        return None;
+    }
+    serde_json::from_str::<Value>(line).ok()?["total_cost_usd"].as_f64()
+}
+
+/// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram; com o `id` do
+/// `tool_use`, que o resultado cita.
+pub(super) fn tool_calls(line: &str) -> Vec<(String, RoundCall)> {
+    if !line.starts_with("{\"type\":\"assistant\"") {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "tool_use")
+        .filter_map(|block| {
+            let name = block["name"].as_str()?;
+            let id = block["id"].as_str().unwrap_or_default().to_owned();
+            Some((id, super::started_call(name.strip_prefix(MCP_PREFIX).unwrap_or(name), block["input"].clone())))
+        })
+        .collect()
+}
+
+/// O `tool_use_id` de cada resultado e, no que voltou com erro (`is_error`), o código que abre o texto dele
+/// (`código: frase`, como o MCP do Assistente responde), sem ler o resto.
+pub(super) fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
+    if !line.starts_with("{\"type\":\"user\"") {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    value["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            let id = block["tool_use_id"].as_str()?.to_owned();
+            Some((id, (block["is_error"] == true).then(|| error_code(&block["content"]))))
+        })
+        .collect()
+}
+
+/// O código do texto do erro, em texto ou nos blocos dele.
+fn error_code(content: &Value) -> String {
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        Value::Array(blocks) => blocks.iter().find_map(|block| block["text"].as_str()).unwrap_or_default(),
+        _ => "",
+    };
+    super::error_code(text)
+}

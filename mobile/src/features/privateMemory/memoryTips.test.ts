@@ -8,15 +8,15 @@ const places = (team_supported: boolean) => ({ team_supported }) as MemoryPlaces
 
 it('começa por Notas, passa pela tela empilhada e só cita peça que existe neste servidor', () => {
   const all = memoryTipIds({ config: config(true), places: places(true), canSync: true });
-  expect(all).toEqual(['memory-team', 'memory-semantic', 'memory-first-prompt', 'memory-sync']);
+  expect(all).toEqual(['memory-team', 'memory-semantic', 'memory-first-prompt', 'memory-habits', 'memory-sync']);
   expect(all.every((id) => MOBILE_TIPS.some((tip) => tip.id === id))).toBe(true);
-  expect(memoryTipIds({ config: config(false), places: places(false), canSync: false })).toEqual(['memory-semantic']);
+  expect(memoryTipIds({ config: config(false), places: places(false), canSync: false })).toEqual(['memory-semantic', 'memory-habits']);
   expect(memoryTipIds({ config: null, places: null, canSync: false })).toEqual([]);
 });
 
 it('troca de aba, empilha a tela da dica e volta dela para a aba', () => {
   const router = { push: vi.fn(), navigate: vi.fn(), dismissTo: vi.fn() };
-  const page = memoryTipPage(['memory-team', 'memory-semantic', 'memory-first-prompt', 'memory-sync'], router);
+  const page = memoryTipPage(['memory-team', 'memory-semantic', 'memory-first-prompt', 'memory-habits', 'memory-sync'], router);
   page.open('memory-team', MEMORY_ROUTES.notes);
   expect(router.navigate).not.toHaveBeenCalled();
   page.open('memory-semantic', MEMORY_ROUTES.notes);

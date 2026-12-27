@@ -23,7 +23,7 @@
 # a segunda faixa: ela espera a primeira terminar, com os mesmos passos.
 #
 # Rust no rápido: só confere se o workspace compila (`cargo check`) e roda os testes dos crates
-# mudados e dos que dependem deles, menos o hangar-server, cujos testes ficam no CI e no --completo. Antes de conferir, e antes do build de
+# mudados e dos que dependem deles, menos o hangar-server e o hangar-runtime, cujos testes ficam no CI e no --completo. Antes de conferir, e antes do build de
 # Rust do --completo, espera a memória disponível (HANGAR_VERIFY_CHECK_GB e HANGAR_VERIFY_BUILD_GB)
 # por até HANGAR_VERIFY_WAIT segundos (padrão 300) e, sem ela, falha dizendo quanto falta.
 #
@@ -103,7 +103,7 @@ base_padrao() {
 # Imprime "linux: p1 p2" e "windows: p1" a partir da lista de arquivos no stdin.
 classificar() {
     local f lin=() win=()
-    local rust=0 omp=0 front=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
+    local rust=0 omp=0 core=0 mobile=0 nativo=0 wrap=0 pi=0 winback=0 winwrap=0
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in
@@ -113,10 +113,10 @@ classificar() {
             plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/tests/*|scripts/test-omp-extensions.mjs|.node-version|package.json|package-lock.json) omp=1 ;;
         esac
         case "$f" in
-            packages/*|frontend/*|messages/*|project.inlang/*|package.json|package-lock.json) front=1 ;;
+            packages/*|messages/*|project.inlang/*|package.json|package-lock.json) core=1 ;;
         esac
         case "$f" in
-            # Só mudança no próprio app: core e mensagens passam pelo front aqui e pelo app no portão do PR.
+            # Só mudança no próprio app: core e mensagens passam pelo passo do core aqui e pelo app no portão do PR.
             mobile/*) mobile=1 ;;
         esac
         case "$f" in
@@ -129,10 +129,8 @@ classificar() {
             scripts/verificar-local|scripts/test-verificar-local.sh|scripts/podar-target|scripts/test-podar-target.sh|\
             scripts/memory-scope|scripts/test_memory_scope.py|scripts/deploy.sh|scripts/test-deploy.sh|\
             scripts/test-claude-conta.sh|scripts/services-launchd.sh|scripts/test-services-launchd.sh|\
+            scripts/install-libmpv.sh|scripts/test-install-libmpv.sh|\
             scripts/hooks/*) wrap=1 ;;
-        esac
-        case "$f" in
-            scripts/*statusline*) status=1 ;;
         esac
         case "$f" in
             scripts/pi/*|scripts/test-pi-hangar-state.mjs) pi=1 ;;
@@ -146,11 +144,10 @@ classificar() {
     done
     (( rust )) && lin+=(rust) && win+=(rust)
     (( omp )) && lin+=(omp)
-    (( front )) && lin+=(front)
+    (( core )) && lin+=(core)
     (( mobile )) && lin+=(mobile)
     (( nativo )) && lin+=(nativo)
     (( wrap )) && lin+=(shell)
-    (( status )) && lin+=(statusline) && win+=(statusline)
     (( pi )) && lin+=(pi)
     (( winback && ! rust )) && win+=(runtime)
     (( winwrap )) && win+=(wrappers)
@@ -158,20 +155,20 @@ classificar() {
     echo "windows: ${win[*]}"
 }
 
-TODOS_LINUX="rust omp front mobile nativo shell statusline pi"
-TODOS_WINDOWS="rust statusline wrappers"
-RAPIDOS="rust_rapido front_rapido mobile_rapido"
+TODOS_LINUX="rust omp core mobile nativo shell pi"
+TODOS_WINDOWS="rust wrappers"
+RAPIDOS="rust_rapido core_rapido mobile_rapido"
 
 # O plano padrão: só o ligado aos arquivos mudados (cada passo `*_rapido` lê a
 # lista); a bateria inteira é do CI e do `--completo`. Windows só com arquivo de Windows no diff.
 classificar_rapido() {
     local f lin=() win=()
-    local rust=0 omp=0 front=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
+    local rust=0 omp=0 core=0 mobile=0 nativo=0 wrap=0 pi=0 winback=0 winwrap=0
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in crates/*|skills/orquestrar/*) rust=1 ;; esac
         case "$f" in plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/tests/*|scripts/test-omp-extensions.mjs) omp=1 ;; esac
-        case "$f" in packages/*|frontend/*|messages/*|project.inlang/*|package.json|package-lock.json) front=1 ;; esac
+        case "$f" in packages/*|messages/*|project.inlang/*|package.json|package-lock.json) core=1 ;; esac
         case "$f" in mobile/*) mobile=1 ;; esac
         case "$f" in desktop-native/*|crates/hangar-api/*|crates/hangar-workspace/*|crates/Cargo.toml|messages/*) nativo=1 ;; esac
         case "$f" in
@@ -181,9 +178,9 @@ classificar_rapido() {
             scripts/verificar-local|scripts/test-verificar-local.sh|scripts/podar-target|scripts/test-podar-target.sh|\
             scripts/memory-scope|scripts/test_memory_scope.py|scripts/deploy.sh|scripts/test-deploy.sh|\
             scripts/test-claude-conta.sh|scripts/services-launchd.sh|scripts/test-services-launchd.sh|\
+            scripts/install-libmpv.sh|scripts/test-install-libmpv.sh|\
             scripts/hooks/*) wrap=1 ;;
         esac
-        case "$f" in scripts/*statusline*) status=1 ;; esac
         case "$f" in scripts/pi/*|scripts/test-pi-hangar-state.mjs) pi=1 ;; esac
         case "$f" in *.ps1|crates/hangar-core/src/fs.rs) winback=1 ;; esac
         case "$f" in
@@ -192,11 +189,10 @@ classificar_rapido() {
     done
     (( rust )) && lin+=(rust_rapido)
     (( omp )) && lin+=(omp)
-    (( front )) && lin+=(front_rapido)
+    (( core )) && lin+=(core_rapido)
     (( mobile )) && lin+=(mobile_rapido)
     (( nativo )) && lin+=(nativo)
     (( wrap )) && lin+=(shell)
-    (( status )) && lin+=(statusline) && win+=(statusline)
     (( pi )) && lin+=(pi)
     (( winback )) && win+=(runtime)
     (( winwrap )) && win+=(wrappers)
@@ -234,10 +230,10 @@ passo_preparo() {
     (( PROCESSOS > CARGO_BUILD_JOBS )) && export CARGO_BUILD_JOBS="$PROCESSOS"
     # Rede e disco correm ao lado da compilação.
     local web=0 mobile=0
-    [[ "$plano" == *" front "* || "$plano" == *" front_rapido "* ]] && web=1
+    [[ "$plano" == *" core "* || "$plano" == *" core_rapido "* ]] && web=1
     [[ "$plano" == *" mobile "* || "$plano" == *" mobile_rapido "* ]] && web=1 && mobile=1
     if (( web )); then
-        { npm_ci_se_mudou package-lock.json npm ci --workspace=@hangar/core --workspace=frontend && \
+        { npm_ci_se_mudou package-lock.json npm ci --workspace=@hangar/core && \
             { (( ! mobile )) || npm_ci_se_mudou mobile/package-lock.json npm ci --prefix mobile; }; } &
         pids+=($!)
     fi
@@ -294,14 +290,12 @@ npm_ci_se_mudou() {   # $1 = lockfile, $2.. = comando
     fi
 }
 
-passo_front() {
-    # Os vitest.config limitam a 2 forks para várias sessões não encherem a RAM ao mesmo tempo; aqui
+passo_core() {
+    # O vitest.config limita a 2 forks para várias sessões não encherem a RAM ao mesmo tempo; aqui
     # a verificação roda sozinha na fila e pode usar os processos configurados.
     local vitest=()
     (( PROCESSOS > 2 )) && vitest=(-- --maxWorkers="$PROCESSOS")
-    npm run check -w @hangar/core && npm run check -w frontend && \
-        npm run test -w @hangar/core "${vitest[@]}" && npm run test -w frontend "${vitest[@]}" && \
-        npm run build -w frontend
+    npm run check -w @hangar/core && npm run test -w @hangar/core "${vitest[@]}"
 }
 
 passo_mobile() {
@@ -323,15 +317,11 @@ passo_shell() {
     [[ "$SO" == linux ]] && { bash scripts/test-deploy.sh || return 1; }
     [[ ! -f scripts/test-claude-conta.sh ]] || bash scripts/test-claude-conta.sh || return 1
     [[ ! -f scripts/test-services-launchd.sh ]] || bash scripts/test-services-launchd.sh || return 1
+    [[ ! -f scripts/test-install-libmpv.sh ]] || bash scripts/test-install-libmpv.sh || return 1
     # Fora do Windows a mesma prova dos wrappers do PowerShell, quando há pwsh (sem a busca e o perfil).
     if [[ "$SO" == linux ]] && command -v pwsh >/dev/null 2>&1; then
         pwsh -NoProfile -NonInteractive -File scripts/test-windows-wrappers.ps1 || return 1
     fi
-    return 0
-}
-passo_statusline() {
-    node --test scripts/test-configure-statusline.cjs || return 1
-    [[ "$SO" == linux ]] && { bash scripts/test-statusline.sh || return 1; }
     return 0
 }
 passo_pi() { node scripts/test-pi-hangar-state.mjs; }
@@ -345,7 +335,7 @@ passo_wrappers() {
 }
 
 # ── passos rápidos: só o ligado aos arquivos mudados (ARQUIVOS, um por linha); o resto é do CI ──
-# Chamam vitest/tsc direto, fora do flock global dos scripts npm: a fila daquele é a das suítes
+# Chamam vitest/tsrs direto, fora do flock global dos scripts npm: a fila daquele é a das suítes
 # inteiras de todas as sessões, e o rápido roda poucos arquivos.
 mudados() { grep -E "$1" <<< "$ARQUIVOS" || true; }
 
@@ -362,8 +352,8 @@ passo_rust_rapido() {
     # bibliotecas em modo de teste (`--profile test`), depois o resto, com o mesmo grafo de features.
     (cd crates && cargo check --locked --workspace --lib --profile test && \
         cargo check --locked --workspace --all-targets) || return 1
-    # Os testes do hangar-server, com os dois rustc grandes dele, são do CI e do --completo.
-    for p in "${pacotes[@]}"; do [[ "$p" == hangar-server ]] || args+=(-p "$p"); done
+    # Os testes do hangar-server e do hangar-runtime, com os rustc grandes deles, são do CI e do --completo.
+    for p in "${pacotes[@]}"; do [[ "$p" == hangar-server || "$p" == hangar-runtime ]] || args+=(-p "$p"); done
     (( ${#args[@]} )) || return 0
     (cd crates && cargo test --locked --no-fail-fast "${args[@]}")
 }
@@ -396,51 +386,23 @@ wait_for_memory() {   # $1 = GB
     done
 }
 
-# Tipos só com .ts/.svelte ou mensagens no diff (chave removida quebra o m.<chave>()); testes, os
-# que importam o que mudou.
-passo_front_rapido() {
-    local web f rel=() tipos=0 msgs=0
-    web="$(mudados '^(frontend|packages/core)/')"
-    [[ -n "$(mudados '^(messages|project\.inlang)/')" ]] && msgs=1
-    grep -qE '\.(ts|svelte)$' <<< "$web" && tipos=1
-    npm run i18n:compile -w frontend > /dev/null || return 1
-    # Dependência ou configuração mudou: não há "relacionado", vale tudo (menos o build, que é do CI).
-    if [[ -n "$(mudados '^(package(-lock)?\.json|(frontend|packages/core)/(package\.json|tsconfig[^/]*\.json|vite[^/]*\.ts|vitest[^/]*\.ts|svelte\.config\.js))$')" ]]; then
-        (cd packages/core && npx tsc --noEmit -p tsconfig.json && npx vitest run) || return 1
-        (cd frontend && npx svelte-check --tsconfig ./tsconfig.app.json --threshold error && npx vitest run)
+# Tipos só com .ts ou mensagens no diff (chave removida quebra o m.<chave>()); testes, os que
+# importam o que mudou.
+passo_core_rapido() {
+    local core f rel=() tipos=0
+    core="$(mudados '^packages/core/')"
+    grep -qE '\.ts$' <<< "$core" && tipos=1
+    npm run i18n:compile -w @hangar/core > /dev/null || return 1
+    # Dependência ou configuração mudou: não há "relacionado", vale tudo.
+    if [[ -n "$(mudados '^(package(-lock)?\.json|packages/core/(package\.json|tsconfig[^/]*\.json|vitest[^/]*\.ts))$')" ]]; then
+        (cd packages/core && npx tsrs --noEmit -p tsconfig.json && npx vitest run)
         return
     fi
-    if (( tipos || msgs )); then
-        (cd packages/core && npx tsc --noEmit -p tsconfig.json) || return 1
-        (cd frontend && npx svelte-check --tsconfig ./tsconfig.app.json --threshold error) || return 1
-    fi
-    while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && rel+=("$PWD/$f"); done <<< "$web"
-    (( msgs )) && rel+=("$PWD/frontend/src/lib/i18nGuard.test.ts")
-    # Diff só com arquivo apagado do core deixa `rel` vazio e ainda escolhe testes do front abaixo.
-    if (( ${#rel[@]} )); then
-        (cd packages/core && npx vitest related --run --passWithNoTests "${rel[@]}") || return 1
-    fi
-    # O core é reexportado inteiro pelo index: "relacionado" a um arquivo dele é quase todo teste do
-    # front (mais de 40 min). Do front entram os arquivos que importam um nome que o diff do core
-    # mudou (direto ou por quem o usa dentro do core), e o vitest acha os testes deles.
-    local front=() core=() base_arg=() sel
-    for f in "${rel[@]}"; do [[ "$f" == "$PWD"/frontend/* ]] && front+=("$f"); done
-    # Do diff, apagados inclusive (o seletor os trata como "todo o front"); fora de src/ não se
-    # sabe o que muda, e o índice vale por todo o front.
-    while IFS= read -r f; do
-        case "$f" in
-            packages/core/src/*) core+=("$PWD/$f") ;;
-            packages/core/*) core+=("$PWD/packages/core/src/index.ts") ;;
-        esac
-    done <<< "$web"
-    [[ -n "${HANGAR_VERIFICAR_BASE:-}" ]] && base_arg=(--base "$HANGAR_VERIFICAR_BASE")
-    if (( ${#core[@]} )); then
-        sel="$(node scripts/core-front-tests.mjs "${base_arg[@]}" "${core[@]}")" || return 1
-        [[ -n "$sel" ]] && mapfile -t -O "${#front[@]}" front <<< "$sel"
-        echo "core mudou: $(grep -c . <<< "$sel") arquivos do front usam o que mudou"
-    fi
-    (( ${#front[@]} )) || return 0
-    (cd frontend && npx vitest related --run --passWithNoTests "${front[@]}")
+    while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && rel+=("$PWD/$f"); done <<< "$core"
+    [[ -n "$(mudados '^(messages|project\.inlang)/')" ]] && tipos=1 && rel+=("$PWD/packages/core/src/i18nGuard.test.ts")
+    if (( tipos )); then (cd packages/core && npx tsrs --noEmit -p tsconfig.json) || return 1; fi
+    (( ${#rel[@]} )) || return 0
+    (cd packages/core && npx vitest related --run --passWithNoTests "${rel[@]}")
 }
 
 passo_mobile_rapido() {
@@ -450,10 +412,10 @@ passo_mobile_rapido() {
     npm run i18n:compile --prefix mobile > /dev/null || return 1
     # Dependência ou configuração do app mudou: não há "relacionado", vale tudo.
     if [[ -n "$(mudados '^mobile/(package(-lock)?\.json|tsconfig[^/]*\.json|vitest[^/]*\.ts|babel\.config\.js|metro\.config\.js|app\.json|eas\.json|plugins/.*)$')" ]]; then
-        (cd mobile && npx tsc --noEmit && npx vitest run)
+        (cd mobile && npx tsrs --noEmit && npx vitest run)
         return
     fi
-    if grep -qE '\.(ts|tsx)$' <<< "$app"; then (cd mobile && npx tsc --noEmit) || return 1; fi
+    if grep -qE '\.(ts|tsx)$' <<< "$app"; then (cd mobile && npx tsrs --noEmit) || return 1; fi
     while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && rel+=("$PWD/$f"); done <<< "$app"
     (( ${#rel[@]} )) || return 0
     (cd mobile && npx vitest related --run --passWithNoTests "${rel[@]}")

@@ -133,7 +133,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `wscript.exe` que roda esse `.vbs` (consulta ou parada que falha é erro) e só então o programa: o laço vivo religaria a versão antiga ou
   o programa removido. O `.vbs` novo só chega à máquina quando o programa é instalado, religado ou
   atualizado. [Medição](#programa-gerenciado-religa-pelo-laço-do-vbs-23112026).
-- **O reinício do backend só vale com a porta aberta, e a porta do front pode ser do servidor.**
+- **O reinício do backend só vale com a porta aberta, e a porta do front é do servidor.**
   `Start-HangarTask` repete o `Start-ScheduledTask` até 3 vezes enquanto a tarefa parar sem abrir a
   porta, e falha com erro se nenhuma tentativa ficar de pé; `LastRunTime` não prova a subida. Tarefa
   rodando sem porta é subida lenta: segue para a espera de quem pediu o reinício. Cada tentativa
@@ -144,10 +144,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dentro de `try`/`finally` aborta o script e sai 0. A parada (`Stop-HangarCandidate`) tolera o
   processo que saiu sozinho entre a leitura e o `Stop-Process` (o `hangar-server` sai com o Python);
   identidade divergente aborta sempre.
-  O front não passa por ele, e erro dele em `Restart-HangarTasks` vira aviso: front parado
-  não desfaz uma versão boa. Na
-  máquina migrada, porta do front com o `hangar-server` é tela servida, nunca conflito:
-  `hangar-frontend` sai sem subir. A migração segue com o início direto. Medição em
+  O `Restart-HangarTasks` não sobe mais a tarefa
+  `hangar-frontend`: só para o processo dela, para soltar a porta, que o `hangar-server` abre. O terceiro argumento, a
+  porta do front, continua aceito e ignorado, porque o servidor antigo o manda. A migração segue com o início direto. Medição em
   [Reinício sem início e porta do front](#reinício-sem-início-e-porta-do-front-05112026).
 - **O lançador abre o log do backend (`launch backend --log <arquivo>`), nunca pelo `>` do cmd.**
   O `>` abre sem escrita compartilhada, e qualquer neto que sobreviva ao backend com a cópia
@@ -157,8 +156,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   em acréscimo com escrita compartilhada e o entrega como saída do `hangar-server`; preso mesmo
   assim, a saída vai para o primeiro `.N` que abrir. As linhas do lançador saem pelo mesmo handle,
   só antes de abrir o servidor e depois que ele sai. Versão que ainda sobe pelo Python abre o log
-  no `app.main --log`, como antes. O front segue no `cmd`. Evidência em [Log do backend preso por neto](#log-do-backend-preso-por-neto-20102026).
-- **Tarefa do backend/front nasce com `-Priority 4` (normal).** O padrão do Agendador é 7
+  no `app.main --log`, como antes. Evidência em [Log do backend preso por neto](#log-do-backend-preso-por-neto-20102026).
+- **Tarefa do backend nasce com `-Priority 4` (normal).** O padrão do Agendador é 7
   (abaixo do normal) e passa para os filhos: backend e sessões perdiam a CPU para qualquer
   programa, passavam dos 3 s da vigia e eram derrubados.
 - **Conta da tarefa é `MAQUINA\usuario` (`WindowsIdentity.GetCurrent().Name`), nunca
@@ -288,6 +287,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de diretório nem junção existente** (os error 5). A ponte de skills tira o antigo por `remove_dir`
   (o destino fica) e a falha de uma skill conta e vai ao aviso sem parar as outras. Medição em
   [Ponte de skills: troca de atalho negada](#ponte-de-skills-troca-de-atalho-negada-01122026).
+- **O pid do Codex instalado pelo npm é o do `cmd.exe`, e a linha de comando dele chega num argumento só.** Quem confere
+  o app-server procura `app-server --listen <endereço>` dentro desse argumento, e quem encerra mata a árvore. Medição em
+  [Codex do npm com terminal](#codex-do-npm-com-terminal-no-windows-26122026).
+
+## Codex do npm com terminal no Windows (26/12/2026)
+
+A conversa abria e toda mensagem voltava 503 `codex_app_pid`. Medido na DELPHI-02 (servidor 0.1.0.17159 e 0.1.0.17266): o
+`app_pid` do arquivo da sessão era o do `cmd.exe`, com `node.exe` e `codex.exe` abaixo dele. O Rust abre um `.cmd` como
+`cmd.exe /e:ON /v:OFF /d /c ""…\codex.cmd" app-server --listen ws://… "`; pelas aspas, o `CommandLineToArgvW` devolve o
+caminho e os argumentos juntos, e a comparação palavra por palavra não achava `app-server`.
+
+Só o `cmd.exe` ganha a leitura por dentro do argumento, e com a sequência inteira: a TUI usa `--remote` com o mesmo
+endereço e não pode passar por app-server. Reconhecido o pid, o `codex-close` sem servidor passaria a matar só o `cmd.exe`;
+por isso ele encerra a árvore, como o servidor já fazia.
+
+A porta interna do Codex do npm ainda pode aparecer na lista de portas da sessão: a exclusão é por esse mesmo pid. Isso saiu
+da leitura do código, não de uma medição.
 
 ## Programa em `127.0.0.1` por cima da porta pública (25/11/2026)
 

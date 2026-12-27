@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +62,18 @@ describe('paridade nativa entre os locks', () => {
     const result = verify(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('expo-modules-core: raiz=ausente, mobile=57.0.16');
+  });
+
+  it.each([
+    ['dispensa o pacote opcional feito para outra libc', ['outra-libc'], 0],
+    ['cobra o pacote opcional que serve a qualquer libc', undefined, 1],
+  ])('%s', (_, libc, status) => {
+    const root = fixture();
+    const lock = join(root, 'mobile/package-lock.json');
+    const packages = JSON.parse(readFileSync(lock, 'utf8')).packages;
+    packages['node_modules/binario'] = { version: '1.0.0', optional: true, os: [process.platform], cpu: [process.arch], libc };
+    writeFileSync(lock, JSON.stringify({ packages }));
+    expect(verify(root).status).toBe(status);
   });
 
   it('recusa cobertura incompleta com apenas parte dos pacotes instalada', () => {

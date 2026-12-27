@@ -8,7 +8,7 @@ mod query;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -20,7 +20,7 @@ use hangar_dream::secrets::scrub;
 
 use crate::Error;
 
-pub use hit::{EvidenceStatus, Origin, Relation, SearchHit};
+pub use hit::{EvidenceStatus, Origin, SearchHit};
 pub use okf::relative_link;
 
 pub const REVIEW_SOURCES: usize = 128;
@@ -278,6 +278,7 @@ pub struct LocalSearch {
 /// Tamanho e mtime de dois arquivos, de [Store::status_stamp] ou [Store::notes_stamp].
 pub type Stamp = (Option<(u64, u128)>, Option<(u64, u128)>);
 
+#[derive(Clone)]
 pub struct Store {
     pub(crate) root: PathBuf,
     project: Option<String>,
@@ -876,7 +877,7 @@ impl Store {
 
     /// A criação exige revisão zero. Uma revisão obsoleta retorna [Error::Conflict].
     pub fn save(&self, draft: Draft) -> Result<Note, Error> {
-        self.write(draft, false, Vec::new())
+        self.write(draft, Vec::new())
     }
 
     /// Vincula a revisão às versões lidas sem copiar referências de arquivo ou tarefas.
@@ -889,7 +890,7 @@ impl Store {
             return Err(Error::Invalid);
         }
         versions.sort_unstable();
-        self.write(draft, false, versions)
+        self.write(draft, versions)
     }
 
     pub(crate) fn import_batch(&self, batch: &str, drafts: Vec<Draft>) -> Result<Vec<Note>, Error> {
@@ -1146,12 +1147,7 @@ impl Store {
             && git::revisions(&self.root, id)?.is_empty())
     }
 
-    fn write(
-        &self,
-        draft: Draft,
-        importing: bool,
-        reviewed_versions: Vec<String>,
-    ) -> Result<Note, Error> {
+    fn write(&self, draft: Draft, reviewed_versions: Vec<String>) -> Result<Note, Error> {
         let _lock = self.lock()?;
         let id = match draft.id {
             Some(id) => id,
@@ -1167,11 +1163,7 @@ impl Store {
             .copied()
             .unwrap_or_default();
         let undone = current > 0 && git::import_undone(&self.root, &id, current)?;
-        let allowed = if importing {
-            current == 0 || undone
-        } else {
-            !undone && draft.expected_revision == current
-        };
+        let allowed = !undone && draft.expected_revision == current;
         if !allowed || (current > 0 && crate::replica::has_conflict(self, &id)?) {
             return Err(Error::Conflict);
         }
@@ -1191,11 +1183,7 @@ impl Store {
             backlinks: Vec::new(),
         };
         sanitize(&mut note)?;
-        if current > 0
-            && !importing
-            && note.kind == Kind::Summary
-            && is_dream_note_id(&note.id)
-        {
+        if current > 0 && note.kind == Kind::Summary && is_dream_note_id(&note.id) {
             let previous = read_revision(self, &note.id, current)?;
             // Fixar a síntese não torna as mesmas fontes pendentes em outra máquina.
             if previous.kind == note.kind
@@ -1209,7 +1197,7 @@ impl Store {
         }
         private_directory(&self.root)?;
         crate::replica::dirty(self)?;
-        note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);
+        note.backlinks = index::invalidate(self, &note.id)?;
         let indexes = self.build_indexes(Some(&note), None)?;
         git::commit_write(&self.root, &note, current == 0, &indexes)?;
         Ok(note)
@@ -1519,11 +1507,11 @@ impl Store {
     /// Lista os IDs presentes como arquivos `.md` de conceito no working tree do bundle
     /// (na raiz e em subpastas OKF de 1 nível, como `decisions/`, `solutions/`, `notes/`, `sessions/`, `inbox/`).
     /// Link simbólico ou pasta com nome de nota também entra: quem lê diz que ela não serve.
-    pub(crate) fn active_ids(&self) -> Result<Vec<String>, Error> {
+    pub(crate) fn active_ids(&self) -> io::Result<Vec<String>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
         let mut ids = Vec::new();
         for entry in entries {
@@ -1584,7 +1572,7 @@ impl Store {
         &self,
         override_note: Option<&Note>,
         exclude_id: Option<&str>,
-    ) -> Result<okf::RenderedIndexes, Error> {
+    ) -> io::Result<okf::RenderedIndexes> {
         let upsert = override_note.map(|n| vec![n.clone()]).unwrap_or_default();
         let remove = exclude_id.map(|id| vec![id.to_owned()]).unwrap_or_default();
         self.build_indexes_batch(&upsert, &remove)
@@ -1594,7 +1582,7 @@ impl Store {
         &self,
         upsert: &[Note],
         remove: &[String],
-    ) -> Result<okf::RenderedIndexes, Error> {
+    ) -> io::Result<okf::RenderedIndexes> {
         let skip: std::collections::HashSet<&str> = remove
             .iter()
             .map(String::as_str)
@@ -1641,14 +1629,14 @@ pub(crate) fn import_undone(store: &Store, id: &str, revision: u64) -> Result<bo
 pub(crate) fn current_revisions_snapshot(
     store: &Store,
 ) -> Result<std::collections::BTreeMap<String, u64>, Error> {
-    git::current_revisions_snapshot(&store.root)
+    Ok(git::current_revisions_snapshot(&store.root)?)
 }
 
 pub(crate) fn revisions(store: &Store, id: &str) -> Result<Vec<u64>, Error> {
-    git::revisions(&store.root, id)
+    Ok(git::revisions(&store.root, id)?)
 }
 
-pub(crate) fn private_directory(path: &Path) -> Result<(), Error> {
+pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
     reject_symlink(path)?;
     let mut options = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -1656,7 +1644,7 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), Error> {
         use std::os::unix::fs::DirBuilderExt;
         options.mode(0o700);
     }
-    Ok(options.recursive(true).create(path)?)
+    options.recursive(true).create(path)
 }
 
 fn read_project_meta(root: &Path) -> (Option<String>, Option<String>) {
@@ -1723,12 +1711,12 @@ pub(crate) fn open_database(path: &Path, create: bool) -> Result<Connection, Err
     Ok(Connection::open_with_flags(path, flags)?)
 }
 
-pub(crate) fn reject_symlink(path: &Path) -> Result<(), Error> {
+pub(crate) fn reject_symlink(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_symlink() => Err(Error::Unavailable),
+        Ok(metadata) if metadata.is_symlink() => Err(io::Error::other("atalho no lugar de um arquivo da memória")),
         Ok(_) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 
@@ -1766,7 +1754,7 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     if let Some(evidence) = &mut note.evidence {
         clean(evidence, 4096)?;
     }
-    note.links = hit::ids(&note.relations());
+    note.links = note.relations();
     note.backlinks.clear();
     Ok(())
 }

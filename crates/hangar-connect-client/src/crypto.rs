@@ -1,4 +1,4 @@
-//! O esquema do cofre de sincronização dos clientes (`frontend/src/lib/sync.ts`, `syncCrypto.ts` do Expo):
+//! O esquema do cofre de sincronização dos clientes (`syncCrypto.ts` do Expo):
 //! PBKDF2-SHA256 da senha, HKDF em dois ramos (`cp-auth` vai à máquina, `cp-enc` decifra o cofre) e
 //! AES-256-GCM com a tag no fim de `data`. A máquina que guarda o convidado cifra com o mesmo código.
 use std::num::NonZeroU32;

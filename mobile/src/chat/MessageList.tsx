@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
+import { KeyboardController } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { arrivedCount } from './arrivals';
 import { Icon } from '../ui/Icon';
@@ -11,6 +12,7 @@ import { QueuedBubble } from './QueuedBubble';
 import { AssistantBubble } from './AssistantBubble';
 import { OrqTimelineEntry } from './OrqTimelineEntry';
 import { ClaudeNotice } from './ClaudeNotice';
+import { CompactedLine } from './CompactedLine';
 import { fixTracker, isFixRunningNote, isNoticeLine, noticePhrase, type FixState } from '../features/notices/notices';
 import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
@@ -20,12 +22,15 @@ import { AgentGroup, AgentRunsContext, RunningAgents, type AgentRuns } from './A
 import { SubagentCard } from './SubagentCard';
 import { workActivity } from './liveWork';
 import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../ui/onScreen';
-import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
+import { internalReplyFilter, placeVisualRows, projectConversation, toolFilter, turnStart, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
+import { detailResult, WorkDetailContext } from './tools/workDetail';
+import { MessageRail, type MessageRailHandle, type OwnMessage } from './MessageRail';
 import { HtmlPageCard } from './tools/HtmlPageCard';
+import { ComputerRun, openComputerRuns } from './tools/ComputerRun';
 import { SentFiles } from './CitedFiles';
-import { isAgentSpeech, isSendUserFile, isSubagent, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { isAgentSpeech, isOwnMessage, isSendUserFile, isSubagent, locateInMarkdown, modelDisplay, reachedAgent, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -64,8 +69,10 @@ interface RowLive {
   problem: StateEvent['problema'];
   headless: boolean | undefined;
   fixes: ReadonlyMap<string, FixState>;
+  /** Chamadas do Computer Use que ainda rodam. */
+  computerRuns: ReadonlySet<string>;
 }
-const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, headless: undefined, fixes: new Map() });
+const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, headless: undefined, fixes: new Map(), computerRuns: new Set() });
 
 // A linha ao vivo e o trecho em que ela mora. Contexto próprio: a ação que troca redesenha só esse trecho.
 const WorkContext = createContext<{ host: string; work: Work } | null>(null);
@@ -90,16 +97,23 @@ function LiveNotice(props: Omit<ComponentProps<typeof ClaudeNotice>, 'fix'>) {
   return <ClaudeNotice {...props} fix={fixes.get(props.event.id)} />;
 }
 
+function LiveComputer(props: Omit<ComponentProps<typeof ComputerRun>, 'live'>) {
+  const { computerRuns } = useContext(RowLiveContext);
+  return <ComputerRun {...props} live={computerRuns.has(props.use.tool_use_id ?? '')} />;
+}
+
 interface Props {
   events: ChatEvent[];
   eventsRevision?: number;
   preview: string;
   previewMd?: boolean; // prévia do agente = markdown (default true = comportamento antigo)
-  previewFull?: boolean;
   session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers' | 'cwd'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
   olderLoading?: boolean;
   onLoadOlder: () => void;
+  // As marcas das mensagens da pessoa na margem; `hasOlder`: a conversa ainda tem parte antiga para carregar.
+  messageRail?: boolean;
+  hasOlder?: boolean;
   pending?: PendingMsg[];
   optionsSlot?: ReactNode;
   // Fica parado no canto de baixo, por cima da conversa, à esquerda do "ir pro fim" (a pílula da pergunta pendente).
@@ -141,19 +155,36 @@ const SEM_AGENTES: AgentRun[] = [];
 const NO_SUBAGENTS: NonNullable<Props['agentSubagents']> = { subs: [], error: '', retry: () => {} };
 const SEM_PAGINAS: readonly LivePage[] = [];
 const SEM_PARES: readonly VisualPair[] = [];
+const NO_OWN: readonly OwnMessage[] = [];
 
 const keyOf = (row: ListRow) => row.id;
+
+/** A mensagem no alto da tela, ou a última acima dela, com a distância até o alto. */
+function topMessage(list: LegendListRef | null, rows: readonly ListRow[], padding: number, header: number): { id: string; offset: number } | null {
+  const state = list?.getState?.();
+  if (!state) return null;
+  let above: string | null = null;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].type !== 'event') continue;
+    const top = state.positionAtIndex(i) + padding + header - state.scroll;
+    if (!Number.isFinite(top) || top >= state.scrollLength) break;
+    if (top + (state.sizeAtIndex(i) ?? 0) > 0) return { id: rows[i].id, offset: top };
+    above = rows[i].id;
+  }
+  return above === null ? null : { id: above, offset: padding };
+}
 
 export function MessageList({
   events,
   eventsRevision,
   preview,
   previewMd = true,
-  previewFull = false,
   session,
   olderFailed,
   olderLoading,
   onLoadOlder,
+  messageRail = false,
+  hasOlder = false,
   pending = [],
   optionsSlot,
   floating,
@@ -275,6 +306,9 @@ export function MessageList({
   const everyRun = look === 'terminal' || look === 'claudeDesktop';
   const preserveExpansion = preserveToolGroupPosition || everyRun;
   const tarefasLigadas = useAparencia((s) => s.tarefas);
+  const hideTools = useAparencia((s) => !!s.hideTools);
+  const dropTools = useMemo(() => toolFilter(tarefasLigadas), [tarefasLigadas]);
+  const shownEvents = hideTools ? dropTools(filteredEvents, projectionRevision) : filteredEvents;
   const folha = useAparencia((s) => (s.leitura === 'sheet' ? s.solidezFolha : null));
   const { theme } = useUnistyles();
   const { width } = useWindowDimensions();
@@ -295,8 +329,9 @@ export function MessageList({
   const fixTrack = useRef(fixTracker());
   const fixes = useMemo(() => fixTrack.current(events, eventsRevision), [events, eventsRevision]);
   const projection = projectConversation(previous.current, {
-    events: filteredEvents,
+    events: shownEvents,
     eventsRevision: projectionRevision,
+    hideTools,
     pref, merge: look === 'tree', everyRun, tasksEnabled: tarefasLigadas,
     pagesEnabled: !!sessionName, running: new Set(agentesRodando.map((a) => a.id)), queuePanel: hiddenQueue,
   });
@@ -313,6 +348,7 @@ export function MessageList({
   useLayoutEffect(() => { previousList.current = data; }, [data]);
   // Só o cartão mais novo leva a dica do tour.
   const lastVisualId = useMemo(() => data.findLast((row) => row.type === 'visual')?.id ?? null, [data]);
+  const lastCompactedId = useMemo(() => data.findLast((row) => row.type === 'event' && row.ev.compacted_tokens != null)?.id ?? null, [data]);
   const lastSubagentsId = useMemo(() => data.findLast((row) => row.type === 'agents' && row.calls)?.id ?? null, [data]);
   const [visualOpen, setVisualOpen] = useState<{ ids: string[]; index: number } | null>(null);
   const openVisual = useCallback((ids: string[], index: number) => setVisualOpen({ ids, index }), []);
@@ -341,7 +377,8 @@ export function MessageList({
   arrivals.current.sent = pending.flatMap((p) => (p.queue ? [] : [p.text]));
   const route = sessionName && serverId ? flightRoute(serverId, sessionName) : null;
   const results = projection.results;
-  const resultDe = useCallback((t: ChatEvent) => results.get(t.tool_use_id ?? '') ?? null, [results]);
+  const { details } = useContext(WorkDetailContext);
+  const resultDe = useCallback((t: ChatEvent) => results.get(t.tool_use_id ?? '') ?? detailResult(details, t.tool_use_id), [results, details]);
   // Lidos na hora por referência: só o resultado de um subagente redesenha os grupos deles, não o de outra chamada.
   const latestResults = useRef(results);
   latestResults.current = results;
@@ -376,19 +413,44 @@ export function MessageList({
   // Com o dedo na lista ou o impulso andando, nada a leva ao fim: a posição lida chega com atraso
   // e, logo depois de abrir a conversa, ainda diz "no fim".
   const dragging = useRef(false);
+  const rail = useRef<MessageRailHandle>(null);
   const skippedWhileDragging = useRef(false);
   const coasting = useRef(false);
   const releaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(releaseTimer.current), []);
   // Rolagem do próprio app interrompe o impulso sem aviso de fim: o gesto acaba ali.
   const stopGesture = useCallback(() => {
+    rail.current?.stopWaiting();
     clearTimeout(releaseTimer.current);
     dragging.current = false;
     coasting.current = false;
     skippedWhileDragging.current = false;
   }, []);
   const dataRef = useRef(data);
+  const topPadding = theme.base.space[3];
+  // O aviso do topo fica acima das linhas, e a posição delas na lista não o conta.
+  const headerHeight = useRef(0);
+  const onMetricsChange = useCallback(({ headerSize }: { headerSize: number }) => { headerHeight.current = headerSize; }, []);
+  // Esconder ou mostrar as ferramentas tira e põe linhas: a mensagem que estava sendo lida fica onde estava.
+  const toolsHidden = useRef(hideTools);
+  const heldMessage = useRef<{ message: ReturnType<typeof topMessage> } | null>(null);
+  if (toolsHidden.current !== hideTools) {
+    toolsHidden.current = hideTools;
+    heldMessage.current = { message: topMessage(lista.current, dataRef.current, topPadding, headerHeight.current) };
+  }
   useEffect(() => { dataRef.current = data; }, [data]);
+  useEffect(() => {
+    if (!heldMessage.current) return;
+    const { message } = heldMessage.current;
+    heldMessage.current = null;
+    const frame = requestAnimationFrame(() => {
+      if (reading.current.atEnd) { void lista.current?.scrollToEnd({ animated: false }); return; }
+      const index = message ? data.findIndex((row) => row.id === message.id) : -1;
+      if (index >= 0) void lista.current?.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: message!.offset });
+    });
+    return () => cancelAnimationFrame(frame);
+    // Só a troca da opção reposiciona; a lista do mesmo desenho é a que acabou de mudar com ela.
+  }, [hideTools]);
   // Medidas lidas na hora do toque, por referência: como dependência, cada mudança de altura do
   // campo de mensagem recriava o `goToQuote` e, com ele, o `renderItem` de todas as linhas.
   // A pílula da coordenação flutua sobre o fim da lista: a altura dela entra no espaço reservado embaixo.
@@ -429,14 +491,32 @@ export function MessageList({
     });
   }, [stopGesture]);
   // "Na conversa" da galeria: o começo da mensagem no topo, acesa como a origem de uma citação.
-  const goToEvent = useCallback((eventId: string) => {
+  const goToEvent = useCallback((eventId: string, animated = layoutRef.current.animated) => {
     const i = dataRef.current.findIndex((r) => r.type === 'event' && r.ev.id === eventId);
     if (i < 0 || !lista.current) return false;
     flashQuoteSource(eventId);
     stopGesture();
-    void lista.current.scrollToIndex({ index: i, animated: layoutRef.current.animated, viewPosition: 0, viewOffset: layoutRef.current.quoteGap });
+    void lista.current.scrollToIndex({ index: i, animated, viewPosition: 0, viewOffset: layoutRef.current.quoteGap });
     return true;
   }, [stopGesture]);
+  const lastOwn = useRef(NO_OWN);
+  const ownMessages = useMemo(() => {
+    if (!messageRail) return NO_OWN;
+    // A mensagem digitada no Claude vem sem hora: vale a da primeira fala do turno dela.
+    const own = data.flatMap((row, index): OwnMessage[] => (row.type === 'event' && isOwnMessage(row.ev)
+      ? [{ id: row.ev.id, index, at: turnStart(data, index), text: row.ev.text ?? '' }] : []));
+    // A mesma lista enquanto só o agente trabalha: as marcas não são redesenhadas a cada chamada.
+    const before = lastOwn.current;
+    if (own.length !== before.length || own.some((item, i) => item.id !== before[i].id || item.index !== before[i].index
+      || item.at !== before[i].at || item.text !== before[i].text)) lastOwn.current = own;
+    return lastOwn.current;
+  }, [messageRail, data]);
+  const measureRows = useCallback(() => {
+    const state = lista.current?.getState?.();
+    return state ? (index: number) => state.positionAtIndex(index) + topPadding + headerHeight.current - state.scroll : null;
+  }, [topPadding]);
+  // Sem animação: de uma mensagem a outra pode haver centenas de linhas que a lista nunca mediu.
+  const goToOwn = useCallback((id: string) => { reading.current.atEnd = false; goToEvent(id, false); }, [goToEvent]);
   const gallery = useRef<ConversationGalleryHandle>(null);
   const openGallery = useCallback((key: string) => gallery.current?.open(key) ?? false, []);
   const jumpRoute = sessionName && serverId ? chatJumpRoute(serverId, sessionName) : null;
@@ -454,14 +534,18 @@ export function MessageList({
     for (let i = filteredEvents.length - 1; i >= 0; i--) {
       const ev = filteredEvents[i];
       if (ev.kind === 'assistant_msg') return isNoticeLine(ev) ? null : ev.id;
-      if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:')) return null;
+      if (reachedAgent(ev)) return null;
     }
     return null;
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
   }, [filteredEvents, eventsRevision, canQuote, working]);
   const problem = stateEvent?.problema;
   const headless = stateEvent?.headless ?? directChat(session?.provider, session?.headless);
-  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes }), [letteredId, working, canQuote, problem, headless, fixes]);
+  // Sem estado lido ainda, a chamada sem resultado conta como rodando. O conjunto só troca quando uma delas começa ou acaba.
+  const turnOpen = !stateEvent?.state || working || stateEvent.state === 'awaiting_input';
+  const computerIds = useMemo(() => (turnOpen ? openComputerRuns(projection.rows, events).join('\0') : ''), [turnOpen, projection, events]);
+  const computerRuns = useMemo(() => new Set(computerIds ? computerIds.split('\0') : []), [computerIds]);
+  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes, computerRuns }), [letteredId, working, canQuote, problem, headless, fixes, computerRuns]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),
     [ferramenta],
@@ -478,11 +562,21 @@ export function MessageList({
   const work = useMemo<Work>(() => ({ label: stateEvent?.label, doing, since: desde, activity, thinking, writing: ferramentaEv }),
     [stateEvent?.label, doing, desde, activity, thinking, ferramentaEv]);
   // Uma linha só diz o que acontece: na Árvore, ela mora no trecho de trabalho do fim da conversa, e a do rodapé entra
-  // quando não há esse trecho. O que espera na fila e a lista de tarefas aberta ficam depois do trabalho e não o encerram.
+  // quando não há esse trecho ou as ferramentas estão escondidas. O que espera na fila e a lista de tarefas aberta ficam depois do trabalho e não o encerram.
   const liveLine = working || !!thinking || !!ferramentaEv;
   const tail = data.findLast((row) => row.type !== 'tasks' && !(row.type === 'event' && row.ev.id.startsWith('queued-')));
-  const workHost = look === 'tree' && liveLine && tail?.type === 'fold' && !visiblePreview && !waitingPages.length
+  const workHost = look === 'tree' && !hideTools && liveLine && tail?.type === 'fold' && !visiblePreview && !waitingPages.length
     && !pending.some((p) => p.solid && !p.queue) ? tail.id : null;
+  // O cartão do Computer Use no fim já diz o que acontece agora.
+  const [plainRuns, setPlainRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const onPlainRun = useCallback((id: string, plain: boolean) => setPlainRuns((now) => {
+    if (now.has(id) === plain) return now;
+    const next = new Set(now);
+    if (plain) next.add(id); else next.delete(id);
+    return next;
+  }), []);
+  const computerLive = tail?.type === 'computer' && !!sessionName && !!serverId && computerRuns.has(tail.ev.tool_use_id ?? '')
+    && !plainRuns.has(tail.ev.tool_use_id ?? '') && !thinking && !ferramentaEv;
   const hosted = useMemo(() => (workHost ? { host: workHost, work } : null), [workHost, work]);
 
   // Na conversa do subagente, o primeiro pedido é de quem o abriu, não de quem lê.
@@ -498,7 +592,7 @@ export function MessageList({
       case 'fold':
         return (
           <>
-            <FoldGroup id={item.id} parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />
+            {hideTools && item.parts.every(isSendUserFile) ? null : <FoldGroup id={item.id} parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />}
             {sessionName && item.parts.some(isSendUserFile) ? <SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /> : null}
           </>
         );
@@ -509,6 +603,15 @@ export function MessageList({
         return <TaskList tasks={item.tasks} columns={taskColsCap} />;
       case 'page':
         return <HtmlPageCard page={item.page} sessionName={sessionName ?? ''} serverId={serverId} />;
+      case 'computer': {
+        const onExpand = preserveExpansion ? pauseForToolGroup : undefined;
+        const result = item.resultOf?.(item.ev) ?? null;
+        const common = <FoldGroup id={item.id} parts={[item.ev]} resultOf={() => result} onAbrir={abrirDetalhe} onExpand={onExpand} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
+        // Conversa arquivada não tem a sessão de onde ler as etapas.
+        return sessionName && serverId
+          ? <LiveComputer use={item.ev} result={result} sessionName={sessionName} serverId={serverId} onOpen={abrirDetalhe} onExpand={onExpand} onPlain={onPlainRun} fallback={common} />
+          : common;
+      }
       case 'event': {
         const ev = item.ev;
         if (ev.kind === 'user_msg') {
@@ -528,6 +631,9 @@ export function MessageList({
         }
         if (ev.kind === 'notice') {
           if (ev.orq) return <OrqTimelineEntry event={ev} serverId={serverId} sessionName={sessionName} dayTs={item.dayTs} />;
+          if (ev.compacted_tokens != null) {
+            return <CompactedLine tokens={ev.compacted_tokens} serverId={serverId} sessionName={sessionName} tour={item.id === lastCompactedId} />;
+          }
           return <NoticeLine text={noticePhrase(ev)} />;
         }
         return null;
@@ -537,7 +643,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, requestFrom]);
+  }, [abrirDetalhe, sessionName, serverId, look, hideTools, session?.provider, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, lastCompactedId, requestFrom]);
   const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
@@ -550,11 +656,14 @@ export function MessageList({
   // chega nesse meio-tempo muda o botão pra aviso, senão a conversa anda sem a pessoa saber.
   const [longeDoFim, setLongeDoFim] = useState(false);
   const scrollWatch = useScrollWatch();
-  const vistoAte = useRef(filteredEvents.length);
+  // Com as ferramentas escondidas, só linha à vista é novidade.
+  const chegou = hideTools ? data.length : filteredEvents.length;
+  const vistoAte = useRef({ hideTools, n: chegou });
+  if (vistoAte.current.hideTools !== hideTools) vistoAte.current = { hideTools, n: chegou };
   useEffect(() => {
-    if (!longeDoFim) vistoAte.current = filteredEvents.length;
-  }, [longeDoFim, filteredEvents.length]);
-  const temNovas = longeDoFim && filteredEvents.length > vistoAte.current;
+    if (!longeDoFim) vistoAte.current.n = chegou;
+  }, [longeDoFim, chegou]);
+  const temNovas = longeDoFim && chegou > vistoAte.current.n;
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     let y = contentOffset.y;
@@ -595,13 +704,18 @@ export function MessageList({
   const onListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (coasting.current) armCoastingStall();
     onScroll(e);
+    // Só a rolagem da pessoa mostra as marcas; a conversa que anda sozinha não.
+    if (dragging.current) rail.current?.scrolled();
     scrollWatch.onScroll();
   }, [onScroll, armCoastingStall, scrollWatch.onScroll]);
   const onScrollBeginDrag = useCallback(() => {
+    // O campo de uma página HTML da conversa fica fora do React Native, e o `keyboardDismissMode` não o solta.
+    void KeyboardController.dismiss();
     clearTimeout(releaseTimer.current);
     coasting.current = false;
     dragging.current = true;
     reading.current.atEnd = false;
+    rail.current?.stopWaiting();
   }, []);
   // O impulso, quando há, começa logo depois de soltar; só sem ele o gesto termina aqui.
   const onScrollEndDrag = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -671,6 +785,22 @@ export function MessageList({
       setTimeout(restore, 350);
     });
   }, [serverId, sessionName]);
+  // A lista só pede a parte antiga ao rolar: não pede quando a conversa não enche a tela, nem de novo quando a página que
+  // chegou só tinha ferramentas escondidas (servidor que não resume) e a leitura segue no alto.
+  const olderPage = useRef<{ loading: boolean; top?: string }>({ loading: false });
+  useEffect(() => {
+    const top = data[0]?.id;
+    if (olderLoading && !olderPage.current.loading) olderPage.current.top = top;
+    olderPage.current.loading = !!olderLoading;
+    if (!hasOlder || olderLoading || olderFailed) return;
+    const nothingNew = top !== undefined && olderPage.current.top === top;
+    const frame = requestAnimationFrame(() => {
+      const state = lista.current?.getState?.();
+      if (!state || !(state.scrollLength > 0)) return;
+      if (state.contentLength <= state.scrollLength || (nothingNew && state.scroll < state.scrollLength)) onLoadOlder();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data, hasOlder, olderLoading, olderFailed, onLoadOlder]);
   const irProFim = useCallback(() => {
     stopGesture();
     if (toolGroupPausedRef.current) resumeFollowing();
@@ -719,6 +849,7 @@ export function MessageList({
       scrollsChildToFocus={false}
       // Sem isto o teclado aberto não tinha como fechar no chat.
       keyboardDismissMode="on-drag"
+      onMetricsChange={onMetricsChange}
       onStartReached={onLoadOlder}
       onStartReachedThreshold={1}
       contentContainerStyle={[styles.content, recuo > 0 && { paddingHorizontal: theme.base.space[4] + recuo }]}
@@ -749,8 +880,8 @@ export function MessageList({
           ))}
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
           {ferramentaEv && look !== 'tree' ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
-          {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} full={previewFull} streaming={working} /> : null}
-          {!workHost && (look === 'tree' ? liveLine : thinking || (working && !ferramentaEv)) ? <PauseOffScreen><WorkingLine label={work.label} doing={doing}
+          {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} streaming={working} /> : null}
+          {!workHost && !computerLive && (look === 'tree' ? liveLine : thinking || (working && !ferramentaEv)) ? <PauseOffScreen><WorkingLine label={work.label} doing={doing}
             since={desde} activity={activity} thinking={thinking}
             onPress={look === 'tree' && ferramentaEv ? () => abrirDetalhe(ferramentaEv) : undefined} /></PauseOffScreen> : null}
           {subagents || projection.held.length || agentesRodando.length ? <RunningAgents held={projection.held} running={agentesRodando}
@@ -768,6 +899,10 @@ export function MessageList({
       }
       accessibilityLabel={m.msg_aria_mensagens()}
     />
+    {messageRail ? (
+      <MessageRail ref={rail} messages={ownMessages} hasOlder={hasOlder && olderFailed !== 'unjoinable'} olderLoading={!!olderLoading} olderFailed={!!olderFailed}
+        bottomInset={bottomInset} gap={topPadding} measure={measureRows} onJump={goToOwn} onLoadOlder={onLoadOlder} />
+    ) : null}
     {coordinationEnabled && coordBeta && serverId && sessionName ? (
       <CoordinationFloat
         serverId={serverId}

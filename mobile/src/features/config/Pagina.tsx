@@ -1,4 +1,4 @@
-import { useContext, useRef, type ComponentType, type ReactElement, type ReactNode, type Ref, type RefObject } from 'react';
+import { useContext, useEffect, useRef, type ComponentType, type ReactElement, type ReactNode, type Ref, type RefObject } from 'react';
 import { FlatList, Platform, ScrollView, View, type FlatListProps, type RefreshControlProps, type ScrollViewProps } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -27,6 +27,8 @@ export function Pagina<T>({
   list,
   onScroll,
   footer,
+  bottom,
+  followEnd,
   Scroll = ScrollView,
 }: {
   children: ReactNode;
@@ -39,6 +41,10 @@ export function Pagina<T>({
   onScroll?: ScrollViewProps['onScroll'];
   /** Com `list`: o que vem depois da lista (Mostrar mais, ajustes do fim). */
   footer?: ReactElement;
+  /** Barra parada embaixo da rolagem. */
+  bottom?: ReactNode;
+  /** Sem `list`: valor novo leva a rolagem ao fim assim que o conteúdo dele é medido (conversa). */
+  followEnd?: unknown;
   /** Sem `list`: a rolagem da tela que precisa subir com o teclado. */
   Scroll?: ComponentType<ScrollViewProps & { ref?: Ref<ScrollView> }>;
 }) {
@@ -53,9 +59,20 @@ export function Pagina<T>({
     focused, header: cabecalho, start: IOS ? -cabecalho : 0,
     scrollTo: (y, animated) => (list ? rows.current?.scrollToOffset({ offset: y, animated }) : scroll.current?.scrollTo({ y, animated })),
   });
+  const frame = useRef(0);
+  const following = useRef(false);
+  useEffect(() => { if (followEnd !== undefined) following.current = true; }, [followEnd]);
+  const contentSized = (_: number, height: number) => {
+    page.onContentSizeChange();
+    if (!following.current) return;
+    following.current = false;
+    // Não o `scrollToEnd`: no iOS ele ignora o recuo automático e esconde o começo da conversa curta sob o cabeçalho.
+    scroll.current?.scrollTo({ y: Math.max(IOS ? -cabecalho : 0, height - frame.current), animated: true });
+  };
   return (
     <TourHidden.Provider value={hidden || !focused}>
-    <Screen edges={IOS ? BORDAS_IOS : BORDAS_SEM_TOPO}>
+    {/* Com a barra, a rolagem não chega à borda de baixo: o recuo passa a ser da casca. */}
+    <Screen edges={IOS && !bottom ? BORDAS_IOS : BORDAS_SEM_TOPO}>
       {list ? <FlatList
         ref={rows}
         {...list}
@@ -70,12 +87,14 @@ export function Pagina<T>({
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       /> : <Scroll
         ref={scroll}
         stickyHeaderIndices={stickyHeaderIndices}
         refreshControl={refreshControl}
         onScroll={(event) => { page.onScroll(event); onScroll?.(event); }}
-        onContentSizeChange={page.onContentSizeChange}
+        onLayout={(event) => { frame.current = event.nativeEvent.layout.height; }}
+        onContentSizeChange={contentSized}
         scrollEventThrottle={100}
         // Sem isto o iOS limita a rolagem pedida ao recuo manual, que aqui é automático, e a ponta da página não chega.
         scrollToOverflowEnabled
@@ -83,9 +102,11 @@ export function Pagina<T>({
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.conteudo}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         {children}
       </Scroll>}
+      {bottom}
     </Screen>
     </TourHidden.Provider>
   );

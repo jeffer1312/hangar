@@ -52,9 +52,6 @@ pub(crate) fn take_lines() -> Option<mpsc::Receiver<Line>> { CHANNEL.1.lock().ok
 /// A camada que `init_log` instala ao lado do `fmt`.
 pub fn layer() -> Capture { Capture(CHANNEL.0.clone(), CHANNEL.2.clone()) }
 
-#[cfg(test)]
-pub(crate) fn layer_for_test(tx: mpsc::Sender<Line>) -> Capture { Capture(tx, Arc::default()) }
-
 pub struct Capture(mpsc::Sender<Line>, Arc<AtomicU64>);
 
 impl<S: Subscriber> Layer<S> for Capture {
@@ -159,6 +156,21 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 2, "o descarte é contado");
     }
 
+    /// A falha de E/S da fila sai com o código e a causa fechada, sem a frase do erro, que pode citar o caminho.
+    #[test]
+    fn a_queue_io_failure_goes_out_with_its_cause_and_without_the_path() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(Capture(tx, Arc::default())), || {
+            let err = crate::runtime::actor::io_failure(std::io::Error::other("/home/fulano/sessao-privada/state.json"));
+            assert_eq!(err.code, "queue_io");
+        });
+        let captured = rx.try_recv().unwrap();
+        assert!(captured.message.contains("code=queue_io"), "{}", captured.message);
+        assert!(captured.message.contains("cause=io_error"), "{}", captured.message);
+        assert!(!captured.message.contains("fulano") && !captured.message.contains("sessao-privada"), "{}", captured.message);
+    }
+
     #[test]
     fn warn_cause_survives_capture_and_scrub_while_free_text_and_secrets_are_dropped() {
         use hangar_core::warn_cause::WarnCause;
@@ -195,5 +207,31 @@ mod tests {
         assert!(second.contains("code=queue_io"), "{second}");
         assert!(second.contains("cause=queue_closed"), "{second}");
         assert!(!second.contains("Fulano") && !second.contains("sessao-privada"), "{second}");
+    }
+
+    #[test]
+    fn jev_migration_report_emits_closed_code_and_cause_without_leaking_path_or_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", dir.path().to_string_lossy()),
+            ("LOCALAPPDATA", dir.path().join("local").to_string_lossy()),
+        ]);
+        let (tx, mut rx) = mpsc::channel(8);
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let subscriber = tracing_subscriber::registry().with(Capture(tx, Arc::default()));
+        tracing::subscriber::with_default(subscriber, || {
+            crate::config_sync::jev_startup::report(
+                &env,
+                "chave",
+                hangar_core::warn_cause::WarnCause::new("json_invalid"),
+                "erro ao ler /home/fulano/.claude/settings.json com tsk-secret-key-999999",
+            );
+        });
+        let captured = rx.try_recv().unwrap();
+        assert!(captured.message.contains("code=jev_startup_migration_failed"), "{}", captured.message);
+        assert!(captured.message.contains("step=chave"), "{}", captured.message);
+        assert!(captured.message.contains("cause=json_invalid"), "{}", captured.message);
+        assert!(!captured.message.contains("fulano"), "{}", captured.message);
+        assert!(!captured.message.contains("tsk-secret"), "{}", captured.message);
     }
 }

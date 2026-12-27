@@ -78,10 +78,20 @@ pub(crate) const WINDOW_S: f64 = 60.0;
 pub struct RewriteFilter {
     max: f64,
     recent: HashMap<(String, String), f64>,
+    /// Hora e marca da última linha, quando ela é das que o filtro compara e passou.
+    last_kept: Option<(f64, u64)>,
+}
+
+fn mark_of(fp: &(String, String)) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    fp.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl RewriteFilter {
     pub fn keep(&mut self, obj: &Map<String, Value>) -> bool {
+        self.last_kept = None;
         if !matches!(obj.get("type").and_then(Value::as_str), Some("user" | "assistant")) {
             return true;
         }
@@ -97,6 +107,7 @@ impl RewriteFilter {
         if self.recent.contains_key(&fp) {
             return false;
         }
+        self.last_kept = Some((ts, mark_of(&fp)));
         self.recent.insert(fp, ts);
         if ts > self.max {
             self.max = ts;
@@ -111,6 +122,14 @@ impl RewriteFilter {
         self.max
     }
 
+    pub(crate) fn last_kept(&self) -> Option<(f64, u64)> {
+        self.last_kept
+    }
+
+    pub(crate) fn recent_marks(&self) -> impl Iterator<Item = u64> + '_ {
+        self.recent.keys().map(mark_of)
+    }
+
     /// Estado para continuar o filtro noutra leitura do mesmo arquivo (o índice lê aos pedaços).
     pub fn to_state(&self) -> String {
         let recent: Vec<(&str, &str, f64)> = self.recent.iter().map(|((t, h), ts)| (t.as_str(), h.as_str(), *ts)).collect();
@@ -121,7 +140,7 @@ impl RewriteFilter {
         #[derive(serde::Deserialize)]
         struct Saved { max: f64, recent: Vec<(String, String, f64)> }
         let saved: Saved = serde_json::from_str(state).ok()?;
-        Some(Self { max: saved.max, recent: saved.recent.into_iter().map(|(t, h, ts)| ((t, h), ts)).collect() })
+        Some(Self { max: saved.max, recent: saved.recent.into_iter().map(|(t, h, ts)| ((t, h), ts)).collect(), last_kept: None })
     }
 }
 
@@ -221,9 +240,24 @@ fn parse_raw(obj: &Map<String, Value>, resolve: PeerResolver) -> Vec<ChatEvent> 
     }
 }
 
+/// O tamanho da compactação automática está na linha `compact_boundary`; o aviso nasce da linha do resumo, que vem depois.
+#[derive(Default)]
+pub(crate) struct CompactSize(Option<u64>);
+
+impl CompactSize {
+    pub(crate) fn apply(&mut self, obj: &Map<String, Value>, events: &mut [ChatEvent]) {
+        if obj.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+            self.0 = obj.get("compactMetadata").filter(|meta| meta["trigger"] == "auto").and_then(|meta| meta["preTokens"].as_u64());
+        } else if obj.get("isCompactSummary") == Some(&Value::Bool(true)) {
+            let tokens = self.0.take();
+            if let Some(event) = events.iter_mut().find(|event| event.text.as_deref() == Some("compacted")) { event.compacted_tokens = tokens; }
+        }
+    }
+}
+
 /// Avisos da CLI que o terminal mostra e o transcript grava, como no Claude sem terminal.
 /// Só linhas `"entrypoint":"cli"`: as do sem terminal (`sdk-cli`) já viram nota pelo ator.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct NoticeFold {
     /// Já viu um começo ou fim de turno, ou leu do começo do arquivo: lido a partir do meio, a 2ª falha viraria
     /// uma "primeira" com outro id. Não volta a falso.
@@ -242,8 +276,11 @@ pub(crate) struct NoticeFold {
     deferred_failures: Vec<DeferredHookFailure>,
     /// Maior tentativa do grupo aberto pela `retryAttempt == 1`.
     retries: Option<u64>,
+    /// Antes da sincronia passou por uma falha da API, ou pela resposta que pode ter vindo depois de uma: sem nota.
+    skipped_retry: bool,
 }
 
+#[derive(Clone)]
 struct DeferredHookFailure {
     uid: String,
     name: String,
@@ -253,6 +290,7 @@ struct DeferredHookFailure {
     emit: bool,
 }
 
+#[derive(Clone)]
 struct HookFails {
     id: String,
     detail: String,
@@ -342,6 +380,16 @@ impl NoticeFold {
         Self { synced: from_file_start, hooks_known: from_file_start, ..Self::default() }
     }
 
+    /// Está num turno que começou antes da leitura e que, lido do começo, teria mais notas.
+    pub(crate) fn misses_notes(&self) -> bool {
+        self.skipped_retry && !self.synced
+    }
+
+    /// Alguma nota desta leitura depende de linhas de antes dela.
+    pub(crate) fn guessed_turn(&self) -> bool {
+        self.skipped_retry
+    }
+
     pub(crate) fn file_start(&mut self) {
         self.synced = true;
         self.hooks_known = true;
@@ -422,6 +470,7 @@ impl NoticeFold {
                     self.retries = None;
                 }
                 Some("api_error") => {
+                    self.skipped_retry |= !self.synced;
                     let attempt = obj.get("retryAttempt").and_then(Value::as_u64).unwrap_or(0);
                     if attempt == 1 && self.synced {
                         let why = obj.get("error").and_then(|e| e.get("formatted")).and_then(Value::as_str).unwrap_or("erro");
@@ -438,6 +487,7 @@ impl NoticeFold {
             },
             Some("attachment") => self.on_attachment(obj, uid, at, events),
             Some("assistant") => {
+                self.skipped_retry |= !self.synced;
                 // Só a resposta fecha o grupo: um anexo no meio (mensagem digitada na espera) não.
                 if let Some(failed) = self.retries.take() {
                     if failed > 1 && obj.get("isApiErrorMessage") != Some(&Value::Bool(true))
@@ -1240,6 +1290,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_automatic_compaction_carries_its_size() {
+        let notice = |trigger: &str| {
+            let mut parser = crate::LineParser::new(crate::Provider::Claude);
+            let boundary = json!({"type":"system","subtype":"compact_boundary","uuid":"b","compactMetadata":{"trigger":trigger,"preTokens":518590}});
+            let summary = json!({"type":"user","uuid":"s","isCompactSummary":true,"message":{"role":"user","content":"resumo"}});
+            assert!(parser.feed(boundary.to_string().as_bytes(), 0).is_empty());
+            let events = parser.feed(summary.to_string().as_bytes(), 1);
+            assert_eq!(events[0].text.as_deref(), Some("compacted"));
+            events[0].compacted_tokens
+        };
+        assert_eq!(notice("auto"), Some(518_590));
+        assert_eq!(notice("manual"), None);
+    }
+
+    #[test]
     fn hook_seed_reads_only_what_grew_and_rereads_a_rewritten_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
@@ -1482,6 +1547,22 @@ mod tests {
         // Citada no meio do texto, a tag é da pessoa e fica.
         let quoted = format!("olha isso: {envelope}");
         assert_eq!(feed(&quoted), vec![(ChatKind::UserMsg, Some(quoted.clone()))]);
+    }
+
+    #[test]
+    fn held_notices_that_went_with_a_message_never_show() {
+        let block = hangar_core::handoff::notices_block(&["[24/12 14:03] [grupo: api] terminei".into()]);
+        let from_peer = format!("[de: x] oi{block}");
+        let wrapped = format!("<cross-session-message from=\"uds:/x\" from-name=\"x\">\n{from_peer}\n</cross-session-message>");
+        for (record, shown) in [
+            (json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": format!("pode seguir{block}")}}), "pode seguir"),
+            (json!({"type": "user", "uuid": "u", "origin": {"kind": "peer", "name": "x", "body": from_peer},
+                "message": {"role": "user", "content": format!("Another Claude session sent a message:\n{wrapped}")}}), "[de: x] oi"),
+            (json!({"type": "queue-operation", "operation": "remove", "deliveryId": "d-1", "timestamp": "2026-12-24T17:03:00.000Z", "content": wrapped}), "[de: x] oi"),
+        ] {
+            let events = LineParser::new(Provider::Claude).feed(record.to_string().as_bytes(), 0);
+            assert_eq!(events.iter().map(|e| e.text.as_deref().unwrap()).collect::<Vec<_>>(), [shown]);
+        }
     }
 
     #[test]

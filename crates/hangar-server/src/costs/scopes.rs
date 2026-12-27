@@ -129,6 +129,7 @@ impl ScopeSource for NativeScopes {
                 label: format!("Antigravity · {}", crate::accounts::antigravity::label(&account)),
             })
             .collect();
+        let opencode = Some(hangar_opencode::mirror::dir(home)).filter(|root| root.is_dir());
         Ok(Scopes {
             claude,
             codex,
@@ -136,6 +137,7 @@ impl ScopeSource for NativeScopes {
             kimi,
             repo: self.repo.clone(),
             antigravity,
+            opencode,
         })
     }
 }

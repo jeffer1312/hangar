@@ -1,13 +1,15 @@
 import { useContext, useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Text } from 'react-native';
 import { useIsFocused } from 'expo-router';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   ASSISTANT_MAX_MENTIONS, MAX_ATTACHMENTS, insertSessionMention, mentionQueryAt, reconcileSessionMentions,
   removeSessionMention, type AssistantSessionMention, type RankedSessionMention, type Server,
 } from '@hangar/core';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput } from '../../chat/ComposerField';
+import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { SessionMentionSuggest, SessionMentionTray, useSessionMentionCandidates } from '../../chat/SessionMentionSuggest';
+import { useWriting } from '../../chat/useWriting';
 import { AttachSheet } from '../../ui/AttachSheet';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments } from '../attachments/composerAttachments';
@@ -28,6 +30,7 @@ export function AssistantComposer({ server, sending, onSend }: {
   server: Server; sending: boolean;
   onSend: (text: string, attachments: readonly PickedAttachment[], mentions: readonly AssistantSessionMention[]) => Promise<boolean>;
 }) {
+  const { theme } = useUnistyles();
   const draft = useAssistantDraft(server.id);
   const text = draft.text;
   const mentions = draft.mentions;
@@ -64,14 +67,18 @@ export function AssistantComposer({ server, sending, onSend }: {
   const [attachOpen, setAttachOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [writing, setAtField] = useWriting();
   const styleLabel = useDictationStyleLabel(server);
-  // O texto vai ao rascunho guardado da máquina em que a fala começou: a que termina depois de abrir Ajustes ainda chega
-  // ao campo que remonta, e a troca de máquina no meio não a leva para a nova. Máquina removida no meio não volta a ter rascunho.
+  // Vai ao rascunho da máquina em que a fala começou, com a tela fechada ou noutra máquina. Removida no meio, ela não volta a
+  // ter rascunho.
   const dictation = useHomeDictation(server, (spoken, serverId) => {
-    if (!useServers.getState().servers.some((s) => s.id === serverId)) return;
-    const current = assistantDraft(serverId).text;
-    patchAssistantDraft(serverId, { text: current.trim() ? `${current.trimEnd()} ${spoken}` : spoken });
-  }, { deliverAfterUnmount: true });
+    if (!useServers.getState().servers.some((s) => s.id === serverId)) return false;
+    const { text: typed } = assistantDraft(serverId);
+    if (patchAssistantDraft(serverId, { text: typed.trim() ? `${typed.trimEnd()} ${spoken}` : spoken })) return;
+    // Sem ir ao disco, quem fica é o áudio: os dois juntos dobrariam a fala.
+    patchAssistantDraft(serverId, { text: typed });
+    return false;
+  }, { screen: 'assistant', deliverAfterUnmount: true });
   // Sair da tela (Conectar, abrir a sessão do cartão) com o microfone aberto para e transcreve, como na conversa.
   const screenFocused = useIsFocused();
   const { gravando, stop } = dictation;
@@ -101,27 +108,28 @@ export function AssistantComposer({ server, sending, onSend }: {
 
   return <>
     <ComposerDock style={styles.dock}>
-      <ComposerBox focused={focused} recording={dictation.gravando}
-        field={<ComposerInput value={text} onChangeText={(v) => { setText(v); setCursor(v.length); }}
+      <ComposerBox focused={focused} recording={dictation.gravando} lastMinute={dictation.limit?.lastMinute}
+        underBox={theme.base.space[2]}
+        popup={!writing || !mentionMatch || dictation.gravando ? null : <SessionMentionSuggest query={mentionMatch.query} sessions={mentionSessions}
+          loading={mentionsLoading} offlineMachines={offlineMachines} onPickSession={pickMention} />}
+        field={<ComposerInput value={text} onChangeText={(v) => { setAtField(true); setText(v); setCursor(v.length); }}
           onSelectionChange={(e) => {
             const sel = e.nativeEvent.selection;
             setCursor(sel.start === sel.end ? sel.end : -1);
           }}
           placeholder={m.assistant_placeholder()} accessibilityLabel={m.assistant_placeholder()}
-          editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-          recording={dictation.gravando} rms={dictation.rms} onCancelRecording={dictation.cancel}
+          editable={!sending} onFocus={() => { setFocused(true); setAtField(true); }} onBlur={() => { setFocused(false); setAtField(false); }}
+          recording={dictation.gravando} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
             if (sending || dictation.gravando) return;
             paste(files, error);
           }} />}
-        below={dictation.transcribing || dictation.error || attachError ? <>
-          {dictation.transcribing ? <Text style={styles.meta} accessibilityLiveRegion="polite">{m.composer_transcrevendo_audio()}</Text> : null}
-          {dictation.error ? <View style={styles.errorRow}>
-            <Text style={[styles.error, styles.flex]} accessibilityRole="alert">{dictation.error}</Text>
-            {dictation.canRetry ? <Pressable onPress={dictation.retry} style={styles.retry} accessibilityRole="button">
-              <Text style={styles.retryText}>{m.composer_transcrever_de_novo()}</Text>
-            </Pressable> : null}
-          </View> : null}
+        below={dictation.busyText || dictation.voices.length || dictation.undo || dictation.error || attachError ? <>
+          {/* O Assistente só entrega imagem ao modelo: a fala espera a transcrição, em vez de ir como áudio. */}
+          <VoiceAttachments voices={dictation.voices} busy={dictation.busyText} label={dictation.silent ? m.composer_transcricao_vazia() : m.dictation_audio_kept()}
+            disabled={sending || dictation.gravando}
+            onRetry={dictation.retry} onRemove={dictation.discardPending} onUndo={dictation.undo} />
+          {dictation.error ? <Text style={styles.error} accessibilityRole="alert">{dictation.error}</Text> : null}
           {attachError ? <Text style={styles.error} accessibilityRole="alert">{attachError}</Text> : null}
         </> : null}
         footer={<ComposerActions attach={{ onPress: () => setAttachOpen(true), disabled: sending || dictation.gravando }}
@@ -129,14 +137,12 @@ export function AssistantComposer({ server, sending, onSend }: {
             recording: dictation.gravando, styleLabel, onStyle: () => setStyleOpen(true) }}
           settings={null}
           send={{ label: m.assistant_send(), disabled: !canSend, busy: sending || copying > 0, showBusy: true, onPress: () => void submit() }} />}>
-        <SessionMentionSuggest query={mentionMatch?.query ?? null} sessions={mentionSessions}
-          loading={mentionsLoading} offlineMachines={offlineMachines} onPickSession={pickMention} />
         <SessionMentionTray mentions={mentions} disabled={sending} onRemove={removeMention} />
         <AttachmentStrip attachments={attachments} onRemove={remove} disabled={sending} />
       </ComposerBox>
     </ComposerDock>
     <DictationStyleMenu open={styleOpen} onClose={() => setStyleOpen(false)} server={server} />
-    <AttachSheet open={attachOpen} onClose={() => setAttachOpen(false)} onPick={pick} multiple onError={setAttachError}
+    <AttachSheet open={attachOpen} onClose={() => setAttachOpen(false)} onPick={pick} onError={setAttachError}
       onPaste={() => pasteClipboard((pasted) => setText((current) => current + pasted))}
       dictationStyle={{ label: styleLabel, onPress: () => setStyleOpen(true) }} />
   </>;
@@ -178,11 +184,5 @@ export function releaseAssistantDraftFiles(ids: readonly string[]): void {
 
 const styles = StyleSheet.create((theme) => ({
   dock: { paddingBottom: theme.base.space[2] },
-  meta: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
-  errorRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], flexWrap: 'wrap' },
-  flex: { flex: 1 },
   error: { color: theme.tokens.status.error, fontSize: theme.base.text.sm },
-  retry: { minHeight: 44, justifyContent: 'center', borderWidth: 1, borderColor: theme.tokens.border.subtle, borderRadius: theme.base.radius.full,
-    paddingHorizontal: theme.base.space[2] },
-  retryText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, color: theme.tokens.accent.base },
 }));

@@ -8,6 +8,7 @@
 mod account;
 mod client;
 mod error;
+mod hooks;
 mod orgs;
 mod redeem;
 mod sync_login;
@@ -26,10 +27,11 @@ pub use account::{
 };
 pub use client::{CONNECT_SERVICE_URL, ConnectClient};
 pub use error::{Code, Error};
+pub use hooks::{InboxDelivery, InboxDropped, InboxHook, InboxPage};
 pub use orgs::{
     CreatedOrgSessionInvite, NewOrgSessionInvite, OrgAvatar, OrgAvatarSaved, OrgInfo, OrgJoinInvite, OrgMember, OrgMembersResponse,
     OrgProfile, OrgProfilePatch, OrgSessionInvite, OrgSessionInviteLink, OrgSessionInvitesResponse, OrgSummary,
 };
-pub use redeem::MachineEntry;
+pub use redeem::{EntrySecret, MachineEntry};
 pub use sync_login::VaultServer;
 pub use transport::{Method, ReqwestTransport, Request, Response, Transport};

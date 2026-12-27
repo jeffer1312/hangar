@@ -15,7 +15,7 @@ vi.mock('react-native', async (original) => {
       React.createElement(native.View, props),
     Pressable: ({ hitSlop, accessibilityHint, pressRetentionOffset, onPressIn, onPressOut, children, ...props }: React.ComponentProps<typeof native.Pressable>) =>
       React.createElement(native.Pressable, props, typeof children === 'function' ? children({ pressed: false }) : children),
-    ScrollView: ({ onContentSizeChange, onLayout, scrollEventThrottle, persistentScrollbar, automaticallyAdjustKeyboardInsets, stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
+    ScrollView: ({ onContentSizeChange, onLayout, scrollEventThrottle, persistentScrollbar, automaticallyAdjustKeyboardInsets, stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, keyboardDismissMode, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
       React.createElement(native.ScrollView, { ...props, accessibilityLabel: 'settings-scroll' }),
     TextInput: ({ value, onChangeText, accessibilityLabel, placeholder }: React.ComponentProps<typeof native.TextInput>) =>
       React.createElement('input', { value, placeholder, 'aria-label': accessibilityLabel, onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value) }),
@@ -89,13 +89,14 @@ beforeEach(() => {
       const listeners = new Map<string, (event: { data: string }) => void>();
       const stream = { url, close: vi.fn(), emit: (sessions: SessionInfo[]) => listeners.get('sessions')?.({ data: JSON.stringify(sessions) }) };
       streams.push(stream);
-      return { addEventListener: (type, listener) => { listeners.set(type, listener); }, removeEventListener() {}, close: stream.close, readyState: 1, onerror: null, onopen: null };
+      return { addEventListener: (type, listener) => { listeners.set(type, listener); }, close: stream.close, readyState: 1, onerror: null, onopen: null };
     },
   });
   fetchMock = vi.fn((url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
     if (path === '/api/peers/identificador') return Promise.resolve(new Response('{}'));
     if (path === '/api/external-pairs') return Promise.resolve(new Response('[]'));
+    if (path === '/api/main-machine') return Promise.resolve(new Response('{}', { status: 404 }));
     // Os cinco casos de cor controlam o retrato publicado, sem uma resposta HTTP sobrescrevê-lo.
     if (path === '/api/sessions') return new Promise<Response>((resolve, reject) => {
       pendingLists.push(resolve);

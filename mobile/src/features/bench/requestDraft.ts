@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import {
   benchDraftConflict, benchRequestFailure, getBenchAgents, getBenchDraft, saveBenchRequestDraft, type BenchAgentEntry, type BenchDraft, type BenchRequestDraft, type Server,
 } from '@hangar/core';
+import { prefs } from '../../stores/prefs';
 import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import type { Load } from './BenchParts';
 import { useLoad } from './benchLoad';
@@ -26,6 +27,23 @@ const saving = new Map<string, Promise<BenchDraft>>();
 const read = (key: string) => keptGet<Pending>(key, EMPTY);
 const patch = (key: string, next: (prev: Pending) => Pending) => keptSet<Pending>(key, next, EMPTY);
 
+// O que ainda não chegou ao servidor fica também no aparelho: o ditado apaga o áudio contando com o texto.
+const localKey = (server: Server) => `bench.draft.v1:${server.id}`;
+function keepLocally(server: Server, key: string): boolean {
+  const { mine, edits, saved } = read(key);
+  try {
+    if (mine && edits !== saved) prefs.set(localKey(server), JSON.stringify(mine));
+    else prefs.remove(localKey(server));
+    return true;
+  } catch { return false; }
+}
+function storedLocally(server: Server): BenchRequestDraft | null {
+  try {
+    const stored: Partial<BenchRequestDraft> | null = JSON.parse(prefs.getString(localKey(server)) ?? 'null');
+    return typeof stored?.text === 'string' && Array.isArray(stored.files) && Array.isArray(stored.competitors) ? stored as BenchRequestDraft : null;
+  } catch { return null; }
+}
+
 async function save(server: Server, key: string): Promise<BenchDraft> {
   for (let conflicts = 0; ;) {
     const { base, mine, edits, saved } = read(key);
@@ -34,6 +52,9 @@ async function save(server: Server, key: string): Promise<BenchDraft> {
     try {
       const next = await saveBenchRequestDraft(server, base.revision, mine);
       patch(key, (prev) => ({ ...prev, base: next, saved: edits, error: null }));
+      if (read(key).base === next) keepLocally(server, key);
+      // A troca de servidor zerou a página: a cópia só sai se for o que acabou de ser gravado.
+      else if (prefs.getString(localKey(server)) === JSON.stringify(mine)) prefs.remove(localKey(server));
     } catch (e) {
       // Outro aparelho gravou antes: esta escolha vai por cima da versão nova.
       const now = benchDraftConflict(e);
@@ -68,11 +89,10 @@ export interface RequestDraft {
   draft: BenchDraft | null;
   roster: BenchAgentEntry[];
   error: string | null;
-  edit: (change: (draft: BenchRequestDraft) => BenchRequestDraft) => void;
+  /** Falso = a mudança não entrou no rascunho ou só existe na memória. */
+  edit: (change: (draft: BenchRequestDraft) => BenchRequestDraft) => boolean;
   learn: (agent: BenchAgentEntry) => void;
   flush: () => Promise<BenchDraft>;
-  /** O rascunho de agora, para quem estava esperando uma resposta. */
-  current: () => BenchDraft | null;
 }
 
 const merged = ({ base, mine }: Pending): BenchDraft | null => (base && mine ? { ...base, request: mine } : null);
@@ -84,6 +104,13 @@ export function useRequestDraft(server: Server): RequestDraft {
     const [draft, roster] = await Promise.all([getBenchDraft(server), getBenchAgents(server)]);
     // O que ainda não foi gravado aqui não se perde para a leitura, nem o que se gravou enquanto ela vinha.
     patch(key, (prev) => (prev.base && draft.revision < prev.base.revision ? prev : prev.edits === prev.saved ? { ...prev, base: draft, mine: draft.request, error: null } : { ...prev, base: draft }));
+    // O app fechou antes de gravar: o que ficou no aparelho vai por cima, como a mudança feita agora iria.
+    const { base, edits } = read(key);
+    const local = base && !edits ? storedLocally(server) : null;
+    if (local) {
+      patch(key, (prev) => ({ ...prev, mine: local, edits: prev.edits + 1 }));
+      flushQuietly(server, key);
+    }
     return roster;
   }, `${server.id}|${server.baseUrl}`, { failure: (e) => benchRequestFailure(e).text });
   useEffect(() => () => { if (timers.has(key)) flushQuietly(server, key); }, [server, key]);
@@ -94,12 +121,13 @@ export function useRequestDraft(server: Server): RequestDraft {
   return {
     load, retry, roster, draft: useMemo(() => merged(state), [state]), error: state.error,
     edit: useCallback((change) => {
+      const before = read(key).edits;
       patch(key, (prev) => (prev.mine ? { ...prev, mine: change(prev.mine), edits: prev.edits + 1 } : prev));
       clearTimeout(timers.get(key));
       timers.set(key, setTimeout(() => flushQuietly(server, key), SAVE_AFTER_MS));
+      return read(key).edits !== before && keepLocally(server, key);
     }, [server, key]),
     learn: useCallback((agent) => patch(key, (prev) => ({ ...prev, made: [...prev.made.filter((x) => x.id !== agent.id), agent] })), [key]),
     flush: useCallback(() => flush(server, key), [server, key]),
-    current: useCallback(() => merged(read(key)), [key]),
   };
 }

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deleteAccount, deviceStatus,
+import { accountEmail, addMachine, approveAccountDevice, askHelp, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deleteAccount, deviceStatus,
   endAccountSessions, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn,
   openMachineEvents, parseMachineOnline, signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
@@ -201,6 +201,28 @@ describe('e-mail e recuperação de senha', () => {
   it('recuperação sem token ou nome é resposta inválida', async () => {
     network(() => json({ token: 'new-token' }));
     await expect(confirmPasswordReset(SERVICE, 'acme', '123456', 'senha-nova')).rejects.toMatchObject({ code: 'connect_response_invalid' });
+  });
+});
+
+describe('askHelp', () => {
+  it('manda a pergunta só com as falas que o serviço aceita', async () => {
+    const calls = network(() => json({ answer: 'Instale no computador.', remaining: 19 }));
+    const history = Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' as const : 'user' as const, text: `t${i}` }));
+    expect(await askHelp(session, 'Funciona no Mac?', history, 'pt')).toBe('Instale no computador.');
+    expect([calls[0].method, calls[0].url.pathname, calls[0].auth]).toEqual(['POST', '/v1/help', 'Bearer account-token']);
+    const sent = calls[0].body as { question: string; locale: string; history: { text: string }[] };
+    expect([sent.question, sent.locale, sent.history.map((turn) => turn.text)])
+      .toEqual(['Funciona no Mac?', 'pt', ['t2', 't3', 't4', 't5', 't6', 't7']]);
+  });
+
+  it.each([
+    [429, { error: 'x', reason: 'help_limit', resets_at: 1 }, 'connect_help_limit'],
+    [403, { error: 'x', reason: 'email_unconfirmed' }, 'connect_email_unconfirmed'],
+    [503, { error: 'x', reason: 'help_unavailable' }, 'connect_help_unavailable'],
+    [200, { answer: '' }, 'connect_response_invalid'],
+  ])('falha com código próprio: %#', async (status, answer, code) => {
+    network(() => json(answer, status));
+    await expect(askHelp(session, 'oi', [], 'pt')).rejects.toMatchObject({ code });
   });
 });
 
@@ -695,7 +717,7 @@ describe('signInAnywhere', () => {
 
 describe('avisos de máquina da conta', () => {
   it('abre o stream do serviço só com o token da conta', () => {
-    const create = vi.fn(() => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }));
+    const create = vi.fn(() => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }));
     configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized, origin: null, createEventSource: create });
     openMachineEvents({ serviceUrl: `${SERVICE}/`, token: 'account-token', device: { id: 'd1', secret: 's1' } });
     expect(create).toHaveBeenCalledWith(`${SERVICE}/v1/machines/events`,

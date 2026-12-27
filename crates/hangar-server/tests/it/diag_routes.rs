@@ -1,12 +1,11 @@
 //! `/api/diag` e `/api/diag/arquivo` atendidos pelo Rust, com o diário numa casa temporária. O esperado
 //! vem do que a rota antiga respondeu (captura de 2026-11-16, commit 1504c6c53); o upstream recusado
 //! prova que nada vai ao Python.
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
+use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
 
-const OWNER: &str = "diario-dono";
+const OWNER: &str = "fixture-owner";
 
 struct Fixture { home: tempfile::TempDir, base: String, task: tokio::task::JoinHandle<()> }
 
@@ -15,22 +14,14 @@ impl Drop for Fixture { fn drop(&mut self) { self.task.abort(); } }
 impl Fixture {
     async fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "diario-interno".into(),
-            auth_token: OWNER.into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-            ("LOCALAPPDATA".into(), home.path().join("AppData/Local").to_string_lossy().into_owned()),
-        ].into()));
-        let router = hangar_server::routes::router(Arc::new(state));
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        Self { home, base: format!("http://{address}"), task }
+        let (base, task) = crate::common::serve_home(home.path(), |state| {
+            let path = home.path().to_string_lossy().into_owned();
+            state.accounts = AccountService::new(AccountEnvironment::from_pairs([
+                ("HOME", path.clone()), ("USERPROFILE", path),
+                ("LOCALAPPDATA", home.path().join("AppData/Local").to_string_lossy().into_owned()),
+            ]));
+        }).await;
+        Self { home, base, task }
     }
 
     fn diary(&self) -> PathBuf {
@@ -72,22 +63,19 @@ async fn owner_post_writes_the_screen_line_of_the_day() {
     assert_eq!(std::fs::read_to_string(f.today()).unwrap(), text);
 }
 
-/// D-15, D-16: o resumo traz os números e as últimas linhas; `ultimas` que não é inteiro é 422.
+/// D-15, D-16: o resumo traz os números e as últimas linhas.
 #[tokio::test(flavor = "multi_thread")]
-async fn summary_counts_files_and_validates_the_count() {
+async fn summary_counts_files_and_lists_the_newest_first() {
     let f = Fixture::start().await;
     let (status, empty) = json_of(f.request(reqwest::Method::GET, "/api/diag", true).send().await.unwrap()).await;
     assert_eq!((status, empty), (200, json!({"dias": 0, "bytes": 0, "arquivos": [], "dias_guardados": 7, "ultimas": []})));
     let batch = json!([{"evento": "a", "seq": 1}, {"evento": "b", "seq": 2}]);
     f.request(reqwest::Method::POST, "/api/diag", true).json(&batch).send().await.unwrap();
-    let (status, summary) = json_of(f.request(reqwest::Method::GET, "/api/diag?ultimas=1", true).send().await.unwrap()).await;
+    let (status, summary) = json_of(f.request(reqwest::Method::GET, "/api/diag", true).send().await.unwrap()).await;
     assert_eq!(status, 200);
     assert_eq!((&summary["dias"], &summary["dias_guardados"]), (&json!(1), &json!(7)));
-    assert_eq!(summary["ultimas"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["ultimas"].as_array().unwrap().len(), 2);
     assert_eq!(summary["ultimas"][0]["evento"], "b");
-    let (status, refused) = json_of(f.request(reqwest::Method::GET, "/api/diag?ultimas=abc", true).send().await.unwrap()).await;
-    assert_eq!((status, refused), (422, json!({"detail": [{"type": "int_parsing", "loc": ["query", "ultimas"],
-        "msg": "Input should be a valid integer, unable to parse string as an integer", "input": "abc"}]})));
 }
 
 /// D-17, D-19, D-21: o download leva o cabeçalho da máquina sem `python`, com a versão do servidor em

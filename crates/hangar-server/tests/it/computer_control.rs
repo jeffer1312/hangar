@@ -552,15 +552,6 @@ async fn rot45_entry_not_object_is_absent() {
     assert_eq!(s.get().await, (StatusCode::OK, s.h(empty_state())));
 }
 
-/// JEV-28, ROT-14 (r1-get-guardada-invalida).
-#[tokio::test]
-async fn jev28_parked_invalid_json() {
-    let s = Scene::new().await;
-    s.write(".hangar/computer-control.json", "[1,");
-    s.assert_error(&s.get().await, 500, "erro_computer_control_read",
-        json!({"file": "«HOME»/.hangar/computer-control.json", "error": "JSON ou encoding inválido"}));
-}
-
 /// ROT-20, ROT-48 (r1-get-guardada): desligado, o alvo padrão vem da entrada guardada.
 #[tokio::test]
 async fn rot48_parked_entry_gives_agent_config() {
@@ -575,15 +566,6 @@ async fn rot48_parked_entry_gives_agent_config() {
     assert_eq!(s.get().await, (StatusCode::OK, s.h(expected)));
 }
 
-/// ROT-14, ROT-47 (r1-get-install-json-invalido).
-#[tokio::test]
-async fn rot47_install_json_invalid() {
-    let s = Scene::new().await;
-    s.write(".hangar/computer-control/install.json", "{tag");
-    s.assert_error(&s.get().await, 500, "erro_computer_control_read",
-        json!({"file": "«HOME»/.hangar/computer-control/install.json", "error": "JSON ou encoding inválido"}));
-}
-
 /// ROT-49 (r1-get-jev-openrouter-e-query): chave sk-or- vai ao OpenRouter; a query do auxiliar fica no fim.
 #[tokio::test]
 async fn rot49_jev_openrouter_and_aux_query() {
@@ -594,23 +576,6 @@ async fn rot49_jev_openrouter_and_aux_query() {
         "jev_key_set": true, "jev_key_tail": "efgh",
         "jev_endpoint": "https://openrouter.ai/api/alpha/decisions", "jev_model": "~typesafe/jev-latest"
     }))));
-}
-
-/// ROT-14, ROT-52, HIS-57 (r1-get-main-json-invalido).
-#[tokio::test]
-async fn his57_main_invalid_json() {
-    let s = Scene::new().await;
-    s.write(".claude.json", "{invalido");
-    s.assert_error(&s.get().await, 500, "erro_computer_control_read",
-        json!({"file": "«HOME»/.claude.json", "error": "JSON ou encoding inválido"}));
-}
-
-/// ROT-15 (r1-get-main-nao-objeto).
-#[tokio::test]
-async fn rot15_main_not_object() {
-    let s = Scene::new().await;
-    s.write(".claude.json", "[]");
-    s.assert_error(&s.get().await, 500, "erro_computer_control_read", json!({"file": "«HOME»/.claude.json", "error": ""}));
 }
 
 /// ROT-14 (r1-get-main-sem-permissao): o `strerror`, sem o conteúdo do arquivo.
@@ -627,31 +592,25 @@ async fn rot14_main_unreadable() {
         json!({"file": "«HOME»/.claude.json", "error": "Permission denied"}));
 }
 
-/// ROT-14 (r1-get-main-utf8-invalido).
+/// Arquivo ilegível é 500 com o caminho e a causa; o principal com 0 bytes continua erro.
 #[tokio::test]
-async fn rot14_main_invalid_utf8() {
-    let s = Scene::new().await;
-    s.write(".claude.json", b"{\"a\": \"\xff\"}");
-    s.assert_error(&s.get().await, 500, "erro_computer_control_read",
-        json!({"file": "«HOME»/.claude.json", "error": "JSON ou encoding inválido"}));
-}
-
-/// ROT-14 (r1-get-main-vazio-texto): o principal com 0 bytes continua erro.
-#[tokio::test]
-async fn rot14_main_empty_file() {
-    let s = Scene::new().await;
-    s.write(".claude.json", "");
-    s.assert_error(&s.get().await, 500, "erro_computer_control_read",
-        json!({"file": "«HOME»/.claude.json", "error": "JSON ou encoding inválido"}));
-}
-
-/// ROT-16, HIS-57 (r1-get-mcpservers-nao-objeto).
-#[tokio::test]
-async fn rot16_main_mcpservers_not_object() {
-    let s = Scene::new().await;
-    s.write(".claude.json", "{\"mcpServers\": \"x\"}");
-    s.assert_error(&s.get().await, 500, "erro_computer_control_read",
-        json!({"file": "«HOME»/.claude.json", "error": "mcpServers inválido"}));
+async fn unreadable_file_is_500_with_path_and_cause() {
+    const PARSE: &str = "JSON ou encoding inválido";
+    let cases: [(&str, &str, &[u8], &str); 7] = [
+        ("JEV-28, ROT-14 (r1-get-guardada-invalida)", ".hangar/computer-control.json", b"[1,", PARSE),
+        ("ROT-14, ROT-47 (r1-get-install-json-invalido)", ".hangar/computer-control/install.json", b"{tag", PARSE),
+        ("ROT-14, ROT-52, HIS-57 (r1-get-main-json-invalido)", ".claude.json", b"{invalido", PARSE),
+        ("ROT-15 (r1-get-main-nao-objeto)", ".claude.json", b"[]", ""),
+        ("ROT-14 (r1-get-main-utf8-invalido)", ".claude.json", b"{\"a\": \"\xff\"}", PARSE),
+        ("ROT-14 (r1-get-main-vazio-texto)", ".claude.json", b"", PARSE),
+        ("ROT-16, HIS-57 (r1-get-mcpservers-nao-objeto)", ".claude.json", b"{\"mcpServers\": \"x\"}", "mcpServers inválido"),
+    ];
+    for (case, file, bytes, error) in cases {
+        eprintln!("{case}");
+        let s = Scene::new().await;
+        s.write(file, bytes);
+        s.assert_error(&s.get().await, 500, "erro_computer_control_read", json!({"file": format!("«HOME»/{file}"), "error": error}));
+    }
 }
 
 /// ROT-16 (r1-get-mcpservers-nulo): `null` vale ausente.

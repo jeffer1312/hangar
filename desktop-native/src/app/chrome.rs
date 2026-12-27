@@ -1,10 +1,10 @@
 // Peças visuais repetidas entre compositor, lista e painel: a medida de cada uma é a do web.
-use gpui_kit::{component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, button::*}, prelude::FluentBuilder, *};
+use gpui_kit::{component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, button::*, input::{Input, InputState}}, prelude::FluentBuilder, *};
 use gpui_kit::assets::IconName;
 use crate::theme;
 use crate::appearance::{self, SurfaceMaterial};
 pub use crate::motion::ease_out;
-use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 
 mod calm;
 
@@ -12,6 +12,8 @@ mod calm;
 /// que pinta as marcas flutuantes, então a cadência é o custo da sessão trabalhando. Relógios próprios,
 /// fora de fase entre si, somariam quadros; na grade, as views que batem juntas saem num quadro só.
 const PULSE_TICK: Duration = Duration::from_micros(66_667);
+/// Duas por batida da grade: a de dentro cai no mesmo quadro que as marcas.
+pub(crate) const SMOOTH_TICK: Duration = Duration::from_nanos(66_667_000 / 2);
 /// Com a animação parada (sem foco, movimento reduzido, desenho por software ou fora da tela), de quanto em quanto ela
 /// confere se pode voltar a andar.
 const PULSE_PAUSED_CHECK: Duration = Duration::from_millis(500);
@@ -33,6 +35,15 @@ pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.g
 /// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
 pub(crate) fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
 
+pub(super) fn input_field(label: String, input: &Entity<InputState>, saving: bool) -> Div {
+    labeled_field(label.clone(), Input::new(input).disabled(saving).aria_label(label))
+}
+
+/// O rótulo em cima do campo; a miniatura da novidade `email-do-connect` passa um campo desenhado.
+pub(crate) fn labeled_field(label: String, input: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(px(6.)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)).child(input)
+}
+
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 
@@ -46,10 +57,16 @@ pub(super) fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
-/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade.
+/// Quanto falta para a próxima batida de `period` no relógio comum.
+fn until_beat(period: Duration) -> Duration {
+    period - Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % period.as_nanos()) as u64)
+}
+
+/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade. Na grade do
+/// relógio comum: as de mesmo período caem no mesmo quadro.
 pub(super) fn pulse_every<V: 'static>(period: Duration, awake: fn(&V) -> bool, respect_motion: bool, cx: &mut Context<V>) {
     cx.spawn(async move |view, cx| loop {
-        cx.background_executor().timer(period).await;
+        cx.background_executor().timer(until_beat(period)).await;
         let Ok(moving) = view.update(cx, |view, cx| {
             let allowed = if respect_motion { motion_allowed(cx) } else { WINDOW_ACTIVE.get() };
             let moving = allowed && awake(view);
@@ -97,8 +114,7 @@ fn join_beats(beat: Beat, cx: &mut App) {
     let me = CLOCKS.get() + 1;
     (CLOCKS.set(me), CLOCK.set(me), PAUSED.set(false));
     cx.spawn(async move |cx| loop {
-        let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
-        cx.background_executor().timer(PULSE_TICK - into).await;
+        cx.background_executor().timer(until_beat(PULSE_TICK)).await;
         if CLOCK.get() != me { break; }
         let (moving, left) = cx.update(beat_all);
         if left == 0 { CLOCK.set(0); break; }
@@ -407,6 +423,49 @@ impl RenderOnce for WorkingMark {
     }
 }
 
+/// Volta do anel do passo de agora do Computer Use.
+const SPIN_RING: Duration = Duration::from_millis(900);
+
+/// O anel com um quarto aceso, na volta `turn` (0 a 1).
+pub(crate) fn spin_ring(size: f32, color: Hsla, turn: f32) -> Div {
+    div().size(px(size)).flex_shrink_0().child(canvas(|_, _, _| {}, move |bounds, _, window, _|
+        paint_ring_on(bounds, size, 2., color.alpha(0.28), &[(turn, 0.25, color)], window)).size_full())
+}
+
+/// O `spin_ring` girando no relógio comum numa view própria, como a `WorkingMark`; parado com movimento reduzido.
+#[derive(IntoElement)]
+pub struct SpinRing { key: ElementId, size: f32, color: Hsla }
+
+impl SpinRing {
+    pub fn new(key: impl Into<ElementId>, size: f32, color: Hsla) -> Self { Self { key: key.into(), size, color } }
+}
+
+struct SpinRingView { size: f32, color: Hsla, visible: Rc<Cell<bool>> }
+
+impl Render for SpinRingView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let turn = if cx.reduce_motion() { 0. } else { pulse_phase(SPIN_RING) };
+        let visible = self.visible.clone();
+        spin_ring(self.size, self.color, turn).relative()
+            .child(canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)), |_, _, _, _| {})
+                .absolute().inset_0())
+    }
+}
+
+impl RenderOnce for SpinRing {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (size, color) = (self.size, self.color);
+        let view = keyed_view(self.key, window, cx, |cx| {
+            pulse(Duration::ZERO, |view: &SpinRingView| view.visible.get(), cx);
+            SpinRingView { size, color, visible: Rc::new(Cell::new(true)) }
+        });
+        view.update(cx, |view, cx| {
+            if view.size != size || view.color != color { (view.size, view.color) = (size, color); cx.notify(); }
+        });
+        view.cached(StyleRefinement::default().size(px(size)))
+    }
+}
+
 /// Segundos desde `since` ("6s", "1m 5s", "1h 2m"), numa view própria com chave que se redesenha só na virada de cada
 /// segundo, como a `WorkingMark`: a área em volta não acorda.
 #[derive(IntoElement)]
@@ -417,11 +476,13 @@ pub struct Elapsed { key: ElementId, since: Instant, suffix: Option<SharedString
 pub enum ElapsedLook {
     Plain,
     /// "há 12 s" no tamanho e na cor dados.
-    Ago { size: f32, color: Hsla },
+    Ago { size: f32, color: Hsla, weight: FontWeight },
     /// "· há 12 s" da linha ao vivo; os primeiros `done` bytes do que vem depois são o que já foi feito, o resto os tokens.
     Work { size: f32, done: usize },
     /// Os segundos curtos encostados à direita do lugar.
     End { size: f32, color: Hsla },
+    /// "1:04" encostado à direita, com dígitos da mesma largura.
+    Clock { size: f32, color: Hsla },
 }
 
 impl Elapsed {
@@ -442,14 +503,11 @@ struct ElapsedView { since: Instant, suffix: Option<SharedString>, look: Elapsed
 
 impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if let ElapsedLook::Ago { size, color } = self.look {
-            // O tempo inteiro e, depois dele, o resto da linha (os tokens), que é o que corta quando falta lugar: o texto
-            // cresce de "12 s" a "1 h 5 min" sem invadir o vizinho.
+        if let ElapsedLook::Ago { size, color, weight } = self.look {
             let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
             return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
-                .child(div().flex_none().text_size(px(size)).text_color(color).font_weight(FontWeight::MEDIUM)
-                    .child(text))
-                .when_some(self.suffix.clone(), |el, suffix| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(suffix)));
+                .child(div().flex_none().text_size(px(size)).text_color(color).font_weight(weight)
+                    .child(text));
         }
         if let ElapsedLook::Work { size, done } = self.look {
             let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
@@ -457,6 +515,10 @@ impl Render for ElapsedView {
             return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
                 .child(div().flex_none().text_size(px(size)).text_color(theme::muted()).font_weight(FontWeight::MEDIUM).child(format!("· {text}")))
                 .child(work_details(done, tokens));
+        }
+        if let ElapsedLook::Clock { size, color } = self.look {
+            return div().size_full().flex().items_center().justify_end().whitespace_nowrap().font_features(tabular()).text_size(px(size)).text_color(color)
+                .child(crate::audio::clock(self.since.elapsed().as_secs_f64()));
         }
         let elapsed = format_elapsed(self.since.elapsed());
         if let ElapsedLook::End { size, color } = self.look {
@@ -523,15 +585,13 @@ impl Shimmer {
     }
 }
 
-/// Rótulo animado no relógio comum, com o desenho dado por `K`: pede quadro só enquanto aparece na área visível, e o
-/// texto trocado o redesenha.
-struct LiveLabel<K> { text: SharedString, style: ShimmerStyle, born: Instant, visible: Rc<Cell<bool>>, kind: PhantomData<K> }
+/// Rótulo animado no relógio comum: pede quadro só enquanto aparece na área visível, e o texto trocado o redesenha.
+struct LiveLabel { text: SharedString, style: ShimmerStyle, born: Instant, visible: Rc<Cell<bool>> }
 
-fn live_label<K: 'static>(key: ElementId, text: SharedString, style: ShimmerStyle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<K>
-where LiveLabel<K>: Render {
+fn live_label(key: ElementId, text: SharedString, style: ShimmerStyle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let view = keyed_view(key, window, cx, |cx| {
-        pulse(Duration::ZERO, |view: &LiveLabel<K>| view.visible.get(), cx);
-        LiveLabel { text: text.clone(), style, born: Instant::now(), visible: Rc::new(Cell::new(true)), kind: PhantomData }
+        pulse(Duration::ZERO, |view: &LiveLabel| view.visible.get(), cx);
+        LiveLabel { text: text.clone(), style, born: Instant::now(), visible: Rc::new(Cell::new(true)) }
     });
     view.update(cx, |view, cx| if view.text != text || view.style != style { view.text = text; view.style = style; cx.notify(); });
     view.cached(StyleRefinement::default().size_full())
@@ -546,7 +606,7 @@ pub(super) fn lit_letters(text: &str, base: Hsla, lit: Hsla, amount: impl Fn(f32
     }).collect()
 }
 
-impl Render for LiveLabel<Shimmer> {
+impl Render for LiveLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = theme::muted();
         let lit = theme::text();
@@ -563,83 +623,7 @@ impl Render for LiveLabel<Shimmer> {
 }
 
 impl RenderOnce for Shimmer {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<Shimmer>(self.key, self.text, self.style, window, cx) }
-}
-
-/// Medidas da linha "brain + Pensando" da pele Terminal: a linha apagada e a cópia acesa usam as mesmas.
-pub const THINKING_ICON: f32 = 14.;
-pub const THINKING_GAP: f32 = 8.;
-pub const THINKING_TEXT: f32 = 12.5;
-pub const THINKING_LINE: f32 = 19.;
-
-/// A linha apagada do raciocínio na pele Terminal: brain e rótulo, na largura do conteúdo (a faixa anda sobre ela,
-/// não sobre a linha inteira). `overlay` é o lugar do brilho, por cima de tudo.
-pub fn thinking_label_row(label: SharedString, overlay: Option<AnyElement>) -> Div {
-    let dim = theme::muted();
-    div().relative().flex().flex_none().items_center().gap(px(THINKING_GAP)).h(px(THINKING_LINE))
-        .font_family(theme::MONO).text_size(px(THINKING_TEXT)).line_height(px(THINKING_LINE)).text_color(dim)
-        .child(small_icon(IconName::Brain, THINKING_ICON, dim))
-        .child(div().flex_none().whitespace_nowrap().child(label))
-        .children(overlay.map(|overlay| div().absolute().inset_0().child(overlay)))
-}
-
-/// Onde a cópia acesa pinta o ícone e o texto, a partir do canto da linha: o mesmo lugar do `thinking_label_row`.
-pub fn thinking_focus_layout(origin: Point<Pixels>) -> (Bounds<Pixels>, Point<Pixels>) {
-    let icon = Bounds { origin: point(origin.x, origin.y + px((THINKING_LINE - THINKING_ICON) / 2.)), size: size(px(THINKING_ICON), px(THINKING_ICON)) };
-    (icon, point(origin.x + px(THINKING_ICON + THINKING_GAP), origin.y))
-}
-
-/// O brilho do "Pensando" como no T3: a linha acesa por cima da apagada, vista só pela faixa que anda em degraus.
-/// Pintada direto, sem elementos: as 24 cópias não entram na árvore de acessibilidade, e a linha da área continua
-/// sendo a única que o leitor de tela lê.
-// Mantido para compatibilidade com o cálculo `thinking_focus_layout` coberto pelos testes unitários de `chrome`.
-#[allow(dead_code)]
-#[derive(IntoElement)]
-pub struct ThinkingFocus { key: ElementId, label: SharedString }
-
-#[allow(dead_code)]
-impl ThinkingFocus {
-    pub fn new(key: impl Into<ElementId>, label: SharedString) -> Self { Self { key: key.into(), label } }
-}
-
-impl Render for LiveLabel<ThinkingFocus> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (visible, label, born) = (self.visible.clone(), self.text.clone(), self.born);
-        canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),
-            move |bounds, _, window, cx| {
-                // Movimento reduzido: só a linha apagada, como o `opacity: 0` do T3. Lido a cada quadro: a vista é
-                // guardada (`cached`), e a preferência trocada no meio não chegaria pelo render.
-                if cx.reduce_motion() { return; }
-                let lit = theme::text();
-                let run = TextRun { len: label.len(), font: Font { family: theme::MONO.into(), ..window.text_style().font() }, color: lit,
-                    ..Default::default() };
-                let (icon, text_at) = thinking_focus_layout(bounds.origin);
-                let phase = crate::motion::focus_phase(born.elapsed());
-                // O gradiente é simétrico: o recorte espelhado tem o mesmo alfa e reaproveita a linha já moldada.
-                let mut shaped: Vec<(f32, ShapedLine)> = Vec::new();
-                for (x, w, alpha) in crate::motion::focus_strips(phase, f32::from(bounds.size.width)) {
-                    let color = lit.opacity(alpha);
-                    let at = match shaped.iter().position(|(seen, _)| *seen == alpha) {
-                        Some(at) => at,
-                        None => {
-                            let line = window.text_system().shape_line(label.clone(), px(THINKING_TEXT), &[TextRun { color, ..run.clone() }], None);
-                            shaped.push((alpha, line));
-                            shaped.len() - 1
-                        }
-                    };
-                    let line = &shaped[at].1;
-                    let clip = Bounds { origin: point(bounds.origin.x + px(x), bounds.origin.y), size: size(px(w), bounds.size.height) };
-                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                        let _ = window.paint_svg(icon, IconName::Brain.path(), None, TransformationMatrix::unit(), color, cx);
-                        let _ = line.paint(text_at, px(THINKING_LINE), TextAlign::Left, None, window, cx);
-                    });
-                }
-            }).size_full()
-    }
-}
-
-impl RenderOnce for ThinkingFocus {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, ShimmerStyle::default(), window, cx) }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label(self.key, self.text, self.style, window, cx) }
 }
 
 /// Período da animação "Pulso + Halo" do cérebro na cápsula ao vivo.
@@ -1472,6 +1456,26 @@ pub fn no_terminal_mark(size: f32, color: Hsla) -> Svg {
     svg().path(crate::NO_TERMINAL).size(px(size)).flex_shrink_0().text_color(color)
 }
 
+/// O triângulo que abre e fecha um grupo: `turn` 0 aponta para a direita, 1 para baixo.
+pub fn fold_triangle(turn: f32) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let (sin, cos) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
+        let center = bounds.center();
+        let at = |x: f32, y: f32| point(center.x + px(x * cos - y * sin), center.y + px(x * sin + y * cos));
+        let mut path = PathBuilder::fill();
+        path.move_to(at(-2.5, -3.5));
+        path.line_to(at(2.5, 0.));
+        path.line_to(at(-2.5, 3.5));
+        path.close();
+        if let Ok(path) = path.build() { window.paint_path(path, theme::faint()); }
+    }).size(px(9.)).flex_shrink_0()
+}
+
+/// Botão cheio de alto contraste: branco no escuro, escuro no claro.
+pub(crate) fn contrast(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background()).hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8))
+}
+
 pub fn small_icon(icon: IconName, size: f32, color: Hsla) -> Icon {
     Icon::new(icon).size(px(size)).text_color(color)
 }
@@ -1527,14 +1531,5 @@ mod tests {
         assert!(!look("working").orbits() && !look("").orbits());
         assert!(!look("awaiting_input").animated());
         assert!(!AvatarLook::new("claude", None, "idle", true).helper(Some(Helper::Bot)).animated());
-    }
-
-    #[test]
-    fn thinking_focus_layout_matches_the_label_row() {
-        // A cópia acesa é pintada à mão: ícone centrado na linha de 19 px e texto depois do ícone e do vão,
-        // exatamente onde o `thinking_label_row` põe os dele.
-        let (icon, text) = thinking_focus_layout(point(px(10.), px(100.)));
-        assert_eq!(icon, Bounds { origin: point(px(10.), px(102.5)), size: size(px(14.), px(14.)) });
-        assert_eq!(text, point(px(32.), px(100.)));
     }
 }

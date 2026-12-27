@@ -2,7 +2,8 @@
 use super::{Service,releases::Source,switches};
 use serde_json::Value;
 use std::time::Duration;
-const DIST_SHA_URL:&str="https://github.com/jeffer1312/hangar/releases/download/dist-latest/frontend-dist.sha";
+/// O commit do topo da main que o CI já viu; o nome é do tempo da tela web e fica pelos servidores antigos.
+const CI_SHA_URL:&str="https://github.com/jeffer1312/hangar/releases/download/dist-latest/frontend-dist.sha";
 pub fn reason(source:&Checkout<'_>,now:chrono::DateTime<chrono::FixedOffset>)->Result<Option<String>,String>{
     let skip=|why:&str|Ok(Some(why.to_owned()));
     if source.target()?!="main"{return skip("branch de teste configurada (CP_UPDATE_BRANCH)");}
@@ -25,10 +26,10 @@ pub fn reason(source:&Checkout<'_>,now:chrono::DateTime<chrono::FixedOffset>)->R
     }
     let Some(selected)=source.pinned() else{return skip("nao deu pra conferir o binario do Rust publicado");};
     if selected!="origin/main"{return skip("binario do Rust do topo ainda nao publicado para este sistema");}
-    let sha=match source.download().ok().and_then(|bytes|String::from_utf8(bytes).ok()){Some(sha)=>sha,None=>return skip("sem acesso ao dist do CI")};
+    let sha=match source.download().ok().and_then(|bytes|String::from_utf8(bytes).ok()){Some(sha)=>sha,None=>return skip("sem acesso ao resultado do CI")};
     let (code,head)=source.target_head()?;
     if code!=0||head.trim().is_empty(){return skip("rev-parse origin/main falhou");}
-    if sha.trim()!=head.trim(){return skip("dist do CI ainda nao e deste commit");}
+    if sha.trim()!=head.trim(){return skip("CI ainda nao publicou este commit");}
     Ok(None)
 }
 pub struct Checkout<'a>{pub service:&'a Service,pub source:&'a dyn Source,pub platform:Option<&'a str>}
@@ -38,7 +39,7 @@ impl Checkout<'_>{
     fn switches(&self,pre:&Value)->bool{switches(pre["branch"].as_str().unwrap_or(""),pre["alvo"].as_str().unwrap_or("main"))}
     fn state(&self)->Value{self.service.screen_state().into_value()}
     fn pinned(&self)->Option<String>{self.service.pinned_target("main",self.source,self.platform).0}
-    fn download(&self)->Result<Vec<u8>,String>{self.source.get(DIST_SHA_URL,Duration::from_secs(15)).map_err(|error|error.message)}
+    fn download(&self)->Result<Vec<u8>,String>{self.source.get(CI_SHA_URL,Duration::from_secs(15)).map_err(|error|error.message)}
     fn target_head(&self)->Result<(i32,String),String>{let output=self.service.git(&["rev-parse","origin/main"],30)?;Ok((output.code,output.stdout))}
     fn invalid_timestamp(&self,value:&Value){tracing::warn!("{}",invalid_timestamp_notice(value));}
 }

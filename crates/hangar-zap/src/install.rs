@@ -18,7 +18,6 @@ use crate::client::ZapClient;
 use crate::release::{self, Github, Platform, Release};
 use crate::transport::Endpoint;
 
-pub use hangar_managed_binary::jobs::Busy;
 pub use hangar_managed_binary::record::Installed;
 
 /// Teto da espera pelo socket da conta depois de (re)ligar o serviço.
@@ -149,7 +148,6 @@ pub struct AutoUpdate {
 }
 
 pub type Installer = Jobs<Step, Outcome, Failure>;
-pub type Reservation = jobs::Reservation<Step, Outcome, Failure>;
 
 impl Paths {
     pub fn new(home: &Path) -> Self {

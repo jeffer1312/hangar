@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use super::scrub::{Scrubber, mask_email, shorten_paths};
+use hangar_core::scrub::{Scrubber, mask_email, shorten_paths};
 
 const VALUE_MAX: usize = 120;
 const MESSAGE_MAX: usize = 160;
@@ -563,9 +563,9 @@ fn account_dir(row: &Value) -> Option<&str> {
 
 /// Só rótulo, provedor, ativa, estado, janelas, vencimento do login e quando gasta. O `id` (tem o
 /// caminho da casa), o caminho, a assinatura da credencial e os créditos de reset nunca saem.
-pub(crate) fn account_fact(row: &Value, spent: &crate::session_write::limit_switch::SpentAccounts, s: &Scrubber, now:f64) -> AccountFact {
+pub(crate) fn account_fact(row: &Value, spent: &hangar_session_open_policy::SpentAccounts, s: &Scrubber, now:f64) -> AccountFact {
     let dir = account_dir(row);
-    let canonical = row["id"].as_str().map(crate::session_write::limit_switch::spent_key);
+    let canonical = row["id"].as_str().map(hangar_limit_switch::spent_key);
     let mark = canonical
         .as_deref()
         .and_then(|key| spent.get(key))
@@ -580,7 +580,7 @@ pub(crate) fn account_fact(row: &Value, spent: &crate::session_write::limit_swit
     let is_claude = row["provedor"] == "claude";
     let spent_until = mark.and_then(|mark| mark.blocking_until(None, now));
     let spent_cleared = spent_until.is_some() && mark.is_some_and(|mark| mark.blocking_until(Some(row), now).is_none()
-        || (is_claude && dir.is_some_and(|dir| mark.relogged(|| crate::session_write::limit_switch::relogin_at(dir)))));
+        || (is_claude && dir.is_some_and(|dir| mark.relogged(|| crate::accounts::claude_refresh::relogin_at(dir)))));
     let text = |v: &Value, max: usize| clean(s, v.as_str().unwrap_or("?"), max);
     let windows = row["janelas"].as_array().map(|w| w.iter().filter(|w| w["por_modelo"] != true)
         .map(|w| (text(&w["rotulo"], 20), w["pct"].as_f64(), w["reset_ts"].as_f64())).collect()).unwrap_or_default();
@@ -601,7 +601,7 @@ pub(crate) fn account_fact(row: &Value, spent: &crate::session_write::limit_swit
 pub(crate) async fn accounts(st: &crate::routes::AppState, s: &Scrubber) -> Result<Vec<AccountFact>, String> {
     let spent_path = st.accounts.quota_path().with_file_name("limit-spent.json");
     let (rows, spent) = tokio::join!(tokio::time::timeout(PROBE_WAIT, st.accounts.quotas(None, false, true)),
-        tokio::task::spawn_blocking(move ||crate::session_write::limit_switch::read_spent(&spent_path)));
+        tokio::task::spawn_blocking(move ||hangar_limit_switch::read_spent(&spent_path)));
     let rows = rows.map_err(|_| "quota_timeout".to_owned())?.map_err(|e| e.code.to_owned())?;
     let spent = spent.unwrap_or_default();
     let now = crate::accounts::quotas::now();
@@ -681,27 +681,3 @@ pub(crate) async fn versions(st: &crate::routes::AppState, s: &Scrubber) -> Vers
     let (claude, mux, os) = tokio::join!(claude, mux, os);
     Versions { claude, mux, os, ..Versions::local() }
 }
-
-#[cfg(test)]
-mod exit_tests {
-    use super::*;
-
-    /// O motivo da saída da vida anterior entra nos reinícios do pacote, com tipo, causa e versões.
-    #[test]
-    fn exit_line_is_listed_among_the_restarts() {
-        let dir = tempfile::tempdir().unwrap();
-        let now = Local::now();
-        let ts = (now - chrono::TimeDelta::hours(1)).to_rfc3339();
-        let file = dir.path().join(format!("diario/servidor-rust/uso-{}.jsonl", now.format("%Y-%m-%d")));
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, format!("{}\n", json!({"ts": ts, "evento": "hangar_server.saida", "nivel": "aviso", "tipo": "update",
-            "causa": "package", "de": "0.1.0.9000", "para": "0.1.0.9010"}))).unwrap();
-        let scrubber = Scrubber::new(Some("/home/fulano".into()), None);
-        let Diary { restarts, .. } = read_diary(&diary_files(dir.path()), now, &scrubber);
-        assert_eq!(restarts.len(), 1);
-        let line = restarts[0].restart_line();
-        assert!(line.contains("hangar_server.saida aviso") && line.contains("tipo=update") && line.contains("causa=package")
-            && line.contains("de=0.1.0.9000") && line.contains("para=0.1.0.9010"), "{line}");
-    }
-}
-

@@ -19,12 +19,10 @@ fn sha(bytes: &[u8]) -> String {
 }
 
 /// `.tar.gz` com `manifest.json` e os arquivos dados; devolve os bytes.
-fn package(version: &str, commit: &str, files: &[(&str, &str)]) -> Vec<u8> { package_keyed(version, commit, None, files) }
-
-fn package_keyed(version: &str, commit: &str, dist_key: Option<&str>, files: &[(&str, &str)]) -> Vec<u8> {
+fn package(version: &str, commit: &str, files: &[(&str, &str)]) -> Vec<u8> {
     let manifest = Manifest {
         version: version.into(), commit: commit.into(), channel: "latest".into(), protocol: PROTOCOL, api: 1,
-        os: PLATFORM.into(), dist_key: dist_key.map(str::to_owned), boot: None,
+        os: PLATFORM.into(), boot: None,
         files: files.iter().map(|(p, c)| (p.to_string(), sha(c.as_bytes()))).collect(),
     };
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
@@ -79,7 +77,7 @@ impl FakeRelease {
         let asset = format!("hangar-{version}-{PLATFORM}.tar.gz");
         std::fs::write(self.root.path().join("package-latest").join(&asset), bytes).unwrap();
         let entry = PlatformEntry { version: version.into(), asset, sha256: sha_override.map_or_else(|| sha(bytes), str::to_owned),
-            protocol: PROTOCOL, api: 1, commit: format!("commit-{version}"), dist_key: None, notes: None };
+            protocol: PROTOCOL, api: 1, commit: format!("commit-{version}"), notes: None };
         let index = PackageIndex { platforms: BTreeMap::from([(PLATFORM.to_owned(), entry.clone())]) };
         std::fs::write(self.root.path().join("package-latest/package-latest.json"), serde_json::to_vec(&index).unwrap()).unwrap();
         entry
@@ -91,7 +89,7 @@ fn version_dir(layout: &Layout, version: &str) -> PathBuf {
     let dir = layout.versions().join(version);
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = Manifest { version: version.into(), commit: format!("commit-{version}"), channel: "latest".into(), protocol: PROTOCOL,
-        api: 1, os: PLATFORM.into(), dist_key: None, boot: None, files: BTreeMap::new() };
+        api: 1, os: PLATFORM.into(), boot: None, files: BTreeMap::new() };
     std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
     dir
 }
@@ -175,7 +173,7 @@ impl Machine {
     }
 
     fn job<'a>(&'a self, release: &'a Release) -> Job<'a> {
-        Job { client: &self.client, release, platform: PLATFORM, layout: &self.layout, home: self.home.path(), state_dir: &self.state_dir, diary_dir: None, ui: None, notes: vec![],
+        Job { client: &self.client, release, platform: PLATFORM, layout: &self.layout, home: self.home.path(), state_dir: &self.state_dir, diary_dir: None, notes: vec![],
             settings: Settings { download_deadline: Duration::from_secs(30), health_deadline: Duration::from_millis(200), health_interval: Duration::from_millis(5) },
             startup_output: None, origin: None }
     }
@@ -363,7 +361,7 @@ async fn update_package_cut_mid_body_is_downloaded_again() {
     let machine = Machine::new();
     let bytes = package(NEW, "commit-novo", &[]);
     let entry = PlatformEntry { version: NEW.into(), asset: format!("hangar-{NEW}-{PLATFORM}.tar.gz"), sha256: sha(&bytes),
-        protocol: PROTOCOL, api: 1, commit: "commit-novo".into(), dist_key: None, notes: None };
+        protocol: PROTOCOL, api: 1, commit: "commit-novo".into(), notes: None };
     let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
     let (base, server) = scripted(vec![(head.clone(), bytes[..bytes.len() / 2].to_vec()), (head, bytes.clone())]).await;
     let release = Release { base_url: base, channel: "latest".into() };
@@ -457,11 +455,12 @@ async fn update_machine_steps_run_with_current_already_on_the_new_version() {
     assert_eq!(*steps.seen.lock().unwrap(), vec![real(&machine.layout.versions().join(NEW))]);
 }
 
-/// Segura o passo até o teste soltar: o executor "morre" com o passo no meio.
-struct Hangs(Mutex<std::sync::mpsc::Receiver<()>>);
+/// Avisa que o passo começou e o segura até o teste soltar: o executor "morre" com o passo no meio.
+struct Hangs { started: tokio::sync::mpsc::UnboundedSender<()>, held: Mutex<std::sync::mpsc::Receiver<()>> }
 impl StepRunner for Hangs {
     fn run(&self, _command: &str, _cwd: &Path) -> StepRun {
-        let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        let _ = self.started.send(());
+        let _ = self.held.lock().unwrap().recv_timeout(Duration::from_secs(10));
         StepRun { code: Some(1), output: String::new() }
     }
 }
@@ -479,10 +478,13 @@ async fn update_killed_during_the_machine_steps_is_put_back_by_the_recovery() {
     let restart = FakeRestart::default();
     let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(served) };
     let (release_step, held) = std::sync::mpsc::channel();
+    let (started, mut step_started) = tokio::sync::mpsc::unbounded_channel();
     let job = machine.job(&release);
-    let killed = tokio::time::timeout(Duration::from_millis(1500),
-        run(&job, Arc::new(Hangs(Mutex::new(held))), &restart, &health, Arc::new(NeverInUse))).await;
-    assert!(killed.is_err(), "a rodada parou no passo");
+    tokio::select! {
+        outcome = run(&job, Arc::new(Hangs { started, held: Mutex::new(held) }), &restart, &health, Arc::new(NeverInUse)) =>
+            panic!("a rodada terminou sem parar no passo: {outcome:?}"),
+        started = step_started.recv() => assert!(started.is_some(), "o passo começou"),
+    }
     assert_eq!(machine.current(), real(&machine.layout.versions().join(NEW)), "a troca já aconteceu");
     let _ = release_step.send(());
 
@@ -522,24 +524,28 @@ async fn update_sha_mismatch_changes_nothing() {
         (Value::from("pronto"), Value::from(false), Value::from(false), Value::from(true)));
 }
 
-#[tokio::test]
-async fn update_machine_step_failing_changes_nothing() {
+/// Rodada inteira com o pacote novo de `command`. Devolve o desfecho, a máquina, o `current` de antes e os reinícios.
+async fn round(command: &str, restart: FakeRestart, reading: impl Fn(usize) -> Reading + Send + Sync + 'static) -> (Outcome, Machine, PathBuf, usize) {
     let fake = FakeRelease::new().await;
     let machine = Machine::new();
     let old = machine.current();
-    let (bytes, _) = new_package(&machine, "fail");
+    let (bytes, _) = new_package(&machine, command);
     fake.publish(NEW, &bytes, None);
     let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(7, OLD)) };
-
+    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(reading) };
     let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    (outcome, machine, old, restart.count.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn update_machine_step_failing_changes_nothing() {
+    let (outcome, machine, old, restarts) = round("fail", FakeRestart::default(), |_| rust(7, OLD)).await;
 
     let Outcome::Failed { voltou, no_ar, erro } = outcome else { panic!("{outcome:?}") };
     assert!(!voltou && no_ar);
     assert!(erro.contains("o instalador quebrou"), "a marca do instalador vai ao erro: {erro}");
     assert_eq!(machine.current(), old);
-    assert_eq!(restart.count.load(Ordering::SeqCst), 0);
+    assert_eq!(restarts, 0);
     assert!(machine.applied().is_empty(), "passo que falhou não entra no registro");
     let state = machine.state();
     assert!(state["passo_falhou"].as_str().is_some_and(|id| !id.is_empty()), "a rodada grava qual passo falhou: {state:?}");
@@ -588,25 +594,16 @@ async fn update_machine_step_that_restarted_the_server_restarts_on_the_way_back(
 
 #[tokio::test]
 async fn update_health_failing_after_swap_swaps_back() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let old = machine.current();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
     // Antes: o servidor de antes; 1º reinício: ninguém; 2º (a volta): o de antes de novo.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|n| match n {
+    let (outcome, machine, old, restarts) = round("touch {proof}", FakeRestart::default(), |n| match n {
         1 => Reading::Down("connection refused".into()),
         n => served(n),
-    }) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    }).await;
 
     let Outcome::Failed { voltou, no_ar, .. } = outcome else { panic!("{outcome:?}") };
     assert!(voltou && no_ar);
     assert_eq!(machine.current(), old, "o current volta");
-    assert_eq!(restart.count.load(Ordering::SeqCst), 2, "reinicia de novo na volta");
+    assert_eq!(restarts, 2, "reinicia de novo na volta");
     let state = machine.state();
     assert_eq!((state["voltou"].clone(), state["no_ar"].clone(), state["ok"].clone()), (Value::from(true), Value::from(true), Value::from(false)));
     // O passo de máquina desta rodada continua registrado, e o aviso diz qual.
@@ -616,20 +613,11 @@ async fn update_health_failing_after_swap_swaps_back() {
 
 #[tokio::test]
 async fn update_old_server_answering_after_restart_fails_even_without_a_known_pid() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let old = machine.current();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
     // Antes do reinício ninguém diz o pid; depois, um processo novo, mas da versão de antes.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|n| match n {
+    let (outcome, machine, old, _) = round("touch {proof}", FakeRestart::default(), |n| match n {
         0 => Reading::Down("sem health".into()),
         n => rust(100 + n as u32, OLD),
-    }) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    }).await;
 
     let Outcome::Failed { voltou, erro, .. } = outcome else { panic!("{outcome:?}") };
     assert!(voltou && erro.contains(&format!("commit-{OLD}")), "{erro}");
@@ -689,7 +677,7 @@ fn update_running_package_comes_from_the_root_above_the_binary() {
     assert_eq!(package_of(&exe), None, "sem manifesto = modo desenvolvedor");
     let root = version_dir(&Layout::new(dir.path()), NEW);
     assert_eq!(package_of(&root.join("bin").join("hangar-server")),
-        Some(PackageId { version: NEW.into(), commit: format!("commit-{NEW}"), dist_key: None }));
+        Some(PackageId { version: NEW.into(), commit: format!("commit-{NEW}") }));
 }
 
 #[tokio::test]
@@ -806,15 +794,7 @@ async fn update_download_and_extraction_failures_change_nothing() {
 
 #[tokio::test]
 async fn update_same_pid_after_restart_is_a_failure() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(42, NEW)) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    let (outcome, ..) = round("touch {proof}", FakeRestart::default(), |_| rust(42, NEW)).await;
 
     // A volta também só ouve a versão nova: não há como dizer que a anterior voltou.
     assert!(matches!(outcome, Outcome::Failed { voltou: false, no_ar: true, .. }), "{outcome:?}");
@@ -822,21 +802,12 @@ async fn update_same_pid_after_restart_is_a_failure() {
 
 #[tokio::test]
 async fn update_roll_back_says_voltou_only_with_the_previous_version_answering() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let old = machine.current();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
     // 1º reinício: ninguém; depois da volta, outro processo, mas ainda da versão nova.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|n| match n {
+    let (outcome, machine, old, _) = round("touch {proof}", FakeRestart::default(), |n| match n {
         0 => rust(100, OLD),
         1 => Reading::Down("connection refused".into()),
         n => rust(100 + n as u32, NEW),
-    }) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    }).await;
 
     let Outcome::Failed { voltou, no_ar, erro } = outcome else { panic!("{outcome:?}") };
     assert!(!voltou && no_ar, "{erro}");
@@ -873,15 +844,7 @@ fn update_lock_held_for_an_instant_is_not_busy() {
 
 #[tokio::test]
 async fn update_state_fields_match_the_python_engine() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let (bytes, _) = new_package(&machine, "fail");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(1, OLD)) };
-
-    run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    let (_, machine, ..) = round("fail", FakeRestart::default(), |_| rust(1, OLD)).await;
 
     // `_base()` do Python: `<CLAUDE_CONFIG_DIR>/.hangar-update/estado.json`.
     let path = machine.home.path().join(".claude/.hangar-update/estado.json");
@@ -1175,88 +1138,13 @@ async fn update_http_health_tells_the_server_from_another_program_and_down() {
     assert!(matches!(HttpHealth::new(&closed).read().await, Reading::Down(_)));
 }
 
-const KEY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-/// Tela web falsa: anota a chave pedida e se o passo de máquina já tinha rodado.
-struct FakeUi {
-    asked: Mutex<Vec<(String, bool)>>,
-    proof: PathBuf,
-    fail: bool,
-}
-
-impl UiFetcher for FakeUi {
-    fn fetch<'a>(&'a self, key: &'a str, ui_dir: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async move {
-            self.asked.lock().unwrap().push((key.to_owned(), self.proof.exists()));
-            if self.fail { return Err("ui_download_failed: sem rede".into()); }
-            std::fs::create_dir_all(ui_dir.join(key)).unwrap();
-            Ok(())
-        })
-    }
-}
-
-async fn run_with_ui(web_ui: Option<bool>, fail: bool) -> (Outcome, Machine, Vec<(String, bool)>) {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let proof = machine.home.path().join("prova-do-passo");
-    let maquina = step_doc("2026-10-01-maquina", "maquina", &format!("touch {}", proof.display()), &proof.display().to_string());
-    fake.publish(NEW, &package_keyed(NEW, &format!("commit-{NEW}"), Some(KEY), &[("docs/atualizacoes/2026-10-01-maquina.md", &maquina)]), None);
-    if let Some(on) = web_ui {
-        std::fs::write(machine.layout.hangar.join("web-ui.json"), serde_json::json!({"web_ui": on}).to_string()).unwrap();
-    }
-    let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(served) };
-    let ui = FakeUi { asked: Mutex::default(), proof, fail };
-    let mut job = machine.job(&release);
-    job.ui = Some(&ui);
-    let outcome = run(&job, Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
-    drop(job);
-    let asked = ui.asked.into_inner().unwrap();
-    (outcome, machine, asked)
-}
-
-#[tokio::test]
-async fn update_dist_is_fetched_after_prepare_and_before_the_machine_steps() {
-    let (outcome, machine, asked) = run_with_ui(None, false).await;
-    assert_eq!(outcome, Outcome::Updated { version: NEW.into() });
-    assert_eq!(asked, vec![(KEY.to_owned(), false)], "a chave do manifesto novo, antes do passo de máquina");
-    assert!(machine.layout.hangar.join("ui").join(KEY).is_dir(), "baixada em ~/.hangar/ui");
-}
-
-#[tokio::test]
-async fn update_dist_is_not_fetched_with_the_web_ui_off() {
-    let (outcome, _machine, asked) = run_with_ui(Some(false), false).await;
-    assert_eq!(outcome, Outcome::Updated { version: NEW.into() });
-    assert!(asked.is_empty(), "{asked:?}");
-}
-
-#[tokio::test]
-async fn update_dist_failure_is_a_warning_not_a_failed_update() {
-    let (outcome, machine, asked) = run_with_ui(Some(true), true).await;
-    assert_eq!(asked.len(), 1);
-    assert_eq!(outcome, Outcome::Updated { version: NEW.into() });
-    let state = machine.state();
-    assert_eq!(state["ok"], true);
-    let warnings = state["avisos"].as_array().unwrap();
-    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("ui_download_failed")), "{warnings:?}");
-}
-
 #[tokio::test]
 async fn update_manual_install_swaps_without_restart_and_says_so() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart { manual: true, ..FakeRestart::default() };
     // O servidor de antes segue no ar: a prova de vida reprovaria.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(7, OLD)) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    let (outcome, machine, _, restarts) = round("touch {proof}", FakeRestart { manual: true, ..FakeRestart::default() }, |_| rust(7, OLD)).await;
 
     assert_eq!(outcome, Outcome::UpdatedManual { version: NEW.into() });
-    assert_eq!(restart.count.load(Ordering::SeqCst), 0);
+    assert_eq!(restarts, 0);
     assert_eq!(machine.current(), real(&machine.layout.versions().join(NEW)));
     let state = machine.state();
     assert_eq!((state["fase"].clone(), state["ok"].clone(), state["reiniciar_manual"].clone()), ("pronto".into(), true.into(), true.into()));
@@ -1298,26 +1186,6 @@ fn update_screen_state_turns_a_dead_owner_into_a_failure() {
     assert_eq!(screen["ok"], false);
     let erro = screen["erro"].as_str().unwrap();
     assert!(erro.contains(&format!("aponta para a versão {OLD}")) && erro.contains("servidor de pé é o da versão 0.1.0.9"), "{erro}");
-}
-
-#[tokio::test]
-async fn update_unreadable_web_ui_choice_goes_to_the_diary_and_keeps_the_default() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    fake.publish(NEW, &package_keyed(NEW, &format!("commit-{NEW}"), Some(KEY), &[]), None);
-    std::fs::write(machine.layout.hangar.join("web-ui.json"), "{ torto").unwrap();
-    let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(served) };
-    let ui = FakeUi { asked: Mutex::default(), proof: machine.home.path().join("x"), fail: false };
-    let diary = machine.home.path().join("diario");
-    let mut job = machine.job(&release);
-    job.ui = Some(&ui);
-    job.diary_dir = Some(diary.clone());
-    assert_eq!(run(&job, Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await, Outcome::Updated { version: NEW.into() });
-    assert_eq!(ui.asked.lock().unwrap().len(), 1, "o padrão é ligada");
-    let lines: String = std::fs::read_dir(&diary).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
-    assert!(lines.contains("update_web_ui_unreadable"), "{lines}");
 }
 
 #[tokio::test]

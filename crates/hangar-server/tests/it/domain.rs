@@ -25,17 +25,14 @@ mod workspace_fixture;
 
 mod accounts_claude_login;
 mod accounts_codex_login;
-mod accounts_lifecycle;
 mod accounts_preparation;
 #[cfg(target_os = "linux")]
 mod accounts_reconcile;
-mod agent_hooks_install;
 mod archive_history;
 mod archive_list;
 mod ask_route;
 mod auth_unavailable;
 mod auto_report;
-mod bench_env;
 // A suíte de demonstração dá nota por `sh`.
 #[cfg(unix)]
 mod bench_routes;
@@ -45,18 +42,7 @@ mod client_api;
 mod cliproxy_keys;
 mod codec_values;
 mod codex_batch;
-mod codex_ecc;
-mod codex_fingerprints;
-mod codex_fragments;
 mod codex_hook_wrappers;
-mod codex_normalize;
-mod codex_pipeline_round;
-mod codex_plugin_edits;
-mod codex_plugins;
-mod codex_service;
-mod codex_skills;
-mod codex_stage_sources;
-mod codex_trust;
 #[cfg(unix)]
 mod codex_tui;
 #[cfg(windows)]
@@ -72,10 +58,8 @@ mod contract_costs_simple;
 #[cfg(unix)]
 mod contract_credenciais;
 mod contract_history;
-mod contract_list;
 mod contract_local_policy;
 mod contract_pyjson;
-mod contract_quotas_other;
 mod contract_tail;
 mod contract_terminal;
 mod conversations;
@@ -94,7 +78,6 @@ mod diag_report;
 mod dictation_process;
 mod dictation_provider;
 mod dotenv_config;
-mod engine_aliases;
 mod engine_cli;
 mod engines;
 mod groups_context_cmd;
@@ -104,17 +87,14 @@ mod groups_peers;
 mod groups_text;
 #[cfg(unix)]
 mod hangar_codex_shell;
-mod harness_health;
 mod harness_routes;
 mod harness_setup;
-mod harness_startup;
 mod http_cors;
 mod http_route_response;
 mod json_large_input;
 mod json_scrub;
 #[cfg(unix)]
 mod keyring;
-mod list_bridge;
 mod list_facts;
 mod list_routes;
 mod list_wake;
@@ -126,15 +106,12 @@ mod mods_screen;
 mod native_setup_cli;
 mod pair_archive_default;
 mod pairing_print;
-mod perf_accounts_uploads;
 mod placement_clone;
 mod project_shortcuts;
-mod provider_discovery;
 mod provider_hooks;
 mod push_expo;
 mod python_repr;
 mod runtime_actor;
-mod runtime_codex;
 mod runtime_receipt;
 mod scopes_native;
 mod search_context;

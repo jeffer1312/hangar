@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { compararModelo, compararEsforco, compararConta, estadoDoPapel, casarViva, familiaDe, agruparPorPapel, contaDaTask, contasEmUso, etapasDoTime, faixaDe, mudancasDe, rotuloModelo, type Papel } from './orquestracao';
+import { compararModelo, compararEsforco, compararConta, estadoDoPapel, casarViva, familiaDe, etapasDoTime, faixaDe, rotuloModelo, type Papel } from './orquestracao';
 import type { SessionInfo } from './types';
 
 const papel = (p: Partial<Papel> = {}): Papel => ({
@@ -72,31 +72,6 @@ describe('estadoDoPapel', () => {
   });
 });
 
-describe('agruparPorPapel e contaDaTask', () => {
-  const linhas: Papel[] = [
-    papel({ papel: 'executor' }),
-    papel({ papel: 'revisor', vez: '1', conta: 'a' }),
-    papel({ papel: 'revisor', vez: '2', conta: 'b' }),
-    papel({ papel: 'revisor', vez: '3', conta: 'c' }),
-  ];
-
-  it('junta as linhas do mesmo papel e deduz o modo do conteúdo', () => {
-    const g = agruparPorPapel(linhas);
-    expect(g.map((x) => [x.papel, x.modo, x.linhas.length]))
-      .toEqual([['executor', 'unica', 1], ['revisor', 'reveza', 3]]);
-  });
-
-  // 3 contas e 6 Tasks = 2 voltas, em ordem. É o erro de um a mais fácil de cometer aqui.
-  it('a Task N cabe à conta (N-1) % total', () => {
-    const rev = agruparPorPapel(linhas)[1].linhas;
-    expect([1, 2, 3, 4, 5, 6].map((t) => contaDaTask(rev, t)!.conta)).toEqual(['a', 'b', 'c', 'a', 'b', 'c']);
-  });
-
-  it('papel sem linha nenhuma não estoura', () => {
-    expect(contaDaTask([], 3)).toBeNull();
-  });
-});
-
 describe('casarViva', () => {
   const vivas = [sessao({ name: 'pm-t8', last_activity: 10 }), sessao({ name: 'pm-t9', last_activity: 20 }), sessao({ name: 'outra' })];
   it('exato e prefixo com * (mais recente)', () => {
@@ -122,22 +97,10 @@ describe('etapas do time', () => {
     ]);
   });
 
-  it('conta quantas linhas dividem cada conta, por provider', () => {
-    const uso = contasEmUso(time);
-    expect(uso.get('claude::c1')).toBe(3);
-    expect(uso.get('codex::c2')).toBe(1);
-  });
-
   it('rótulo curto de modelo do Claude; o resto passa como veio', () => {
     expect(rotuloModelo('claude-opus-5-5')).toBe('Opus 5.5');
     expect(rotuloModelo('opus[1m]')).toBe('Opus 1M');
     expect(rotuloModelo('gpt-6-sol')).toBe('gpt-6-sol');
   });
 
-  it('mudanças do rascunho: só o que difere, provider vazio vale claude', () => {
-    const orig = papel({ provider: '' });
-    expect(mudancasDe(orig, { ...orig, provider: 'claude' })).toEqual([]);
-    expect(mudancasDe(orig, { ...orig, provider: 'claude', conta: 'x', headless: true }))
-      .toEqual([{ campo: 'conta', de: '200-01', para: 'x' }, { campo: 'headless', de: '', para: '1' }]);
-  });
 });

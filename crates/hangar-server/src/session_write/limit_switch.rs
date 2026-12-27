@@ -6,144 +6,26 @@ use std::sync::{Arc,Mutex};
 
 use futures_util::future::BoxFuture;
 use hangar_auto_continue::{Cap,Ledger,Source,StopKind};
+pub use hangar_limit_switch::{
+    expose_claude_paths, file_auth_error_at, file_limit, file_limit_at, file_tail, is_main_line, kimi_provider_for_alias, last_main_line,
+    limit_menu_open, line_at, read_spent, spent_key, without_relogged,
+};
+use hangar_limit_switch::{claude_dir_of_key, latest_at, resolved_path};
 use hangar_session_open_policy::LOGIN_SPENT_S;
 pub use hangar_session_open_policy::{SpentAccounts, SpentMark};
 use serde_json::Value;
 
+use crate::accounts::claude_refresh::relogin_at;
+use crate::accounts::quotas::other::kimi_alias_for;
 use crate::routes::AppState;
-use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry};
+use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry,login_refusal};
 use crate::runtime::protocol::UsageLimit;
 use crate::session_open::{Account,AccountSource,AgentProvider,ChangeReason,SessionChange,SessionSpec};
-
-/// Recusas do login da conta (refazer o login a resolve), não da conta suspensa ou fora da organização.
-pub(crate) const LOGIN_REFUSALS:[&str;4] = ["authentication_failed","api_401",
-    crate::runtime::gateway::WAKE_LOGIN_NEEDED,crate::runtime::claude_reopen::RELAUNCH_LOGIN_REFUSED];
-
-pub(crate) fn login_refusal(code:&str) -> bool { LOGIN_REFUSALS.contains(&code) }
-
-/// O que fazer com a sessão que bateu o limite.
-#[derive(Debug,PartialEq)]
-pub enum Decision { Switch { path:String, label:String }, Stay(&'static str) }
 
 /// Contas que já bateram o limite, até a janela delas voltar: não são escolhidas de novo nesse prazo.
 /// Gravadas ao lado do cache de cotas: o cache velho depois de um reinício mostraria a conta esgotada com folga.
 #[derive(Default)]
 pub struct Spent { spent:Mutex<SpentAccounts>, file:Option<std::path::PathBuf> }
-
-/// Quando a credencial da conta foi gravada, se ela tem com o que subir o Claude.
-pub fn relogin_at(dir:&str) -> Option<f64> {
-    let home = std::path::Path::new(dir);
-    if !crate::accounts::claude_refresh::has_login(home) { return None; }
-    crate::accounts::claude_refresh::login_facts(home).written_at
-}
-
-fn resolved_path(path: &str) -> String {
-    crate::accounts::catalog::resolved(std::path::Path::new(path))
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// Normaliza a chave da conta em `limit-spent.json` no formato canônico por credencial
-/// (`claude:<real>`, `codex:<real>`, `antigravity:<real>`, `kimi:<provider>`). Chaves legadas sem prefixo
-/// são tratadas como contas Claude.
-pub(crate) fn spent_key(key: &str) -> String {
-    if let Some(rest) = key.strip_prefix("claude:") {
-        format!("claude:{}", resolved_path(rest))
-    } else if let Some(rest) = key.strip_prefix("codex:") {
-        format!("codex:{}", resolved_path(rest))
-    } else if let Some(rest) = key.strip_prefix("antigravity:") {
-        format!("antigravity:{}", resolved_path(rest))
-    } else if key.starts_with("kimi:") {
-        key.to_owned()
-    } else {
-        format!("claude:{}", resolved_path(key))
-    }
-}
-
-fn claude_dir_of_key(key: &str) -> Option<&str> {
-    if let Some(rest) = key.strip_prefix("claude:") {
-        Some(rest)
-    } else if key.starts_with("codex:") || key.starts_with("antigravity:") || key.starts_with("kimi:") {
-        None
-    } else {
-        Some(key)
-    }
-}
-
-/// As marcas que ainda valem: a de login recusado sai quando o login Claude foi refeito depois dela.
-/// Outros provedores (`codex:`, `antigravity:`, `kimi:`) preservam a marca sem consultar `claude_refresh`.
-pub fn without_relogged(spent:SpentAccounts) -> SpentAccounts {
-    spent
-        .into_iter()
-        .filter(|(key, mark)| {
-            let Some(dir) = claude_dir_of_key(key) else {
-                return true;
-            };
-            !mark.relogged(|| relogin_at(dir))
-        })
-        .collect()
-}
-
-/// Expõe entradas `claude:<real_path>` também sob `<real_path>` para o `hangar-session-open-policy`.
-pub fn expose_claude_paths(mut spent: SpentAccounts) -> SpentAccounts {
-    let aliases: Vec<(String, SpentMark)> = spent
-        .iter()
-        .filter_map(|(key, mark)| key.strip_prefix("claude:").map(|path| (path.to_owned(), *mark)))
-        .collect();
-    for (path, mark) in aliases {
-        spent.entry(path).or_insert(mark);
-    }
-    spent
-}
-
-/// Só leitura de cota posterior ao limite mais recente libera a conta; marca sem hora não é liberada por leitura.
-fn latest_at(old: Option<f64>, new: Option<f64>) -> Option<f64> {
-    old.zip(new).map(|(old, new)| old.max(new))
-}
-
-fn merge_spent_mark(old: SpentMark, new: SpentMark) -> SpentMark {
-    match (old, new) {
-        (
-            SpentMark::Recorded { until: old_u, at: old_at, login: old_login },
-            SpentMark::Recorded { until: new_u, at: new_at, login: new_login },
-        ) => SpentMark::Recorded {
-            until: old_u.max(new_u),
-            at: latest_at(old_at, new_at),
-            login: old_login.zip(new_login).map(|(a, b)| a.max(b)),
-        },
-        (_, other) => other,
-    }
-}
-
-/// O formato antigo não dizia quando bateu: a data do arquivo é uma referência conservadora.
-pub fn read_spent(file:&std::path::Path) -> SpentAccounts {
-    let file = match std::fs::File::open(file) {
-        Ok(file)=>file,
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound { tracing::warn!(code="limit_spent_read_failed",kind=?error.kind(),"contas gastas ilegíveis; começam vazias"); }
-            return Default::default();
-        },
-    };
-    let at = file.metadata().ok().and_then(|m|m.modified().ok())
-        .and_then(|at|at.duration_since(std::time::UNIX_EPOCH).ok()).map(|at|at.as_secs_f64());
-    let raw:SpentAccounts = serde_json::from_reader(file).unwrap_or_else(|error| {
-        tracing::warn!(code="limit_spent_read_failed",error = &error as &dyn std::error::Error,"contas gastas ilegíveis; começam vazias");
-        Default::default()
-    });
-    let mut normalized = SpentAccounts::new();
-    for (raw_key, mut mark) in raw {
-        if let SpentMark::Legacy(until) = mark {
-            // A marca curta antiga também pode ser de login recusado; sem a causa, conserva a proteção.
-            mark = SpentMark::Recorded {until,at:at.filter(|at|until > *at + LOGIN_SPENT_S),login:None};
-        }
-        let key = spent_key(&raw_key);
-        normalized
-            .entry(key)
-            .and_modify(|existing| *existing = merge_spent_mark(*existing, mark))
-            .or_insert(mark);
-    }
-    normalized
-}
 
 impl Spent {
     /// Ilegível ou ausente começa vazio: no pior caso a conta esgotada recusa de novo e é marcada outra vez.
@@ -206,111 +88,6 @@ impl Spent {
     }
 }
 
-/// A última mensagem da conversa principal no fim do transcript; as linhas de controle e as do subagente não contam.
-pub fn last_main_line(tail:&str) -> Option<Value> {
-    tail.lines().rev().filter_map(|line|serde_json::from_str::<Value>(line).ok()).find(is_main_line)
-}
-
-pub fn is_main_line(line:&Value) -> bool {
-    matches!(line["type"].as_str(),Some("user" | "assistant")) && line["isSidechain"] != true
-}
-
-/// A última mensagem da conversa principal, se for um erro da API.
-fn last_api_error(tail:&str) -> Option<Value> {
-    let last = last_main_line(tail)?;
-    (last["type"] == "assistant" && last["isApiErrorMessage"] == true).then_some(last)
-}
-
-pub use hangar_claude_engine::auth_error;
-
-/// A recusa no fim do transcript e a hora em que a linha foi gravada (segundos), quando ela diz.
-pub fn transcript_auth_error(tail:&str) -> Option<(String,Option<f64>)> {
-    let last = last_api_error(tail)?;
-    Some((auth_error(last["error"].as_str(),None)?,line_at(&last)))
-}
-
-pub fn line_at(line:&Value) -> Option<f64> {
-    line["timestamp"].as_str().and_then(|ts|chrono::DateTime::parse_from_rfc3339(ts).ok()).map(|ts|ts.timestamp_millis() as f64 / 1000.0)
-}
-
-/// A última mensagem da conversa principal no fim do transcript, se for o aviso de limite do plano ainda valendo.
-/// `apiErrorParams` é do CLI de hoje; `quotaLimits` recusado, do antigo. O aperto temporário não traz nenhum.
-pub fn transcript_limit(tail:&str,now:f64) -> Option<UsageLimit> { transcript_limit_at(tail,now).map(|(limit,_)|limit) }
-
-/// O aviso e a hora em que a linha foi gravada (segundos), quando ela diz.
-pub fn transcript_limit_at(tail:&str,now:f64) -> Option<(UsageLimit,Option<f64>)> {
-    let last = last_api_error(tail)?;
-    let params = &last["apiErrorParams"]["rate_limit_info"];
-    let info = if last["apiError"] == "usage_limit_reached" && params.is_object() { params }
-        else if last["apiError"].is_null() && last["error"] == "rate_limit" && last["quotaLimits"]["status"] == "rejected" { &last["quotaLimits"] }
-        else { return None };
-    let limit = UsageLimit::from_info(info);
-    limit.resets_at.is_none_or(|reset|reset > now).then_some((limit,line_at(&last)))
-}
-
-/// O fim do arquivo basta: depois do aviso só vêm linhas de controle curtas.
-const TAIL_BYTES:u64 = 64 * 1024;
-
-pub fn file_limit(path:&std::path::Path,now:f64) -> Option<UsageLimit> { file_limit_at(path,now).map(|(limit,_)|limit) }
-
-pub fn file_limit_at(path:&std::path::Path,now:f64) -> Option<(UsageLimit,Option<f64>)> {
-    transcript_limit_at(&file_tail(path)?,now)
-}
-
-pub fn file_auth_error_at(path:&std::path::Path) -> Option<(String,Option<f64>)> { transcript_auth_error(&file_tail(path)?) }
-
-pub fn file_tail(path:&std::path::Path) -> Option<String> {
-    use std::io::{Read,Seek,SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(TAIL_BYTES))).ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    Some(String::from_utf8_lossy(&tail).into_owned())
-}
-
-/// A mesma escolha da abertura (`quotas::suggestion`): a conta Claude lida de mais folga, fora a atual e as
-/// gastas nesta janela; cheia (99% ou mais) não serve.
-pub fn decide(spec:&SessionSpec,current:&str,catalog:&Value,quotas:&[Value],spent:&Spent,now:f64) -> Decision {
-    if spec.provider != AgentProvider::Claude { return Decision::Stay("limit_switch_not_claude"); }
-    if matches!(spec.account,Account::Engine{..}) { return Decision::Stay("limit_switch_engine"); }
-    let known:Vec<String> = catalog.as_array().into_iter().flatten().filter_map(|row|row["path"].as_str().map(resolved_path)).collect();
-    let current = resolved_path(current);
-    let rows:Vec<Value> = quotas.iter().filter(|row|row["id"].as_str().and_then(|id|id.strip_prefix("claude:")).is_some_and(|path| {
-        let path = resolved_path(path);
-        path != current && known.contains(&path) && !spent.blocks(&path,Some(row),now)
-    })).cloned().collect();
-    match crate::accounts::quotas::suggestion(&rows,now) {
-        Some(best) if best["folga"].as_f64().is_some_and(|room|room > 100.0 - super::account::FULL_PCT) =>
-            Decision::Switch { path:best["path"].as_str().unwrap_or_default().to_owned(),label:best["label"].as_str().unwrap_or_default().to_owned() },
-        _=>Decision::Stay("limit_switch_no_room"),
-    }
-}
-
-/// Por que nenhuma conta serviu (`events::HEALTH` de `limit_switch_no_room`) e, em faixas, quantas havia em cada
-/// situação. Cada conta fora a atual para na primeira etapa que a barra (login, gasta, cota lida, janela, cheia); a
-/// causa é a etapa mais adiante a que alguma chegou.
-#[cfg(test)]
-fn no_room(current:&str,catalog:&Value,quotas:&[Value],logged_in:impl Fn(&str)->bool,spent:&Spent,now:f64) -> (&'static str,Vec<(&'static str,String)>) {
-    let current = resolved_path(current);
-    let others:Vec<String> = catalog.as_array().into_iter().flatten().filter_map(|row|row["path"].as_str().map(resolved_path))
-        .filter(|path|*path != current).collect();
-    let (mut no_login,mut gasta,mut unread,mut no_window,mut full) = (0u64,0u64,0u64,0u64,0u64);
-    for path in &others {
-        let row = quotas.iter().find(|row|row["id"].as_str().and_then(|id|id.strip_prefix("claude:")).is_some_and(|id|resolved_path(id) == *path));
-        if !logged_in(path) { no_login += 1; }
-        else if spent.blocks(path,row,now) { gasta += 1; }
-        else { match row {
-            Some(row) if row["estado"] == "lida" => if crate::accounts::quotas::suggestion(std::slice::from_ref(row),now).is_some() { full += 1 } else { no_window += 1 },
-            _ => unread += 1,
-        } }
-    }
-    let cause = if others.is_empty() { "no_other_account" } else if full > 0 { "all_full" } else if no_window > 0 { "quota_no_window" }
-        else if unread > 0 { "quota_unread" } else if gasta > 0 { "all_spent" } else { "no_login" };
-    let band = |n:u64|hangar_telemetry::events::count_band(n).as_str().to_owned();
-    (cause,vec![("accounts",band(others.len() as u64)),("no_login",band(no_login)),("spent",band(gasta)),("quota_unread",band(unread + no_window)),("full",band(full))])
-}
-
 /// Vai à sessão pela fila, depois de reaberta: sem ele a conversa ficaria parada no aviso de limite.
 pub const CONTINUE:&str = hangar_auto_continue::text::LIMIT;
 
@@ -368,6 +145,9 @@ fn transcript_provider_of(provider: AgentProvider) -> Option<crate::transcript::
     }
 }
 
+/// Por que nenhuma conta serviu (`events::HEALTH` de `limit_switch_no_room`) e, em faixas, quantas havia em cada
+/// situação. Cada conta fora a atual para na primeira etapa que a barra (login, gasta, cota lida, cheia); a causa é a
+/// etapa mais adiante a que alguma chegou.
 fn no_room_candidates(
     candidates: &[hangar_limit_switch::Candidate],
     current_harness: hangar_limit_switch::Harness,
@@ -509,13 +289,6 @@ pub trait Host: Send + Sync {
     fn turn_auto_continued<'a>(&'a self,name:&'a str) -> BoxFuture<'a,Option<bool>>;
 }
 
-/// O menu "What do you want to do?" do Claude Code ao bater o limite, no rodapé do pane.
-pub fn limit_menu_open(screen:&str) -> bool {
-    // Só o rodapé: o menu que subiu com a conversa já foi respondido.
-    let tail:Vec<&str> = screen.trim_end().lines().rev().take(12).collect();
-    tail.iter().any(|line|line.contains("What do you want to do?")) && tail.iter().any(|line|line.contains("Stop and wait for limit to reset"))
-}
-
 #[derive(Debug,PartialEq)]
 pub enum LimitProblem { NoRoom { resets_at:Option<f64> }, Failed { code:String }, LoginLost { code:String }, Clear }
 
@@ -533,8 +306,8 @@ struct Switcher {
 
 enum Outcome { Switched { label:String, explicit:bool, cross_harness:bool }, Stayed(&'static str), Failed(String), Busy(String), Capped(Cap) }
 
-/// O que o teto do registro precisa saber do aviso: a origem, a chave e se o turno foi do Hangar.
-struct Gate<'a> { source:Source, key:&'a str, auto:bool }
+/// O que o teto do registro precisa saber do aviso: a chave e se o turno foi do Hangar.
+struct Gate<'a> { key:&'a str, auto:bool }
 
 impl Switcher {
     fn first_time(&self,name:&str,limit:&UsageLimit) -> bool {
@@ -841,12 +614,12 @@ impl Switcher {
 
     /// Lê quem começou o turno parado. A mensagem da pessoa zera a corrente: o teto segura o laço do Hangar
     /// consigo mesmo, nunca o pedido dela.
-    async fn gate<'a>(&self,host:&dyn Host,name:&str,source:Source,key:&'a str) -> Gate<'a> {
-        let Some(ledger) = &self.ledger else { return Gate { source,key,auto:false } };
+    async fn gate<'a>(&self,host:&dyn Host,name:&str,key:&'a str) -> Gate<'a> {
+        let Some(ledger) = &self.ledger else { return Gate { key,auto:false } };
         // A conversa que não se lê conta como do Hangar: o laço é o pior caso.
         let auto = host.turn_auto_continued(name).await.unwrap_or(true);
         if !auto { ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).person_wrote(name); }
-        Gate { source,key,auto }
+        Gate { key,auto }
     }
 
     /// O teto do registro, conferido antes de reabrir: barrada, nada reabre e a sessão não muda de conta. No
@@ -854,7 +627,7 @@ impl Switcher {
     fn capped(&self,host:&dyn Host,name:&str,gate:&Gate<'_>) -> Option<Cap> {
         if !gate.auto { return None; }
         let ledger = self.ledger.as_ref()?;
-        ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allow(name,gate.source,gate.key,StopKind::Other,host.now()).err()
+        ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allow(name,gate.key,StopKind::Other,host.now()).err()
     }
 
     fn report_capped(host:&dyn Host,name:&str,cap:Cap) {
@@ -865,7 +638,7 @@ impl Switcher {
     async fn handle_auth(&self,host:&dyn Host,hit:AuthHit) {
         // Cada recusa tem a sua chave: quem segura a recusa repetida é a corrente, não a chave.
         let key = format!("login:{}:{}",hit.account.as_deref().unwrap_or_default(),host.now());
-        let gate = self.gate(host,&hit.name,Source::LoginRetry,&key).await;
+        let gate = self.gate(host,&hit.name,&key).await;
         let outcome = self.recover_login(host,&hit,&gate).await;
         host.release(&hit.name).await;
         let report = |code:&str,reason:&'static str|host.diary(&hit.name,&super::input::diary_code(code),reason);
@@ -902,7 +675,7 @@ impl Switcher {
         let first = self.first_time(&hit.name,&hit.limit);
         let key = limit_key(&hit,host.now());
         let outcome = if first {
-            let gate = self.gate(host,&hit.name,Source::LimitSwitch,&key).await;
+            let gate = self.gate(host,&hit.name,&key).await;
             Some(self.switch(host,&hit,&gate).await)
         } else { None };
         // Todo aviso segura a fila, inclusive o repetido: qualquer fim a solta.
@@ -1004,44 +777,6 @@ fn transfer_result(outcome: Result<Value, hangar_conversation_transfer::Transfer
         Err(error) if crate::runtime::claude_reopen::transfer::waits(&error.code) => Reopen::Busy(error.code),
         Err(error) => Reopen::Failed(error.code),
     }
-}
-
-fn kimi_provider_for_alias(table: &toml::Table, alias: &str) -> Option<String> {
-    table
-        .get("models")
-        .and_then(toml::Value::as_table)
-        .and_then(|models| models.get(alias))
-        .and_then(toml::Value::as_table)
-        .and_then(|entry| entry.get("provider"))
-        .and_then(toml::Value::as_str)
-        .filter(|provider| !provider.is_empty())
-        .map(|provider| format!("kimi:{provider}"))
-}
-
-/// O alias que leva o Kimi ao provedor `credential_id`: o padrão salvo, se for dele; senão o `default_model` ou o
-/// primeiro alias do provedor. `None`: nenhum alias usa esse provedor.
-pub(crate) fn kimi_alias_for(
-    env: &crate::accounts::environment::AccountEnvironment,
-    credential_id: &str,
-    saved: Option<&str>,
-) -> Option<String> {
-    let cfg = crate::accounts::quotas::other::load(env);
-    let table = cfg.kimi_text.as_deref().and_then(|text| text.parse::<toml::Table>().ok())?;
-    let of_provider = |alias: &str| kimi_provider_for_alias(&table, alias).as_deref() == Some(credential_id);
-    let default = table.get("default_model").and_then(toml::Value::as_str);
-    [saved, default]
-        .into_iter()
-        .flatten()
-        .find(|alias| of_provider(*alias))
-        .map(str::to_owned)
-        .or_else(|| {
-            table
-                .get("models")
-                .and_then(toml::Value::as_table)?
-                .keys()
-                .find(|alias| of_provider(alias.as_str()))
-                .cloned()
-        })
 }
 
 fn default_kimi_credential_id(env: &crate::accounts::environment::AccountEnvironment) -> String {
@@ -1489,21 +1224,8 @@ impl Host for Native {
 mod tests {
     use super::*;
     use serde_json::json;
+    use crate::runtime::gateway::LOGIN_REFUSALS;
     use crate::session_open::{AccountSource,SPEC_VERSION,Surface};
-
-    const FIVE_HOUR:&str = include_str!("../../tests/it/fixtures/usage_limit/claude_five_hour_sdk.jsonl");
-    const SEVEN_DAY:&str = include_str!("../../tests/it/fixtures/usage_limit/claude_seven_day_tui.jsonl");
-    const OLD_CLI:&str = include_str!("../../tests/it/fixtures/usage_limit/claude_old_cli.jsonl");
-
-    #[test]
-    fn the_limit_line_at_the_end_of_the_transcript_gives_window_and_reset() {
-        assert_eq!(transcript_limit(FIVE_HOUR,1791570000.0),Some(UsageLimit { window:"five_hour".into(),resets_at:Some(1791577800.0) }));
-        assert_eq!(transcript_limit(SEVEN_DAY,1791900000.0),Some(UsageLimit { window:"seven_day".into(),resets_at:Some(1791928800.0) }));
-        assert_eq!(transcript_limit(OLD_CLI,1789560000.0),Some(UsageLimit { window:"five_hour".into(),resets_at:Some(1789566600.0) }));
-        // O limite semanal do CLI de 10/2026, entre `api-request` e `turn_duration`.
-        let weekly = include_str!("../../tests/it/fixtures/usage_limit/claude_weekly_limit_tui_2026_10.jsonl");
-        assert_eq!(transcript_limit(weekly,1792249428.0),Some(UsageLimit { window:"seven_day".into(),resets_at:Some(1792270800.0) }));
-    }
 
     /// Sem o reset conhecido cada aviso tem chave própria: o "uma vez por aviso" não barra o limite que volta dias
     /// depois na mesma conta. Com o reset, o mesmo aviso relido é a mesma chave.
@@ -1516,42 +1238,6 @@ mod tests {
         assert_ne!(limit_key(&hit(Some(5000.0)),1000.0),limit_key(&hit(Some(6000.0)),1000.0));
     }
 
-    #[test]
-    fn bookkeeping_lines_after_the_limit_do_not_hide_it() {
-        let tail = format!("{FIVE_HOUR}{}\n{}\n{}\n",
-            json!({"type":"last-prompt","lastPrompt":"x","sessionId":"s"}),
-            json!({"type":"assistant","isSidechain":true,"message":{"content":[]}}),
-            json!({"type":"queue-operation","operation":"enqueue"}));
-        assert!(transcript_limit(&tail,1791570000.0).is_some());
-    }
-
-    #[test]
-    fn a_login_refusal_is_told_apart_from_a_limit_and_from_a_later_message() {
-        let refused = json!({"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"error":"authentication_failed",
-            "message":{"content":[{"type":"text","text":"Failed to authenticate: OAuth session expired and could not be refreshed"}]}}).to_string();
-        assert_eq!(transcript_auth_error(&refused),Some(("authentication_failed".to_owned(),None)));
-        assert_eq!(transcript_limit(&refused,1791570000.0),None);
-        assert_eq!(transcript_auth_error(FIVE_HOUR),None,"limite não é recusa de login");
-        let later = format!("{refused}\n{}\n",json!({"type":"user","isSidechain":false,"message":{"content":"segue"}}));
-        assert_eq!(transcript_auth_error(&later),None,"a conversa seguiu depois do erro");
-        assert_eq!(auth_error(None,Some(401)).as_deref(),Some("api_401"));
-        assert_eq!(auth_error(Some("rate_limit"),Some(429)),None);
-    }
-
-    #[test]
-    fn a_passed_reset_or_a_later_message_is_not_the_current_limit() {
-        assert_eq!(transcript_limit(FIVE_HOUR,1791577801.0),None,"o reset já passou");
-        let later = format!("{FIVE_HOUR}{}\n",json!({"type":"user","isSidechain":false,"message":{"content":"segue"}}));
-        assert_eq!(transcript_limit(&later,1791570000.0),None,"a conversa seguiu depois do aviso");
-        let throttle = json!({"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"error":"rate_limit",
-            "message":{"content":[{"type":"text","text":"API Error: rate limited"}]}}).to_string();
-        assert_eq!(transcript_limit(&throttle,1791570000.0),None,"aperto temporário não é a cota");
-        let mut other:Value = serde_json::from_str(FIVE_HOUR.trim()).unwrap();
-        other["apiError"] = json!("overloaded");
-        assert_eq!(transcript_limit(&other.to_string(),1791570000.0),None,"a reserva da cota recusada é só do CLI sem apiError");
-        assert_eq!(transcript_limit("{\"type\":\"assistant\",\"isSidechain\":false,tor",1791570000.0),None);
-    }
-
     fn spec(account:Account) -> SessionSpec {
         SessionSpec { version:SPEC_VERSION,key:"k".into(),name:"s".into(),cwd:"/w".into(),provider:AgentProvider::Claude,
             surface:Surface::Headless,account,account_source:AccountSource::Default,model:None,effort:None,service_tier:None,
@@ -1559,46 +1245,8 @@ mod tests {
             created_at:1.0,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,
             auto_continue_off:false,scheduled_task:None,bench_env:None,bench_isolation:None }
     }
-    fn catalog(paths:&[&str]) -> Value { Value::Array(paths.iter().map(|p|json!({"path":p,"label":p.trim_start_matches('/')})).collect()) }
     fn quota(path:&str,pct:f64) -> Value { json!({"provedor":"claude","id":format!("claude:{path}"),"label":path.trim_start_matches('/'),"estado":"lida","janelas":[{"pct":pct},{"pct":pct/2.0}]}) }
     fn claude(dir:&str) -> Account { Account::Claude { config_dir:dir.into() } }
-
-    #[test]
-    fn the_most_room_wins_and_the_spent_account_never_comes_back_in_its_window() {
-        let spent = Spent::default();
-        let cat = catalog(&["/a","/b","/c"]);
-        // O cache ainda mostra a conta que acabou de bater o limite com folga: ela nunca é destino.
-        let quotas = [quota("/a",10.0),quota("/b",40.0),quota("/c",20.0)];
-        spent.mark("/a",2000.0,1000.0);
-        assert_eq!(decide(&spec(claude("/a")),"/a",&cat,&quotas,&spent,1000.0),Decision::Switch { path:"/c".into(),label:"c".into() });
-        // Na conta nova o limite bate de novo: a primeira continua gasta, sobra a outra.
-        spent.mark("/c",2000.0,1000.0);
-        assert_eq!(decide(&spec(claude("/c")),"/c",&cat,&quotas,&spent,1000.0),Decision::Switch { path:"/b".into(),label:"b".into() });
-        spent.mark("/b",2000.0,1000.0);
-        assert_eq!(decide(&spec(claude("/b")),"/b",&cat,&quotas,&spent,1000.0),Decision::Stay("limit_switch_no_room"));
-        // Passado o reset, as contas voltam a valer, e a de mais folga é a primeira.
-        assert_eq!(decide(&spec(claude("/b")),"/b",&cat,&quotas,&spent,2001.0),Decision::Switch { path:"/a".into(),label:"a".into() });
-    }
-
-    #[test]
-    fn telemetry_no_room_says_how_far_the_accounts_got() {
-        let spent = Spent::default();
-        let all = |_:&str|true;
-        let band = |extra:&[(&str,String)],key:&str| extra.iter().find(|(k,_)|*k == key).map(|(_,v)|v.clone()).unwrap();
-        assert_eq!(no_room("/a",&catalog(&["/a"]),&[],all,&spent,1000.0).0,"no_other_account");
-        let cat = catalog(&["/a","/b","/c","/d"]);
-        assert_eq!(no_room("/a",&cat,&[],|path:&str|path == "/a",&spent,1000.0).0,"no_login");
-        spent.mark("/b",2000.0,1000.0);
-        let (cause,extra) = no_room("/a",&cat,&[quota("/b",10.0)],|path:&str|path != "/c" && path != "/d",&spent,1000.0);
-        assert_eq!((cause,band(&extra,"accounts"),band(&extra,"no_login"),band(&extra,"spent")),("all_spent","2-3".into(),"2-3".into(),"1".into()));
-        let unread = json!({"provedor":"claude","id":"claude:/c","label":"c","estado":"erro","janelas":[]});
-        assert_eq!(no_room("/a",&cat,&[quota("/b",10.0),unread],|path:&str|path != "/d",&spent,1000.0).0,"quota_unread");
-        let windowless = json!({"provedor":"claude","id":"claude:/c","label":"c","estado":"lida","janelas":[]});
-        assert_eq!(no_room("/a",&cat,&[windowless],|path:&str|path != "/d",&spent,1000.0).0,"quota_no_window");
-        let (cause,extra) = no_room("/a",&cat,&[quota("/c",99.5),quota("/d",100.0)],all,&spent,1000.0);
-        assert_eq!((cause,band(&extra,"full"),band(&extra,"spent"),band(&extra,"quota_unread")),("all_full","2-3".into(),"1".into(),"0".into()));
-        for (key,_) in &extra { assert!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT,key,"0").is_some(),"{key}"); }
-    }
 
     /// Duas chaves da mesma conta no arquivo ficam com o limite mais recente: leitura anterior a ele não libera.
     #[test]
@@ -1613,8 +1261,6 @@ mod tests {
         let mut after = quota("/a",60.0);
         after["ts"] = json!(1600.0);
         assert!(!spent.blocks("/a",Some(&after),2000.0));
-        let merged = merge_spent_mark(SpentMark::Recorded {until:5000.0,at:Some(1500.0),login:None},SpentMark::Recorded {until:4000.0,at:None,login:None});
-        assert!(matches!(merged,SpentMark::Recorded {until,at:None,..} if until == 5000.0),"marca sem hora segue sem liberação por leitura");
     }
 
     /// O diagnóstico do `limit_switch_no_room` usa o escopo da escolha: agente fora da troca não vira falta de login.
@@ -1630,6 +1276,7 @@ mod tests {
         assert_eq!(cause,"no_other_account");
         let band = |key:&str| extra.iter().find(|(k,_)|*k == key).map(|(_,v)|v.clone()).unwrap();
         assert_eq!((band("accounts"),band("no_login")),("0".to_owned(),"0".to_owned()));
+        for (key,_) in &extra { assert!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT,key,"0").is_some(),"{key}"); }
         let disabled = LimitSwitchConfig { disabled_accounts:vec!["kimi:b".into()],..LimitSwitchConfig::default() };
         assert_eq!(no_room_candidates(&candidates,Harness::Claude,"claude:/a",&disabled).0,"no_other_account");
         // Com a troca entre agentes ligada, a conta do outro agente sem login segue contada como tal.
@@ -1664,7 +1311,7 @@ mod tests {
         let before = Spent::at(file.clone());
         before.mark_login(&dir,refused + LOGIN_SPENT_S,refused);
         assert!(!before.is_spent(&dir,written),"login refeito depois da recusa libera a conta");
-        assert!(without_relogged(read_spent(&file)).is_empty(),"a abertura lê o mesmo do arquivo");
+        assert!(without_relogged(read_spent(&file),relogin_at).is_empty(),"a abertura lê o mesmo do arquivo");
 
         let suspended = Spent::default();
         suspended.mark(&dir,refused + LOGIN_SPENT_S,refused);
@@ -1702,12 +1349,7 @@ mod tests {
         spent.mark_limit("/a",5000.0,1000.0,"five_hour");
         let mut recovered = quota("/a",60.0);
         recovered["ts"] = json!(1500.0);
-        let rows = [recovered,quota("/b",80.0)];
-        let cat = catalog(&["/a","/b"]);
-        for spent in [&spent,&Spent::at(file)] {
-            assert_eq!(decide(&spec(claude("/b")),"/b",&cat,&rows,spent,2000.0),
-                Decision::Switch { path:"/a".into(),label:"a".into() });
-        }
+        for spent in [&spent,&Spent::at(file)] { assert!(!spent.blocks("/a",Some(&recovered),2000.0)); }
     }
 
     #[test]
@@ -1719,16 +1361,13 @@ mod tests {
         let mut cache = crate::accounts::quotas::cache::QuotaCache::default();
         cache.update("claude:/a",recovered,1500.0);
         cache.update("claude:/a",json!({"estado":"indisponivel","motivo":"http-429"}),1700.0);
-        let rows = [cache.get("claude:/a").unwrap(),quota("/b",80.0)];
-        assert_eq!(decide(&spec(claude("/b")),"/b",&catalog(&["/a","/b"]),&rows,&spent,2000.0),
-            Decision::Switch { path:"/a".into(),label:"a".into() });
+        assert!(!spent.blocks("/a",Some(&cache.get("claude:/a").unwrap()),2000.0));
     }
 
     #[test]
     fn stale_unread_or_full_quotas_do_not_clear_the_limit() {
         let spent = Spent::default();
         spent.mark_limit("/a",5000.0,1000.0,"five_hour");
-        let cat = catalog(&["/a","/b"]);
         let base = quota("/a",60.0);
         for (label,patch) in [
             ("anterior",json!({"ts":900.0})),
@@ -1744,8 +1383,7 @@ mod tests {
         ] {
             let mut row = base.clone();
             row.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
-            assert_eq!(decide(&spec(claude("/b")),"/b",&cat,&[row,quota("/b",80.0)],&spent,2000.0),
-                Decision::Stay("limit_switch_no_room"),"{label}");
+            assert!(spent.blocks("/a",Some(&row),2000.0),"{label}");
         }
     }
 
@@ -1755,8 +1393,7 @@ mod tests {
         spent.mark("/a",5000.0,1000.0);
         let mut row = quota("/a",60.0);
         row["ts"] = json!(1500.0);
-        assert_eq!(decide(&spec(claude("/b")),"/b",&catalog(&["/a","/b"]),&[row,quota("/b",80.0)],&spent,2000.0),
-            Decision::Stay("limit_switch_no_room"));
+        assert!(spent.blocks("/a",Some(&row),2000.0));
     }
 
     #[test]
@@ -1765,24 +1402,19 @@ mod tests {
         spent.mark_limit("/a",5000.0,1000.0,"overage");
         let mut row = quota("/a",60.0);
         row["ts"] = json!(1500.0);
-        let cat = catalog(&["/a","/b"]);
-        assert_eq!(decide(&spec(claude("/b")),"/b",&cat,&[row.clone(),quota("/b",80.0)],&spent,2000.0),
-            Decision::Stay("limit_switch_no_room"));
-        assert_eq!(decide(&spec(claude("/b")),"/b",&cat,&[row,quota("/b",80.0)],&spent,5001.0),
-            Decision::Switch { path:"/a".into(),label:"a".into() });
+        assert!(spent.blocks("/a",Some(&row),2000.0));
+        assert!(!spent.blocks("/a",Some(&row),5001.0));
     }
 
     #[test]
     fn a_new_mark_neither_shortens_a_live_one_nor_clears_a_login_refusal() {
         let mut row = quota("/a",60.0);
         row["ts"] = json!(1500.0);
-        let cat = catalog(&["/a","/b"]);
-        let room = |spent:&Spent,now:f64| decide(&spec(claude("/b")),"/b",&cat,&[row.clone(),quota("/b",80.0)],spent,now);
         // Login recusado e, na mesma hora, outra sessão bate o limite: a leitura com folga não prova o login.
         let login_then_limit = Spent::default();
         login_then_limit.mark("/a",4600.0,1000.0);
         login_then_limit.mark_limit("/a",5000.0,1000.0,"five_hour");
-        assert_eq!(room(&login_then_limit,2000.0),Decision::Stay("limit_switch_no_room"));
+        assert!(login_then_limit.blocks("/a",Some(&row),2000.0));
         // A recusa do login não encurta o limite de vários dias para uma hora.
         let limit_then_login = Spent::default();
         limit_then_login.mark_limit("/a",9000.0,1000.0,"seven_day");
@@ -1792,7 +1424,7 @@ mod tests {
         let expired = Spent::default();
         expired.mark("/a",900.0,500.0);
         expired.mark_limit("/a",5000.0,1000.0,"five_hour");
-        assert_eq!(room(&expired,2000.0),Decision::Switch { path:"/a".into(),label:"a".into() });
+        assert!(!expired.blocks("/a",Some(&row),2000.0));
     }
 
     #[test]
@@ -1804,8 +1436,7 @@ mod tests {
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000))).unwrap();
         let mut row = quota("/a",60.0);
         row["ts"] = json!(1500.0);
-        assert_eq!(decide(&spec(claude("/b")),"/b",&catalog(&["/a","/b"]),&[row,quota("/b",80.0)],&Spent::at(file),2000.0),
-            Decision::Stay("limit_switch_no_room"));
+        assert!(Spent::at(file).blocks("/a",Some(&row),2000.0));
     }
 
     #[test]
@@ -1818,22 +1449,11 @@ mod tests {
         let spent = Spent::at(file.clone());
         spent.mark_limit("/b",6000.0,1900.0,"five_hour");
         let reloaded = Spent::at(file);
-        let cat = catalog(&["/a","/b"]);
-        for (at,expected) in [(900.0,Decision::Stay("limit_switch_no_room")),
-            (1500.0,Decision::Switch { path:"/a".into(),label:"a".into() })] {
+        for (at,blocked) in [(900.0,true),(1500.0,false)] {
             let mut row = quota("/a",60.0);
             row["ts"] = json!(at);
-            assert_eq!(decide(&spec(claude("/b")),"/b",&cat,&[row,quota("/b",80.0)],&reloaded,2000.0),expected);
+            assert_eq!(reloaded.blocks("/a",Some(&row),2000.0),blocked);
         }
-    }
-
-    #[test]
-    fn full_unread_or_unknown_accounts_are_no_room() {
-        let spent = Spent::default();
-        let cat = catalog(&["/a","/b","/c"]);
-        let unread = json!({"provedor":"claude","id":"claude:/c","label":"c","estado":"erro"});
-        let quotas = [quota("/a",10.0),quota("/b",99.5),unread,quota("/z",0.0)];
-        assert_eq!(decide(&spec(claude("/a")),"/a",&cat,&quotas,&spent,1000.0),Decision::Stay("limit_switch_no_room"));
     }
 
     #[test]
@@ -2467,15 +2087,14 @@ mod tests {
         assert_eq!(fake.diary().last().map(String::as_str),Some("limit_switch_continue_delivered"),"{:?}",fake.diary());
     }
 
-    #[test]
-    fn engine_and_other_providers_stay() {
-        let spent = Spent::default();
-        let (cat,quotas) = (catalog(&["/a","/b"]),[quota("/a",10.0),quota("/b",10.0)]);
-        let engine = Account::Engine { name:"kimi".into(),account:None,binding:None,config_dir:None,context_window:None,context_window_unknown:false };
-        assert_eq!(decide(&spec(engine),"/a",&cat,&quotas,&spent,1000.0),Decision::Stay("limit_switch_engine"));
-        let mut codex = spec(claude("/a"));
-        codex.provider = AgentProvider::Codex;
-        assert_eq!(decide(&codex,"/a",&cat,&quotas,&spent,1000.0),Decision::Stay("limit_switch_not_claude"));
+    #[tokio::test]
+    async fn a_session_on_an_engine_stays() {
+        let fake = Fake::new("/default",vec![quota("/default",10.0),quota("/b",10.0)]);
+        *fake.spec.lock().unwrap() = spec(Account::Engine { name:"kimi".into(),account:None,binding:None,config_dir:None,context_window:None,context_window_unknown:false });
+        let switcher = Switcher::default();
+        switcher.handle(&fake,hit("/default",2000.0)).await;
+        assert!(!fake.log().iter().any(|line|line.starts_with("reopen")),"{:?}",fake.log());
+        assert!(!switcher.spent.is_spent("/default",1000.0),"o limite do motor não gasta a conta do Claude");
     }
 
     #[test]
@@ -2514,7 +2133,7 @@ mod tests {
         login_map.insert("codex:/cx-a".into(), mark);
         login_map.insert("antigravity:/ag-a".into(), mark);
         login_map.insert("kimi:managed:kimi-code".into(), mark);
-        let filtered = without_relogged(login_map);
+        let filtered = without_relogged(login_map, relogin_at);
         assert!(!filtered.contains_key(&format!("claude:{claude_real}")), "claude:<path> relogado deve sair");
         assert!(filtered.contains_key("codex:/cx-a"), "codex: não deve chamar claude_refresh");
         assert!(filtered.contains_key("antigravity:/ag-a"), "antigravity: não deve chamar claude_refresh");
@@ -3086,5 +2705,15 @@ mod tests {
             *fake.problems.lock().unwrap(),
             vec![LimitProblem::LoginLost { code: "limit_switch_config_unreadable".into() }]
         );
+    }
+
+    /// Toda recusa que chega ao vigia da troca de conta tem causa própria: fora do catálogo, a projeção a lê `other`.
+    #[test]
+    fn every_login_refusal_has_its_own_login_lost_cause() {
+        let causes = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == "claude_login_lost").unwrap().causes;
+        let refusals = LOGIN_REFUSALS.into_iter().chain(hangar_claude_engine::AUTH_ERRORS);
+        for code in refusals.chain(["hangar_renewal"]) {
+            assert!(causes.contains(&code), "{code}");
+        }
     }
 }

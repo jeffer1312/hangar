@@ -11,6 +11,8 @@ describe('modelDisplay', () => {
     expect(modelDisplay('codex', 'gpt-6.2-sol')).toBe('GPT-6.2-Sol');
     expect(modelDisplay('antigravity', 'gemini-4-neon-high')).toBe('Gemini 4 Neon (High)');
     expect(modelDisplay('kimi', 'kimi-k2.5')).toBe('Kimi-K2.5');
+    expect(modelDisplay('opencode', 'openai/gpt-6.2-sol')).toBe('GPT-6.2-Sol');
+    expect(modelDisplay('opencode', '')).toBe('OpenCode');
   });
 
   it('sem modelo mostra o agente', () => {

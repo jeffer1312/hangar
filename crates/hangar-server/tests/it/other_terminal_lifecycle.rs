@@ -236,12 +236,7 @@ fn registry_with_interactions(
     options.io_override = Some(io);
     options.after_closed = after;
     options.tick = Duration::from_millis(500);
-    let env = hangar_server::accounts::environment::AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), root.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), root.to_string_lossy().into_owned()),
-        ]),
-    );
+    let env = hangar_server::accounts::environment::AccountEnvironment::for_home(root);
     let registry = Arc::new(
         RuntimeRegistry::new("lifecycle-test".into())
         .with_interactions(interactions)
@@ -288,7 +283,7 @@ async fn other_lifecycle_opening_retains_one_id_until_ready_and_delivers_without
     let info = registry.other_info("pi-a").await;
     let snapshots = registry.list_snapshots().await;
     registry.shutdown().await.unwrap();
-    inbox.remove("pi-a", &line);
+    inbox.remove(&line);
     assert!(adopted.is_some());
     assert!(
         queued.is_ok(),
@@ -417,7 +412,7 @@ async fn other_lifecycle_native_receipt_is_confirmed_by_exact_new_occurrence() {
     let confirmed = handle.confirm().await;
     let snapshot = handle.snapshot().await.unwrap();
     handle.stop().await.unwrap();
-    inbox.remove("pi-a", &line);
+    inbox.remove(&line);
     assert!(confirmed.is_ok());
     assert_eq!(snapshot["queue"][0]["confirmed"], true);
 }
@@ -968,7 +963,7 @@ async fn other_lifecycle_rename_preserves_queue_generation_and_inbox_without_kil
     }
     let delivered = send.await.unwrap();
     registry.shutdown().await.unwrap();
-    inbox.remove(KEY, &line);
+    inbox.remove(&line);
     assert!(renamed);
     assert_eq!(
         info.map(|info| info.lifecycle_id),

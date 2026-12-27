@@ -253,7 +253,7 @@ function ModelField({ cfg, models, onOpen, notice, failed }: {
           ) : list.length === 0 ? (
             <Text style={[styles.note, { color: c.muted }]}>{q ? m.browser_jev_aux_models_no_match() : m.browser_jev_aux_models_none()}</Text>
           ) : (
-            <ScrollView style={styles.models} keyboardShouldPersistTaps="handled">
+            <ScrollView style={styles.models} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
               {list.map((id) => (
                 <Pressable key={id} accessibilityRole="button" accessibilityLabel={id} accessibilityState={{ selected: id === value }}
                   onPress={() => { cfg.stage(k, id); close(); }}

@@ -80,7 +80,9 @@ export function InputSheet({ open, title, hint, value, placeholder, keyboardType
       <KeyboardAvoidingView behavior="padding" automaticOffset>
         <View style={styles.body}>
           <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{title}</Text>
-          {hint ? <Text style={[styles.hint, { color: p.sub }]}>{hint}</Text> : null}
+          {hint ? <ScrollView style={styles.hintBox} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+            <Text style={[styles.hint, { color: p.sub }]}>{hint}</Text>
+          </ScrollView> : null}
           <TextInput value={text} onChangeText={setText} placeholder={placeholder} placeholderTextColor={p.ter} keyboardType={keyboardType}
             secureTextEntry={secure} autoCapitalize="none" autoCorrect={false} autoFocus returnKeyType="done" onSubmitEditing={() => void save()}
             accessibilityLabel={title} style={[styles.input, { backgroundColor: p.s2, color: p.ink }]} />
@@ -98,6 +100,8 @@ const styles = StyleSheet.create((theme) => ({
   body: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[8], gap: theme.base.space[2] },
   title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, marginHorizontal: theme.base.space[0.5], marginBottom: theme.base.space[1] },
   section: { gap: theme.base.space[1.5] },
+  /** Texto longo rola aqui: o campo e os botões continuam na tela com o teclado aberto. */
+  hintBox: { maxHeight: 180, flexGrow: 0 },
   hint: { fontSize: theme.base.text.xs, lineHeight: 18, marginHorizontal: theme.base.space[0.5] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 48, paddingVertical: theme.base.space[3],
     paddingHorizontal: theme.base.space[3] },

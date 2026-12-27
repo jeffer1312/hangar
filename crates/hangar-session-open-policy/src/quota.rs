@@ -28,10 +28,6 @@ impl<'de> serde::Deserialize<'de> for SpentMark {
     }
 }
 
-impl From<f64> for SpentMark {
-    fn from(until:f64) -> Self { Self::Legacy(until) }
-}
-
 impl SpentMark {
     pub fn blocking_until(self,row:Option<&Value>,now:f64) -> Option<f64> {
         let (until,at) = match self { Self::Legacy(until)=>(until,None),Self::Recorded{until,at,..}=>(until,at) };

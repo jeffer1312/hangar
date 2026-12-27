@@ -25,6 +25,7 @@ vi.mock('react-native', async (original) => ({
 
 import { GroupTagSheet } from './GroupTagSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const server = { id: 'nb', label: 'notebook', baseUrl: 'http://nb', token: 't' } as Server;
 const target = { server, name: 'ABC-1-front', gid: 'g1', tag: { label: 'velha', color: 'blue' as const } };
@@ -36,11 +37,7 @@ const settle = () => act(async () => {});
 const input = () => container.querySelector<HTMLInputElement>('input')!;
 const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
   .find((b) => b.textContent === label || b.getAttribute('aria-label') === label)!;
-const type = (value: string) => act(() => {
-  const el = input();
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-});
+const type = (value: string) => act(() => setFieldValue(input(), value));
 
 beforeEach(() => {
   vi.clearAllMocks();

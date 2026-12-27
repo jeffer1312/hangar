@@ -1,5 +1,6 @@
 use hangar_package::{Manifest, PackageIndex, Version};
 
+/// `dist_key` (a chave da tela web, que acabou) ainda vem nos manifestos já publicados e é ignorado.
 const VALID: &str = r#"{
   "version": "0.1.0.8207",
   "commit": "88fbfb17f",
@@ -18,7 +19,6 @@ fn valid_manifest_parses() {
     assert_eq!(m.protocol, 7);
     assert_eq!(m.api, 3);
     assert_eq!(m.os, "linux-x86_64");
-    assert_eq!(m.dist_key.as_deref(), Some("abc123"));
     assert_eq!(
         m.files.get("bin/hangar-server").map(String::as_str),
         Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
@@ -58,5 +58,4 @@ fn package_index_parses() {
     let idx: PackageIndex = serde_json::from_str(json).unwrap();
     let w = &idx.platforms["windows-x86_64"];
     assert_eq!(w.asset, "hangar-0.1.0.8207-windows-x86_64.tar.gz");
-    assert_eq!(w.dist_key, None);
 }

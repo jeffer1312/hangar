@@ -62,7 +62,7 @@ impl Launcher for Fake {
     fn spawn<'a>(&'a self, planned: &'a Planned, _sidecar_dir: &'a Path) -> BoxFuture<'a, Result<Spawned, OpenError>> {
         Box::pin(async move {
             let guard = match &self.host {
-                Some(host) => super::prepare(host, &planned.spec).await?,
+                Some(host) => super::launcher::prepare(host, &planned.spec).await?,
                 None => None,
             };
             self.spawns.lock().unwrap().push((planned.spec.key.clone(), planned.session_id.clone()));
@@ -436,7 +436,7 @@ async fn an_account_without_login_is_refused_like_the_opening() {
     std::fs::create_dir_all(&account).unwrap();
     std::fs::write(account.join(crate::accounts::storage::CLAUDE_MARKER), "").unwrap();
     let env = BTreeMap::from([("HOME".to_owned(), w.root.display().to_string()), ("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
-    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None));
+    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None, crate::runtime_host::agent_prep()));
     let request = SessionOpenRequest { config_dir: Some(account.display().to_string()), ..w.request("opus") };
     let error = w.store.reserve(&w.fake, &request, "tela").await.unwrap_err();
     assert_eq!((error.status, error.code), (409, Some("erro_conta_sem_login")));
@@ -466,7 +466,7 @@ async fn the_reserve_reconciles_the_hangar_account_and_logs_its_warnings() {
     w.write(&account.join("CLAUDE.md"), "# editado na conta");
     std::fs::create_dir_all(w.root.join("proj")).unwrap();
     let env = BTreeMap::from([("HOME".to_owned(), w.root.display().to_string()), ("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
-    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None));
+    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None, crate::runtime_host::agent_prep()));
     let request = SessionOpenRequest { config_dir: Some(account.display().to_string()), ..w.request("opus") };
     w.store.reserve(&w.fake, &request, "tela").await.unwrap();
     assert_eq!(std::fs::read_link(account.join("skills")).unwrap(), w.root.join(".claude/skills"), "a conta foi reconciliada");
@@ -540,7 +540,7 @@ async fn take_client_waits_for_inflight_put_and_adopts_it() {
         tokio::pin!(take);
         // Ainda preso no spawn: só conclui quando o PUT terminar.
         tokio::select! {
-            res = &mut take => panic!("take_client não deveria concluir antes do PUT: {:?}", res.map(|r| r.id)),
+            res = &mut take => panic!("take_client não deveria concluir antes do PUT: {:?}", res.map(|r| r.key)),
             () = tokio::task::yield_now() => {}
         }
         drop(held);
@@ -549,7 +549,7 @@ async fn take_client_waits_for_inflight_put_and_adopts_it() {
     let (ticket, taken) = tokio::join!(put, adopt);
     let ticket = ticket.expect("PUT concluiu");
     let reserve = taken.expect("take_client adotou a reserva recém-aquecida");
-    assert_eq!(reserve.id, ticket.id);
+    assert_eq!(reserve.key, ticket.id);
     assert_eq!(reserve.name, ticket.name);
     assert_eq!(reserve.cano.pid, FAKE_PID);
     assert!(w.store.is_empty(), "reserva adotada saiu do Store");
@@ -562,7 +562,7 @@ async fn take_client_returns_immediately_when_ready_absent_or_released() {
     assert!(w.store.take_client("inexistente").await.is_none(), "sem PUT em voo volta None na hora");
     let ticket = w.reserve("opus", "tela").await;
     let ready = w.store.take_client("tela").await.expect("reserva já pronta volta na hora");
-    assert_eq!(ready.id, ticket.id);
+    assert_eq!(ready.key, ticket.id);
     assert!(w.store.take_client("tela").await.is_none());
 
     // Se o PUT em voo for solto pelo DELETE, `take_client` acorda e volta None.

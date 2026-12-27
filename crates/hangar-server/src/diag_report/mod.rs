@@ -3,7 +3,6 @@
 pub mod auto;
 mod collect;
 mod route;
-mod scrub;
 #[cfg(test)]
 mod tests;
 
@@ -14,7 +13,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 pub use route::{WORKER_BASE, report_route};
-pub use scrub::Scrubber;
+pub use hangar_core::scrub::Scrubber;
 pub(crate) use collect::reduce_server_line;
 
 #[derive(serde::Deserialize)]

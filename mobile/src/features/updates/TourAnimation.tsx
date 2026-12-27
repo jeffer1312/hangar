@@ -18,7 +18,6 @@ const STEPS = [MODEL_AT];
 const WIDTH = 390;
 const HEIGHT = 320;
 const noop = () => {};
-const none = async () => {};
 
 export function TourAnimation({ width }: { width: number }) {
   const reduced = useReducedMotion();
@@ -43,10 +42,8 @@ export function TourAnimation({ width }: { width: number }) {
         <ComposerActions attach={{ onPress: noop, disabled: false }}
           mic={{ onPress: noop, disabled: false, recording: false, styleLabel: '', onStyle: noop }}
           send={{ label: m.nova_conversa_enviar(), disabled: true, onPress: noop }}
-          settings={<SessionSettingsControl open={false} onOpen={noop} onClose={noop} panel={false}
-            model={{ display: m.news_session_model_primary(), items: [], select: none }}
-            effort={{ hidden: true, items: [], select: none }}
-            fast={{ hidden: true, tier: 'default', available: false, choose: none }} />} />
+          settings={<SessionSettingsControl onOpen={noop} panel={null}
+            model={{ display: m.news_session_model_primary() }} effort={{ hidden: true }} fast={{ tier: 'default' }} />} />
       )}>
         <Text style={styles.placeholder} numberOfLines={1}>{m.composer_mensagem_para({ nome: providerName('codex') })}</Text>
       </ComposerBox>

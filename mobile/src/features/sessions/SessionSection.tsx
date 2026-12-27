@@ -5,6 +5,7 @@ import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { GroupGlyph } from '../pair/GroupGlyph';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
+import { withAlpha } from '../config/colors';
 import { groupColor, shownState, TAG_COLOR_HEX, type AggSession, type RowMark, type RowViewLayout } from '@hangar/core';
 import { StateDot } from '../../ui/StateDot';
 import { useTourAnchor } from '../tour/TourAnchor';
@@ -12,6 +13,16 @@ import { haptic } from '../../ui/haptics';
 import { groupLineOf, HIDDEN_SECTION_ID, type GroupHead, type GroupLine, type SessionSection } from './sessionSections';
 import type { ListChip } from './listChips';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+/** Quantas esperam a pessoa, no cabeçalho da seção e do grupo. */
+function WaitingCount({ n }: { n: number }) {
+  const { theme } = useUnistyles();
+  const color = theme.tokens.status.waiting;
+  return <View testID="waiting-count" style={[styles.badge, styles.waitingCount, { backgroundColor: withAlpha(color, 0.16) }]}>
+    <Icon name="MessageCircle" size={11} color={color} filled />
+    <Text style={[styles.count, styles.tagText, { color }]}>{n}</Text>
+  </View>;
+}
 
 export type HeaderAction = { id: 'machine-up' | 'machine-down'; title: string; image?: string; attributes?: { disabled: boolean } };
 
@@ -23,7 +34,7 @@ export function SessionSectionHeader({ section, onToggle, move = null, onMove, m
 }) {
   const { theme } = useUnistyles();
   if (!section.label) return null;
-  const color = section.id === 'state:awaiting_input' ? theme.tokens.pill.input.fg
+  const color = section.id === 'state:awaiting_input' ? theme.tokens.status.waiting
     : section.id === 'state:working' ? theme.tokens.pill.working.fg
       : section.color ?? theme.tokens.text.muted;
   const actions: HeaderAction[] = move && onMove ? [
@@ -44,18 +55,20 @@ export function SessionSectionHeader({ section, onToggle, move = null, onMove, m
       disabledButtonIndices: actions.flatMap((a, i) => (a.attributes?.disabled ? [i] : [])),
     }, (i) => { if (i < actions.length) act(actions[i].id); });
   };
+  const awaiting = section.awaiting > 0 ? `, ${section.awaiting} ${m.estado_aguardando()}` : '';
   const toggleHint = section.collapsed ? m.sessao_expandir() : m.sessao_recolher();
   const header = (
     <Pressable onPress={() => onToggle(section.id)} style={styles.group}
       // no-op no Android: soltar o dedo depois do toque longo que abriu o menu não recolhe a seção
       onLongPress={actions.length ? (Platform.OS === 'ios' ? openIOS : () => {}) : undefined}
-      accessibilityRole="button" accessibilityLabel={`${section.label}, ${section.total} ${m.lista_sessoes_plural()}`}
+      accessibilityRole="button" accessibilityLabel={`${section.label}, ${section.total} ${m.lista_sessoes_plural()}${awaiting}`}
       accessibilityState={{ expanded: !section.collapsed }}
       accessibilityHint={actions.length ? `${toggleHint}. ${m.mobile_machine_order_hint()}` : toggleHint}
       accessibilityActions={actions.length ? actions.filter((a) => !a.attributes?.disabled).map((a) => ({ name: a.id, label: a.title })) : undefined}
       onAccessibilityAction={actions.length ? ({ nativeEvent }) => act(nativeEvent.actionName) : undefined}>
       <View style={[styles.dot, { backgroundColor: color }]} />
       <Text accessibilityRole="header" style={[styles.label, { color: theme.tokens.text.primary }]} numberOfLines={1}>{section.label}</Text>
+      {awaiting ? <WaitingCount n={section.awaiting} /> : null}
       {/* "Ocultas (N)" já traz a contagem no nome. */}
       {section.id === HIDDEN_SECTION_ID ? null : <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
         <Text style={[styles.count, { color: theme.tokens.text.muted }]}>{section.total}</Text>
@@ -111,9 +124,7 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
         {states.map((state, i) => state ? <StateDot key={i} state={state} size={6} /> : null)}
       </View> : null}
       {machines ? <Text style={[styles.count, { color: muted }]} numberOfLines={1}>{machines}</Text> : null}
-      {head.awaiting > 0 ? <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
-        <Text style={[styles.count, { color: theme.tokens.pill.input.fg }]}>{head.awaiting}</Text>
-      </View> : null}
+      {head.awaiting > 0 ? <WaitingCount n={head.awaiting} /> : null}
       <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
         <Text style={[styles.count, { color: muted }]}>{head.size}</Text>
       </View>
@@ -218,6 +229,7 @@ const styles = StyleSheet.create((theme) => ({
   label: { flexShrink: 1, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.bold },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.xs },
   badge: { paddingHorizontal: theme.base.space[1.5], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.full },
+  waitingCount: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5] },
   count: { fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
   arrow: { marginLeft: 'auto' },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minHeight: 44, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2] },

@@ -12,19 +12,20 @@ use std::time::Duration;
 pub(crate) enum Question { Agents, Access, Summary }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Screen { Choices(Question), Install, Outside, Phone, Done }
+pub(crate) enum Screen { Choices(Question), Install, Account, Folders, Outside, Phone, Done }
 
 impl Screen {
     /// A etapa da lateral: as três perguntas contam como uma só, representada pela primeira.
     pub(crate) fn step(self) -> Screen { match self { Screen::Choices(_) => Screen::Choices(Question::Agents), other => other } }
 }
 
-const STEPS: [Screen; 5] = [Screen::Choices(Question::Agents), Screen::Install, Screen::Outside, Screen::Phone, Screen::Done];
-const STEPS_HOME: [Screen; 4] = [Screen::Choices(Question::Agents), Screen::Install, Screen::Phone, Screen::Done];
-const SCREENS: [Screen; 7] = [Screen::Choices(Question::Agents), Screen::Choices(Question::Access), Screen::Choices(Question::Summary),
-    Screen::Install, Screen::Outside, Screen::Phone, Screen::Done];
-const SCREENS_HOME: [Screen; 6] = [Screen::Choices(Question::Agents), Screen::Choices(Question::Access), Screen::Choices(Question::Summary),
-    Screen::Install, Screen::Phone, Screen::Done];
+const STEPS: [Screen; 7] = [Screen::Choices(Question::Agents), Screen::Install, Screen::Account, Screen::Folders, Screen::Outside, Screen::Phone,
+    Screen::Done];
+const STEPS_HOME: [Screen; 6] = [Screen::Choices(Question::Agents), Screen::Install, Screen::Account, Screen::Folders, Screen::Phone, Screen::Done];
+const SCREENS: [Screen; 9] = [Screen::Choices(Question::Agents), Screen::Choices(Question::Access), Screen::Choices(Question::Summary),
+    Screen::Install, Screen::Account, Screen::Folders, Screen::Outside, Screen::Phone, Screen::Done];
+const SCREENS_HOME: [Screen; 8] = [Screen::Choices(Question::Agents), Screen::Choices(Question::Access), Screen::Choices(Question::Summary),
+    Screen::Install, Screen::Account, Screen::Folders, Screen::Phone, Screen::Done];
 
 /// As etapas da lateral. A de acesso de fora só aparece com o Connect ou a Tailscale; só no Wi-Fi de casa ela some.
 pub(crate) fn steps(access: Access) -> &'static [Screen] { if access == Access::Home { &STEPS_HOME } else { &STEPS } }
@@ -37,6 +38,10 @@ pub(crate) enum Status { Pending, Doing, NeedsYou, Done }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PhoneOutcome { Connected, Skipped }
+
+/// Como a pessoa saiu de "Sua conta" e de "Suas pastas".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepOutcome { Done, Skipped }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PasswordMode { Keep, Generate, Choose }
@@ -86,7 +91,7 @@ pub(crate) const PHASES: [Phase; 4] = [Phase::Prepare, Phase::Hangar, Phase::Age
 pub(crate) enum Place { Phase(Phase), Outside }
 
 const PREPARE_ITEMS: [&str; 7] = ["git", "rg", "psmux", "tmux", "node", "politica-scripts", "modo-desenvolvedor"];
-const HANGAR_ITEMS: [&str; 10] = ["backend", "rust", "frontend", "nativo", "token", "wrappers", "servicos", "hangar-send", "rede-local", "firewall"];
+const HANGAR_ITEMS: [&str; 9] = ["backend", "rust", "nativo", "token", "wrappers", "servicos", "hangar-send", "rede-local", "firewall"];
 const READY_ITEMS: [&str; 3] = ["backend-importa", "multiplexador", "backend-no-ar"];
 
 /// Pelo id quando ele é conhecido (o Windows marca a Tailscale durante `instalar` e o agente durante `preparar`);
@@ -157,6 +162,12 @@ pub(crate) struct View<'a> {
     /// "Fazer depois" na etapa do Connect.
     pub connect_deferred: bool,
     pub phone: Option<PhoneOutcome>,
+    pub account: Option<StepOutcome>,
+    /// Uma das contas já entrou, ou nenhum assistente escolhido entra pelo Hangar.
+    pub account_ready: bool,
+    pub folders: Option<StepOutcome>,
+    /// Há ao menos uma pasta marcada, e nenhuma gravação em voo.
+    pub folders_ready: bool,
 }
 
 fn from_state(state: Option<State>) -> Status {
@@ -173,6 +184,17 @@ fn finished(v: &View) -> bool { matches!(v.runs.end(), Some(End::Ok | End::Pendi
 /// O Connect ficou para depois e não ligou: a pendência `connect` de "Tudo pronto".
 pub(crate) fn connect_pending(v: &View) -> bool { v.access == Access::Connect && v.connect_deferred && !v.connect_ready }
 
+/// "Sua conta" e "Suas pastas": só a pessoa fecha o passo, e o que ficou para depois segue marcado até resolver.
+fn closed_by_person(outcome: Option<StepOutcome>, ready: bool, v: &View) -> Status {
+    match outcome {
+        Some(StepOutcome::Done) => Status::Done,
+        Some(StepOutcome::Skipped) if ready => Status::Done,
+        Some(StepOutcome::Skipped) => Status::NeedsYou,
+        None if finished(v) => Status::Doing,
+        None => Status::Pending,
+    }
+}
+
 pub(crate) fn status(screen: Screen, v: &View) -> Status {
     let screen = screen.step();
     if v.failed_at.map(Screen::step) == Some(screen) { return Status::NeedsYou; }
@@ -180,11 +202,13 @@ pub(crate) fn status(screen: Screen, v: &View) -> Status {
         Screen::Choices(_) if v.started => Status::Done,
         Screen::Choices(_) if v.precheck_blocked => Status::NeedsYou,
         Screen::Choices(_) => Status::Doing,
-        // O 8/8 é a última fase: a etapa só fecha com o fim do script; pendência fica para "Tudo pronto".
+        // O 7/7 é a última fase: a etapa só fecha com o fim do script; pendência fica para "Tudo pronto".
         Screen::Install if !v.started => Status::Pending,
         Screen::Install if v.runs.end() == Some(End::Failed) || PHASES.iter().any(|p| phase_failed(*p, v)) => Status::NeedsYou,
         Screen::Install if finished(v) => Status::Done,
         Screen::Install => Status::Doing,
+        Screen::Account => closed_by_person(v.account, v.account_ready, v),
+        Screen::Folders => closed_by_person(v.folders, false, v),
         Screen::Outside => match v.access {
             Access::Tailscale => from_state(v.runs.step(Step::Tailscale)),
             _ if v.connect_ready => Status::Done,
@@ -274,9 +298,18 @@ pub(crate) fn remaining(elapsed: Duration, over: usize, total: usize) -> Option<
     Some(elapsed / over as u32 * (total - over) as u32)
 }
 
+/// Conta e pastas deixadas para depois não seguram as etapas seguintes.
+fn left_for_later(screen: Screen, v: &View) -> bool {
+    match screen {
+        Screen::Account => v.account == Some(StepOutcome::Skipped),
+        Screen::Folders => v.folders == Some(StepOutcome::Skipped),
+        _ => false,
+    }
+}
+
 /// A primeira etapa ainda não feita: a que anda ou a que espera a pessoa.
 pub(crate) fn frontier(list: &[Screen], v: &View) -> Screen {
-    list.iter().copied().find(|s| status(*s, v) != Status::Done).unwrap_or(Screen::Done)
+    list.iter().copied().find(|s| status(*s, v) != Status::Done && !left_for_later(*s, v)).unwrap_or(Screen::Done)
 }
 
 /// A tela acompanha o andamento enquanto a pessoa olha a fronteira anterior; quem voltou para ver outra fica onde está.
@@ -317,6 +350,9 @@ pub(crate) fn primary_enabled(screen: Screen, v: &View, can_start: bool) -> bool
         Screen::Choices(Question::Access) => true,
         Screen::Choices(Question::Summary) => can_start,
         Screen::Install => status(screen, v) == Status::Done,
+        // Quem quer seguir sem conta ou sem pasta usa "Fazer depois".
+        Screen::Account => finished(v) && v.account_ready,
+        Screen::Folders => finished(v) && v.folders_ready,
         // O Connect segue com Continuar só ligado; antes disso, quem quer seguir usa "Fazer depois".
         Screen::Outside => status(screen, v) == Status::Done || (finished(v) && (v.access == Access::Tailscale || v.connect_deferred)),
         Screen::Phone | Screen::Done => finished(v),
@@ -384,7 +420,12 @@ mod tests {
 
     fn view(runs: &Runs) -> View<'_> {
         View { started: true, precheck_blocked: false, access: Access::Home, agents: &CLAUDE, runs, failed_at: None, connect_ready: false,
-            connect_deferred: false, phone: None }
+            connect_deferred: false, phone: None, account: Some(StepOutcome::Done), account_ready: true, folders: Some(StepOutcome::Done),
+            folders_ready: true }
+    }
+
+    fn installed() -> Runs {
+        install(&["##HANGAR-PASSO## preparar ok", "##HANGAR-PASSO## instalar ok", "##HANGAR-PASSO## final ok", "##HANGAR-FIM## ok"])
     }
 
     fn install(lines: &[&str]) -> Runs { Runs { check: None, install: Some(progress(lines)) } }
@@ -392,14 +433,44 @@ mod tests {
     const SUMMARY: Screen = Screen::Choices(Question::Summary);
 
     #[test]
-    fn five_steps_and_outside_only_with_connect_or_tailscale() {
-        let all = vec![Screen::Choices(Question::Agents), Screen::Install, Screen::Outside, Screen::Phone, Screen::Done];
+    fn account_and_folders_follow_the_install_and_outside_needs_connect_or_tailscale() {
+        let all = vec![Screen::Choices(Question::Agents), Screen::Install, Screen::Account, Screen::Folders, Screen::Outside, Screen::Phone, Screen::Done];
         assert_eq!(steps(Access::Connect), all);
         assert_eq!(steps(Access::Tailscale), all);
-        assert_eq!(steps(Access::Home), vec![Screen::Choices(Question::Agents), Screen::Install, Screen::Phone, Screen::Done]);
+        assert_eq!(steps(Access::Home), vec![Screen::Choices(Question::Agents), Screen::Install, Screen::Account, Screen::Folders, Screen::Phone,
+            Screen::Done]);
         assert_eq!(screens(Access::Home), vec![Screen::Choices(Question::Agents), Screen::Choices(Question::Access), SUMMARY,
-            Screen::Install, Screen::Phone, Screen::Done]);
-        assert_eq!(screens(Access::Connect).len(), 7);
+            Screen::Install, Screen::Account, Screen::Folders, Screen::Phone, Screen::Done]);
+        assert_eq!(next(screens(Access::Connect), Screen::Folders), Screen::Outside);
+    }
+
+    #[test]
+    fn account_step_waits_for_a_login_and_skipping_lets_the_rest_go_on() {
+        let runs = install(&["##HANGAR-PASSO## preparar ok", "##HANGAR-PASSO## instalar fazendo"]);
+        let new = |runs| View { account: None, account_ready: false, folders: None, folders_ready: false, ..view(runs) };
+        assert_eq!(status(Screen::Account, &new(&runs)), Status::Pending);
+        let runs = installed();
+        let v = new(&runs);
+        assert_eq!(frontier(steps(Access::Home), &v), Screen::Account);
+        assert!(!primary_enabled(Screen::Account, &v, false));
+        assert!(primary_enabled(Screen::Account, &View { account_ready: true, ..new(&runs) }, false));
+        let skipped = View { account: Some(StepOutcome::Skipped), ..new(&runs) };
+        assert_eq!(status(Screen::Account, &skipped), Status::NeedsYou);
+        assert_eq!(frontier(steps(Access::Home), &skipped), Screen::Folders);
+        // Entrou depois de adiar: a etapa fecha sozinha.
+        assert_eq!(status(Screen::Account, &View { account_ready: true, ..skipped }), Status::Done);
+    }
+
+    #[test]
+    fn folders_step_needs_a_folder_or_the_later_button() {
+        let runs = installed();
+        let v = View { folders: None, folders_ready: false, ..view(&runs) };
+        assert_eq!(frontier(steps(Access::Home), &v), Screen::Folders);
+        assert!(!primary_enabled(Screen::Folders, &v, false));
+        assert!(primary_enabled(Screen::Folders, &View { folders_ready: true, ..v }, false));
+        let skipped = View { folders: Some(StepOutcome::Skipped), folders_ready: false, ..view(&runs) };
+        assert_eq!(status(Screen::Folders, &skipped), Status::NeedsYou);
+        assert_eq!(frontier(steps(Access::Home), &skipped), Screen::Phone);
     }
 
     #[test]

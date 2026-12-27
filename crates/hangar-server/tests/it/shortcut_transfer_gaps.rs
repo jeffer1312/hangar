@@ -1,23 +1,16 @@
 //! Atalhos: os ramos que a conferência achou sem caso. Os valores esperados saem do Python da ponta
 //! 7ef9011ba (`shortcut_transfer.py`, `shortcut_scripts.py`, `runtime_config.py`), rodado à parte
 //! com cada entrada abaixo; o nome do teste diz os itens ATA.
-use std::collections::BTreeMap;
 use std::io::Write;
-use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, to_bytes};
-use axum::extract::ConnectInfo;
 use axum::http::Request;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
-use hangar_server::routes::AppState;
-use hangar_server::shortcut_transfer::ServerHost;
-use hangar_shortcut_transfer::{Error, Host, ImportRequest, Machine, Snapshot, export, has_placeholder, import, scrub};
+use hangar_shortcut_transfer::{Host, ImportRequest, export, has_placeholder, import, scrub};
 
+use super::shortcut_transfer::{Broken, Scene, fake, invalid};
 use crate::fake::OWNER;
 
 #[cfg(target_os = "linux")]
@@ -25,112 +18,6 @@ const EXCLUDED: &str = "Uma dependência local foi excluída: arquivo ausente, t
 #[cfg(target_os = "linux")]
 const CREDENTIAL: &str = "Arquivo de credencial é dependência externa; não foi lido nem incluído.";
 const VERIFY_WARNING: &str = "Importar roda o comando de verificação de cada atalho logo depois: confira os comandos acima.";
-
-struct Scene {
-    _root: tempfile::TempDir,
-    home: PathBuf,
-    state: Arc<AppState>,
-    app: axum::Router,
-}
-
-impl Scene {
-    fn new() -> Self {
-        Self::with_shell(Some("/bin/sh"))
-    }
-
-    fn with_shell(shell: Option<&str>) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let mut env = BTreeMap::from([
-            ("HOME".to_owned(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".to_owned(), home.to_string_lossy().into_owned()),
-            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-        ]);
-        if let Some(shell) = shell {
-            env.insert("SHELL".to_owned(), shell.to_owned());
-        }
-        let mut state = AppState::new(crate::fake::config("127.0.0.1"));
-        state.accounts = AccountService::new(AccountEnvironment::from_map(env));
-        let state = Arc::new(state);
-        let app = hangar_server::routes::router(state.clone());
-        Self { _root: root, home, state, app }
-    }
-
-    fn config_path(&self) -> PathBuf {
-        self.home.join(".claude/runtime-config.json")
-    }
-
-    /// `shortcuts` gravado como o Python (`json.dumps(items)`), sem passar pela validação.
-    fn save(&self, items: Value) {
-        let text = hangar_core::pycompat::pyjson::dumps(&items, false);
-        std::fs::create_dir_all(self.config_path().parent().unwrap()).unwrap();
-        std::fs::write(self.config_path(), serde_json::to_string_pretty(&json!({"shortcuts": text})).unwrap()).unwrap();
-    }
-
-    fn saved(&self) -> String {
-        let config: Value = serde_json::from_slice(&std::fs::read(self.config_path()).unwrap()).unwrap();
-        config["shortcuts"].as_str().unwrap().to_owned()
-    }
-
-    fn script(&self, relative: &str, content: &[u8], mode: u32) -> PathBuf {
-        let target = self.home.join(relative);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(&target, content).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-        target
-    }
-
-    fn host(&self) -> ServerHost {
-        ServerHost(self.state.clone())
-    }
-
-    fn request(method: &str, uri: &str, body: Option<Value>) -> Request<Body> {
-        let mut builder = Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {OWNER}"));
-        if body.is_some() {
-            builder = builder.header("content-type", "application/json");
-        }
-        let mut request = builder.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
-        request.extensions_mut().insert(ConnectInfo::<SocketAddr>("127.0.0.1:1234".parse().unwrap()));
-        request
-    }
-
-    async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> (u16, Value) {
-        reply(self.app.clone().oneshot(Self::request(method, uri, body)).await.unwrap()).await
-    }
-
-    async fn export(&self, query: &str) -> (u16, Value) {
-        self.send("GET", &format!("/api/shortcuts/export{query}"), None).await
-    }
-
-    async fn import(&self, body: Value) -> (u16, Value) {
-        self.send("POST", "/api/shortcuts/import", Some(body)).await
-    }
-
-    async fn verify(&self, body: Value) -> (u16, Value) {
-        self.send("POST", "/api/shortcuts/verify", Some(body)).await
-    }
-}
-
-async fn reply(response: axum::response::Response) -> (u16, Value) {
-    let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 64 << 20).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
-}
-
-fn invalid(code: &str, motivo: &str) -> Value {
-    json!({"detail": {"code": code, "params": {"motivo": motivo}, "msg": motivo}})
-}
-
-fn fake(prefix: &str) -> String {
-    format!("{prefix}{}", "x1Y2".repeat(7))
-}
 
 fn shell(command: &str) -> Value {
     json!([{"id": "a", "type": "shell", "label": "A", "command": command}])
@@ -161,30 +48,6 @@ fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
     let result = tracing::subscriber::with_default(subscriber, run);
     let bytes = log.0.lock().unwrap().clone();
     (result, String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// O servidor com a leitura da configuração quebrada: o verify falha por dentro.
-struct Unreadable(ServerHost);
-
-impl Host for Unreadable {
-    fn machine(&self) -> Machine {
-        self.0.machine()
-    }
-    fn shortcuts(&self) -> Result<Value, Error> {
-        Err(Error::Io("disco".into()))
-    }
-    fn validate(&self, text: &str) -> Result<(), String> {
-        self.0.validate(text)
-    }
-    fn update(&self, change: &mut dyn FnMut(&Value) -> Result<String, Error>) -> (Option<Snapshot>, Result<(), Error>) {
-        self.0.update(change)
-    }
-    fn undo(&self, serialized: &str, before: &Snapshot) -> Result<(), String> {
-        self.0.undo(serialized, before)
-    }
-    fn login_path(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'static>> {
-        self.0.login_path()
-    }
 }
 
 // ── scrub: variantes de cada regra (ATA-14, 16, 17, 20, 21) e nome do marcador (ATA-11) ──────────
@@ -616,7 +479,7 @@ async fn import_v2_resolves_home_in_command_and_verify() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn verify_falls_back_to_bin_sh_and_merges_stderr() {
-    let scene = Scene::with_shell(None);
+    let scene = Scene::with_shell(None, &[]);
     let command = "echo $0; echo erro 1>&2";
     scene.save(json!([{"id": "a", "type": "shell", "label": "A", "command": "true", "verify": command}]));
     assert_eq!(scene.verify(json!({"ids": ["a"]})).await, (200, json!({"checks": [
@@ -639,10 +502,12 @@ async fn verify_failure_is_500_with_code_on_the_route() {
         auth: scene.state.auth.clone(),
         diag: scene.state.diag.clone(),
     };
-    let request = Scene::request("POST", "/api/shortcuts/verify", Some(json!({"ids": ["a"]})));
-    let peer: SocketAddr = "127.0.0.1:1234".parse().unwrap();
-    let response = hangar_shortcut_transfer::handle(edge, Arc::new(Unreadable(scene.host())), Some(peer), request).await;
-    assert_eq!(reply(response).await, (500, invalid("erro_shortcut_verify_io", "disco")));
+    let request = Request::builder().method("POST").uri("/api/shortcuts/verify").header("authorization", format!("Bearer {OWNER}"))
+        .header("content-type", "application/json").body(Body::from(json!({"ids": ["a"]}).to_string())).unwrap();
+    let response = hangar_shortcut_transfer::handle(edge, Arc::new(Broken(scene.host())), Some("127.0.0.1:1234".parse().unwrap()), request).await;
+    let status = response.status().as_u16();
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!((status, body), (500, invalid("erro_shortcut_verify_io", "disco")));
 }
 
 // ── marcadores de caminho desta máquina (ATA-99) ─────────────────────────────────────────────────
@@ -653,6 +518,9 @@ async fn verify_failure_is_500_with_code_on_the_route() {
 #[cfg(unix)]
 #[test]
 fn machine_roots_follow_the_package_and_the_agent_homes() {
+    use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
+    use hangar_server::{routes::AppState, shortcut_transfer::ServerHost};
+
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let real = home.join(".hangar/versions/X");
@@ -661,10 +529,7 @@ fn machine_roots_follow_the_package_and_the_agent_homes() {
     std::os::unix::fs::symlink(&real, &current).unwrap();
     let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
     let mut state = AppState::new(crate::fake::config("127.0.0.1"));
-    state.accounts = AccountService::new(AccountEnvironment::from_map(BTreeMap::from([
-        ("HOME".to_owned(), text(&home)),
-        ("USERPROFILE".to_owned(), text(&home)),
-    ])));
+    state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
     let roots = ServerHost(Arc::new(state)).machine().roots;
     assert_eq!(
         (roots.hangar.as_str(), roots.claude.as_str(), roots.codex.as_str(), roots.home.as_str()),

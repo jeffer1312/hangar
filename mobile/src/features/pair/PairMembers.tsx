@@ -1,9 +1,9 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { State } from '@hangar/core';
 import { rotuloEstado } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
+import { stateColor } from '../../ui/StateDot';
 import { PairCandidates } from './PairCandidates';
 import type { MachineCandidates, MemberView } from './groupPairs';
 
@@ -23,12 +23,6 @@ interface Props {
 
 export function PairMembers({ members, machines, picked, pickedNames, adding, busy, onOpenMember, onToggleAdding, onToggle, onAdd, onLeave }: Props) {
   const { theme } = useUnistyles();
-  const stateDot = (state: State) => {
-    if (state === 'working') return theme.tokens.accent.base;
-    if (state === 'awaiting_input') return theme.tokens.status.warning;
-    if (state === 'dead') return theme.tokens.status.error;
-    return theme.tokens.status.success;
-  };
 
   return (
     <View style={styles.content}>
@@ -41,7 +35,7 @@ export function PairMembers({ members, machines, picked, pickedNames, adding, bu
           const detail = member.missing && machine ? m.grupo_membro_maquina_desconectada({ maquina: machine })
             : [member.self ? m.worktree_esta_sessao() : null, machine, state ? rotuloEstado(state) : null].filter(Boolean).join(' · ');
           const content = <>
-            <View style={[styles.dot, { backgroundColor: state ? stateDot(state) : theme.tokens.text.muted }]} />
+            <View style={[styles.dot, { backgroundColor: state ? stateColor(state, theme.tokens) : theme.tokens.text.muted }]} />
             <View style={styles.main}>
               <Text style={[styles.name, { color: member.missing ? theme.tokens.text.muted : theme.tokens.text.primary }]} numberOfLines={1}>{member.name}</Text>
               {detail ? <Text style={[styles.state, { color: theme.tokens.text.muted }]} numberOfLines={1}>{detail}</Text> : null}

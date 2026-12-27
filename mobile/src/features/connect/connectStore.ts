@@ -2,15 +2,16 @@ import { create } from 'zustand';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
-import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail as changeAccountEmail, confirmEmail as confirmAccountEmail,
+import { accountEmail, addMachine, approveAccountDevice, askHelp as askServiceHelp, changeAccountPassword, changeEmail as changeAccountEmail, confirmEmail as confirmAccountEmail,
   confirmPasswordReset, CONNECT_SERVICE_URL, deleteAccount as deleteServiceAccount, deviceStatus, endAccountSessions, installCode, listAccountDevices, listMachines, lookupName,
-  intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn, signInAnywhere as signInByName, signUp,
+  intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signInAnywhere as signInByName, signUp,
   upgradeToDevice } from '@hangar/core';
-import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, ConnectMachine, Server } from '@hangar/core';
+import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, ConnectMachine, HelpTurn, Server } from '@hangar/core';
 import { validInstallField, vouchAccountDevice } from '../machines/api';
 import { syncCrypto } from '../login/syncCrypto';
 import { ownServers, useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
 export { CONNECT_SERVICE_URL };
 const KEY = 'cp_connect_account_v1';
@@ -48,7 +49,6 @@ export interface ConnectState {
   /** Serviço sem as rotas de e-mail (404): a tela não mostra e-mail nem aviso. */
   emailSupported: boolean;
   load(): Promise<void>;
-  signIn(name: string, password: string): Promise<void>;
   /** Cria a conta sem abri-la: a etapa do código vem antes, e `adoptAccount` segue o fluxo do login. */
   signUp(name: string, password: string, email: string): Promise<ConnectAccount>;
   adoptAccount(account: ConnectAccount): Promise<void>;
@@ -65,6 +65,8 @@ export interface ConnectState {
   signOut(): Promise<void>;
   endSessions(): Promise<void>;
   changePassword(oldPassword: string, newPassword: string): Promise<void>;
+  /** Pergunta digitada à Ajuda. O erro leva a frase da tela e o `code` do serviço. */
+  askHelp(question: string, history: HelpTurn[]): Promise<string>;
   /** Exclui a conta no serviço com a senha dela e sai da conta neste aparelho. */
   /** `deleted`: a conta saiu do serviço; `session_ended`: a sessão deste aparelho já tinha acabado e nada foi apagado. */
   /** `beforeLeave` roda antes de a conta sair do aparelho (a folha que pediu fecha antes da tela trocar). */
@@ -104,6 +106,9 @@ const CODES: Record<string, () => string> = {
   connect_email_taken: m.connect_email_taken,
   connect_email_unavailable: m.connect_email_unavailable,
   connect_code_mismatch: m.connect_email_code_wrong,
+  connect_email_unconfirmed: m.help_email_unconfirmed,
+  connect_help_limit: m.help_limit_title,
+  connect_help_unavailable: m.help_unavailable,
   // Entrada pelo nome: conta e convidada caem no mesmo erro, para a tela não dizer qual dos dois existe.
   credentials_mismatch: m.login_credentials_mismatch,
   network_failed: m.connect_error_network,
@@ -132,7 +137,6 @@ function failure(error: unknown, step: Step): string {
   if ((step === 'email' || step === 'reset') && status === 404) return m.connect_email_unavailable();
   if (step === 'reset' && status === 422) return m.connect_password_help();
   if (status === 422) return m.connect_account_rules();
-  if (step === 'signin' && status === 401) return m.connect_error_login();
   if (step === 'signin' && status === 403) return m.connect_error_inactive();
   if (step === 'signup' && status === 409) return m.connect_error_name_taken();
   if (step === 'password' && status === 401) return m.connect_error_wrong_password();
@@ -488,10 +492,6 @@ export const useConnect = create<ConnectState>((set, get) => {
         set({ ready: true, notice: m.connect_error_vault() });
       }
     },
-    async signIn(rawName, password) {
-      const account = await accountSession('signin', rawName, (name) => signIn(CONNECT_SERVICE_URL, name, password));
-      await adopt(account, account.name);
-    },
     signUp: (rawName, password, email) => accountSession('signup', rawName, (name) => signUp(CONNECT_SERVICE_URL, name, password, email.trim())),
     adoptAccount: (account) => adopt(account, account.name),
     async refreshEmail() {
@@ -560,6 +560,18 @@ export const useConnect = create<ConnectState>((set, get) => {
         if (statusOf(error) !== 401) throw new Error(failure(error, 'machine'));
       }
       await dropAccount(m.connect_sessions_ended());
+    },
+    async askHelp(question, history) {
+      const { account } = get();
+      if (!account) throw new Error(m.connect_session_ended());
+      try { return await askServiceHelp(account, question, history, getLocale()); }
+      catch (error) {
+        if (statusOf(error) === 401) {
+          if (get().account?.token === account.token) await dropAccount(m.connect_session_ended());
+          throw new Error(m.connect_session_ended());
+        }
+        throw Object.assign(new Error(failure(error, 'machine')), { code: (error as { code?: string }).code });
+      }
     },
     async changePassword(oldPassword, newPassword) {
       const { account } = get();

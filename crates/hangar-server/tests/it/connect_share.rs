@@ -1,17 +1,13 @@
 //! Convite e par externo pelo Connect, sem Tailscale. Programas, DNS e "internet" são falsos.
 use crate::connect_supervisor::{alone_with, frps, is_login, linked, pid_of, proxy_for, read_pid, until, until_seen};
-use crate::fake::{OWNER, client, config};
+use crate::fake::{OWNER, client, config, reach_dns_fails, reach_ok, serve};
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::Router;
-use axum::http::header;
-use axum::routing::get;
 use futures_util::future::BoxFuture;
 use hangar_connect::tunnel::fake_frps::FakeFrps;
 use hangar_server::connect::config::{render_guest_site, tunnel_sites};
@@ -25,7 +21,6 @@ use hangar_server::share::owner_routes::{LocalNet, OwnerShareState, Reach, owner
 use hangar_server::share::pairs::{PairStore, normalize_address, parse_pair_link};
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::{Output, Tailscale};
-use hangar_server::share_reach::Probe;
 use serde_json::{Value, json};
 
 const GUEST_BASE: &str = "https://pc1--guest.acme.hangar.dev.br";
@@ -108,39 +103,6 @@ fn env_with(mode: Ts) -> Env {
     Env { _tmp: tmp, dir, supervisor, share, ts, frps }
 }
 
-async fn serve(router: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    addr
-}
-
-/// O DNS público responde 127.0.0.1 e só a porta da entrada esperada entrega a página.
-async fn reach_ok(connect: bool) -> Reach {
-    let doh = serve(Router::new().route("/resolve", get(|| async {
-        ([(header::CONTENT_TYPE, "application/dns-json")],
-         r#"{"Status":0,"Answer":[{"name":"x.","type":1,"TTL":60,"data":"127.0.0.1"}]}"#)
-    }))).await;
-    let page = serve(Router::new().fallback(|| async { "<h1>convite</h1>" })).await;
-    let (funnel_port, connect_port) = if connect { (1, page.port()) } else { (page.port(), 1) };
-    Reach {
-        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port, connect_port, local_base: format!("http://{page}") },
-        every: Duration::from_millis(20),
-        deadline: Duration::from_secs(5),
-    }
-}
-
-async fn reach_dns_fails() -> Reach {
-    let doh = serve(Router::new().route("/resolve", get(|| async {
-        ([(header::CONTENT_TYPE, "application/dns-json")], r#"{"Status":3}"#)
-    }))).await;
-    Reach {
-        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port: 1, connect_port: 1, local_base: "http://127.0.0.1:1".into() },
-        every: Duration::from_millis(20),
-        deadline: Duration::from_millis(200),
-    }
-}
-
 impl Env {
     async fn owner(&self, reach: Reach) -> String {
         let state = Arc::new(OwnerShareState { share: self.share.clone(), owner_port: 8765, bind_ip: "127.0.0.1".into(),
@@ -156,10 +118,7 @@ impl Env {
 }
 
 async fn call(method: reqwest::Method, url: String) -> (u16, Value) {
-    let r = client().request(method, url).send().await.unwrap();
-    let status = r.status().as_u16();
-    let text = r.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().request(method, url)).await
 }
 
 async fn invite(base: &str) -> (u16, Value) { call(reqwest::Method::POST, format!("{base}/api/sessions/proj/share")).await }
@@ -223,7 +182,7 @@ async fn guest_entrance_still_refuses_owner_token() {
     let mut server = AppState::new(config("127.0.0.1"));
     server.share = Some(e.share.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let guest = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let guest = crate::connect_port::free_port();
     tokio::spawn(hangar_server::routes::serve_with_guest(listener, server, Some(guest)));
     tokio::time::timeout(Duration::from_secs(20), async {
         while tokio::net::TcpStream::connect(guest).await.is_err() {
@@ -386,17 +345,10 @@ async fn invite_revives_a_published_site_left_stopped() {
     e.supervisor.stop().await;
 }
 
+/// As frases do app (`messages/`) são conferidas em `hangar-core/tests/messages.rs`.
 #[test]
 fn texts_name_the_connect_entrance_too() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    for locale in ["pt", "en"] {
-        let messages: Value = serde_json::from_str(&std::fs::read_to_string(format!("{root}/messages/{locale}.json")).unwrap()).unwrap();
-        for key in ["share_reach_failed_funnel", "erro_par_endereco_invalido", "native_par_placeholder"] {
-            assert!(!messages[key].as_str().unwrap().contains("Funnel"), "{locale} {key}");
-        }
-        assert!(messages["erro_par_endereco_invalido"].as_str().unwrap().contains("hangar.dev.br"), "{locale}");
-        assert!(!messages["native_par_placeholder"].as_str().unwrap().contains("ts.net"), "{locale}");
-    }
     for script in ["crates/hangar-send/src/help.txt", "crates/hangar-registration/src/claude_md_block.md"] {
         assert!(std::fs::read_to_string(format!("{root}/{script}")).unwrap().contains("--guest.….hangar.dev.br/par/"), "{script}");
     }

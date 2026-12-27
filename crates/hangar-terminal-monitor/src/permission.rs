@@ -136,29 +136,6 @@ impl PermissionMemory {
     }
 }
 
-/// Última leitura confirmada; durante a operação preserva o modo até o executor terminar.
-#[derive(Debug, Default)]
-pub struct Watch {
-    key: Option<String>,
-    sent: Option<String>,
-    during_op: bool,
-    /// `(modo, previous_non_plan)` da última resposta.
-    pub current: Option<(String, String)>,
-}
-
-impl Watch {
-    pub fn due(&self, key: &str, observed: &str, op: bool) -> bool {
-        op || self.during_op || self.key.as_deref() != Some(key) || self.sent.as_deref() != Some(observed)
-    }
-
-    pub fn answered(&mut self, key: &str, observed: &str, op: bool, answer: (String, String)) {
-        self.key = Some(key.to_owned());
-        self.sent = Some(observed.to_owned());
-        self.during_op = op;
-        self.current = Some(answer);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,42 +151,6 @@ mod tests {
         assert!(memory.get(&format!("s{}", KEEP + 4)).is_some());
         assert!(memory.confirmed("busy").unwrap().is_some(), "em operação fica");
         assert!(memory.confirmed.len() <= KEEP + 1);
-    }
-
-    #[tokio::test]
-    async fn capture_before_unknown_finish_cannot_reconfirm_and_fresh_capture_can() {
-        let memory: PermissionStore = std::sync::Arc::default();
-        memory.lock().unwrap().observe("sid", "manual");
-        assert!(memory.lock().unwrap().begin("sid"));
-        let (captured_tx, captured_rx) = tokio::sync::oneshot::channel();
-        let (observe_tx, observe_rx) = tokio::sync::oneshot::channel();
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let (read, mut write) = tokio::io::duplex(1024);
-        let source = memory.clone();
-        let task = tokio::spawn(async move {
-            let revision = source.lock().unwrap().revision("sid");
-            let mut reader = BufReader::new(read);
-            let mut pane = String::new();
-            reader.read_line(&mut pane).await.unwrap();
-            captured_tx.send(()).unwrap();
-            observe_rx.await.unwrap();
-            let mode = parse_permission_mode(&pane).unwrap();
-            let result = source.lock().unwrap().observe_capture("sid", mode, revision);
-            (result, reader)
-        });
-        write.write_all("⏵ manual mode on\n".as_bytes()).await.unwrap();
-        captured_rx.await.unwrap();
-        assert!(memory.lock().unwrap().finish_unknown("sid"));
-        observe_tx.send(()).unwrap();
-        let (result, mut reader) = task.await.unwrap();
-        assert_eq!(result.unwrap_err(), "permission_capture_stale");
-        assert_eq!(memory.lock().unwrap().confirmed("sid"), Err("permission_mode_unknown"));
-        let revision = memory.lock().unwrap().revision("sid");
-        write.write_all("⏵ accept edits on\n".as_bytes()).await.unwrap();
-        let mut fresh = String::new();
-        reader.read_line(&mut fresh).await.unwrap();
-        memory.lock().unwrap().observe_capture("sid", parse_permission_mode(&fresh).unwrap(), revision).unwrap();
-        assert_eq!(memory.lock().unwrap().confirmed("sid").unwrap().unwrap().current, "acceptEdits");
     }
 
     #[test]
@@ -244,7 +185,9 @@ mod tests {
         assert_eq!(memory.previous_non_plan("sid").as_deref(), Some("manual"));
         memory.observe("sid", "manual");
         assert!(memory.get("sid").is_none(), "captura durante operação externa não confirma o modo");
+        let before_end = memory.revision("sid");
         assert!(memory.finish_unknown("sid"));
+        assert_eq!(memory.observe_capture("sid", "manual", before_end), Err("permission_capture_stale"));
         assert!(!memory.begin("sid"), "modo antigo não abre outra operação");
         memory.observe("sid", "acceptEdits");
         assert_eq!(memory.confirmed("sid"), Err("permission_mode_unknown"));
@@ -252,17 +195,6 @@ mod tests {
         memory.observe_capture("sid", "acceptEdits", fresh).unwrap();
         assert_eq!(memory.get("sid").unwrap().current, "acceptEdits");
         assert!(!memory.finish_unknown("sid"));
-    }
-
-    #[test]
-    fn conversation_permission_probe_does_not_publish_intermediate_mode() {
-        let mut memory = PermissionMemory::default();
-        memory.observe("key", "bypassPermissions");
-        memory.begin("key");
-        assert_eq!(memory.observe("key", "manual").current, "bypassPermissions");
-        let final_view = memory.finish("key", "plan");
-        assert_eq!(final_view.current, "plan");
-        assert_eq!(final_view.previous_non_plan, "bypassPermissions");
     }
 
     #[test]
@@ -366,6 +298,7 @@ mod tests {
             ("last_glyph_wins", "⏸ plan mode on\n⏵⏵ accept edits on", Some("acceptEdits")),
             ("conversation_without_glyph_loses", "plan mode on\n⏵⏵ auto mode on", Some("auto")),
             ("no_glyph_fallback", "x\nmanual mode on", Some("manual")),
+            ("single_glyph", "⏵ manual mode on\n", Some("manual")),
             ("upper_and_curly", "⏵⏵ DON\u{2019}T ASK ON", Some("dontAsk")),
             ("kelvin", "⏵⏵ don't as\u{212a} on", Some("dontAsk")),
             ("long_s", "⏵⏵ bypa\u{17f}s permi\u{17f}sions on", None),
@@ -376,20 +309,5 @@ mod tests {
         for (name, pane, expected) in rows {
             assert_eq!(parse_permission_mode(pane), expected, "{name}");
         }
-    }
-
-    #[test]
-    fn asks_on_new_reading_during_operation_and_once_after() {
-        let mut w = Watch::default();
-        assert!(w.due("sid", "plan", false), "nada perguntado ainda");
-        w.answered("sid", "plan", false, ("plan".into(), "manual".into()));
-        assert!(!w.due("sid", "plan", false), "mesma leitura fora da operação");
-        assert!(w.due("sid", "auto", false));
-        assert!(w.due("outra", "plan", false), "session-id novo depois do /clear");
-        assert!(w.due("sid", "plan", true), "toda rodada da operação");
-        w.answered("sid", "plan", true, ("plan".into(), "manual".into()));
-        assert!(w.due("sid", "plan", false), "uma vez quando a operação acaba");
-        w.answered("sid", "plan", false, ("plan".into(), "manual".into()));
-        assert!(!w.due("sid", "plan", false));
     }
 }

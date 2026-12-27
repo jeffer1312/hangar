@@ -80,13 +80,7 @@ fn clock(text: &str) -> bool {
 }
 
 /// O item do histórico: o de `news_item` mais `date`, `summary`, `more` e, quando o artigo
-/// `root/docs/manual/<manual>.md` existe, `manual`. Sem data no nome, fica fora.
-#[must_use]
-pub fn history_item(root: &Path, id: &str, text: &str, os: &str) -> Option<(u8, Value)> {
-    history_entry(root, id, text, os).ok().flatten()
-}
-
-/// O `history_item` com o motivo do descarte, como o `checked_item`.
+/// `root/docs/manual/<manual>.md` existe, `manual`. Sem data no nome, fica fora. O erro é o motivo do descarte, como no `checked_item`.
 fn history_entry(root: &Path, id: &str, text: &str, os: &str) -> Result<Option<(u8, Value)>, &'static str> {
     let date = date_from_id(id).ok_or("sem data no nome")?;
     let (fields, body) = frontmatter(text);

@@ -94,7 +94,8 @@ fn session_refused(name: &str, why: &str) -> AccountError {
 pub(crate) async fn release(state: &Arc<crate::routes::AppState>, account: &Account, key: &AccountKey) -> Result<(), AccountError> {
     let service = &state.accounts;
     let runtime = state.state.runtime.get().cloned();
-    let read = || super::bridge::settle_usage(|| service.usage(runtime.as_deref(), key), Duration::from_secs(10));
+    let account_runtime = super::http::account_runtime(state);
+    let read = || super::bridge::settle_usage(|| service.usage(account_runtime.as_deref(), key), Duration::from_secs(10));
     let facts = read().await;
     if !facts.sessions.is_empty() {
         let runtime = runtime.clone().ok_or_else(|| refused("erro_liberar_conta", "o runtime não está de pé para levar as sessões".into()))?;

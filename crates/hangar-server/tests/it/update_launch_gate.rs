@@ -50,6 +50,19 @@ fn update_launch_child_requires_completed_publication_and_consumes_authorization
   assert!(!std::fs::read_dir(&service.state_dir).unwrap().any(|item|item.unwrap().file_name().to_string_lossy().ends_with(".ready")));
  }
 }
+/// `backend/.env` ilegível não é ignorado: o canal não cai em `main` e a atualização não dispara.
+#[cfg(target_os="linux")]
+#[test]
+fn update_expected_branch_never_ignores_unreadable_live_source(){
+ struct MustNotSpawn;
+ impl Spawner for MustNotSpawn {
+  fn spawn(&self,_args:&[String])->std::io::Result<u32>{panic!("a atualização não pode disparar")}
+ }
+ let temp=tempfile::tempdir().unwrap();let service=service(temp.path(),"unreadable");
+ std::fs::create_dir(service.root.join("backend/.env")).unwrap();
+ assert!(service.start(8765,Some("main"),false,&MustNotSpawn).is_err());
+ assert!(!service.state_dir.join("rodando.lock").exists());
+}
 #[test]
 fn update_launch_missing_or_other_attempt_authorization_never_starts_work(){
  let temp=tempfile::tempdir().unwrap();let service=service(temp.path(),"missing");

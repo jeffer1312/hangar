@@ -12,7 +12,6 @@ pub use hangar_interaction_policy::answer::{
     Body, Item, Plan, chat_answer, chat_text, control_answer, fallback_text, headless_answer,
     headless_command, parse_body, terminal_plan, validate,
 };
-pub(crate) use hangar_interaction_policy::answer::one_line;
 
 use super::control::{expected, panel_open_refusal};
 use crate::interactions::ExpectedInteraction;

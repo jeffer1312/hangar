@@ -4,11 +4,11 @@ use std::{net::SocketAddr, sync::Arc};
 use axum::{
     extract::{ConnectInfo, Path, Request, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use futures_util::future::BoxFuture;
 use hangar_core::http::{detail, json_response};
-use hangar_session_tools::{editor, external, shell};
+use hangar_session_tools::{editor, shell};
 use serde_json::json;
 
 use crate::{
@@ -19,15 +19,7 @@ use crate::{
 const ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{name}/shell", "POST"),
     ("/api/sessions/{name}/open-editor", "POST"),
-    ("/api/sessions/{name}/open-terminal", "POST"),
 ];
-
-pub(crate) fn owns_path(path: &str) -> bool {
-    matches!(
-        hangar_core::http_contract::resolve(ROUTES, "POST", path.strip_suffix('/').unwrap_or(path)),
-        hangar_core::http_contract::Decision::Matched
-    )
-}
 
 struct ShellMux(ProcessMux);
 impl shell::Mux for ShellMux {
@@ -166,55 +158,35 @@ async fn inner(st: Arc<AppState>, peer: SocketAddr, name: String, req: Request) 
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         let program = st.list.env().capture_program.to_string_lossy().into_owned();
-        let result = if operation == "open-terminal" {
-            let found = mux
-                .run(vec![
-                    program,
-                    "has-session".into(),
-                    "-t".into(),
-                    format!("={name}"),
-                ])
-                .await;
-            if found.code != Some(0) {
-                return missing("sessao nao existe");
+        let Some(row) = row else {
+            return missing("sessao nao existe");
+        };
+        let cwd = row.cwd.filter(|cwd| !cwd.is_empty());
+        let result = if operation == "shell" {
+            let cwd = cwd.unwrap_or_else(|| st.accounts.env.home.to_string_lossy().into_owned());
+            shell::Service {
+                mux: Arc::new(ShellMux(mux)),
+                program,
+                windows: cfg!(windows),
             }
-            external::open(&name, &env, mux.scope().await).await
+            .open(&name, &cwd)
+            .await
         } else {
-            let Some(row) = row else {
-                return missing("sessao nao existe");
+            let Some(cwd) = cwd else {
+                return missing("sessao nao encontrada");
             };
-            let cwd = row.cwd.filter(|cwd| !cwd.is_empty());
-            if operation == "shell" {
-                let cwd =
-                    cwd.unwrap_or_else(|| st.accounts.env.home.to_string_lossy().into_owned());
-                shell::Service {
-                    mux: Arc::new(ShellMux(mux)),
-                    program,
-                    windows: cfg!(windows),
-                }
-                .open(&name, &cwd)
-                .await
-            } else {
-                let Some(cwd) = cwd else {
-                    return missing("sessao nao encontrada");
-                };
-                let Ok(config) = crate::config_sync::runtime::RuntimeConfig::from_state(&st) else {
-                    return unavailable();
-                };
-                let binary = match tokio::task::spawn_blocking(move || config.get("editor")).await
-                {
-                    Ok(serde_json::Value::String(binary)) => binary,
-                    _ => return unavailable(),
-                };
-                tracing::info!(session = %name, bin = %binary, cwd = %cwd, "OPEN-EDITOR");
-                editor::open(&binary, &cwd, &env).await
-            }
+            let Ok(config) = crate::config_sync::runtime::RuntimeConfig::from_state(&st) else {
+                return unavailable();
+            };
+            let binary = match tokio::task::spawn_blocking(move || config.get("editor")).await {
+                Ok(serde_json::Value::String(binary)) => binary,
+                _ => return unavailable(),
+            };
+            tracing::info!(session = %name, bin = %binary, cwd = %cwd, "OPEN-EDITOR");
+            editor::open(&binary, &cwd, &env).await
         };
         match result {
             Ok(value) => json_response(StatusCode::OK, value),
-            Err(error) if error.code.is_empty() => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
-            }
             Err(error) => detail(
                 StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 error.code,

@@ -47,7 +47,7 @@ function fmtParam(v: unknown): string {
 }
 
 // Falhas do serviço do OpenCode: só o motivo que ele deu diz o que houve. Igual ao app de PC.
-const OPENCODE_WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed']);
+const OPENCODE_WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed', 'opencode_provider_refused']);
 
 /**
  * Formata um erro que pode ser string crua (endpoint antigo) OU envelope {code, params, msg}.
@@ -474,10 +474,6 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_btw_overlay_aberto: () => m.erro_btw_overlay_aberto(),
   erro_btw_composer_ilegivel: () => m.erro_btw_composer_ilegivel(),
   erro_btw_enter_nao_enviado: () => m.erro_btw_enter_nao_enviado(),
-  erro_terminal_invalido: (p) => m.erro_terminal_invalido({ nome: String(p.nome) }),
-  erro_terminal_ausente: () => m.erro_terminal_ausente(),
-  erro_terminal_abertura_falhou: (p) => m.erro_terminal_abertura_falhou({ erro: String(p.erro) }),
-  erro_terminal_saiu_cedo: (p) => m.erro_terminal_saiu_cedo({ saida: String(p.saida) }),
   erro_loop_provider_invalido: () => m.erro_loop_provider_invalido(),
   erro_loop_ja_ativo: () => m.erro_loop_ja_ativo(),
   erro_loop_branch_invalida: (p) => m.erro_loop_branch_invalida({ br: String(p.br) }),
@@ -495,6 +491,8 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_cwd_indisponivel: () => m.erro_cwd_indisponivel(),
   erro_cwd_inexistente: (p) => m.erro_cwd_inexistente({ cwd: String(p.cwd) }),
   erro_arquivo_grande: () => m.erro_arquivo_grande(),
+  erro_video_grande: () => m.erro_video_grande(),
+  erro_disco_sem_espaco: () => m.erro_disco_sem_espaco(),
   erro_upload_inexistente: () => m.erro_upload_inexistente(),
   erro_arquivo_caminho_convidado: () => m.erro_arquivo_caminho_convidado(),
   erro_sem_plano_ativo: () => m.erro_sem_plano_ativo(),
@@ -586,6 +584,9 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   opencode_sidecar_unreadable: () => m.opencode_sidecar_unreadable(),
   opencode_entry_conflict: () => m.opencode_entry_conflict(),
   opencode_not_ready: () => m.opencode_not_ready(),
+  opencode_provider_refused: () => m.opencode_provider_refused(),
+  opencode_old_key_kept: () => m.opencode_old_key_kept(),
+  opencode_account_gone: () => m.opencode_account_gone(),
   erro_rota_so_opencode: () => m.erro_rota_so_opencode(),
   erro_nome_conta_invalido: () => m.erro_nome_conta_invalido(),
   erro_conta_existe: () => m.erro_conta_existe(),

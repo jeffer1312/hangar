@@ -124,7 +124,7 @@ impl Chat {
         // Começo do turno: a última mensagem da pessoa que chegou ao agente (a da fila ainda não chegou). A página de
         // antes dela é de um turno que já acabou, com script interrompido, e voltaria pelo reenvio da reconexão.
         let start = self.events.iter().rev()
-            .find(|e| e.kind == "user_msg" && e.ts.is_some() && !e.id.starts_with("queued-") && !e.id.starts_with("pending"))
+            .find(|e| e.reached_agent() && e.ts.is_some() && !e.id.starts_with("pending"))
             .and_then(|e| e.ts).or_else(|| self.events.iter().find_map(|e| e.ts));
         let stopped = !self.state.state.is_empty() && !self.in_turn();
         let orphans = &mut self.orphan_pages;

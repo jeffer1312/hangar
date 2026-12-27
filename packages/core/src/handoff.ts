@@ -11,7 +11,9 @@ const capitalized = (word: string): string => (word ? word[0]!.toUpperCase() + w
 
 /** `claude-opus-5-5` vira "Opus 5.5" e `gpt-6.2-sol` vira "GPT-6.2-Sol"; sem modelo, o nome do agente. */
 export function modelDisplay(provider: string | null | undefined, model: string | null | undefined): string {
-  const id = (model ?? '').trim();
+  const raw = (model ?? '').trim();
+  // No OpenCode o id começa pelo provedor.
+  const id = provider === 'opencode' ? raw.slice(raw.indexOf('/') + 1) : raw;
   if (!id) return providerName(provider as SessionInfo['provider']);
   if (provider === 'claude' || provider === 'antigravity') return rotuloModelo(id);
   const wide = id.endsWith('[1m]');

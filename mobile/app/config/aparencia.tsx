@@ -36,7 +36,6 @@ import {
   type Fundo,
   type HomeScreen,
   type Leitura,
-  type Organizar,
   type Tema,
 } from '../../src/stores/aparencia';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -54,6 +53,7 @@ type SectionKey = 'theme' | 'color' | 'background' | 'reading' | 'text' | 'conve
 
 // Mapa explícito, nunca `m[key]`: o acesso dinâmico perde o tipo gerado pelo Paraglide.
 const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> = {
+  waiting_group_on_top: () => ({ title: m.row_option_waiting_group_on_top(), hint: m.row_option_waiting_group_on_top_hint() }),
   group_colors: () => ({ title: m.row_option_group_colors(), hint: m.row_option_group_colors_hint() }),
   machine_remote_only: () => ({ title: m.row_option_machine_remote_only(), hint: m.row_option_machine_remote_only_hint() }),
   group_rows_trim: () => ({ title: m.row_option_group_rows_trim(), hint: m.row_option_group_rows_trim_hint() }),
@@ -88,11 +88,11 @@ export default function Aparencia() {
   const contraste = useAparencia((s) => s.contraste);
   const conversa = useAparencia((s) => s.conversa);
   const ferramentas = useAparencia((s) => s.ferramentas);
+  const hideTools = useAparencia((s) => s.hideTools);
   const tarefas = useAparencia((s) => s.tarefas);
   const graficoTabela = useAparencia((s) => s.graficoTabela);
   const destaquePergunta = useAparencia((s) => s.destaquePergunta);
   const answerButtons = useAparencia((s) => s.answerButtons);
-  const organizar = useAparencia((s) => s.organizar);
   const homeScreen = useAparencia((s) => s.homeScreen);
   const placement = useTabletPrefs((s) => s.placement);
   const setPlacement = useTabletPrefs((s) => s.setPlacement);
@@ -161,6 +161,10 @@ export default function Aparencia() {
     { v: 'terminal', label: m.native_settings_tool_calls_terminal(), aria: m.config_aparencia_terminal_aria() },
     { v: 'claudeDesktop', label: m.native_settings_tool_calls_claude_desktop() },
   ];
+  const TOOLS_IN_CONVERSATION: ReadonlyArray<Option<'show' | 'hide'>> = [
+    { v: 'show', label: m.mobile_tools_setting_show() },
+    { v: 'hide', label: m.mobile_tools_setting_hide() },
+  ];
   const TAREFAS: ReadonlyArray<Option<'off' | 'on'>> = [
     { v: 'off', label: m.native_settings_task_list_hide() },
     { v: 'on', label: m.native_settings_task_list_progress() },
@@ -193,10 +197,6 @@ export default function Aparencia() {
     { v: 'left', label: m.tablet_bar_left() },
     { v: 'bottom', label: m.tablet_bar_bottom() },
     { v: 'top', label: m.tablet_bar_top() },
-  ];
-  const ORGANIZAR: ReadonlyArray<Option<Organizar>> = [
-    { v: 'sessions', label: m.aparencia_organizar_sessoes_opcao() },
-    { v: 'conversations', label: m.aparencia_organizar_conversas_opcao() },
   ];
   const modo = c.dark ? 'dark' : 'light';
   const accents = c.dark ? ACCENTS_DARK : ACCENTS_LIGHT;
@@ -478,6 +478,14 @@ export default function Aparencia() {
             art={(v) => <ToolsArt look={v} />}
           />
         </View>
+        <SettingsRow title={m.mobile_tools_setting()} description={m.mobile_tools_setting_desc()}>
+          <Segmented
+            options={TOOLS_IN_CONVERSATION}
+            value={hideTools ? 'hide' : 'show'}
+            onChange={(v) => ap().setHideTools(v === 'hide')}
+            label={m.mobile_tools_setting()}
+          />
+        </SettingsRow>
         {/* Na Árvore o raciocínio já entra no grupo com todas as chamadas: a escolha fica sem efeito. */}
         <SettingsRow
           title={m.config_aparencia_pensamento_tools()}
@@ -523,17 +531,9 @@ export default function Aparencia() {
             label={m.mobile_settings_answer_buttons()}
           />
         </SettingsRow>
-        <SettingsRow title={m.aparencia_organizar_sessoes()} description={m.aparencia_organizar_dica()}>
-          <Segmented
-            options={ORGANIZAR}
-            value={organizar}
-            onChange={(v) => ap().setOrganizar(v)}
-            label={m.aparencia_organizar_sessoes()}
-          />
-        </SettingsRow>
         <IgnoredNotices />
       </SectionCard>
-      {/* Todas nascem desligadas; valem na lista, na barra do tablet e no seletor de sessões. */}
+      {/* Só o destaque de quem espera nasce ligado; valem na lista, na barra do tablet e no seletor de sessões. */}
       <SectionCard
         icon="ListChecks"
         title={m.row_options_title()}

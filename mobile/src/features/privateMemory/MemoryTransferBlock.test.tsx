@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { memoryPlaceName, type MemoryPlaces, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -39,20 +38,10 @@ vi.mock('./MemorySheets', async (original) => ({
 import { MemoryTransferBlock } from './MemoryTransferBlock';
 import { resetKept } from '../config/keptState';
 import { toast } from '../../ui/Toast';
+import { mountElement, unmountAll } from '../../tests/dom';
 
 const places = { projects: [] } as unknown as MemoryPlaces;
-const roots = new Set<Root>();
-async function mount() {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(MemoryTransferBlock, { server: a, places, onChanged: () => {} })));
-  return container;
-}
-async function unmountAll() {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-}
+const mount = () => mountElement(createElement(MemoryTransferBlock, { server: a, places, onChanged: () => {} }));
 async function openPaste(c: HTMLElement) {
   await act(async () => c.querySelector<HTMLButtonElement>(`[aria-label="${m.mobile_memory_paste()}"]`)!.click());
   const target = [...c.querySelectorAll<HTMLButtonElement>('section button')][0]!;

@@ -285,7 +285,7 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
   return (
     <Sheet open sizes={['large']} scrollable dismissible={!busy} onDismiss={() => void cancel(true)}>
       <KeyboardAvoidingView automaticOffset behavior="padding" style={styles.fill}>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.root}>
+        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.root}>
           <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{title}</Text>
           <Text style={[styles.text, { color: c.muted }]}>{m.contas_login_servidor({ nome: server.label })}</Text>
 

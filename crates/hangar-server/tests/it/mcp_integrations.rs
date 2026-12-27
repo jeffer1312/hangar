@@ -2,17 +2,16 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use futures_util::future::BoxFuture;
 use hangar_integrations::{
     AuthConfig, IntegrationConfig, IntegrationSecrets, MAX_RESPONSE_BYTES, MemoryKeyStore,
@@ -28,11 +27,8 @@ use hangar_server::list::mux::Mux;
 use hangar_server::list::procs::{ChildrenMap, ProcessView};
 use hangar_server::login_guests::{Service as LoginGuestService, Settings as LoginGuestSettings};
 use hangar_server::routes::{AppState, router};
-use hangar_server::share::ShareState;
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
 use hangar_server::share::pairs::{ExternalPair, PairStore};
 use hangar_server::share::store::{Kind, ShareStore};
-use hangar_server::share::tunnel::{Output as TunnelOutput, Tailscale};
 use hangar_server::vault::{
     Key as VaultKey, KeyError as VaultKeyError, KeyStore as VaultKeyStore, Vault,
 };
@@ -51,7 +47,7 @@ use tempfile::TempDir;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
-use crate::fake::{OWNER, SECRET, client, config};
+use crate::fake::{AliveLife, OfflineTs, OWNER, SECRET, client, config, share_state};
 
 const LONG_EXTERNAL_TOOL: &str =
     "tool_with_extremely_long_name_exceeding_sixty_four_bytes_limit_check";
@@ -116,34 +112,6 @@ impl ProcessView for DummyProcs {
     }
     fn fds(&self, _pid: i64) -> Vec<PathBuf> {
         Vec::new()
-    }
-}
-
-struct DummyLife;
-
-impl LifeProbe for DummyLife {
-    fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> {
-        Box::pin(async { Some(1) })
-    }
-    fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> {
-        Box::pin(async { Some(true) })
-    }
-    fn sidecar(&self, name: &str) -> Option<(String, bool)> {
-        Some((format!("L-{name}"), false))
-    }
-    fn sidecar_exists(&self, _name: &str) -> bool {
-        false
-    }
-}
-
-struct DummyTs;
-
-impl Tailscale for DummyTs {
-    fn run<'a>(&'a self, _args: &'a [&'a str]) -> BoxFuture<'a, Result<TunnelOutput, String>> {
-        Box::pin(async { Err("offline".into()) })
-    }
-    fn needs_operator(&self) -> bool {
-        false
     }
 }
 
@@ -313,14 +281,9 @@ impl Drop for MockMcpServer {
 struct MockExpiredOAuthState {
     base_url: Arc<String>,
     token_calls: Arc<AtomicUsize>,
-    reject_with_invalid_grant: Arc<AtomicBool>,
 }
 
-async fn mock_oauth_auth_mw(
-    State(state): State<MockExpiredOAuthState>,
-    _req: Request,
-    _next: Next,
-) -> Response {
+async fn mock_oauth_mcp(State(state): State<MockExpiredOAuthState>) -> Response {
     let mut resp = (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     let header_val = format!(
         r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource""#,
@@ -365,20 +328,16 @@ async fn mock_oauth_token(
     _body: Bytes,
 ) -> Response {
     state.token_calls.fetch_add(1, Ordering::SeqCst);
-    if state.reject_with_invalid_grant.load(Ordering::SeqCst) {
-        (
-            StatusCode::BAD_REQUEST,
-            [(header::CONTENT_TYPE, "application/json")],
-            serde_json::to_vec(&json!({
-                "error": "invalid_grant",
-                "error_description": "refresh revogado"
-            }))
-            .unwrap(),
-        )
-            .into_response()
-    } else {
-        (StatusCode::INTERNAL_SERVER_ERROR, "unexpected").into_response()
-    }
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::to_vec(&json!({
+            "error": "invalid_grant",
+            "error_description": "refresh revogado"
+        }))
+        .unwrap(),
+    )
+        .into_response()
 }
 
 struct MockExpiredOAuthServer {
@@ -395,25 +354,9 @@ impl MockExpiredOAuthServer {
         let state = MockExpiredOAuthState {
             base_url: Arc::new(format!("http://{addr}")),
             token_calls: token_calls.clone(),
-            reject_with_invalid_grant: Arc::new(AtomicBool::new(true)),
         };
-        let mcp_service = StreamableHttpService::new(
-            || {
-                Ok(MockMcpHandler {
-                    hooks: MockMcpHooks::default(),
-                })
-            },
-            LocalSessionManager::default().into(),
-            StreamableHttpServerConfig::default(),
-        );
-        let protected = Router::new()
-            .nest_service("/mcp", mcp_service)
-            .route_layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                mock_oauth_auth_mw,
-            ));
         let app = Router::new()
-            .merge(protected)
+            .route("/mcp", any(mock_oauth_mcp))
             .route("/.well-known/oauth-protected-resource", get(mock_oauth_prm))
             .route(
                 "/.well-known/oauth-authorization-server",
@@ -603,18 +546,7 @@ impl SceneBuilder {
             .map(|(n, p, pane, prov)| (n.as_str(), p.as_path(), pane.as_str(), prov.as_str()))
             .collect();
         let mux_script = write_mux_script(&root, &refs);
-        let dirs = parse_dirs(
-            &json!({
-                "home": home,
-                "claude": home.join(".claude"),
-                "codex_home": home.join(".codex"),
-                "pi_sessions": home.join(".pi/agent/sessions"),
-                "omp_config": home.join(".omp"),
-                "omp_agent": home.join(".omp/agent"),
-                "kimi_home": home.join(".kimi-code"),
-            })
-            .to_string(),
-        );
+        let dirs = parse_dirs(&crate::fake::dirs_json(&home));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -705,16 +637,8 @@ impl SceneBuilder {
                     std::fs::write(root.join("shares.json"), "{corrompido").unwrap();
                 }
                 let share_store = ShareStore::open(root.join("shares.json"), Arc::new(|| 1_000.0));
-                let facts = Arc::new(LifeFacts::default());
-                facts.apply_transfer_snapshot(Default::default(), Default::default());
-                let share = Arc::new(ShareState { access_requests: Default::default(),
-                    store: share_store,
-                    pairs: PairStore::open(home.join(".claude/.hangar-pair/external_pairs.json")),
-                    lives: Lives::new(Arc::new(DummyLife), facts),
-                    tailscale: Arc::new(DummyTs),
-                    tunnel: Default::default(),
-                    connect: None,
-                });
+                let share = share_state(share_store, PairStore::open(home.join(".claude/.hangar-pair/external_pairs.json")),
+                    Arc::new(AliveLife), Arc::new(OfflineTs));
                 list.set_shares(share.clone());
                 state.share = Some(share);
                 state.share_unavailable = false;
@@ -760,36 +684,39 @@ pub(crate) struct TestScene {
     server_task: tokio::task::JoinHandle<()>,
 }
 
+fn http_config(id: &str, url: &str) -> IntegrationConfig {
+    IntegrationConfig {
+        id: id.into(),
+        name: format!("Integração {id}"),
+        preset: None,
+        enabled: true,
+        transport: Transport::RemoteHttp {
+            url: url.into(),
+            header_names: Vec::new(),
+        },
+        auth: AuthConfig::None,
+        policy: PermissionPolicy::ReadFreeAskWrite,
+        pinned: false,
+        projects: Vec::new(),
+        allowed_tools: BTreeSet::new(),
+        account_label: None,
+        created_at: 100.0,
+        updated_at: 100.0,
+        share: Default::default(),
+        login_group: None,
+        login_members: Vec::new(),
+    }
+}
+
 impl TestScene {
     pub(crate) fn register_http(&self, id: &str, url: &str) -> IntegrationConfig {
-        self.register_http_with_pin(id, url, false)
+        self.register(http_config(id, url))
     }
 
     fn register_pinned_http(&self, id: &str, url: &str) -> IntegrationConfig {
-        self.register_http_with_pin(id, url, true)
-    }
-
-    fn register_http_with_pin(&self, id: &str, url: &str, pinned: bool) -> IntegrationConfig {
         self.register(IntegrationConfig {
-            id: id.into(),
-            name: format!("Integração {id}"),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: url.into(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 100.0,
-            updated_at: 100.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            pinned: true,
+            ..http_config(id, url)
         })
     }
 
@@ -798,21 +725,9 @@ impl TestScene {
     }
 
     pub(crate) async fn answer_approval(&self, card_id: &str, interaction_id: &str, decision: &str) {
-        let resp = client()
-            .post(format!(
-                "http://{}/api/integrations/approvals/{card_id}",
-                self.addr
-            ))
-            .bearer_auth(OWNER)
-            .json(&json!({
-                "interaction_id": interaction_id,
-                "decision": decision,
-            }))
-            .send()
-            .await
-            .unwrap();
-        let status = resp.status();
-        let body = resp.text().await.unwrap();
+        let path = format!("/api/integrations/approvals/{card_id}");
+        let answer = json!({"interaction_id": interaction_id, "decision": decision});
+        let (status, body) = owner_json(self.addr, reqwest::Method::POST, &path, Some(answer)).await;
         assert_eq!(status, 200, "falha ao responder cartão {card_id}: {body}");
     }
 
@@ -989,90 +904,14 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
         .await;
 
         let scene = SceneBuilder::new().build().await;
+        scene.register_pinned_http("github", &fast_mock.url());
+        scene.register_http("unpinned", &fast_mock.url());
         scene.register(IntegrationConfig {
-            id: "github".into(),
-            name: "GitHub".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: fast_mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
-        scene.register(IntegrationConfig {
-            id: "unpinned".into(),
-            name: "Sem Pin".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: fast_mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
-        scene.register(IntegrationConfig {
-            id: "disabled".into(),
-            name: "Desligada".into(),
-            preset: None,
             enabled: false,
-            transport: Transport::RemoteHttp {
-                url: fast_mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
             pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("disabled", &fast_mock.url())
         });
-        scene.register(IntegrationConfig {
-            id: "slow".into(),
-            name: "Lenta".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: slow_mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
+        scene.register_pinned_http("slow", &slow_mock.url());
 
         let mut session = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
         let listed = session.list_tools().await;
@@ -1155,27 +994,7 @@ async fn mcp_pinned_fallback_works_after_restart_without_prior_list_tools() {
 
         // Primeiro boot: descobre o nome exato truncado da tool longa.
         let scene_a = SceneBuilder::with_dir(shared_dir).build().await;
-        scene_a.register(IntegrationConfig {
-            id: "gh-restart".into(),
-            name: "GitHub Restart".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
+        scene_a.register_pinned_http("gh-restart", &mock.url());
         let mut mcp_a = McpClient::open(scene_a.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
         let long_mcp_name = mcp_a
             .list_tools()
@@ -1213,89 +1032,18 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
         let expired_oauth = MockExpiredOAuthServer::start().await;
         let scene = SceneBuilder::new().build().await;
 
+        scene.register_pinned_http("ready-pinned", &mock.url());
         scene.register(IntegrationConfig {
-            id: "ready-pinned".into(),
-            name: "Pronta Fixada".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
-        scene.register(IntegrationConfig {
-            id: "disabled-int".into(),
-            name: "Desabilitada".into(),
-            preset: None,
             enabled: false,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("disabled-int", &mock.url())
         });
         scene.register(IntegrationConfig {
-            id: "bearer-missing".into(),
-            name: "Sem Token".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
             auth: AuthConfig::Bearer,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("bearer-missing", &mock.url())
         });
         scene.register(IntegrationConfig {
-            id: "oauth-local-exp".into(),
-            name: "OAuth Expirado Local".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
             auth: AuthConfig::OAuthDcr,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("oauth-local-exp", &mock.url())
         });
         scene
             .state
@@ -1326,25 +1074,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             .unwrap();
 
         scene.register(IntegrationConfig {
-            id: "oauth-live-exp".into(),
-            name: "OAuth Expirado HTTP".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: expired_oauth.mcp_url(),
-                header_names: Vec::new(),
-            },
             auth: AuthConfig::OAuthDcr,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("oauth-live-exp", &expired_oauth.mcp_url())
         });
         scene
             .state
@@ -1479,25 +1210,8 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             .build()
             .await;
         bad_keys_scene.register(IntegrationConfig {
-            id: "bearer-key-lost".into(),
-            name: "Chave Ausente".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
             auth: AuthConfig::Bearer,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("bearer-key-lost", &mock.url())
         });
         let mut bad_mcp =
             McpClient::open(bad_keys_scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -1528,27 +1242,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
         let mock = MockMcpServer::start(MockMcpHooks::default()).await;
 
         let scene = SceneBuilder::new().groups(true).build().await;
-        scene.register(IntegrationConfig {
-            id: "app".into(),
-            name: "App".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
+        scene.register_pinned_http("app", &mock.url());
 
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
         // Sem compartilhamento, `tools/list` expõe `int__app__*`.
@@ -1671,32 +1365,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
             ..Default::default()
         })
         .await;
-        scene
-            .state
-            .integrations
-            .registry
-            .create(IntegrationConfig {
-                id: "app-flight".into(),
-                name: "InFlight".into(),
-                preset: None,
-                enabled: true,
-                transport: Transport::RemoteHttp {
-                    url: mock_plain.url(),
-                    header_names: Vec::new(),
-                },
-                auth: AuthConfig::None,
-                policy: PermissionPolicy::ReadFreeAskWrite,
-                pinned: false,
-                projects: Vec::new(),
-                allowed_tools: BTreeSet::new(),
-                account_label: None,
-                created_at: 1.0,
-                updated_at: 1.0,
-                share: Default::default(),
-                login_group: None,
-                login_members: Vec::new(),
-            })
-            .unwrap();
+        scene.register_http("app-flight", &mock_plain.url());
         let _ = mcp
             .call("integration_tools", json!({"integration": "app-flight"}))
             .await;
@@ -1862,67 +1531,19 @@ async fn project_filter_body() {
         let feature_str = feature.to_string_lossy().into_owned();
 
         scene.register(IntegrationConfig {
-            id: "only-slug".into(),
-            name: "Por Slug".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
             projects: vec![proj_slug],
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            pinned: true,
+            ..http_config("only-slug", &mock.url())
         });
         scene.register(IntegrationConfig {
-            id: "only-path".into(),
-            name: "Por Caminho".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
             projects: vec![proj_str],
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            pinned: true,
+            ..http_config("only-path", &mock.url())
         });
         scene.register(IntegrationConfig {
-            id: "only-wt".into(),
-            name: "Por Worktree".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
             projects: vec![feature_str],
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            pinned: true,
+            ..http_config("only-wt", &mock.url())
         });
 
         // Sessão em `proj/sub`: casa com `only-slug` e `only-path`, não com `only-wt`.
@@ -2038,68 +1659,14 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
         let mock = MockMcpServer::start(MockMcpHooks::default()).await;
         let scene = SceneBuilder::new().build().await;
 
+        scene.register_pinned_http("ask-int", &mock.url());
         scene.register(IntegrationConfig {
-            id: "ask-int".into(),
-            name: "Ask Write".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
-        scene.register(IntegrationConfig {
-            id: "ro-int".into(),
-            name: "Read Only".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
             policy: PermissionPolicy::ReadOnly,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("ro-int", &mock.url())
         });
         scene.register(IntegrationConfig {
-            id: "all-int".into(),
-            name: "Allow All".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
             policy: PermissionPolicy::AllowAll,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("all-int", &mock.url())
         });
 
         let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -2316,68 +1883,15 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             .create("s-shared", None, Kind::Share, false)
             .unwrap();
 
+        scene.register_pinned_http("global-ask", &mock.url());
         scene.register(IntegrationConfig {
-            id: "global-ask".into(),
-            name: "Global".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
-        });
-        scene.register(IntegrationConfig {
-            id: "scoped-ask".into(),
-            name: "Por Projeto".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: true,
             projects: vec![proj.to_string_lossy().into_owned()],
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            pinned: true,
+            ..http_config("scoped-ask", &mock.url())
         });
         scene.register(IntegrationConfig {
-            id: "global-ro".into(),
-            name: "Global RO".into(),
-            preset: None,
-            enabled: true,
-            transport: Transport::RemoteHttp {
-                url: mock.url(),
-                header_names: Vec::new(),
-            },
-            auth: AuthConfig::None,
             policy: PermissionPolicy::ReadOnly,
-            pinned: false,
-            projects: Vec::new(),
-            allowed_tools: BTreeSet::new(),
-            account_label: None,
-            created_at: 1.0,
-            updated_at: 1.0,
-            share: Default::default(),
-            login_group: None,
-            login_members: Vec::new(),
+            ..http_config("global-ro", &mock.url())
         });
 
         let voice = voice_signature(SECRET).unwrap();
@@ -2644,14 +2158,9 @@ async fn mcp_unpinned_integration_refuses_direct_pinned_alias_calls() {
         );
 
         // Desafixa via PATCH: alias conhecido no índice e no registro deixa de aceitar chamadas diretas.
-        let resp = client()
-            .patch(format!("http://{}/api/integrations/pin-app", scene.addr))
-            .bearer_auth(OWNER)
-            .json(&json!({ "pinned": false }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
+        let (status, patched) =
+            owner_json(scene.addr, reqwest::Method::PATCH, "/api/integrations/pin-app", Some(json!({ "pinned": false }))).await;
+        assert_eq!(status, 200, "{patched}");
 
         let unpinned_err = mcp
             .call("int__pin-app__read_info", json!({"payload": "apos-unpin"}))
@@ -2763,14 +2272,9 @@ async fn mcp_post_approval_policy_or_disabled_change_blocks_call() {
         );
         feed.wait_for(|f| !f.requests.is_empty()).await.unwrap();
         let card_ro = feed.borrow().requests[0].clone();
-        let patch_ro = client()
-            .patch(format!("http://{}/api/integrations/reval-ro", scene.addr))
-            .bearer_auth(OWNER)
-            .json(&json!({ "policy": "read_only" }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(patch_ro.status(), 200);
+        let (status, patched) =
+            owner_json(scene.addr, reqwest::Method::PATCH, "/api/integrations/reval-ro", Some(json!({ "policy": "read_only" }))).await;
+        assert_eq!(status, 200, "{patched}");
         scene
             .answer_approval(&card_ro.id, &card_ro.interaction_id, "allow_once")
             .await;
@@ -2791,29 +2295,14 @@ async fn mcp_post_approval_policy_or_disabled_change_blocks_call() {
         );
         feed.wait_for(|f| !f.requests.is_empty()).await.unwrap();
         let card_dis_patch = feed.borrow().requests[0].clone();
-        let patch_dis = client()
-            .patch(format!("http://{}/api/integrations/reval-dis", scene.addr))
-            .bearer_auth(OWNER)
-            .json(&json!({ "enabled": false }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(patch_dis.status(), 200);
+        let (status, patched) =
+            owner_json(scene.addr, reqwest::Method::PATCH, "/api/integrations/reval-dis", Some(json!({ "enabled": false }))).await;
+        assert_eq!(status, 200, "{patched}");
         feed.wait_for(|f| f.requests.is_empty()).await.unwrap();
-        let stale_answer = client()
-            .post(format!(
-                "http://{}/api/integrations/approvals/{}",
-                scene.addr, card_dis_patch.id
-            ))
-            .bearer_auth(OWNER)
-            .json(&json!({
-                "interaction_id": card_dis_patch.interaction_id,
-                "decision": "allow_once",
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(stale_answer.status(), 404);
+        let path = format!("/api/integrations/approvals/{}", card_dis_patch.id);
+        let answer = json!({"interaction_id": card_dis_patch.interaction_id, "decision": "allow_once"});
+        let (status, stale) = owner_json(scene.addr, reqwest::Method::POST, &path, Some(answer)).await;
+        assert_eq!(status, 404, "{stale}");
         let res_dis_patch = call_dis_patch.await.unwrap();
         assert!(
             is_error(&res_dis_patch)
@@ -2875,14 +2364,9 @@ async fn mcp_post_approval_policy_or_disabled_change_blocks_call() {
         );
         feed.wait_for(|f| !f.requests.is_empty()).await.unwrap();
         let card_pin = feed.borrow().requests[0].clone();
-        let patch_unpin = client()
-            .patch(format!("http://{}/api/integrations/reval-pin", scene.addr))
-            .bearer_auth(OWNER)
-            .json(&json!({ "pinned": false }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(patch_unpin.status(), 200);
+        let (status, patched) =
+            owner_json(scene.addr, reqwest::Method::PATCH, "/api/integrations/reval-pin", Some(json!({ "pinned": false }))).await;
+        assert_eq!(status, 200, "{patched}");
         scene
             .answer_approval(&card_pin.id, &card_pin.interaction_id, "allow_once")
             .await;
@@ -3173,15 +2657,12 @@ async fn fake_slack_api(
     (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], reply.to_string()).into_response()
 }
 
-async fn owner_json(addr: SocketAddr, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
+pub(crate) async fn owner_json(addr: SocketAddr, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let mut req = client().request(method, format!("http://{addr}{path}")).bearer_auth(OWNER);
     if let Some(body) = body {
         req = req.json(&body);
     }
-    let resp = req.send().await.unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(req).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

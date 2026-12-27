@@ -14,14 +14,13 @@ const server = (id: string, patch: Partial<Server> = {}): Server => ({ id, label
 const a = server('a');
 const b = server('b');
 const cost = (period = '30d', value = 4): Partial<CostReport> => ({ applied: { period }, totals: { key: 'totals', sessions: 1, input: 100, output: 1, cache_write: 0, cache_read: 0, cost: value, cost_input: value, cost_output: 0, cost_cache_write: 0, cost_cache_read: 0 } });
-const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
 let root: Root;
 let node: HTMLDivElement;
 let latest: ReturnType<typeof useReports>;
 let latestCosts: ReturnType<typeof useReports<'costs'>>;
-type ProbeProps = { kind?: ReportKind; servers?: Server[]; period?: string; filters?: UsoFiltros; active?: boolean };
-function CostProbe({ servers = [a, b], period = '30d', filters = {}, active = true }: ProbeProps) {
-  const load = useReports('costs', servers, period, filters, active);
+type ProbeProps = { kind?: ReportKind; servers?: Server[]; period?: string; filters?: UsoFiltros; active?: boolean; summary?: boolean };
+function CostProbe({ servers = [a, b], period = '30d', filters = {}, active = true, summary = false }: ProbeProps) {
+  const load = useReports('costs', servers, period, filters, active, summary);
   latest = load;
   latestCosts = load;
   const merged = mergeReports(load.parts, period).report;
@@ -41,7 +40,7 @@ beforeEach(() => { vi.useFakeTimers(); net.costs.mockReset(); net.usage.mockRese
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
 it('carrega máquinas próprias em paralelo, mostra parcial cedo e atualizar pede relatório completo fresco', async () => {
-  const wait = deferred<Partial<CostReport>>();
+  const wait = Promise.withResolvers<Partial<CostReport>>();
   net.costs.mockImplementation((s: Server) => s.id === 'a' ? Promise.resolve(cost()) : wait.promise);
   await render({ servers: [a, b, server('guest', { invite: true }), server('off', { disabled: true })] });
   expect(node.textContent).toBe('4');
@@ -55,7 +54,7 @@ it('carrega máquinas próprias em paralelo, mostra parcial cedo e atualizar ped
 });
 
 it('aquecimento espera 3s e cancela resposta antiga por período, conexão, foco e segundo plano', async () => {
-  const old = deferred<Partial<CostReport>>();
+  const old = Promise.withResolvers<Partial<CostReport>>();
   net.costs.mockRejectedValueOnce(new Aquecendo(1, 20)).mockImplementation(() => old.promise);
   await render({ servers: [a] });
   expect(latest.parts[0]?.warming).toEqual({ read: 1, total: 20 });
@@ -67,7 +66,7 @@ it('aquecimento espera 3s e cancela resposta antiga por período, conexão, foco
   await render({ servers: [a], period: '7d' });
   await act(async () => old.resolve(cost('30d', 90)));
   expect(node.textContent).toBe('7');
-  const replaced = deferred<Partial<CostReport>>();
+  const replaced = Promise.withResolvers<Partial<CostReport>>();
   net.costs.mockImplementationOnce(() => replaced.promise);
   await render({ servers: [{ ...a, token: 'new' }], period: '7d' });
   await render({ servers: [{ ...a, token: 'new' }], period: '7d', active: false });
@@ -95,6 +94,27 @@ it('central de controle não recarrega nem esvazia o relatório; voltar do segun
   await act(async () => net.state?.('active'));
   expect(net.costs).toHaveBeenCalledTimes(2);
   expect(node.textContent).toBe('4');
+});
+
+it('resumo só das máquinas próprias conserva cache ao remontar e invalida credencial, endereço, conjunto e prazo', async () => {
+  net.costs.mockImplementation(() => Promise.resolve(cost('1d', 2)));
+  const show = (servers: Server[]) => render({ servers, period: '1d', summary: true });
+  const all = [a, b, server('guest', { invite: true }), server('off', { disabled: true }), server('temporary', { ephemeral: true })];
+  await show(all);
+  await act(async () => root.render(null));
+  await show(all);
+  expect(node.textContent).toBe('4');
+  expect(net.costs.mock.calls).toEqual([[a, '1d', false, true], [b, '1d', false, true]]);
+  const changed = { ...a, token: 'new-token', baseUrl: 'https://new.test' };
+  await show([changed, b]);
+  expect(net.costs).toHaveBeenCalledWith(changed, '1d', false, true);
+  await show([changed]);
+  expect(node.textContent).toBe('2');
+  await act(async () => root.render(null));
+  await act(async () => vi.advanceTimersByTimeAsync(60_001));
+  net.costs.mockClear();
+  await show([changed]);
+  expect(net.costs).toHaveBeenCalledTimes(1);
 });
 
 it('falha total não vira zeros, parcial nomeia causa e período incompatível não soma', async () => {
@@ -143,7 +163,7 @@ it('uso aceita eco como conjunto e ausência de conta quando nenhum filtro foi p
 });
 
 it('uso envia filtros repetíveis e foco separadamente, ignora filtros anteriores e limita aquecimento', async () => {
-  const old = deferred<Partial<UsoReport>>();
+  const old = Promise.withResolvers<Partial<UsoReport>>();
   const filters = { conta: ['c1', 'c2'], projeto: ['/one'], modelo: ['m'], plugin: ['p'] };
   const usage = (value = 4, echo: UsoFiltros = filters): Partial<UsoReport> => ({ ...echo, applied: { period: '30d' }, totals: { ...zeroUso('totals'), cost: value } });
   net.usage.mockImplementationOnce(() => old.promise).mockImplementation((_server: Server, _period: string, echo: UsoFiltros) => Promise.resolve(usage(4, echo)));

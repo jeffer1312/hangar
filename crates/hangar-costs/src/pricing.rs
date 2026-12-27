@@ -200,7 +200,7 @@ fn parse_rate(data: &Map<String, Value>, origin: &str) -> Option<Rate> {
     })
 }
 
-fn scaled_rate(rate: &Rate, input_factor: f64, output_factor: f64) -> Rate {
+pub(crate) fn scaled_rate(rate: &Rate, input_factor: f64, output_factor: f64) -> Rate {
     Rate {
         input: rate.input * input_factor, output: rate.output * output_factor,
         cache_read: rate.cache_read * input_factor, cache_write: rate.cache_write * input_factor,

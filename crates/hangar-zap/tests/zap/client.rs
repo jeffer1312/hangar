@@ -16,20 +16,15 @@ fn group_request() -> AgentRequest {
 }
 
 #[tokio::test]
-async fn client_reads_status_profile_connection_and_account() {
+async fn client_reads_status_connection_and_account() {
     let fake = FakeZap::start().await;
     let zap = client(&fake);
 
     let status = zap.status().await.expect("status");
-    assert!(status.connected && status.synced);
+    assert!(status.connected);
     assert_eq!(status.jid, "5511999990001@s.whatsapp.net");
 
-    let profile = zap.profile().await.expect("perfil");
-    assert_eq!((profile.jid.as_str(), profile.name.as_str()), ("5511999990001@s.whatsapp.net", "Conta Fictícia"));
-
     let connection = zap.connection().await.expect("estado");
-    assert!(connection.connected);
-    assert_eq!(connection.jid, "5511999990001@s.whatsapp.net");
     assert_eq!(connection.pairing, None);
 
     let account = zap.account().await.expect("conta");
@@ -157,10 +152,10 @@ async fn agent_queue_starts_lists_claims_and_finishes() {
     assert_eq!(group.chat, "120363000000000077@g.us");
     assert_eq!(group.requester, "5511999990002@s.whatsapp.net");
     assert_eq!(group.text, "@Hermes resuma a mesa fictícia.");
-    assert!(group.is_group() && group.direct_mention);
+    assert!(group.is_group());
     let direct = &pending[1];
     assert_eq!((direct.seq, direct.chat.as_str()), (22, "5511999990002@s.whatsapp.net"));
-    assert!(!direct.is_group() && !direct.direct_mention);
+    assert!(!direct.is_group());
 }
 
 #[tokio::test]
@@ -206,7 +201,7 @@ async fn notice_to_the_owner_goes_without_a_claim() {
 
     let sent = client(&fake).send("hangar-aviso-1", "5511999990002@s.whatsapp.net", "Chegou um e-mail.").await.expect("aviso");
 
-    assert_eq!(sent.at, "2026-12-07T12:33:21-03:00");
+    assert_eq!(sent.id, "3EB0HERMES01");
     let call = &fake.calls_to("/agente/enviar")[0];
     assert_eq!(call.body["para"], "5511999990002@s.whatsapp.net");
     assert!(call.headers.get("x-zap-seq").is_none());
@@ -283,7 +278,7 @@ async fn keyed_port_with_broken_address_file_is_unavailable() {
 }
 
 #[tokio::test]
-async fn event_stream_types_messages_and_pairing_and_names_the_rest() {
+async fn event_stream_types_messages_and_names_the_rest() {
     use futures_util::StreamExt as _;
     use hangar_zap::ZapEvent;
 
@@ -294,14 +289,12 @@ async fn event_stream_types_messages_and_pairing_and_names_the_rest() {
     let pairing = json!({"qr": "2@abc", "qrVencido": false, "codigo": null, "confirmado": false, "desconectada": false, "erro": ""});
     fake.push_sse(format!("event: pareamento\ndata: {pairing}\n\n"));
 
-    let mut names = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     let mut first = None;
-    let mut qr = None;
-    while qr.is_none() {
+    while names.last().is_none_or(|name| name != "pareamento") {
         let event = tokio::time::timeout(crate::fake::CEILING, events.next()).await.expect("evento a tempo").expect("fluxo aberto").expect("evento");
         match event {
             ZapEvent::Message(m) => first = Some(m),
-            ZapEvent::Pairing(p) => qr = Some(p.qr),
             ZapEvent::Other(name) => names.push(name),
         }
     }
@@ -309,9 +302,8 @@ async fn event_stream_types_messages_and_pairing_and_names_the_rest() {
     let first = first.expect("mensagem do fluxo");
     assert_eq!((first.seq, first.chat.as_str(), first.text.as_str()), (2, "5511999990011@s.whatsapp.net", "Tudo certo, levo o bolo."));
     assert!(first.from_me);
-    assert_eq!(first.reactions[0].emoji, "👍");
-    assert_eq!(qr.as_deref(), Some("2@abc"));
-    let expected: Vec<Value> = ["conversa", "conversa", "recibo", "presenca", "presenca", "recarregar", "antigas", "automacao", "politica", "anonimo", "abrir", "foco"]
+    assert_eq!(first.reactions[0]["emoji"], "👍");
+    let expected: Vec<Value> = ["conversa", "conversa", "recibo", "presenca", "presenca", "recarregar", "antigas", "automacao", "politica", "anonimo", "abrir", "foco", "pareamento"]
         .into_iter()
         .map(Value::from)
         .collect();

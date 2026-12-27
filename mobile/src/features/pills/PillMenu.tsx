@@ -1,5 +1,6 @@
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ModelOffer } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
@@ -10,8 +11,12 @@ export interface PillMenuItem {
   id?: string;
   hint?: string;
   selected?: boolean;
-  /** Motivo de não poder escolher (modo só da criação); a linha aparece apagada e sem toque. */
-  unavailable?: string;
+  /** Níveis de raciocínio do modelo, quando o servidor os diz. */
+  efforts?: string[];
+  /** OpenCode: o provedor do modelo, que vira o grupo dele na lista, e se é de graça. */
+  provider?: string;
+  free?: boolean;
+  offer?: ModelOffer | null;
 }
 
 interface Props {
@@ -23,21 +28,16 @@ interface Props {
   onRetry?: () => void;
   onSelect: (item: PillMenuItem) => void;
   title?: string;
-  /** Aviso que não impede escolher (troca recusada, leitura que mexeu no modo): fica acima da lista. */
-  notice?: string | null;
   emptyText?: string;
 }
 
-export function PillMenu({ open, onClose, items, loading, error, onRetry, onSelect, title, notice, emptyText }: Props) {
+export function PillMenu({ open, onClose, items, loading, error, onRetry, onSelect, title, emptyText }: Props) {
   const { theme } = useUnistyles();
 
   return (
     <Sheet open={open} sizes={['auto']} onDismiss={onClose}>
       <View style={styles.sheet}>
         {title ? <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{title}</Text> : null}
-        {notice && !loading && !error ? (
-          <Text style={[styles.err, { color: theme.tokens.status.error }]} accessibilityRole="alert">{notice}</Text>
-        ) : null}
         {loading ? (
           <View style={styles.center}>
             <ActivityIndicator color={theme.tokens.text.secondary} />
@@ -62,18 +62,17 @@ export function PillMenu({ open, onClose, items, loading, error, onRetry, onSele
               <Pressable
                 key={`${it.label}-${idx}-${it.hint ?? ''}`}
                 onPress={() => onSelect(it)}
-                disabled={!!it.unavailable}
                 style={[styles.row, it.selected && { backgroundColor: superficie(theme, 0.8) }]}
                 accessibilityRole="button"
-                accessibilityState={{ selected: !!it.selected, disabled: !!it.unavailable }}
+                accessibilityState={{ selected: !!it.selected }}
               >
                 <View style={styles.rowText}>
-                  <Text style={[styles.label, { color: it.unavailable ? theme.tokens.text.muted : theme.tokens.text.primary }]} numberOfLines={1}>
+                  <Text style={[styles.label, { color: theme.tokens.text.primary }]} numberOfLines={1}>
                     {it.label}
                   </Text>
-                  {it.hint || it.unavailable ? (
+                  {it.hint ? (
                     <Text style={[styles.hint, { color: theme.tokens.text.muted }]} numberOfLines={2}>
-                      {it.unavailable ?? it.hint}
+                      {it.hint}
                     </Text>
                   ) : null}
                 </View>

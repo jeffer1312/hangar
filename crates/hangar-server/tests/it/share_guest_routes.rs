@@ -6,7 +6,6 @@
 //! `stream_da_lista_nao_cita_outras_sessoes`, `stream_da_sessao_do_convidado_nao_conta_como_app_do_dono`,
 //! `stream_da_lista_acompanha_a_sessao_renomeada`, `lista_do_convidado_marca_o_tipo_de_cada_sessao`,
 //! `stream_da_lista_enxerga_sessao_ligada_ao_token_depois_de_aberto`.
-use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +15,7 @@ use hangar_server::share::ShareState;
 use hangar_server::share::caller::Caller;
 use hangar_server::share::gate::{Gate, GuestConn, guard};
 use hangar_server::share::guest_routes::{LocalAddr, guest_router};
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
+use hangar_server::share::life::LifeProbe;
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::{Output, Tailscale};
@@ -58,17 +57,8 @@ fn env() -> Env {
     let clock = Arc::new(Mutex::new(1_000.0));
     let c = clock.clone();
     let store = ShareStore::open(dir.path().join("shares.json"), Arc::new(move || *c.lock().unwrap()));
-    let facts = Arc::new(LifeFacts::default());
-    facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
     let ts = Arc::new(FakeTs::default());
-    let share = Arc::new(ShareState { access_requests: Default::default(),
-        store,
-        pairs: PairStore::open(dir.path().join("external_pairs.json")),
-        lives: Lives::new(Arc::new(FakeLife), facts),
-        tailscale: ts.clone(),
-        tunnel: Default::default(),
-        connect: None,
-    });
+    let share = crate::fake::share_state(store, PairStore::open(dir.path().join("external_pairs.json")), Arc::new(FakeLife), ts.clone());
     Env { _dir: dir, ts, clock, share }
 }
 
@@ -108,10 +98,7 @@ impl Client {
         let mut req = self.http.post(format!("{}{path}", self.base))
             .header("content-type", "application/json").body(body.to_string());
         if let Some(t) = token { req = req.bearer_auth(t); }
-        let r = req.send().await.unwrap();
-        let status = r.status().as_u16();
-        let text = r.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        crate::fake::replied(req).await
     }
 }
 

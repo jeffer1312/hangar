@@ -141,7 +141,6 @@ fn sooner(v: &Verdict) -> Option<bool> {
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct VerdictText {
-    pub win: bool,
     pub head: String,
     pub body: String,
     /// O convite de repetir só as tarefas que deram diferença, com o custo; só no empate.
@@ -196,7 +195,7 @@ pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String) -> Verdic
         if v.differ == 1 { fill("bench_repeat_one", &[("custo", &usd(cost))]) }
         else { fill("bench_repeat_many", &[("n", &v.differ.to_string()), ("custo", &usd(cost))]) }
     });
-    VerdictText { win, head, body, repeat }
+    VerdictText { head, body, repeat }
 }
 
 /// Os competidores da rodada na ordem dela; sem a lista, na ordem em que aparecem nas execuções.
@@ -222,8 +221,6 @@ fn mean_tenths(values: impl Iterator<Item = f64>) -> Option<f64> {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct BoardRow {
-    pub id: String,
-    pub execs: u32,
     pub graded: u32,
     pub mean: Option<f64>,
     pub regressions: u32,
@@ -262,8 +259,6 @@ pub(super) fn board(detail: &RunDetail, ids: &[String]) -> Vec<BoardRow> {
         let mine: Vec<Exec> = cases.iter().filter_map(|case| merged(detail, case, id)).collect();
         let graded: Vec<&Exec> = mine.iter().filter(|e| e.graded().is_some()).collect();
         BoardRow {
-            id: id.clone(),
-            execs: mine.len() as u32,
             graded: graded.len() as u32,
             mean: mean(graded.iter().filter_map(|e| e.graded())),
             regressions: graded.iter().map(|e| e.regressions).sum(),
@@ -554,7 +549,7 @@ mod tests {
     fn name(id: &str) -> String { if id == "a" { "Alfa".into() } else { "Beta".into() } }
 
     fn verdict(kind: VerdictKind, diff: f64) -> Verdict {
-        Verdict { kind, a: "a".into(), b: "b".into(), mean_a: 80., mean_b: 80. - diff, diff, margin: 9., n_paired: 11, differ: 2, graded_a: 11, total_a: 12,
+        Verdict { kind, a: "a".into(), b: "b".into(), mean_a: 80., mean_b: 80. - diff, diff, n_paired: 11, differ: 2, graded_a: 11, total_a: 12,
             graded_b: 12, total_b: 12, cost_a: Some(2.), cost_b: Some(1.), time_a: Some(300.), time_b: Some(600.), repeat_cost_usd: Some(9.), ..Default::default() }
     }
 
@@ -564,8 +559,8 @@ mod tests {
         let text = verdict_text(&verdict(VerdictKind::Tie, 2.5), &name);
         assert_eq!(text.head, "Empate na qualidade. O Beta custou metade; o Alfa terminou antes.");
         assert_eq!(text.body, "A diferença de 2,5 pontos é pequena demais para 11 tarefas: pode ser sorte. Uma tarefa ficou fora da conta porque a sessão do Alfa caiu.");
-        assert!(!text.win && text.repeat.is_some_and(|r| r.contains("2 tarefas")));
-        assert!(!verdict_text(&verdict(VerdictKind::Tie, -30.), &name).win, "diferença grande sem o `win` do servidor continua empate");
+        assert!(text.repeat.is_some_and(|r| r.contains("2 tarefas")));
+        assert!(verdict_text(&verdict(VerdictKind::Tie, -30.), &name).head.starts_with("Empate na qualidade."), "diferença grande sem o `win` do servidor continua empate");
     }
 
     #[test]
@@ -590,7 +585,7 @@ mod tests {
     #[test]
     fn too_few_tasks_do_not_talk_about_the_gap() {
         crate::i18n::english_in_this_thread(false);
-        let text = verdict_text(&Verdict { n_paired: 1, differ: 1, margin: 0., ..verdict(VerdictKind::Tie, 5.) }, &name);
+        let text = verdict_text(&Verdict { n_paired: 1, differ: 1, ..verdict(VerdictKind::Tie, 5.) }, &name);
         assert!(text.body.starts_with("Só 1 tarefa com nota dos dois"), "{}", text.body);
     }
 
@@ -606,10 +601,10 @@ mod tests {
     fn victory_only_with_win_and_goes_to_the_higher_mean() {
         crate::i18n::english_in_this_thread(false);
         let text = verdict_text(&verdict(VerdictKind::Win, -12.), &name);
-        assert!(text.win && text.head.starts_with("O Beta fez melhor.") && text.repeat.is_none(), "{text:?}");
+        assert!(text.head.starts_with("O Beta fez melhor.") && text.repeat.is_none(), "{text:?}");
         // Vitória por diferença menor que meio décimo chega com `diff` 0: continua vitória de quem está em `a`.
-        let small = verdict_text(&Verdict { margin: 0., ..verdict(VerdictKind::Win, 0.) }, &name);
-        assert!(small.win && small.head.starts_with("O Alfa fez melhor."), "{small:?}");
+        let small = verdict_text(&verdict(VerdictKind::Win, 0.), &name);
+        assert!(small.head.starts_with("O Alfa fez melhor."), "{small:?}");
     }
 
     #[test]
@@ -617,7 +612,7 @@ mod tests {
         crate::i18n::english_in_this_thread(false);
         let text = verdict_text(&Verdict { kind: VerdictKind::None, a: "a".into(), b: "b".into(), ..Default::default() }, &name);
         assert_eq!(text.head, "Ainda não dá para comparar.");
-        assert!(!text.win && text.repeat.is_none());
+        assert!(text.repeat.is_none());
     }
 
     #[test]
@@ -650,7 +645,7 @@ mod tests {
             cases: vec![case("c1", "front"), case("c2", "back"), case("c3", "back")],
             execs: vec![exec("c1", "a", Some(100.), 0, 1.), exec("c1", "b", Some(100.), 0, 2.), exec("c2", "a", None, 0, 1.), exec("c2", "b", Some(50.), 1, 2.),
                 exec("c3", "a", Some(90.), 0, 1.), exec("c3", "b", Some(60.), 2, 2.)],
-            report: Report { suspect_tests: vec![SuspectCase { case: "c3".into(), tests: vec!["t::x".into()] }], ..Default::default() },
+            report: Report { suspect_tests: vec![SuspectCase { case: "c3".into(), tests: vec!["t::x".into()] }] },
             ..Default::default()
         }
     }
@@ -659,7 +654,7 @@ mod tests {
     fn the_numbers_of_each_agent_are_per_task() {
         let ids = ["a".to_owned(), "b".to_owned()];
         let all = board(&detail(), &ids);
-        assert_eq!((all[0].execs, all[0].graded, all[0].mean, all[0].cost), (3, 2, Some(95.), Some(1.)));
+        assert_eq!((all[0].graded, all[0].mean, all[0].cost), (2, Some(95.), Some(1.)));
         assert_eq!((all[1].regressions, all[1].cost), (3, Some(2.)));
     }
 
@@ -677,7 +672,7 @@ mod tests {
         assert_eq!((a.graded().map(|p| p.round()), a.regressions, a.cost_usd), (Some(33.), 2, Some(3.)));
         assert_eq!((a.graded(), c1.gap), (Some(33.3), Gap::Differ), "a média das três, com uma casa como o servidor");
         let all = board(&d, &ids);
-        assert_eq!((all[0].execs, all[0].graded, all[0].cost), (3, 2, Some(1. + 1. + 3.).map(|t| t / 3.)), "três casos, custo do repetido somado");
+        assert_eq!((all[0].graded, all[0].cost), (2, Some(1. + 1. + 3.).map(|t| t / 3.)), "três casos, custo do repetido somado");
         assert_eq!(all[1].mean, Some((100. + 50. + 60.) / 3.), "uma nota por caso");
     }
 

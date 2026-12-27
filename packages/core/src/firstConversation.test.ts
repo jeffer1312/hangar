@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  firstConversationEffect, transitionFirstConversation,
+  transitionFirstConversation,
   type FirstConversationAttempt, type FirstConversationEvent, type FirstConversationPhase,
 } from './firstConversation';
 
@@ -72,15 +72,8 @@ describe('transitionFirstConversation', () => {
   });
 });
 
-describe('firstConversationEffect', () => {
-  it('somente draft cria e somente created envia; incertas só recuperam', () => {
-    expect(PHASES.map((p) => [p, firstConversationEffect(p)])).toEqual([
-      ['draft', 'create'], ['creating', 'none'], ['create_unknown', 'recover'],
-      ['created', 'send'], ['sending', 'none'], ['send_unknown', 'recover'], ['sent', 'none'],
-    ]);
-  });
-
-  it('fase incerta não volta a criar nem a enviar por evento algum de início', () => {
+describe('fase incerta', () => {
+  it('não volta a criar nem a enviar por evento algum de início', () => {
     for (const phase of ['create_unknown', 'send_unknown'] as const) {
       const before = attempt(phase, phase === 'send_unknown' ? 'proj-a1' : null);
       expect(transitionFirstConversation(before, { type: 'begin' })).toBe(before);

@@ -85,8 +85,6 @@ pub struct OrgSummary {
     #[serde(default)]
     pub member_count: u64,
     #[serde(default)]
-    pub online_count: u64,
-    #[serde(default)]
     pub members: Vec<OrgMember>,
     #[serde(skip)]
     pub members_error: Option<String>,
@@ -109,10 +107,6 @@ pub struct OrgJoinInvite {
     pub code: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
-    pub created_by: Option<String>,
-    #[serde(default)]
-    pub expires_at: f64,
     #[serde(default)]
     pub max_uses: u64,
     #[serde(default)]
@@ -141,8 +135,6 @@ pub struct OrgSessionInvite {
     #[serde(default)]
     pub created_at: f64,
     #[serde(default)]
-    pub expires_at: f64,
-    #[serde(default)]
     pub from_avatar_url: Option<String>,
     #[serde(default)]
     pub from_avatar_version: u64,
@@ -165,17 +157,11 @@ pub struct OrgInvitesInbox {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct OrgInviteSent {
     pub id: String,
-    #[serde(default)]
-    pub expires_at: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct OrgInviteLink {
-    pub id: String,
-    pub kind: String,
     pub link: String,
-    #[serde(default)]
-    pub level: Option<String>,
 }
 
 #[derive(Clone, Debug)]

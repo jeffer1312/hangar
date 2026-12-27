@@ -43,7 +43,7 @@ fn row(id: &str, name: String, state: &'static str, mark: Option<&ScheduledMark>
         .child(avatar)
         .child(app::session_row_text()
             .child(div().flex().items_center().gap_2().child(app::session_row_name(name))
-                .when_some(mark, |el, mark| el.child(app::scheduled_badge(format!("news-scheduled-badge-{id}"), mark))))
+                .when_some(mark, |el, mark| el.child(app::scheduled_mark(format!("news-scheduled-badge-{id}"), mark, 11.).text_size(px(12.)).text_color(theme::faint()))))
             .when_some(sub, |el, (text, kind)| el.child(app::session_row_sub(text, kind, theme::muted(), state == "working"))))
 }
 

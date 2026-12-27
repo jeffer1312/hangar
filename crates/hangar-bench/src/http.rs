@@ -25,12 +25,6 @@ struct Http {
     service: Arc<Service>,
 }
 
-/// O caminho é da bancada (a tabela das rotas do Rust).
-#[must_use]
-pub fn owns_path(path: &str) -> bool {
-    path == "/api/bench" || path.starts_with("/api/bench/")
-}
-
 pub fn router<S: Clone + Send + Sync + 'static>(edge: Edge, service: Arc<Service>) -> Router<S> {
     Router::new()
         .route("/api/bench", axum::routing::any(public))
@@ -180,9 +174,8 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             read(service, move |service| service.exec(&run_id, &exec_id)).await
         }
         (Method::GET, ["api", "bench", "competitors"]) => {
-            let query = request.uri().query();
-            let (suite, file) = (query_param(query, "suite"), query_param(query, "file"));
-            read(service, move |service| Ok(service.competitors(suite.as_deref().map(std::path::Path::new), file.as_deref().map(std::path::Path::new)))).await
+            let file = query_param(request.uri().query(), "file");
+            read(service, move |service| Ok(service.competitors(file.as_deref().map(std::path::Path::new)))).await
         }
         (Method::POST, ["api", "bench", "competitors"]) => {
             let body: NewCompetitor = match body(request).await {

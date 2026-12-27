@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::outgoing::{Origin, Remote, Target, PeerTarget};
 use crate::routes::{AppState, owner_gate};
 use crate::runtime::gateway::RuntimeRegistry;
-use crate::session_open::{OpenError, SessionSpec};
+use crate::session_open::{AgentProvider, OpenError, SessionSpec, Surface};
 use crate::session_write::json_response;
 
 /// O que o `checking` aprovou.
@@ -64,10 +64,15 @@ pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, na
     if row.question.is_some() || row.pending_questions > 0 {
         return Err(OpenError::new(409, "machine_move_question_open", "responda a pergunta aberta antes de mudar de máquina"));
     }
-    let spec = match runtime.session_spec_for_transfer(name).await {
+    let mut spec = match runtime.session_spec_for_transfer(name).await {
         Some(Ok(spec)) => spec,
         _ => return Err(OpenError::new(409, "machine_move_session_unreadable", "o registro da sessão não foi lido")),
     };
+    if spec.provider == AgentProvider::OpenCode {
+        // Abrir e fechar o terminal dele não mexe no registro.
+        let open = runtime.opencode_pane_open(name).await.map_err(|error| OpenError::new(503, "erro_mux_indisponivel", error.message))?;
+        spec.surface = if open { Surface::Terminal } else { Surface::Headless };
+    }
     let git_cwd = row.git_cwd.clone().or_else(|| row.cwd.clone()).ok_or_else(|| OpenError::new(409, "machine_move_no_git", "a sessão não está num repositório git"))?;
     let (dir, h) = (git_cwd.clone(), home.clone());
     let (url, branch, repo) = tokio::task::spawn_blocking(move || -> Result<_, OpenError> {

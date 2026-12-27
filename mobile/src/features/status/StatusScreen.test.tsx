@@ -117,7 +117,6 @@ function fakeSource() {
   const listeners = new Map<string, (ev: { data: string }) => void>();
   const source: EventSourceLike & { emit: (type: string, data: string) => void } = {
     addEventListener: (type, fn) => { listeners.set(type, fn); },
-    removeEventListener: (type) => { listeners.delete(type); },
     close: vi.fn(),
     onerror: null,
     onopen: null,

@@ -39,9 +39,7 @@ impl Drop for EnvRemoved {
 }
 
 fn dirs(home: &Path) -> hangar_server::list::discover_other::Dirs {
-    parse_dirs(&serde_json::json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string()).unwrap()
+    parse_dirs(&crate::fake::dirs_json(home)).unwrap()
 }
 
 /// O serviço de grupos do processo (`groups::from_env`) arquiva o contrato em `~/.hangar/pair-arquivo`.

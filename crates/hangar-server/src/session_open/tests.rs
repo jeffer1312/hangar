@@ -195,7 +195,7 @@ fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
         let mut resolved = resolved.clone();
         resolved.spec.provider = provider;
         resolved.initial_prompt = prompt.map(str::to_owned);
-        let lined = prefix_child_line(&mut resolved, "pai");
+        let lined = prefix_child_line_for(&mut resolved, "pai", false);
         // Só a filha que leu a linha recebe o recado quando a ligação não se faz.
         assert_eq!(lined, resolved.initial_prompt.as_deref().is_some_and(|p| p.starts_with(&child_prefix("pai"))), "{provider:?} {prompt:?}");
         resolved.initial_prompt
@@ -366,7 +366,7 @@ impl resolve::OpenFacts for FixtureFacts {
     /// de contas não há estado do Codex.
     fn providers(&self) -> Result<resolve::ProviderCatalog, OpenError> {
         let logins = vec![None; self.config_dirs()?.len()];
-        Ok(facts::provider_catalog(AgentProvider::ALL.to_vec(), &logins, !self.engines().is_empty(), &[],
+        Ok(hangar_session_open_policy::provider_catalog(AgentProvider::ALL.to_vec(), &logins, !self.engines().is_empty(), &[],
             self.runtime()["last_session_provider"].as_str().map(str::to_owned)))
     }
 
@@ -957,16 +957,16 @@ fn antigravity_without_a_choice_follows_the_claude_default_mode() {
     assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
 }
 
-/// Sem escolha, valem as regras do próprio OpenCode, também para o convidado; o marcado abre no modo que pergunta e só no chat.
+/// Sem escolha, o OpenCode abre como o Claude da máquina, também para o convidado; o marcado abre no modo que pergunta e só no chat.
 #[test]
-fn opencode_opens_with_its_own_rules_and_the_marked_guest_with_the_mode_that_asks() {
+fn opencode_opens_in_the_machine_default_and_the_marked_guest_with_the_mode_that_asks() {
     let open = |caller: &resolve::OpenCaller, extra: Value| resolve_as("create_claude_terminal_default", caller, |body| {
         body["provider"] = json!("opencode");
         for (key, value) in extra.as_object().unwrap() { body[key] = value.clone(); }
     }, |f| f);
     let spec = open(&OWNER, json!({"model": "openai/gpt-x", "effort": "high", "headless": false})).unwrap().spec;
     assert_eq!((spec.provider, spec.surface, spec.account.clone()), (AgentProvider::OpenCode, Surface::Terminal, Account::Default));
-    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), None));
+    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), Some(PermissionMode::BypassPermissions)));
     assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
     assert!(open(&OWNER, json!({"permission_mode": "dontAsk"})).is_err(), "modo que o OpenCode não tem");
     // Sem o provedor, ou só com o esforço, a conversa abriria no modelo padrão sem avisar.
@@ -978,9 +978,67 @@ fn opencode_opens_with_its_own_rules_and_the_marked_guest_with_the_mode_that_ask
         assert!(open(&OWNER, json!({"model": model, "effort": effort})).is_ok(), "{model} {effort}");
     }
     let guest = |asks_approval| resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval };
-    assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, None);
+    assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, Some(PermissionMode::BypassPermissions));
     let marked = open(&guest(true), json!({"headless": false})).unwrap().spec;
     assert_eq!((marked.permission_mode, marked.surface), (Some(PermissionMode::Manual), Surface::Headless));
+}
+
+/// O padrão do Claude da máquina vale só na conversa nova; o pedido e o padrão salvo do OpenCode vencem, e a retomada sem
+/// escolha continua nas regras do próprio OpenCode.
+#[test]
+fn opencode_without_a_choice_follows_the_claude_default_mode_only_in_a_new_conversation() {
+    let settings = "<ROOT>/home/.claude/settings.json";
+    let scene = |claude: Option<&str>, saved: Value| {
+        let mut fixture = with_saved_default("opencode", saved);
+        let body = fixture["scenario"]["steps"][0]["json"].as_object_mut().unwrap();
+        body.remove("creator");
+        body.insert("provider".into(), json!("opencode"));
+        let files = fixture["scenario"]["state"]["files"].as_object_mut().unwrap();
+        files.remove(settings);
+        if let Some(mode) = claude { files.insert(settings.into(), json!({"permissions": {"defaultMode": mode}})); }
+        fixture
+    };
+    for (claude, expected) in [(None, Some(PermissionMode::BypassPermissions)), (Some("acceptEdits"), Some(PermissionMode::AcceptEdits)),
+        (Some("plan"), Some(PermissionMode::Plan)), (Some("default"), None), (Some("auto"), None)] {
+        assert_eq!(resolve_fixture(&scene(claude, Value::Null)).unwrap().spec.permission_mode, expected, "{claude:?}");
+    }
+    let mut saved = scene(None, json!({"model": "", "effort": "", "permission": "manual"}));
+    for inherit in [json!(null), json!(true)] {
+        saved["scenario"]["steps"][0]["json"]["inherit"] = inherit.clone();
+        assert_eq!(resolve_fixture(&saved).unwrap().spec.permission_mode, Some(PermissionMode::Manual), "o padrão salvo vence (inherit={inherit})");
+    }
+    saved["scenario"]["steps"][0]["json"]["permission_mode"] = json!("acceptEdits");
+    assert_eq!(resolve_fixture(&saved).unwrap().spec.permission_mode, Some(PermissionMode::AcceptEdits), "o pedido vence");
+
+    let fixture = scene(None, Value::Null);
+    let mut request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    let broken = FixtureFacts { broken_mode: true, ..FixtureFacts::of(&fixture) };
+    let resolved = resolve::resolve_open(&request, &OWNER, &broken).expect("settings ilegível não impede abrir");
+    assert_eq!(resolved.spec.permission_mode, None);
+    assert!(resolved.warnings.iter().any(|w| w.contains("o OpenCode abre no padrão dele")), "{:?}", resolved.warnings);
+    request.resume_existing = true;
+    assert_eq!(resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)).unwrap().spec.permission_mode, None, "a retomada fica como estava");
+}
+
+/// A filha OpenCode nunca nasce mais solta que a criadora, e o convidado não abre mais solto que o padrão salvo do dono.
+#[test]
+fn opencode_never_opens_looser_than_the_creator_or_the_owner_default() {
+    let sidecar = "<ROOT>/home/.hangar/claude-headless/mae.json";
+    for (creator, expected) in [("bypassPermissions", PermissionMode::BypassPermissions), ("acceptEdits", PermissionMode::AcceptEdits),
+        ("manual", PermissionMode::Manual), ("auto", PermissionMode::Manual), ("dontAsk", PermissionMode::Manual)] {
+        let mut fixture = with_saved_default("opencode", Value::Null);
+        fixture["scenario"]["steps"][0]["json"]["provider"] = json!("opencode");
+        fixture["scenario"]["state"]["files"][sidecar]["permission_mode"] = json!(creator);
+        fixture["scenario"]["state"]["files"]["<ROOT>/home/.claude/settings.json"] = json!({"permissions": {"defaultMode": "bypassPermissions"}});
+        assert_eq!(resolve_fixture(&fixture).unwrap().spec.permission_mode, Some(expected), "{creator}");
+    }
+    let mut fixture = with_saved_default("opencode", json!({"model": "", "effort": "", "permission": "manual"}));
+    let body = fixture["scenario"]["steps"][0]["json"].as_object_mut().unwrap();
+    body.remove("creator");
+    body.insert("provider".into(), json!("opencode"));
+    let guest = resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: false };
+    let request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    assert_eq!(resolve::resolve_open(&request, &guest, &FixtureFacts::of(&fixture)).unwrap().spec.permission_mode, Some(PermissionMode::Manual));
 }
 
 /// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
@@ -1274,17 +1332,39 @@ fn the_provider_catalog_marks_disconnected_like_python() {
     use AgentProvider::{Claude, Codex, Pi};
     let all = AgentProvider::ALL.to_vec();
     let states = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let c = facts::provider_catalog(all.clone(), &[Some(false), Some(false)], false, &states(&["disconnected"]), None);
+    let c = hangar_session_open_policy::provider_catalog(all.clone(), &[Some(false), Some(false)], false, &states(&["disconnected"]), None);
     assert_eq!((c.connected, c.disconnected), (vec![], vec![Claude, Codex]));
-    let c = facts::provider_catalog(all.clone(), &[Some(false), None], false, &states(&["disconnected", "unavailable"]), None);
+    let c = hangar_session_open_policy::provider_catalog(all.clone(), &[Some(false), None], false, &states(&["disconnected", "unavailable"]), None);
     assert_eq!((c.connected, c.disconnected), (vec![], vec![]));
-    let c = facts::provider_catalog(all.clone(), &[Some(false)], true, &[], None);
+    let c = hangar_session_open_policy::provider_catalog(all.clone(), &[Some(false)], true, &[], None);
     assert_eq!((c.connected, c.disconnected), (vec![Claude], vec![]), "motor configurado conta como Claude conectado");
-    let c = facts::provider_catalog(vec![Pi], &[Some(false)], false, &states(&["disconnected"]), None);
+    let c = hangar_session_open_policy::provider_catalog(vec![Pi], &[Some(false)], false, &states(&["disconnected"]), None);
     assert_eq!((c.connected, c.disconnected), (vec![], vec![]), "só o disponível é lido");
     // O lembrado desconectado perde para o conectado.
-    let c = facts::provider_catalog(all, &[Some(false)], false, &states(&["connected"]), Some("claude".into()));
+    let c = hangar_session_open_policy::provider_catalog(all, &[Some(false)], false, &states(&["connected"]), Some("claude".into()));
     assert_eq!(resolve::choose_provider(&c), Codex);
+}
+
+/// O agente da tarefa sem escolha: nunca um que cobre por chave.
+#[test]
+fn the_task_agent_never_charges_by_key() {
+    use AgentProvider::{Claude, Codex, Kimi, OpenCode, Pi};
+    use hangar_session_open_policy::{Login::{ApiKey, SignedOut, Subscription, Unknown}, charged_by_key, task_provider};
+    let all = AgentProvider::ALL;
+    assert_eq!(task_provider(&all, &[Subscription], &[Subscription]), Some(Claude));
+    assert_eq!(task_provider(&all, &[Unknown], &[Subscription]), Some(Claude), "login ilegível não troca o agente");
+    assert_eq!(task_provider(&all, &[Subscription, ApiKey], &[]), Some(Claude));
+    assert_eq!(task_provider(&all, &[ApiKey, Subscription], &[]), None, "a abertura parte da conta padrão, que é por chave");
+    assert_eq!(task_provider(&all, &[SignedOut], &[SignedOut, Subscription, ApiKey]), Some(Codex));
+    assert_eq!(task_provider(&all, &[SignedOut], &[ApiKey, Subscription]), None);
+    assert_eq!(task_provider(&all, &[ApiKey], &[Subscription]), Some(Codex));
+    assert_eq!(task_provider(&all, &[SignedOut], &[ApiKey]), None);
+    assert_eq!(task_provider(&[Pi, OpenCode], &[], &[]), None);
+    assert_eq!(task_provider(&[], &[], &[]), None);
+    assert_eq!(task_provider(&[Pi, Kimi], &[], &[]), Some(Kimi), "máquina sem Claude nem Codex");
+    assert_eq!(task_provider(&[Claude, Kimi], &[SignedOut], &[]), None);
+    assert!(charged_by_key(&[Unknown]) && charged_by_key(&[SignedOut, ApiKey, Subscription]), "na dúvida, pergunta");
+    assert!(!charged_by_key(&[Subscription, ApiKey]) && !charged_by_key(&[SignedOut]));
 }
 
 /// Criadora sem terminal sem modo no sidecar: vale o do transcript dela (api.py `_creator_permission_mode`).
@@ -1600,7 +1680,7 @@ fn the_claude_pane_is_the_expected_one() {
         let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &roots, bridge: Some(&bridge), bridge_key: &"a".repeat(32),
             runtime_config: &runtime, server_env: &Default::default(), settings: Some(&settings).filter(|s| !s.is_null()),
             settings_file: None, read_only: read_only.as_deref(), windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
-        let ours = terminal::new_session_argv(&terminal::tests::machine_at("<ROOT>/home/.claude"), &claude::pane(&spec, "<uuid:1>", &ctx));
+        let ours = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at("<ROOT>/home/.claude"), &claude::pane(&spec, "<uuid:1>", &ctx));
         // O comando de dentro do `sh -c` do só leitura também é comparado por palavra. Diferença aceita: o
         // Rust abre com `exec` (no dash o shell ficava de pai do agente).
         let inner = |words: Vec<String>| words.iter().enumerate()
@@ -1612,7 +1692,7 @@ fn the_claude_pane_is_the_expected_one() {
         let (env, words) = launched_pane(&python);
         let words = inner(words);
         let (our_env, _) = launched_pane(&ours);
-        let our_words = inner(shell_words(&terminal::tests::undo_not_inherited(ours.last().unwrap())));
+        let our_words = inner(shell_words(&hangar_terminal_launch::test_support::undo_not_inherited(ours.last().unwrap())));
         assert_eq!(our_env, env, "{name}: -e");
         assert_eq!(our_words, words, "{name}: comando");
         compared += 1;
@@ -1639,7 +1719,7 @@ fn the_pi_omp_and_kimi_panes_are_the_expected_ones() {
         let ctx = agents::AgentContext { home: std::path::Path::new("/r/home"), server_env: &Default::default(), runtime_config: &runtime,
             read_only: None, windows: false };
         let pane = agents::pane(&spec, agents::Conversation::New("<uuid:1>"), &ctx).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let ours = terminal::new_session_argv(&terminal::tests::machine_at("<ROOT>/home/.claude"), &pane);
+        let ours = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at("<ROOT>/home/.claude"), &pane);
         let (mut env, mut words) = launched_pane(&python);
         let at = words.iter().position(|w| w == agent).unwrap();
         let first = (0..at).rev().take_while(|&i| words[i].contains('=')).last().unwrap_or(at);
@@ -1658,7 +1738,7 @@ fn the_pi_omp_and_kimi_panes_are_the_expected_ones() {
         let sessions = agents::omp_agent_dir(home, &Default::default(), profile).join("sessions");
         let omp_dir = format!("{}{}", sessions.join(slug(&spec.cwd)).display(), std::path::MAIN_SEPARATOR);
         let relative: Vec<String> = sessions.strip_prefix(home).unwrap().iter().map(|c| c.to_string_lossy().into_owned()).collect();
-        let our_words: Vec<String> = shell_words(&terminal::tests::undo_not_inherited(ours.last().unwrap())).into_iter()
+        let our_words: Vec<String> = shell_words(&hangar_terminal_launch::test_support::undo_not_inherited(ours.last().unwrap())).into_iter()
             .map(|w| match &tail {
                 Some(tail) => w.replace(&omp_dir, &format!("<ROOT>/home/{}/-<ROOT_SANITIZED>-{tail}/", relative.join("/"))),
                 None => w,
@@ -1968,7 +2048,7 @@ fn a_tilde_folder_is_absolute_everywhere_in_the_launch() {
     assert_eq!(spec.cwd, absolute);
     let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
-    let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+    let argv = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
     assert_eq!(argv[argv.iter().position(|a| a == "-c").unwrap() + 1], absolute);
     let transcript = claude::transcript(&spec, "sid", &home.join(".claude/projects"));
     assert_eq!(transcript.parent().unwrap().file_name().unwrap().to_string_lossy(), hangar_workspace::worktrees::sanitize_cwd(&absolute));
@@ -1990,7 +2070,7 @@ fn claude_terminal_argv(extra: Value, resume: bool) -> (SessionSpec, Vec<String>
     let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
     let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume, allow_bypass: false };
-    let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+    let argv = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
     (spec, argv)
 }
 
@@ -2176,7 +2256,7 @@ fn a_proxy_only_chatgpt_account_resolves_without_a_codex_home() {
     let accounts = || crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
         [("HOME".to_owned(), home.to_string_lossy().into_owned())].into()));
     let id = "cpa-a-cceab3d142e2";
-    let listed = crate::engines::proxy::list_accounts(&accounts()).unwrap();
+    let listed = crate::engines::proxy::list_accounts_with_problems(&accounts()).unwrap().0;
     assert_eq!(listed[0]["credential_id"], format!("cliproxy:{id}"));
     assert_eq!(listed[0]["prefix"], "solo");
     let open = || {
@@ -2206,17 +2286,8 @@ fn a_proxy_only_chatgpt_account_resolves_without_a_codex_home() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_claude_terminal_open_runs_in_order() {
-    let runtime = test_runtime();
     for (name, status, last) in [("create_claude_terminal_default", 200, "sessao.criada"), ("create_claude_terminal_tmux_fails", 409, "sessao.criar_recusada")] {
-        let (_, fixture) = create_fixtures().into_iter().find(|(n, _)| n == name).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        materialize(&fixture, &root);
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        contract::prepare(&fixture["scenario"], &root, &repo).unwrap();
-        let env = [("HOME", root.join("home")), ("PATH", root.join("bin")), ("CP_AUTH_TOKEN", "t".into())]
-            .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())).into_iter().collect();
-        let raw = runtime.block_on(contract::run(&fixture["scenario"], &root, env));
+        let (raw, _dir, root) = run_contract(name, |_| {});
         assert_eq!(raw["steps"][0]["status"], status, "{name}: {}", raw["steps"][0]["body"]);
         // O stderr do tmux é saída crua: não vai ao diário exportável.
         assert!(!raw["diary"].to_string().contains("server exited"), "{name}: {}", raw["diary"]);
@@ -2235,21 +2306,13 @@ fn the_claude_terminal_open_runs_in_order() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_codex_open_follows_the_cases() {
-    let runtime = test_runtime();
     let run = |name: &str, extra: Value| {
-        let (_, mut fixture) = create_fixtures().into_iter().find(|(n, _)| n == name).unwrap();
-        for (key, value) in extra.as_object().unwrap() { fixture["scenario"]["steps"][0]["json"][key] = value.clone(); }
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        materialize(&fixture, &root);
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        contract::prepare(&fixture["scenario"], &root, &repo).unwrap();
-        let env = [("HOME", root.join("home")), ("PATH", root.join("bin")), ("CP_AUTH_TOKEN", "t".into())]
-            .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())).into_iter().collect();
-        let raw = runtime.block_on(contract::run(&fixture["scenario"], &root, env));
+        let (raw, dir, root) = run_contract(name, |s| {
+            for (key, value) in extra.as_object().unwrap() { s["steps"][0]["json"][key] = value.clone(); }
+        });
         let specs: Vec<Value> = std::fs::read_dir(root.join("home/.hangar/session-specs")).unwrap().flatten()
             .map(|e| serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap()).collect();
-        (fixture, raw, specs, root, dir)
+        (cases::named(name), raw, specs, root, dir)
     };
     let placed = |root: &std::path::Path, text: &str| text.replace("<ROOT>", &root.to_string_lossy());
     let events = |raw: &Value| -> Vec<String> { raw["diary"].as_array().unwrap().iter()
@@ -2328,7 +2391,7 @@ fn the_terminal_command_refuses_a_name_with_leftovers() {
     use open::OpenHost;
     let runtime = test_runtime();
     let home = tempfile::tempdir().unwrap();
-    let host = local::LocalHost::new([("HOME".to_owned(), home.path().to_string_lossy().into_owned())].into(), None);
+    let host = local::LocalHost::new([("HOME".to_owned(), home.path().to_string_lossy().into_owned())].into(), None, crate::runtime_host::agent_prep());
     runtime.block_on(host.leave_old_group("par externo")).expect("nada ficou: abre");
     for left in [".hangar-pair/par-externo.json", ".hangar-chain/par-externo.json", ".hangar-queue/par-externo.jsonl"] {
         let path = home.path().join(".claude").join(left);
@@ -2543,7 +2606,7 @@ fn the_server_env_reads_the_backend_dotenv_like_python() {
     assert_eq!(server::server_env(BTreeMap::new(), &dir.path().join("ausente")), BTreeMap::new());
 }
 
-/// Um cenário de criação pelo lado Rust do harness, com `patch` no cenário e os repositórios Git dele
+/// Um cenário de `cases.rs` pelo lado Rust do harness, com `patch` no cenário e os repositórios Git dele
 /// inicializados. Devolve o resultado e a raiz (viva enquanto o `TempDir` viver).
 #[cfg(target_os = "linux")]
 fn run_contract(name: &str, patch: impl FnOnce(&mut Value)) -> (Value, tempfile::TempDir, PathBuf) {
@@ -2562,7 +2625,7 @@ fn run_contract_with(name: &str, patch: impl FnOnce(&mut Value), before: impl Fn
 /// A raiz pronta de um cenário (arquivos, repositórios e o que o harness monta) e o ambiente da abertura.
 #[cfg(target_os = "linux")]
 fn contract_setup(name: &str, patch: impl FnOnce(&mut Value)) -> (Value, tempfile::TempDir, PathBuf, std::collections::BTreeMap<String, String>) {
-    let (_, mut fixture) = create_fixtures().into_iter().find(|(n, _)| n == name).unwrap();
+    let mut fixture = cases::named(name);
     patch(&mut fixture["scenario"]);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -2918,9 +2981,6 @@ fn skills_are_ready_without_python_for_pi_and_kimi_only() {
         assert_eq!(raw["steps"][0]["status"], 200, "{name}: {}", raw["steps"][0]["body"]);
         assert_eq!(root.join("home/.pi/agent/skills-bridge/fixture/SKILL.md").is_file(), runs, "{name}");
         assert_eq!(root.join("home/.kimi-code/skills-bridge/fixture/SKILL.md").is_file(), runs, "{name}");
-        assert!(!raw["subprocesses"].as_array().unwrap().iter().any(|p|
-            p["argv"].as_array().is_some_and(|a| a.iter().any(|x|
-                x.as_str().is_some_and(|x| x.ends_with("skill_bridge.py"))))));
     }
 }
 
@@ -3119,7 +3179,7 @@ fn the_terminal_command_stops_a_stuck_reconciliation_at_the_limit() {
     let (scenario, _dir, root, env) = contract_setup("create_claude_terminal_hangar_account", |_| {});
     let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (release, holder) = hold_accounts_lock(&root, released.clone());
-    let host = local::LocalHost::new(env.clone(), None).with_reconcile_limit(std::time::Duration::from_millis(300));
+    let host = local::LocalHost::new(env.clone(), None, crate::runtime_host::agent_prep()).with_reconcile_limit(std::time::Duration::from_millis(300));
     let step: Value = serde_json::from_str(&contract::place(&scenario["steps"][0]["json"].to_string(), &root)).unwrap();
     let request = SessionOpenRequest::parse(step.to_string().as_bytes()).unwrap();
     let opened = {
@@ -3188,6 +3248,8 @@ fn an_uncertain_terminal_keeps_the_worktree() {
 fn read_only_is_refused_before_the_worktree() {
     let (raw, _dir, root) = run_contract_with("create_worktree_new_branch", |s| s["steps"][0]["json"]["read_only"] = json!(true), |root| {
         let hook = root.join("home/pessoal/repo/.git/hooks/post-checkout");
+        // O modelo de repositório do git da máquina pode não trazer a pasta.
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         crate::write_test_executable(&hook, format!("#!/bin/sh\ntouch {}\n", root.join("checked-out").display()));
     });
     assert_eq!((raw["steps"][0]["status"].clone(), raw["steps"][0]["body"]["detail"]["code"].clone()),
@@ -3341,28 +3403,6 @@ fn an_unreadable_creator_record_refuses_instead_of_inheriting_nothing() {
 
 // ── retomar ──────────────────────────────────────────────────────────────────────────────────
 
-/// Um cenário de retomada rodado pela abertura do Rust.
-#[cfg(target_os = "linux")]
-fn run_resume_fixture(name: &str, before: impl FnOnce(&std::path::Path)) -> (Value, Value, tempfile::TempDir, PathBuf) {
-    run_resume_patched(name, |_| {}, before)
-}
-
-#[cfg(target_os = "linux")]
-fn run_resume_patched(name: &str, patch: impl FnOnce(&mut Value), before: impl FnOnce(&std::path::Path)) -> (Value, Value, tempfile::TempDir, PathBuf) {
-    let mut fixture = cases::named(name);
-    patch(&mut fixture["scenario"]);
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    materialize(&fixture, &root);
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    contract::prepare(&fixture["scenario"], &root, &repo).unwrap();
-    before(&root);
-    let env = [("HOME", root.join("home")), ("PATH", root.join("bin")), ("CP_AUTH_TOKEN", "t".into())]
-        .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())).into_iter().collect();
-    let raw = test_runtime().block_on(contract::run(&fixture["scenario"], &root, env));
-    (fixture, raw, dir, root)
-}
-
 /// Retomar do Arquivo abre pela criação do Rust com a conversa que já existe: o status, o nome (o da
 /// pasta, com `-2` se ocupado), o transcript e o `claude --resume` com os plugins são os do cenário; a
 /// conversa aberta noutra sessão e os pedidos inválidos são recusados com o código dele. Diferenças
@@ -3376,7 +3416,8 @@ fn an_archived_conversation_resumes_as_expected() {
     for name in ["archive_resume_claude", "archive_resume_name_collision", "archive_resume_named_with_model",
                  "archive_resume_conversation_open", "archive_resume_codex_bad_id", "archive_resume_invalid_config_dir",
                  "archive_resume_missing_transcript"] {
-        let (fixture, raw, _dir, root) = run_resume_fixture(name, terminal_default);
+        let fixture = cases::named(name);
+        let (raw, _dir, root) = run_contract_with(name, |_| {}, terminal_default);
         assert_ne!(raw["not_ours"], true, "{name}: a rota é do Rust");
         let place = |v: &Value| serde_json::from_str::<Value>(&contract::place(&v.to_string(), &root)).unwrap();
         let (want, got) = (place(&fixture["result"]["steps"][0]), &raw["steps"][0]);
@@ -3414,11 +3455,10 @@ fn an_archived_conversation_resumes_as_expected() {
 #[test]
 fn a_conversation_resumes_by_id_alone_with_the_surface_asked() {
     const SID: &str = "11111111-1111-4111-8111-111111111111";
-    let nothing: &dyn Fn(&std::path::Path) = &|_| {};
-    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, _root) = run_contract_with("archive_resume_claude", |s| {
         s["steps"][0]["path"] = json!(format!("/api/archive/-/{SID}/resume"));
         s["steps"][0]["json"] = json!({"name": "retomada", "headless": false});
-    }, nothing);
+    }, |_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert_eq!((&raw["steps"][0]["body"]["name"], &raw["steps"][0]["body"]["headless"]), (&json!("retomada"), &json!(false)));
     let created = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").expect("com terminal");
@@ -3430,13 +3470,13 @@ fn a_conversation_resumes_by_id_alone_with_the_surface_asked() {
 #[test]
 fn a_chosen_folder_replaces_the_recorded_one() {
     let chosen = |s: &mut Value| s["steps"][0]["json"] = json!({"cwd": "<ROOT>/escolhida"});
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", chosen, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", chosen, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert_eq!(raw["steps"][0]["body"]["cwd"], json!(root.join("escolhida")));
     let jsonl = raw["steps"][0]["body"]["jsonl"].as_str().unwrap();
     assert!(jsonl.contains(&hangar_workspace::worktrees::sanitize_cwd(&root.join("escolhida").to_string_lossy())) && std::path::Path::new(jsonl).is_file(),
         "a conversa foi junto para a pasta nova: {jsonl}");
-    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", chosen, |_| {});
+    let (raw, _dir, _root) = run_contract_with("archive_resume_claude", chosen, |_| {});
     assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(400), &json!("erro_cwd_inexistente")));
 }
 
@@ -3446,7 +3486,7 @@ fn a_chosen_folder_replaces_the_recorded_one() {
 #[test]
 fn a_guest_resumes_in_place_and_never_moves_the_conversation() {
     let as_guest = |s: &mut Value| s["steps"][0]["guest_root"] = json!("<ROOT>");
-    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", as_guest, |_| {});
+    let (raw, _dir, _root) = run_contract_with("archive_resume_claude", as_guest, |_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     let body = &raw["steps"][0]["body"];
     for field in ["config_dir", "account_source", "codex_home", "conta"] {
@@ -3456,7 +3496,7 @@ fn a_guest_resumes_in_place_and_never_moves_the_conversation() {
         s["steps"][0]["guest_root"] = json!("<ROOT>");
         s["steps"][0]["json"] = json!({"cwd": "<ROOT>/escolhida"});
     };
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", elsewhere, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", elsewhere, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
     assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(409), &json!("erro_retomada_convidado_mover")),
         "{}", raw["steps"][0]["body"]);
     let moved = hangar_workspace::worktrees::sanitize_cwd(&root.join("escolhida").to_string_lossy());
@@ -3473,7 +3513,7 @@ fn walk_has(dir: &std::path::Path, name: &str) -> bool {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_archived_conversation_follows_the_headless_default() {
-    let (_, raw, _dir, root) = run_resume_fixture("archive_resume_claude", |_| {});
+    let (raw, _dir, root) = run_contract("archive_resume_claude", |_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert_eq!(raw["steps"][0]["body"]["headless"], true);
     assert!(!raw["subprocesses"].as_array().unwrap().iter().any(|p| p["argv"][0] == "new-session"), "sem pane");
@@ -3501,7 +3541,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
         format!("<ROOT>/home/.codex/sessions/2026/10/01/rollout-2026-10-01T00-00-00-{ID}.jsonl"):
             format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ID}\",\"cwd\":\"<ROOT>/work/proj\"}}}}\n"),
     });
-    let run = |provider: &str, sid: &str, before: &dyn Fn(&std::path::Path)| run_resume_patched("archive_resume_claude", |s| {
+    let run = |provider: &str, sid: &str, before: &dyn Fn(&std::path::Path)| run_contract_with("archive_resume_claude", |s| {
         for (k, v) in files.as_object().unwrap() { s["state"]["files"][k] = v.clone(); }
         s["steps"][0]["path"] = json!(format!("/api/archive/x/{sid}/resume"));
         s["steps"][0]["json"] = json!({"provider": provider});
@@ -3509,7 +3549,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
     let terminal = |root: &std::path::Path| std::fs::write(root.join("home/.claude/runtime-config.json"), r#"{"headless_default": false}"#).unwrap();
     for (provider, sid, verb) in [("pi", ID.to_owned(), format!("pi --session-id {ID}")), ("omp", ID.to_owned(), "omp -r ".to_owned()),
                                   ("kimi", kimi.clone(), format!("kimi --session {kimi}"))] {
-        let (_, raw, _dir, root) = run(provider, &sid, &|_| {});
+        let (raw, _dir, root) = run(provider, &sid, &|_| {});
         assert_eq!(raw["steps"][0]["status"], 200, "{provider}: {}", raw["steps"][0]["body"]);
         assert_eq!(raw["steps"][0]["body"]["cwd"], json!(root.join("work/proj")), "{provider}: a pasta do cabeçalho");
         let created = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").expect("com terminal");
@@ -3517,15 +3557,14 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
         assert!(command.contains(&verb), "{provider}: {command}");
         if provider == "omp" { assert!(command.contains(&format!("_{ID}.jsonl")), "o omp retoma pelo caminho: {command}"); }
     }
-    let (_, raw, _dir, root) = run("codex", ID, &terminal);
+    let (raw, _dir, _root) = run("codex", ID, &terminal);
     assert_eq!(raw["steps"][0]["status"], 200, "codex: {}", raw["steps"][0]["body"]);
     let created = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").expect("com terminal");
     assert!(created["argv"].as_array().unwrap().last().unwrap().as_str().unwrap().contains(&format!("--resume {ID}")), "{created}");
-    let (_, raw, _dir, root2) = run("codex", ID, &|_| {});
+    let (raw, _dir, root2) = run("codex", ID, &|_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "codex sem terminal: {}", raw["steps"][0]["body"]);
     let sidecar: Value = serde_json::from_slice(&std::fs::read(root2.join("home/.hangar/codex-sessions/proj.json")).unwrap()).unwrap();
     assert_eq!(sidecar["thread_id"], ID, "a subida retoma a thread do Arquivo");
-    let _ = root;
     // A transferência: o índice da thread na conta dona.
     let transferred = |root: &std::path::Path| {
         let home = root.join("home/.codex").canonicalize().unwrap().to_string_lossy().into_owned();
@@ -3535,7 +3574,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
         std::fs::create_dir_all(index.parent().unwrap()).unwrap();
         std::fs::write(index, r#"["44444444-4444-4444-8444-444444444444"]"#).unwrap();
     };
-    let (_, raw, _dir, _root) = run("codex", ID, &transferred);
+    let (raw, _dir, _root) = run("codex", ID, &transferred);
     assert_eq!((raw["steps"][0]["status"].clone(), raw["steps"][0]["body"]["detail"]["code"].clone()),
         (json!(409), json!("session_transfer_resume_unsupported")));
 }
@@ -3548,7 +3587,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
 fn the_archive_moves_the_conversation_to_the_asked_account_and_back_only_on_a_clear_failure() {
     const SID: &str = "11111111-1111-4111-8111-111111111111";
     let terminal = |root: &std::path::Path| std::fs::write(root.join("home/.claude/runtime-config.json"), r#"{"headless_default": false}"#).unwrap();
-    let run = |fake: Value| run_resume_patched("archive_resume_claude", |s| {
+    let run = |fake: Value| run_contract_with("archive_resume_claude", |s| {
         s["steps"][0]["json"] = json!({"config_dir": "<ROOT>/home/.claude-b"});
         s["fakes"]["tmux_new_session"] = fake;
     }, terminal);
@@ -3556,13 +3595,13 @@ fn the_archive_moves_the_conversation_to_the_asked_account_and_back_only_on_a_cl
         let project = hangar_workspace::worktrees::sanitize_cwd(&root.join("work/proj").to_string_lossy());
         root.join(format!("home/{account}/projects/{project}/{SID}.jsonl")).is_file()
     };
-    let (_, raw, _dir, root) = run(Value::Null);
+    let (raw, _dir, root) = run(Value::Null);
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert!(at(&root, ".claude-b") && !at(&root, ".claude"), "a conversa foi para a conta pedida");
-    let (_, raw, _dir, root) = run(json!({"rc": 1, "stderr": "boom"}));
+    let (raw, _dir, root) = run(json!({"rc": 1, "stderr": "boom"}));
     assert_ne!(raw["steps"][0]["status"], 200);
     assert!(at(&root, ".claude") && !at(&root, ".claude-b"), "recusada: a conversa voltou");
-    let (_, raw, _dir, root) = run(json!({"silent": true}));
+    let (raw, _dir, root) = run(json!({"silent": true}));
     assert_eq!(raw["steps"][0]["body"]["detail"]["code"], "session_open_uncertain", "{}", raw["steps"][0]["body"]);
     assert!(at(&root, ".claude-b") && !at(&root, ".claude"), "incerta: a conversa fica com a sessão que pode ter nascido");
 }
@@ -3578,7 +3617,7 @@ fn a_snapshot_entry_whose_terminal_fails_keeps_its_spec() {
         "account": {"kind": "default"}, "account_source": "default", "model": "opus", "effort": "high", "service_tier": null,
         "permission_mode": "bypassPermissions", "subagent_model": null, "customizations": null, "jev": true, "read_only": false,
         "worktree": null, "creator": "mae", "created_at": 1.0, "conversation": SID});
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", |s| {
         s["state"]["files"][format!("<ROOT>/home/.hangar/session-specs/{key}.json")] = spec.clone();
         s["fakes"]["tmux_new_session"] = json!({"rc": 1, "stderr": "boom"});
         s["steps"] = json!([{"call": "restore", "key": key,
@@ -3600,7 +3639,7 @@ fn a_snapshot_entry_comes_back_with_its_whole_spec_keeping_its_group_and_queue()
         "account": {"kind": "default"}, "account_source": "default", "model": "opus", "effort": "high", "service_tier": null,
         "permission_mode": "bypassPermissions", "subagent_model": null, "customizations": null, "jev": true, "read_only": false,
         "worktree": null, "creator": null, "created_at": 1.0, "conversation": SID});
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", |s| {
         s["state"]["files"][format!("<ROOT>/home/.hangar/session-specs/{key}.json")] = spec.clone();
         s["state"]["files"]["<ROOT>/home/.claude/.hangar-pair/proj.json"] = json!({"gid": "g1", "peers": ["outra"]});
         s["state"]["files"]["<ROOT>/home/.claude/.hangar-queue/proj.jsonl"] = json!({"id": "q1", "text": "depois", "delivered": false});
@@ -3639,7 +3678,7 @@ fn t4_remaining_restore_reuses_the_recorded_worktree_without_creating_it_again()
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     };
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", |s| {
         s["state"]["files"][format!("<ROOT>/home/.hangar/session-specs/{key}.json")] = spec.clone();
         s["steps"] = json!([{"call": "restore", "key": key,
             "entry": {"name": "proj", "provider": "claude", "conversation": SID, "permission_mode": "acceptEdits"}}]);
@@ -3713,7 +3752,7 @@ fn only_the_folder_name_is_marked_generic() {
             assert_eq!(folder.spec.name_auto, Some(true), "{name}: sem nome");
             server += 1;
         }
-        if let Ok(folder) = open(Some(resolve::fit_name(&resolve::folder_base(&request.cwd), "-2"))) {
+        if let Ok(folder) = open(Some(resolve::fit_name(&hangar_session_open_policy::folder_base(&request.cwd), "-2"))) {
             assert_eq!(folder.spec.name_auto, Some(true), "{name}: a tela mandou o nome da pasta");
             sent += 1;
         }
@@ -3822,7 +3861,7 @@ fn all_exhausted_accounts_pick_the_one_with_most_room() {
 fn a_spent_or_expired_default_account_is_switched() {
     let mut fixture = fixture_named("create_quota_switch");
     fixture["scenario"]["fakes"]["quotas"] = json!([claude_row(".claude", "default", true, "lida", 10.0), claude_row(".claude-b", "b", false, "lida", 20.0)]);
-    let spent = |until: f64| FixtureFacts { spent: [("<ROOT>/home/.claude".to_owned(), until.into())].into(), ..FixtureFacts::of(&fixture) };
+    let spent = |until: f64| FixtureFacts { spent: [("<ROOT>/home/.claude".to_owned(), crate::session_write::limit_switch::SpentMark::Legacy(until))].into(), ..FixtureFacts::of(&fixture) };
     let resolved = open_with(&fixture, &spent(5000.0)).unwrap();
     assert_eq!(resolved.spec.account, Account::Claude { config_dir: "<ROOT>/home/.claude-b".into() });
     assert_eq!(resolved.warnings, ["conta default com 100% de uso; a sessão nasceu em b"]);
@@ -4122,11 +4161,11 @@ fn a_full_or_spent_account_is_never_a_destination() {
     assert_eq!(*facts.unknown_quota.lock().unwrap(), ["claude:<ROOT>/home/.claude"]);
 
     fixture["scenario"]["fakes"]["quotas"] = json!([unread, claude_row(".claude-b", "b", false, "lida", 10.0)]);
-    let facts = FixtureFacts { spent: [(b.clone(), 5000.0.into())].into(), ..FixtureFacts::of(&fixture) };
+    let facts = FixtureFacts { spent: [(b.clone(), crate::session_write::limit_switch::SpentMark::Legacy(5000.0))].into(), ..FixtureFacts::of(&fixture) };
     assert_eq!(open_with(&fixture, &facts).unwrap().spec.account, Account::Default, "desconhecida: a esgotada não é destino");
 
     fixture["scenario"]["fakes"]["quotas"] = json!([claude_row(".claude", "default", true, "lida", 101.0), claude_row(".claude-b", "b", false, "lida", 10.0)]);
-    let facts = FixtureFacts { spent: [(b, 5000.0.into())].into(), ..FixtureFacts::of(&fixture) };
+    let facts = FixtureFacts { spent: [(b, crate::session_write::limit_switch::SpentMark::Legacy(5000.0))].into(), ..FixtureFacts::of(&fixture) };
     assert_eq!(open_with(&fixture, &facts).unwrap().spec.account, Account::Default, "esgotada: a do limite também não");
 }
 

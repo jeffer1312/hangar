@@ -30,11 +30,8 @@ fn signed(name: &str, extra: Value) -> Value {
 
 /// O `reqwest` dos testes não tem a função `json`: o corpo vai pronto, com o tipo.
 async fn post(server: std::net::SocketAddr, route: &str, body: Value) -> (u16, Value) {
-    let response = client().post(format!("http://{server}/api/plugin/{route}"))
-        .header("content-type", "application/json").body(body.to_string()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().post(format!("http://{server}/api/plugin/{route}"))
+        .header("content-type", "application/json").body(body.to_string())).await
 }
 
 fn last_ui(mods: &Mods, name: &str) -> Value {

@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { voiceRequest } from '../stores/voiceRequest';
 import { QueuePanel } from './QueuePanel';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -48,6 +49,14 @@ const steerButtons = (container: HTMLElement) =>
   [...container.querySelectorAll<HTMLButtonElement>('[aria-label^="queue_panel_steer_message: "]')];
 
 describe('QueuePanel (app)', () => {
+  it('a fala que espera na fila aparece pela duração, sem nome de arquivo nem o pedido ao agente', () => {
+    const { container, root } = render({ panel: { actions: true, entries: [{ id: 'a', text: `📎 arquivo: /up/1-ditado.wav ${voiceRequest(134_000)}`, ts: 1 }] } });
+    expect(container.textContent).toContain('2:14');
+    expect(container.textContent).not.toContain('ditado.wav');
+    expect(container.textContent).not.toContain(voiceRequest(134_000));
+    act(() => root.unmount());
+  });
+
   it('lista as mensagens e recolhe pelo cabeçalho', () => {
     const { container, root } = render({});
     expect(container.textContent).toContain('queue_panel_title');
@@ -176,13 +185,6 @@ describe('QueuePanel (app)', () => {
 
 
 describe('QueuePanel: só as mensagens', () => {
-  it('o modo de envio saiu do painel (mora nas Configurações > Geral)', () => {
-    const { container, root } = render({});
-    expect(container.querySelectorAll('[role="radio"]')).toHaveLength(0);
-    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
-    act(() => root.unmount());
-  });
-
   it('fila vazia: nada aparece', () => {
     const { container, root } = render({ panel: { entries: [], actions: true } });
     expect(container.textContent).toBe('');

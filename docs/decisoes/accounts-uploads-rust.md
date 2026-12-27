@@ -58,7 +58,7 @@ Reprodução numa VM Windows com Claude Code 2.1.347, `expiresAt` encurtado para
   antes do pedido ao servidor: login vivo.
 
 No Windows todo término do Hangar é à força (`TerminateJobObject`, `taskkill /F`), por isso a queda aparecia
-lá. Correção: `accounts/refresh_guard.rs` espera a trava antes de qualquer término de Claude (regra em
+lá. Correção: `hangar-claude-p/src/refresh_guard.rs` espera a trava antes de qualquer término de Claude (regra em
 harnesses.md). Corrida que fica: o Claude pega a trava entre a espera e o término (milissegundos).
 
 ### Catálogo de modelos renovava o token e apagava o login (16/12/2026)
@@ -143,7 +143,7 @@ A manutenção do config dir de cada conta Claude do Hangar (atalhos para o `~/.
 espelho do `settings.json` com `enabledPlugins` por plugin, espelho dos `mcpServers` do
 `~/.claude.json`, atalho da memória de cada projeto, conferência de plugins, gaveta `.drift`,
 semeadura do `.claude.json` sem `oauthAccount` na criação) é do Rust:
-`crates/hangar-server/src/accounts/claude_config.rs`.
+`crates/hangar-accounts-service/src/accounts/claude_config.rs`.
 
 - A abertura de sessão (inclusive a reserva pré-aquecida e o `hangar-server open` com o servidor
   fora) reconcilia em processo sob a guarda da conta, com teto de 120 s que vale para as travas e
@@ -208,7 +208,8 @@ Uma tentativa de escrita descartada também não transfere sua intenção para a
 ## Anexos
 
 O Rust atende upload, galeria, download e resolução de áudio pelo cofre existente.
-O corpo entra em stream, com limite de 100 MiB, temporário privado e publicação
+O corpo entra em stream, com limite de 100 MiB (vídeo de sessão: 4 GiB, ver
+[abaixo](#vídeo-grande-aceito-e-compactado-no-servidor-27122026)), temporário privado e publicação
 sem sobrescrever um arquivo anterior. Desconexão remove somente o temporário
 daquela operação. A galeria e a poda usam a mesma retenção configurada.
 
@@ -237,6 +238,32 @@ Connect (8768) e convidado com login entram pelo Python, que autentica e repassa
 mantém os limites do convidado (sem caminho absoluto no `/transcribe`, sem a conta do harness
 na organização). No modo `python` do Supervisor essas rotas respondem 503
 `erro_midia_precisa_rust`, sem reserva Python.
+
+## Vídeo grande: aceito e compactado no servidor (27/12/2026)
+
+O dono anexou pelo iPhone uma gravação de tela de 1 GB e levou `413: arquivo maior que 100 MiB`.
+
+- **Teto pelo nome do arquivo.** Vídeo (`media::is_video`) em `POST /api/sessions/{nome}/upload` vai até 4 GiB
+  (`store::MAX_VIDEO_BYTES`); o resto, o Assistente, o ditado e todo convidado seguem em 100 MiB. Acima
+  dos 4 GiB o código é `erro_video_grande`.
+- **Compactação depois da mensagem.** Vídeo acima de 100 MiB em `mp4`, `mov` ou `m4v` vira H.264 1080p a até 30 quadros,
+  em segundo plano, depois de quadros e fala: a mensagem não espera. Uma por vez e com duas threads. O caminho não muda,
+  porque a mensagem já o cita; a troca é atômica, e quem está lendo termina de ler o antigo. A data
+  do arquivo continua a do envio: a retenção, a galeria e a janela de 10 min do anexo mandado antes da conversa (`Fallback`) saem dela.
+- **Na dúvida fica o original:** erro de decodificação, imagem com duração diferente ou ilegível, ganho menor que 10%, arquivo
+  editado no meio, pouco espaço em disco (conferido só no Linux) ou `ffmpeg` ausente. A falha vai ao diário
+  (`rust.uploads_failed`, `upload_compact_*`).
+- **Espaço em disco.** Vídeo que deixaria menos de 1 GiB livre é recusado antes de gravar (`erro_disco_sem_espaco`, só no Linux).
+- **Som.** Vão todas as faixas, menos a do Áudio Espacial do iPhone (`apac`), que o `ffmpeg` não lê e repete a faixa comum. Outra
+  faixa ilegível mantém o original.
+- **Nada de cópia na pasta temporária.** O `extract` copiava o vídeo para o `/tmp`, que em várias máquinas fica na RAM:
+  com 4 GiB acabaria com ela. Agora o `ffmpeg` lê do cofre, e a compactação trabalha em `~/.hangar/uploads-compact`,
+  esvaziada na compactação seguinte. O temporário de um envio cortado pela queda do servidor sai com a poda.
+- **Por que não no iPhone.** O `videoExportPreset` do `expo-image-picker` compacta na escolha, mas em todo vídeo, inclusive
+  o pequeno, sem mostrar progresso, só no iOS, e sem garantir que o resultado caiba nos 100 MiB.
+- **Limites conhecidos.** Quem assiste ao vídeo no instante da troca pode ver a reprodução parar, porque cada trecho é um pedido
+  novo. Gravação muito longa pode ficar sem fala: a transcrição do vídeo vai num áudio só, no prazo do perfil de vídeo.
+- **Fora daqui.** O desktop nativo ainda lê o anexo inteiro para a memória e mantém os 100 MiB.
 
 ## Saída ao vivo de ferramenta e imagem colada
 

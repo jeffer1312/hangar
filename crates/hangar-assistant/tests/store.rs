@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration, Utc};
 use hangar_api::assistant::{
     CardBody, CardState, DoneAction, DoneKind, MessageKind, RoundCall, RoundStatus, RoundTrigger, Settings, WatchedChannel,
 };
-use hangar_assistant::Store;
+use hangar_assistant::{RoundOutcome, Store};
 
 fn at(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
@@ -244,7 +244,7 @@ fn store_drops_rounds_older_than_30_days() {
     let (_dir, store) = open();
     let start = at("2026-11-01T08:00:00Z");
     let old = store
-        .start_round(RoundTrigger::Schedule, None, start)
+        .start_round_from(RoundTrigger::Schedule, None, None, start)
         .unwrap();
     let calls = vec![RoundCall {
         tool: "search_messages".into(),
@@ -254,31 +254,33 @@ fn store_drops_rounds_older_than_30_days() {
         file: None,
     }];
     let done = store
-        .finish_round(
+        .finish_round_with(
             &old.id,
             RoundStatus::Done,
             Some("claude-1"),
             calls.clone(),
+            RoundOutcome::default(),
             start + Duration::minutes(2),
         )
         .unwrap();
     assert_eq!(done.calls, calls);
     assert_eq!(
         store
-            .finish_round(&old.id, RoundStatus::Failed, None, vec![], start)
+            .finish_round_with(&old.id, RoundStatus::Failed, None, vec![], RoundOutcome::default(), start)
             .unwrap_err()
             .status,
         409
     );
     let recent = store
-        .start_round(
+        .start_round_from(
             RoundTrigger::Catchup,
             Some(start),
+            None,
             start + Duration::days(2),
         )
         .unwrap();
     let newest = store
-        .start_round(RoundTrigger::Owner, None, start + Duration::days(31))
+        .start_round_from(RoundTrigger::Owner, None, None, start + Duration::days(31))
         .unwrap();
     assert_eq!(store.round(&old.id).unwrap_err().status, 404);
     assert_eq!(
@@ -395,7 +397,7 @@ fn store_recover_drops_rounds_older_than_30_days() {
     let (_dir, store) = open();
     let start = at("2026-11-01T08:00:00Z");
     let old = store
-        .start_round(RoundTrigger::Schedule, None, start)
+        .start_round_from(RoundTrigger::Schedule, None, None, start)
         .unwrap();
     store.recover(start + Duration::days(31)).unwrap();
     assert_eq!(store.round(&old.id).unwrap_err().status, 404);
@@ -405,7 +407,7 @@ fn store_recover_drops_rounds_older_than_30_days() {
 fn store_finish_round_keeps_200_calls_with_short_arguments() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
-    let round = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    let round = store.start_round_from(RoundTrigger::Owner, None, None, now).unwrap();
     let calls = (0..300)
         .map(|n| RoundCall {
             tool: format!("tool{n}"),
@@ -416,7 +418,7 @@ fn store_finish_round_keeps_200_calls_with_short_arguments() {
         })
         .collect();
     let done = store
-        .finish_round(&round.id, RoundStatus::Done, None, calls, now)
+        .finish_round_with(&round.id, RoundStatus::Done, None, calls, RoundOutcome::default(), now)
         .unwrap();
     assert_eq!(done.calls.len(), 200);
     assert_eq!(done.calls[199].tool, "tool199");
@@ -458,14 +460,14 @@ fn store_start_task_records_the_session_once() {
 #[test]
 fn store_owner_message_keeps_attachments_and_may_have_no_text() {
     let (_dir, store) = open();
-    let message = store.add_owner_message("", vec!["1-a.png".into()], at("2026-12-15T12:00:00Z")).unwrap();
+    let message = store.add_owner_message_with_mentions("", vec!["1-a.png".into()], Vec::new(), at("2026-12-15T12:00:00Z")).unwrap();
     assert_eq!(message.attachments, ["1-a.png"]);
     assert_eq!(store.messages(None, 1).unwrap()[0].attachments, ["1-a.png"]);
-    assert!(store.add_owner_message(" ", Vec::new(), at("2026-12-15T12:00:00Z")).is_err(), "sem texto e sem anexo");
+    assert!(store.add_owner_message_with_mentions(" ", Vec::new(), Vec::new(), at("2026-12-15T12:00:00Z")).is_err(), "sem texto e sem anexo");
     let many = (0..11).map(|n| format!("{n}.png")).collect();
-    let error = store.add_owner_message("oi", many, at("2026-12-15T12:00:00Z")).unwrap_err();
+    let error = store.add_owner_message_with_mentions("oi", many, Vec::new(), at("2026-12-15T12:00:00Z")).unwrap_err();
     assert!(error.message.contains("anexos"), "{}", error.message);
-    let error = store.add_owner_message("oi", vec!["a\nb.png".into()], at("2026-12-15T12:00:00Z")).unwrap_err();
+    let error = store.add_owner_message_with_mentions("oi", vec!["a\nb.png".into()], Vec::new(), at("2026-12-15T12:00:00Z")).unwrap_err();
     assert_eq!(error.code, "assistant_invalid");
     assert!(error.message.contains("Nome de anexo inválido"), "o nome ruim não se passa por anexos demais: {}", error.message);
 }
@@ -475,19 +477,19 @@ fn store_owner_message_keeps_attachments_and_may_have_no_text() {
 fn store_answered_owner_message_is_the_newest_one_a_finished_owner_round_had() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
-    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
-    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
-    let done = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    let first = store.add_owner_message_with_mentions("um", Vec::new(), Vec::new(), now).unwrap();
+    let second = store.add_owner_message_with_mentions("dois", Vec::new(), Vec::new(), now).unwrap();
+    let done = store.start_round_from(RoundTrigger::Owner, None, None, now).unwrap();
     store.set_last_owner_message(&done.id, &first.id).unwrap();
-    store.finish_round(&done.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
-    let limited = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.finish_round_with(&done.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now).unwrap();
+    let limited = store.start_round_from(RoundTrigger::Owner, None, None, now).unwrap();
     store.set_last_owner_message(&limited.id, &second.id).unwrap();
-    store.finish_round(&limited.id, RoundStatus::Limited, None, Vec::new(), now).unwrap();
-    let current = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.finish_round_with(&limited.id, RoundStatus::Limited, None, Vec::new(), RoundOutcome::default(), now).unwrap();
+    let current = store.start_round_from(RoundTrigger::Owner, None, None, now).unwrap();
     store.set_last_owner_message(&current.id, &second.id).unwrap();
     assert_eq!(store.round(&current.id).unwrap().last_owner_message.as_deref(), Some(second.id.as_str()));
     assert_eq!(store.answered_owner_message(&current.id).unwrap().as_deref(), Some(first.id.as_str()));
-    store.finish_round(&current.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    store.finish_round_with(&current.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now).unwrap();
     assert_eq!(store.answered_owner_message("outra").unwrap().as_deref(), Some(second.id.as_str()));
 }
 
@@ -496,15 +498,15 @@ fn store_answered_owner_message_is_the_newest_one_a_finished_owner_round_had() {
 fn store_answered_owner_message_survives_the_round_purge() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
-    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
-    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
-    let newer = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    let first = store.add_owner_message_with_mentions("um", Vec::new(), Vec::new(), now).unwrap();
+    let second = store.add_owner_message_with_mentions("dois", Vec::new(), Vec::new(), now).unwrap();
+    let newer = store.start_round_from(RoundTrigger::Owner, None, None, now).unwrap();
     store.set_last_owner_message(&newer.id, &second.id).unwrap();
-    store.finish_round(&newer.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
-    let older = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.finish_round_with(&newer.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now).unwrap();
+    let older = store.start_round_from(RoundTrigger::Owner, None, None, now).unwrap();
     store.set_last_owner_message(&older.id, &first.id).unwrap();
-    store.finish_round(&older.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
-    let later = store.start_round(RoundTrigger::Owner, None, now + Duration::days(31)).unwrap();
+    store.finish_round_with(&older.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now).unwrap();
+    let later = store.start_round_from(RoundTrigger::Owner, None, None, now + Duration::days(31)).unwrap();
     assert!(store.round(&newer.id).is_err(), "a rodada velha foi apagada");
     assert_eq!(store.answered_owner_message(&later.id).unwrap().as_deref(), Some(second.id.as_str()));
 }
@@ -514,9 +516,9 @@ fn store_answered_owner_message_survives_the_round_purge() {
 fn store_owner_attachments_after_skips_answered_and_plain_messages() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
-    let answered = store.add_owner_message("velha", vec!["0.png".into()], now).unwrap();
-    store.add_owner_message("sem anexo", Vec::new(), now).unwrap();
-    let pending = store.add_owner_message("nova", vec!["1.png".into()], now).unwrap();
+    let answered = store.add_owner_message_with_mentions("velha", vec!["0.png".into()], Vec::new(), now).unwrap();
+    store.add_owner_message_with_mentions("sem anexo", Vec::new(), Vec::new(), now).unwrap();
+    let pending = store.add_owner_message_with_mentions("nova", vec!["1.png".into()], Vec::new(), now).unwrap();
     for n in 0..40 {
         store.add_message(MessageKind::Assistant, &format!("resposta {n}"), None, None, now).unwrap();
     }
@@ -532,8 +534,8 @@ fn store_owner_attachments_after_skips_answered_and_plain_messages() {
 fn store_owner_attachments_after_stops_at_the_last_message_read() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
-    let read = store.add_owner_message("lida", vec!["0.png".into()], now).unwrap();
-    store.add_owner_message("depois", vec!["1.png".into()], now).unwrap();
+    let read = store.add_owner_message_with_mentions("lida", vec!["0.png".into()], Vec::new(), now).unwrap();
+    store.add_owner_message_with_mentions("depois", vec!["1.png".into()], Vec::new(), now).unwrap();
     let (kept, left_out) = store.owner_attachments_after(None, Some(&read.id), 30).unwrap();
     assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [read.id.as_str()]);
     assert_eq!(left_out, 0);
@@ -544,9 +546,9 @@ fn store_owner_attachments_after_stops_at_the_last_message_read() {
 fn store_owner_attachments_after_counts_the_cut_ones() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
-    store.add_owner_message("primeira", vec!["0.png".into()], now).unwrap();
-    store.add_owner_message("segunda", vec!["1.png".into()], now).unwrap();
-    let newest = store.add_owner_message("terceira", vec!["2.png".into()], now).unwrap();
+    store.add_owner_message_with_mentions("primeira", vec!["0.png".into()], Vec::new(), now).unwrap();
+    store.add_owner_message_with_mentions("segunda", vec!["1.png".into()], Vec::new(), now).unwrap();
+    let newest = store.add_owner_message_with_mentions("terceira", vec!["2.png".into()], Vec::new(), now).unwrap();
     let (kept, left_out) = store.owner_attachments_after(None, None, 1).unwrap();
     assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [newest.id.as_str()]);
     assert_eq!(left_out, 2);

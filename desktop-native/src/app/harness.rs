@@ -373,6 +373,12 @@ impl Hangar {
         }
     }
 
+    /// Agentes com o detalhe de um deles aberto.
+    pub(super) fn open_agent_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.harness.selected = Some(id.to_owned());
+        self.open_settings(Page::Harnesses, window, cx);
+    }
+
     /// Conserto em curso sobrevive a sair e voltar: a resposta dele ainda é desta conexão.
     pub(super) fn harness_opened(&mut self, cx: &mut Context<Self>) {
         let h = &mut self.harness;

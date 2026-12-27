@@ -1,14 +1,19 @@
 //! O pedido que a sessão abre ao dono pelo `notify_owner`. Fica em `~/.hangar/owner-asks.json` até o dono escrever na sessão,
 //! dispensar ou ela dizer que resolveu: recado de filha não o apaga. O Hangar nunca o abre nem pergunta à sessão por conta própria.
+pub use hangar_runtime::owner_ask::store;
+#[cfg(test)]
+use store::Store;
+use store::{Ask, GuestMark, same_time, update, with_store};
+pub(crate) use store::{sid_of, waits_owner};
+
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use hangar_api::chat::{ChatEvent, ChatKind};
-use hangar_api::session::{OwnerAsk, SessionRow};
-use hangar_delegation::coord_marker;
-use serde::{Deserialize, Serialize};
+use hangar_api::session::SessionRow;
+use serde::Deserialize;
 
 use crate::routes::AppState;
 use crate::transcript::Provider;
@@ -23,27 +28,6 @@ const GUEST_SECS: f64 = 24.0 * 3600.0;
 const GUEST_CHARS: usize = 500;
 /// A conversa pode guardar a hora sem os milissegundos.
 const CLOCK_SLACK: f64 = 1.0;
-
-/// Mensagem que versões antigas mandavam à sessão parada; as conversas gravadas ainda a trazem.
-const CHECK_PREFIX: &str = "[painel: parada]";
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Ask {
-    name: String,
-    reason: String,
-    at: f64,
-    /// A resposta que a sessão sugeriu.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] replies: Vec<String>,
-    /// A última vez que a sessão o declarou; repetir com ele aberto não muda `at`.
-    #[serde(default)] declared: f64,
-    /// Até que hora da conversa as mensagens de pessoas já foram conferidas, e quantas delas são dessa mesma hora.
-    #[serde(default)] read: (f64, usize),
-}
-
-/// Escrita que não é do dono (convidado, loop, tarefa agendada), à espera da mensagem dela na conversa, que não diz o autor. Sem
-/// `text` vale por qualquer mensagem.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct GuestMark { at: f64, text: Option<String> }
 
 /// Mensagem de uma pessoa na conversa, com as formas em que o texto dela aparece.
 struct Person {
@@ -79,51 +63,8 @@ impl Person {
 #[serde(rename_all = "snake_case")]
 pub enum Kind { NeedsYou, Done, Resolved }
 
-/// Por conversa; `guests`, pelo nome da sessão.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-struct Store {
-    asks: BTreeMap<String, Ask>,
-    guests: BTreeMap<String, Vec<GuestMark>>,
-    /// A hora da resposta que estava na tela quando o dono tocou no X: as opções em letras dela não voltam a marcar a sessão.
-    dismissed: BTreeMap<String, f64>,
-}
-
-/// O que está gravado, por home: a lista consulta a cada rodada, e só este processo escreve.
-static STORES: Mutex<BTreeMap<PathBuf, Store>> = Mutex::new(BTreeMap::new());
-
-fn path(home: &Path) -> PathBuf { home.join(".hangar").join("owner-asks.json") }
-
-/// Arquivo ausente = nenhuma pendência; ilegível é erro, para uma pendência nunca sumir calada.
-fn load(home: &Path) -> io::Result<Store> {
-    match crate::runtime::queue::read_replaced(&path(home)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Store::default()),
-        Err(e) => Err(e),
-    }
-}
-
-fn with_store<T>(home: &Path, run: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result<T> {
-    let mut all = STORES.lock().unwrap_or_else(|e| e.into_inner());
-    if !all.contains_key(home) { all.insert(home.to_owned(), load(home)?); }
-    run(all.get_mut(home).ok_or_else(|| io::Error::other("pendências sem carga"))?)
-}
-
 #[cfg(test)]
 fn read(home: &Path) -> io::Result<Store> { with_store(home, |store| Ok(store.clone())) }
-
-/// `change` diz se mexeu; sem mudança, nada é gravado, e sem gravar nada muda na memória.
-fn update(home: &Path, change: impl FnOnce(&mut Store) -> bool) -> io::Result<bool> {
-    with_store(home, |store| {
-        let mut next = store.clone();
-        if !change(&mut next) { return Ok(false); }
-        let file = path(home);
-        std::fs::create_dir_all(file.parent().ok_or_else(|| io::Error::other("pasta ausente"))?)?;
-        crate::runtime::queue::atomic_write(&file, &serde_json::to_vec(&next)?)?;
-        *store = next;
-        Ok(true)
-    })
-}
 
 /// Abre a pendência. O mesmo pedido repetido guarda a hora; outro texto é outro pedido, que um X atrasado não dispensa.
 fn open(home: &Path, sid: &str, name: &str, reason: &str, replies: Vec<String>, now: f64) -> io::Result<bool> {
@@ -149,9 +90,6 @@ fn dismiss_named(home: &Path, name: &str, at: f64, replies: &BTreeMap<String, f6
         !gone.is_empty()
     })
 }
-
-/// Com folga para o arredondamento do JSON.
-fn same_time(a: f64, b: f64) -> bool { (a - b).abs() < 0.001 }
 
 /// Fecha o pedido quando sobra, depois dele, mensagem de pessoa que nenhum convidado escreveu. `start`: onde a conversa lida
 /// começa; o Enter de antes dela ficou na anterior ao `/clear`.
@@ -237,49 +175,6 @@ fn close_named(home: &Path, name: &str, until: f64) -> io::Result<bool> {
         renewed || store.asks.len() != before
     })
 }
-
-pub(crate) fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
-
-/// Põe a pendência na linha: quem espera o dono fica marcado, com o pedido no lugar da última resposta. A linha que
-/// trabalha leva o pedido sem a sugestão, que só aparece na parada.
-pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag::DiagClient) {
-    let current = with_store(home, |store| {
-        // Renomeada fora do Hangar, a sessão ainda é a do pedido: o X e a mensagem do dono o procuram pelo nome.
-        if !store.asks.is_empty() {
-            for row in rows.iter() {
-                if let Some(ask) = sid_of(row).and_then(|sid| store.asks.get_mut(&sid)) && ask.name != row.name { ask.name.clone_from(&row.name); }
-            }
-        }
-        Ok((store.asks.clone(), store.dismissed.clone()))
-    });
-    let (asks, dismissed) = match current {
-        Ok(current) => current,
-        Err(e) => {
-            if crate::warn_limit::allow(None, "owner_ask_unreadable") {
-                tracing::warn!(code = "owner_ask_unreadable", kind = ?e.kind(), "pendências do dono ilegíveis");
-                diag.report("rust.owner_ask", "list", "owner_ask_unreadable", "pendências do dono ilegíveis");
-            }
-            return;
-        }
-    };
-    if asks.is_empty() && dismissed.is_empty() { return; }
-    for row in rows {
-        let Some(sid) = sid_of(row) else { continue };
-        if dismissed.get(&sid).zip(row.last_reply_at).is_some_and(|(seen, at)| same_time(*seen, at)) { row.awaiting_reply = false; }
-        let Some(ask) = asks.get(&sid) else { continue };
-        // A sugestão só entra com a resposta final escrita, e sem opções em letras nela, que já têm botões na conversa. A gravada por
-        // versão anterior ainda não passou pelo filtro.
-        let replies = if row.state == "idle" && !row.lettered_options { crate::scheduled_tasks::watch::clean_replies(&ask.replies).unwrap_or_default() } else { Vec::new() };
-        row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, replies, behind: (row.last_reply.clone(), row.awaiting_reply) });
-        if row.state == "idle" {
-            row.awaiting_reply = true;
-            row.last_reply = Some(crate::scheduled_tasks::watch::one_line(&ask.reason));
-        }
-    }
-}
-
-/// A sessão espera o dono: opções em letras ou pedido aberto.
-pub(crate) fn waits_owner(row: &SessionRow) -> bool { row.awaiting_reply || row.owner_ask.is_some() }
 
 /// O dono dispensou o pedido que esta mesma resposta cobria. Sem conseguir ler, vale como dispensado: quem pergunta quer calar.
 pub(crate) fn dismissed(home: &Path, row: &SessionRow) -> bool {
@@ -443,23 +338,10 @@ pub(crate) async fn settle_ask(st: &AppState, row: &SessionRow) -> bool {
     closed
 }
 
-/// A conferência, quando é o último pedido da conversa.
-fn check_at(events: &[(f64, ChatEvent)]) -> Option<usize> {
-    let last_user = events.iter().rposition(|(_, ev)| ev.kind == ChatKind::UserMsg);
-    last_user.filter(|&i| events[i].1.text.as_deref().is_some_and(|t| t.trim_start().starts_with(CHECK_PREFIX)))
-}
-
-/// A resposta interna à conferência não é a última da conversa: a lista mostra a que veio antes dela. Resposta de verdade
-/// depois da conferência vale como qualquer outra.
-pub(crate) fn before_check(events: &[(f64, ChatEvent)]) -> usize {
-    let internal = |from: usize| events[from..].iter().rev().filter(|(_, ev)| ev.kind == ChatKind::AssistantMsg)
-        .find_map(|(_, ev)| ev.text.as_deref().filter(|t| !t.trim().is_empty())).is_none_or(coord_marker::is_coord_only_reply);
-    check_at(events).filter(|&i| internal(i)).unwrap_or(events.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::store::{before_check, fill_rows};
     use serde_json::json;
 
     fn ev(kind: ChatKind, text: &str) -> ChatEvent { ChatEvent { text: Some(text.into()), ..crate::transcript::event(kind, text.into()) } }

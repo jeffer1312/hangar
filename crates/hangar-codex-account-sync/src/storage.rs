@@ -60,8 +60,6 @@ pub(crate) fn read_state(paths: Paths<'_>) -> Result<Value, Error> {
         "config",
         "profiles",
         "resources",
-        "source_snapshot",
-        "destination_snapshot",
     ] {
         if value.get(key).is_some_and(|v| !v.is_object()) {
             return Err(Error::Invalid);

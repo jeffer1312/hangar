@@ -11,11 +11,12 @@ async fn dictation_timeout_and_cancellation_kill_descendants_holding_stdout() {
         let mut command =
             tokio::process::Command::new(env!("CARGO_BIN_EXE_hangar-dictation-fixture"));
         command.args(["--pipe-child", &address.to_string()]);
-        let task = tokio::spawn(hangar_server::dictation::process::limited_output(
+        let task = tokio::spawn(hangar_server::dictation::process::limited_output_guarded(
             command,
             directory,
             "transcrição",
             Duration::from_secs(2),
+            None,
         ));
         let mut sockets = Vec::new();
         let mut pids = Vec::new();
@@ -66,11 +67,12 @@ async fn dictation_timeout_and_cancellation_kill_descendants_holding_stdout() {
 async fn dictation_spawn_failure_and_empty_nonzero_output_are_errors() {
     let missing = tokio::process::Command::new("hangar-inexistente-fixture");
     assert_eq!(
-        hangar_server::dictation::process::limited_output(
+        hangar_server::dictation::process::limited_output_guarded(
             missing,
             tempfile::tempdir().unwrap(),
             "",
-            Duration::from_secs(1)
+            Duration::from_secs(1),
+            None,
         )
         .await,
         Err("dictation_cli_missing")
@@ -80,11 +82,12 @@ async fn dictation_spawn_failure_and_empty_nonzero_output_are_errors() {
             tokio::process::Command::new(env!("CARGO_BIN_EXE_hangar-dictation-fixture"));
         command.arg(flag);
         assert_eq!(
-            hangar_server::dictation::process::limited_output(
+            hangar_server::dictation::process::limited_output_guarded(
                 command,
                 tempfile::tempdir().unwrap(),
                 "",
-                Duration::from_secs(5)
+                Duration::from_secs(5),
+                None,
             )
             .await,
             Err("dictation_organization_failed"),

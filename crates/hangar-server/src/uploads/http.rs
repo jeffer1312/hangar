@@ -84,11 +84,24 @@ pub(crate) fn failure(status: u16, code: &'static str, message: &str) -> Respons
         code,
     )
 }
+/// O teto que a borda aplicou ao pedido: o nome do arquivo não diz se quem envia é convidado ou o Assistente.
+#[derive(Clone, Copy)]
+pub(crate) struct AppliedCap(pub u64);
+
+pub(crate) fn applied_cap(req: &Request) -> u64 {
+    req.extensions().get::<AppliedCap>().map_or(super::store::MAX_UPLOAD_BYTES, |cap| cap.0)
+}
+
+pub(crate) fn too_large(cap: u64) -> Response {
+    if cap > super::store::MAX_UPLOAD_BYTES {
+        failure(413, "erro_video_grande", "vídeo maior que 4 GiB")
+    } else {
+        failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
+    }
+}
 pub(crate) fn storage_error(error: std::io::Error, upload: bool) -> Response {
     match error.kind() {
-        std::io::ErrorKind::FileTooLarge => {
-            failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
-        }
+        std::io::ErrorKind::FileTooLarge => too_large(super::store::MAX_UPLOAD_BYTES),
         std::io::ErrorKind::InvalidInput if upload => failure(
             400,
             "erro_arquivo_vazio",
@@ -278,6 +291,14 @@ pub(crate) fn upload_name(req: &Request, query: &HashMap<String, String>) -> Str
         .unwrap_or_default()
 }
 
+/// O teto do corpo que a borda do dono aplica: vídeo anexado a uma sessão tem o dele, o resto o comum.
+pub(crate) fn body_cap(req: &Request) -> usize {
+    let upload = *req.method() == Method::POST && tail(req.uri().path()).is_some_and(|(_, tail)| tail == "upload");
+    if !upload { return crate::http_body_limit::MAX_BYTES; }
+    let query = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+    usize::try_from(super::store::max_bytes(&upload_name(req, &query))).unwrap_or(usize::MAX)
+}
+
 /// O corpo do pedido como o fluxo que o cofre grava, com o tamanho declarado.
 pub(crate) fn upload_body(req: Request) -> (Option<u64>, impl futures_util::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Unpin) {
     let length = req
@@ -288,7 +309,7 @@ pub(crate) fn upload_body(req: Request) -> (Option<u64>, impl futures_util::Stre
     let stream = req
         .into_body()
         .into_data_stream()
-        // O teto do corpo da borda (`edge_rules`) é o mesmo do arquivo: estourar é 413, não falha do disco.
+        // O teto do corpo da borda (`edge_rules`) é o do arquivo (`body_cap`): estourar é 413, não falha do disco.
         .map(|item| item.map_err(|error| if crate::http_body_limit::is_limit(&error) {
             std::io::ErrorKind::FileTooLarge.into()
         } else {
@@ -300,9 +321,12 @@ pub(crate) fn upload_body(req: Request) -> (Option<u64>, impl futures_util::Stre
 /// Publica o anexo na pasta `folder` do projeto e poda o projeto; falha da poda não custa o anexo que acabou de entrar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn publish<S>(st: &AppState, store: &UploadStore, project: &str, folder: &str, retention: i64, filename: &str,
-    length: Option<u64>, stream: S) -> Result<PathBuf, Response>
+    cap: u64, length: Option<u64>, stream: S) -> Result<PathBuf, Response>
 where S: futures_util::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Unpin {
-    let path = store.publish(project, folder, filename, length, stream).await.map_err(|e| storage_error(e, true))?;
+    let path = store.publish(project, folder, filename, length, stream).await.map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => too_large(cap),
+        _ => storage_error(e, true),
+    })?;
     let (store, project, now) = (store.clone(), project.to_owned(), (st.upload_naming.now)());
     if blocking(move || store.prune(&project, retention, now)).await.is_err() {
         tracing::warn!(code = "upload_prune_failed", "poda de anexos falhou após o upload");
@@ -350,8 +374,16 @@ async fn execute(
             Some("later") => true,
             Some(_) => return response(json!({"detail":"valor de media inválido"}), 422),
         };
+        let cap = applied_cap(&req);
+        // Envio desse tamanho encheria o disco das sessões; a sobra é a mesma da compactação.
+        let declared = req.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        if declared.is_some_and(|size| size > super::store::MAX_UPLOAD_BYTES
+            && hangar_terminal_launch::free_mib(&st.hangar_dir).is_some_and(|free| free < (size >> 20) + media::DISK_MARGIN_MIB)) {
+            crate::routes::drain(req.into_body());
+            return failure(507, "erro_disco_sem_espaco", "sem espaço em disco nesta máquina para receber o vídeo");
+        }
         let (length, stream) = upload_body(req);
-        let path = match publish(st, &store, &project, &facts.session, facts.retention, filename, length, stream).await {
+        let path = match publish(st, &store, &project, &facts.session, facts.retention, filename, cap, length, stream).await {
             Ok(path) => path,
             Err(r) => return r,
         };
@@ -360,7 +392,7 @@ async fn execute(
             let id = hangar_core::ids::random_hex(16);
             let work = {
                 let (st, store, project, session, file) = (st.clone(), store.clone(), project.clone(), facts.session.clone(), path.clone());
-                async move { media::process(&st, &store, &project, &session, &file).await }
+                async move { media::process_then_compact(&st, &store, &project, &session, &file).await }
             };
             st.upload_media.start(id.clone(), work);
             return response(json!({"path":path,"frames":[],"transcript":"","media":"pending","media_id":id}), 200);
@@ -368,7 +400,7 @@ async fn execute(
         let media = if audio_only {
             media::Media::default()
         } else {
-            media::process(st, &store, &project, &facts.session, &path).await
+            media::process_then_compact(st, &store, &project, &facts.session, &path).await
         };
         return response(json!({"path":path,"frames":media.frames,"transcript":media.transcript}), 200);
     }

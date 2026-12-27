@@ -13,6 +13,9 @@ function resolvePackage(packages, importer, name) {
   }
 }
 
+// O npm só instala o pacote opcional da libc em uso; fora do Linux o campo não se aplica.
+const libc = process.platform !== 'linux' ? undefined : process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl';
+
 let checked = 0;
 for (const [key, entry] of Object.entries(mobilePackages)) {
   if (!key.startsWith('node_modules/')) continue;
@@ -25,7 +28,8 @@ for (const [key, entry] of Object.entries(mobilePackages)) {
   const localDirectory = path.join(root, 'mobile', key);
   const directory = existsSync(localDirectory) ? localDirectory : rootKey && path.join(root, rootKey);
   if (!directory || !existsSync(directory)) {
-    const otherPlatform = (entry.os && !entry.os.includes(process.platform)) || (entry.cpu && !entry.cpu.includes(process.arch));
+    const otherPlatform = (entry.os && !entry.os.includes(process.platform)) || (entry.cpu && !entry.cpu.includes(process.arch))
+      || (entry.libc && !entry.libc.includes(libc));
     if (entry.optional && otherPlatform) continue;
     console.error(`${names.join(' > ')}: instalação incompleta; pacote indisponível para conferir os locks`);
     process.exitCode = 1;

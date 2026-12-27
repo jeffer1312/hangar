@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use serde_json::json;
 
@@ -6,20 +6,10 @@ use hangar_core::account_env::AccountEnvironment;
 
 use crate::{AccountCatalog, CLAUDE_MARKER, CODEX_MARKER, PENDING, Provider};
 
-fn environment(home: &Path) -> AccountEnvironment {
-    let home = home.to_string_lossy().into_owned();
-    AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-    )
-}
-
 #[test]
 fn missing_home_lists_no_extra_claude_account() {
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("missing").to_string_lossy().into_owned();
-    let env = AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-    );
+    let env = AccountEnvironment::for_home(&root.path().join("missing"));
     let service = AccountCatalog::new(&env);
     let rows = service.claude_catalog().unwrap();
     assert!(
@@ -36,7 +26,7 @@ fn missing_home_lists_no_extra_claude_account() {
 #[test]
 fn alias_falls_back_to_the_old_file_name() {
     let root = tempfile::tempdir().unwrap();
-    let env = environment(root.path());
+    let env = AccountEnvironment::for_home(root.path());
     let service = AccountCatalog::new(&env);
     let path = service.target(Provider::Claude, "work");
     fs::create_dir_all(&path).unwrap();
@@ -75,7 +65,7 @@ fn alias_falls_back_to_the_old_file_name() {
 #[test]
 fn snapshots_only_publish_valid_managed_accounts_in_name_order() {
     let root = tempfile::tempdir().unwrap();
-    let env = environment(root.path());
+    let env = AccountEnvironment::for_home(root.path());
     let catalog = AccountCatalog::new(&env);
     for provider in [Provider::Claude, Provider::Codex] {
         for id in ["z", "a", "pending", "unmarked", "invalid"] {
@@ -125,7 +115,7 @@ fn snapshots_only_publish_valid_managed_accounts_in_name_order() {
 #[test]
 fn resolution_keeps_default_home_and_provider_error_contracts() {
     let root = tempfile::tempdir().unwrap();
-    let mut env = environment(root.path());
+    let mut env = AccountEnvironment::for_home(root.path());
     env.codex_default = root.path().join("configured");
     let catalog = AccountCatalog::new(&env);
     let default = catalog.resolve(Provider::Codex, "default").unwrap();
@@ -166,7 +156,7 @@ fn claude_fixed_catalog_keeps_labels_active_path_and_delete_protection() {
     let path = root.path().join(".claude-work");
     fs::create_dir(&path).unwrap();
     fs::write(path.join(CLAUDE_MARKER), "").unwrap();
-    let mut env = environment(root.path());
+    let mut env = AccountEnvironment::for_home(root.path());
     env.claude_base = path.clone();
     env.claude_fixed = format!("Rótulo:{},Repetida:{}", path.display(), path.display());
     let catalog = AccountCatalog::new(&env);
@@ -201,7 +191,7 @@ fn claude_fixed_catalog_keeps_labels_active_path_and_delete_protection() {
 #[test]
 fn linked_account_or_marker_does_not_become_managed() {
     let root = tempfile::tempdir().unwrap();
-    let env = environment(root.path());
+    let env = AccountEnvironment::for_home(root.path());
     let catalog = AccountCatalog::new(&env);
     let outside = root.path().join("outside");
     fs::create_dir(&outside).unwrap();

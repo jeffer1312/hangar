@@ -16,6 +16,8 @@ pub enum SourceProvider {
     Kimi,
     Pi,
     Omp,
+    /// O espelho que o Hangar grava, no formato do Claude mas sem o encadeamento dele.
+    OpenCode,
 }
 
 struct NormalizeState<'a> {
@@ -51,38 +53,21 @@ impl<'a> NormalizeState<'a> {
     }
 
     fn push_event(&mut self, event: EventFields<'_>, timestamp: &str) -> Result<(), TransferError> {
-        let (role, block, portable_role, portable_text) = match event.kind {
+        let (role, block) = match event.kind {
             "user_msg" | "assistant_msg" => {
                 let role = if event.kind == "user_msg" {
                     "user"
                 } else {
                     "assistant"
                 };
-                let text = event.text.unwrap_or_default().to_owned();
                 (
                     role,
-                    json!({"type": "text", "text": text}),
-                    role,
-                    Value::String(text),
+                    json!({"type": "text", "text": event.text.unwrap_or_default()}),
                 )
             }
             "tool_use" => {
                 let name = event.tool_name.unwrap_or("ferramenta");
                 let input = event.tool_input.cloned().unwrap_or_default();
-                let command = matches!(
-                    name,
-                    "Bash" | "Shell" | "shell" | "shell_command" | "exec_command"
-                )
-                .then(|| {
-                    input
-                        .get("command")
-                        .or_else(|| input.get("cmd"))
-                        .and_then(Value::as_str)
-                })
-                .flatten();
-                let portable = command
-                    .map(|command| json!(format!("Comando histórico: {command}")))
-                    .unwrap_or(Value::Null);
                 let tool_id = event
                     .tool_use_id
                     .filter(|id| !id.is_empty())
@@ -91,12 +76,9 @@ impl<'a> NormalizeState<'a> {
                 (
                     "assistant",
                     json!({"type": "tool_use", "id": tool_id, "name": name, "input": input}),
-                    "assistant",
-                    portable,
                 )
             }
             "tool_result" => {
-                let result = event.result.unwrap_or_default().to_owned();
                 let tool_id = event
                     .tool_use_id
                     .filter(|id| !id.is_empty())
@@ -107,11 +89,9 @@ impl<'a> NormalizeState<'a> {
                     json!({
                         "type": "tool_result",
                         "tool_use_id": tool_id,
-                        "content": result,
+                        "content": event.result.unwrap_or_default(),
                         "is_error": event.is_error.unwrap_or(false)
                     }),
-                    "assistant",
-                    json!(format!("Resultado histórico de ferramenta:\n{result}")),
                 )
             }
             _ => return Ok(()),
@@ -129,8 +109,6 @@ impl<'a> NormalizeState<'a> {
             "parentUuid": self.parent,
             "sessionId": self.session,
             "cwd": self.cwd,
-            "portable_role": portable_role,
-            "portable_text": portable_text,
             "timestamp": timestamp,
             "message": {"role": role, "content": [block]}
         });
@@ -165,6 +143,7 @@ pub fn normalize_source(
         SourceProvider::Kimi => normalize_transcript(Provider::Kimi, raw, session, cwd),
         SourceProvider::Pi => normalize_transcript(Provider::Pi, raw, session, cwd),
         SourceProvider::Omp => normalize_transcript(Provider::Omp, raw, session, cwd),
+        SourceProvider::OpenCode => normalize_transcript(Provider::OpenCode, raw, session, cwd),
     }
 }
 
@@ -357,6 +336,14 @@ fn format_unix_secs_utc(secs: i64) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn selected(raw: &[u8]) -> Result<crate::ImportedContext, TransferError> {
+        crate::portable_dossier(
+            raw,
+            &crate::DossierHeader::default(),
+            crate::DEFAULT_HISTORY_BUDGET,
+        )
+    }
+
     #[test]
     fn antigravity_history_preserves_the_order_and_tools_as_history() {
         let raw = concat!(
@@ -397,7 +384,7 @@ mod tests {
                 .all(|row| !row.to_string().contains("FUTURE_RECORD"))
         );
         assert_eq!(
-            crate::convert_bytes(&normalized)
+            selected(&normalized)
                 .unwrap()
                 .selected_uuids
                 .len(),
@@ -452,8 +439,8 @@ mod tests {
                 .all(|row| !row.to_string().contains("environment_context"))
         );
         assert_eq!(
-            crate::convert_bytes(&normalized)
-                .expect("JSONL normalizado deve ser aceito por convert_bytes")
+            selected(&normalized)
+                .expect("JSONL normalizado deve ser aceito pela seleção portável")
                 .selected_uuids
                 .len(),
             5
@@ -503,8 +490,8 @@ mod tests {
                 .all(|row| !row.to_string().contains("raciocínio interno"))
         );
         assert_eq!(
-            crate::convert_bytes(&normalized)
-                .expect("JSONL normalizado deve ser aceito por convert_bytes")
+            selected(&normalized)
+                .expect("JSONL normalizado deve ser aceito pela seleção portável")
                 .selected_uuids
                 .len(),
             5
@@ -539,6 +526,23 @@ mod tests {
                 "session_transfer_no_source_context"
             );
         }
+    }
+
+    #[test]
+    fn the_opencode_mirror_becomes_a_chain_without_thinking_or_compaction_summary() {
+        let raw = concat!(
+            "{\"type\":\"user\",\"uuid\":\"msg_1\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"sessionId\":\"ses_a1\",\"cwd\":\"/w\",\"message\":{\"role\":\"user\",\"content\":\"Confira o relatório\"}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"msg_2:0\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"raciocínio interno\"}]}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"msg_2:1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"O total é 42\"}]}}\n",
+            "{\"type\":\"user\",\"uuid\":\"msg_3:0\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"resumo da compactação\"}}\n",
+        );
+        assert!(selected(raw.as_bytes()).is_err(), "o espelho cru não tem encadeamento");
+        let normalized = normalize_source(SourceProvider::OpenCode, raw.as_bytes(), "ses_a1", "/w").unwrap();
+        let rows: Vec<Value> = normalized.split(|b| *b == b'\n').filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap()).collect();
+        assert_eq!(rows.iter().map(|row| row["message"]["content"][0]["text"].as_str().unwrap()).collect::<Vec<_>>(), ["Confira o relatório", "O total é 42"]);
+        assert_eq!(rows[1]["parentUuid"], rows[0]["uuid"]);
+        assert_eq!(selected(&normalized).unwrap().selected_uuids.len(), 2);
     }
 
     /// Formato real do Pi (o omp grava o mesmo), anonimizado.

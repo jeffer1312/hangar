@@ -128,15 +128,15 @@ fn manifest_refuses_invalid_ids_and_empty_command() {
 
 #[test]
 fn list_params_check_limit_and_refuse_unknown_filters() {
-    let ok = ListParams::from_value(json!({"filter": {"query": "impressão", "assignee": "me"}, "limit": 20, "cursor": null})).unwrap();
+    let ok = ListParams::from_pairs([("query", "impressão"), ("assignee", "me"), ("limit", "20")]).unwrap();
     assert_eq!(ok.limit, 20);
-    for limit in [0, 101] {
-        let error = ListParams::from_value(json!({"limit": limit})).unwrap_err();
+    for limit in ["0", "101"] {
+        let error = ListParams::from_pairs([("limit", limit)]).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams, "limite {limit}");
     }
-    let error = ListParams::from_value(json!({"limit": 5, "filter": {"jql": "project = X"}})).unwrap_err();
+    let error = ListParams::from_pairs([("jql", "project = X")]).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidParams);
-    assert_eq!(ListParams::from_value(json!({"limit": 5, "filter": {"state": "open"}})).unwrap().filter.state.as_deref(), Some("open"));
+    assert_eq!(ListParams::from_pairs([("state", "open")]).unwrap().filter.state.as_deref(), Some("open"));
     let error = ListParams::from_pairs([("state", "aberto")]).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidParams, "só open ou done");
 }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
@@ -55,24 +55,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/connect/peers", get(peer_links).options(preflight))
         .route("/api/connect/machines", get(account_list).options(preflight))
         .route("/api/connect/machines/{id}", delete(account_machine_remove).options(preflight))
+        .route("/api/connect/machines/{id}/ticket", post(app_ticket).options(preflight))
         .route("/api/connect/peers/{id}/link", post(link_peer).options(preflight))
-}
-
-pub fn matches(method: &Method, path: &str) -> bool {
-    let id = path.strip_prefix("/api/connect/devices/").or_else(|| path.strip_prefix("/api/connect/account-devices/"));
-    let peer = path.strip_prefix("/api/connect/peers/").and_then(|rest| rest.strip_suffix("/link"));
-    let machine = path.strip_prefix("/api/connect/machines/");
-    match method.as_str() {
-        "GET" => matches!(path, "/api/connect" | "/api/connect/devices" | "/api/connect/account-devices" | "/api/connect/peers" | "/api/connect/machines"
-            | "/api/connect/preview" | "/api/connect/email"),
-        "POST" => matches!(path, "/api/connect/link" | "/api/connect/retry" | "/api/connect/redeem" | "/api/connect/redeem/status" | "/api/connect/devices/self"
-                | "/api/connect/account-devices/self" | "/api/connect/preview")
-            || id.and_then(|rest| rest.strip_suffix("/approve")).is_some_and(|id| !id.is_empty() && !id.contains('/'))
-            || peer.is_some_and(|id| !id.is_empty() && !id.contains('/')),
-        "DELETE" => matches!(path, "/api/connect" | "/api/connect/preview")
-            || id.or(machine).is_some_and(|id| !id.is_empty() && !id.contains('/')),
-        _ => false,
-    }
 }
 
 fn with_cors(headers: &HeaderMap, mut response: Response) -> Response {
@@ -528,21 +512,31 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
     reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host, "city": own_city}, "machines": rows}))
 }
 
-/// Volta na hora com 202. Só a senha, como `link`: esta máquina emite uma credencial sem cartão dela, e
-/// aparelho que pedisse isso deixaria credencial fora da cascata de quem o aprovou.
+#[derive(Deserialize)]
+struct AppTicketBody { device_name: String, verifier: String }
+
+/// O bilhete para o app que pede entrar em outra máquina da conta com credencial própria, sem abrir a conta nele.
+async fn app_ticket(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    if !valid_label(&id) || id == linked.machine_id {
+        return error(&headers, StatusCode::BAD_REQUEST, "connect_peer_invalid", "máquina inválida");
+    }
+    let body: AppTicketBody = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    if body.device_name.trim().is_empty() || body.verifier.len() != 64 || !body.verifier.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return error(&headers, StatusCode::BAD_REQUEST, "connect_body_invalid", "corpo inválido");
+    }
+    match peers::issue_ticket(&linked, &id, &body.device_name, &body.verifier).await {
+        Ok(issued) => reply(&headers, StatusCode::OK, json!(issued)),
+        Err(failure) => failed(&headers, failure),
+    }
+}
+
+/// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra
+/// máquina da conta, nunca a ele, e por isso não cai com ele.
 async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
-    if let Some(response) = owner_secret_refusal(&req) {
-        return response;
-    }
-    if let Err(response) = owner_gate(&st, peer, &req).await {
-        return with_cors(&headers, response);
-    }
-    let linked = match st.connect_supervisor.read_linked().await {
-        Ok(Some(linked)) => linked,
-        Ok(None) => return error(&headers, StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"),
-        Err(failure) => return error(&headers, failure.status, failure.code, &failure.msg),
-    };
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     let server_id = st.current_server_id();
     if server_id.is_empty() {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_no_identity", "esta máquina não tem identificador");
@@ -581,8 +575,12 @@ async fn forget(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
     }
     st.connect_previews.close();
     st.webhooks.set_hook_host(None);
-    let supervisor = st.connect_supervisor.clone();
-    let outcome = tokio::spawn(async move { supervisor.forget().await }).await;
+    let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
+    let outcome = tokio::spawn(async move {
+        let _addresses = crate::scheduled_tasks::webhook::leave(&state).await;
+        supervisor.forget().await
+    })
+    .await;
     finished(&st, &headers, outcome)
 }
 

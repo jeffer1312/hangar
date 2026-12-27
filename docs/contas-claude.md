@@ -14,7 +14,7 @@ e é interativo, então a sessão sobe deslogada e o `/login` é rodado dentro d
 | `settings.json` | cópia | O CLI grava nele sozinho (primeiro boot, `/config`, `/model`); pelo atalho isso apagava a config de todas as contas. A cada abertura o principal é espelhado por cima da cópia (chave de topo inteira; `enabledPlugins` por plugin; o que só a conta tem fica). |
 | o resto | atalho | Skills, plugins, hooks, CLAUDE.md — o ambiente é um só. Runtime do CLI por conta (`sessions/`, `telemetry/`, …) não vira atalho. |
 
-Quem mantém isso é a reconciliação do `hangar-server` (`crates/hangar-server/src/accounts/claude_config.rs`):
+Quem mantém isso é a reconciliação do `hangar-server` (`crates/hangar-accounts-service/src/accounts/claude_config.rs`):
 roda em processo a cada abertura de sessão na conta e na criação dela, e pelo terminal com
 `hangar-conta --prep <conta>` (que chama `hangar-server conta`). O que diverge vai para a gaveta
 `.drift/` da conta; os `mcpServers` do `~/.claude.json` também são espelhados para a cópia da conta.

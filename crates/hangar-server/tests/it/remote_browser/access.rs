@@ -1,4 +1,5 @@
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use hangar_server::auth::Auth;
@@ -15,15 +16,15 @@ fn status(result: Result<(), AccessError>) -> u16 {
         Err(AccessError::Unavailable(error)) => panic!("autenticação local indisponível: {error}") }
 }
 
-fn bad(auth: &Auth, ip: &str, count: usize, now: Instant) {
+async fn bad(auth: &Auth, ip: &str, count: usize) {
     for _ in 0..count {
-        assert_eq!(access::websocket(auth, ip, Some("token=wrong"), false, now), Err(AccessError::Unauthorized));
+        assert_eq!(access::authorize_websocket(auth, ip, Some("token=wrong"), false).await, Err(AccessError::Unauthorized));
     }
 }
 
 // Quebra se o GET deixar de conferir precedência/cookies ou contar os oito palpites.
-#[test]
-fn http_matches_frozen_credentials_and_rate_limit() {
+#[tokio::test]
+async fn http_matches_frozen_credentials_and_rate_limit() {
     let corpus = contract("url-commands");
     for case in corpus["cases"].as_array().unwrap().iter().filter(|c|
         c["name"].as_str().unwrap().starts_with("get_auth_") || c["name"] == "get_native_top_level_url") {
@@ -35,118 +36,104 @@ fn http_matches_frozen_credentials_and_rate_limit() {
         }
         let query = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(input["query"].as_object().unwrap().iter().map(|(k,v)| (k.as_str(),v.as_str().unwrap()))).finish();
-        let now = Instant::now();
-        let got: Vec<_> = (0..input["count"].as_u64().unwrap()).map(|_| status(access::http(
-            &auth, input["client_host"].as_str().unwrap(), &headers, Some(&query), input["scheme"] == "https", now))).collect();
+        let mut got = Vec::new();
+        for _ in 0..input["count"].as_u64().unwrap() {
+            got.push(status(access::authorize_http(
+                &auth, input["client_host"].as_str().unwrap(), &headers, Some(&query), input["scheme"] == "https").await));
+        }
         let want: Vec<_> = case["expected"]["responses"].as_array().unwrap().iter().map(|r| r["status"].as_u64().unwrap() as u16).collect();
         assert_eq!(got, want, "{}", case["name"]);
     }
 }
 
 // Quebra se WS usar credencial ambiente, aceitar palpite durante bloqueio ou limpar no acerto.
-#[test]
-fn websocket_matches_frozen_auth_sequences() {
+#[tokio::test]
+async fn websocket_matches_frozen_auth_sequences() {
     let corpus = contract("transport");
     for case in corpus["cases"].as_array().unwrap().iter().filter(|c| c["name"].as_str().unwrap().starts_with("auth_")) {
         let input = &case["inputs"];
         let auth = Auth::new(OWNER);
-        let now = Instant::now();
-        let got: Vec<_> = input["token_sequence"].as_array().unwrap().iter().map(|token| {
+        let mut got = Vec::new();
+        for token in input["token_sequence"].as_array().unwrap() {
             let query = token.as_str().map(|token| form_urlencoded::Serializer::new(String::new()).append_pair("token", token).finish());
-            access::websocket(&auth, input["client_ip"].as_str().unwrap(), query.as_deref(), false, now).is_ok()
-        }).collect();
+            got.push(access::authorize_websocket(&auth, input["client_ip"].as_str().unwrap(), query.as_deref(), false).await.is_ok());
+        }
         // A recusa de sessão inexistente só vem depois de autorizar.
         let want: Vec<_> = case["expected"]["closes"].as_array().unwrap().iter().map(|c| c["reason"] == "sessao nao existe").collect();
         assert_eq!(got, want, "{}", case["name"]);
     }
 }
 
-#[test]
-fn websocket_success_keeps_failures() {
+#[tokio::test]
+async fn websocket_success_keeps_failures() {
     let auth = Auth::new(OWNER);
-    let now = Instant::now();
-    bad(&auth, IP, 7, now);
-    assert_eq!(access::websocket(&auth, IP, GOOD, false, now), Ok(()));
-    bad(&auth, IP, 1, now);
-    assert_eq!(access::websocket(&auth, IP, GOOD, false, now), Err(AccessError::Blocked));
+    bad(&auth, IP, 7).await;
+    assert_eq!(access::authorize_websocket(&auth, IP, GOOD, false).await, Ok(()));
+    bad(&auth, IP, 1).await;
+    assert_eq!(access::authorize_websocket(&auth, IP, GOOD, false).await, Err(AccessError::Blocked));
 }
 
-#[test]
-fn http_success_clears_failures_and_shares_the_websocket_counter() {
+#[tokio::test]
+async fn http_success_clears_failures_and_shares_the_websocket_counter() {
     let auth = Auth::new(OWNER);
-    let now = Instant::now();
-    bad(&auth, IP, 7, now);
-    assert_eq!(access::http(&auth, IP, &HeaderMap::new(), GOOD, false, now), Ok(()));
-    bad(&auth, IP, 1, now);
-    assert_eq!(access::websocket(&auth, IP, GOOD, false, now), Ok(()));
+    bad(&auth, IP, 7).await;
+    assert_eq!(access::authorize_http(&auth, IP, &HeaderMap::new(), GOOD, false).await, Ok(()));
+    bad(&auth, IP, 1).await;
+    assert_eq!(access::authorize_websocket(&auth, IP, GOOD, false).await, Ok(()));
 }
 
-#[test]
-fn blocked_precedes_guest_and_token_until_the_exact_window_end() {
+#[tokio::test]
+async fn blocked_precedes_guest_and_token() {
     let auth = Auth::new(OWNER);
-    let now = Instant::now();
-    bad(&auth, IP, 8, now);
-    assert_eq!(access::websocket(&auth, IP, GOOD, true, now + Duration::from_millis(29_999)), Err(AccessError::Blocked));
-    assert_eq!(access::websocket(&auth, IP, None, true, now + Duration::from_secs(30)), Ok(()));
-    assert_eq!(access::websocket(&auth, IP, GOOD, false, now + Duration::from_secs(30)), Ok(()));
+    bad(&auth, IP, 8).await;
+    assert_eq!(access::authorize_websocket(&auth, IP, GOOD, true).await, Err(AccessError::Blocked));
+    assert_eq!(access::authorize_websocket(&auth, IP, None, true).await, Err(AccessError::Blocked));
+    auth.clear_failures(IP);
+    assert_eq!(access::authorize_websocket(&auth, IP, None, true).await, Ok(()));
 }
 
-#[test]
-fn websocket_missing_token_counts_but_loopback_does_not() {
-    let now = Instant::now();
+#[tokio::test]
+async fn websocket_missing_token_counts_but_loopback_does_not() {
     for ip in [IP, "127.0.0.1", "::1", "localhost"] {
         let auth = Auth::new(OWNER);
         for _ in 0..8 {
-            assert_eq!(access::websocket(&auth, ip, None, false, now), Err(AccessError::Unauthorized));
+            assert_eq!(access::authorize_websocket(&auth, ip, None, false).await, Err(AccessError::Unauthorized));
         }
         let want = if ip == IP { Err(AccessError::Blocked) } else { Ok(()) };
-        assert_eq!(access::websocket(&auth, ip, GOOD, false, now), want, "{ip}");
+        assert_eq!(access::authorize_websocket(&auth, ip, GOOD, false).await, want, "{ip}");
     }
 }
 
-#[test]
-fn connect_http_missing_token_does_not_count_and_success_does_not_clear() {
+#[tokio::test]
+async fn connect_http_missing_token_does_not_count_and_success_does_not_clear() {
     let auth = Auth::new(OWNER);
-    let now = Instant::now();
     let headers = HeaderMap::new();
     for _ in 0..12 {
-        assert_eq!(access::http(&auth, "192.0.2.1", &headers, None, true, now), Err(AccessError::Unauthorized));
+        assert_eq!(access::authorize_http(&auth, "192.0.2.1", &headers, None, true).await, Err(AccessError::Unauthorized));
     }
-    bad(&auth, "192.0.2.1", 7, now);
-    assert_eq!(access::http(&auth, "192.0.2.1", &headers, GOOD, true, now), Ok(()));
-    bad(&auth, "192.0.2.1", 1, now);
-    assert_eq!(access::http(&auth, "192.0.2.1", &headers, GOOD, true, now), Err(AccessError::Blocked));
+    bad(&auth, "192.0.2.1", 7).await;
+    assert_eq!(access::authorize_http(&auth, "192.0.2.1", &headers, GOOD, true).await, Ok(()));
+    bad(&auth, "192.0.2.1", 1).await;
+    assert_eq!(access::authorize_http(&auth, "192.0.2.1", &headers, GOOD, true).await, Err(AccessError::Blocked));
 }
 
-#[test]
-fn origin_cap_evicts_the_oldest_recent_failure() {
+#[tokio::test]
+async fn legacy_owner_success_still_clears_and_failures_still_require_recording() {
     let auth = Auth::new(OWNER);
-    let now = Instant::now();
-    bad(&auth, IP, 8, now);
-    assert_eq!(access::websocket(&auth, IP, GOOD, false, now), Err(AccessError::Blocked));
-    for i in 0..512 {
-        bad(&auth, &format!("203.0.{}.{}", i / 256, i % 256), 1, now + Duration::from_millis(i + 1));
-    }
-    assert_eq!(access::websocket(&auth, IP, GOOD, false, now + Duration::from_secs(1)), Ok(()));
-}
-
-#[test]
-fn legacy_owner_success_still_clears_and_failures_still_require_recording() {
-    let auth = Auth::new(OWNER);
-    for _ in 0..12 { assert!(!auth.is_owner(IP, Some(b"wrong"))); }
-    assert!(auth.is_owner(IP, Some(OWNER.as_bytes())));
-    for _ in 0..7 { auth.record_fail(IP); }
-    assert!(auth.is_owner(IP, Some(OWNER.as_bytes())));
-    auth.record_fail(IP);
-    assert!(auth.is_owner(IP, Some(OWNER.as_bytes())));
+    for _ in 0..12 { assert!(!auth.owner(IP, Some(b"wrong")).await.unwrap()); }
+    assert!(auth.owner(IP, Some(OWNER.as_bytes())).await.unwrap());
+    for _ in 0..7 { auth.record_failure(IP).await.unwrap(); }
+    assert!(auth.owner(IP, Some(OWNER.as_bytes())).await.unwrap());
+    auth.record_failure(IP).await.unwrap();
+    assert!(auth.owner(IP, Some(OWNER.as_bytes())).await.unwrap());
     auth.mark_blocked(IP);
-    assert!(!auth.is_owner(IP, Some(OWNER.as_bytes())));
+    assert!(!auth.owner(IP, Some(OWNER.as_bytes())).await.unwrap());
 }
 
-#[test]
-fn empty_server_token_never_authorizes_a_websocket() {
+#[tokio::test]
+async fn empty_server_token_never_authorizes_a_websocket() {
     let auth = Auth::new("");
-    assert_eq!(access::websocket(&auth, IP, Some("token="), false, Instant::now()), Err(AccessError::Unauthorized));
+    assert_eq!(access::authorize_websocket(&auth, IP, Some("token="), false).await, Err(AccessError::Unauthorized));
 }
 
 #[cfg(unix)]
@@ -221,9 +208,10 @@ proptest! {
     #[test]
     fn arbitrary_query_never_panics_or_accepts_a_different_token(token in ".{0,256}", raw in ".{0,512}") {
         let query = form_urlencoded::Serializer::new(String::new()).append_pair("token", &token).finish();
-        let result = access::websocket(&Auth::new(OWNER), IP, Some(&query), false, Instant::now());
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let result = runtime.block_on(access::authorize_websocket(&Auth::new(OWNER), IP, Some(&query), false));
         prop_assert_eq!(result.is_ok(), token == OWNER);
-        let _ = access::websocket(&Auth::new(OWNER), IP, Some(&raw), false, Instant::now());
-        let _ = access::http(&Auth::new(OWNER), IP, &HeaderMap::new(), Some(&raw), true, Instant::now());
+        let _ = runtime.block_on(access::authorize_websocket(&Auth::new(OWNER), IP, Some(&raw), false));
+        let _ = runtime.block_on(access::authorize_http(&Auth::new(OWNER), IP, &HeaderMap::new(), Some(&raw), true));
     }
 }

@@ -29,8 +29,6 @@ pub(super) struct QueryTerm {
     pub(super) term: String,
     pub(super) stem: Option<String>,
     pub(super) fuzzy: Vec<String>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) identifier: bool,
     pub(super) df: usize,
     pub(super) idf: f64,
 }
@@ -170,7 +168,6 @@ pub(super) fn parse_query(raw: &str) -> ParsedQuery {
                 term,
                 stem,
                 fuzzy: Vec::new(),
-                identifier,
                 df: 0,
                 idf: 1.0,
             }
@@ -542,7 +539,7 @@ mod tests {
         let terms: Vec<&str> = parsed.terms.iter().map(|t| t.term.as_str()).collect();
         assert_eq!(terms, vec!["publicacao", "build", "pbuilder"]);
         assert!(!parsed.whole_identifier);
-        assert!(parsed.terms[2].identifier);
+        assert_eq!(parsed.terms[2].stem, None, "identificador não perde o sufixo");
         assert_eq!(parsed.terms[0].stem.as_deref(), Some("publicac"));
 
         let ident = parse_query("CONVERT_IMPLICIT");

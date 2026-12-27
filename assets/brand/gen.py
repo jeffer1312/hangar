@@ -12,8 +12,7 @@ DUAS VERSOES, de proposito:
   - 2 arcos: <= 32px. O terceiro arco empasta e vira mancha; medido reduzindo
     de verdade pra 16px, nao no olho.
 
-COR: dentro do app a marca usa `currentColor` e adota o `--accent`, que vem da
-paleta Material You do papel de parede (lib/desktopTheme.ts). O icone do
+COR: dentro do app a marca usa `currentColor` e adota a cor de destaque do tema. O icone do
 aplicativo usa a placa grafite com arcos em relevo, igual em todas as plataformas.
 """
 import math
@@ -25,8 +24,8 @@ from pathlib import Path
 AQUI = Path(__file__).resolve().parent
 CX = CY = 100.0
 
-TINTA_ESCURA = "#100e11"   # --bg-base (dark) do app.css
-TINTA_CLARA = "#f8f6f2"    # --bg-base (light)
+TINTA_ESCURA = "#100e11"   # fundo do tema escuro
+TINTA_CLARA = "#f8f6f2"    # fundo do tema claro
 BRANCO = "#FFFFFF"
 
 P3 = dict(n=3, r=76, passo=23, w=13, a=30, da=12)   # 3 arcos
@@ -116,30 +115,17 @@ def gerar_icns() -> None:
 
 
 def main() -> None:
-    # ---- fonte vetorial (o que o app importa; segue o --accent via currentColor)
+    # ---- fonte vetorial (o que o app importa; segue o destaque via currentColor)
     escrever("mark.svg", marca(P3, "currentColor"))
     escrever("mark-small.svg", marca(P2, "currentColor"))
     escrever("logo-lockup-dark.svg", lockup(BRANCO, "#F2F2F2", None))
     escrever("logo-lockup-light.svg", lockup(TINTA_ESCURA, TINTA_ESCURA, None))
 
-    # ---- favicon: o desenho de dois arcos continua legivel em 16 px
-    escrever("favicon.svg", (AQUI / "icon-small.svg").read_text())
-
-    # ---- PWA (os tamanhos que o manifest.webmanifest declara)
     png("icon.svg", "icon-512.png", 512)
-    png("icon.svg", "icon-192.png", 192)
-    png("icon.svg", "icon-180.png", 180)
-    subprocess.run(["magick", "-size", "512x512", "xc:#141617", "(",
-                    str(AQUI / "icon-512.png"), "-resize", "368x368", ")",
-                    "-gravity", "center", "-composite", "-depth", "8",
-                    str(AQUI / "icon-maskable-512.png")], check=True)
 
     # ---- empacotamento de Electron e app nativo
-    png("icon.svg", "electron-icon-512.png", 512)
     gerar_ico("icon.ico", (16, 24, 32, 48, 64, 128, 256))
     gerar_icns()
-
-    gerar_ico("favicon.ico", (16, 32, 48))
 
     # ---- X/Twitter: avatar e recortado em CIRCULO -> nada de canto, marca recuada
     escrever("_avatar.svg", marca(P3, BRANCO, fundo=TINTA_ESCURA, rx=200, escala=0.80))
@@ -152,20 +138,8 @@ def main() -> None:
     png("_gh.svg", "github-social-1280x640.png", 1280, 640)
     png("_avatar.svg", "github-avatar-460.png", 460)
 
-    # ---- site: og:image
-    escrever("_og.svg", cena("o", 1200, 630, TINTA_ESCURA, BRANCO, "#F2F2F2", 0.95))
-    png("_og.svg", "og-1200x630.png", 1200, 630)
-
-    # ---- README: lockup rasterizado nas duas tintas
-    png("logo-lockup-dark.svg", "logo-lockup-dark.png", 1000, 260)
-    png("logo-lockup-light.svg", "logo-lockup-light.png", 1000, 260)
-
     # ---- uma fonte para os icones de todos os clientes
     raiz = AQUI.parent.parent
-    for nome in ("icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"):
-        shutil.copyfile(AQUI / nome, raiz / "frontend/public/icons" / nome)
-    for nome in ("favicon.svg", "favicon.ico"):
-        shutil.copyfile(AQUI / nome, raiz / "frontend/public" / nome)
     for origem, destino in (("icon-512.png", "icon.png"), ("icon.ico", "icon.ico"),
                             ("icon.icns", "icon.icns")):
         shutil.copyfile(AQUI / origem, raiz / "shell/build" / destino)
@@ -176,7 +150,6 @@ def main() -> None:
     subprocess.run(["magick", "-size", "1024x1024", "xc:#141617",
                     str(AQUI / "_mobile-icon.png"), "-composite", "-alpha", "off", "-depth", "8",
                     str(mobile / "icon.png")], check=True)
-    shutil.copyfile(AQUI / "_mobile-icon.png", mobile / "splash-icon.png")
     png("icon-small.svg", "_mobile-favicon.png", 48)
     shutil.copyfile(AQUI / "_mobile-favicon.png", mobile / "favicon.png")
     subprocess.run(["magick", str(AQUI / "icon-512.png"), "-resize", "368x368",

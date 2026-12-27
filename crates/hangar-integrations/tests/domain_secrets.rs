@@ -365,11 +365,6 @@ fn registry_crud_supports_multiple_instances_per_preset_and_rejects_invalid_or_d
         .expect("liberar tool permanentemente");
     assert!(with_tool.allowed_tools.contains("send_email"));
 
-    let without_tool = registry
-        .remove_allowed_tool("gmail-pessoal", "send_email")
-        .expect("revogar tool liberada");
-    assert!(!without_tool.allowed_tools.contains("send_email"));
-
     // Permissões no Unix: 0o700 na pasta e 0o600 no arquivo config.json.
     #[cfg(unix)]
     {
@@ -1152,13 +1147,6 @@ fn tools_cache_tracks_monotonic_generations_and_converts_owned_summaries() {
         "escrita com geração vencida após invalidate deve ser descartada"
     );
     assert!(cache.get("integ-1").is_none());
-
-    let gen1 = cache.generation("integ-1");
-    let gen_other = cache.generation("integ-2");
-    cache.clear();
-    assert!(cache.generation("integ-1") > gen1);
-    assert!(cache.generation("integ-2") > gen_other);
-    assert!(!cache.set_if_generation("integ-2", gen_other, vec![tool.clone()]));
 
     let mut cfg = gmail_instance("integ-1", "Integ 1", "https://mcp.example.com/mcp");
     cfg.allowed_tools.insert("create_issue".to_owned());

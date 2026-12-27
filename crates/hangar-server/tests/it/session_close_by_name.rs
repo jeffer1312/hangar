@@ -15,6 +15,7 @@ use hangar_server::list::mux::Mux;
 use hangar_server::routes::AppState;
 use hangar_server::runtime::codex_terminal::{WatchConfig, Watcher};
 use hangar_server::runtime::gateway::RuntimeRegistry;
+use hangar_server::runtime::other_terminal::{OtherAfterClosed, OtherDiscovery, OtherDiscoveryState, OtherOptions, OtherTarget};
 use serde_json::{Value, json};
 
 use crate::fake::{self, Fake, OWNER};
@@ -96,10 +97,7 @@ impl Env {
     }
     pub(crate) async fn delete(&self, name: &str) -> (u16, Value) { self.delete_as(name, OWNER).await }
     pub(crate) async fn delete_as(&self, name: &str, token: &str) -> (u16, Value) {
-        let response = fake::client().delete(format!("http://{}/api/sessions/{name}", self.server)).bearer_auth(token).send().await.unwrap();
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        crate::fake::replied(fake::client().delete(format!("http://{}/api/sessions/{name}", self.server)).bearer_auth(token)).await
     }
     /// `closed-sessions.json` da conta desta prova: caminho real da conversa → nome.
     fn closed_names(&self) -> Value {
@@ -183,9 +181,7 @@ pub(crate) async fn env_built(build: impl FnOnce(RuntimeRegistry, &Path) -> Runt
     guests.store.create("Bia", &text(&root), false, true, "bia".into(), BLIND.into()).unwrap();
     let guests = Arc::new(guests);
     state.login_guests = guests.clone();
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"),
-        "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&tmux, Duration::from_secs(5)), capture_program: tmux.clone().into_os_string(),
         procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs }, FactsClient::new()));
     let share = crate::share_pair_routes::share_state(&root.join("shares").join("shares.json"), &root.join("pair"), Arc::new(std::sync::Mutex::new(1_000.0)));
@@ -284,7 +280,6 @@ async fn r5_login_guest_on_an_owner_route_is_403_from_rust() {
 /// pelo nome, nunca o 500 da descoberta.
 #[tokio::test]
 async fn delete_r1_3_dead_pi_session_is_a_success() {
-    use hangar_server::runtime::other_terminal::{OtherDiscovery, OtherOptions};
     let e = env_with(|registry| {
         let options = OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(), hangar_server::provider_models::inbox::Store::new(),
             Arc::new(hangar_server::list::procs::SystemProcs::default()), Arc::new(hangar_server::interactions::InteractionStore::default()));
@@ -626,32 +621,67 @@ async fn delete_r1_3_claude_with_dead_agent_closes_by_name() {
     assert_eq!(e.closed_names()[real.as_str()]["name"], "cc1", "{}", e.closed_names());
 }
 
+/// Pi falso `pi-a` nas pastas de `root`, já morto, no multiplexador dado. O transcript não é criado.
+fn pi_target(root: &Path, tmux: &Path) -> OtherTarget {
+    let dirs = hangar_server::list::discover_other::Dirs { home: root.join("home"), claude: root.join(".claude"), codex_home: root.join(".codex"),
+        pi_sessions: root.join(".pi/agent/sessions"), omp_config: root.join(".omp"), omp_agent: root.join(".omp/agent"), kimi_home: root.join(".kimi-code") };
+    std::fs::create_dir_all(&dirs.home).unwrap();
+    OtherTarget { key: "life-a".into(), generation: 1, name: "pi-a".into(), provider: hangar_transcript::Provider::Pi,
+        binding: hangar_server::terminal_input::TerminalBinding { name: "pi-a".into(), pane: "%1".into(), conversation: "c".into(), generation: 1,
+            created: 100, mux_argv: vec![tmux.to_string_lossy().into_owned()], windows: false, clipboard_lock_path: None },
+        pane_address: "%1".into(), dirs, cwd: root.to_string_lossy().into_owned(), pane_pid: 1, agent_pid: i64::from(exited_pid()), agent_birth: 1.0,
+        transcript: root.join("c.jsonl"), state_path: root.join("runtime/life-a.json"), lease_path: root.join("runtime/life-a.lock"),
+        projection_dir: root.join("queue"), config_dirs: vec![root.to_owned()], created: 100.0 }
+}
+
+/// Liga ao registro o Pi dado, como único achado da descoberta.
+fn bind_pi(registry: &Arc<RuntimeRegistry>, target: OtherTarget, after_closed: Option<OtherAfterClosed>) {
+    let mut options = OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(), hangar_server::provider_models::inbox::Store::new(),
+        Arc::new(hangar_server::list::procs::SystemProcs::default()), Arc::new(hangar_server::interactions::InteractionStore::default()));
+    options.after_closed = after_closed;
+    registry.bind_other(options, OtherDiscovery {
+        find: Arc::new(move |_| { let found = target.clone(); Box::pin(async move { Some(Ok(OtherDiscoveryState::Ready(found))) }) }),
+        names: Arc::new(|| Box::pin(async { Ok(vec![]) })),
+    }).unwrap();
+}
+
+/// Estado sem convites, com a conta em `root/conta` e a lista nas pastas do Pi.
+fn pi_state(root: &Path, tmux: &Path, dirs: &hangar_server::list::discover_other::Dirs) -> AppState {
+    let mut state = AppState::new(fake::config("127.0.0.1"));
+    let (home, base) = (root.join("home").to_string_lossy().into_owned(), root.join("conta").to_string_lossy().into_owned());
+    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map(
+        [("HOME".to_owned(), home.clone()), ("USERPROFILE".to_owned(), home), ("CLAUDE_CONFIG_DIR".to_owned(), base)].into()));
+    let list_dirs = parse_dirs(&json!({"home": dirs.home, "claude": dirs.claude, "codex_home": dirs.codex_home, "pi_sessions": dirs.pi_sessions,
+        "omp_config": dirs.omp_config, "omp_agent": dirs.omp_agent, "kimi_home": dirs.kimi_home}).to_string());
+    state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(tmux, Duration::from_secs(5)), capture_program: tmux.as_os_str().to_owned(),
+        procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs: list_dirs }, FactsClient::new()));
+    state.share = None;
+    state
+}
+
+/// Servidor com o Pi ligado e a limpeza do dono (`other_cleanup`), como em `routes.rs` na subida.
+async fn serve_pi(state: AppState, target: OtherTarget) -> std::net::SocketAddr {
+    let registry = crate::runtime_open::registry().await;
+    assert!(state.state.runtime.set(registry.clone()).is_ok());
+    let st = Arc::new(state);
+    bind_pi(&registry, target, Some(hangar_server::session_write::bridge::other_cleanup(Arc::downgrade(&st))));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = listener.local_addr().unwrap();
+    let router = hangar_server::routes::router(st);
+    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
+    server
+}
+
 /// Pi/omp/Kimi fechado pelo ator: o shell `term-<nome>` com a nossa marca fecha junto.
 #[tokio::test]
 async fn delete_r1_3_other_terminal_close_takes_the_marked_shell() {
-    use hangar_server::runtime::other_terminal::{OtherDiscovery, OtherDiscoveryState, OtherOptions, OtherTarget};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_owned();
     let tmux = fake_tmux(&root, "pi-a");
     std::fs::write(root.join("sessions"), "pi-a\nterm-pi-a\n").unwrap();
     std::fs::write(root.join("hidden"), "term-pi-a\n").unwrap();
-    let dirs = hangar_server::list::discover_other::Dirs { home: root.join("home"), claude: root.join(".claude"), codex_home: root.join(".codex"),
-        pi_sessions: root.join(".pi/agent/sessions"), omp_config: root.join(".omp"), omp_agent: root.join(".omp/agent"), kimi_home: root.join(".kimi-code") };
-    std::fs::create_dir_all(&dirs.home).unwrap();
-    let target = OtherTarget { key: "life-a".into(), generation: 1, name: "pi-a".into(), provider: hangar_transcript::Provider::Pi,
-        binding: hangar_server::terminal_input::TerminalBinding { name: "pi-a".into(), pane: "%1".into(), conversation: "c".into(), generation: 1,
-            created: 100, mux_argv: vec![tmux.to_string_lossy().into_owned()], windows: false, clipboard_lock_path: None },
-        pane_address: "%1".into(), dirs, cwd: root.to_string_lossy().into_owned(), pane_pid: 1, agent_pid: i64::from(exited_pid()), agent_birth: 1.0,
-        transcript: root.join("c.jsonl"), state_path: root.join("runtime/life-a.json"), lease_path: root.join("runtime/life-a.lock"),
-        projection_dir: root.join("queue"), config_dirs: vec![root.clone()], created: 100.0 };
-    let options = OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(), hangar_server::provider_models::inbox::Store::new(),
-        Arc::new(hangar_server::list::procs::SystemProcs::default()), Arc::new(hangar_server::interactions::InteractionStore::default()));
     let registry = crate::runtime_open::registry().await;
-    let found = target.clone();
-    registry.bind_other(options, OtherDiscovery {
-        find: Arc::new(move |_| { let found = found.clone(); Box::pin(async move { Some(Ok(OtherDiscoveryState::Ready(found))) }) }),
-        names: Arc::new(|| Box::pin(async { Ok(vec![]) })),
-    }).unwrap();
+    bind_pi(&registry, pi_target(&root, &tmux), None);
     let closed = registry.close_other("pi-a").await.expect("Pi daqui");
     assert!(closed.is_ok(), "{:?}", closed.err().map(|e| e.code));
     let left = std::fs::read_to_string(root.join("sessions")).unwrap();
@@ -662,57 +692,6 @@ async fn delete_r1_3_other_terminal_close_takes_the_marked_shell() {
     let closed = registry.close_other("pi-a").await.expect("Pi daqui");
     assert!(closed.is_ok(), "{:?}", closed.err().map(|e| e.code));
     assert_eq!(std::fs::read_to_string(root.join("sessions")).unwrap(), "term-pi-a\n");
-}
-
-/// Achado 3 da revisão e decisão 4: o fechamento do Pi/omp/Kimi passa pela limpeza ligada ao ator
-/// (`other_cleanup`, a mesma de `routes.rs` na subida): o `then` sai e o nome fechado vai à pasta que o
-/// Arquivo lê (`claude_base`, decisão do usuário), não à `dirs.claude` da lista.
-#[tokio::test]
-async fn delete_r1_other_terminal_close_runs_the_owner_cleanups() {
-    use hangar_server::runtime::other_terminal::{OtherDiscovery, OtherDiscoveryState, OtherOptions, OtherTarget};
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let tmux = fake_tmux(&root, "pi-a");
-    std::fs::write(root.join("sessions"), "pi-a\n").unwrap();
-    let dirs = hangar_server::list::discover_other::Dirs { home: root.join("home"), claude: root.join(".claude"), codex_home: root.join(".codex"),
-        pi_sessions: root.join(".pi/agent/sessions"), omp_config: root.join(".omp"), omp_agent: root.join(".omp/agent"), kimi_home: root.join(".kimi-code") };
-    std::fs::create_dir_all(&dirs.home).unwrap();
-    let transcript = root.join("c.jsonl");
-    std::fs::write(&transcript, "").unwrap();
-    let chain = root.join(".claude/.hangar-chain/pi-a.json");
-    std::fs::create_dir_all(chain.parent().unwrap()).unwrap();
-    std::fs::write(&chain, r#"{"target":"outra","text":"oi"}"#).unwrap();
-    let target = OtherTarget { key: "life-a".into(), generation: 1, name: "pi-a".into(), provider: hangar_transcript::Provider::Pi,
-        binding: hangar_server::terminal_input::TerminalBinding { name: "pi-a".into(), pane: "%1".into(), conversation: "c".into(), generation: 1,
-            created: 100, mux_argv: vec![tmux.to_string_lossy().into_owned()], windows: false, clipboard_lock_path: None },
-        pane_address: "%1".into(), dirs: dirs.clone(), cwd: root.to_string_lossy().into_owned(), pane_pid: 1, agent_pid: i64::from(exited_pid()), agent_birth: 1.0,
-        transcript: transcript.clone(), state_path: root.join("runtime/life-a.json"), lease_path: root.join("runtime/life-a.lock"),
-        projection_dir: root.join("queue"), config_dirs: vec![root.clone()], created: 100.0 };
-    let mut state = AppState::new(fake::config("127.0.0.1"));
-    let (home, base) = (root.join("home").to_string_lossy().into_owned(), root.join("conta").to_string_lossy().into_owned());
-    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map(
-        [("HOME".to_owned(), home.clone()), ("USERPROFILE".to_owned(), home), ("CLAUDE_CONFIG_DIR".to_owned(), base)].into()));
-    let list_dirs = parse_dirs(&json!({"home": dirs.home, "claude": dirs.claude, "codex_home": dirs.codex_home, "pi_sessions": dirs.pi_sessions,
-        "omp_config": dirs.omp_config, "omp_agent": dirs.omp_agent, "kimi_home": dirs.kimi_home}).to_string());
-    state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&tmux, Duration::from_secs(5)), capture_program: tmux.clone().into_os_string(),
-        procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs: list_dirs }, FactsClient::new()));
-    let registry = crate::runtime_open::registry().await;
-    assert!(state.state.runtime.set(registry.clone()).is_ok());
-    let st = Arc::new(state);
-    let mut options = OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(), hangar_server::provider_models::inbox::Store::new(),
-        Arc::new(hangar_server::list::procs::SystemProcs::default()), Arc::new(hangar_server::interactions::InteractionStore::default()));
-    options.after_closed = Some(hangar_server::session_write::bridge::other_cleanup(Arc::downgrade(&st)));
-    let found = target.clone();
-    registry.bind_other(options, OtherDiscovery {
-        find: Arc::new(move |_| { let found = found.clone(); Box::pin(async move { Some(Ok(OtherDiscoveryState::Ready(found))) }) }),
-        names: Arc::new(|| Box::pin(async { Ok(vec![]) })),
-    }).unwrap();
-    let closed = registry.close_other("pi-a").await.expect("Pi daqui").map_err(|e| e.code);
-    assert_eq!(closed.as_ref().map(|v| v["warnings"].clone()), Ok(json!([])), "{closed:?}");
-    assert!(!chain.exists(), "o then da vida encerrada saiu");
-    let names: Value = serde_json::from_slice(&std::fs::read(root.join("conta/closed-sessions.json")).unwrap()).unwrap();
-    assert_eq!(names[&*transcript.to_string_lossy()]["name"], "pi-a", "{names}");
-    assert!(!root.join(".claude/closed-sessions.json").exists(), "nunca na pasta da lista");
 }
 
 /// R1-01: o convidado sem `sees_owner` fecha a sessão que ele criou (200); a de outro convidado leva o 403
@@ -735,63 +714,34 @@ async fn delete_r1_01_a_guest_closes_its_own_session_and_never_another_guests() 
 }
 
 /// R1-02 e decisão 4: o convidado com conta fecha o Pi vivo pela rota `DELETE`; a limpeza do ator
-/// (`other_cleanup`) roda: o `then` sai, o nome fechado vai à pasta que o Arquivo lê (`claude_base`), e
-/// o Python não recebe nada.
+/// (`other_cleanup`) roda sem aviso: o `then` sai, o nome fechado vai à pasta que o Arquivo lê (`claude_base`),
+/// não à `dirs.claude` da lista, e o Python não recebe nada.
 #[tokio::test]
 async fn delete_r1_02_a_guest_closes_a_live_pi_through_the_route_with_the_owner_cleanups() {
-    use hangar_server::runtime::other_terminal::{OtherDiscovery, OtherDiscoveryState, OtherOptions, OtherTarget};
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let tmux = fake_tmux(&root, "pi-a");
     std::fs::write(root.join("sessions"), "pi-a\n").unwrap();
-    let dirs = hangar_server::list::discover_other::Dirs { home: root.join("home"), claude: root.join(".claude"), codex_home: root.join(".codex"),
-        pi_sessions: root.join(".pi/agent/sessions"), omp_config: root.join(".omp"), omp_agent: root.join(".omp/agent"), kimi_home: root.join(".kimi-code") };
-    std::fs::create_dir_all(&dirs.home).unwrap();
-    let transcript = root.join("c.jsonl");
+    let target = pi_target(&root, &tmux);
+    let transcript = target.transcript.clone();
     std::fs::write(&transcript, "").unwrap();
     let chain = root.join(".claude/.hangar-chain/pi-a.json");
     std::fs::create_dir_all(chain.parent().unwrap()).unwrap();
     std::fs::write(&chain, r#"{"target":"outra","text":"oi"}"#).unwrap();
-    let target = OtherTarget { key: "life-a".into(), generation: 1, name: "pi-a".into(), provider: hangar_transcript::Provider::Pi,
-        binding: hangar_server::terminal_input::TerminalBinding { name: "pi-a".into(), pane: "%1".into(), conversation: "c".into(), generation: 1,
-            created: 100, mux_argv: vec![tmux.to_string_lossy().into_owned()], windows: false, clipboard_lock_path: None },
-        pane_address: "%1".into(), dirs: dirs.clone(), cwd: root.to_string_lossy().into_owned(), pane_pid: 1, agent_pid: i64::from(exited_pid()), agent_birth: 1.0,
-        transcript: transcript.clone(), state_path: root.join("runtime/life-a.json"), lease_path: root.join("runtime/life-a.lock"),
-        projection_dir: root.join("queue"), config_dirs: vec![root.clone()], created: 100.0 };
-    let mut state = AppState::new(fake::config("127.0.0.1"));
-    let (home, base) = (root.join("home").to_string_lossy().into_owned(), root.join("conta").to_string_lossy().into_owned());
-    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map(
-        [("HOME".to_owned(), home.clone()), ("USERPROFILE".to_owned(), home), ("CLAUDE_CONFIG_DIR".to_owned(), base)].into()));
-    let list_dirs = parse_dirs(&json!({"home": dirs.home, "claude": dirs.claude, "codex_home": dirs.codex_home, "pi_sessions": dirs.pi_sessions,
-        "omp_config": dirs.omp_config, "omp_agent": dirs.omp_agent, "kimi_home": dirs.kimi_home}).to_string());
-    state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&tmux, Duration::from_secs(5)), capture_program: tmux.clone().into_os_string(),
-        procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs: list_dirs }, FactsClient::new()));
-    state.share = None;
+    let mut state = pi_state(&root, &tmux, &target.dirs);
     let token = login_guest(&mut state, &root);
     guest_owns(&root, "pi-a");
-    let registry = crate::runtime_open::registry().await;
-    assert!(state.state.runtime.set(registry.clone()).is_ok());
-    let st = Arc::new(state);
-    let mut options = OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(), hangar_server::provider_models::inbox::Store::new(),
-        Arc::new(hangar_server::list::procs::SystemProcs::default()), Arc::new(hangar_server::interactions::InteractionStore::default()));
-    options.after_closed = Some(hangar_server::session_write::bridge::other_cleanup(Arc::downgrade(&st)));
-    let found = target.clone();
-    registry.bind_other(options, OtherDiscovery {
-        find: Arc::new(move |_| { let found = found.clone(); Box::pin(async move { Some(Ok(OtherDiscoveryState::Ready(found))) }) }),
-        names: Arc::new(|| Box::pin(async { Ok(vec![]) })),
-    }).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server = listener.local_addr().unwrap();
-    let router = hangar_server::routes::router(st.clone());
-    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
+    let server = serve_pi(state, target).await;
     let response = fake::client().delete(format!("http://{server}/api/sessions/pi-a")).bearer_auth(token).send().await.unwrap();
     let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    assert_eq!(status, 200, "{text}");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["warnings"], json!([]), "{body}");
     assert_eq!(std::fs::read_to_string(root.join("sessions")).unwrap(), "", "o pane fechou");
     assert!(!chain.exists(), "o then da vida encerrada saiu");
     let names: Value = serde_json::from_slice(&std::fs::read(root.join("conta/closed-sessions.json")).unwrap()).unwrap();
     assert_eq!(names[&*transcript.to_string_lossy()]["name"], "pi-a", "{names}");
+    assert!(!root.join(".claude/closed-sessions.json").exists(), "nunca na pasta da lista");
 }
 
 /// O dono fecha um pai Pi com a filha ligada `fantasma` (nenhuma sessão com esse nome): a filha que não
@@ -799,53 +749,21 @@ async fn delete_r1_02_a_guest_closes_a_live_pi_through_the_route_with_the_owner_
 #[tokio::test]
 async fn closing_a_pi_parent_reports_the_child_that_did_not_stop_in_the_warning() {
     use hangar_server::groups::{orq::OrqVault, service::GroupService, store::PairDir};
-    use hangar_server::runtime::other_terminal::{OtherDiscovery, OtherDiscoveryState, OtherOptions, OtherTarget};
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let tmux = fake_tmux(&root, "pi-a");
     std::fs::write(root.join("sessions"), "pi-a\n").unwrap();
-    let dirs = hangar_server::list::discover_other::Dirs { home: root.join("home"), claude: root.join(".claude"), codex_home: root.join(".codex"),
-        pi_sessions: root.join(".pi/agent/sessions"), omp_config: root.join(".omp"), omp_agent: root.join(".omp/agent"), kimi_home: root.join(".kimi-code") };
-    std::fs::create_dir_all(&dirs.home).unwrap();
-    let transcript = root.join("c.jsonl");
-    std::fs::write(&transcript, "").unwrap();
-    let target = OtherTarget { key: "life-a".into(), generation: 1, name: "pi-a".into(), provider: hangar_transcript::Provider::Pi,
-        binding: hangar_server::terminal_input::TerminalBinding { name: "pi-a".into(), pane: "%1".into(), conversation: "c".into(), generation: 1,
-            created: 100, mux_argv: vec![tmux.to_string_lossy().into_owned()], windows: false, clipboard_lock_path: None },
-        pane_address: "%1".into(), dirs: dirs.clone(), cwd: root.to_string_lossy().into_owned(), pane_pid: 1, agent_pid: i64::from(exited_pid()), agent_birth: 1.0,
-        transcript: transcript.clone(), state_path: root.join("runtime/life-a.json"), lease_path: root.join("runtime/life-a.lock"),
-        projection_dir: root.join("queue"), config_dirs: vec![root.clone()], created: 100.0 };
+    let target = pi_target(&root, &tmux);
+    std::fs::write(&target.transcript, "").unwrap();
     let pair = root.join("pair");
     std::fs::create_dir_all(&pair).unwrap();
     let harness = json!({"pi-a": "pi", "fantasma": "claude"});
     std::fs::write(pair.join("pi-a.json"), json!({"peers": ["fantasma"], "task": "", "gid": "g1", "harness": harness}).to_string()).unwrap();
     std::fs::write(pair.join("fantasma.json"), json!({"peers": ["pi-a"], "task": "", "gid": "g1", "harness": harness, "linked_by": "pi-a"}).to_string()).unwrap();
-    let mut state = AppState::new(fake::config("127.0.0.1"));
-    let (home, base) = (root.join("home").to_string_lossy().into_owned(), root.join("conta").to_string_lossy().into_owned());
-    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map(
-        [("HOME".to_owned(), home.clone()), ("USERPROFILE".to_owned(), home), ("CLAUDE_CONFIG_DIR".to_owned(), base)].into()));
-    let list_dirs = parse_dirs(&json!({"home": dirs.home, "claude": dirs.claude, "codex_home": dirs.codex_home, "pi_sessions": dirs.pi_sessions,
-        "omp_config": dirs.omp_config, "omp_agent": dirs.omp_agent, "kimi_home": dirs.kimi_home}).to_string());
-    state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&tmux, Duration::from_secs(5)), capture_program: tmux.clone().into_os_string(),
-        procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs: list_dirs }, FactsClient::new()));
-    state.share = None;
+    let mut state = pi_state(&root, &tmux, &target.dirs);
     state.hangar_dir = root.join(".hangar");
     state.groups = Some(Arc::new(GroupService::new(PairDir::new(pair, root.join("arquivo")), Arc::new(OrqVault::from_state(&state)), "casa".into())));
-    let registry = crate::runtime_open::registry().await;
-    assert!(state.state.runtime.set(registry.clone()).is_ok());
-    let st = Arc::new(state);
-    let mut options = OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(), hangar_server::provider_models::inbox::Store::new(),
-        Arc::new(hangar_server::list::procs::SystemProcs::default()), Arc::new(hangar_server::interactions::InteractionStore::default()));
-    options.after_closed = Some(hangar_server::session_write::bridge::other_cleanup(Arc::downgrade(&st)));
-    let found = target.clone();
-    registry.bind_other(options, OtherDiscovery {
-        find: Arc::new(move |_| { let found = found.clone(); Box::pin(async move { Some(Ok(OtherDiscoveryState::Ready(found))) }) }),
-        names: Arc::new(|| Box::pin(async { Ok(vec![]) })),
-    }).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server = listener.local_addr().unwrap();
-    let router = hangar_server::routes::router(st.clone());
-    tokio::spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
+    let server = serve_pi(state, target).await;
     let response = fake::client().delete(format!("http://{server}/api/sessions/pi-a")).bearer_auth(OWNER).send().await.unwrap();
     let status = response.status().as_u16();
     let body: Value = response.json().await.unwrap();

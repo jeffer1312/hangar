@@ -50,7 +50,7 @@ grep -qx "linux: rust_rapido" <<< "$saida" || { echo "FALHOU roteiro copiado soz
 rm -rf "$alone"
 
 # Rust no rápido: confere o workspace; testes dos crates mudados e de quem depende deles, menos o
-# hangar-server. A conta de quem depende é a do scripts/gate-areas.py, sobre o workspace real.
+# hangar-server e o hangar-runtime. A conta de quem depende é a do scripts/gate-areas.py, sobre o workspace real.
 quick_rust() {   # $1 = arquivos mudados, $2 = chamadas esperadas do cargo
     (
         d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
@@ -65,17 +65,24 @@ quick_rust() {   # $1 = arquivos mudados, $2 = chamadas esperadas do cargo
         [[ "$(cat "$d/cargo.log" 2>/dev/null)" == "$2" ]] || { echo "FALHOU rust rápido de \"$1\": $(tr '\n' '|' < "$d/cargo.log")"; exit 1; }
     ) || falhou=1
 }
+# Os `-p` do arquivo mudado: o crate dele e quem depende dele, sem os dois que ficam no CI.
+packages_of() {   # $1 = arquivo mudado
+    python3 -I "$(dirname "$V")/gate-areas.py" --rust-packages <<< "$1" | grep -vx -e hangar-server -e hangar-runtime | sed 's/^/-p /' | paste -sd' '
+}
 # As bibliotecas em modo de teste antes do resto: as duas conferências do hangar-server em fila.
 check_calls=$'check --locked --workspace --lib --profile test\ncheck --locked --workspace --all-targets'
 quick_rust "crates/hangar-server/src/main.rs" "$check_calls"
-# hangar-port-stop: os testes dele, e o hangar-server, que depende dele, fica de fora.
-quick_rust "crates/hangar-port-stop/src/lib.rs" "$check_calls"$'\ntest --locked --no-fail-fast -p hangar-port-stop'
+# hangar-port-stop: os testes dele; o hangar-server, que depende dele, fica de fora.
+dependents="$(packages_of crates/hangar-port-stop/src/lib.rs)"
+[[ " $dependents " == *" -p hangar-port-stop "* ]] || { echo "FALHOU: o próprio crate mudado ficou fora: $dependents"; falhou=1; }
+quick_rust "crates/hangar-port-stop/src/lib.rs" "$check_calls"$'\n'"test --locked --no-fail-fast $dependents"
 quick_rust $'crates/hangar-server/src/main.rs\ncrates/hangar-port-preview/src/lib.rs' \
     "$check_calls"$'\ntest --locked --no-fail-fast -p hangar-port-preview'
-# Fora de qualquer crate: todos, menos o hangar-server.
-todos="$(python3 -I "$(dirname "$V")/gate-areas.py" --rust-packages <<< crates/Cargo.lock | grep -vx hangar-server | sed 's/^/-p /' | tr '\n' ' ')"
-quick_rust "crates/Cargo.lock" "$check_calls"$'\n'"test --locked --no-fail-fast ${todos% }"
-quick_rust "frontend/src/b.ts" ""
+quick_rust "crates/hangar-runtime/src/lib.rs" "$check_calls"
+# Fora de qualquer crate: todos, menos o hangar-server e o hangar-runtime.
+todos="$(packages_of crates/Cargo.lock)"
+quick_rust "crates/Cargo.lock" "$check_calls"$'\n'"test --locked --no-fail-fast $todos"
+quick_rust "packages/core/README.md" ""
 caso() {   # $1 = arquivos (um por linha), $2 = linux esperado, $3 = windows esperado
     local saida lin win
     saida="$(printf '%s\n' "$1" | "$V" --classificar)"
@@ -92,9 +99,8 @@ caso "crates/hangar-server/src/main.rs" "rust" "rust"
 caso "crates/hangar-api/src/lib.rs" "rust nativo" "rust"
 caso "scripts/omp/claude-bridge.ts" "omp" ""
 caso "crates/hangar-cano/tests/contract.rs" "rust" "rust"
-caso "frontend/src/App.svelte" "front" ""
-caso "packages/core/src/api.ts" "front" ""
-caso "messages/pt.json" "front nativo" ""
+caso "packages/core/src/api.ts" "core" ""
+caso "messages/pt.json" "core nativo" ""
 caso "mobile/src/App.tsx" "mobile" ""
 caso "desktop-native/src/main.rs" "nativo" ""
 caso "install.ps1" "" "runtime"
@@ -103,7 +109,6 @@ caso "scripts/shell/pi.ps1" "shell" "runtime wrappers"
 caso "scripts/test-windows-wrappers.ps1" "" "runtime wrappers"
 caso "scripts/hooks/pre-push" "shell" ""
 caso "scripts/memory-scope" "shell" ""
-caso "scripts/configure-statusline.cjs" "statusline" "statusline"
 caso ".github/workflows/server.yml" "" ""
 caso "docs/migracao-rust/pedidos/x.md" "" ""
 caso "docs/decisoes/instalacao.md" "" ""
@@ -126,9 +131,8 @@ rapido "crates/hangar-api/src/lib.rs" "rust_rapido nativo" ""
 rapido "scripts/omp/claude-bridge.ts" "omp" ""
 rapido "skills/orquestrar/scripts/orq" "rust_rapido" ""
 rapido "crates/hangar-core/src/fs.rs" "rust_rapido" "runtime"
-rapido "frontend/src/App.svelte" "front_rapido" ""
-rapido "packages/core/src/api.ts" "front_rapido" ""
-rapido "messages/pt.json" "front_rapido nativo" ""
+rapido "packages/core/src/api.ts" "core_rapido" ""
+rapido "messages/pt.json" "core_rapido nativo" ""
 rapido "mobile/src/App.tsx" "mobile_rapido" ""
 rapido "desktop-native/src/main.rs" "nativo" ""
 rapido "install.ps1" "" "runtime"
@@ -137,15 +141,14 @@ rapido "scripts/shell/pi.ps1" "shell" "runtime wrappers"
 rapido "scripts/windows-wrappers.ps1" "" "runtime wrappers"
 rapido "scripts/memory-scope" "shell" ""
 rapido "scripts/test_memory_scope.py" "shell" ""
-rapido "scripts/configure-statusline.cjs" "statusline" "statusline"
 rapido "docs/decisoes/instalacao.md" "" ""
-rapido $'crates/hangar-server/src/a.rs\nfrontend/src/b.ts\ndocs/x.md' "rust_rapido front_rapido" ""
+rapido $'crates/hangar-server/src/a.rs\npackages/core/src/b.ts\ndocs/x.md' "rust_rapido core_rapido" ""
 
 # O passo completo já gravado cobre o rápido da mesma área; o rápido não cobre o completo.
 reg="$(mktemp)"
 printf 'passos=rust nativo\n' > "$reg"
-falta="$("$V" --faltando "$reg" rust_rapido front_rapido)"
-[[ "$falta" == "front_rapido" ]] || { echo "FALHOU completo não cobriu o rápido: \"$falta\""; falhou=1; }
+falta="$("$V" --faltando "$reg" rust_rapido core_rapido)"
+[[ "$falta" == "core_rapido" ]] || { echo "FALHOU completo não cobriu o rápido: \"$falta\""; falhou=1; }
 printf 'passos=rust_rapido\n' > "$reg"
 falta="$("$V" --faltando "$reg" rust)"
 [[ "$falta" == "rust" ]] || { echo "FALHOU rápido cobriu o completo: \"$falta\""; falhou=1; }

@@ -1,4 +1,6 @@
 //! S01: esperado dos asserts originais de test_project_shortcuts.py e capturas S01.
+#[cfg(unix)]
+use crate::run_in_clean_process as isolated;
 use crate::{fake::{OWNER, client}, workspace_fixture};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -210,20 +212,6 @@ exit 1
     async fn run(&self, name:&str, operation:&str, body:Value) -> reqwest::Response {
         client().post(format!("http://{}/api/sessions/fixture-{name}/{operation}",self.addr)).bearer_auth(OWNER).json(&body).send().await.unwrap()
     }
-}
-
-#[cfg(unix)]
-fn isolated(test:&str) -> bool {
-    if std::env::var("S01_EXECUTION_CHILD").as_deref()==Ok(test) { return false; }
-    let dir=tempfile::tempdir().unwrap();
-    let mut command=std::process::Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact",test,"--nocapture"]).env_clear().env("S01_EXECUTION_CHILD",test)
-        .env("HOME",dir.path()).env("USERPROFILE",dir.path()).env("TMPDIR",dir.path())
-        .env("PATH","/usr/bin:/bin").env("GIT_CONFIG_GLOBAL","/dev/null").env("GIT_CONFIG_NOSYSTEM","1");
-    if let Some(value)=std::env::var_os("LD_LIBRARY_PATH") { command.env("LD_LIBRARY_PATH",value); }
-    let output=command.output().unwrap();
-    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
-    true
 }
 
 #[cfg(unix)]
@@ -949,7 +937,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
     let hold = execution.scene.home.join("hold");
     fifo(&hold);
     let command = "/bin/cat \"$HOME/hold\"".to_owned();
-    assert!(command.len() < 80);
 
     let first = value(execution.run("main", "shortcut-shell",
         json!({"command":command,"label":"Primeiro","key":"owned:proof","ask":true})).await, 202).await;
@@ -964,7 +951,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
     assert_ne!(first_id, code_id);
     assert_ne!(global_id, code_id);
 
-    let mut observed = serde_json::Map::new();
     for (path, id, label, key, ask) in [
         ("/api/sessions/fixture-main/shortcut-terminals", first_id, "Primeiro", "owned:proof", true),
         ("/api/hangar-terminals", global_id, command.as_str(), "global:proof", false),
@@ -985,7 +971,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
             assert_eq!(row["owner"], "");
             assert_eq!(row["origin"], "fixture-main");
         }
-        observed.insert(path.into(), body);
     }
     let other = value(client().get(format!("http://{upstream}/api/sessions/fixture-wt/shortcut-terminals"))
         .bearer_auth(OWNER).send().await.unwrap(), 200).await;
@@ -1046,8 +1031,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
         .bearer_auth(OWNER).send().await.unwrap(), 404).await;
 
     fifo(&home.join("question-hold"));
-    let prompt = "Destino SSH da VM (usuario@host ou alias do ~/.ssh/config) [Administrator@delphi-02]: ";
-    assert!(prompt.len() > 80);
     let ask_script = r#"printf 'preparando\n'
 read -r -p 'Pasta do PSS na VM [C:\PSS]: ' answer
 printf '%s' "$answer" > "$HOME/answer-default.txt"
@@ -1182,7 +1165,6 @@ wait"#;
         .bearer_auth(OWNER).send().await.unwrap(), 200).await;
     assert_eq!(value(client().get(format!("http://{upstream}/api/hangar-terminals"))
         .bearer_auth(OWNER).send().await.unwrap(), 200).await, json!({"terminals":[]}));
-    println!("{}", json!({"rust_created":[first,global,code],"rust_get":observed,"other_owner":other}));
 }
 
 #[cfg(unix)]

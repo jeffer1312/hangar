@@ -148,7 +148,7 @@ async fn codex_terminal_answers_and_refuses_in_rust() {
     registry.bind_watcher(watcher.clone());
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
-    let (_, server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     for route in ["answer", "select"] {
         let missing = if route == "answer" { json!({"answers": [option()]}) } else { json!({"option": 1}) };
         assert_eq!(code(server, "cx-proof", route, &missing.to_string()).await, (409, json!(MISSING)), "{route}");
@@ -178,11 +178,8 @@ async fn owner_with_mux(registry: Arc<RuntimeRegistry>, home: &std::path::Path) 
     // Nenhuma sessão no multiplexador: o `has-session` diz que ela não existe.
     crate::write_executable(&mux, "#!/bin/sh\n[ \"$1\" = has-session ] && { echo \"can't find session: x\" >&2; exit 1; }\nexit 0\n".to_owned());
     let mut state = hangar_server::routes::AppState::new(fake::config("127.0.0.1"));
-    let text = home.to_string_lossy().into_owned();
-    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map(
-        [("HOME".to_owned(), text.clone()), ("USERPROFILE".to_owned(), text)].into()));
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"), "pi_sessions": home.join(".pi/agent/sessions"),
-        "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::for_home(home));
+    let dirs = parse_dirs(&crate::fake::dirs_json(home));
     assert!(dirs.is_some());
     state.list = Arc::new(ListBridge::new(ListEnv { mux: hangar_server::list::mux::Mux::with_program(&mux, Duration::from_secs(5)),
         capture_program: mux.clone().into_os_string(), procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs },

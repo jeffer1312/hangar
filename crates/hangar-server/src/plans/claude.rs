@@ -2,10 +2,12 @@
 //! da sessão: o painel de prévia do plano. Porte de `plano_claude.py`.
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::cell::LazyCell;
 
+use hangar_workspace::backward::Backward;
 use serde_json::{Map, Value};
 
 static SLUG: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[a-z0-9][a-z0-9-]{0,119}$").unwrap());
@@ -23,10 +25,57 @@ pub struct NativePlan {
 
 type Candidate = (PathBuf, Option<String>);
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes da conversa lidos nesta thread.
+    static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// O último evento da conversa principal antes de `end` que `pick` aceita: onde a linha começa e o que ele devolveu.
+/// Só a linha com `mark` é interpretada.
+fn last_event<T>(file: &File, end: u64, mark: &[u8], pick: impl Fn(&Map<String, Value>) -> Option<T>) -> std::io::Result<Option<(u64, T)>> {
+    let mut lines = Backward::new(file, end);
+    let (mut at, mut found) = (end, None);
+    while at > 0 && found.is_none() {
+        let (start, from) = lines.line_before(at, 0)?;
+        at = start;
+        let line = &lines.buffer[from..];
+        if memchr::memmem::find(line, mark).is_some()
+            && let Ok(Value::Object(event)) = serde_json::from_slice::<Value>(line)
+            && event.get("isSidechain") != Some(&Value::Bool(true))
+        {
+            found = pick(&event).map(|value| (start, value));
+        }
+    }
+    #[cfg(test)]
+    READ.with(|total| total.set(total.get() + lines.read));
+    Ok(found)
+}
+
+fn content(event: &Map<String, Value>) -> Option<&Value> {
+    event.get("message").and_then(|m| m.get("content"))
+}
+
+fn is_prompt(event: &Map<String, Value>) -> bool {
+    str_field(event, "type") == Some("user") && human_prompt(content(event))
+}
+
+fn slug(event: &Map<String, Value>) -> Option<String> {
+    str_field(event, "slug").filter(|s| SLUG.is_match(s)).map(str::to_owned)
+}
+
 /// A proposta ainda sem resposta, ou `None`. Escrita confirmada traz o caminho exato e vence o slug.
 pub fn discover(transcript: &Path, cwd: &Path) -> Option<NativePlan> {
     let root = plans_root(transcript, cwd);
-    let file = File::open(transcript).ok()?;
+    let mut file = File::open(transcript).ok()?;
+    // O pedido do usuário encerra as propostas anteriores: de antes do último só vale o slug, e só para a que não traz o seu.
+    let end = file.metadata().ok()?.len();
+    let start = last_event(&file, end, b"\"user\"", |event| is_prompt(event).then_some(())).ok()?.map_or(0, |(at, ())| at);
+    let earlier_slug = LazyCell::new(|| {
+        let file = File::open(transcript).ok()?;
+        last_event(&file, start, b"\"slug\"", slug).ok()?.map(|(_, slug)| slug)
+    });
+    file.seek(SeekFrom::Start(start)).ok()?;
     let mut candidates: HashMap<String, Candidate> = HashMap::new();
     let mut exits: HashMap<String, (String, Option<String>)> = HashMap::new();
     let mut last: Option<Candidate> = None;
@@ -35,24 +84,15 @@ pub fn discover(transcript: &Path, cwd: &Path) -> Option<NativePlan> {
     let mut awaiting: Option<Candidate> = None;
     let mut approved = false;
 
-    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+    for line in BufReader::new(file.take(end - start)).split(b'\n').map_while(Result::ok) {
+        #[cfg(test)]
+        READ.with(|total| total.set(total.get() + line.len() as u64));
         let Ok(Value::Object(event)) = serde_json::from_slice::<Value>(&line) else { continue };
         if event.get("isSidechain") == Some(&Value::Bool(true)) {
             continue;
         }
-        if let Some(slug) = event.get("slug").and_then(Value::as_str).filter(|s| SLUG.is_match(s)) {
-            last_slug = Some(slug.to_owned());
-        }
-        let content = event.get("message").and_then(|m| m.get("content"));
-        if str_field(&event, "type") == Some("user") && human_prompt(content) {
-            awaiting = None;
-            last = None;
-            confirmed_slug = None;
-            candidates.clear();
-            exits.clear();
-            approved = false;
-        }
-        let Some(blocks) = content.and_then(Value::as_array) else { continue };
+        last_slug = slug(&event).or(last_slug);
+        let Some(blocks) = content(&event).and_then(Value::as_array) else { continue };
         if str_field(&event, "type") == Some("assistant") && let Some(waiting) = &awaiting {
             if let Some(reply) = block_id(&event, Kind::Text) {
                 last = Some((waiting.0.clone(), Some(reply)));
@@ -68,6 +108,9 @@ pub fn discover(transcript: &Path, cwd: &Path) -> Option<NativePlan> {
                     }
                     if approved {
                         continue;
+                    }
+                    if str_field(block, "name") == Some("ExitPlanMode") && last_slug.is_none() {
+                        last_slug.clone_from(&earlier_slug);
                     }
                     if str_field(block, "name") == Some("ExitPlanMode") && let Some(id) = id
                         && (last_slug.is_some() || last.is_some())
@@ -395,6 +438,28 @@ mod tests {
             human("u1", "crie o plano"), assistant("a-write", write("write-1", &plan), None),
             result_of("r1", "write-1"), human("u2", "outra pergunta")]);
         assert_eq!(discover(&t, &tmp), None, "escrita sem texto não volta depois de outro prompt");
+    }
+
+    #[test]
+    fn only_the_last_turn_is_read_unless_the_proposal_needs_an_earlier_slug() {
+        let (_d, tmp) = root();
+        let config = tmp.join("conta");
+        let mut slugged = assistant("a0", text("resposta"), Some("plano-antigo"));
+        slugged["message"]["content"][0]["text"] = json!("x".repeat(3 << 20));
+        let before = |slug_line: Value| vec![human("u1", "primeiro"), slug_line, human("u2", "crie o plano")];
+        let read = |t: &Path| {
+            READ.with(|total| total.set(0));
+            let found = discover(t, &tmp);
+            (found, READ.with(std::cell::Cell::get))
+        };
+        let own = [before(slugged.clone()), vec![assistant("a-exit", exit("exit"), Some("plano-novo"))]].concat();
+        let (found, bytes) = read(&transcript(&config, "s1", &own));
+        assert_eq!(found.unwrap().name, "plano-novo");
+        assert!(bytes < 1 << 20, "leu {bytes}");
+        let borrowed = [before(slugged), vec![assistant("a-exit", exit("exit"), None)]].concat();
+        let (found, bytes) = read(&transcript(&config, "s2", &borrowed));
+        assert_eq!(found.unwrap().name, "plano-antigo");
+        assert!(bytes > 3 << 20, "leu {bytes}");
     }
 
     #[test]

@@ -108,6 +108,7 @@ rm -f "$tmp/log"
 
 # Jobs e teto saem da memória livre: um job por 9 GB além de 2 GB de folga, entre 1 e o número de
 # núcleos; teto = livre - folga, no mínimo 4 GB.
+extra=()
 roda_com() {   # $1 = MemAvailable em GiB; o resto vai como ambiente. Deixa args, escopo e erro em $tmp.
     local livre="$1"; shift
     printf 'MemAvailable: %d kB\n' $((livre * 1024 * 1024)) > "$tmp/meminfo"
@@ -115,7 +116,7 @@ roda_com() {   # $1 = MemAvailable em GiB; o resto vai como ambiente. Deixa args
     (cd "$repo" && env -u CARGO_BUILD_JOBS -u HANGAR_BUILD_GB_POR_JOB "$@" PATH="$tmp/bin:$PATH" \
         FAKE_TARGET="$comum" FAKE_CONTEUDO=v5 FAKE_ARGS="$tmp/args" FAKE_ESCOPO_LOG="$tmp/escopo" \
         FAKE_RUNS="$tmp/runs" \
-        HANGAR_MEMINFO="$tmp/meminfo" "$P" build) >/dev/null 2>"$tmp/err"
+        HANGAR_MEMINFO="$tmp/meminfo" "$P" build "${extra[@]}") >/dev/null 2>"$tmp/err"
 }
 jobs_de() { sed -n 's/.* -j \([0-9]*\) .*/\1/p' "$tmp/args" 2>/dev/null; }
 nucleos="$(nproc)"
@@ -136,7 +137,7 @@ roda_com 40 FAKE_ESCOPO=so-sonda && [[ "$(wc -l < "$tmp/runs")" == 1 ]] && grep 
 FAKE_FALHA=1 roda_com 40 && { echo "FALHOU erro do cargo no escopo saiu 0"; falhou=1; }
 grep -q "não abriu" "$tmp/err" && { echo "FALHOU erro do cargo no escopo foi tratado como escopo que não abriu"; falhou=1; }
 
-# Com o wrapper das worktrees, que põe o rustc do hangar_server em fila, o build usa todos os núcleos.
+# Com o wrapper das worktrees, que põe em fila o rustc do hangar_server e o do hangar_runtime, o build usa todos os núcleos.
 cp "$(dirname "$P")/cargo-worktree-rustc" "$(dirname "$P")/cargo-worktree-cache.py" "$repo/scripts/"
 touch "$repo/crates/Cargo.toml"
 mkdir -p "$tmp/cargo-home"
@@ -148,14 +149,25 @@ roda_com 3 CARGO_HOME="$tmp/cargo-home"; [[ "$(jobs_de)" == 1 ]] || \
 roda_com 3 CARGO_HOME="$tmp/cargo-home" CARGO_BUILD_JOBS=5; [[ "$(jobs_de)" == 5 ]] || \
     { echo "FALHOU CARGO_BUILD_JOBS explícito não venceu com o wrapper"; falhou=1; }
 
-# O wrapper segura a trava do hangar_server enquanto o rustc dele roda; os outros crates não esperam.
+extra=(--manifest-path "$repo/crates/Cargo.toml"); roda_com 40 CARGO_HOME="$tmp/cargo-home"
+grep -q "^wrapper=.*/scripts/cargo-worktree-rustc$" "$tmp/args" 2>/dev/null || \
+    { echo "FALHOU --manifest-path do próprio crates/ perdeu o cache entre worktrees"; falhou=1; }
+extra=(--manifest-path "$repo/desktop-native/Cargo.toml"); roda_com 40 CARGO_HOME="$tmp/cargo-home"
+grep -q "^wrapper=$" "$tmp/args" 2>/dev/null || { echo "FALHOU outro manifesto usou o wrapper do crates/"; falhou=1; }
+extra=()
+
+# O wrapper segura a trava dos dois maiores enquanto o rustc deles roda; os outros crates não esperam.
 printf '#!/usr/bin/env bash\nflock -n "$HANGAR_BUILD_LOCK.server" true && echo livre || echo presa\n' > "$tmp/bin/rustc-fake"
 chmod +x "$tmp/bin/rustc-fake"
 w="$(dirname "$P")/cargo-worktree-rustc"
-[[ "$("$w" "$tmp/bin/rustc-fake" --crate-name hangar_server --edition 2024)" == presa ]] || \
-    { echo "FALHOU o rustc do hangar_server rodou sem a trava"; falhou=1; }
-[[ "$("$w" "$tmp/bin/rustc-fake" --crate-name hangar_core --edition 2024)" == livre ]] || \
-    { echo "FALHOU outro crate esperou a trava do hangar_server"; falhou=1; }
+for crate in hangar_server hangar_runtime; do
+    [[ "$("$w" "$tmp/bin/rustc-fake" --crate-name "$crate" --edition 2024)" == presa ]] || \
+        { echo "FALHOU o rustc do $crate rodou sem a trava"; falhou=1; }
+done
+for crate in hangar_core hangar_runtime_queue; do
+    [[ "$("$w" "$tmp/bin/rustc-fake" --crate-name "$crate" --edition 2024)" == livre ]] || \
+        { echo "FALHOU o $crate esperou a trava dos maiores"; falhou=1; }
+done
 HANGAR_BUILD_LOCK="$tmp/sem-pasta/lock" "$w" "$tmp/bin/rustc-fake" --crate-name hangar_server >/dev/null 2>"$tmp/err" &&
     { echo "FALHOU o rustc do hangar_server rodou sem conseguir a trava"; falhou=1; }
 grep -q "sem a trava" "$tmp/err" || { echo "FALHOU a falha da trava do hangar_server não foi dita"; falhou=1; }

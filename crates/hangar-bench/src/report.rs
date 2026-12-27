@@ -270,6 +270,7 @@ pub(crate) fn price(model: &str, [input, cache_read, cache_write, output]: [i64;
         fast: false,
         regravado: 0,
         regravado_1h: 0,
+        reported_usd: None,
     };
     session_cost::estimate_rows(vec![row], pricing)
 }

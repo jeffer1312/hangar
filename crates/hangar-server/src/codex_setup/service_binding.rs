@@ -1,6 +1,6 @@
 //! Os consumidores compartilham as tarefas e o encerramento da mesma integração.
 use super::service::Service;
-use crate::{config_sync, routes::AppState};
+use crate::{accounts::runtime::AccountRuntime, config_sync, routes::AppState};
 use std::sync::Arc;
 
 impl AppState {
@@ -17,7 +17,7 @@ impl AppState {
                 self.accounts.clone(),
                 config_sync::runtime::RuntimeConfig::from_state(self)?,
                 context.roots.hangar.into(),
-                self.side.runtime.get().cloned(),
+                self.side.runtime.get().map(|runtime| runtime.clone() as Arc<dyn AccountRuntime>),
             );
             let preparation: Arc<dyn crate::accounts::preparation::CodexSetup> = service.clone();
             *self.accounts.codex_setup.lock().unwrap_or_else(|error| error.into_inner()) = Some(Arc::downgrade(&preparation));
@@ -26,16 +26,14 @@ impl AppState {
     }
 }
 
-impl Service {
-    pub async fn prepare_project(&self, account: &std::path::Path, cwd: &std::path::Path) -> Result<(), String> {
-        super::instructions::prepare_project(&self.config, account, cwd, false).await.map_err(|error| error.to_string())?;
-        let work = super::status::root(&self.accounts.env.home, account).map_err(|error| error.message)?;
-        super::files::edit_config(&self.accounts.env, &account.join("config.toml"), &work.join("backups"), &work, |current| {
-            let limit = super::instructions::limit(account).map_err(|error| error.to_string())?;
-            if current.get("project_doc_max_bytes") == Some(&limit) { return Ok(Vec::new()); }
-            Ok(vec![serde_json::json!({"keyPath":"project_doc_max_bytes","value":limit,"mergeStrategy":"replace"})])
-        }).await
-    }
+/// Só com o servidor pronto.
+pub(crate) async fn maintain(state: Arc<AppState>) {
+    state.startup.clone().wait().await;
+    let (Ok(service), Ok(bridge)) = (state.codex_setup_service(), crate::accounts::http::bridge(&state)) else {
+        tracing::warn!(code = "codex_maintenance_unavailable", "manutenção do Codex não começou");
+        return;
+    };
+    super::maintenance::run(service, bridge).await;
 }
 
 #[cfg(test)]

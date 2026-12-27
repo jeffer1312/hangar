@@ -1,16 +1,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::Value;
 use super::{Activity, ActivityTask, AgentBatches, AgentRun, Item, ShellRun, Task, TaskStatus, Tool, View,
-    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_linked_call, is_task_call, joins_thinking, loose_id,
+    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_linked_call, is_task_call, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
     is_codex_agent_spawn, is_codex_agent_followup, opens_card, GROUP_MIN};
-use crate::api::dto::{ChatEvent, ChatEventExt as _};
+use crate::api::dto::ChatEvent;
 
 /// A região anterior a `from` conserva linhas e conteúdo, não apenas os eventos.
 #[derive(Clone, Copy, Debug)]
 pub struct Delta {
     pub from: usize,
-    pub previous_len: usize,
     pub stable_events: usize,
     pub full: bool,
     pub activity_changed: bool,
@@ -158,10 +157,10 @@ impl Incremental {
             if view.filter_child_chatter { self.turn = super::mid_turn::MidTurn::of(events, &self.known_children); }
         }
         if !full && turned.is_empty() && self.cursor == events.len() && !self.agents_dirty {
-            return Delta { from: previous_len, previous_len, stable_events: stable, full: false, activity_changed: false };
+            return Delta { from: previous_len, stable_events: stable, full: false, activity_changed: false };
         }
         let stable = turned.first().map_or(stable, |&first| stable.min(first));
-        let mut boundary = self.turn_over(events, view, &turned).min(self.frontier);
+        let mut boundary = self.turn_over(events, &turned).min(self.frontier);
         let previous_task_frontier = self.task_frontier;
         let mut tasks_changed = full;
         let mut activity_changed = full || self.agents_dirty;
@@ -170,7 +169,7 @@ impl Incremental {
             self.segments.push(self.frontier);
             let hidden = super::hidden_message(event, view, &self.known_children) || self.is_mid_turn(i);
             self.hidden.push(hidden);
-            if event.kind == "assistant_msg" || event.kind == "user_msg" && !event.queued() { self.last_spoken = Some(i); }
+            if event.kind == "assistant_msg" || event.reached_agent() { self.last_spoken = Some(i); }
             // Mensagem escondida não fecha a sequência: o grupo passa por cima dela.
             if closes_run(event) && !hidden {
                 self.frontier = i + 1;
@@ -191,7 +190,7 @@ impl Incremental {
                     tasks_changed |= is_task_call(events[call].tool_name.as_deref());
                 } else { self.orphans.insert(i); }
             }
-            self.batches.push(i, event, hidden || super::dropped_thinking(event, view), self.orphans.contains(&i));
+            self.batches.push(i, event, hidden || super::dropped_thinking(event), self.orphans.contains(&i));
             activity_changed |= self.activity_fold.push(i, event);
         }
         if activity_changed {
@@ -251,11 +250,11 @@ impl Incremental {
         }
         self.cursor = events.len();
         self.view = Some(view);
-        Delta { from, previous_len, stable_events: if full { 0 } else { stable }, full, activity_changed }
+        Delta { from, stable_events: if full { 0 } else { stable }, full, activity_changed }
     }
 
     /// Falas já lidas, em ordem, que saem da conversa ou voltam a ela: refaz os trechos dali em diante e devolve de onde as linhas mudam.
-    fn turn_over(&mut self, events: &[ChatEvent], view: View, said: &[usize]) -> usize {
+    fn turn_over(&mut self, events: &[ChatEvent], said: &[usize]) -> usize {
         let Some(&first) = said.first() else { return usize::MAX };
         for &i in said { self.hidden[i] = !self.hidden[i]; }
         let boundary = self.segments[first];
@@ -268,7 +267,7 @@ impl Incremental {
                 if closes_run(event) && !hidden { self.frontier = i + 1; }
                 if event.kind == "tool_use" && is_task_call(event.tool_name.as_deref()) { self.task_frontier = Some(self.segments[i]); }
             }
-            self.batches.push(i, event, hidden || super::dropped_thinking(event, view), self.orphans.contains(&i));
+            self.batches.push(i, event, hidden || super::dropped_thinking(event), self.orphans.contains(&i));
         }
         boundary
     }
@@ -276,20 +275,13 @@ impl Incremental {
     fn build_suffix(&self, events: &[ChatEvent], start: usize, view: View) -> Vec<(usize, Item)> {
         let mut items = Vec::new();
         let mut run = Vec::new();
-        let mut thinking = Vec::new();
         let mut tasks_at = None;
-        let merge = view.merge_thinking || view.thinking_capsule;
         let flush_run = |run: &mut Vec<Tool>, items: &mut Vec<(usize, Item)>| {
-            let has_thinking = view.thinking_capsule && super::has_visible_thinking(events, run);
+            let has_thinking = super::has_visible_thinking(events, run);
             if run.len() >= GROUP_MIN || (view.merge_thinking || view.every_run_groups || has_thinking) && !run.is_empty() {
                 let first = run[0].call;
                 items.push((first, Item::Group { id: format!("g-{}", events[first].id), tools: std::mem::take(run) }));
             } else { items.extend(run.drain(..).map(|tool| (tool.call, Item::Tool(tool)))); }
-        };
-        let flush_thinking = |thinking: &mut Vec<usize>, items: &mut Vec<(usize, Item)>| {
-            if let Some(&first) = thinking.first() {
-                items.push((first, Item::Thinking { id: format!("p-{}", events[first].id), parts: std::mem::take(thinking) }));
-            }
         };
         for (i, event) in events.iter().enumerate().skip(start) {
             if self.pinned.contains(&i) || self.batches.is_held(i, &self.held) { continue; }
@@ -297,24 +289,18 @@ impl Incremental {
                 "tool_result" if !self.orphans.contains(&i) => continue,
                 "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
                 "thinking" if event.is_progress_update() => {}
-                "thinking" if merge => {
-                    if super::is_visible_thinking(event) || (view.merge_thinking && !view.thinking_capsule) {
-                        run.push(Tool { call: i, result: None });
-                    }
+                "thinking" => {
+                    if super::is_visible_thinking(event) { run.push(Tool { call: i, result: None }); }
                     continue;
                 }
-                "thinking" => { flush_run(&mut run, &mut items); thinking.push(i); continue; }
                 "tool_use" if view.tasks && is_task_call(event.tool_name.as_deref()) => {
-                    flush_thinking(&mut thinking, &mut items);
                     flush_run(&mut run, &mut items);
                     tasks_at = Some((items.len(), i));
                     continue;
                 }
-                "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) => { thinking.push(i); continue; }
                 _ => {}
             }
             if self.hidden[i] { continue; }
-            flush_thinking(&mut thinking, &mut items);
             if event.kind == "tool_use" {
                 let tool = Tool { call: i, result: self.paired.get(&i).copied() };
                 if opens_card(events, tool) {
@@ -327,7 +313,6 @@ impl Incremental {
             items.push((i, if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) }));
         }
         flush_run(&mut run, &mut items);
-        flush_thinking(&mut thinking, &mut items);
         if view.tasks && !self.tasks.is_empty() && let Some(id) = self.first_task.clone() {
             if has_open_tasks(&self.tasks) {
                 let slot = active_tasks_slot(items.len());
@@ -381,7 +366,7 @@ impl ActivityFold {
         let mut closed_foreground = false;
         let clears_foreground = matches!(event.kind.as_str(), "assistant_msg" | "thinking")
             || (event.kind == "notice" && matches!(event.text.as_deref(), Some("interrupted" | "turn_aborted")))
-            || (event.kind == "user_msg" && !event.id.starts_with("queued-")
+            || (event.reached_agent()
                 && !event.text.as_deref().is_some_and(|t| t.contains("<task-notification>")));
         if clears_foreground && !self.foreground_pending.is_empty() {
             for call in self.foreground_pending.drain() {

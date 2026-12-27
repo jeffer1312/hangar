@@ -26,6 +26,7 @@ vi.mock('react-native', async (original) => {
 });
 import { useServers } from '../../stores/servers';
 import { InvitePanel } from './InvitePanel';
+import { setFieldValue } from '../../tests/dom';
 
 const LINK = 'https://guest.ts.net:8443/convite/ABCD';
 const RESULT: InviteRedeemResult = { address: 'https://guest.ts.net:8443', token: 'new-token', session: 'shared', owner: 'Ana' };
@@ -41,19 +42,8 @@ async function mount(initialLink = '') {
   return { el, root };
 }
 const button = (el: HTMLElement, label: string = m.mobile_share_invite_accept()) => el.querySelector(`[aria-label="${label}"]`) as HTMLButtonElement;
-async function type(el: HTMLElement, value: string) {
-  const input = el.querySelector('input')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
+const type = (el: HTMLElement, value: string) => act(async () => setFieldValue(el.querySelector('input')!, value));
 async function click(el: HTMLElement, label?: string) { await act(async () => { button(el, label).click(); }); }
-function deferred() {
-  let resolve!: (value: InviteRedeemResult) => void;
-  const promise = new Promise<InviteRedeemResult>((yes) => { resolve = yes; });
-  return { promise, resolve };
-}
 
 beforeEach(async () => {
   boundary.redeem.mockReset();
@@ -136,7 +126,7 @@ describe('InvitePanel', () => {
   });
 
   it('dois toques no mesmo evento fazem um resgate só', async () => {
-    const pending = deferred();
+    const pending = Promise.withResolvers<InviteRedeemResult>();
     boundary.redeem.mockReturnValue(pending.promise);
     const { el } = await mount(LINK);
     await act(async () => { button(el).click(); button(el).click(); });
@@ -146,7 +136,7 @@ describe('InvitePanel', () => {
   });
 
   it('resposta após desmontagem salva acesso sem ativar nem navegar', async () => {
-    const pending = deferred();
+    const pending = Promise.withResolvers<InviteRedeemResult>();
     boundary.redeem.mockReturnValue(pending.promise);
     const { el, root } = await mount(LINK);
     await click(el);
@@ -168,7 +158,7 @@ describe('InvitePanel', () => {
     await click(el);
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('túnel indisponível');
     expect(useServers.getState().servers).toEqual([]);
-    const pending = deferred();
+    const pending = Promise.withResolvers<InviteRedeemResult>();
     boundary.redeem.mockReturnValueOnce(pending.promise);
     await click(el, m.mobile_share_invite_retry());
     expect(el.querySelector('[role="alert"]')?.textContent).toContain('túnel indisponível');
@@ -188,7 +178,7 @@ describe('InvitePanel', () => {
 
   // Depois de consumir o código, recusar descartaria o único acesso recebido.
   it.each([false, true])('própria surgindo durante resgate conserva ambos os tokens; desmontado=%s', async (unmounted) => {
-    const pending = deferred();
+    const pending = Promise.withResolvers<InviteRedeemResult>();
     boundary.redeem.mockReturnValue(pending.promise);
     const { el, root } = await mount(LINK);
     await click(el);
@@ -213,7 +203,7 @@ describe('InvitePanel', () => {
   });
 
   it('cofre fica ilegível durante resgate: resultado sobrevive à desmontagem e releitura com o mesmo ID', async () => {
-    const pending = deferred();
+    const pending = Promise.withResolvers<InviteRedeemResult>();
     boundary.redeem.mockReturnValue(pending.promise);
     const { el, root } = await mount(LINK);
     await click(el);
@@ -236,7 +226,7 @@ describe('InvitePanel', () => {
   });
 
   it('falha ao gravar resposta após desmontagem deixa aviso global e acesso em memória', async () => {
-    const pending = deferred();
+    const pending = Promise.withResolvers<InviteRedeemResult>();
     boundary.redeem.mockReturnValue(pending.promise);
     const { el, root } = await mount(LINK);
     await click(el);

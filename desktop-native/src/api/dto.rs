@@ -2,7 +2,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ClaudeCustomizationSkill {
     pub name: String,
@@ -11,7 +10,6 @@ pub struct ClaudeCustomizationSkill {
     #[serde(default)] pub blocked: bool,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ClaudeCustomizationPlugin {
     pub id: String,
@@ -21,7 +19,6 @@ pub struct ClaudeCustomizationPlugin {
     #[serde(default)] pub skills: Vec<ClaudeCustomizationSkill>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ClaudeCustomizationCatalog {
     pub plugins: Vec<ClaudeCustomizationPlugin>,
@@ -29,7 +26,6 @@ pub struct ClaudeCustomizationCatalog {
     #[serde(default)] pub warnings: Vec<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ClaudeCustomizations {
     pub plugins: std::collections::BTreeMap<String, bool>,
@@ -38,7 +34,6 @@ pub struct ClaudeCustomizations {
 }
 
 /// `GET /api/plugins` e a resposta de toda mudança da página Plugins (o `result` vem à parte).
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginsState {
     pub plugins: Vec<InstalledPlugin>,
@@ -46,7 +41,6 @@ pub struct PluginsState {
     #[serde(default)] pub checked_at: Option<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct InstalledPlugin {
     pub id: String,
@@ -61,7 +55,6 @@ pub struct InstalledPlugin {
     #[serde(default)] pub description: Option<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginMarketplace {
     pub name: String,
@@ -72,7 +65,6 @@ pub struct PluginMarketplace {
     #[serde(default)] pub builtin: bool,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct AvailablePlugin {
     pub id: String,
@@ -82,14 +74,12 @@ pub struct AvailablePlugin {
     #[serde(default)] pub description: Option<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginDetails {
     pub inventory: PluginInventory,
     #[serde(default)] pub always_on_tokens: Option<u64>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginInventory {
     #[serde(default)] pub skills: Option<u32>,
@@ -100,7 +90,6 @@ pub struct PluginInventory {
 }
 
 /// O `result` de uma mudança: `outcome` do `update` é `up_to_date` ou `updated`.
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginOperation {
     pub outcome: String,
@@ -120,6 +109,7 @@ pub struct ContextUse {
     pub used: f64,
     pub window: f64,
     #[serde(default)] pub compact_at: Option<f64>,
+    #[serde(default)] pub compact_auto: bool,
 }
 
 /// `at`: a hora em que o pedido abriu.
@@ -181,6 +171,8 @@ pub struct SessionInfo {
     pub effort: Option<String>,
     /// Custo da sessão Claude em US$ calculado pelo backend; vence o 💵 da linha.
     pub cost_usd: Option<f64>,
+    /// Janelas de uso que valem para o modelo da sessão OpenCode; vencem as da linha.
+    #[serde(default)] pub usage_windows: Vec<hangar_api::session::UsageWindow>,
     pub codex_service_tier: Option<String>,
     pub loop_status: Option<String>,
     pub loop_iter: Option<u32>,
@@ -259,9 +251,7 @@ pub struct SessionInfo {
     #[serde(default)] pub guest_kind: Option<String>,
     /// Só na sessão de outra pessoa: o meu pedido de acesso completo (`pending`/`declined`).
     #[serde(default)] pub access_request: Option<String>,
-    /// Par com a sessão de outra pessoa (outra máquina, outro usuário).
-    #[serde(default)] pub pair_external: Option<PairExternal>,
-    /// Todos os pares de fora do grupo, com o nível desta sessão sob cada um.
+    /// Os pares de fora do grupo (a sessão de outra pessoa), com o nível desta sessão sob cada um.
     #[serde(default)] pub pair_externals: Option<Vec<PairExternalEntry>>,
     /// Nome que o servidor sugere para a sessão de nome genérico; só vem enquanto não houve "Agora não".
     #[serde(default)] pub rename_suggestion: Option<String>,
@@ -330,7 +320,6 @@ impl PairExternalEntry {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[non_exhaustive]
 pub struct CliProxyAccount {
     pub account: String,
     pub credential_id: String,
@@ -340,9 +329,6 @@ pub struct CliProxyAccount {
     pub binding: Option<String>,
     pub plan: Option<String>,
 }
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct PairExternal { pub alias: String, pub owner: String, pub session: String }
 
 impl SessionInfo {
     /// O aviso de que parte desta linha não foi lida, com os campos.
@@ -390,13 +376,8 @@ impl SessionInfo {
     }
     /// A sessão da outra pessoa num par externo: acompanha, sem escrever nem mexer nela.
     pub fn read_only(&self) -> bool { self.guest_kind.as_deref() == Some("pair") }
-    /// Pares de fora do grupo; servidor sem `pair_externals` manda só o primeiro, sem nível nem endereço (ver e recado).
-    /// Lido a cada quadro: emprestado; só o servidor antigo paga a cópia.
-    pub fn outside_pairs(&self) -> std::borrow::Cow<'_, [PairExternalEntry]> {
-        if let Some(all) = &self.pair_externals { return std::borrow::Cow::Borrowed(all); }
-        self.pair_external.iter().map(|p| PairExternalEntry { alias: p.alias.clone(), owner: p.owner.clone(), session: p.session.clone(),
-            level: "view".into(), ..Default::default() }).collect()
-    }
+    /// Pares de fora do grupo.
+    pub fn outside_pairs(&self) -> &[PairExternalEntry] { self.pair_externals.as_deref().unwrap_or_default() }
     /// O árbitro que esta linha `orq` aponta, entre as sessões da mesma lista.
     pub fn arbiter<'a>(&self, sessions: &'a [SessionInfo]) -> Option<&'a SessionInfo> {
         let name = self.orq_arbiter.as_deref()?;
@@ -479,24 +460,19 @@ pub struct OrqJev {
     #[serde(default)] pub probs: HashMap<String, Option<f64>>,
     /// Mapa aberto (`context`, `user`, `problem`, `deviation`, ...): o backend pode acrescentar chave.
     pub veto: Option<HashMap<String, Option<f64>>>,
-    #[serde(default)] pub held: Vec<String>,
     pub would_drop: Option<bool>,
     pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OrqRegex {
-    /// `drop` | `wake`.
-    #[serde(default)] pub verdict: String,
     pub category: Option<String>,
 }
 
 /// `GET /api/sessions/{name}/orq/panel`.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OrqPanel {
-    #[serde(default)] pub run: String,
     pub metadata: Option<OrqRunMetadata>,
-    #[serde(default)] pub gid: String,
     #[serde(default)] pub errors: Vec<OrqFileError>,
     #[serde(default)] pub empty: bool,
     #[serde(default)] pub timing: OrqTiming,
@@ -573,7 +549,6 @@ pub struct OrqDecision {
     pub ts: Option<String>,
     #[serde(default)] pub question: String,
     pub parecer: Option<String>,
-    #[serde(default)] pub event_id: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -627,14 +602,12 @@ pub struct OrqMinConfidence {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OrqConsumption {
-    pub computed_at: Option<String>,
     pub since: Option<String>,
     pub until: Option<String>,
     #[serde(default)] pub sessions: OrqConsumptionSessions,
     #[serde(default)] pub totals: OrqConsumptionTotals,
     #[serde(default)] pub providers: Vec<OrqConsumptionProvider>,
     #[serde(default)] pub missing_prices: Vec<String>,
-    #[serde(default)] pub subagents: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -680,7 +653,6 @@ pub struct OrqIntegration {
     pub last: Option<OrqIntegrationLast>,
     /// `green` | `red` | `conflict` | `failed`.
     pub outcome: Option<String>,
-    pub red_log: Option<String>,
     #[serde(default)] pub delivery_checks: OrqDeliveryChecks,
 }
 
@@ -762,19 +734,6 @@ pub struct Stats {
     pub tok_s_now: Option<f64>,
     pub tok_s_recent: Option<f64>,
     #[serde(default)] pub tok_s_exact: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct PlanPending {
-    #[serde(default)] pub plan: String,
-    pub path: Option<String>,
-}
-
-/// Plano do Claude sem terminal esperando aprovação, lido do mapa que o estado traz.
-pub fn plan_pending(state: &SessionState) -> Option<PlanPending> {
-    let pending = state.claude_plan_pending.as_ref()?;
-    let text = |key: &str| pending.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some(PlanPending { plan: text("plan").unwrap_or_default(), path: text("path") })
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -1001,7 +960,7 @@ pub struct WorkReviewSummary {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, ChatEventExt, OrqEntry, OrqLine, OrqPanel, SessionInfo, SessionState, plan_pending, read_events, read_sessions};
+    use super::{ChatEvent, ChatEventExt, OrqEntry, OrqLine, OrqPanel, SessionInfo, read_events, read_sessions};
     use serde_json::json;
 
     #[test]
@@ -1233,17 +1192,6 @@ mod tests {
     }
 
     #[test]
-    fn outside_pairs_fall_back_to_the_legacy_single_pair_as_view() {
-        use super::{PairExternal, PairExternalEntry};
-        let old = SessionInfo { pair_external: Some(PairExternal { alias: "ana".into(), owner: "Ana".into(), session: "Y".into() }), ..Default::default() };
-        let got = old.outside_pairs();
-        assert_eq!((got.len(), got[0].level.as_str(), got[0].address.as_str(), got[0].pending), (1, "view", "", false));
-        let entry = PairExternalEntry { alias: "bia".into(), level: "full".into(), ..Default::default() };
-        let new = SessionInfo { pair_externals: Some(vec![entry.clone()]), ..old };
-        assert_eq!(new.outside_pairs(), vec![entry], "a lista nova vence o campo antigo");
-    }
-
-    #[test]
     fn the_pair_person_is_read_and_names_the_chip() {
         let row: SessionInfo = serde_json::from_value(json!({"name": "api", "pair_externals": [
             {"alias": "a", "owner": "maquina-a", "session": "s", "address": "", "level": "view", "pending": false,
@@ -1267,10 +1215,5 @@ mod tests {
         assert_eq!(event.body(), "{\n  \"command\": \"ls\"\n}");
         let bad_skill: ChatEvent = serde_json::from_value(json!({"kind": "notice", "id": "n", "skill": {"body": "x"}})).unwrap();
         assert!(bad_skill.loaded_skill().is_none(), "skill sem nome não derruba a mensagem");
-        let state: SessionState = serde_json::from_value(json!({"session": "s", "state": "idle",
-            "claude_plan_pending": {"plan": "# Plano", "path": "/p.md", "tool_use_id": "t"}})).unwrap();
-        let plan = plan_pending(&state).unwrap();
-        assert_eq!((plan.plan.as_str(), plan.path.as_deref()), ("# Plano", Some("/p.md")));
-        assert!(plan_pending(&SessionState::default()).is_none());
     }
 }

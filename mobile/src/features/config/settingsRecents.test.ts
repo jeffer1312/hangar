@@ -10,11 +10,11 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 
-import { _resetRecentsForTests, useSettingsRecents } from './settingsRecents';
+import { useSettingsRecents } from './settingsRecents';
 
 beforeEach(() => {
   backing.clear();
-  _resetRecentsForTests();
+  useSettingsRecents.setState({ recents: [] });
 });
 
 describe('useSettingsRecents', () => {

@@ -135,7 +135,7 @@ pub(crate) async fn route(st: Arc<AppState>, peer: std::net::SocketAddr, request
 }
 
 /// `root`: a pasta do convidado com login, a única raiz dele.
-pub(crate) async fn public_as(st: Arc<AppState>, request: Request, root: Option<String>) -> Response {
+async fn public_as(st: Arc<AppState>, request: Request, root: Option<String>) -> Response {
     use axum::body::HttpBody;
     let headers = request.headers().clone();
     let mut response = execute(st,request,root).await;

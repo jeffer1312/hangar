@@ -48,6 +48,16 @@ impl Fixture {
     pub(crate) fn native(&self,pid:u32,sid:&str) {
         std::fs::write(self.home.join(format!(".claude/sessions/{pid}.json")),json!({"pid":pid,"sessionId":sid}).to_string()).unwrap();
     }
+    /// Agente vivo no pane `s1`, nascido em `created`, com a conversa `sid` provada. Sem `key`, o ambiente da
+    /// sessão não é tocado.
+    async fn agent(&self,sid:&str,created:u64,key:Option<&str>) -> Child {
+        let agent = claude();
+        named(&agent).await;
+        self.pane("s1",agent.id(),created);
+        self.native(agent.id(),sid);
+        if let Some(key) = key { std::fs::write(self.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap(); }
+        agent
+    }
     pub(crate) fn env(&self) -> String { std::fs::read_to_string(self.panes.with_extension("env")).unwrap_or_default() }
 }
 
@@ -72,12 +82,8 @@ async fn named(child:&Child) {
 #[tokio::test]
 async fn a_claude_pane_with_its_spec_key_is_adopted_under_that_key() {
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
     let key = "ab".repeat(16);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap();
+    let mut agent = fx.agent(SID,1700000000,Some(&key)).await;
     let registry = fx.registry().await;
     let adopted = registry.adopt_now("s1").await.map(|r|r.map_err(|e|e.code));
     assert_eq!(adopted,Some(Ok(())));
@@ -90,10 +96,7 @@ async fn a_claude_pane_with_its_spec_key_is_adopted_under_that_key() {
 #[tokio::test]
 async fn a_pane_without_key_gets_one_written_into_the_session() {
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
+    let mut agent = fx.agent(SID,1700000000,None).await;
     let registry = fx.registry().await;
     assert_eq!(registry.adopt_now("s1").await.map(|r|r.map_err(|e|e.code)),Some(Ok(())));
     let (key,_) = registry.terminal_view("s1").await.unwrap();
@@ -129,12 +132,8 @@ async fn a_claude_without_proof_of_its_conversation_is_refused_with_a_code() {
 #[tokio::test]
 async fn the_drain_of_a_restored_claude_terminal_adopts_it_instead_of_failing() {
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
     let key = "ef".repeat(16);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap();
+    let mut agent = fx.agent(SID,1700000000,Some(&key)).await;
     let registry = fx.registry().await;
     let drained = registry.drain("s1").await.map(|_|()).map_err(|e|e.code);
     assert_eq!(drained,Ok(()));
@@ -147,20 +146,12 @@ async fn the_drain_of_a_restored_claude_terminal_adopts_it_instead_of_failing() 
 /// A vida `old_key` adotada em `s1` morre e o nome volta com outra sessão, de chave `new_key`, nascida em
 /// `created`. Devolve o registro com a entrada da vida morta ainda guardada.
 async fn recreated(fx:&Fixture,created:u64) -> (Arc<RuntimeRegistry>,Child,String) {
-    let mut old = claude();
-    named(&old).await;
-    fx.pane("s1",old.id(),1700000000);
-    fx.native(old.id(),SID);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={}\n","ab".repeat(16))).unwrap();
+    let mut old = fx.agent(SID,1700000000,Some(&"ab".repeat(16))).await;
     let registry = fx.registry().await;
     assert_eq!(registry.adopt_now("s1").await.map(|r|r.map_err(|e|e.code)),Some(Ok(())));
     finish(&mut old);
-    let new = claude();
-    named(&new).await;
-    fx.pane("s1",new.id(),created);
-    fx.native(new.id(),"22222222-2222-4222-8222-222222222222");
     let new_key = "cd".repeat(16);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={new_key}\n")).unwrap();
+    let new = fx.agent("22222222-2222-4222-8222-222222222222",created,Some(&new_key)).await;
     (registry,new,new_key)
 }
 
@@ -212,12 +203,8 @@ async fn the_usage_limit_target_adopts_the_restored_claude_or_says_why_not() {
     assert_eq!(registry.limit_target("s1").await.map(|_|()).map_err(|e|e.code),Err("limit_switch_no_target".into()));
     assert_eq!(status.borrow().limit.as_ref().map(|(code,_)|code.as_str()),Some("limit_switch_no_target"),"problema na linha");
     finish(&mut shell);
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
     let key = "aa".repeat(16);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap();
+    let mut agent = fx.agent(SID,1700000000,Some(&key)).await;
     let target = registry.limit_target("s1").await.map_err(|e|e.code).expect("alvo do restaurado").expect("com terminal");
     assert_eq!(target.key,key);
     assert_eq!(status.borrow().limit,None,"o alvo voltou: o problema sai");
@@ -231,12 +218,8 @@ async fn the_usage_limit_target_adopts_the_restored_claude_or_says_why_not() {
 async fn the_turn_end_of_a_restored_claude_hands_its_weekly_limit_to_the_switcher() {
     use hangar_server::runtime::gateway::TurnLimit;
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
     let key = "bb".repeat(16);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap();
+    let mut agent = fx.agent(SID,1700000000,Some(&key)).await;
     let projects = fx.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(&fx.root.to_string_lossy()));
     std::fs::create_dir_all(&projects).unwrap();
     std::fs::write(projects.join(format!("{SID}.jsonl")),include_str!("fixtures/usage_limit/claude_weekly_limit_tui_2026_10.jsonl")).unwrap();
@@ -259,12 +242,8 @@ async fn the_turn_end_of_a_restored_claude_hands_its_weekly_limit_to_the_switche
 #[tokio::test]
 async fn adopting_a_terminal_claude_attaches_it_to_the_mods() {
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
     let key = "ab".repeat(16);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap();
+    let mut agent = fx.agent(SID,1700000000,Some(&key)).await;
     let mods = hangar_server::mods::state::Mods::default();
     let map = [("HOME",fx.home.to_string_lossy().into_owned())].into_iter().map(|(k,v)|(k.to_owned(),v)).collect();
     let registry = crate::runtime_open::registry_with(|r|r.with_codex_environment(AccountEnvironment::from_map(map)).with_mods(mods.clone())).await;
@@ -279,12 +258,8 @@ async fn adopting_a_terminal_claude_attaches_it_to_the_mods() {
 #[tokio::test]
 async fn at_startup_only_the_claude_terminals_that_had_a_queue_are_adopted() {
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
     let key = "cd".repeat(16);
-    std::fs::write(fx.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap();
+    let mut agent = fx.agent(SID,1700000000,Some(&key)).await;
     let registry = fx.registry().await;
     let watcher = fx.watcher();
     watcher.register_claude_terminals(&registry).await;
@@ -302,10 +277,7 @@ async fn at_startup_only_the_claude_terminals_that_had_a_queue_are_adopted() {
 #[tokio::test]
 async fn nothing_is_adopted_while_a_reopen_holds_the_gate() {
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
+    let mut agent = fx.agent(SID,1700000000,None).await;
     let registry = fx.registry().await;
     registry.ingress().close("s1",Duration::from_secs(1)).await.unwrap();
     let refused = registry.adopt_now("s1").await.map(|r|r.map_err(|e|e.code));
@@ -323,10 +295,7 @@ async fn nothing_is_adopted_while_a_reopen_holds_the_gate() {
 #[tokio::test]
 async fn adopting_a_raw_claude_records_its_spec_for_the_restore() {
     let fx = fixture();
-    let mut agent = claude();
-    named(&agent).await;
-    fx.pane("s1",agent.id(),1700000000);
-    fx.native(agent.id(),SID);
+    let mut agent = fx.agent(SID,1700000000,None).await;
     let registry = fx.registry().await;
     assert_eq!(registry.adopt_now("s1").await.map(|r|r.map_err(|e|e.code)),Some(Ok(())));
     let (key,_) = registry.terminal_view("s1").await.unwrap();

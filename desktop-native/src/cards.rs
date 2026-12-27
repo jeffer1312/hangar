@@ -2,7 +2,7 @@
 //! o texto cru nunca some, quem o mostra é o cartão, num bloco fechado.
 use serde_json::Value;
 
-/// Notificação de subagente que o Codex grava como mensagem de usuário (`frontend/src/lib/subagenteCodex.ts`).
+/// Notificação de subagente que o Codex grava como mensagem de usuário.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodexSubagent {
     /// Chave de `status` como o Codex a escreveu: `completed`, `errored`, ou outra que ele criar.
@@ -44,7 +44,7 @@ pub fn codex_subagent(text: &str) -> Option<CodexSubagent> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Card { Codex(CodexSubagent), Baton(Baton) }
 
-/// Kick-off que a sessão sucessora recebe na passagem de bastão (`frontend/src/lib/bastaoRecado.ts`).
+/// Kick-off que a sessão sucessora recebe na passagem de bastão.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Baton {
     /// Sessão de onde o trabalho vem; continua viva, só parou de escrever.

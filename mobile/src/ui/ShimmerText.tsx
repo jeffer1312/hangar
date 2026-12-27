@@ -1,8 +1,8 @@
 import { Text, View, type StyleProp, type TextStyle } from 'react-native';
 import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 
-// O brilho do "Pensando" do app de PC (`ThinkingFocus`): a mesma faixa, com o
-// alfa destes pontos (posição na faixa, alfa).
+// O brilho do rótulo ao vivo: uma faixa com o alfa destes pontos (posição na
+// faixa, alfa).
 export const BAND = 72;
 const STOPS = [[0, 0], [10.8, 0.12], [25.2, 0.55], [36, 1], [46.8, 0.55], [61.2, 0.12], [72, 0]] as const;
 // Recortes da faixa: com 8 a borda dela não aparece como degrau no texto.

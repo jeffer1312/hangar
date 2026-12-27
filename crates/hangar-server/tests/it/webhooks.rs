@@ -14,12 +14,12 @@ use hangar_server::connect::state;
 use hangar_server::routes::AppState;
 use hangar_server::share::owner_routes::Reach;
 use hangar_server::share_reach::Probe;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::connect_port::free_port;
 use crate::connect_supervisor::{alone_with, frps, linked, proxy_for, read_pid, until, until_seen};
-use crate::fake::{OWNER, client, config, spawn_fake, spawn_state_for};
+use crate::fake::{OWNER, client, config, replied, spawn_fake, spawn_state_for};
 
 const HOST: &str = "pc1--hook.acme.hangar.dev.br";
 
@@ -58,13 +58,6 @@ async fn spawn_echo() -> u16 {
         let _ = axum::serve(listener, app).await;
     });
     port
-}
-
-async fn replied(request: reqwest::RequestBuilder) -> (u16, Value) {
-    let response = request.send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
 }
 
 #[tokio::test]

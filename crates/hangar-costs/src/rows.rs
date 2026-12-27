@@ -24,6 +24,9 @@ pub struct UsageRow {
     pub fast: bool,
     pub regravado: i64,
     pub regravado_1h: i64,
+    /// Em US$, o valor que o próprio agente calculou; vale no lugar da tabela de tarifas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_usd: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -17,7 +17,7 @@ use futures_util::future::BoxFuture;
 use hangar_session_open_policy::AgentProvider;
 
 pub use hangar_core::terminal_process::SERVER_SECRETS;
-pub use scope::{SCOPE_RETRY, SCOPE_UNIT_MISSING, runtime_dir_free, runtime_dir_full, scope_unit_missing, scope_wait};
+pub use scope::{SCOPE_RETRY, SCOPE_UNIT_MISSING, free_mib, runtime_dir_free, runtime_dir_full, scope_unit_missing, scope_wait};
 
 /// Variável do Code Mode experimental do Claude Code: valor `1` liga.
 pub const CODE_MODE_ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
@@ -36,6 +36,22 @@ pub struct MuxOutput { pub code: Option<i32>, pub stdout: String, pub stderr: St
 
 impl MuxOutput {
     fn ok(&self) -> bool { self.code == Some(0) }
+}
+
+/// Programa da abertura, pelo PATH do servidor e sem os segredos dele no ambiente.
+pub async fn run_program(env: &std::collections::BTreeMap<String, String>, argv: Vec<String>, timeout: Duration) -> MuxOutput {
+    let failed = |stderr: String| MuxOutput { code: None, stdout: String::new(), stderr };
+    let Some((program, args)) = argv.split_first() else { return failed("comando vazio".into()) };
+    let Some(exe) = hangar_core::process::resolve_program(program, env) else { return failed(format!("{program} não está no PATH")) };
+    let mut command = tokio::process::Command::new(exe);
+    command.args(args).env_clear().stdin(std::process::Stdio::null()).kill_on_drop(true)
+        .envs(env.iter().filter(|(k, _)| !matches!(k.as_str(), "CP_AUTH_TOKEN" | "HANGAR_INTERNAL_SECRET" | "HANGAR_RUNTIME_INSTANCE" | "HANGAR_AUTH_CONTEXT")));
+    match tokio::time::timeout(timeout, command.output()).await {
+        Ok(Ok(out)) => MuxOutput { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned() },
+        Ok(Err(e)) => failed(e.to_string()),
+        Err(_) => failed(format!("{program} não respondeu no prazo")),
+    }
 }
 
 /// O pane pedido pode estar de pé, mas o multiplexador não respondeu: quem chama não desfaz nada em volta dele.
@@ -130,6 +146,22 @@ fn same_dir(a: &str, b: &Path, windows: bool) -> bool {
         if windows { p.replace('/', "\\").to_lowercase() } else { p }
     };
     norm(a) == norm(&b.to_string_lossy())
+}
+
+/// A beta só muda o ambiente do Claude. Até um relançamento da mesma receita deve
+/// devolver o valor pessoal, inclusive o zero que força a memória automática.
+pub fn memory_pairs<'a>(enabled: bool, get: impl Fn(&str) -> Option<&'a str>) -> Vec<(String, String)> {
+    let previous = if get(MEMORY_BETA_ENV) == Some("1") { get(PREVIOUS_AUTO_MEMORY_ENV) } else { get(AUTO_MEMORY_ENV) };
+    let mut pairs = Vec::new();
+    if enabled {
+        pairs.push((MEMORY_BETA_ENV.into(), "1".into()));
+        pairs.push((AUTO_MEMORY_ENV.into(), "1".into()));
+    }
+    if let Some(value) = previous {
+        let name = if enabled { PREVIOUS_AUTO_MEMORY_ENV } else { AUTO_MEMORY_ENV };
+        pairs.push((name.into(), value.into()));
+    }
+    pairs
 }
 
 /// O `-e CLAUDE_CONFIG_DIR` vai quando a conta não é a padrão ou o servidor tem a variável (omitir

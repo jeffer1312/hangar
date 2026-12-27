@@ -90,7 +90,7 @@ function initPlatform(platform, device) {
   if (platform === 'phone') document.querySelectorAll('[data-hide-on-phone]').forEach((el) => { el.hidden = true; });
   const mine = [...document.querySelectorAll('[data-platform]')].filter((c) => c.dataset.platform === device);
   mine.forEach((c) => c.classList.add('is-mine'));
-  // o navegador não diz se o Mac é Intel ou Apple Silicon: com dois cartões, o selo seria palpite
+  // o navegador não diz se o Mac é Intel ou Apple Silicon, nem a distribuição do Linux: com mais de um cartão, o selo seria palpite
   if (mine.length === 1) mine[0].querySelector('.badge-mine').hidden = false;
   // mover no DOM, não por CSS: Tab e leitor de tela seguem a mesma ordem da tela
   mine[0]?.parentElement.prepend(...mine);

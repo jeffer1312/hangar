@@ -289,7 +289,7 @@ mod tests {
         let woke = key(&jev("act", None, &[("act", 0.94), ("nothing", 0.06)]), "woke");
         assert_eq!((woke.key.as_str(), woke.p), ("orq_badge_jev_woke", Some(0.94)));
         assert_eq!(key(&jev("nothing", None, &[]), "woke").key, "orq_badge_jev_woke_bare");
-        let regex = OrqDecidedBy { regex: Some(OrqRegex { verdict: "drop".into(), category: Some("janela".into()) }), ..decided("regex") };
+        let regex = OrqDecidedBy { regex: Some(OrqRegex { category: Some("janela".into()) }), ..decided("regex") };
         let badge = key(&regex, "would_drop");
         assert_eq!((badge.key.as_str(), badge.category.as_deref()), ("orq_badge_regex_would_drop", Some("janela")));
     }
@@ -299,7 +299,7 @@ mod tests {
         let no_number = jev("act", None, &[]);
         let text = badge_text(&no_number, "dropped");
         assert!(!text.ends_with('·') && !text.ends_with(' '), "{text:?}");
-        assert!(!badge_text(&OrqDecidedBy { regex: Some(OrqRegex { verdict: "drop".into(), category: None }), ..decided("regex") }, "would_drop").ends_with('·'));
+        assert!(!badge_text(&OrqDecidedBy { regex: Some(OrqRegex { category: None }), ..decided("regex") }, "would_drop").ends_with('·'));
         assert!(badge_text(&jev("nothing", Some(0.97), &[]), "dropped").ends_with("97%"));
     }
 

@@ -33,13 +33,16 @@ impl Provider {
 }
 
 /// Selo do provedor: a cor da marca quando o app a conhece, e duas letras.
-pub(super) fn provider_badge(url: &str, name: &str, size: f32) -> Div {
-    let provider = if url.contains("kimi") { "kimi" } else { "" };
+pub(super) fn provider_badge(url: &str, name: &str, size: f32) -> Div { logo_badge(if url.contains("kimi") { "kimi" } else { "" }, name, size) }
+
+pub(super) fn initials(name: &str) -> String { name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase() }
+
+/// O mesmo selo pelo nome do logo que o app tem; vazio fica nas letras.
+pub(super) fn logo_badge(provider: &str, name: &str, size: f32) -> Div {
     let (color, _) = theme::provider(provider);
-    let letters: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase();
     let badge = div().size(px(size)).flex_shrink_0().rounded(px(size * 0.28)).bg(color.opacity(0.16)).flex().items_center().justify_center()
         .text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(color);
-    match chrome::provider_logo(provider, size * 0.55, color) { Some(logo) => badge.child(logo), None => badge.child(letters) }
+    match chrome::provider_logo(provider, size * 0.55, color) { Some(logo) => badge.child(logo), None => badge.child(initials(name)) }
 }
 
 /// Uma linha do catálogo no diálogo "Adicionar…": selo, nome, o que é e o botão.
@@ -321,9 +324,7 @@ impl Hangar {
         let engine = Engine { base_url: p.url.into(), ..Default::default() };
         let kind = if model { FormKind::Model } else { FormKind::Key };
         // Como no web: os ligados por padrão nascem ligados, o resto desligado.
-        // Como no web: os ligados por padrão nascem ligados, o resto desligado; o CLIProxyAPI aceita os betas, e
-        // com eles o resumo do raciocínio aparece.
-        let flags = [false, p.id == "cliproxy", true, true, false, false, false, false];
+        let flags = [false, false, true, true, false, false, false, false];
         self.build_form(kind, None, p.name(), Some(p.desc()), engine, flags, String::new(), window, cx);
         if p.id == "cliproxy" { self.detect_cliproxy(cx); }
     }
@@ -929,7 +930,7 @@ impl Hangar {
         let d = &f.derived;
         let tested = f.models.as_ref().map_or(0, Vec::len);
         let betas = f.flags[BETAS];
-        let cliproxy = f.keyless || f.gateway.as_deref() == Some("cliproxyapi");
+        let cliproxy = f.gateway.as_deref() == Some("cliproxyapi");
         let why = |index: usize| -> String {
             match index {
                 BETAS if cliproxy => tr("accounts_engine_why_experimental_betas_cliproxy"),

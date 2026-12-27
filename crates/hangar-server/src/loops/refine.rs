@@ -1,16 +1,10 @@
 //! Refinar o objetivo do loop por um `claude -p` efêmero (`crate::claude_p`).
 use crate::claude_p::{Runner, claude_p};
+use crate::search::REFINE_SYSTEM as SYSTEM;
 
 pub const GOAL_MAX: usize = 2000;
 const REFUSALS: [&str; 7] = ["não consigo", "nao consigo", "não posso", "nao posso", "desculpe", "não é possível", "nao e possivel"];
 
-pub(crate) const SYSTEM: &str = "Você reescreve OBJETIVOS pra um loop autônomo de código. Boas práticas:\n\
-- Objetivo é UMA coisa só e VERIFICÁVEL: descreve o RESULTADO final, não os passos.\n\
-- Pequeno e concreto (ex: \"migre utils/date.ts pra date-fns mantendo o check verde\"), nunca amplo (\"refatore o projeto\").\n\
-- Peça EVIDÊNCIA, não promessa: inclua \"rode o comando de verificação e mostre a saída\".\n\
-- Deixe explícito: não editar arquivos de teste nem o comando de verificação; corrigir o código.\n\
-A saída é SEMPRE um objetivo reescrito — NUNCA uma pergunta, recusa ou comentário. Se faltar contexto, PRESERVE a intenção e marque a lacuna inline entre <colchetes> (ex: \"Melhore o haiku em <arquivo> até <critério de qualidade>, rode o check e mostre a saída\").\n\
-Responda SÓ com o objetivo reescrito em pt-BR, texto puro, sem preâmbulo, sem aspas, sem markdown.";
 
 pub fn prompt(goal: &str, check_cmd: Option<&str>) -> String {
     let mut parts = vec![SYSTEM.to_owned(), String::new(), "Objetivo do usuário:".into(), goal.to_owned()];

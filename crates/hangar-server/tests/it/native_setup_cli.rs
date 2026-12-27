@@ -12,12 +12,8 @@ fn repo() -> PathBuf {
         .canonicalize()
         .unwrap()
 }
-fn binary() -> std::ffi::OsString {
-    std::env::var_os("HANGAR_TEST_SERVER_BIN")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_hangar-server").into())
-}
 fn cli(home: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(binary());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hangar-server"));
     command
         .args(args)
         .current_dir(home)

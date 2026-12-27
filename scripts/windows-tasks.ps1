@@ -107,16 +107,6 @@ function Format-HangarPortOwner($rows, $listener) {
     return "PID $($listener.OwningProcess)"
 }
 
-# Em maquina migrada o hangar-server abre a porta do front e entrega a mesma tela: nao ha o que subir.
-function Test-HangarServedFront($rows, [string]$name, $listeners) {
-    if ($name -ne 'hangar-frontend' -or -not (Test-Path -LiteralPath "$env:USERPROFILE\.hangar\current")) { return $false }
-    foreach ($listener in $listeners) {
-        $owner = Get-HangarPortOwner $rows $listener
-        if (-not $owner -or $owner.Name -ne 'hangar-server.exe') { return $false }
-    }
-    return $true
-}
-
 # A lista de portas do Windows ja respondeu vazia com o servidor atendendo; a saude do proprio
 # hangar-server desempata (conexao crua aceitaria qualquer processo na porta).
 function Test-HangarHealth([int]$port) {
@@ -268,7 +258,6 @@ function Restart-HangarTask([string]$name, [int]$port, [string]$directory, [swit
             # abrisse ali responderia a saude no lugar dele).
             if ([int]$listener.OwningProcess -eq 0 -and $servidorNaParada -and "$($listener.LocalAddress)" -in @('0.0.0.0', '::', '127.0.0.1') -and (Test-HangarHealth $port)) { continue }
             if ($listener.OwningProcess -notin @($candidates.ProcessId)) {
-                if (Test-HangarServedFront $rows $name @($listener)) { continue }
                 $quem = Format-HangarPortOwner $rows $listener
                 $dica = if ([int]$listener.OwningProcess -eq 0) { 'O Windows nao informa o dono; confira com netstat -ano' }
                         else { "Se nao for seu, encerre: Stop-Process -Id $($listener.OwningProcess) -Force" }
@@ -279,8 +268,8 @@ function Restart-HangarTask([string]$name, [int]$port, [string]$directory, [swit
         # 1) Nao da: zerar o RestartCount por Set-ScheduledTask produz um <RestartOnFailure> com
         #    <Interval> e sem <Count>, e o Agendador recusa o XML INTEIRO - HRESULT 0x80041319,
         #    "Um elemento ou atributo necessario esta faltando no XML da tarefa. (43,8):Count:".
-        #    Como as duas tarefas nascem com -RestartCount 999, isto falhava em 100% das chamadas:
-        #    o Restart-HangarTask morria ANTES de parar qualquer coisa, o passo 7/8 do instalador
+        #    Como a tarefa nasce com -RestartCount 999, isto falhava em 100% das chamadas:
+        #    o Restart-HangarTask morria ANTES de parar qualquer coisa, o passo 6/7 do instalador
         #    virava pendencia ("nenhuma tarefa chegou a ser iniciada") e a vigia nunca recuperou
         #    travamento nenhum. Set-ScheduledTask tambem nao consegue REMOVER o bloco (ele funde
         #    com o XML existente e o Interval sobrevive sozinho); so re-registrar o XML tira, e
@@ -315,23 +304,17 @@ function Restart-HangarTask([string]$name, [int]$port, [string]$directory, [swit
         if ($held.Count) {
             # WMI fora do ar nao pode trocar o motivo: fica a tabela lida antes da parada.
             try { $rows = Get-HangarProcessTable } catch { }
-            if (Test-HangarServedFront $rows $name $held) { return }
             $quem = Format-HangarPortOwner $rows $held[0]
             throw "Porta $port ainda ocupada por $quem; nova instancia nao sera iniciada"
         }
-        # O front fica no inicio direto, sem a espera da porta.
-        if (-not $NoStart) {
-            if ($name -eq 'hangar-backend') { Start-HangarTask $name $port } else { Start-ScheduledTask -TaskName $name -ErrorAction Stop }
-        }
+        if (-not $NoStart) { Start-HangarTask $name $port }
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
     }
 }
 
-# Para o front SEM subir de novo, para o `npm ci` do atualizador: ele apaga o node_modules antes de
-# reinstalar, e o Windows nao deixa apagar binario nativo mapeado em processo vivo. Quem sobe a
-# tarefa depois e o Restart-HangarTasks.
+# Para o servico da tela web antiga (vite), para soltar a porta que passou a ser do hangar-server.
 function Stop-HangarFrontend([string]$raiz) {
     if (-not (Get-ScheduledTask -TaskName 'hangar-frontend' -ErrorAction SilentlyContinue)) { return }
     $mutex = New-Object Threading.Mutex($false, 'Local\HangarRestart-hangar-frontend')
@@ -351,8 +334,9 @@ function Stop-HangarFrontend([string]$raiz) {
     }
 }
 
-# Reinicio das tarefas pelo atualizador, sem o instalador. Mesmo mutex do install.ps1: os dois
-# controlam a parada das mesmas tarefas e nao podem se sobrepor.
+# Reinicio da tarefa pelo atualizador, sem o instalador. Mesmo mutex do install.ps1: os dois
+# controlam a parada da mesma tarefa e nao podem se sobrepor. A porta do front nao tem mais uso, mas
+# o servidor anterior a passa ao reiniciar para esta versao.
 function Restart-HangarTasks([string]$raiz, [int]$portaBack, [int]$portaFront) {
     $mutex = New-Object Threading.Mutex($false, 'Local\HangarInstall')
     $locked = $false
@@ -364,11 +348,9 @@ function Restart-HangarTasks([string]$raiz, [int]$portaBack, [int]$portaFront) {
             throw 'Instalacao ou recuperacao em andamento; tente de novo em instantes'
         }
         Restart-HangarTask 'hangar-backend' $portaBack (Join-Path $raiz 'backend')
-        if ($portaFront -gt 0 -and (Get-ScheduledTask -TaskName 'hangar-frontend' -ErrorAction SilentlyContinue)) {
-            # Com o backend novo de pe, erro aqui faria o atualizador desfazer uma versao boa.
-            try { Restart-HangarTask 'hangar-frontend' $portaFront (Join-Path $raiz 'frontend') }
-            catch { Write-Warning "hangar-frontend nao reiniciou: $_" }
-        }
+        # Com o backend novo de pe, erro aqui faria o atualizador desfazer uma versao boa.
+        try { Stop-HangarFrontend $raiz }
+        catch { Write-Warning "hangar-frontend nao parou e segue na porta dela: $_" }
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()

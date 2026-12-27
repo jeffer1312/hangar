@@ -506,25 +506,18 @@ pub struct SessionSpec {
     pub bench_isolation: Option<Box<hangar_bench_isolation::Request>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeReason { ModeSwitch, AccountSwitch, Bypass, Reload, Resume, RebootRestore, ParkWake, LimitSwitch, Sleep }
 
 /// O que uma reabertura muda; o campo ausente fica como está no spec gravado.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SessionChange {
     pub reason: ChangeReason,
-    #[serde(default)]
     pub surface: Option<Surface>,
-    #[serde(default)]
     pub account: Option<Account>,
-    #[serde(default)]
     pub permission_mode: Option<PermissionMode>,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub effort: Option<String>,
-    #[serde(default)]
     pub service_tier: Option<ServiceTier>,
 }
 

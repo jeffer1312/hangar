@@ -1172,6 +1172,9 @@ impl Hangar {
                 let new_owner = self.assistant.owner.clone();
                 self.assistant.mention.retarget_for_owner(origin_owner.as_deref(), new_owner.as_deref(), &ids);
             }
+        } else {
+            let field = input.read(cx).value().to_string();
+            self.dictation.return_assistant_speech(&field);
         }
     }
 
@@ -1187,6 +1190,8 @@ impl Hangar {
             if let Some(image) = attachment.image { release_image(image, window, cx); }
         }
     }
+
+    pub(super) fn assistant_sending(&self) -> bool { self.assistant.busy.contains("send") }
 
     /// A conexão da máquina dona, onde o Assistente guarda a conversa e os anexos.
     pub(super) fn assistant_api(&self) -> Option<Api> { self.assistant_owner().map(|m| m.api.clone()) }
@@ -1285,15 +1290,6 @@ impl Hangar {
     fn assistant_card(&self, id: &str) -> Option<&Card> {
         self.assistant.messages.ok().and_then(|list| list.iter().rev().find_map(|m| m.card.as_ref().filter(|c| c.id == id)))
             .or_else(|| self.assistant.cards_inbox.items.ok()?.iter().map(|item| &item.card).find(|c| c.id == id))
-    }
-
-    /// A ação principal do cartão: Iniciar na tarefa, Aprovar na ação.
-    fn assistant_card_go(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.assistant_card(id) else { return };
-        match card.body {
-            CardBody::Task { .. } => self.suggestion_go(id, window, cx),
-            CardBody::Action { .. } => self.assistant_card_action(id.to_owned(), "approve", cx),
-        }
     }
 
     /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada), e guarda o nome
@@ -1704,7 +1700,7 @@ impl Hangar {
         let (hide, go_id) = (card.id.clone(), card.id.clone());
         card_view(card, busy, error, |hide_button, go| [
             hide_button.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
-            go.on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go_id, window, cx))),
+            go.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(go_id.clone(), "approve", cx))),
         ])
     }
 }
@@ -1816,6 +1812,7 @@ impl Hangar {
             .children(self.render_attachments(&key, cx))
             .children(self.render_assistant_mention_tray(sending, window, cx))
             .child(field)
+            .children(self.render_voices(&key, cx))
             .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
         // O aviso dos anexos (o que não entrou, onde o Baixar salvou) e a falha do ditado deste campo, junto do aviso da página.

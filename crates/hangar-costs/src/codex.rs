@@ -112,7 +112,7 @@ impl Responses {
             project: if self.cwd.is_empty() { "desconhecido".into() } else { self.cwd.clone() },
             session_id: self.session_id.clone(), input: input - read - write, output: usage[3].max(0),
             cache_write: write, cache_read: read, subagente: self.subagent, account_id: None,
-            codex_long_context: input > 272_000, cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0 });
+            codex_long_context: input > 272_000, cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0, reported_usd: None });
     }
 
     fn by_turn(&self) -> IndexMap<Turn, Vec<UsageRow>> {
@@ -436,10 +436,6 @@ impl Fold for CodexFold {
         costs.sort_by(|a, b| (a.ts, &a.model).cmp(&(b.ts, &b.model)));
         FoldOutput { costs, usage: self.usage.lines(), areas: Some(self.usage.entries(&turns)) }
     }
-}
-
-pub fn session_rows(ix: &Index, rollout: &Path, areas: &AreaMap) -> Option<Vec<UsageRow>> {
-    try_session_rows(ix, rollout, areas).ok()
 }
 
 pub fn try_session_rows(ix: &Index, rollout: &Path, areas: &AreaMap) -> Result<Vec<UsageRow>, IndexError> {

@@ -24,6 +24,8 @@ vi.mock('@hangar/core/src/paraglide/messages', async (original) => ({
   ),
   native_queue_discard_message: ({ text }: { text: string }) => `native_queue_discard_message:${text}`,
 }));
+const keyboard = vi.hoisted(() => ({ dismiss: vi.fn(async () => {}) }));
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardController: keyboard }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {}, remove: () => {} }) }));
 const servers = vi.hoisted(() => ({ servers: [
   { id: 'a', label: 'a', baseUrl: 'http://10.0.0.1:8765', token: 'token-a' },
@@ -35,8 +37,8 @@ vi.mock('../stores/servers', () => ({
     { getState: () => servers },
   ),
 }));
-const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined, tarefas: undefined as boolean | undefined }));
-vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas, tarefas: appearance.tarefas }) }));
+const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined, tarefas: undefined as boolean | undefined, hideTools: undefined as boolean | undefined }));
+vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas, tarefas: appearance.tarefas, hideTools: appearance.hideTools }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 // Só a casca visual é substituída; lista, notas, ação, store e API da fila são os reais.
 vi.mock('./UserBubble', () => ({ UserBubble: ({ text }: { text: string }) => createElement('span', { 'data-user': true }, text) }));
@@ -46,7 +48,7 @@ vi.mock('./AssistantBubble', () => ({ AssistantBubble: ({ eventId, lettered }: {
   (lettered ? createElement('i', { 'data-lettered': eventId }) : null), mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
 vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('section', null, children) }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('./PreviewBubble', () => ({ PreviewBubble: () => null }));
 const agentGroup = vi.hoisted(() => ({ render: vi.fn() }));
@@ -140,6 +142,7 @@ beforeEach(() => {
   onWindow.y = 700;
   appearance.ferramentas = undefined;
   appearance.tarefas = undefined;
+  appearance.hideTools = undefined;
   list.memoRows = false;
   list.render.mockClear();
   list.data.mockClear();
@@ -220,6 +223,24 @@ it('Terminal junta a sequência desde a primeira chamada e preserva a saída abe
   act(() => root.render(createElement(MessageList, props([...next, read('three')], extra))));
   expect(container.querySelector('[data-row]')).toBe(row);
   expect(container.textContent).toContain('expanded-read-output');
+});
+
+it('Terminal mostra o Computer Use fora da dobra, no lugar dele, sem repetir a linha do fim', async () => {
+  appearance.ferramentas = 'terminal';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify([
+    { t: 100, message: '', phase: 'connecting', age_s: 5 }, { t: 103, message: '', action: 'click', target: 'Voltar' }, { t: 105, message: '', phase: 'reading' },
+  ]), { status: 200 })));
+  const read = (id: string): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: 'Read', tool_input: { file_path: `/src/${id}.ts` } });
+  const done: ChatEvent = { id: 'r-one', kind: 'tool_result', tool_use_id: 'one', result: 'ok' };
+  const run: ChatEvent = { id: 'run', kind: 'tool_use', tool_use_id: 'toolu_list', tool_name: 'mcp__hangar-computer-control__objetivo', tool_input: { texto: 'abrir' } };
+  const extra = { sessionName: 'sess', serverId: 'a' };
+  const { container, root } = mount(createElement(MessageList, props([read('one'), done, run], extra)));
+  await vi.waitFor(() => expect(container.querySelector('[data-row="c-run"]')?.textContent).toContain('Voltar'));
+  expect([...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(['f-g-one', 'c-run']);
+  expect(container.querySelector('[data-row="c-run"]')!.textContent).toContain(m.computer_run_live());
+  expect(container.querySelector('u')).toBeNull();
+  act(() => root.render(createElement(MessageList, props([read('one'), done, run], { ...extra, stateEvent: { session: 'sess', state: 'idle' } }))));
+  expect(container.querySelector('[data-row="c-run"]')!.textContent).toContain(m.computer_run_stopped());
 });
 
 it('expansão manual pausa todos os gatilhos e resiste a clone, append e callbacks agendados', () => {
@@ -312,7 +333,9 @@ it('linha nova não puxa ao fim enquanto o dedo arrasta, mesmo perto do fim', ()
   };
   act(() => vi.advanceTimersByTime(300));
   list.scrollToEnd.mockClear();
+  keyboard.dismiss.mockClear();
   act(() => latestList().onScrollBeginDrag?.(at(1600)));
+  expect(keyboard.dismiss).toHaveBeenCalledTimes(1);
   addRow('during-drag');
   expect(list.scrollToEnd).not.toHaveBeenCalled();
   act(() => latestList().onScroll(at(1590))); // Ainda dentro da faixa do fim, com o dedo na tela.
@@ -600,7 +623,7 @@ describe('notas da entrega na conversa', () => {
   });
 });
 
-it('renderItem mantém identidade no tique da sessão e reage a provider/headless', () => {
+it('renderItem mantém identidade no tique da sessão e reage a provider', () => {
   const initial = props([event({ queued_delivered: true })]);
   const { container, root } = mount(createElement(MessageList, initial));
   const renderItem = list.render.mock.lastCall![0];
@@ -611,17 +634,13 @@ it('renderItem mantém identidade no tique da sessão e reage a provider/headles
   expect(list.render.mock.lastCall![0]).toBe(renderItem);
 
   act(() => root.render(createElement(MessageList, { ...initial, session: { ...tickSession, headless: true } })));
-  const headlessRender = list.render.mock.lastCall![0];
-  expect(headlessRender).not.toBe(renderItem);
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
 
   act(() => root.render(createElement(MessageList, initial)));
-  const terminalRender = list.render.mock.lastCall![0];
-  expect(terminalRender).not.toBe(headlessRender);
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).not.toBeNull();
 
   act(() => root.render(createElement(MessageList, { ...initial, session: { ...session, provider: 'codex' } })));
-  expect(list.render.mock.lastCall![0]).not.toBe(terminalRender);
+  expect(list.render.mock.lastCall![0]).not.toBe(renderItem);
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
 });
 
@@ -891,5 +910,63 @@ it('uma linha só diz o que acontece: no trecho do fim enquanto trabalha, o resu
 
   draw(events, { stateEvent: { session: 'sess', state: 'idle' } });
   expect(lines()).toHaveLength(0);
-  expect(container.querySelector('[data-row="f-c1"]')?.textContent).toContain(m.tool_titulo_leu_1().slice(1));
+  expect(container.querySelector('[data-row="f-c1"]')?.textContent).toContain(m.native_capsule_files_1());
+});
+
+it('esconder as ferramentas tira os resumos na hora, com o agente trabalhando, e mostrar os devolve', () => {
+  appearance.ferramentas = 'tree';
+  list.geometry = { scroll: 0, scrollLength: 500, positionAtIndex: () => 0, sizeAtIndex: () => 40 };
+  const events: ChatEvent[] = [
+    { id: 'u1', kind: 'user_msg', text: 'vai' },
+    { id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Read', tool_input: { file_path: '/src/app.ts' } },
+    { id: 'a1', kind: 'assistant_msg', text: 'achei' },
+    { id: 'c2', kind: 'tool_use', tool_use_id: 'c2', tool_name: 'Bash', tool_input: { command: 'cargo check -p x' } },
+  ];
+  const { container, root } = mount(createElement(MessageList, props(events, { eventsRevision: 0 })));
+  const rows = () => [...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'));
+  const live = () => [...container.querySelectorAll('u')].map((line) => line.textContent);
+  const draw = (hide: boolean) => { appearance.hideTools = hide; act(() => root.render(createElement(MessageList, props(events, { eventsRevision: 0 })))); };
+  const action = m.current_tool_run({ target: 'cargo check' });
+  expect(rows()).toEqual(['u1', 'f-c1', 'a1', 'f-c2']);
+
+  draw(true);
+  expect(rows()).toEqual(['u1', 'a1']);
+  // O que ele faz agora continua à vista, no fim da conversa.
+  expect(live()).toEqual([action]);
+
+  draw(false);
+  expect(rows()).toEqual(['u1', 'f-c1', 'a1', 'f-c2']);
+});
+
+it('página antiga só com ferramentas escondidas pede a seguinte até chegar conversa', () => {
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => { run(0); return 0; });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  appearance.hideTools = true;
+  list.geometry = { contentLength: 2000, scroll: 0, scrollLength: 400 };
+  const onLoadOlder = vi.fn();
+  const talk = [event({ id: 'u2' })];
+  const tools: ChatEvent[] = [{ id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Bash', tool_input: { command: 'ls' } }];
+  const extra = { onLoadOlder, hasOlder: true };
+  const { root } = mount(createElement(MessageList, props(talk, extra)));
+  const draw = (events: ChatEvent[], olderLoading: boolean) => act(() => root.render(createElement(MessageList, props(events, { ...extra, olderLoading }))));
+  expect(onLoadOlder).not.toHaveBeenCalled();
+  draw(talk, true);
+  draw([...tools, ...talk], false);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  draw([...tools, ...talk], true);
+  draw([event({ id: 'u1' }), ...tools, ...talk], false);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+});
+
+it('com as ferramentas escondidas, só mensagem à vista vira novidade no botão de ir ao fim', () => {
+  appearance.hideTools = true;
+  const talk = [event({ id: 'u1' })];
+  const tools: ChatEvent[] = [{ id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Bash', tool_input: { command: 'ls' } }];
+  const { container, root } = mount(createElement(MessageList, props(talk)));
+  const news = () => container.querySelector(`[aria-label="${m.msg_novas_abaixo()}"]`);
+  scrollList(0, 3000, 500);
+  act(() => root.render(createElement(MessageList, props([...talk, ...tools]))));
+  expect(news()).toBeNull();
+  act(() => root.render(createElement(MessageList, props([...talk, ...tools, event({ id: 'a1', kind: 'assistant_msg', text: 'feito' })]))));
+  expect(news()).not.toBeNull();
 });

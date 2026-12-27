@@ -108,7 +108,6 @@ pub fn observe(request: &Request) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::prelude::v1::test;
 
     fn args(line: &str) -> Vec<String> { line.split(' ').map(str::to_owned).collect() }
 

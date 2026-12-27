@@ -25,5 +25,3 @@ function patchExpoUi(mobileDir) {
 }
 
 if (require.main === module) console.log(`patch-expo-ui: ${patchExpoUi(path.resolve(__dirname, '..'))}`);
-
-module.exports = { patchExpoUi };

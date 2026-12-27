@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const builderPath = require.resolve('../../../scripts/build-terminal-document.cjs');
@@ -112,11 +112,8 @@ it('preparação i18n anterior ao tsc gera documento do zero sem Metro/Vitest', 
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 }, 30000);
 
-let cachedDocumentHtml: string | undefined;
-const terminalDocumentHtml = () => (cachedDocumentHtml ??= generateTerminalDocument());
-
 it('gera HTML autocontido com UMD/CSS/licenças instalados, CSP sem rede e runtime próprio', () => {
-  const html = terminalDocumentHtml();
+  const html = generateTerminalDocument();
   expect(html).toContain('<!doctype html>');
   const document = new DOMParser().parseFromString(html, 'text/html');
   const csp = document.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute('content');
@@ -140,32 +137,4 @@ it('gera HTML autocontido com UMD/CSS/licenças instalados, CSP sem rede e runti
   const modified = statSync(generated).mtimeMs;
   expect(generateTerminalDocument()).toBe(html);
   expect(statSync(generated).mtimeMs).toBe(modified);
-});
-
-it('prova serve o documento exato sem abrir porta e mantém a ponte fora do HTML de produção', () => {
-  const { createProofServer } = require('../../../scripts/terminal-dom-proof.mjs');
-  const html = terminalDocumentHtml();
-  const server = createProofServer(html);
-  expect(server).not.toBeNull();
-  expect(server.listening).toBe(false);
-  const request = (url: string, method = 'GET') => {
-    const response = { setHeader: vi.fn(), writeHead: vi.fn(), end: vi.fn() };
-    server.emit('request', { url, method }, response);
-    return response;
-  };
-  const raw = request('/document');
-  expect(raw.writeHead).toHaveBeenCalledWith(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  expect(raw.end).toHaveBeenCalledWith(html);
-  const proof = request('/ready');
-  const document = new DOMParser().parseFromString(proof.end.mock.calls[0][0], 'text/html');
-  expect(document.querySelector('iframe')).not.toBeNull();
-  expect(JSON.parse(document.querySelector('#terminal-document')!.textContent!)).toBe(html);
-  expect(document.querySelectorAll('script[src],link[src]')).toHaveLength(0);
-  expect(request('/document', 'HEAD').end).toHaveBeenCalledWith(undefined);
-  for (const url of ['/../secret', '/%2e%2e/secret', '/a\\secret', '/%00']) {
-    expect(request(url).writeHead).toHaveBeenCalledWith(403, expect.anything());
-  }
-  expect(request('/unknown').writeHead).toHaveBeenCalledWith(404, expect.anything());
-  expect(request('/ready', 'POST').writeHead).toHaveBeenCalledWith(405, expect.anything());
-  server.close();
 });

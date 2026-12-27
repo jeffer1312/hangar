@@ -149,7 +149,8 @@ describe('dicas', () => {
   it('oferece a primeira dica com a peça na tela e ainda não vista', () => {
     expect(nextTip(tips, new Set(['chat-more']), {})?.id).toBe('media');
     expect(nextTip(tips, new Set(['session-row', 'chat-more']), {})?.id).toBe('tour-sessions');
-    expect(nextTip(tips, new Set(['chat-more']), seenTip('media'))).toBeNull();
+    expect(nextTip(tips, new Set(['chat-more']), seenTip('media'))?.id).toBe('tool-summary');
+    expect(nextTip(tips, new Set(['chat-more']), mergeTourProgress(seenTip('media'), seenTip('tool-summary')))).toBeNull();
     expect(nextTip(tips, new Set(), {})).toBeNull();
   });
 
@@ -253,7 +254,7 @@ describe('rota', () => {
   beforeEach(() => {
     _limparEsfriamentoParaTestes();
     configureApi({ getBaseUrl: () => 'http://casa.test', getToken: () => 't', onUnauthorized: () => {}, origin: 'http://app.test',
-      createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) as unknown as EventSourceLike });
+      createEventSource: () => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) as unknown as EventSourceLike });
   });
 
   it('lê e grava pelo mesmo caminho, mandando só o que acrescentar', async () => {

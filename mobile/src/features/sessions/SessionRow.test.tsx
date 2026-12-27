@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, Fragment, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,16 +14,6 @@ vi.mock('../../stores/rowLayout', async () => {
   return { useRowView: () => list };
 });
 
-// O menu expõe os ids das ações: são o único caminho visível pro Git, Renomear e Excluir.
-vi.mock('@react-native-menu/menu', () => ({
-  MenuView: ({ children, actions, onPressAction, onOpenMenu, onCloseMenu }: { children: ReactNode; actions: { id: string; title: string }[];
-    onPressAction: (e: { nativeEvent: { event: string } }) => void; onOpenMenu?: () => void; onCloseMenu?: () => void }) =>
-    createElement('div', { 'data-menu': actions.map((a) => a.id).join(' ') }, children,
-      onOpenMenu ? createElement('span', { 'data-menu-open': true, onClick: onOpenMenu }) : null,
-      onCloseMenu ? createElement('span', { 'data-menu-close': true, onClick: onCloseMenu }) : null,
-      ...actions.map((a) => createElement('button', { key: a.id, 'data-action': a.id,
-        onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }, a.title))),
-}));
 // O mock comum passa `style` direto ao DOM, e o da linha é função de `pressed`.
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
@@ -34,8 +24,12 @@ vi.mock('react-native', async (original) => {
     // O DOM não compõe linhas nativas; preserva o contrato de truncamento recebido pelo Text.
     Text: (props: import('react-native').TextProps) =>
       createElement(native.Text, { ...props, ...{ 'data-number-of-lines': props.numberOfLines } }),
-    Pressable: (props: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; children?: ReactNode }) =>
-      createElement('button', { 'aria-label': props.accessibilityLabel, onClick: props.onPress, disabled: props.disabled }, props.children),
+    // As ações do menu saem ao lado da linha, como o leitor de tela as recebe; o toque longo vira o menu de contexto do DOM.
+    Pressable: (props: import('react-native').PressableProps & { children?: ReactNode }) => createElement(Fragment, null,
+      createElement('button', { 'aria-label': props.accessibilityLabel, onClick: props.onPress as never, onContextMenu: props.onLongPress as never, disabled: props.disabled ?? undefined }, props.children),
+      props.accessibilityActions ? createElement('div', { 'data-menu': props.accessibilityActions.map((a) => a.name).join(' ') },
+        ...props.accessibilityActions.map((a) => createElement('button', { key: a.name, 'data-action': a.name,
+          onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: a.name } } as never) }, a.label))) : null),
   };
 });
 vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
@@ -195,14 +189,15 @@ describe('SessionRow', () => {
   it.each([
     { state: 'working', question: undefined, label: '2 agentes · local_bash: conferindo o servidor', expected: '2 agentes · local_bash: conferindo o servidor', italic: true },
     { state: 'idle', question: 'Qual conta usar?', label: undefined, expected: 'Qual conta usar?', italic: false },
-    { state: 'awaiting_input', question: 'Pode continuar?', label: undefined, expected: 'Pode continuar?', italic: false },
+    { state: 'awaiting_input', question: 'Pode continuar?', label: undefined, expected: `${msg.home_sessions_awaiting()} · Pode continuar?`, italic: false },
   ] as const)('subtítulo preserva pergunta e atividade antes da resposta ($state, $expected)', async ({ state, question, label, expected, italic }) => {
     const { container, root } = await render({ ...base, name: 'api', state, question, label, last_reply: 'Resposta anterior' });
     try {
       const subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === expected);
       expect(subtitle).toBeDefined();
       expect(subtitle?.getAttribute('data-number-of-lines')).toBe('1');
-      expect(subtitle?.style.color).toBe(question ? useUnistyles().theme.tokens.pill.input.fg : useUnistyles().theme.tokens.text.secondary);
+      const { status, text } = useUnistyles().theme.tokens;
+      expect(subtitle?.style.color).toBe(state === 'awaiting_input' ? text.primary : question ? status.waiting : text.secondary);
       expect(subtitle?.style.fontStyle === 'italic').toBe(italic);
       expect(container.textContent).not.toContain('Resposta anterior');
       expect(container.textContent).not.toContain('◆');
@@ -481,35 +476,48 @@ describe('SessionRow', () => {
     }
   });
 
-  it('congela as ações do MenuView enquanto o popup está aberto e sincroniza ao fechar', async () => {
-    const container = document.createElement('div');
-    const root = createRoot(container);
+  it('toque longo entrega a sessão a quem monta o menu; linha sem nenhuma ação não abre nada', async () => {
+    const onMenu = vi.fn();
+    const hold = (container: HTMLElement) => act(async () => {
+      container.querySelector('button')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    const own = await render({ ...base, name: 'api', provider: 'claude' }, { onMenu });
+    await hold(own.container);
+    expect(onMenu).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'api' }));
+    act(() => own.root.unmount());
+    onMenu.mockClear();
+    const orq = await render({ ...base, name: 'g1-orq', provider: 'orq', pair_gid: 'g1', orq_arbiter: 'arb' }, { onMenu });
+    await hold(orq.container);
+    expect(onMenu).not.toHaveBeenCalled();
+    act(() => orq.root.unmount());
+  });
+
+  it('sessão sem vínculo não abre a conversa, mas o toque longo ainda abre o menu', async () => {
+    const onMenu = vi.fn();
+    const onPress = vi.fn();
+    const { container, root } = await render({ ...base, name: 'nova', provider: 'claude', tracked: false }, { onMenu, onPress });
+    const row = container.querySelector<HTMLButtonElement>('button[aria-label^="nova,"]')!;
+    await act(async () => { row.click(); });
+    expect(onPress).not.toHaveBeenCalled();
+    await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+    expect(onMenu).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
+  it('ação que deixou de valer não age', async () => {
     const onWorkReview = vi.fn();
     const session: AggSession = { ...base, name: 'api' };
     useVisualStore.setState({
       entries: { [visualKey(session.serverId, session.name)]: { listing: { enabled: true, pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
     });
+    const { container, root } = await render(session, { onWorkReview });
     try {
-      await act(async () => root.render(createElement(SessionRow, {
-        session, mostrarServidor: true, onPress: vi.fn(), onWorkReview,
-      })));
-      const buttonBefore = container.querySelector('button');
-      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
-
-      // Abre o popup e remove a ação (chegou um badge de work_reviews) com o menu aberto.
-      await act(async () => { container.querySelector<HTMLElement>('[data-menu-open]')!.click(); });
+      const stale = container.querySelector<HTMLButtonElement>('[data-action="visual"]');
+      expect(stale).not.toBeNull();
       await act(async () => {
         setWorkReviewSummaries(session.serverId, { [session.name]: { state: 'done', badge: { text: 'OK', tone: 'ok' } } as never });
       });
-      // Ação permanece congelada enquanto o popup está aberto, sem desmontar a linha.
-      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
-      expect(container.querySelector('button')).toBe(buttonBefore);
-
-      // Tocar na ação agora obsoleta não dispara onWorkReview e fecha/sincroniza o menu para vazio.
-      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
-      expect(onWorkReview).not.toHaveBeenCalled();
-      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
-      expect(container.querySelector('button')).toBe(buttonBefore);
+      expect(container.querySelector('[data-action="visual"]')).toBeNull();
     } finally {
       clearWorkReviewSummaries();
       useVisualStore.setState({ entries: {} });
@@ -656,11 +664,11 @@ describe('SessionRow', () => {
 
   it.each([
     { state: 'working', limited: false, ring: '#00f', badge: null, dot: true },
-    { state: 'awaiting_input', limited: false, ring: '#f90', badge: null, dot: false },
+    { state: 'awaiting_input', limited: false, ring: '#0cc', badge: 'bubble.left.fill', dot: false },
     { state: 'idle', limited: false, ring: '#ccc', badge: 'checkmark', dot: false },
     { state: 'idle', limited: true, ring: '#f90', badge: 'hourglass', dot: false },
     { state: 'working', limited: true, ring: '#00f', badge: null, dot: true },
-    { state: 'awaiting_input', limited: true, ring: '#f90', badge: null, dot: false },
+    { state: 'awaiting_input', limited: true, ring: '#0cc', badge: 'bubble.left.fill', dot: false },
     { state: 'dead', limited: true, ring: '#ccc', badge: null, dot: false },
   ] as const)('avatar para $state (limite=$limited) conserva estado e limite no VoiceOver', async ({ state, limited, ring, badge, dot }) => {
     Platform.OS = 'ios';
@@ -673,7 +681,7 @@ describe('SessionRow', () => {
       const seal = avatar?.querySelector<HTMLElement>('[data-testid="session-avatar-badge"]');
       if (badge) {
         expect(seal?.querySelector(`[data-symbol="${badge}"]`)).not.toBeNull();
-        expect(seal?.style.backgroundColor).toBe(limited ? '#f90' : '#0a0');
+        expect(seal?.style.backgroundColor).toBe(state === 'awaiting_input' ? '#0cc' : limited ? '#f90' : '#0a0');
       } else expect(seal).toBeNull();
       expect(avatar?.getAttribute('aria-hidden')).toBe('true');
       const lines = [...container.querySelectorAll('span')].map((el) => el.textContent);
@@ -852,10 +860,10 @@ describe('SessionRow', () => {
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', label: null, last_reply: null, jsonl: '/a.pb' });
       expect(container.textContent).toContain('◆ Pronto.');
 
-      // Pergunta aberta fica em destaque; respondida e mantida no vão perde o destaque âmbar.
+      // Pergunta aberta fica em destaque; respondida e mantida no vão perde o destaque.
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'awaiting_input', question: 'Confirmar?', jsonl: '/a.pb' });
-      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Confirmar?') as HTMLElement | undefined;
-      expect(subtitle?.style.color).toBe(useUnistyles().theme.tokens.pill.input.fg);
+      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === `${msg.home_sessions_awaiting()} · Confirmar?`) as HTMLElement | undefined;
+      expect(subtitle?.style.color).toBe(useUnistyles().theme.tokens.text.primary);
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', question: null, label: null, jsonl: '/a.pb' });
       subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Confirmar?') as HTMLElement | undefined;
       expect(subtitle).toBeDefined();
@@ -958,7 +966,8 @@ describe('melhorias opcionais da linha', () => {
     try { expect(picked.container.textContent).toContain('resposta pronta'); } finally { act(() => picked.root.unmount()); }
   });
 
-  it('quem aguarda ganha fundo na cor do destaque escolhido, só com a opção', async () => {
+  it('quem aguarda ganha fundo na cor de quem espera, só com a opção', async () => {
+    only();
     const session: AggSession = { ...base, name: 'api', state: 'awaiting_input', question: 'Posso seguir?' };
     const off = await render(session);
     try { expect(off.container.querySelector('[data-testid="ask-fill"]')).toBeNull(); } finally { act(() => off.root.unmount()); }
@@ -968,10 +977,49 @@ describe('melhorias opcionais da linha', () => {
       const fill = on.container.querySelector<HTMLElement>('[data-testid="ask-fill"]')!;
       expect(fill).not.toBeNull();
       const probe = document.createElement('span');
-      probe.style.backgroundColor = useUnistyles().theme.tokens.status.warning;
+      probe.style.backgroundColor = useUnistyles().theme.tokens.status.waiting;
       expect(fill.style.backgroundColor).toBe(probe.style.backgroundColor);
       expect(on.container.textContent).toContain('Posso seguir?');
     } finally { act(() => on.root.unmount()); }
+  });
+
+  it('parada com opções na resposta diz "Esperando você" antes da resposta e troca o robô pelo balão', async () => {
+    const { container, root } = await render({ ...base, name: 'api', provider: 'claude', state: 'idle', awaiting_reply: true, subagents_running: 1, last_reply: 'A ou B?' });
+    try {
+      expect(texts(container)).toContain(`${msg.home_sessions_awaiting()} · A ou B?`);
+      expect(container.querySelector('[data-testid="session-avatar-badge"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="session-avatar-subagents"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('pergunta aberta no meio do turno também ganha o texto e o fundo', async () => {
+    only('row_ask_fill');
+    const { container, root } = await render({ ...base, name: 'api', state: 'working', pending_questions: 1, label: 'conferindo o servidor' });
+    try {
+      expect(texts(container)).toContain(msg.home_sessions_awaiting());
+      expect(container.textContent).not.toContain('conferindo o servidor');
+      expect(container.querySelector('[data-testid="ask-fill"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('sessão de fora que só se vê espera a dona dela, não você', async () => {
+    only('row_ask_fill');
+    const outside = { alias: 'casa', owner: 'Ana', localServerId: 's1', localSession: 'api' };
+    const { container, root } = await render({ ...base, name: 'web', state: 'awaiting_input', question: 'Confirmar?', guest_kind: 'pair', outside });
+    try {
+      expect(container.textContent).not.toContain(msg.home_sessions_awaiting());
+      expect(container.querySelector('[data-testid="ask-fill"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('pergunta já respondida não volta como o pedido de agora', async () => {
+    const asked: AggSession = { ...base, name: 'api', state: 'awaiting_input', question: 'Confirmar?', jsonl: '/a.jsonl' };
+    trackSessionSummaries([asked], new Set([asked.serverId]), new Set([asked.serverId]));
+    const { container, root } = await render({ ...asked, question: null });
+    try {
+      expect(texts(container)).toContain(msg.home_sessions_awaiting());
+      expect(container.textContent).not.toContain('Confirmar?');
+    } finally { act(() => root.unmount()); }
   });
 
   it('enxugar tira a conta padrão mesmo com etiqueta de conta, e decide pelo nome próprio, não pelo texto traduzido', async () => {

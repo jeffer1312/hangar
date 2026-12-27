@@ -61,7 +61,7 @@ function splitWords(root) {
   walk(root);
 }
 
-/* As seis peças têm peso: flutuam, caem, quicam, desviam do mouse, batem umas nas outras e podem ser jogadas.
+/* As sete peças têm peso: flutuam, caem, quicam, desviam do mouse, batem umas nas outras e podem ser jogadas.
    Cada cena diz onde elas ficam com <i data-slot>, e como chegam lá com data-mode (float, drop ou dock). */
 const TILE = 128;
 const GRAVITY = 4300;

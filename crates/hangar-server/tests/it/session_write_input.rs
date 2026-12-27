@@ -40,7 +40,7 @@ fn input_answers_match_the_python_golden() {
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let params = Params { text: case["text"].as_str().unwrap(), steer: case["steer"].as_bool().unwrap(),
-            terminal: case["terminal"].as_bool().unwrap(), codex: case["provider"] == "codex", kimi: case["provider"] == "kimi", operation_id: OP };
+            terminal: case["terminal"].as_bool().unwrap(), codex: case["provider"] == "codex", kimi: case["provider"] == "kimi" };
         let (sent, diary) = classify(&params, &reply(&case["reply"]));
         // O golden antigo não fornece o resultado do controle terminal por entrada.
         let steered = wants_steer_queue(&params, &sent) && !case["queue"].is_null() && was_steered(OP, params.kimi, &reply(&case["queue"]));
@@ -64,7 +64,7 @@ fn input_answers_match_the_python_golden() {
 fn codex_slash_command_rides_the_queue_and_a_sibling_message_steers_the_turn() {
     // No Codex a barra entra na fila como qualquer texto (`_send_one_codex_locked`): adiada, ela sai depois
     // sozinha, então "mande de novo" faria a skill rodar duas vezes.
-    let codex = |text: &'static str, steer: bool| Params { text, steer, terminal: true, codex: true, kimi: false, operation_id: OP };
+    let codex = |text: &'static str, steer: bool| Params { text, steer, terminal: true, codex: true, kimi: false };
     let reply = |disposition: &str| Ok(RuntimeReply { operation_id: OP.into(), disposition: serde_json::from_value(json!(disposition)).unwrap(), payload: json!({}) });
     for disposition in ["deferred", "unknown"] {
         let (sent, _) = classify(&codex("/skill revisar", false), &reply(disposition));
@@ -173,12 +173,9 @@ async fn serve(registry: Arc<RuntimeRegistry>, wait: Duration) -> (Arc<Fake>, st
 }
 
 async fn post(server: std::net::SocketAddr, name: &str, route: &str, body: &str) -> (u16, Value) {
-    let response = client().post(format!("http://{server}/api/sessions/{name}/{route}"))
+    crate::fake::replied(client().post(format!("http://{server}/api/sessions/{name}/{route}"))
         .header("content-type", "application/json").header("authorization", format!("Bearer {OWNER}"))
-        .body(body.to_owned()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        .body(body.to_owned())).await
 }
 
 async fn diary_of(python: &Fake, event: &str) -> Vec<Value> {
@@ -550,7 +547,6 @@ async fn conversation_and_steer_during_turn_preserve_order_and_cut_sqlite_commit
     assert_eq!((st1, b1["delivered"].as_bool()), (200, Some(true)));
 
     let rev_before = sqlite_revision(dir.path());
-    let seq_before = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap().next_seq;
 
     let mut expected_texts = Vec::new();
     for i in 0..5 {
@@ -579,12 +575,6 @@ async fn conversation_and_steer_during_turn_preserve_order_and_cut_sqlite_commit
     let rev_after = sqlite_revision(dir.path());
     let state_after = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
     let commits_total = rev_after - rev_before;
-    let seq_delta = state_after.next_seq - seq_before;
-    eprintln!(
-        "[bench:2A] 10 msgs (5 conversation + 5 steer): commits_sqlite={commits_total} ({:.1}/msg), next_seq_delta={seq_delta} ({:.1}/msg)",
-        commits_total as f64 / 10.0,
-        seq_delta as f64 / 10.0
-    );
 
     // Ordem exata e entrega única no cano (sem `priority: "now"`).
     let user_frames: Vec<Value> = frames.lock().unwrap().iter().filter(|f| f["type"] == "user").cloned().collect();

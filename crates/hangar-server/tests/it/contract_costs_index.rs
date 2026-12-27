@@ -62,14 +62,14 @@ fn single_rollout_cost_reads_only_growth_and_keeps_existing_scope() {
     let areas = AreaMap::load(Path::new("/nao/existe.json"));
     let ix = Index::open(&base.join("../idx")).unwrap();
     let p = base.join("codex/sessions/2026/09/30/rollout-c1.jsonl");
-    let rows = codex::session_rows(&ix, &p, &areas).unwrap();
+    let rows = codex::try_session_rows(&ix, &p, &areas).unwrap();
     assert!(!rows.is_empty());
     sync_codex(&ix, &base, &areas);
-    assert_eq!(codex::session_rows(&ix, &p, &areas).unwrap(), rows);
+    assert_eq!(codex::try_session_rows(&ix, &p, &areas).unwrap(), rows);
     assert_eq!(ix.read_costs(Some("codex:avulso"), None, None).unwrap().len(), 0);
     assert_eq!(rows, ix.read_costs(None, None, None).unwrap().into_iter()
         .filter(|r| r.session_id == rows[0].session_id).collect::<Vec<_>>());
-    assert!(codex::session_rows(&ix, &base.join("missing.jsonl"), &areas).is_none());
+    assert!(codex::try_session_rows(&ix, &base.join("missing.jsonl"), &areas).is_err());
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn single_rollout_cost_with_non_canonical_path_shares_the_scan_entry() {
     let areas = AreaMap::load(Path::new("/nao/existe.json"));
     let ix = Index::open(&base.join("../idx")).unwrap();
     let p = base.join("codex/sessions/2026/../2026/09/30/rollout-c1.jsonl");
-    let rows = codex::session_rows(&ix, &p, &areas).unwrap();
+    let rows = codex::try_session_rows(&ix, &p, &areas).unwrap();
     sync_codex(&ix, &base, &areas);
     assert_eq!(ix.read_costs(Some("codex:avulso"), None, None).unwrap().len(), 0);
     assert_eq!(rows, ix.read_costs(None, None, None).unwrap().into_iter()
@@ -181,10 +181,10 @@ fn codex_long_context_effective_resume_and_single_growth_keep_scope() {
     assert_eq!((rows[0].input, rows[0].output, rows[0].cache_read, rows[0].cache_write), (639000, 500, 50000, 11000));
     assert_eq!((rows[1].input, rows[1].output), (90, 5));
     assert!(rows[0].codex_long_context && rows[0].subagente);
-    assert_eq!(codex::session_rows(&ix, &path, &areas).unwrap(), rows);
+    assert_eq!(codex::try_session_rows(&ix, &path, &areas).unwrap(), rows);
     append(&path, &codex_record("token_usage_record", 5, json!({"thread_id":"c3","turn_id":"long-turn","response_id":"short-fourth",
         "usage":{"input_tokens":20,"output_tokens":2}})));
-    let grown = codex::session_rows(&ix, &path, &areas).unwrap();
+    let grown = codex::try_session_rows(&ix, &path, &areas).unwrap();
     assert_eq!(grown[1].input, 110);
     assert_eq!(ix.read_costs(Some("codex:synthetic"), None, None).unwrap(), grown);
     assert!(ix.read_costs(Some("codex:avulso"), None, None).unwrap().is_empty());

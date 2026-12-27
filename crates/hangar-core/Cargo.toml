@@ -21,7 +21,6 @@ hangar-auth.workspace = true
 # porque o app nativo os usa sem o core.
 hangar-local-server.workspace = true
 http-body-util = { workspace = true }
-hyper-util = { workspace = true }
 md-5.workspace = true
 num-bigint.workspace = true
 percent-encoding = { workspace = true }

@@ -366,11 +366,10 @@ async fn unhealthy_write_reopens_the_session_in_rust() {
 }
 
 /// R2-28: as combinações que a tabela entregava ao Python e que nenhuma sessão alcança (Pi/omp/Kimi sem
-/// terminal; controle do Codex numa sessão Claude) agora são recusa do Rust, e a posse anunciada na
-/// saúde (`owns`) não muda.
+/// terminal; controle do Codex numa sessão Claude) agora são recusa do Rust.
 #[test]
-fn table_hands_nothing_to_python_and_the_announced_ownership_stays() {
-    use hangar_server::session_write::{Owner, Provider, WriteRoute, decide, table::owned_modes};
+fn table_hands_nothing_to_python() {
+    use hangar_server::session_write::{Owner, Provider, WriteRoute, decide};
     for provider in [Provider::Pi, Provider::Omp, Provider::Kimi] {
         assert_ne!(decide(WriteRoute::Input, provider, false), Owner::Rust, "{provider:?} sem terminal não existe");
         assert_eq!(decide(WriteRoute::Input, provider, true), Owner::Rust, "{provider:?}");
@@ -381,7 +380,4 @@ fn table_hands_nothing_to_python_and_the_announced_ownership_stays() {
             assert_eq!(decide(route, Provider::Claude, terminal), Owner::Rust, "{route:?}: a rota recusa sem terminal");
         }
     }
-    assert_eq!(owned_modes(), vec![(Provider::Claude, true), (Provider::Claude, false), (Provider::Codex, true), (Provider::Codex, false),
-        (Provider::Pi, false), (Provider::Omp, false), (Provider::Kimi, false), (Provider::Antigravity, true), (Provider::Antigravity, false),
-        (Provider::OpenCode, true), (Provider::OpenCode, false)]);
 }

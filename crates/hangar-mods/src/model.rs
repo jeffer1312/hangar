@@ -1,13 +1,12 @@
 use serde_json::json;
 
 pub use hangar_claude_engine::model::{
-    BAND_COLUMNS, BAND_SITE, CLIENT_ID, CLOSE_KEY, ModsCall, ModsError, PANE_COLUMNS, PLUGIN_MAX,
-    PaneItem, SURFACE, SurfaceEffect, TOAST_DEFAULT_MS, close_refused, missing, no_answer,
-    pane_missing, stale, viewport,
+    BAND_SITE, CLOSE_KEY, ModsCall, ModsError, PLUGIN_MAX, SurfaceEffect, TOAST_DEFAULT_MS, missing,
+    no_answer, pane_missing, stale,
 };
 
-/// O pane não respondeu à operação (multiplexador, pane trocado, teclado emprestado ao Python, prazo
-/// vencido na caixa do executor). O código vai nos parâmetros, para o log; o app recebe o mesmo
+/// O pane não respondeu à operação (multiplexador, pane trocado, prazo vencido na caixa do
+/// executor). O código vai nos parâmetros, para o log; o app recebe o mesmo
 /// `erro_mod_clique_sem_resposta`.
 pub fn pane_failed(code: &str) -> ModsError {
     let mut error = no_answer();

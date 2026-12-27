@@ -1,6 +1,5 @@
 //! Provas CLI de plano (`plan-check`, `init --plan`, `check`, lotes de prova),
 //! correção pelo revisor (`corrige`, `apply-patch`) e revisão como subagente (`review-package`).
-//! Portadas de `backend/tests/{test_orq_plano,test_orq_patch,test_orq_revisao}.py`.
 
 use super::harness::*;
 use serde_json::json;
@@ -103,8 +102,6 @@ fn pacote(env: &EnvMap, task: u32, rodada: u32) -> String {
     let path = run_orq_ok(env, &["review-package", "--task", &task.to_string(), "--rodada", &rodada.to_string()]);
     std::fs::read_to_string(path.trim()).unwrap()
 }
-
-// ── test_orq_plano.py ───────────────────────────────────────────────────────
 
 #[test]
 fn plan_check_validates_fields_checks_logs_and_manual_proof() {
@@ -343,8 +340,6 @@ fn proof_batch_rules_cover_waves_roteiro_por_task_manual_and_missing_plan() {
     assert!(last7.contains("Task 1 closed and checked") && last7.contains("(proof queue skipped: plan not found:"));
 }
 
-// ── test_orq_patch.py ───────────────────────────────────────────────────────
-
 #[test]
 fn corrige_applies_patch_round_and_enforces_limits_phase_and_binary_refusal() {
     // 1. Happy path + one corrige per Task + APROVA commits.
@@ -428,8 +423,6 @@ fn corrige_applies_patch_round_and_enforces_limits_phase_and_binary_refusal() {
     assert_eq!(r_bin.code, 2);
     assert!(r_bin.stderr.contains("corrige does not take binary changes"));
 }
-
-// ── test_orq_revisao.py ─────────────────────────────────────────────────────
 
 #[test]
 fn subagent_review_plan_check_package_contents_phase_history_and_tree_guard() {

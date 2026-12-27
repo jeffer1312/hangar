@@ -190,7 +190,8 @@ mod python_tests {
             std::fs::write(root.join("manifest.json"), json!({"version":"0.1.0.8207","commit":"abc1234def567890","channel":"latest"}).to_string()).unwrap();
         }
         std::os::unix::fs::symlink(&first, crate::install_root::current(home)).unwrap();
-        let mut command = crate::install_root::backend_command(home, &[], false).unwrap();
+        let crate::install_root::Backend::Python(mut command) = crate::install_root::backend(home, &[], false, None).unwrap()
+            else { panic!("pacote sem `boot: direct` sobe pelo Python") };
         command.env("HOME", home).env("USERPROFILE", home);
         std::fs::remove_file(crate::install_root::current(home)).unwrap();
         std::os::unix::fs::symlink(&second, crate::install_root::current(home)).unwrap();

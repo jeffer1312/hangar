@@ -159,13 +159,13 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
         })
     }).collect();
     if installed("kimi") {
+        let table = config.kimi_text.as_deref().and_then(|text| text.parse().ok());
         match crate::provider_models::kimi_catalog(&service.env.home) {
-            Some(catalog) => out.extend(by_provider("kimi", catalog["models"].as_array().map(Vec::as_slice).unwrap_or_default()).into_iter().map(|mut row| {
-                let id = format!("kimi:{}", row.label);
-                row.label = name(&id, &json!(row.label));
-                row.credential = Some(id);
-                Source { row, read: None }
-            })),
+            Some(catalog) => out.extend(by_provider("kimi", catalog["models"].as_array().map(Vec::as_slice).unwrap_or_default()).into_iter()
+                .flat_map(|row| kimi_accounts(table.as_ref(), row)).map(|mut row| {
+                    row.label = name(row.credential.as_deref().unwrap_or_default(), &json!(row.label));
+                    Source { row, read: None }
+                })),
             None if crate::provider_models::kimi_unreadable(&service.env.home) =>
                 failed.push(AgentPending { provider: "kimi".into(), label: "kimi".into(), code: Some("kimi_config_invalid".into()) }),
             None => {}
@@ -180,19 +180,41 @@ fn sources(service: &AccountService, config: &quotas::other::Config) -> (Vec<Sou
     (out, failed)
 }
 
+/// A conta do Kimi é o provedor do `config.toml`, que nem sempre é o começo do alias (`managed:kimi-code` em `kimi-code/k3`).
+fn kimi_accounts(table: Option<&toml::Table>, row: AgentAccount) -> Vec<AgentAccount> {
+    let mut out: Vec<AgentAccount> = vec![];
+    for model in &row.models {
+        let id = table.and_then(|table| hangar_limit_switch::kimi_provider_for_alias(table, &model.id))
+            .unwrap_or_else(|| format!("kimi:{}", row.label));
+        match out.iter_mut().find(|known| known.credential.as_ref() == Some(&id)) {
+            Some(known) => known.models.push(model.clone()),
+            None => out.push(AgentAccount { credential: Some(id), models: vec![model.clone()], ..row.clone() }),
+        }
+    }
+    out
+}
+
 /// Kimi, Pi, omp e OpenCode não têm conta: cada provedor configurado neles é uma linha.
 fn by_provider(agent: &str, models: &[Value]) -> Vec<AgentAccount> {
-    let mut out: Vec<AgentAccount> = vec![];
+    let mut out: Vec<(&str, AgentAccount)> = vec![];
     for model in models {
         // O id do OpenCode já vem `provedor/modelo`.
         let provider = model["provider"].as_str().or_else(|| model["id"].as_str()?.split_once('/').map(|(provider, _)| provider)).unwrap_or_default();
-        let at = out.iter().position(|row| row.label == provider).unwrap_or_else(|| {
-            out.push(AgentAccount { provider: agent.into(), label: provider.into(), ..Default::default() });
+        let at = out.iter().position(|(id, _)| *id == provider).unwrap_or_else(|| {
+            // Só o OpenCode diz o nome de exibição do provedor.
+            let label = model["offer"]["provider_name"].as_str().filter(|name| !name.is_empty()).unwrap_or(provider);
+            out.push((provider, AgentAccount { provider: agent.into(), label: label.into(), ..Default::default() }));
             out.len() - 1
         });
-        out[at].models.push(model_row(agent, model));
+        out[at].1.models.push(model_row(agent, model));
     }
-    out
+    // Nome repetido, ou igual ao de outro já com o id: o id diz qual é qual.
+    let with_id = |(id, row): &(&str, AgentAccount)| format!("{} · {id}", row.label);
+    let taken: Vec<String> = out.iter().map(|(_, row)| row.label.clone()).chain(out.iter().map(with_id)).collect();
+    out.into_iter().map(|mut entry| {
+        if taken.iter().filter(|name| **name == entry.1.label).count() > 1 { entry.1.label = with_id(&entry); }
+        entry.1
+    }).collect()
 }
 
 fn model_row(agent: &str, model: &Value) -> AgentModel {
@@ -206,6 +228,7 @@ fn model_row(agent: &str, model: &Value) -> AgentModel {
     AgentModel {
         name: model["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(own).to_owned(),
         efforts: model["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        offer: serde_json::from_value(model["offer"].clone()).unwrap_or_default(),
         id,
     }
 }
@@ -311,9 +334,26 @@ mod tests {
     }
 
     #[test]
+    fn opencode_rows_show_the_provider_name_and_the_id_only_when_it_repeats() {
+        let model = |id: &str, name: &str| json!({"id": id, "offer": {"provider": id.split('/').next(), "provider_name": name, "same": "m"}});
+        let rows = rows(&account("opencode"), &[model("venice/m", "Venice AI"), model("a/m", "Igual"), model("b/m", "Igual"), model("c/m", "Igual · a")]);
+        assert_eq!(rows.iter().map(|row| (row.label.as_str(), row.models[0].id.as_str())).collect::<Vec<_>>(),
+            [("Venice AI", "venice/m"), ("Igual · a", "a/m"), ("Igual · b", "b/m"), ("Igual · a · c", "c/m")]);
+    }
+
+    #[test]
     fn kimi_opens_by_the_alias() {
         let rows = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k-longo", "name": "K", "efforts": ["high"]})]);
         assert_eq!((rows[0].models[0].id.as_str(), rows[0].models[0].name.as_str(), rows[0].models[0].efforts.len()), ("casa/k", "K", 1));
+    }
+
+    #[test]
+    fn kimi_credential_is_the_provider_of_the_config() {
+        let table: toml::Table = "[models.\"casa/k\"]\nprovider = \"managed:casa\"\n[models.\"casa/n\"]\nprovider = \"casa\"\n".parse().unwrap();
+        let row = by_provider("kimi", &[json!({"alias": "casa/k", "provider": "casa", "id": "k"}), json!({"alias": "casa/n", "provider": "casa", "id": "n"})]).remove(0);
+        let accounts = |table| kimi_accounts(table, row.clone()).into_iter().map(|a| (a.credential.unwrap(), a.models.len())).collect::<Vec<_>>();
+        assert_eq!(accounts(Some(&table)), [("kimi:managed:casa".to_owned(), 1), ("kimi:casa".to_owned(), 1)]);
+        assert_eq!(accounts(None), [("kimi:casa".to_owned(), 2)]);
     }
 
     #[test]

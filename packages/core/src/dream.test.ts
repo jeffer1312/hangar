@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamDroppedText, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamerMissingText, dreamLineDiff, dreamNextText, dreamNothingToUndo, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
+  dreamerMissingText, dreamLineDiff, dreamNothingToUndo, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, pickDreamer, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamConfig, type DreamMachine, type DreamProgress, type DreamProject } from './dream';
 
@@ -343,13 +343,4 @@ it('pede as rodadas desde um instante, em segundos inteiros', async () => {
   expect(fetch.mock.calls.at(-1)?.[0]).toBe('https://dream.test/api/dream/runs?since=1765900000');
   await getDreamRuns(server);
   expect(fetch.mock.calls.at(-1)?.[0]).toBe('https://dream.test/api/dream/runs');
-});
-
-it('diz quando é o próximo sonho: hoje antes do horário, amanhã depois dele', () => {
-  const now = new Date(2026, 11, 16, 0, 30);
-  expect(dreamNextText('01:00', now)).toBe(m.memory_page_next_dream_today_one({ time: '01:00' }));
-  expect(dreamNextText('03:15', now)).toBe(m.memory_page_next_dream_today({ time: '03:15' }));
-  expect(dreamNextText('00:30', now)).toBe(m.memory_page_next_dream_tomorrow({ time: '00:30' }));
-  expect(dreamNextText('01:00', new Date(2026, 11, 16, 2, 0))).toBe(m.memory_page_next_dream_tomorrow_one({ time: '01:00' }));
-  expect(dreamNextText('25:00', now)).toBe('');
 });

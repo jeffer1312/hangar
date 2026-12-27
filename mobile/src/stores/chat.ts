@@ -4,6 +4,7 @@ import {
   getHistory,
   getHistoryDesde,
   getHistoryPage,
+  getWorkDetail,
   prependPage,
   openEventStreamForServer,
   baseOf,
@@ -64,14 +65,14 @@ import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMess
 import { useServers } from './servers';
 import { openingChat } from '../net/chatOpen';
 import { holdDiagUploads } from '../net/diagHold';
-import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
+import { clearDraft, deliveredDraft, mergeDictations, mergeRecordings, readDictation, readDraft, takeArrivedAudio, withHeldAudios, writeDraft, type ConversationDraft } from './drafts';
 import { forgetLetteredPicks, parkLetteredPicks, restoreLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { reloadVisual } from '../features/visual/store';
+import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 
-// Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
-// para zustand. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
+// Store vivo do chat de UMA sessão. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
 // vivo full-replace, watchdog/reconexão.
 //
 // Watchdog: fica NO ADAPTER (mobile/src/net/sse.ts) — ele fecha o stream após 25s sem evento
@@ -82,6 +83,9 @@ import { reloadVisual } from '../features/visual/store';
 // Cauda da primeira carga: mesma régua da PWA (400 > _BACKFILL_LINES=200 do SSE, fecha o
 // buraco do resume sem re-baixar tudo).
 export const TAIL_FIRST = 400;
+// Ids que não marcam posição no transcript: a fila e a nota local não são dele, e os outros ele repete em linhas
+// novas (`is_dedup_id` no servidor).
+const UNANCHORED_ID = /^(queued-|local-|held:|delivery:|repl-eval:)/;
 
 const SSE_RETRY_MIN_MS = 3_000;
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.
@@ -105,7 +109,6 @@ export interface ChatState {
   // real chega ou quando a sessão sai de working.
   preview: string;
   previewMd: boolean;
-  previewFull: boolean;
   // Raciocínio em voo (SSE `pensamento`, Claude sem terminal) e a chamada cujo pedido ainda está
   // sendo escrito (SSE `ferramenta`). Quem os tira de cena é o bloco real do transcript; o "" do
   // servidor chega antes dele, então só agenda a saída.
@@ -131,6 +134,10 @@ export interface ChatState {
   olderFailed: '' | 'failed' | 'unjoinable';
   // Página da parte antiga em voo: o topo da lista mostra que está carregando.
   olderLoading: boolean;
+  // Já chegou ao começo da conversa: o topo da lista não pede mais nada.
+  olderDone: boolean;
+  // Detalhe dos trechos resumidos que a pessoa abriu.
+  workDetails: WorkDetails;
   // O servidor recusou o stream de vez (401/404): insistir não muda a resposta, então paramos de
   // reconectar e a tela oferece tentar de novo. Sem isto o retry seguia para sempre, calado.
   sseRecusado: boolean;
@@ -163,6 +170,8 @@ export interface ChatApi {
   retain: () => void;
   release: () => void;
   loadOlder: () => void;
+  // Busca as chamadas de um trecho resumido; o que já veio ou está em voo não é pedido de novo.
+  loadWork: (summary: ChatEvent, more?: boolean) => void;
   send: (text: string, draftRevision?: number, mode?: QueueSendMode) => Promise<void>;
   // Recarrega o histórico depois de falha da primeira carga (o SSE segue vivo por conta
   // própria — onerror reconecta —, então retry é só a parte REST).
@@ -206,7 +215,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     commandOutput: {},
     preview: '',
     previewMd: false,
-    previewFull: false,
     pensamento: '',
     ferramenta: null,
     turnSeen: null,
@@ -223,6 +231,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     error: '',
     olderFailed: '',
     olderLoading: false,
+    olderDone: false,
+    workDetails: {},
     sseRecusado: false,
     pending: [],
     queuePanel: null,
@@ -237,6 +247,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let es: EventSourceLike | null = null;
   let lastEventId: string | null = null;
   let etag: string | null = null;
+  // Último evento que a tela tinha ao conectar sem cursor, enquanto não há prova de que o reenvio o alcançou.
+  let unprovenAfter: string | null = null;
+  // Espera própria da releitura que falha: `retryDelay` volta ao mínimo a cada conexão aberta.
+  let gapRetryDelay = SSE_RETRY_MIN_MS;
   let foreground = foregroundAtual;
   // Com base carregada a volta pede só a cauda; sem ela (primeira carga falhou, reset) recarrega tudo.
   let baseLoaded = false;
@@ -275,8 +289,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Uma geração por carga: resposta velha nunca cai na sessão nova (padrão do Chat.svelte).
   let histGen = 0;
   let histAbort: AbortController | null = null;
-  // Já chegou ao começo da conversa: o topo da lista não pede mais nada.
-  let olderDone = false;
   // A página antiga tem cancelamento próprio: a sincronia da cauda não a corta; o fundo e o fechamento cortam.
   let olderAbort: AbortController | null = null;
   // Cortada pelo fundo: a volta retoma, porque a lista só pede o topo de novo quando o conteúdo muda.
@@ -311,7 +323,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   const pluginToastsSeen = new Set<string>();
   // Um setState por token re-renderizava a conversa a cada caractere: o primeiro sai na hora, o resto
   // junta num quadro.
-  let previewQueued: { preview: string; previewMd: boolean; previewFull: boolean } | null = null;
+  let previewQueued: { preview: string; previewMd: boolean } | null = null;
   let previewFlushTimer: ReturnType<typeof setTimeout> | undefined;
   const PREVIEW_FRAME_MS = 50;
   function currentPreview(): string {
@@ -325,7 +337,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     useChatStore.setState(patch);
     previewFlushTimer = setTimeout(flushPreview, PREVIEW_FRAME_MS);
   }
-  function publishPreview(patch: { preview: string; previewMd: boolean; previewFull: boolean }): void {
+  function publishPreview(patch: { preview: string; previewMd: boolean }): void {
     previewQueued = patch;
     if (previewFlushTimer === undefined) flushPreview();
   }
@@ -341,7 +353,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     dropQueuedPreview();
     previewMd = false;
     previewFull = false;
-    useChatStore.setState({ preview: '', previewMd: false, previewFull: false });
+    useChatStore.setState({ preview: '', previewMd: false });
   }
   function dropPreviewSoon(): void {
     if (previewDropTimer !== undefined || !currentPreview()) return;
@@ -455,8 +467,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       for (const id of merged.retired) retiredQueuedIds.add(id);
       aplicarEvents(tail.length ? merged.events : base.filter((event) => replacing || !cachedEvents.has(event)));
       baseLoaded = true;
-      olderDone = false;
-      useChatStore.setState({ error: '', olderFailed: '' });
+      useChatStore.setState({ error: '', olderFailed: '', olderDone: false });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
       // loadOlder(), chamado pelo onStartReached da lista — menos banda em link móvel.
       useChatStore.setState({ loading: false });
@@ -486,30 +497,39 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     try {
       if (!target) throw new Error(m.chat_servidor_removido());
       const r = await getHistoryDesde(name, TAIL_FIRST, etag, signal, undefined, target);
-      if (g !== histGen || !alive || r === 'igual') return;
+      if (g !== histGen || !alive) return;
+      const edge = unprovenAfter;
+      unprovenAfter = null;
+      if (r === 'igual') return;
       etag = r.etag;
       const atual = useChatStore.getState().events;
       for (const event of atual) if (olderIds.has(event.id)) cachedEvents.add(event);
       if (!r.eventos.length) {
         lastEventId = null;
         applied = null;
-        olderDone = false;
         olderIds.clear();
         aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
-        useChatStore.setState({ olderFailed: '' });
+        useChatStore.setState({ olderFailed: '', olderDone: false });
         return;
       }
-      if (!atual.length || !hasSeam(r.eventos, atual)) {
+      const shown = new Set(atual.map((event) => event.id));
+      const returned = new Set(r.eventos.map((event) => event.id));
+      // A cauda nem chega ao que a tela tinha antes do reenvio: costurar por ele deixaria o buraco no meio.
+      const gap = edge !== null && !returned.has(edge);
+      if (!atual.length || gap || !hasSeam(r.eventos, atual)) {
         // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
         lastEventId = null;
         applied = null;
-        olderDone = false;
         olderIds.clear();
         const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
-          { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
+          { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: gap });
         for (const id of merged.retired) retiredQueuedIds.add(id);
-        aplicarEvents(merged.events);
-        useChatStore.setState({ olderFailed: '' });
+        // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
+        // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
+        const had = new Set([...cachedEvents].map((event) => event.id));
+        aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
+        if (gap) clearLiveAfterShown(useChatStore.getState().events, shown);
+        useChatStore.setState({ olderFailed: '', olderDone: false });
         return;
       }
       // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo;
@@ -524,7 +544,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
       // antiga de mesmo texto não confirma o envio novo. O que entrou tem os efeitos da chegada pelo SSE.
       const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
-      const shown = new Set(atual.map((event) => event.id));
       const arrived = events.filter((e) => !shown.has(e.id));
       const order = new Map(events.map((e, i) => [e.id, i]));
       publishEvents(events, 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
@@ -533,8 +552,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const pending = useChatStore.getState().pending;
         const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
         if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
-        clearLiveFor(ev);
+        if (edge === null) clearLiveFor(ev);
       }
+      if (edge !== null) clearLiveAfterShown(events, shown);
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
       // A conversa na tela continua válida e o SSE reabre com o cursor; a falha fica no diário.
@@ -554,9 +574,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   }
 
   // A parte antiga sobe em páginas, como no desktop: o transcript inteiro de uma conversa longa travava o celular.
-  const OLDER_PAGE = 400;
+  // Com cada trecho de ferramentas resumido: páginas só de chamadas não traziam conversa nenhuma ao subir.
+  // Cada item pode resumir dezenas de ferramentas: página maior fazia o servidor ler centenas de MB.
+  const OLDER_PAGE = 100;
   function loadOlder(): void {
-    const { olderLoading, olderFailed } = useChatStore.getState();
+    const { olderLoading, olderFailed, olderDone } = useChatStore.getState();
     if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
     const target = destino();
     const cursor = pageCursor(useChatStore.getState().events);
@@ -583,6 +605,42 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     stopOlder(false);
     olderResume = false;
     olderIds.clear();
+    workAbort.abort();
+    workAbort = new AbortController();
+    useChatStore.setState({ workDetails: {} });
+  }
+
+  // Um pedido por vez: cada um relê a conversa inteira no servidor.
+  let workQueue: Promise<void> = Promise.resolve();
+  // Cortado quando a conversa muda ou a tela fecha: o que esperava na fila não é mais pedido.
+  let workAbort = new AbortController();
+  function loadWork(summary: ChatEvent, more = false): void {
+    const to = summary.work?.to;
+    const key = workKey(summary);
+    const known = useChatStore.getState().workDetails[key];
+    if (!to || known?.state === 'loading' || (known?.state === 'ready' && !more)) return;
+    const got = known?.events ?? [];
+    const last = got.findLast((event) => event.kind !== 'tool_result')?.id;
+    const { signal } = workAbort;
+    const put = (detail: WorkDetails[string]) => {
+      if (!signal.aborted) useChatStore.setState((s) => ({ workDetails: { ...s.workDetails, [key]: detail } }));
+    };
+    put({ state: 'loading', events: got });
+    workQueue = workQueue.then(async () => {
+      if (signal.aborted) return;
+      const target = destino();
+      try {
+        if (!target) throw new Error(m.chat_servidor_removido());
+        // A parte seguinte começa no último item já recebido, que vem repetido.
+        const page = await getWorkDetail(name, last ?? summary.id, to, last ? WORK_PAGE + 1 : WORK_PAGE, signal, target);
+        const ids = new Set(got.map((event) => event.id));
+        put({ state: 'ready', events: [...got, ...page.filter((event) => !ids.has(event.id))] });
+      } catch (err) {
+        if (target && !signal.aborted) registrarDiag({ evento: 'chat.work_detail_failed', nivel: 'erro', tela: 'chat',
+          detalhe: err instanceof Error ? err.message : String(err) }, target.baseUrl);
+        put({ state: 'failed', events: got });
+      }
+    });
   }
 
   // `resume`: cortada pelo fundo, a volta pede de novo.
@@ -603,17 +661,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const events = useChatStore.getState().events;
       if (pageCursor(events) !== cursor) return true;
       if (!page.length) {
-        olderDone = true;
-        useChatStore.setState({ olderFailed: '' });
+        useChatStore.setState({ olderFailed: '', olderDone: true });
         return false;
       }
       const merged = prependPage(page, events);
       // Página só com o que a tela já tem: a ordem dela diverge da do servidor, e só o histórico inteiro costura.
       if (merged === events) return await loadWholeOlder(target, signal, cursor);
-      if (page.length < OLDER_PAGE) olderDone = true;
       for (const event of merged.slice(0, merged.length - events.length)) olderIds.add(event.id);
       aplicarEvents(merged, false);
-      useChatStore.setState({ olderFailed: '' });
+      useChatStore.setState({ olderFailed: '', olderDone: page.length < OLDER_PAGE });
     } catch {
       // O fundo e o fechamento cortam pelo `signal`; o teto de 45 s também chega como abort, e esse é falha.
       if (alive && !signal.aborted) useChatStore.setState({ olderFailed: 'failed' });
@@ -635,8 +691,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         useChatStore.setState({ olderFailed: 'unjoinable' });
         return false;
       }
-      olderDone = true;
-      useChatStore.setState({ olderFailed: '' });
+      useChatStore.setState({ olderFailed: '', olderDone: true });
       if (!merged) return false;
       for (const event of merged.slice(0, merged.length - events.length)) olderIds.add(event.id);
       aplicarEvents(merged, false);
@@ -743,6 +798,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (currentPreview() && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, currentPreview()))) limparPreview();
   }
 
+  // Com a conexão aberta, o que entrou no meio é mais velho que o estado ao vivo na tela: só o que veio depois o substitui.
+  function clearLiveAfterShown(events: ChatEvent[], shown: Set<string>): void {
+    const last = events.findLastIndex((e) => shown.has(e.id) && !UNANCHORED_ID.test(e.id));
+    for (const ev of events.slice(last + 1)) if (!shown.has(ev.id)) clearLiveFor(ev);
+  }
+
   const echoDeadlines = new Map<string, ReturnType<typeof setTimeout>>();
   // O eco de envio com a sessão parada fica na conversa enquanto a mensagem passa pela fila. Se ela continuar na
   // fila quando o painel aparece, o lugar dela é o painel; se a mensagem real não vier, a bolha da fila diz por quê.
@@ -810,20 +871,27 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       return;
     }
 
+    const lastShown = useChatStore.getState().events.findLast((e) => !UNANCHORED_ID.test(e.id))?.id;
+    const unanchored = !lastEventId && baseLoaded && lastShown !== undefined;
+    // Primeiro quadro já na tela = o reenvio alcançou o histórico. Só vale se nada entrou depois de uma falta anterior.
+    let proving = unanchored && (unprovenAfter === null || unprovenAfter === lastShown);
+    if (unanchored && unprovenAfter === null) {
+      unprovenAfter = lastShown;
+      gapRetryDelay = SSE_RETRY_MIN_MS;
+    }
     const opened = openingChat({
       provider: identity?.provider ?? undefined,
       surface: identity?.headless === undefined ? undefined : identity.headless ? 'headless' : 'terminal',
       route: routeLabel(target),
       history: useChatStore.getState().events.length,
       cache: openedWarm ? 'warm' : 'cold',
-    }, () => openEventStreamForServer(target, name, undefined, lastEventId));
+    }, () => openEventStreamForServer(target, name, undefined, lastEventId, unprovenAfter !== null));
     // O adapter pode entregar um quadro já enfileirado depois do close.
     es = {
       addEventListener: (type, listener) => opened.addEventListener(type, event => {
         if (es === source && alive) listener(event);
       }),
       close: () => opened.close(),
-      removeEventListener: (type, listener) => opened.removeEventListener(type, listener),
       get readyState() { return opened.readyState; },
       set onerror(listener: EventSourceLike['onerror']) { opened.onerror = listener ? event => { if (es === source && alive) listener(event); } : null; },
       set onopen(listener: EventSourceLike['onopen']) { opened.onopen = listener ? event => { if (es === source && alive) listener(event); } : null; },
@@ -861,6 +929,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
         const wire = wirePosition(e.lastEventId);
         const pos = own ? wire : null;
+        if (proving && transcript && !UNANCHORED_ID.test(ev.id)) {
+          proving = false;
+          if (idIndex.has(ev.id)) unprovenAfter = null;
+        }
         if (replayedFromOldCursor(ev, pos)) {
           // Um aviso por transcript: o reenvio de cursor velho traz muitos quadros seguidos.
           if (applied && !applied.reported && base !== undefined) {
@@ -886,6 +958,17 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     };
     // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
     for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = false; });
+    // Reenvio que não alcançou o histórico: a releitura da cauda põe no lugar o que ficou entre os dois.
+    const closeGap = () => {
+      proving = false;
+      if (es !== source || unprovenAfter === null) return;
+      void syncTail().then(() => {
+        if (es !== source || !alive || !foreground || unprovenAfter === null) return;
+        retryTimer = setTimeout(closeGap, gapRetryDelay);
+        gapRetryDelay = Math.min(gapRetryDelay * 2, SSE_RETRY_MAX_MS);
+      });
+    };
+    es.addEventListener('caught_up', closeGap);
     es.addEventListener('message', onFrame(true));
     es.addEventListener('queue_confirmed', onFrame(false));
     // Nota que já existia com o total novo: só troca a que está na tela; sem ela, entraria no fim da conversa.
@@ -969,7 +1052,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         cancelPreviewDrop();
         previewMd = !!ev.md;
         previewFull = !!ev.full;
-        publishPreview({ preview: t, previewMd: !!ev.md, previewFull: !!ev.full });
+        publishPreview({ preview: t, previewMd: !!ev.md });
       } catch {
         quadroFalhou('preview');
         // frame ilegível: mantém o último bom
@@ -1096,6 +1179,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       lastEventId = null;
       applied = null;
       etag = null;
+      unprovenAfter = null;
       baseLoaded = false;
       replaceOnHistory = false;
       resetAt = Date.now();
@@ -1122,7 +1206,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         stats: null,
         preview: '',
         previewMd: false,
-        previewFull: false,
         askPayload: null,
         livePages: [],
         askOpen: false,
@@ -1259,6 +1342,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     lastEventId = null;
     applied = null;
     etag = null;
+    unprovenAfter = null;
     baseLoaded = false;
     replaceOnHistory = false;
     resetAt = Date.now();
@@ -1290,6 +1374,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     lastEventId = null;
     applied = null;
     etag = null;
+    unprovenAfter = null;
     baseLoaded = false;
     replaceOnHistory = true;
     resetAt = Date.now();
@@ -1311,7 +1396,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       stats: null,
       preview: '',
       previewMd: false,
-      previewFull: false,
       askPayload: null,
       livePages: [],
       askOpen: false,
@@ -1348,7 +1432,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
         headless: next.headless ?? identity?.headless };
     },
-    historyLoaded: () => baseLoaded,
+    // Com um trecho ainda por reler, uma fala antiga igual pode chegar depois do envio e passar por ele.
+    historyLoaded: () => baseLoaded && unprovenAfter === null,
     startQueueEdit(id: string, draft: string): string {
       const entry = queueEntries().find((e) => e.id === id);
       if (!entry) return draft;
@@ -1433,6 +1518,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       else releaseTimer = setTimeout(teardown, releaseGraceMs);
     },
     loadOlder,
+    loadWork,
     retry: () => {
       const recusado = useChatStore.getState().sseRecusado;
       sincronizar();
@@ -1498,7 +1584,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     async send(text: string, draftRevision?: number, mode?: QueueSendMode) {
       const trimmed = mode === 'steer' ? text : text.trim();
       if (!trimmed.trim()) return;
-      if (!hasAiConsent()) await requireAiConsent();
+      if (!hasAiConsent(useServers.getState().servers.find((s) => s.id === serverId)?.baseUrl)) await requireAiConsent();
       // Destino desta conversa, nunca o servidor ativo: trocar de servidor no meio não desvia o envio.
       const target = useServers.getState().servers.find((s) => s.id === serverId);
       if (!target) throw new Error(m.chat_servidor_removido());
@@ -1568,20 +1654,25 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   };
 }
 
+// Import tardio: o sistema de arquivos só entra quando há cópia a soltar, com ou sem o Composer montado.
+function dropLocalCopies(files: readonly { uri?: string }[]): void {
+  const uris = files.flatMap(({ uri }) => uri ?? []);
+  if (!uris.length) return;
+  void import('../chat/draftAttachments').then(({ removeDraftAttachment }) => {
+    for (const uri of uris) {
+      try { removeDraftAttachment(uri); } catch { /* sobra só um arquivo órfão */ }
+    }
+  }).catch(() => {});
+}
+
 // Envio incerto dado por entregue (pela conversa ou pela pessoa). Falha ao gravar sobe, e o aviso fica.
 export function settleDelivered(serverId: string, name: string, draft: ConversationDraft): void {
-  const next = deliveredDraft(draft);
+  const sent = withHeldAudios(draft);
+  const next = deliveredDraft(sent);
   if (!next.text && !next.attachments.length && !next.recordings?.length) clearDraft(serverId, name);
   else writeDraft(serverId, name, next);
-  const dropped = draft.attachments.filter((a) => !next.attachments.some((x) => x.uri === a.uri)).map((a) => a.uri);
-  // Import tardio: o sistema de arquivos só entra quando há cópia a soltar, com ou sem o Composer montado.
-  if (dropped.length) {
-    void import('../chat/draftAttachments').then(({ removeDraftAttachment }) => {
-      for (const uri of dropped) {
-        try { removeDraftAttachment(uri); } catch { /* sobra só um arquivo órfão */ }
-      }
-    }).catch(() => {});
-  }
+  dropLocalCopies([...draft.attachments.filter((a) => !next.attachments.some((x) => x.uri === a.uri)),
+    ...(sent.recordings ?? []).filter((r) => !next.recordings?.some((x) => x.id === r.id))]);
   chatStore(serverId, name).use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
 }
 
@@ -1592,7 +1683,8 @@ export async function submitConversationDraft(serverId: string, name: string, te
   submitting.add(key);
   const notify = () => chatStore(serverId, name).use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
   try {
-    const current: ConversationDraft = readDraft(serverId, name) ?? {
+    const stored = readDraft(serverId, name);
+    const current: ConversationDraft = stored ? withHeldAudios(stored) : {
       // O Composer descarta rascunho vazio: citação sem texto conserva a revisão enviada,
       // sem devolver ao campo o bloco montado só para o transporte.
       version: 1, text: draftRevision === undefined ? text : '', revision: draftRevision ?? 1,
@@ -1611,17 +1703,21 @@ export async function submitConversationDraft(serverId: string, name: string, te
       || queued.some((q) => same(q.text)));
     const seenIds = [...live.events.filter((e) => e.kind === 'user_msg' && same(e.text)).map((e) => e.id),
       ...queued.filter((q) => same(q.text)).map((q) => `queued-${q.id}`)];
+    const sentAudios = [...new Set([...current.recordings ?? [], ...current.dictations ?? []].map((x) => x.id))];
     const submission = { text, draftRevision: draftRevision ?? current.revision, status: 'sending' as const, startedAt: Date.now(), seenIds,
       ...(store.historyLoaded() && !ambiguous ? { untimed: true } : {}),
-      ...(fromField ? { typed: current.text } : {}),
-      ...(fromField && current.recordings?.length ? { recordingIds: current.recordings.map((r) => r.id) } : {}) };
+      ...(fromField ? { typed: current.text, ...(current.spans ? { spans: current.spans } : {}) } : {}),
+      ...(fromField && sentAudios.length ? { recordingIds: sentAudios } : {}),
+      ...(fromField && current.recordings?.some((r) => r.uri) ? { held: { recordings: current.recordings, dictations: current.dictations } } : {}) };
     // A fila já mostra a mensagem: texto e áudios enviados saem do campo antes da resposta.
     writeDraft(serverId, name, { ...current, submission,
-      ...(fromField ? { text: '', revision: current.revision + 1, ...(current.recordings ? { recordings: [] } : {}) } : {}) });
+      ...(fromField ? { text: '', revision: current.revision + 1, spans: undefined, dictations: undefined,
+        ...(current.recordings ? { recordings: [] } : {}) } : {}) });
     // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
     const sentPicks = fromField ? forgetLetteredPicks(serverId, name) : undefined;
     notify();
     const settle = (status: 'unknown' | 'rejected' | null) => {
+      const arrived = fromField ? takeArrivedAudio(current.dictations) : [];
       const latest = readDraft(serverId, name);
       if (!latest || (current.transcript !== null && latest.transcript !== current.transcript)
         || latest.submission?.draftRevision !== submission.draftRevision || latest.submission.text !== text) return;
@@ -1633,7 +1729,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
         if (restore) restoreLetteredPicks(serverId, name, sentPicks);
         else parkLetteredPicks(serverId, name, text, sentPicks);
       }
-      const sentRecordings = failed ? current.recordings ?? [] : [];
+      const sentRecordings = failed ? mergeRecordings(current.recordings, arrived) : [];
       // O ditado inserido saiu com a mensagem: o áudio dele que ainda sobe não entra no rascunho vazio. Com o
       // ditado ainda guardado (limpeza que falhou, áudio só no aparelho), a marca fica: sem ela ele voltaria a "pronto".
       const dictationId = latest.dictationId;
@@ -1643,11 +1739,12 @@ export async function submitConversationDraft(serverId: string, name: string, te
       }
       const { dictationId: _sent, ...withoutDictation } = latest;
       writeDraft(serverId, name, { ...(dictationSent ? withoutDictation : latest),
-        ...(restore ? { text: current.text } : {}),
+        ...(restore ? { text: current.text, spans: current.spans } : {}),
+        ...(failed ? { dictations: mergeDictations(current, latest) } : {}),
         ...(restore || sentRecordings.length ? { revision: latest.revision + 1 } : {}),
         ...(sentRecordings.length ? { recordings: [...sentRecordings,
           ...(latest.recordings ?? []).filter((recording) => !sentRecordings.some((sent) => sent.id === recording.id))] } : {}),
-        submission: status === null ? null : { ...submission, status },
+        submission: status === null ? null : { ...submission, held: undefined, status },
       });
     };
     try { await deliver(); } catch (error) {
@@ -1660,6 +1757,8 @@ export async function submitConversationDraft(serverId: string, name: string, te
       }
       throw error;
     }
+    // O áudio da nova conversa só existia aqui, e a mensagem com o texto dele chegou.
+    if (fromField) dropLocalCopies(current.recordings ?? []);
     // Entregue: falha local aqui não pode virar "não enviado", senão a pessoa reenvia e duplica.
     try { settle(null); } catch (cause) {
       throw new Error(m.nova_conversa_resultado_salvar_erro(), { cause });

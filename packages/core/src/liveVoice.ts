@@ -236,16 +236,11 @@ export function liveVoiceBarLevel(raw: number): number { return Math.round(Math.
 
 export type LiveVoiceSpeaker = 'you' | 'voice' | 'idle';
 export type LiveVoiceStatus = 'connecting' | 'voice' | 'muted' | 'you' | 'thinking' | 'searching' | 'working' | 'listening';
-export const LIVE_VOICE_SPEAKER_HOLD_MS = 300;
 export function liveVoiceSpeaker(input: number, output: number, muted: boolean): LiveVoiceSpeaker {
   const heard = muted ? 0 : input;
   if (heard > 0.08 && heard >= output) return 'you';
   if (output > 0.08 && output > heard) return 'voice';
   return 'idle';
-}
-export function settledLiveVoiceSpeaker(shown: LiveVoiceSpeaker, since: number, raw: LiveVoiceSpeaker, now: number): [LiveVoiceSpeaker, number] {
-  if (raw === shown) return [shown, now];
-  return now - since >= LIVE_VOICE_SPEAKER_HOLD_MS ? [raw, now] : [shown, since];
 }
 export function liveVoiceStatus(live: boolean, who: LiveVoiceSpeaker, muted: boolean, activity: LiveVoiceActivity | null | undefined): LiveVoiceStatus {
   if (!live) return 'connecting';

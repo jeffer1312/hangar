@@ -23,7 +23,7 @@ query($o:String!,$r:String!,$n:Int!){viewer{login}
    comments(last:1){nodes{databaseId author{login} url body}}}}
   reviews(last:30){nodes{databaseId author{login} state commit{oid} body url}}
   comments(last:30){nodes{databaseId author{login} url body}}
-  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{__typename
+  commits(last:1){nodes{commit{author{user{login}} statusCheckRollup{contexts(first:100){totalCount nodes{__typename
    ... on CheckRun{name status conclusion title} ... on StatusContext{context state}}}}}}}}}}
 """
 BOT = "coderabbitai"
@@ -32,6 +32,11 @@ PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED
 # Titles of CodeRabbit's check on its two permanent skips: every file filtered out, or more files than its limit.
 # The check, not the comment: CodeRabbit rewrites the comment minutes later without the reason.
 UNREVIEWABLE = ("no files to review", "exceed the limit")
+# They only show up once the jobs before them end: without them, an empty `pending` may be the gap between two jobs.
+GATES = {"merge-gate", "ci-gate"}
+MISSING_WAIT = 600
+LINE_MAX = 450  # Monitor cuts each line near 500 characters
+QUERY_FAILURES = 7  # about 2 min at the default interval
 TAKEOVER = re.compile(r"^pr-review-auto: assumido por \S+", re.M)
 
 # Windows pipes default to the ANSI codepage, which cannot encode emoji in bot comments.
@@ -103,7 +108,8 @@ def snapshot(me, pr):
     takeovers = [(c["author"] or {}).get("login") for c in pr["comments"]["nodes"] if TAKEOVER.search(c["body"] or "")]
     taken_over_by = takeovers[-1] if takeovers and takeovers[-1] != me else None
     checks, coderabbit, unreviewable = [], None, False
-    rollup = (pr["commits"]["nodes"] or [{}])[0].get("commit", {}).get("statusCheckRollup") or {}
+    commit = (pr["commits"]["nodes"] or [{}])[0].get("commit", {})
+    rollup = commit.get("statusCheckRollup") or {}
     contexts = rollup.get("contexts") or {}
     if contexts.get("totalCount", 0) > 100:
         raise Fatal("more than 100 checks; the watcher only reads the first page")
@@ -126,8 +132,9 @@ def snapshot(me, pr):
         "reviews_on_head": reviews, "bot_comments": bot_comments[-3:],
         "unreviewable": unreviewable,
         "failed": sorted({n for n, s in checks if s not in OK and s not in PENDING}),
-        "pending": sorted({n for n, s in checks if s in PENDING}), "url": pr["url"],
-        "_bot_tails": bot_tails,
+        "pending": sorted({n for n, s in checks if s in PENDING}),
+        "gates_missing": sorted(GATES - {n for n, s in checks if s == "SUCCESS"}), "url": pr["url"],
+        "_bot_tails": bot_tails, "_head_by": ((commit.get("author") or {}).get("user") or {}).get("login"),
     }
 
 
@@ -141,6 +148,41 @@ def wake_signature(s):
         "bot_comments": [c["id"] for c in s["bot_comments"]],
     }
     return hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
+def seen_of(s):
+    return {"head": s["head"], "coderabbit": s["coderabbit"], "draft": s["draft"],
+            "reviews_on_head": [r["id"] for r in s["reviews_on_head"]],
+            "bot_comments": [c["id"] for c in s["bot_comments"]]}
+
+
+def actionable(s, seen, reopened):
+    """False only when the agent has nothing to do about the change; a wrong False hides an event, so in doubt True."""
+    new_head = s["head"] != seen.get("head")
+    return bool(
+        reopened or s["failed"] or s["mergeable"] == "CONFLICTING" or s["draft"] != seen.get("draft", False)
+        or s["threads"]  # the agent's own too: left open, it blocks `ready`
+        or any(i["id"] not in seen.get(k, []) for k in ("reviews_on_head", "bot_comments") for i in s[k])
+        or (new_head and s["_head_by"] != s["me"])
+        or (s["coderabbit"] not in (None, *PENDING) and (new_head or s["coderabbit"] != seen.get("coderabbit"))))
+
+
+def change_event(pr, s, reopened):
+    """What decides comes first and the line fits in LINE_MAX; the detail stays in --once."""
+    event = {
+        "event": "change", "pr": pr, "failed": [n[:80] for n in s["failed"]], "mergeable": s["mergeable"],
+        "coderabbit": s["coderabbit"], "open_threads": len(s["threads"]),
+        "threads": [t["root_comment_id"] for t in s["threads"] if t["last_by"] != s["me"]],
+        "replies_in_resolved_threads": [t["last_id"] for t in reopened],
+        "reviews_on_head": [r["id"] for r in s["reviews_on_head"]],
+        "bot_comments": [c["id"] for c in s["bot_comments"]], "draft": s["draft"], "head": s["head"][:12],
+    }
+    # `failed` last: on a tie, max() takes the first, so the ids are cut before it.
+    lists = [v for v in event.values() if isinstance(v, list)][::-1]
+    while len(json.dumps(event, ensure_ascii=False)) > LINE_MAX and any(lists):
+        max(lists, key=len).pop()
+        event["truncated"] = True
+    return event
 
 
 def ready_signature(s):
@@ -175,7 +217,14 @@ def ready(s, reviewed_head):
     sem_revisao = s["coderabbit"] == "NEUTRAL" or (s["coderabbit"] == "SKIPPED" and s["unreviewable"])
     reviewed = s["coderabbit"] == "SUCCESS" or (sem_revisao and reviewed_head == s["head"])
     return (s["state"] == "OPEN" and not s["draft"] and not s["taken_over_by"] and s["mergeable"] == "MERGEABLE"
-            and reviewed and not s["threads"] and not s["failed"] and not s["pending"])
+            and reviewed and not s["threads"] and not s["failed"] and not s["pending"] and not s["gates_missing"])
+
+
+def missing_checks(s, reviewed_head):
+    """Checks that never showed up on a head with everything else ready: nothing else would ever wake the agent."""
+    absent = s["gates_missing"] + (["CodeRabbit"] if s["coderabbit"] is None else [])
+    rest = {**s, "gates_missing": [], "coderabbit": s["coderabbit"] or "SUCCESS"}
+    return absent if absent and ready(rest, reviewed_head) else []
 
 
 def load_state(path):
@@ -203,9 +252,10 @@ def watch(a, owner, repo):
     save_state(state_file, st)
 
     window_end = time.time() + a.window
-    failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, None
-    if not a.reset:
-        ready_sent = load_state(held_ready_file(owner, repo, a.pr)).get("signature")
+    failures, missing_since, ready_sent = 0, None, None
+    held_file = held_ready_file(owner, repo, a.pr)
+    if a.reset:
+        held_file.unlink(missing_ok=True)
     while True:
         now = time.time()
         if now - st["started"] > a.duration:
@@ -222,11 +272,11 @@ def watch(a, owner, repo):
             raise
         except Exception as e:  # network, auth, rate limit: retry silently, warn once
             failures += 1
-            if failures == 3:
+            if failures == QUERY_FAILURES:
                 emit({"event": "query_failed", "pr": a.pr, "error": str(e)})
             time.sleep(a.interval)
             continue
-        if failures >= 3:
+        if failures >= QUERY_FAILURES:
             emit({"event": "query_recovered", "pr": a.pr})
         failures = 0
 
@@ -247,37 +297,44 @@ def watch(a, owner, repo):
 
         sig = wake_signature(s)
         if sig != st.get("sig") or reopened:
-            st["sig"], st["bot_tails"] = sig, tails
+            wake = actionable(s, st.get("seen") or {}, reopened)
+            st.update(sig=sig, sig_since=now, bot_tails=tails, seen=seen_of(s))
             save_state(state_file, st)
-            body = {k: v for k, v in s.items() if not k.startswith("_") and k != "me"}
-            emit({"event": "change", "pr": a.pr, **body, "replies_in_resolved_threads": reopened})
-        elif seen is None:
-            st["bot_tails"] = tails
+            if wake:
+                emit(change_event(a.pr, s, reopened))
+        elif seen is None or st.get("sig_since", now + 1) > now:  # state of an earlier version, or the clock went back
+            st.update(sig_since=now, bot_tails=tails)
             save_state(state_file, st)
 
         full = ready_signature(s)
-        is_ready = ready(s, locally_reviewed_head(owner, repo, a.pr))
-        if is_ready:
-            if full != stable_sig:
-                stable_sig, stable_since = full, now
-            elif now - stable_since >= a.stable and ready_sent != full:
-                # Not kept on disk: a re-armed watch announces it again unless the agent held it (--hold-ready).
-                ready_sent = full
-                emit({"event": "ready", "pr": a.pr, "head": s["head"], "url": s["url"]})
-        else:
-            stable_sig = None
-        time.sleep(min(a.interval, 30) if is_ready and ready_sent != full else a.interval)
+        reviewed_head = locally_reviewed_head(owner, repo, a.pr)
+        # Counted from the last wake-worthy change, not from the last green check: CI time already proves the quiet.
+        if not ready(s, reviewed_head):
+            # A late check or a moving base undid it, and the agent may have seen that in --once: announce the return.
+            ready_sent = None
+        elif now - st["sig_since"] >= a.stable and full not in (ready_sent, load_state(held_file).get("signature")):
+            # Not kept on disk: a re-armed watch announces it again unless the agent held it (--hold-ready).
+            ready_sent = full
+            emit({"event": "ready", "pr": a.pr, "head": s["head"], "url": s["url"]})
+
+        missing = missing_checks(s, reviewed_head)
+        missing_since = (missing_since or now) if missing else None
+        if missing and now - missing_since >= MISSING_WAIT and st.get("missing_warned") != s["head"]:
+            st["missing_warned"] = s["head"]
+            save_state(state_file, st)
+            emit({"event": "checks_missing", "pr": a.pr, "missing": missing, "head": s["head"], "url": s["url"]})
+        time.sleep(a.interval)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("pr", type=int)
     ap.add_argument("--repo", help="owner/name; default: the GitHub repo of the current directory")
-    ap.add_argument("--interval", type=int, default=60)
+    ap.add_argument("--interval", type=int, default=20)
     ap.add_argument("--stable", type=int, default=90)
     ap.add_argument("--window", type=int, default=29 * 60)
     ap.add_argument("--duration", type=int, default=24 * 3600)
-    ap.add_argument("--reset", action="store_true", help="forget the saved state and emit the current snapshot")
+    ap.add_argument("--reset", action="store_true", help="forget the saved state and replay what is actionable now")
     ap.add_argument("--once", action="store_true", help="print the current snapshot and exit")
     ap.add_argument("--mark-local-review", metavar="HEAD", help="record that a local review covered this head and exit")
     ap.add_argument("--hold-ready", action="store_true",

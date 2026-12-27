@@ -12,6 +12,7 @@ import { useSessions } from '../../../src/stores/sessions';
 import { useDocsEntry } from '../../../src/features/updates/docs';
 import { useBenchAvailable } from '../../../src/features/bench/benchFeed';
 import { useWhatsAppSeen } from '../../../src/features/config/whatsappSeen';
+import { useUnequal } from '../../../src/features/mainMachine/store';
 import { TourAnchor, TourHidden } from '../../../src/features/tour/TourAnchor';
 import { usePageScroll } from '../../../src/features/tour/usePageScroll';
 import { useSettingsColors } from '../../../src/features/config/colors';
@@ -58,6 +59,7 @@ export default function ConfigGroupScreen() {
 
   const whatsappSeen = useWhatsAppSeen((s) => s.seen);
   const newBadge = docs.count === 1 ? m.updates_history_new_one() : docs.count > 1 ? m.updates_history_new_count({ n: String(docs.count) }) : undefined;
+  const unequal = useUnequal();
   const server = useActiveSettingsServer();
   useEffect(() => {
     if (!server?.canSwitch && serverSheetOpen) setServerSheetOpen(false);
@@ -121,7 +123,7 @@ export default function ConfigGroupScreen() {
         >
           <SettingsCard>
             {pages.map((entry, index) => {
-              const subtitle = pageScopeSubtitle(entry.scope, server?.label);
+              const subtitle = entry.hint?.() ?? pageScopeSubtitle(entry.scope, server?.label);
               const row = (
                 <SettingsPageRow
                   key={entry.route}
@@ -134,7 +136,9 @@ export default function ConfigGroupScreen() {
                       ? newBadge
                       : entry.route === WHATSAPP_ROUTE && !whatsappSeen
                         ? m.native_settings_nav_new()
-                        : undefined
+                        : entry.page === 'servers' && unequal
+                          ? m.main_machine_decide_pending()
+                          : undefined
                   }
                   isFirst={index === 0}
                   index={index}

@@ -21,7 +21,7 @@ describe('galeria e câmera', () => {
 
   it('a galeria oferece fotos e vídeos; o vídeo vira arquivo para subir com quadros e fala', async () => {
     picker.launchImageLibraryAsync.mockResolvedValue({ canceled: false, assets: [video, photo] });
-    const picked = await pickImages(true);
+    const picked = await pickImages();
     expect(picker.launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({ mediaTypes: ['images', 'videos'] }));
     expect(picked).toEqual([
       { uri: 'file:///v.mov', name: 'IMG_1.MOV', mime: 'video/quicktime', kind: 'file', size: 9 },

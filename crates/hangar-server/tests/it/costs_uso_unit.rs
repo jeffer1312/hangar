@@ -22,7 +22,7 @@ fn token(account: &str, project: &str, input: i64) -> UsageRow {
     UsageRow { ts: now(), source: "claude".into(), provider: "anthropic".into(), model: "alpha".into(),
         project: project.into(), session_id: "parent/subagents/agent-child".into(), input,
         output: 0, cache_write: 0, cache_read: 0, subagente: true, account_id: Some(account.into()),
-        codex_long_context: false, cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0 }
+        codex_long_context: false, cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0, reported_usd: None }
 }
 fn close(actual: f64, expected: f64) { assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}"); }
 

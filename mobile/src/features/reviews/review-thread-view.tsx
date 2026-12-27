@@ -65,7 +65,7 @@ export function ReviewReplySheet({ thread, onClose, onSend, error }: { thread: R
   };
   return <Sheet open onDismiss={onClose} onDidPresent={() => input.current?.focus()} sizes={['large']} scrollable dismissible={!busy}>
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.page}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Text style={styles.title}>{m.native_review_reply()}</Text>
         <Text style={styles.meta}>{thread.file || m.native_review_thread_general()}</Text>
         <TextInput ref={input} value={text} onChangeText={setText} multiline editable={!busy} accessibilityLabel={m.native_review_reply_placeholder()}

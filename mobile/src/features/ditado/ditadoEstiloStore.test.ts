@@ -5,27 +5,18 @@ vi.mock('@hangar/core', async () => {
   const actual = await vi.importActual<typeof import('@hangar/core')>('@hangar/core');
   return {
     ...actual,
-    getConfig: vi.fn(),
     getConfigForServer: vi.fn(),
-    patchConfig: vi.fn(),
     patchConfigForServer: vi.fn(),
     fetchDictationOrganization: vi.fn(),
   };
 });
 
-import { dictationStyleStore, useDitadoEstiloStore } from './ditadoEstiloStore';
+import { dictationStyleStore } from './ditadoEstiloStore';
 import * as core from '@hangar/core';
 import { useDictationOrganizationStore } from './dictationOrganization';
 
 const a: core.Server = { id: 'a', label: 'A', baseUrl: 'https://a.test', token: 'token-a' };
 const b: core.Server = { id: 'b', label: 'B', baseUrl: 'https://b.test', token: 'token-b' };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
 
 function campos(valor: string, maxMinutes = 5) {
   return {
@@ -38,7 +29,6 @@ function campos(valor: string, maxMinutes = 5) {
 }
 
 beforeEach(() => {
-  useDitadoEstiloStore.getState()._zerarParaTeste();
   dictationStyleStore(a).getState()._zerarParaTeste();
   dictationStyleStore(b).getState()._zerarParaTeste();
   dictationStyleStore(null).getState()._zerarParaTeste();
@@ -58,15 +48,55 @@ describe('ditadoEstiloStore', () => {
   });
 
   it('leitura atrasada atualiza o teto sem desfazer o estilo confirmado por escrita', async () => {
-    const read = deferred<core.ConfigServidor>();
+    const read = Promise.withResolvers<core.ConfigServidor>();
     vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);
     vi.mocked(core.patchConfigForServer).mockResolvedValue({ campos: {} } as core.RespostaPatchConfig);
     const store = dictationStyleStore(a);
     const loading = store.getState().carregar();
     await store.getState().trocar('briefing');
+    expect(store.getState().valor).toBe('briefing');
     read.resolve(campos('limpar', 7) as core.ConfigServidor);
     await loading;
     expect(store.getState()).toMatchObject({ valor: 'briefing', pronto: true, falhou: false, ceilingMs: 420_000 });
+  });
+
+  it('tempo máximo escolhido vale na hora e volta ao confirmado quando o servidor recusa', async () => {
+    vi.mocked(core.getConfigForServer).mockResolvedValue(campos('limpar', 10) as core.ConfigServidor);
+    const store = dictationStyleStore(a);
+    await store.getState().refreshCeiling();
+    const write = Promise.withResolvers<core.RespostaPatchConfig>();
+    vi.mocked(core.patchConfigForServer).mockReturnValue(write.promise);
+    const refused = expect(store.getState().saveCeiling(20)).rejects.toThrow('502');
+    expect(core.patchConfigForServer).toHaveBeenCalledExactlyOnceWith(a, { dictation_max_minutes: 20 });
+    expect(store.getState().ceilingMs).toBe(1_200_000);
+    write.reject(new Error('502'));
+    await refused;
+    expect(store.getState().ceilingMs).toBe(600_000);
+  });
+
+  it('duas escolhas seguidas: a recusa da última volta à anterior, que o servidor aceitou', async () => {
+    const first = Promise.withResolvers<core.RespostaPatchConfig>();
+    vi.mocked(core.patchConfigForServer).mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('502'));
+    const store = dictationStyleStore(a);
+    const accepted = store.getState().saveCeiling(10);
+    const refused = expect(store.getState().saveCeiling(15)).rejects.toThrow('502');
+    expect(store.getState().ceilingMs).toBe(900_000);
+    expect(core.patchConfigForServer).toHaveBeenCalledTimes(1);
+    first.resolve({ campos: {} } as core.RespostaPatchConfig);
+    await Promise.all([accepted, refused]);
+    expect(store.getState().ceilingMs).toBe(600_000);
+  });
+
+  it('leitura começada antes da escolha não desfaz o tempo máximo salvo', async () => {
+    const read = Promise.withResolvers<core.ConfigServidor>();
+    vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);
+    vi.mocked(core.patchConfigForServer).mockResolvedValue({ campos: {} } as core.RespostaPatchConfig);
+    const store = dictationStyleStore(a);
+    const refreshing = store.getState().refreshCeiling();
+    await store.getState().saveCeiling(15);
+    read.resolve(campos('limpar', 10) as core.ConfigServidor);
+    await refreshing;
+    expect(store.getState().ceilingMs).toBe(900_000);
   });
 
   it('relê só o teto da máquina da conversa sem trocar o estilo nem o estado pronto', async () => {
@@ -76,7 +106,6 @@ describe('ditadoEstiloStore', () => {
     await store.getState().carregar();
     await store.getState().refreshCeiling();
     expect(core.getConfigForServer).toHaveBeenLastCalledWith(a);
-    expect(core.getConfig).not.toHaveBeenCalled();
     expect(store.getState()).toMatchObject({ valor: 'limpar', pronto: true, falhou: false, ceilingMs: 540_000 });
   });
 
@@ -110,13 +139,11 @@ describe('ditadoEstiloStore', () => {
     expect(storeA.getState().valor).toBe('prosa');
     expect(core.patchConfigForServer).toHaveBeenNthCalledWith(1, a, { ditado_estilo: 'prosa' });
     expect(core.patchConfigForServer).toHaveBeenNthCalledWith(2, b, { ditado_estilo: 'limpar' });
-    expect(core.getConfig).not.toHaveBeenCalled();
-    expect(core.patchConfig).not.toHaveBeenCalled();
   });
 
   it('cargas simultâneas deduplicam só o próprio servidor', async () => {
-    const readA = deferred<core.ConfigServidor>();
-    const readB = deferred<core.ConfigServidor>();
+    const readA = Promise.withResolvers<core.ConfigServidor>();
+    const readB = Promise.withResolvers<core.ConfigServidor>();
     vi.mocked(core.getConfigForServer).mockImplementation((server) => server.id === a.id ? readA.promise : readB.promise);
     const storeA = dictationStyleStore(a);
     const storeB = dictationStyleStore(b);
@@ -132,8 +159,8 @@ describe('ditadoEstiloStore', () => {
   });
 
   it('GET atrasado de A não desfaz troca em A nem perde a leitura de B', async () => {
-    const readA = deferred<core.ConfigServidor>();
-    const readB = deferred<core.ConfigServidor>();
+    const readA = Promise.withResolvers<core.ConfigServidor>();
+    const readB = Promise.withResolvers<core.ConfigServidor>();
     vi.mocked(core.getConfigForServer).mockImplementation((server) => server.id === a.id ? readA.promise : readB.promise);
     vi.mocked(core.patchConfigForServer).mockResolvedValue({ campos: {} } as never);
     const storeA = dictationStyleStore(a);
@@ -158,7 +185,7 @@ describe('ditadoEstiloStore', () => {
     await Promise.all([storeA.getState().carregar(), storeB.getState().carregar()]);
     expect(storeA.getState()).toMatchObject({ pronto: false, falhou: true, valor: 'prosa' });
     expect(storeB.getState()).toMatchObject({ pronto: true, falhou: false, valor: 'briefing' });
-    const writeA = deferred<core.RespostaPatchConfig>();
+    const writeA = Promise.withResolvers<core.RespostaPatchConfig>();
     vi.mocked(core.patchConfigForServer).mockImplementation((server) => server.id === a.id
       ? writeA.promise : Promise.resolve({ campos: {} } as never));
     const failed = expect(storeA.getState().trocar('limpar')).rejects.toThrow('502');
@@ -187,8 +214,8 @@ describe('ditadoEstiloStore', () => {
   });
 
   it.each(['read-first', 'write-first'])('leitura e troca sem valor confirmado terminam em falha visível: %s', async (order) => {
-    const read = deferred<core.ConfigServidor>();
-    const write = deferred<core.RespostaPatchConfig>();
+    const read = Promise.withResolvers<core.ConfigServidor>();
+    const write = Promise.withResolvers<core.RespostaPatchConfig>();
     vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);
     vi.mocked(core.patchConfigForServer).mockReturnValue(write.promise);
     const store = dictationStyleStore(a);
@@ -211,7 +238,7 @@ describe('ditadoEstiloStore', () => {
     vi.mocked(core.getConfigForServer).mockResolvedValueOnce(campos('limpar') as core.ConfigServidor);
     const store = dictationStyleStore(a);
     await store.getState().carregar();
-    const read = deferred<core.ConfigServidor>();
+    const read = Promise.withResolvers<core.ConfigServidor>();
     vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);
     vi.mocked(core.patchConfigForServer).mockRejectedValue(new Error('502'));
     const loading = store.getState().revalidar();
@@ -223,7 +250,7 @@ describe('ditadoEstiloStore', () => {
   });
 
   it('GET que falha depois da escolha confirmada não invalida o estilo salvo', async () => {
-    const read = deferred<core.ConfigServidor>();
+    const read = Promise.withResolvers<core.ConfigServidor>();
     vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);
     vi.mocked(core.patchConfigForServer).mockResolvedValue({ campos: {} } as core.RespostaPatchConfig);
     const store = dictationStyleStore(a);
@@ -235,7 +262,7 @@ describe('ditadoEstiloStore', () => {
   });
 
   it('mesmo ID atualiza token e LAN sem apagar estado nem mudar pedido em voo', async () => {
-    const read = deferred<core.ConfigServidor>();
+    const read = Promise.withResolvers<core.ConfigServidor>();
     vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);
     vi.mocked(core.patchConfigForServer).mockResolvedValue({ campos: {} } as never);
     const store = dictationStyleStore(a);
@@ -250,18 +277,7 @@ describe('ditadoEstiloStore', () => {
     expect(core.patchConfigForServer).toHaveBeenCalledExactlyOnceWith(updated, { ditado_estilo: 'limpar' });
     await store.getState().revalidar();
     expect(core.getConfigForServer).toHaveBeenLastCalledWith(updated);
-  });
-
-  it('sem argumento preserva o store e as APIs legadas', async () => {
-    vi.mocked(core.getConfig).mockResolvedValue(campos('limpar') as never);
-    vi.mocked(core.patchConfig).mockResolvedValue({ campos: {} } as never);
-    expect(dictationStyleStore()).toBe(useDitadoEstiloStore);
-    await dictationStyleStore().getState().carregar();
-    await dictationStyleStore().getState().trocar('briefing');
-    expect(core.getConfig).toHaveBeenCalledExactlyOnceWith();
-    expect(core.patchConfig).toHaveBeenCalledExactlyOnceWith({ ditado_estilo: 'briefing' });
-    expect(core.getConfigForServer).not.toHaveBeenCalled();
-    expect(core.patchConfigForServer).not.toHaveBeenCalled();
+    expect(store.getState().valor).toBe('briefing');
   });
 
   it('null ou servidor removido não leem nem escrevem no ativo', async () => {
@@ -271,14 +287,11 @@ describe('ditadoEstiloStore', () => {
     const removed = { ...a, removed: true };
     await dictationStyleStore(removed).getState().carregar();
     await expect(dictationStyleStore(removed).getState().trocar('briefing')).rejects.toThrow();
-    expect(dictationStyleStore(null)).not.toBe(useDitadoEstiloStore);
     expect(dictationStyleStore(null).getState()).toMatchObject({ pronto: false, valor: 'prosa' });
     await useDictationOrganizationStore.getState().load(null);
     await useDictationOrganizationStore.getState().load(removed);
     expect(core.fetchDictationOrganization).not.toHaveBeenCalled();
-    expect(core.getConfig).not.toHaveBeenCalled();
     expect(core.getConfigForServer).not.toHaveBeenCalled();
-    expect(core.patchConfig).not.toHaveBeenCalled();
     expect(core.patchConfigForServer).not.toHaveBeenCalled();
   });
 
@@ -287,56 +300,5 @@ describe('ditadoEstiloStore', () => {
     await useDictationOrganizationStore.getState().load(undefined);
     expect(core.fetchDictationOrganization).toHaveBeenCalledExactlyOnceWith(undefined);
     expect(useDictationOrganizationStore.getState().byServer['']).toBe('off');
-  });
-
-  it('GET atrasado não sobrescreve troca', async () => {
-    const getConfig = vi.mocked(core.getConfig);
-    const patchConfig = vi.mocked(core.patchConfig);
-
-    let resolveGet!: (v: unknown) => void;
-    const getPromise = new Promise((res) => {
-      resolveGet = res;
-    });
-    getConfig.mockReturnValue(getPromise as unknown as Promise<never>);
-    patchConfig.mockResolvedValue({ campos: {} } as never);
-
-    const carga = useDitadoEstiloStore.getState().carregar(); // GET em voo
-    await useDitadoEstiloStore.getState().trocar('briefing');
-    expect(useDitadoEstiloStore.getState().valor).toBe('briefing');
-
-    // GET resolve tarde com valor antigo
-    resolveGet(campos('limpar'));
-    await carga;
-    expect(useDitadoEstiloStore.getState().valor).toBe('briefing');
-  });
-
-  it('carregar pinta valor do servidor quando nenhuma escrita no meio', async () => {
-    const getConfig = vi.mocked(core.getConfig);
-    getConfig.mockResolvedValue(campos('limpar') as never);
-    await useDitadoEstiloStore.getState().carregar();
-    expect(useDitadoEstiloStore.getState().valor).toBe('limpar');
-    expect(useDitadoEstiloStore.getState().pronto).toBe(true);
-  });
-
-  it('trocar reverte em falha quando ainda é a última', async () => {
-    const patchConfig = vi.mocked(core.patchConfig);
-    patchConfig.mockRejectedValue(new Error('502'));
-    // primeiro carrega pra ter pronto
-    const getConfig = vi.mocked(core.getConfig);
-    getConfig.mockResolvedValue(campos('prosa') as never);
-    await useDitadoEstiloStore.getState().carregar();
-    expect(useDitadoEstiloStore.getState().valor).toBe('prosa');
-    await expect(useDitadoEstiloStore.getState().trocar('briefing')).rejects.toThrow('502');
-    expect(useDitadoEstiloStore.getState().valor).toBe('prosa');
-  });
-
-  it('revalidar força nova leitura mesmo já pronto', async () => {
-    const getConfig = vi.mocked(core.getConfig);
-    getConfig.mockResolvedValue(campos('prosa') as never);
-    await useDitadoEstiloStore.getState().carregar();
-    expect(useDitadoEstiloStore.getState().pronto).toBe(true);
-    getConfig.mockResolvedValue(campos('briefing') as never);
-    await useDitadoEstiloStore.getState().revalidar();
-    expect(useDitadoEstiloStore.getState().valor).toBe('briefing');
   });
 });

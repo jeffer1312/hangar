@@ -2,9 +2,11 @@
 #![forbid(unsafe_code)]
 
 mod agent_paths;
+mod lenient;
 pub mod portable;
 
 pub use agent_paths::{kimi_home, omp_agent_dir};
+pub use lenient::resolve_lenient;
 
 use std::collections::BTreeMap;
 use std::io::BufRead;

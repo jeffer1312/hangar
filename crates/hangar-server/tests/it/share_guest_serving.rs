@@ -7,7 +7,7 @@ use crate::fake;
 use crate::list_support;
 use crate::mods_support;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,7 @@ use hangar_server::runtime::protocol::{CanoBinding, RuntimeTarget};
 use hangar_server::runtime::terminal::TerminalTarget;
 use hangar_server::share::ShareState;
 use hangar_server::share::gate::GuestConn;
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
+use hangar_server::share::life::LifeProbe;
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::Real;
@@ -51,16 +51,8 @@ struct Guests { share: Arc<ShareState>, probe: Arc<Probe> }
 impl Guests {
     fn new(dir: &Path) -> Self {
         let probe = Arc::new(Probe::default());
-        let facts = Arc::new(LifeFacts::default());
-        facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
-        let share = Arc::new(ShareState { access_requests: Default::default(),
-            store: ShareStore::open(dir.join("shares.json"), Arc::new(|| 100.0)),
-            pairs: PairStore::open(dir.join("external_pairs.json")),
-            lives: Lives::new(probe.clone(), facts),
-            tailscale: Arc::new(Real),
-            tunnel: Default::default(),
-            connect: None,
-        });
+        let share = share_state(ShareStore::open(dir.join("shares.json"), Arc::new(|| 100.0)),
+            PairStore::open(dir.join("external_pairs.json")), probe.clone(), Arc::new(Real));
         Self { share, probe }
     }
     fn alive(&self, name: &str) {
@@ -104,9 +96,7 @@ async fn serve(mut state: AppState, python: Arc<Fake>, dir: &Path) -> Srv {
 async fn list_srv(root: &Path, n: usize) -> Srv {
     let script = list_support::sessions(root, n);
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let (python, _) = spawn_fake().await;
     let mut state = AppState::new(config(""));
     state.devices = Arc::new(hangar_server::devices::Registry::new(home.join(".hangar/devices.json")));
@@ -132,17 +122,11 @@ async fn plain_srv(dir: &Path, tune: impl FnOnce(&mut AppState)) -> Srv {
 }
 
 async fn get_json(url: String, token: &str) -> (u16, Value) {
-    let r = client().get(url).bearer_auth(token).send().await.unwrap();
-    let status = r.status().as_u16();
-    let text = r.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().get(url).bearer_auth(token)).await
 }
 
 async fn post_json(url: String, token: &str, body: Value) -> (u16, Value) {
-    let r = client().post(url).bearer_auth(token).header("content-type", "application/json").body(body.to_string()).send().await.unwrap();
-    let status = r.status().as_u16();
-    let text = r.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().post(url).bearer_auth(token).header("content-type", "application/json").body(body.to_string())).await
 }
 
 async fn open_sse(url: String) -> Events {
@@ -386,7 +370,7 @@ async fn guest_forward_never_touches_the_owner_backoff() {
         let (status, body) = post_json(url.clone(), &t, json!({"text": "oi"})).await;
         assert_eq!((status, body["detail"]["code"].as_str()), (503, Some("runtime_unavailable")), "{body}");
     }
-    assert!(srv.st.auth.is_owner(&lan.to_string(), Some(OWNER.as_bytes())), "o dono nesse IP segue livre");
+    assert!(srv.st.auth.owner(&lan.to_string(), Some(OWNER.as_bytes())).await.unwrap(), "o dono nesse IP segue livre");
 }
 
 /// R5-12 (`routes.rs` `pass`): na 8766 um caminho aberto do porteiro, sem convidado decidido, nunca
@@ -643,8 +627,6 @@ async fn r4_19_share_guest_changes_mode_and_model_through_the_owner_route() {
         assert_eq!((status, refused["detail"]["code"].clone()), (403, json!("erro_fora_do_convite")), "{route}");
     }
     assert_eq!(get_json(url("s/pair/contract"), &t).await.0, 403);
-    for route in ["permission-modes", "permission-mode", "model-effort", "pair", "group-message", "pair/contract"] {
-    }
 }
 
 /// R4-11 (`_invalidate_lists` depois da troca): a linha da lista do Rust não leva o modo de permissão; quem o
@@ -729,8 +711,6 @@ async fn guest_mod_on_a_session_outside_the_rust_gets_the_fixed_answer() {
     assert_eq!(post_json(url("close"), &t, json!({"site": "x"})).await.1["detail"]["code"], "mods_need_rust_server");
     assert_eq!(post_json(url("show"), &t, json!({"site": "x"})).await.0, 404);
     assert_eq!(post_json(url("input"), &t, json!({"site": "x", "plugin": "p", "key": "k", "kind": "change", "value": "o"})).await.0, 409);
-    for op in ["press", "close", "show", "input"] {
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -749,7 +729,7 @@ async fn guest_reaches_the_mods_the_rust_serves() {
     let mods = mods.unwrap();
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-01-tres-paineis-150"));
     let life = mods.new_life();
-    mods.attach_terminal("t", "proc-t", life, TerminalLink::new("t".into(), life, pane.clone(), mods.clone(), Limits::quick()));
+    mods.attach_terminal("t", "proc-t", life, TerminalLink::anchored("t".into(), life, pane.clone(), mods.clone(), Limits::quick(), Default::default()));
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx"),
         ("pm-mock-jenkins", "Jenkins", "jenkins-a", "xxxxx")]));
     pane.on_click((0, 104), vec![Show("tmux-02-apos-clicar-mr-150")]);
@@ -823,7 +803,7 @@ async fn owner_and_invite_guest_share_one_panel() {
     assert_eq!(close_of(owner).await, Some((1000, "outra conexao assumiu".to_string())));
     let (_owner, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/sessions/t/term?token={OWNER}", srv.owner)).await.unwrap();
     assert_eq!(close_of(guest).await, Some((1000, "outra conexao assumiu".to_string())));
-    assert_eq!(srv.st.term.active(), vec!["t".to_string()]);
+    assert!(srv.st.term.is_active("t"));
 }
 
 /// O preflight é o do `CORSMiddleware` do Starlette com `*` em tudo e sem credenciais: sem ele o
@@ -973,8 +953,6 @@ async fn guest_port_refuses_unserved_methods_and_owner_only_relaunches_in_rust()
     for (method, route, body) in [(reqwest::Method::POST, "modo-execucao", json!({"terminal": true})), (reqwest::Method::POST, "resume", json!({})),
         (reqwest::Method::GET, "conta", json!({})), (reqwest::Method::POST, "conta", json!({"config_dir": "/x"}))] {
         assert_eq!(send(method, route, body).await, (403, refused.clone()), "{route}");
-    }
-    for route in ["permission-mode", "model-effort", "pane", "modo-execucao", "resume", "conta"] {
     }
 }
 

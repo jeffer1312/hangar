@@ -1,4 +1,3 @@
-use hangar_codex::proto::RequestId;
 use hangar_core::{clock::ClockSample, ids::sha256_hex as sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -178,7 +177,7 @@ fn wire_attempt_order(wire_id: &str) -> (u64, &str) {
 
 /// Mantém `op.wire_attempts` limitado quando não há tentativa em voo, preservando os predicados
 /// lidos pela recuperação (`!is_empty()`, `terminal:<gen>:`, `terminal:` e tentativa != `not_written`).
-/// Só tentativas do terminal: as de fase e de RPC são lidas uma a uma (`maybe_written`, `LateRpcResolution`).
+/// Só tentativas do terminal: as de fase e de RPC são lidas uma a uma (`maybe_written`).
 fn prune_wire_attempts(op: &mut Operation, generation: u64) -> bool {
     if matches!(op.status, Status::Dispatching | Status::Unknown) || op.wire_attempts.len() <= MAX_WIRE_ATTEMPTS
         || !op.wire_attempts.keys().all(|key| key.starts_with("terminal:")) {
@@ -230,9 +229,8 @@ fn commands_path(state_path: &Path) -> PathBuf { state_path.with_extension("comm
 
 /// Devolve à vista lida do principal o catálogo do arquivo irmão e diz o sha256 conferido. Irmão ausente,
 /// ilegível ou de outro conteúdo deixa a vista sem catálogo, e a fila abre igual: a sessão só o pede de novo
-/// quando um processo novo dela sobe. `kept` é o catálogo que a memória ainda tem: se é o que o principal
-/// aponta, volta à vista.
-fn decode(state: &mut State, state_path: &Path, kept: Option<&Value>) -> Option<String> {
+/// quando um processo novo dela sobe.
+fn decode(state: &mut State, state_path: &Path) -> Option<String> {
     let reference = state.runtime_state.as_object_mut()?.shift_remove(COMMANDS_REF)?;
     // Havia referência: o irmão, se ainda existir, sai na gravação seguinte, leia-se ele ou não.
     let hash = reference.as_str().unwrap_or_default().to_owned();
@@ -243,11 +241,6 @@ fn decode(state: &mut State, state_path: &Path, kept: Option<&Value>) -> Option<
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     if let Some(commands) = commands {
         view.insert("commands".into(), commands);
-        return Some(hash);
-    }
-    // O principal que falhou depois de o irmão trocar ainda aponta o catálogo anterior.
-    if let Some(kept) = kept.filter(|kept| serde_json::to_vec(kept).is_ok_and(|bytes| sha256(&bytes) == hash)) {
-        view.insert("commands".into(), kept.clone());
         return Some(hash);
     }
     tracing::warn!(code = "queue_commands_unreadable", key = %state.owner_key, "catálogo de comandos da fila ausente ou de outro conteúdo; a vista fica sem ele");
@@ -269,7 +262,7 @@ fn cleanup_legacy_files(state_path: &Path, had_commands: bool) {
     }
 }
 
-/// Normaliza um estado já carregado (migra v1->v2, enxuga recibos e confirma comandos locais antigos).
+/// Normaliza um estado já carregado (migra v1->v2 e enxuga recibos).
 fn normalize_state(mut state: State) -> io::Result<(State, bool)> {
     let mut migrated = state.version == 1;
     if migrated {
@@ -287,8 +280,6 @@ fn normalize_state(mut state: State) -> io::Result<(State, bool)> {
         migrated |= shrink_receipt_payload(&mut receipt.payload);
     }
     if !needs_terminal_recovery(&state) {
-        migrated |= confirm_answered_commands(&mut state);
-        migrated |= confirm_side_questions(&mut state);
         migrated |= state.compact_inner();
     }
     Ok((state, migrated))
@@ -421,8 +412,6 @@ pub enum Action {
     /// Os hooks `UserPromptSubmit` começaram para a entrada já entregue: aceita, falta o registro real.
     MarkConsumed { entry_ids:Vec<String> },
     Prune { min_ts:f64 },
-    Reconcile { committed:Vec<String>, min_ts:f64, now:f64, grace:f64, max_attempts:u64,
-        confirm_only:bool, na_fila_tui:Vec<String> },
     Remove { entry_id:String },
     /// O X do painel: tira a entrada que ainda espera a vez. `"cancelled"`, `"not_waiting"` ou `"absent"`.
     Cancel { entry_id:String },
@@ -451,14 +440,12 @@ pub enum Action {
     Finish { id:String, status:Status, result:Value },
     ConfirmOccurrence { id:String, proof:super::receipt::ReceiptProof },
     ConfirmLegacy { entry_id:String, occurrence:super::receipt::Occurrence, normalized_text:String },
-    LateRpcResolution { id:String, wire_id:String, request_id:RequestId, generation:u64, result:Value },
     Recover,
     EnsureProjection,
     SetRuntimeState { state:Value },
     /// Sob a mesma lease, depois de parar o ator antigo. Não devolve entradas incertas à fila.
     AdvanceLifecycle { generation:u64, state:Value },
     BindOpeningConversation { life:Value },
-    ReplaceRows { rows:Vec<Value> },
 }
 
 pub struct Store {
@@ -652,7 +639,7 @@ impl Store {
                 Ok(bytes) => {
                     let (mut state, _) = State::load(&bytes)?;
                     if state.owner_key != initial.owner_key { return Err(invalid("estado da fila incompatível")); }
-                    let had_commands = decode(&mut state, state_path, None).is_some();
+                    let had_commands = decode(&mut state, state_path).is_some();
                     let state = Arc::new(state);
                     wal.persist(&slot, Arc::clone(&state), crate::wal::DirtyMask::ALL, true, crate::wal::Urgency::Immediate)?;
                     wal.flush_slot(&slot)?;
@@ -774,16 +761,6 @@ impl Store {
         clock: ClockSample,
         actions: Vec<(String, Action)>,
     ) -> io::Result<Vec<Value>> {
-        self.exec_batch_held(generation, clock, actions, false)
-    }
-
-    pub fn exec_batch_held(
-        &mut self,
-        generation: u64,
-        clock: ClockSample,
-        actions: Vec<(String, Action)>,
-        hold: bool,
-    ) -> io::Result<Vec<Value>> {
         if actions.is_empty() {
             return Ok(Vec::new());
         }
@@ -837,13 +814,13 @@ impl Store {
             let target = match &action {
                 Action::Prepare { id, .. } | Action::BindDispatch { id, .. } | Action::BindDispatchIfPrepared { id, .. }
                 | Action::BeginDispatch { id, .. } | Action::MarkWriting { id, .. }
-                | Action::Finish { id, .. } | Action::LateRpcResolution { id, .. } | Action::ConfirmOccurrence { id, .. }
+                | Action::Finish { id, .. } | Action::ConfirmOccurrence { id, .. }
                 | Action::ReserveAsyncAnswer { entry_id: id, .. } => Some(id.clone()),
                 _ => None,
             };
             let targeted = target.is_some();
             if !readonly {
-                hints.push(crate::wal::ActionHint::of(&action, &state));
+                hints.push(crate::wal::ActionHint::of(&action));
             }
             if self.recover_before_compact && !recovered && !readonly && !matches!(&action, Action::Recover) {
                 apply(&mut state, Action::Recover, clock, &call_id)?;
@@ -872,7 +849,7 @@ impl Store {
                 receipt.seq = seq;
                 state.operations.insert(receipt_id, receipt);
                 mutated = true;
-                next_held = hold || (binds && next_held);
+                next_held = binds && next_held;
             }
             results.push(result);
         }
@@ -941,13 +918,13 @@ impl Store {
         if readonly { self.ensure_projection()?; }
         let target = match &action {
             Action::Prepare { id, .. } | Action::BindDispatch { id, .. } | Action::BindDispatchIfPrepared { id, .. } | Action::BeginDispatch { id, .. } | Action::MarkWriting { id, .. }
-            | Action::Finish { id, .. } | Action::LateRpcResolution { id, .. } | Action::ConfirmOccurrence { id, .. }
+            | Action::Finish { id, .. } | Action::ConfirmOccurrence { id, .. }
             | Action::ReserveAsyncAnswer { entry_id:id, .. } => Some(id.clone()),
             _ => None,
         };
         let targeted = target.is_some();
         let mut state = (*self.state).clone();
-        let hint = (!readonly).then(|| crate::wal::ActionHint::of(&action, &state));
+        let hint = (!readonly).then(|| crate::wal::ActionHint::of(&action));
         let mut recovered = false;
         if self.recover_before_compact && !readonly && !matches!(&action,Action::Recover) {
             apply(&mut state,Action::Recover,clock,call_id)?;
@@ -1136,7 +1113,7 @@ pub fn load_state(path: &Path) -> io::Result<Option<State>> {
         Err(error) => return Err(error),
     };
     let (mut state, _) = State::load(&bytes)?;
-    let _ = decode(&mut state, path, None);
+    let _ = decode(&mut state, path);
     Ok(Some(state))
 }
 
@@ -1240,7 +1217,7 @@ pub fn list_runtime_states(runtime_dir: &Path) -> io::Result<Vec<(String, State)
                 if let Ok(bytes) = hangar_core::fs::read_replaced(&path)
                     && let Ok((mut state, _)) = State::load(&bytes)
                 {
-                    let _ = decode(&mut state, &path, None);
+                    let _ = decode(&mut state, &path);
                     by_slot.insert(slot, state);
                 }
             }
@@ -1364,40 +1341,14 @@ fn confirmed_row_for_operation(state: &State, id: &str) -> bool {
 
 /// Pergunta lateral (`/hangar-btw`, `/btw`): o plugin responde no painel e nada entra no transcript,
 /// então só a operação ACEITA dela confirma a entrada; despacho em curso ou incerto não confirma nada.
-fn confirm_side_question(state:&mut State,op_id:&str)->bool {
+fn confirm_side_question(state:&mut State,op_id:&str) {
     let Some(entry) = state.operations.get(op_id).filter(|op|op.status == Status::Accepted).and_then(|op|op.entry_id.clone())
-        else { return false };
+        else { return };
     let side = state.rows.iter().find(|row|row_id(row) == entry).is_some_and(|row| {
         row["confirmed"] != true && row["papel"] != "assistant"
             && row["text"].as_str().and_then(|text|text.split_whitespace().next()).is_some_and(|c|c == "/hangar-btw" || c == "/btw")
     });
     if side { confirm_row(state,&entry); }
-    side
-}
-
-/// Na leitura: perguntas laterais já aceitas que ficaram presas antes desta regra.
-fn confirm_side_questions(state:&mut State)->bool {
-    let accepted:Vec<String> = state.operations.iter().filter(|(key,op)|!key.starts_with(CALL_PREFIX) && op.status == Status::Accepted)
-        .map(|(key,_)|key.clone()).collect();
-    accepted.iter().fold(false,|changed,id|confirm_side_question(state,id) || changed)
-}
-
-/// Fila gravada antes de a resposta local confirmar o comando: a entrada `/x` entregue seguida
-/// logo de uma resposta local que nomeia o mesmo `/x` é a mesma prova, só que já no disco.
-fn confirm_answered_commands(state:&mut State)->bool {
-    let answered:Vec<String> = state.rows.windows(2).filter(|pair| {
-        let (entry,answer) = (&pair[0],&pair[1]);
-        let gap = answer["ts"].as_f64().unwrap_or(f64::MAX) - entry["ts"].as_f64().unwrap_or(0.0);
-        let Some(command) = entry["text"].as_str().and_then(|text|text.split_whitespace().next()).filter(|c|c.starts_with('/') && c.len() > 1)
-            else { return false };
-        // Só a resposta que começa pelo próprio comando ("/btw isn't available…"); aviso local qualquer não prova nada.
-        let names = answer["text"].as_str().and_then(|text|text.trim_start().strip_prefix(command))
-            .is_some_and(|rest|rest.is_empty() || rest.starts_with(char::is_whitespace));
-        entry["confirmed"] != true && entry["papel"] != "assistant" && entry["delivered"] == true && entry["desistiu"] != true
-            && answer["papel"] == "assistant" && (0.0..=10.0).contains(&gap) && names
-    }).map(|pair|row_id(&pair[0]).to_owned()).collect();
-    for id in &answered { confirm_row(state,id); }
-    !answered.is_empty()
 }
 
 /// A trava só sai quando a dona deixou de ser incerta e nenhuma outra da conversa resta.
@@ -1661,7 +1612,9 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
                 Err(outcome)=>json!(outcome),
                 Ok(index)=>{
                     // A tela mostra a linha sem o envelope da troca: a edição dela não pode apagá-lo.
-                    let kept=hangar_core::handoff::leading_envelopes(state.rows[index]["text"].as_str().unwrap_or_default());
+                    let before=state.rows[index]["text"].as_str().unwrap_or_default();
+                    let text=hangar_core::handoff::keep_notices(before,&text);
+                    let kept=hangar_core::handoff::leading_envelopes(before);
                     let text=if !kept.is_empty() && hangar_core::handoff::leading_envelopes(&text).is_empty() { format!("{kept}{text}") } else { text };
                     state.rows[index]["text"]=json!(text);
                     for (_,op) in state.operations.iter_mut().filter(|(key,op)|!key.starts_with(CALL_PREFIX) && op.entry_id.as_deref()==Some(entry_id.as_str())) {
@@ -1810,20 +1763,6 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
             confirm_side_question(state,&id);
             serde_json::to_value(&state.operations[&id])?
         }
-        Action::LateRpcResolution { id, wire_id, request_id, generation, result } => {
-            if generation != state.generation { return Err(invalid("resposta de outra geração")); }
-            let op = state.operations.get_mut(&id).ok_or_else(||invalid("operação não preparada"))?;
-            let attempt = op.wire_attempts.get_mut(&wire_id).ok_or_else(||invalid("tentativa não registrada"))?;
-            let expected = op.payload.get("request_id").or_else(||op.payload.get("id"));
-            if expected != Some(&serde_json::to_value(&request_id)?) { return Err(invalid("resposta não corresponde ao pedido")); }
-            attempt["status"] = json!("accepted"); attempt["result"] = result.clone();
-            if op.wire_attempts.values().all(|a|a["status"] == "accepted") && op.status != Status::Confirmed {
-                op.status = Status::Accepted; op.result = result;
-                release_terminal_write_barrier(state);
-                confirm_side_question(state,&id);
-            }
-            serde_json::to_value(&state.operations[&id])?
-        }
         Action::ConfirmOccurrence { id, proof } => {
             if state.used_occurrences.contains_key(&proof.occurrence.id) { return Ok(json!(false)); }
             // Operação pode ter sido confirmada e podada ou cancelada desde a leitura da fila: nada a fazer.
@@ -1958,16 +1897,6 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
             state.generation=generation;
             json!({"generation":generation})
         }
-        Action::ReplaceRows { rows } => {
-            if state.rows.iter().any(|r| protected.contains(row_id(r)) && !rows.contains(r)) {
-                return Err(invalid("substituição removeria uma entrada incerta"));
-            }
-            state.rows = rows;
-            Value::Null
-        }
-        Action::Reconcile { committed, min_ts, now, grace, max_attempts, confirm_only, na_fila_tui } => {
-            reconcile(state,&protected,committed,min_ts,now,grace,max_attempts,confirm_only,na_fila_tui)
-        }
     };
     Ok(result)
 }
@@ -1989,19 +1918,23 @@ pub fn legacy_rows(state: &State) -> Vec<Value> {
 
 pub(crate) fn entry_lines(row: &Value) -> BTreeSet<String> {
     let raw = row["text"].as_str().unwrap_or("").trim();
-    let stripped = hangar_transcript::history::strip_attach(raw);
+    // O transcript do Codex e do Antigravity chega aqui já sem os avisos guardados, e o do Claude com eles.
+    let shown = hangar_core::handoff::strip_notices(raw);
+    let shown = shown.trim();
+    let stripped = hangar_transcript::history::strip_attach(shown);
     let mut lines: BTreeSet<_> = if row["batch_entries"].is_array() && row["batch_image_receipt"].is_string() {
         // Lote do terminal (nunca guarda `batch_prompt`): a TUI pode deixar o path como texto, sem anexar a imagem,
         // e aí só o texto inteiro aparece. Sem terminal, a imagem enviada pelo próprio servidor tem de constar.
-        let text = (!row["batch_prompt"].is_object() && !raw.is_empty()).then(|| raw.to_owned());
+        let text = [raw,shown].into_iter().filter(|text|!row["batch_prompt"].is_object() && !text.is_empty()).map(str::to_owned);
         ["batch_image_receipt","batch_image_source_receipt"].into_iter()
             .filter_map(|key|row[key].as_str().map(str::to_owned)).chain(text).collect()
     } else if row["batch_entries"].is_array() {
         // Só o pedido completo confirma o lote, mesmo se uma parte isolada já apareceu antes.
-        std::iter::once(raw.to_owned()).filter(|text|!text.is_empty()).collect()
+        [raw,shown].into_iter().filter(|text|!text.is_empty()).map(str::to_owned).collect()
     } else {
-        [raw,stripped.trim()].into_iter().flat_map(|text|std::iter::once(text).chain(text.split('\n')))
-            .map(str::trim).filter(|text|!text.is_empty()).map(str::to_owned).collect()
+        // As linhas do bloco são iguais em toda mensagem que leva avisos: nenhuma delas prova a entrega.
+        [shown,stripped.trim()].into_iter().flat_map(|text|std::iter::once(text).chain(text.split('\n')))
+            .chain(std::iter::once(raw)).map(str::trim).filter(|text|!text.is_empty()).map(str::to_owned).collect()
     };
     let shrunk: Vec<_> = lines.iter().map(|text| {
         let mut out = String::new();
@@ -2018,70 +1951,12 @@ pub(crate) fn entry_lines(row: &Value) -> BTreeSet<String> {
     lines
 }
 
-#[allow(clippy::too_many_arguments)]
-fn reconcile(state: &mut State, protected: &BTreeSet<String>, committed: Vec<String>, min_ts: f64,
-    now: f64, grace: f64, max_attempts: u64, confirm_only: bool, pending: Vec<String>) -> Value {
-    let mut available: BTreeSet<String> = committed.into_iter().collect();
-    let rows_before = state.rows.clone();
-    let mut reserved = BTreeSet::new();
-    let mut owners: BTreeMap<String,String> = BTreeMap::new();
-    for row in &state.rows {
-        if row["delivered"] != true || row["confirmed"] == true || protected.contains(row_id(row)) { continue; }
-        let lines = entry_lines(row);
-        reserved.extend(lines.intersection(&available).cloned());
-        for line in lines.iter().filter(|l|l.chars().count() >= 8) {
-            for echo in available.iter().filter(|e|e.starts_with(line.as_str())) {
-                if owners.get(echo).is_none_or(|old|old.chars().count() < line.chars().count()) { owners.insert(echo.clone(),line.clone()); }
-            }
-        }
-    }
-    let mut requeued = Vec::new();
-    let mut removed = BTreeSet::new();
-    for row in &mut state.rows {
-        if row["delivered"] != true || row["confirmed"] == true || protected.contains(row_id(row)) { continue; }
-        if row["desistiu"] == true {
-            if !current(row,min_ts) { continue; }
-            let cutoff = row["desistiu_ts"].as_f64().unwrap_or(row["ts"].as_f64().unwrap_or(0.0)+60.0);
-            if rows_before.iter().any(|other|row_id(other) != row_id(row) && other["text"] == row["text"] && other["ts"].as_f64().unwrap_or(0.0) > cutoff) {
-                removed.insert(row_id(row).to_owned()); continue;
-            }
-        } else {
-            if !current(row,min_ts) { row["confirmed"] = json!(true); continue; }
-            if now - row["ts"].as_f64().unwrap_or(0.0) < grace { continue; }
-        }
-        let lines = entry_lines(row);
-        if lines.iter().any(|l|pending.contains(l)) { continue; }
-        let mut consumed = BTreeSet::new();
-        for line in lines {
-            if available.contains(&line) { consumed.insert(line); }
-            else if line.chars().count() >= 8 {
-                if let Some(echo) = available.iter().filter(|e|e.starts_with(&line) && !reserved.contains(*e)
-                    && owners.get(*e) == Some(&line)).min_by_key(|e|e.chars().count()) { consumed.insert(echo.clone()); }
-            }
-        }
-        if !consumed.is_empty() || (row["desistiu"] != true && row["text"].as_str().unwrap_or("").trim().is_empty()) {
-            for echo in consumed { available.remove(&echo); }
-            row["confirmed"] = json!(true); row.as_object_mut().unwrap().remove("desistiu");
-        } else if row["desistiu"] == true || confirm_only || row["steered"] == true { continue; }
-        else if row["attempts"].as_u64().unwrap_or(0) >= max_attempts {
-            row["desistiu"] = json!(true); row["desistiu_ts"] = json!(now);
-        } else {
-            row["delivered"] = json!(false);
-            row["attempts"] = json!(row["attempts"].as_u64().unwrap_or(0)+1);
-            requeued.push(row.clone());
-        }
-    }
-    state.rows.retain(|r|!removed.contains(row_id(r)));
-    json!(requeued)
-}
-
 use hangar_core::fs::{atomic_write, read_replaced};
 
 pub type BatchValidator = Box<dyn FnOnce(&mut Value)->io::Result<()> + Send>;
 enum QueueMessage {
     Exec { generation:u64, call_id:String, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>, reply:oneshot::Sender<io::Result<Value>> },
-    ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, hold:bool, reply:oneshot::Sender<io::Result<Vec<Value>>> },
-    Flush(oneshot::Sender<io::Result<()>>),
+    ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, reply:oneshot::Sender<io::Result<Vec<Value>>> },
     Stop(oneshot::Sender<io::Result<()>>),
     Snapshot(oneshot::Sender<io::Result<Arc<State>>>),
 }
@@ -2110,13 +1985,6 @@ impl QueueActor {
                         };
                         let _ = reply.send(result);
                         break;
-                    }
-                    QueueMessage::Flush(reply) => {
-                        let job = tokio::task::spawn_blocking(move || { let result = current.flush(); (current,result) }).await;
-                        match job {
-                            Ok((next,result)) => { store = Some(next); let _ = reply.send(result); }
-                            Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
-                        }
                     }
                     QueueMessage::Snapshot(reply) => {
                         if current.needs_unfence() {
@@ -2148,11 +2016,11 @@ impl QueueActor {
                             Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
                         }
                     }
-                    QueueMessage::ExecBatch { generation,clock,actions,hold,reply } => {
+                    QueueMessage::ExecBatch { generation,clock,actions,reply } => {
                         let lease = lease.clone();
                         let job = tokio::task::spawn_blocking(move || {
                             let _lease = lease;
-                            let result = current.exec_batch_held(generation,clock,actions,hold);
+                            let result = current.exec_batch(generation,clock,actions);
                             (current,result)
                         }).await;
                         match job {
@@ -2188,20 +2056,10 @@ impl QueueActor {
     }
 
     pub async fn exec_batch(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>) -> io::Result<Vec<Value>> {
-        self.exec_batch_held(generation,clock,actions,false).await
-    }
-
-    pub async fn exec_batch_held(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>,hold:bool) -> io::Result<Vec<Value>> {
         let (reply,response) = oneshot::channel();
-        self.sender.send(QueueMessage::ExecBatch { generation,clock,actions,hold,reply }).await
+        self.sender.send(QueueMessage::ExecBatch { generation,clock,actions,reply }).await
             .map_err(|_|invalid("fila encerrada"))?;
         response.await.map_err(|_|invalid("fila encerrada sem recibo"))?
-    }
-
-    pub async fn flush(&self) -> io::Result<()> {
-        let (reply,response) = oneshot::channel();
-        self.sender.send(QueueMessage::Flush(reply)).await.map_err(|_|invalid("fila encerrada"))?;
-        response.await.map_err(|_|invalid("fila encerrada sem confirmação"))?
     }
 
     pub async fn snapshot(&self) -> io::Result<Arc<State>> {
@@ -2718,6 +2576,31 @@ mod panel_tests {
         assert_eq!(store.state().rows[0]["text"],format!("{note}texto novo"));
     }
 
+    /// O transcript do Codex chega ao recibo sem os avisos: o lote se confirma pelo texto que a tela mostra.
+    #[test]
+    fn a_row_with_held_notices_is_proven_by_the_text_the_screen_shows() {
+        let block=hangar_core::handoff::notices_block(&["[24/12 14:03] [grupo: api] terminei".into()]);
+        for row in [json!({"text":format!("um{block}\ndois"),"batch_entries":[{"id":"a"},{"id":"b"}]}),json!({"text":format!("um\ndois{block}")})] {
+            let lines=entry_lines(&row);
+            assert!(lines.contains("um\ndois"),"{lines:?}");
+            assert!(!lines.contains("</hangar-notices>"),"linha comum a todo bloco não prova nada: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn edit_keeps_the_held_notices_the_screen_hides() {
+        let dir=tempfile::tempdir().unwrap(); let mut store=store(&dir);
+        let block=hangar_core::handoff::notices_block(&["[24/12 14:03] [grupo: api] terminei".into()]);
+        exec(&mut store,"append",Action::Append { text:format!("texto a{block}"),delivered:false,ts:None,pre_transcript:false,entry_id:Some("a".into()) });
+        exec(&mut store,"edit",Action::Edit { entry_id:"a".into(),text:"texto novo".into() });
+        assert_eq!(store.state().rows[0]["text"],format!("texto novo{block}"));
+        let forged=hangar_core::handoff::notices_block(&["outra coisa".into()]);
+        exec(&mut store,"forge",Action::Edit { entry_id:"a".into(),text:format!("texto novo{forged}") });
+        let text=store.state().rows[0]["text"].as_str().unwrap().to_owned();
+        assert!(hangar_core::handoff::strip_notices(&text).contains("outra coisa"),"o bloco digitado aparece: {text}");
+        assert!(text.ends_with(&block));
+    }
+
     #[test]
     fn edit_refuses_empty_slash_and_control_text() {
         let dir=tempfile::tempdir().unwrap(); let mut store=store(&dir);
@@ -2993,14 +2876,12 @@ mod panel_tests {
     }
 
     #[test]
-    fn exec_batch_held_keeps_projection_held_until_dispatch() {
+    fn exec_batch_publishes_the_held_row_at_dispatch() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = store(&dir);
         let projection = dir.path().join("session.jsonl");
-        store.exec_batch_held(1, clock(10.0), vec![
-            ("h:append".into(), Action::Append { text: "segurada".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("h1".into()) }),
-            ("h:prepare".into(), Action::Prepare { id: "h1".into(), payload: json!({"kind":"input"}), entry_id: Some("h1".into()) }),
-        ], true).unwrap();
+        store.exec_held(1, "h:append", clock(10.0), Action::Append { text: "segurada".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("h1".into()) }, true).unwrap();
+        store.exec_held(1, "h:prepare", clock(10.0), Action::Prepare { id: "h1".into(), payload: json!({"kind":"input"}), entry_id: Some("h1".into()) }, true).unwrap();
         assert!(std::fs::read_to_string(&projection).unwrap().is_empty(), "hold mantém projeção sem publicar");
 
         store.exec_batch(1, clock(11.0), vec![

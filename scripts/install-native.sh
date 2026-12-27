@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Instala o app nativo do Hangar (desktop-native) da release `native-latest`, no pacote do sistema e
 # do processador desta máquina, conferido pelo sha256 do manifesto antes de tocar em qualquer coisa.
-# Máquina sem build na release sai 0 com aviso: fica a interface no navegador (ou o Electron de quem já o tinha).
+# Máquina sem build na release sai 0 com aviso: o servidor segue, e o app do celular ou o de outro computador entra nele.
 # Release que ainda não tem o build deste sistema sai 3: o app instalado continua.
 # No Linux também garante o Chromium do navegador do painel (scripts/install-chromium.sh), e nos dois a libmpv do
 # player de vídeo (scripts/install-libmpv.sh).
@@ -56,7 +56,7 @@ if [ "$LICENSES_ONLY" = 1 ]; then
 fi
 
 if [ -z "$PACOTE" ]; then
-  echo "app nativo: a release não tem build para $(uname -s) $(uname -m); use o Hangar pelo navegador"
+  echo "app nativo: a release não tem build para $(uname -s) $(uname -m); use o app do celular ou o de outro computador"
   marca '{"sem_build": true}'; marca_esquema
   exit 0
 fi

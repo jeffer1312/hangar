@@ -1,6 +1,6 @@
 //! Acúmulo retomável de ferramentas, cargas de skills e alvos por turno.
 
-use super::areas::{AreaEntries, AreaHeader, AreaMap, ToolReg, Unit, candidates};
+use super::areas::{AreaEntries, AreaHeader, ToolReg, Unit, candidates};
 use super::py::{char_len, py_int};
 use super::rows::UsoLinha;
 use super::uso_rules::{comando_bash, pede_agente, plugin_de, plugin_de_hook, python_space, skill_do_caminho, texto_len, tokens_de_imagem};
@@ -139,8 +139,6 @@ impl Accumulator {
     }
 
     pub(crate) fn clear_loads(&mut self) { self.loads.clear(); self.loaded.clear(); }
-
-    pub fn line(&mut self, d: &Map<String, Value>, day: &str, _areas: &AreaMap) { self.consume(d, day); }
 
     pub(crate) fn consume(&mut self, d: &Map<String, Value>, day: &str) {
         if !day.is_empty() { self.day = day.into(); }

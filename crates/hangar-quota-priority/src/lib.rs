@@ -4,6 +4,8 @@ use serde_json::Value;
 
 /// Uso da janela mais cheia a partir do qual a conta não recebe sessão nova.
 pub const QUOTA_LIMIT: f64 = 95.0;
+/// Idade, em segundos, a partir da qual a leitura de cota guardada é velha.
+pub const READING_TTL: f64 = 300.0;
 const WEEK_H: f64 = 168.0;
 
 /// Ordem de preferência de uma conta para sessão nova; a maior vence. Abaixo de `QUOTA_LIMIT` vale a

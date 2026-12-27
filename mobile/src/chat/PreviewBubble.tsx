@@ -10,10 +10,7 @@ import { mkMutedMarkdownStyle } from './AssistantBubble';
 interface Props {
   text: string;
   // md: prévia que veio do PRÓPRIO agente (sidecar/hook) — markdown incremental.
-  // full: bloco inteiro, não raspagem parcial do pane (quando vem do sidecar, md e full são ambos true).
-  // Mantida no contrato da Task 1; hoje não muda nada no mobile (sem teto de 10 linhas como na PWA).
   md: boolean;
-  full: boolean;
   // Turno ainda correndo: só aí o caret pisca. Acabado, a prévia fica parada até o bloco real
   // chegar (carência do store), sem fingir que ainda escreve.
   streaming?: boolean;
@@ -38,8 +35,7 @@ function Caret() {
 // Prévia ao vivo (irmã da AssistantBubble.svelte): markdown quando veio do agente, texto mono
 // quando é raspagem do pane. Painel de Todos do TUI separado por splitTodoBlock (core):
 // cabeçalho vira markdown, árvore de itens fica num bloco mono.
-export function PreviewBubble({ text, md, full, streaming = true }: Props) {
-  void full; // mantida por contrato (Task 1), sem uso atual no mobile
+export function PreviewBubble({ text, md, streaming = true }: Props) {
   const { theme } = useUnistyles();
   const todo = useMemo(() => splitTodoBlock(text), [text]);
   const prose = todo ? todo.rest : text;

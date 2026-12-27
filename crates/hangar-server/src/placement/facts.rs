@@ -1,8 +1,8 @@
 //! `GET /api/placement/facts`: o que esta máquina responde a quem escolhe onde abrir.
-use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, LazyLock}, time::Duration};
 
 use axum::{extract::{ConnectInfo, Request, State}, http::StatusCode, response::Response};
-use hangar_core::project::ProjectId;
+use hangar_core::{project::ProjectId, shared_reading::SharedReading};
 use hangar_placement::{KnownRepo, MachineCapabilities, MachineFacts, MachineProfile, MachineService};
 use hangar_workspace::worktrees;
 use serde_json::json;
@@ -152,12 +152,24 @@ fn collect_local_meta(st: &AppState) -> LocalMeta {
     }
 }
 
+/// Cada máquina do dono pergunta por conta própria, e a leitura passa por todas as conversas daqui. A pasta de uma
+/// sessão aberta não depende dela: vem da lista.
+const RECENT_FRESH: Duration = Duration::from_secs(5 * 60);
+
+/// Pastas com conversa e a hora da mais nova, numa leitura só para todas as máquinas que perguntam.
+fn recent_folders(st: &AppState, bases: Vec<PathBuf>, now: f64) -> Vec<(String, f64)> {
+    type Key = (PathBuf, Vec<PathBuf>);
+    static READINGS: LazyLock<SharedReading<Key, Vec<(String, f64)>>> = LazyLock::new(SharedReading::default);
+    READINGS.get((st.accounts.env.home.clone(), bases.clone()), RECENT_FRESH,
+        || Some(crate::archive_list::worktree_activities(&st.archive_machine(), &bases, now))).unwrap_or_default()
+}
+
 /// Raízes das pastas recentes e da varredura, a pasta de clone com um nível dela, e a carga.
 fn scan(st: &AppState) -> Result<Scan, &'static str> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "placement_facts_clock")?.as_secs_f64();
     let bases = crate::worktree_context::project_bases(st).map_err(|_| "placement_facts_config")?;
     let scan_roots = crate::worktree_context::roots(st).map_err(|_| "placement_facts_config")?;
-    let recent = crate::archive_list::worktree_activities(st, &bases, now).into_iter()
+    let recent = recent_folders(st, bases, now).into_iter()
         .filter(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS).map(|(cwd, _)| cwd).collect::<Vec<_>>();
     let mut roots = worktrees::main_repos(recent.iter().map(String::as_str));
     let discovery = worktrees::discover_repositories(&scan_roots);

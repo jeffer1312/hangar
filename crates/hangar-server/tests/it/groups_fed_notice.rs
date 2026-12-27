@@ -19,6 +19,11 @@ async fn say(m: &Machine, name: &str, text: &str) -> (u16, Value) {
     call(m.addr, "POST", &format!("/api/sessions/{name}/group-message"), Some(&json!({"text": text}))).await
 }
 
+/// O marco de grupo não acorda ninguém: fica guardado na máquina de cada sessão.
+async fn holds(m: &Machine, names: &[&str], texts: &[&str]) {
+    fake::wait_until(|| names.iter().all(|name| notices(m, name) == texts)).await;
+}
+
 fn last_text(m: &Machine) -> String { m.sink.last_any().unwrap() }
 
 /// Espera cada sessão de `m` em `names` chegar a `n` recados.
@@ -57,21 +62,18 @@ fn group_notices(o: &Other) -> Vec<Value> {
 async fn notice_reaches_every_machine() {
     let n = net().await;
     group(&n).await;
-    let (status, body) = say(&n.lab, "s2", "oi de lab").await;
+    let (status, body) = say(&n.lab, "s2", "terminei em lab").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!((body["pulados"].clone(), body["warning"].clone()), (json!([]), Value::Null), "{body}");
-    reach(&n.casa, &["s0", "s1"], 2).await;
-    reach(&n.vm, &["s3"], 2).await;
-    assert_eq!(last_text(&n.vm), "[grupo: lab::s2] oi de lab");
-    assert_eq!(last_text(&n.casa), "[grupo: lab::s2] oi de lab");
-    assert_eq!(inputs(&n.lab, "s2"), 1, "quem mandou não recebe o próprio aviso");
+    holds(&n.casa, &["s0", "s1"], &["[grupo: lab::s2] terminei em lab"]).await;
+    holds(&n.vm, &["s3"], &["[grupo: lab::s2] terminei em lab"]).await;
+    assert!(notices(&n.lab, "s2").is_empty(), "quem mandou não recebe o próprio aviso");
 
-    let (status, body) = say(&n.casa, "s0", "oi da dona").await;
+    let (status, body) = say(&n.casa, "s0", "terminei na dona").await;
     assert_eq!((status, body["pulados"].clone()), (200, json!([])), "{body}");
-    reach(&n.lab, &["s2"], 2).await;
-    assert_eq!(last_text(&n.lab), "[grupo: casa::s0] oi da dona");
-    reach(&n.casa, &["s1"], 3).await;
-    assert_eq!(inputs(&n.casa, "s0"), 2);
+    holds(&n.lab, &["s2"], &["[grupo: casa::s0] terminei na dona"]).await;
+    holds(&n.casa, &["s1"], &["[grupo: lab::s2] terminei em lab", "[grupo: s0] terminei na dona"]).await;
+    assert_eq!((notices(&n.casa, "s0").len(), inputs(&n.casa, "s0"), inputs(&n.casa, "s1")), (1, 1, 1), "nenhum turno aberto além do protocolo");
 }
 
 /// Review Focus 6: o membro de fora recebe uma vez, pela máquina do par, com o `notice` da dona.
@@ -203,23 +205,26 @@ async fn slow_machine_is_skipped_before_the_origin_gives_up() {
     tokio::spawn(async move { axum::serve(listener, slow).await.unwrap() });
     peers(&n.casa, &[("lab", n.lab.addr), ("vm", slow_addr)]);
     let started = std::time::Instant::now();
-    let (status, body) = say(&n.lab, "s2", "oi").await;
+    let (status, body) = say(&n.lab, "s2", "terminei").await;
     tokio::time::timeout(Duration::from_secs(15), hit.notified()).await.expect("a dona tentou a máquina lenta");
     assert_eq!(status, 200, "{body}");
     assert_eq!((body["pulados"].clone(), body["warning"].clone()), (json!(["vm::s3"]), Value::Null), "{body}");
     // Quem mandou desiste da dona aos 20 s (`OWNER_WAIT_TIMEOUT`).
     assert!(started.elapsed() < Duration::from_secs(15), "resposta antes de quem mandou desistir: {:?}", started.elapsed());
-    reach(&n.casa, &["s0", "s1"], 2).await;
+    holds(&n.casa, &["s0", "s1"], &["[grupo: lab::s2] terminei"]).await;
 }
 
 /// Sessão da própria dona que não recebe a tempo: a dona responde no prazo dela, com essas sessões
-/// em `pulados`, e as outras máquinas recebem em paralelo.
+/// em `pulados`, e as outras máquinas recebem em paralelo. O marco, que fica guardado, não passa por elas.
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_owner_session_is_skipped_in_time() {
     let n = net().await;
     group(&n).await;
     federation_deliver_wait(&n.casa, Duration::from_secs(3));
     for name in ["s0", "s1"] { n.casa.sink.hold(name, Duration::from_secs(20)); }
+    let (status, body) = say(&n.lab, "s2", "terminei").await;
+    assert_eq!((status, body["pulados"].clone(), body["warning"].clone()), (200, json!([]), Value::Null), "{body}");
+    holds(&n.casa, &["s0", "s1"], &["[grupo: lab::s2] terminei"]).await;
     let started = std::time::Instant::now();
     let (status, body) = say(&n.lab, "s2", "oi").await;
     let took = started.elapsed();
@@ -285,11 +290,10 @@ async fn owner_down_same_machine_still_delivers() {
     reach(&n.casa, &["s0"], 1).await;
     reach(&n.lab, &["s2", "s3"], 1).await;
     peers(&n.lab, &[("casa", closed_port().await), ("vm", n.vm.addr)]);
-    let (status, body) = say(&n.lab, "s2", "oi").await;
+    let (status, body) = say(&n.lab, "s2", "terminei").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["pulados"], json!(["casa::s0"]), "{body}");
     assert_eq!(body["warning"]["code"], "erro_grupo_dono_indisponivel", "{body}");
-    reach(&n.lab, &["s3"], 2).await;
-    assert_eq!(last_text(&n.lab), "[grupo: s2] oi");
+    holds(&n.lab, &["s3"], &["[grupo: s2] terminei"]).await;
     assert_eq!(inputs(&n.casa, "s0"), 1);
 }

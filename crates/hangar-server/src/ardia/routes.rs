@@ -32,11 +32,6 @@ pub async fn keep_updated(home: std::path::PathBuf, hangar_dir: std::path::PathB
     update::run(&INSTALLER, home, hangar_dir, diary).await;
 }
 
-pub fn matches(method: &Method, path: &str) -> bool {
-    (matches!(*method, Method::GET | Method::PUT) && path == "/api/ardia")
-        || (*method == Method::POST && path == "/api/ardia/install")
-}
-
 async fn status_payload(st: &AppState) -> Result<Value, Response> {
     let home = st.accounts.env.home.clone();
     let hangar_dir = st.hangar_dir.clone();
@@ -134,7 +129,7 @@ pub async fn handle(
     let saved = tokio::task::spawn_blocking(move || -> std::io::Result<(detect::Detection, Option<bool>)> {
         let choice = INSTALLER.save_choice(&hangar_dir, parsed.enabled, parsed.auto_update)?;
         if enabled {
-            detect::sync_agent_skills(&home);
+            super::sync_agent_skills(&home);
         }
         Ok((detect::detect(&home, &hangar_dir), choice))
     })

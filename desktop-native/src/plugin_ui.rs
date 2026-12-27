@@ -447,12 +447,10 @@ pub fn input_request(source: Option<UiSource>, read_only: bool, site: &str, fiel
     accepts_typing(source, read_only).then(|| json!({"site": site, "plugin": field.plugin, "key": field.key, "kind": kind, "value": value}))
 }
 
-/// A nova tentativa com um servidor de antes destas rotas: sem a rota `close` (404 ou 405), o `✕` vai pelo `press` com
-/// a `key` reservada; com o corpo estrito que recusa o mod (422), `press` e `input` vão uma vez sem ele, e o servidor
-/// acha o mod pela `key`, como antes. `None`: a falha é do pedido, não da versão.
+/// A nova tentativa com um servidor de antes do mod no corpo: o corpo estrito que o recusa (422) faz `press` e `input`
+/// irem uma vez sem ele, e o servidor acha o mod pela `key`, como antes. `None`: a falha é do pedido, não da versão.
 pub fn older_server_retry(action: &'static str, body: &Value, status: Option<u16>) -> Option<(&'static str, Value)> {
     match (action, status) {
-        ("close", Some(404 | 405)) => Some(("press", json!({"site": body["site"], "key": "__close__"}))),
         ("press" | "input", Some(422)) if body.get("plugin").is_some() => {
             let mut older = body.clone();
             older.as_object_mut()?.remove("plugin");
@@ -1965,13 +1963,9 @@ mod tests {
         assert_eq!(older_server_retry("press", &press, Some(422)), Some(("press", json!({"site": "faixa", "key": "k"}))));
         let input = json!({"site": "p", "plugin": "m", "key": "k", "kind": "change", "value": "a"});
         assert_eq!(older_server_retry("input", &input, Some(422)), Some(("input", json!({"site": "p", "key": "k", "kind": "change", "value": "a"}))));
-        for status in [404, 405] {
-            assert_eq!(older_server_retry("close", &json!({"site": "p"}), Some(status)), Some(("press", json!({"site": "p", "key": "__close__"}))));
-        }
         // A segunda tentativa já vai sem o mod, e uma recusa de verdade (409, sem resposta) não é versão.
         assert_eq!(older_server_retry("press", &json!({"site": "faixa", "key": "k"}), Some(422)), None);
         assert_eq!(older_server_retry("press", &press, Some(409)), None);
-        assert_eq!(older_server_retry("close", &json!({"site": "p"}), Some(409)), None);
         assert_eq!(older_server_retry("show", &json!({"site": "p"}), Some(404)), None);
         assert_eq!(older_server_retry("press", &press, None), None);
     }

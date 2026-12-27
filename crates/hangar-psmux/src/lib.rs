@@ -18,12 +18,8 @@ pub use windows::{process_birth, process_tree, scan_orphans, stop_processes};
 /// É a versão do programa chamado; a dos servidores vivos não é verificada aqui.
 pub const MIN_VERSION: (u32, u32, u32) = (3, 3, 8);
 
-/// O `-V` do psmux sai em duas linhas (`tmux X` e `psmux X (commit data)`); vale o número depois de `psmux`.
-pub fn known_version(output: &str) -> bool {
-    version(output).is_some_and(|number| number >= MIN_VERSION)
-}
-
-/// O número depois de `psmux` no `-V`; `None` quando a saída não traz um `X.Y.Z` ali.
+/// O número depois de `psmux` no `-V`, que sai em duas linhas (`tmux X` e `psmux X (commit data)`);
+/// `None` quando a saída não traz um `X.Y.Z` ali.
 pub fn version(output: &str) -> Option<(u32, u32, u32)> {
     let number = output.split_whitespace().skip_while(|w| *w != "psmux").nth(1)?;
     let mut parts = number.split('.').map(|n| n.parse::<u32>().ok());

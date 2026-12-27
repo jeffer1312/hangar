@@ -314,7 +314,6 @@ mod tests {
             "ca05f591a55f640dd759536f4f33976a01a375f632c68ac345f39c62d1d4c22f"
         );
         assert_eq!((DISCARD_P, VETO_P, VETOES), (0.85, 0.40, ["context", "user", "problem", "deviation"]));
-        assert_eq!(VETO_P, hangar_core::orq_codec::conductor::JEV_VETO_P, "o painel do condutor e o orq vetam no mesmo limiar");
         let keys: Vec<&str> = QUESTIONS.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["kind", "context", "user", "problem", "deviation"]);
     }

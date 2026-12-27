@@ -1,5 +1,5 @@
 // Cópia congelada da página para a comparação em HTML: devolve JSON com o HTML sem script, a árvore compacta de cada
-// elemento do corpo e o tamanho da janela. Só o clone é alterado: a página da pessoa fica como estava.
+// elemento do corpo e a largura da janela. Só o clone é alterado: a página da pessoa fica como estava.
 (async () => {
   const DEADLINE = Date.now() + __DEADLINE_MS__;
   const BUDGET = 8 * 1024 * 1024;
@@ -147,5 +147,5 @@
 
   const html = '<!doctype html>' + copy.outerHTML;
   if (html.length > BUDGET + 1024 * 1024) return JSON.stringify({ error: 'html_too_big', bytes: html.length });
-  return JSON.stringify({ html, tree, vw: innerWidth, vh: innerHeight });
+  return JSON.stringify({ html, tree, vw: innerWidth });
 })()

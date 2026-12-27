@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use super::{ChatEvent, coord_peer, hangar_tool, is_coord_only_reply};
-use crate::api::dto::ChatEventExt as _;
 
 /// O turno em curso, evento a evento. O `midTurn` do `packages/core/src/coordination.ts` segue as mesmas regras.
 #[derive(Default)]
@@ -27,7 +26,7 @@ impl MidTurn {
 
     pub(super) fn push(&mut self, i: usize, event: &ChatEvent, known_children: &HashSet<String>) {
         match event.kind.as_str() {
-            "user_msg" if !event.queued() => {
+            "user_msg" if event.reached_agent() => {
                 let peer = super::coord_message(event.text.as_deref().unwrap_or(""));
                 let automatic = peer.is_some_and(|peer| coord_peer(&peer, known_children).is_some());
                 // Outro recado no meio do turno automático não o fecha: as falas dele continuam à espera.

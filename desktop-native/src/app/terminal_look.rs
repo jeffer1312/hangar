@@ -87,63 +87,6 @@ pub(super) fn tool_body_control(
         .on_click(|_, _, cx| cx.stop_propagation()).into_any_element()
 }
 
-fn thinking_markdown(view: &Entity<TextViewState>, cx: &App) -> gpui_kit::base::TextView {
-    let dim = theme::muted();
-    let style = theme::conversation_markdown(cx).with_foreground(dim).with_muted_foreground(dim)
-        .with_link(dim).with_list_style(StyleRefinement::default().w(px(26.)).pr(px(6.)).text_color(dim))
-        .with_inline_code(HighlightStyle { color: Some(dim), ..Default::default() });
-    gpui_kit::base::TextView::new(view).selectable(true).scrollable(false).style(style)
-}
-
-/// Raciocínio terminado: o brain no lugar do `∴`, parado, centrado na primeira linha como o ponto do texto.
-fn terminal_thinking_text(view: &Entity<TextViewState>, cx: &App) -> Div {
-    let dim = theme::muted();
-    div().flex().items_start().gap(px(chrome::THINKING_GAP)).pl(px(INDENT - 8.)).text_color(dim)
-        .child(div().flex_none().h(px(conversation_line(false))).flex().items_center()
-            .child(chrome::small_icon(IconName::Brain, chrome::THINKING_ICON, theme::accent_text())))
-        .child(div().flex_1().min_w_0()
-            // Conversa nova: o rótulo diz que o texto cinza é o raciocínio, não a resposta.
-            .when(crate::appearance::conversation_beta(), |el| el.child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::faint()).child(tr("beta_thinking_label").to_uppercase())))
-            .child(thinking_markdown(view, cx)))
-}
-
-/// Raciocínio recolhido: o brain e a primeira frase numa linha, num botão que abre o texto inteiro.
-fn terminal_thinking_fold(key: String, summary: String,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
-    let dim = theme::muted();
-    Button::new(SharedString::from(format!("term-thought-{key}"))).ghost().w_full().h_auto().p_0().justify_start()
-        .accessibility_label(format!("{}: {summary}", tr("thinking")))
-        .child(div().w_full().flex().items_center().gap(px(chrome::THINKING_GAP)).pl(px(INDENT - 8.)).text_color(dim)
-            .child(div().flex_none().h(px(conversation_line(false))).flex().items_center()
-                .child(chrome::small_icon(IconName::Brain, chrome::THINKING_ICON, theme::accent_text())))
-            .child(div().flex_1().min_w_0().truncate().italic().child(summary)))
-        .on_click(on_click).into_any_element()
-}
-
-/// Raciocínio chegando na pele Terminal: "brain Pensando" com o brilho do T3 e, embaixo, o texto alinhado ao rótulo.
-fn terminal_live_thinking(view: &Entity<TextViewState>, focus: Option<AnyElement>, cx: &App) -> Div {
-    div().flex().flex_col().gap(px(4.))
-        .child(div().flex().pl(px(INDENT - 8.)).child(chrome::thinking_label_row(tr("thinking_live").into(), focus)))
-        .child(div().pl(px(INDENT - 8. + chrome::THINKING_ICON + chrome::THINKING_GAP)).text_color(theme::muted())
-            .child(thinking_markdown(view, cx)))
-}
-
-pub(super) fn live_thinking_content(
-    look: appearance::ToolLook,
-    view: &Entity<TextViewState>,
-    focus: Option<AnyElement>,
-    cx: &App,
-) -> AnyElement {
-    if look == appearance::ToolLook::Terminal { return terminal_live_thinking(view, focus, cx).into_any_element(); }
-    div().flex().flex_col().gap_1().px_3().py_2()
-        .child(div().flex().items_center().gap(px(6.)).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent())
-            .child(chrome::small_icon(IconName::Brain, 14., theme::accent()))
-            .child(tr("thinking_live")))
-        .child(chat_text(view, cx).text_sm().text_color(theme::muted()))
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod interaction_tests;
 
@@ -511,36 +454,6 @@ pub(super) fn fold_title(events: &[ChatEvent], tools: &[Tool], kinds: &[FoldKind
 }
 
 impl Hangar {
-    pub(super) fn render_terminal_thinking(&mut self, row: &str, parts: &[usize], cx: &mut Context<Self>) -> AnyElement {
-        let mut body = Vec::new();
-        for &i in parts {
-            let event = &self.chat.events[i];
-            if event.tool_name.as_deref() == Some("ToolSearch") { continue; }
-            if event.kind == "thinking" {
-                let (key, source) = (format!("{}:thought", event.id), safe_markdown(event.text.as_deref().unwrap_or("")));
-                if source.trim().is_empty() { continue; }
-                // A chave é o id do evento: o `toggle` acha a linha pelas partes do bloco.
-                let fold = event.id.clone();
-                if appearance::get().thinking_collapsed && !self.expanded.contains(&fold) {
-                    let summary = conversation::thought_summary(event.text.as_deref().unwrap_or(""));
-                    body.push(terminal_thinking_fold(fold.clone(), summary, cx.listener(move |this, _, _, cx| this.toggle(fold.clone(), cx))));
-                    continue;
-                }
-                let view = self.text_view(&key, row, source, cx);
-                let text = terminal_thinking_text(&view, cx);
-                body.push(if appearance::get().thinking_collapsed {
-                    terminal_tool_body(fold, text, cx.listener(|this, key: &String, _, cx| {
-                        if this.expanded.contains(key) { this.toggle(key.clone(), cx); }
-                    })).into_any_element()
-                } else { text.into_any_element() });
-            } else {
-                let result = self.conversation.paired.get(&i).copied();
-                body.push(self.render_tool(Tool { call: i, result }, row, cx));
-            }
-        }
-        div().flex().flex_col().gap_2().children(body).into_any_element()
-    }
-
     /// Uma chamada na pele Terminal. Edição mostra o diff sempre; o resto abre entrada e saída no clique.
     pub(super) fn render_terminal_tool(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
         if let Some(card) = self.render_agent_card(tool, cx) { return card; }

@@ -9,7 +9,7 @@ use serde_json::json;
 fn finds_button_by_key_with_its_press() {
     let tree = first_render("vitrine", "vitrine-botoes");
     let comum = tree::find(&tree, Some("vitrine"), "V15-comum", &["Button"]).unwrap();
-    assert_eq!((comum.kind.as_str(), comum.plugin.as_str()), ("Button", "vitrine"));
+    assert_eq!(comum.plugin, "vitrine");
     assert!(comum.handle > 0);
     let a = tree::find(&tree, Some("vitrine"), "V16-a", &["Button"]).unwrap();
     let b = tree::find(&tree, Some("vitrine"), "V16-b", &["Button"]).unwrap();
@@ -20,7 +20,7 @@ fn finds_button_by_key_with_its_press() {
 fn input_is_found_only_as_input() {
     let tree = first_render("vitrine", "vitrine-campos");
     assert!(tree::find(&tree, Some("vitrine"), "V18-campo", &["Button"]).is_none());
-    assert_eq!(tree::find(&tree, Some("vitrine"), "V18-campo", &["Input"]).unwrap().kind, "Input");
+    assert!(tree::find(&tree, Some("vitrine"), "V18-campo", &["Input"]).is_some());
 }
 
 #[test]

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -37,19 +36,9 @@ vi.mock('./ShortcutIcon', () => ({ ShortcutIcon: () => null, GLYPHS: [], NATIVE_
 
 import * as DocumentPicker from 'expo-document-picker';
 import ShortcutsScreen from '../../../app/config/shortcuts';
+import { mountElement, unmountAll } from '../../tests/dom';
 
-const roots = new Set<Root>();
-async function mount() {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(ShortcutsScreen)));
-  return container;
-}
-async function unmountAll() {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-}
+const mount = () => mountElement(createElement(ShortcutsScreen));
 const field = (c: HTMLElement, label: string) => c.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
 
 beforeEach(() => {

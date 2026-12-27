@@ -72,12 +72,9 @@ fn press_body(key: &str) -> Value {
 }
 
 async fn press(server: SocketAddr, key: &'static str) -> (u16, Value) {
-    let response = client().post(format!("http://{server}/api/sessions/session/plugin/press"))
+    crate::fake::replied(client().post(format!("http://{server}/api/sessions/session/plugin/press"))
         .header("content-type", "application/json").header("authorization", format!("Bearer {OWNER}"))
-        .body(press_body(key).to_string()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        .body(press_body(key).to_string())).await
 }
 
 fn pressed(seen: &Seen) -> usize {

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Credencial, LimitSwitchConfig, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -70,6 +69,7 @@ vi.mock('react-native', async (original) => ({
 }));
 
 import LimitSwitchScreen from './LimitSwitchScreen';
+import { mountElement, unmountAll } from '../../tests/dom';
 
 const defaultConfig: LimitSwitchConfig = {
   enabled: true,
@@ -122,14 +122,7 @@ const sampleCredentials: Credencial[] = [
   },
 ];
 
-const roots = new Set<Root>();
-async function mount() {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(LimitSwitchScreen)));
-  return container;
-}
+const mount = () => mountElement(createElement(LimitSwitchScreen));
 
 const byLabel = (c: HTMLElement, label: string) => c.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
 
@@ -142,10 +135,7 @@ beforeEach(() => {
   mocks.saveLimitSwitchConfigForServer.mockImplementation(async (_s: Server, cfg: LimitSwitchConfig) => cfg);
 });
 
-afterEach(async () => {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-});
+afterEach(unmountAll);
 
 describe('LimitSwitchScreen', () => {
   it('mostra carregamento enquanto busca configuração e contas', async () => {

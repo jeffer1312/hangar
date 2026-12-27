@@ -146,7 +146,218 @@ async fn failure_does_not_create_an_unconfigured_external_fallback() {
     assert!(failure.detail.contains("401"));
 }
 
+/// WAV de 16 bits mono com um bloco extra antes do `fmt `, como o gravador do iPhone escreve.
+fn long_wav(rate: u32, samples: &[u8]) -> Bytes {
+    let mut out = b"RIFF\0\0\0\0WAVEJUNK\x04\0\0\0\0\0\0\0fmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend([2, 0, 16, 0]);
+    out.extend(b"data");
+    out.extend((samples.len() as u32).to_le_bytes());
+    out.extend(samples);
+    out.into()
+}
+
+#[test]
+fn long_wav_is_cut_in_the_quiet_stretches_without_losing_a_sample() {
+    const MAX: usize = 5000;
+    // 60 s a 100 amostras por segundo; o valor cresce, e a amostra trocada ou perdida aparece na comparação.
+    let quiet = [3200..3300, 5700..5800, 9400..9500];
+    let samples: Vec<u8> = (0..6000i16).flat_map(|i| {
+        let level = if quiet.iter().any(|q| q.contains(&(i as usize * 2))) { i % 7 } else { 1000 + i };
+        level.to_le_bytes()
+    }).collect();
+    let parts = super::audio::split_wav(long_wav(100, &samples), MAX);
+    assert_eq!(parts.len(), quiet.len() + 1);
+    let mut joined = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        assert!(part.len() <= MAX, "a parte {i} tem {} bytes", part.len());
+        let (fmt, data) = crate::dictation::timing::wav_chunks(part).unwrap();
+        assert_eq!(part[fmt], long_wav(100, &[])[32..48], "a parte conserva o formato");
+        assert_eq!(data.end, part.len());
+        joined.extend_from_slice(&part[data]);
+        if let Some(q) = quiet.get(i) { assert!(q.contains(&joined.len()), "o corte {i} caiu em {}", joined.len()); }
+    }
+    assert!(joined == samples, "as partes juntas são a gravação inteira, na ordem");
+}
+
+#[test]
+fn audio_that_fits_or_is_not_pcm_wav_is_sent_as_it_came() {
+    let small = long_wav(100, &[1; 200]);
+    assert_eq!(super::audio::split_wav(small.clone(), 5000), [small]);
+    let other = Bytes::from(vec![7; 9000]);
+    assert_eq!(super::audio::split_wav(other.clone(), 5000), [other]);
+    let mut float = long_wav(100, &[1; 9000]).to_vec();
+    float[32] = 3;
+    let float = Bytes::from(float);
+    assert_eq!(super::audio::split_wav(float.clone(), 5000), [float]);
+}
+
+/// Duas partes: só a primeira começa com o byte 1.
+fn two_part_wav() -> Bytes {
+    let mut samples = vec![8; super::audio::CLOUD_PART_MAX + 1024 * 1024];
+    samples[0] = 1;
+    long_wav(16_000, &samples)
+}
+
+async fn is_first_part(req: Request<Body>) -> bool {
+    let body = axum::body::to_bytes(req.into_body(), 25_000_000).await.unwrap();
+    let wav = body[..4096].windows(4).position(|w| w == b"RIFF").unwrap();
+    body[wav + 44] == 1
+}
+
+#[test]
+fn long_wav_leaves_out_only_the_part_nobody_spoke_in() {
+    const MAX: usize = 5000;
+    // Fala até a metade; depois, só o ruído do microfone.
+    let samples: Vec<u8> = (0..6000i16).flat_map(|i| (if i < 3000 { 2000 } else { i % 7 }).to_le_bytes()).collect();
+    let parts = super::audio::split_wav(long_wav(100, &samples), MAX);
+    let spoken: usize = parts.iter().map(|part| part.windows(2).filter(|s| *s == 2000i16.to_le_bytes()).count()).sum();
+    assert!(parts.len() < 4, "a parte muda não vai");
+    assert_eq!(spoken, 3000, "a fala vai inteira");
+    let mute = long_wav(100, &[0; 12000]);
+    assert_eq!(super::audio::split_wav(mute.clone(), MAX), [mute], "tudo mudo: quem decide é o serviço");
+}
+
+#[tokio::test]
+async fn long_dictation_sends_one_part_at_a_time_and_joins_them_in_order() {
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (url, task) = endpoint(Router::new().route("/audio/transcriptions", post(move |req: Request<Body>| {
+        let busy = busy.clone();
+        async move {
+            if busy.swap(true, std::sync::atomic::Ordering::SeqCst) { return StatusCode::TOO_MANY_REQUESTS.into_response(); }
+            let first = is_first_part(req).await;
+            busy.store(false, std::sync::atomic::Ordering::SeqCst);
+            if first { "{\"text\":\"Começo da fala.\"}".into_response() } else { "{\"text\":\"Fim da fala.\"}".into_response() }
+        }
+    }))).await;
+    let provider = ProviderConfig { kind: "openai".into(), base_url: url, ..Default::default() };
+    let result = cloud::transcribe(&reqwest::Client::new(), &Default::default(), &provider, two_part_wav(), Some("fala.wav"), "", Duration::from_secs(30)).await;
+    task.abort();
+    assert_eq!(result.unwrap(), "Começo da fala. Fim da fala.");
+}
+
+#[tokio::test]
+async fn a_failed_part_fails_the_dictation_with_its_cause() {
+    let (url, task) = endpoint(Router::new().route("/audio/transcriptions", post(|req: Request<Body>| async move {
+        if is_first_part(req).await { "{\"text\":\"Começo da fala.\"}".into_response() }
+        else { StatusCode::PAYLOAD_TOO_LARGE.into_response() }
+    }))).await;
+    let provider = ProviderConfig { kind: "openai".into(), base_url: url, ..Default::default() };
+    let failure = cloud::transcribe(&reqwest::Client::new(), &Default::default(), &provider, two_part_wav(), Some("fala.wav"), "", Duration::from_secs(30))
+        .await.unwrap_err();
+    task.abort();
+    assert_eq!(failure.status, Some(413));
+    assert!(failure.error.detail.contains("413"), "{}", failure.error.detail);
+}
+
 const WAV: &[u8] = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00";
+
+/// Compila `code` no lugar do FFmpeg e devolve o caminho dele.
+async fn fake_ffmpeg(directory: &std::path::Path, code: String) -> String {
+    let directory = directory.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let source = directory.join("fake_ffmpeg.rs");
+        let binary = directory.join(if cfg!(windows) { "fake-ffmpeg.exe" } else { "fake-ffmpeg" });
+        std::fs::write(&source, code).unwrap();
+        assert!(std::process::Command::new("rustc").args(["--edition=2024", "-o"])
+            .arg(&binary).arg(&source).status().unwrap().success());
+        binary.to_string_lossy().into_owned()
+    }).await.unwrap()
+}
+
+/// Só aceita `audio.wav` com conteúdo de WAV e, com `refuse_all`, nem isso. Conta os pedidos.
+async fn wav_only_endpoint(refuse_all: bool) -> (ProviderConfig, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (url, task) = endpoint(Router::new().route("/audio/transcriptions", post(move |req: Request<Body>| {
+        let count = count.clone();
+        async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            let body = axum::body::to_bytes(req.into_body(), 65_536).await.unwrap();
+            let text = String::from_utf8_lossy(&body);
+            if refuse_all || !text.contains("filename=\"audio.wav\"") || !text.contains("WAVEfmt ") {
+                return (StatusCode::BAD_REQUEST, "{\"error\":{\"message\":\"Unsupported audio format for this model\"}}").into_response();
+            }
+            "{\"text\":\"Fala convertida.\"}".into_response()
+        }
+    }))).await;
+    (ProviderConfig { id: "cloud".into(), kind: "openai".into(), base_url: url, ..Default::default() }, calls, task)
+}
+
+#[tokio::test]
+async fn refused_m4a_is_converted_and_the_next_one_goes_straight_as_wav() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut provider, calls, task) = wav_only_endpoint(false).await;
+    provider.converter_path = fake_ffmpeg(temp.path(),
+        format!("fn main() {{ let wav: &[u8] = &{WAV:?}; std::fs::write(std::env::args().last().unwrap(), wav).unwrap(); }}")).await;
+    let service = TranscriptionService::default();
+    service.configure(ConfigSnapshot { providers: vec![provider], ..Default::default() }).await;
+    for total in [2, 3] {
+        let result = service.transcribe(Bytes::from_static(b"audio-m4a"), Some("fala.m4a".into()), Profile::Dictation).await;
+        assert_eq!(result.unwrap().text, "Fala convertida.");
+        assert_eq!(calls.load(Ordering::SeqCst), total, "o segundo ditado não repete a recusa");
+    }
+    task.abort();
+}
+
+/// O conversor de mentira só trabalha com a lista de formatos antes da entrada: sem ela, uma playlist abriria outro arquivo.
+#[tokio::test]
+async fn converter_only_opens_formats_that_carry_their_own_sound() {
+    let temp = tempfile::tempdir().unwrap();
+    let provider = ProviderConfig { converter_path: fake_ffmpeg(temp.path(), format!(r#"
+fn main() {{
+    let args: Vec<String> = std::env::args().collect();
+    let input = args.iter().position(|a| a == "-i").unwrap();
+    let list = args.iter().position(|a| a == "-format_whitelist").filter(|at| *at < input).expect("sem lista");
+    let formats: Vec<&str> = args[list + 1].split(',').collect();
+    assert!(formats.contains(&"mov") && formats.contains(&"matroska"));
+    assert!(!formats.iter().any(|f| ["hls", "concat", "dash"].contains(f)));
+    let wav: &[u8] = &{WAV:?};
+    std::fs::write(args.last().unwrap(), wav).unwrap();
+}}
+"#)).await, ..Default::default() };
+    let wav = super::audio::normalize(&provider, Bytes::from_static(b"audio-m4a"), Some("fala.m4a")).await.unwrap();
+    assert_eq!(&wav[..], WAV);
+}
+
+#[tokio::test]
+async fn refused_format_without_converter_says_what_to_do() {
+    let (mut provider, calls, task) = wav_only_endpoint(false).await;
+    provider.converter_path = "conversor-que-nao-existe".into();
+    let failure = cloud::transcribe(&reqwest::Client::new(), &Default::default(), &provider, Bytes::from_static(b"audio-m4a"), Some("fala.m4a"), "",
+        Duration::from_secs(30)).await.unwrap_err();
+    task.abort();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(failure.status, Some(400), "para a fila, segue sendo a recusa do serviço");
+    assert_eq!(failure.error.code, "audio_converter_missing");
+    assert_eq!(failure.error.detail,
+        "Este modelo parece não aceitar esse formato de áudio (HTTP 400). Escolha outro modelo ou instale o FFmpeg no servidor.");
+}
+
+#[tokio::test]
+async fn conversion_stops_at_the_service_deadline() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut provider, calls, task) = wav_only_endpoint(false).await;
+    provider.converter_path = fake_ffmpeg(temp.path(), "fn main() { loop { std::thread::park(); } }".into()).await;
+    let (client, refused) = (reqwest::Client::new(), cloud::RefusedFormats::default());
+    let attempt = cloud::transcribe(&client, &refused, &provider, Bytes::from_static(b"audio-m4a"), Some("fala.m4a"), "", Duration::from_secs(3));
+    let failure = tokio::time::timeout(Duration::from_secs(30), attempt).await.expect("a conversão passou do prazo").unwrap_err();
+    task.abort();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(failure.error.code, "audio_conversion_failed");
+}
+
+#[tokio::test]
+async fn refused_wav_is_not_sent_again() {
+    let (provider, calls, task) = wav_only_endpoint(true).await;
+    // 44,1 kHz: o conversor aceitaria trabalhar nele, e mesmo assim não há segundo pedido.
+    let failure = cloud::transcribe(&reqwest::Client::new(), &Default::default(), &provider, long_wav(44_100, &[1; 200]), Some("fala.wav"), "",
+        Duration::from_secs(30)).await.unwrap_err();
+    task.abort();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(failure.error.code, "transcription_provider_failed");
+}
 
 async fn installed_whisper() -> (tempfile::TempDir, ProviderConfig) {
     tokio::task::spawn_blocking(|| {
@@ -271,12 +482,22 @@ async fn configuration_reaps_an_owned_orphan_without_starting_an_inference() {
 #[cfg(unix)]
 async fn reaps_owned_orphan(at_startup: bool) {
     use crate::list::procs::{ProcessView, SystemProcs};
+    use tokio::io::AsyncReadExt;
     let (temp, provider) = installed_whisper().await;
+    let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(&provider.model_path, format!("start-gate:{}", gate.local_addr().unwrap().port())).unwrap();
     let mut command = tokio::process::Command::new(&provider.executable_path);
     command.args(["--host", "127.0.0.1", "--port", "0", "--language", "pt", "--no-gpu", "--model"])
         .arg(&provider.model_path).env("HANGAR_TRANSCRIPTION_OWNER", "fixture-owned").process_group(0).kill_on_drop(true);
     let mut child = command.spawn().unwrap();
     let pid = child.id().unwrap();
+    // O `spawn` volta antes de o Linux publicar o ambiente do processo, que é por onde o dono dele é conferido: só
+    // depois do sinal da fixture ele está de pé.
+    let _started = tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut started, _) = gate.accept().await.unwrap();
+        started.read_exact(&mut [0]).await.unwrap();
+        started
+    }).await.expect("a fixture não partiu");
     let view = SystemProcs::default(); view.prefetch(&[pid as i64]);
     let birth = view.start_time(pid as i64).unwrap();
     std::fs::create_dir(temp.path().join(".hangar")).unwrap();
@@ -288,7 +509,7 @@ async fn reaps_owned_orphan(at_startup: bool) {
     } else {
         service.configure(ConfigSnapshot { state_path: temp.path().join(".hangar/wait.json").to_string_lossy().into_owned(), ..Default::default() }).await;
     }
-    let reaped = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_ok();
+    let reaped = tokio::time::timeout(Duration::from_secs(30), child.wait()).await.is_ok();
     if !reaped { child.kill().await.unwrap(); }
     assert!(reaped, "A inicialização deixou o processo órfão vivo sem uma chamada de configuração");
     assert!(!record.exists());
@@ -328,14 +549,8 @@ async fn transcribe_here_uses_server_configuration() {
     let temporary = tempfile::tempdir().unwrap();
     // Impede que o .env do checkout entre na fixture.
     std::fs::create_dir_all(temporary.path().join(".hangar/current")).unwrap();
-    let mut state = crate::routes::AppState::new(crate::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(), auth_token: "fixture-owner".into(), log_path: None,
-        trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-    });
-    let home = temporary.path().to_string_lossy().into_owned();
-    state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
+    let mut state = crate::routes::AppState::new(crate::config::test_config("fixture-internal", "fixture-owner"));
+    state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::for_home(temporary.path()));
     let directory = &state.accounts.env.claude_base;
     std::fs::create_dir_all(directory).unwrap();
     std::fs::write(directory.join("runtime-config.json"), serde_json::json!({
@@ -356,12 +571,7 @@ async fn local_process_receives_bounded_threads_and_overlaps_converter_with_cold
     let converter_gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let converter_port = converter_gate.local_addr().unwrap().port();
     std::fs::write(&provider.model_path, format!("start-gate:{}", whisper_gate.local_addr().unwrap().port())).unwrap();
-    let converter_path = tokio::task::spawn_blocking({
-        let dir = temp.path().to_path_buf();
-        move || {
-            let source = dir.join("fake_ffmpeg.rs");
-            let binary = dir.join(if cfg!(windows) { "fake-ffmpeg.exe" } else { "fake-ffmpeg" });
-            let code = format!(r#"
+    provider.converter_path = fake_ffmpeg(temp.path(), format!(r#"
 use std::io::{{Read, Write}};
 use std::net::TcpStream;
 fn main() {{
@@ -372,14 +582,7 @@ fn main() {{
     let wav = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00";
     std::fs::write(output, wav).unwrap();
 }}
-"#);
-            std::fs::write(&source, code).unwrap();
-            assert!(std::process::Command::new("rustc").args(["--edition=2024", "-o"])
-                .arg(&binary).arg(&source).status().unwrap().success());
-            binary
-        }
-    }).await.unwrap();
-    provider.converter_path = converter_path.to_string_lossy().into_owned();
+"#)).await;
 
     let service = Arc::new(TranscriptionService::default());
     service.configure(ConfigSnapshot {

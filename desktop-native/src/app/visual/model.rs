@@ -38,11 +38,10 @@ impl Pair {
     }
 }
 
-/// `GET /api/sessions/{name}/visual`: `enabled` é o efetivo; `session`, a escolha da conversa (`None` = padrão, ligado).
+/// `GET /api/sessions/{name}/visual`: `enabled` é o efetivo.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub(in crate::app) struct Listing {
     #[serde(default)] pub(in crate::app) enabled: bool,
-    #[serde(default)] pub(in crate::app) session: Option<bool>,
     /// Do mais novo para o mais velho.
     #[serde(default)] pub(in crate::app) pairs: Vec<Pair>,
 }
@@ -50,7 +49,7 @@ pub(in crate::app) struct Listing {
 
 impl Listing {
     /// A resposta do interruptor só vale para o estado dele: os pares dela podem ser mais velhos que os da lista atual.
-    pub(in crate::app) fn take_switch(&mut self, answer: &Listing) { (self.enabled, self.session) = (answer.enabled, answer.session); }
+    pub(in crate::app) fn take_switch(&mut self, answer: &Listing) { self.enabled = answer.enabled; }
 }
 
 /// O teto de máscaras por par no servidor.
@@ -212,10 +211,10 @@ mod tests {
     #[test]
     fn the_switch_answer_keeps_the_pairs_of_the_current_listing() {
         let masked = Pair { id: "2-0".into(), masks: vec![Rect { x: 1, y: 1, w: 5, h: 5 }], ..Default::default() };
-        let mut current = Listing { enabled: true, session: None, pairs: vec![masked.clone()] };
-        let answer = Listing { enabled: false, session: Some(false), pairs: vec![Pair { id: "1-0".into(), ..Default::default() }] };
+        let mut current = Listing { enabled: true, pairs: vec![masked.clone()] };
+        let answer = Listing { enabled: false, pairs: vec![Pair { id: "1-0".into(), ..Default::default() }] };
         current.take_switch(&answer);
-        assert!(!current.enabled && current.session == Some(false));
+        assert!(!current.enabled);
         assert_eq!(current.pairs, vec![masked], "o retrato atrasado não troca os pares nem tira máscaras");
     }
 
@@ -281,7 +280,7 @@ mod tests {
             "source": "auto", "created_at": 1, "width": 1280, "height": 800, "before_bytes": 1, "after_bytes": 2, "changed": 0.5,
             "regions": [{"x": 1, "y": 2, "w": 3, "h": 4}], "masks": []}]});
         let listing: Listing = serde_json::from_value(json).unwrap();
-        assert!(listing.enabled && listing.session.is_none());
+        assert!(listing.enabled);
         assert_eq!(listing.pairs[0].regions, vec![Rect { x: 1, y: 2, w: 3, h: 4 }]);
         let masked = Pair { masks: vec![Rect { x: 1, y: 1, w: 5, h: 5 }], ..listing.pairs[0].clone() };
         assert_ne!(masked.masks_tag(), listing.pairs[0].masks_tag(), "máscara nova pede outra imagem da diferença");

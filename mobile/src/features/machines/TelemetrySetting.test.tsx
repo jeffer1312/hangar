@@ -15,7 +15,7 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: mocks.erro, ok: vi.fn() } }));
 import { TelemetrySetting } from './TelemetrySetting';
-import { LEGACY_TELEMETRY_DOC_URL, TELEMETRY_DOC_URL, TELEMETRY_DOC_URL_EN, askTelemetry, openTelemetryDoc } from './startupQuestions';
+import { TELEMETRY_DOC_URL, TELEMETRY_DOC_URL_EN, askTelemetry, openTelemetryDoc } from './startupQuestions';
 import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -166,7 +166,7 @@ describe('linha de telemetria', () => {
     mocks.fetch.mockImplementation(async () => view(false));
     await render();
     await act(async () => (el.querySelector(`[aria-label="${m.telemetry_what_is_sent()}"]`) as HTMLButtonElement).click());
-    expect(open).toHaveBeenCalledWith(LEGACY_TELEMETRY_DOC_URL);
+    expect(open).toHaveBeenCalledWith(`${TELEMETRY_DOC_URL}#servidores-legados`);
   }));
 
   it('falha ao abrir a lista avisa na tela', async () => {

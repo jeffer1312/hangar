@@ -104,13 +104,9 @@ pub(super) async fn run(
                 if input::truth(&p["metadata"]["deviceHeight"]) {
                     view.size.1 = super::value::integer(&p["metadata"]["deviceHeight"])?;
                 }
-                let now = tokio::time::Instant::now();
-                if last.is_some_and(|last| {
-                    now.duration_since(last) < Duration::from_secs_f64(1.0 / 12.0)
-                }) {
+                if !frame_due(&mut last, tokio::time::Instant::now()) {
                     continue;
                 }
-                last = Some(now);
                 let size = view.size.clone();
                 drop(view);
                 send(output, json!({"t":"q","d":p["data"],"w":size.0,"h":size.1})).await?;
@@ -194,6 +190,14 @@ pub(super) async fn run(
         }
     }
 }
+/// No máximo doze quadros por segundo para o aparelho, contados do último que saiu: o descartado não reinicia a espera.
+fn frame_due(last: &mut Option<tokio::time::Instant>, now: tokio::time::Instant) -> bool {
+    let due = last.is_none_or(|last| now.duration_since(last) >= Duration::from_secs_f64(1.0 / 12.0));
+    if due {
+        *last = Some(now);
+    }
+    due
+}
 async fn screenshot(cdp: &Cdp, output: &Output, view: &Arc<Mutex<View>>) -> Result<bool, Failure> {
     let quality = view.lock().await.quality.max(55);
     match cdp
@@ -220,5 +224,23 @@ async fn screenshot(cdp: &Cdp, output: &Output, view: &Arc<Mutex<View>>) -> Resu
             tracing::debug!(target:"hangar.navsock", "navsock: print falhou: {}", error.repr);
             Ok(false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_twelve_frames_leave_per_second() {
+        let start = tokio::time::Instant::now();
+        let mut last = None;
+        let mut left = Vec::new();
+        for at in [0, 60, 83, 84, 160, 168] {
+            let wait = Duration::from_millis(at) - start.elapsed();
+            tokio::time::advance(wait).await;
+            if frame_due(&mut last, tokio::time::Instant::now()) { left.push(at); }
+        }
+        assert_eq!(left, [0, 84, 168]);
     }
 }

@@ -82,7 +82,6 @@ function OpenGallery({ events, serverId, sessionName, openKey, onOpenKey, onClos
     eventId: a.eventId,
   })) : []),
   // `routeBase`: a URL leva o endereço da rota, que muda sem trocar o objeto do servidor.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   [media, server, sessionName, meta, routeBase]);
   // Servidor removido ou mídia que saiu da conversa (troca de transcript) com o visor aberto: fecha.
   const gone = !server || !entries.some((e) => e.key === openKey);

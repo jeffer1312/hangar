@@ -518,28 +518,17 @@ impl CompanyInboxDialog {
         self.error = None;
         let api = self.inbox_api.clone();
         let active_key = self.active_key.clone();
-        let (other_apis, skipped_other): (Vec<Api>, bool) = self
+        let other_apis: Vec<Api> = self
             .hangar
             .read_with(cx, |h, _| {
-                let mut apis = Vec::new();
-                let mut skipped = false;
-                for s in h.servers.iter().filter(|s| !s.invite) {
-                    let k = servers::norm(&s.address);
-                    if k == active_key {
-                        continue;
-                    }
-                    if s.disabled {
-                        skipped = true;
-                        continue;
-                    }
-                    match h.machine_api(&k) {
-                        Some(other) => apis.push(other),
-                        None => skipped = true,
-                    }
-                }
-                (apis, skipped)
+                h.servers.iter()
+                    .filter(|s| !s.invite && !s.disabled)
+                    .map(|s| servers::norm(&s.address))
+                    .filter(|k| *k != active_key)
+                    .filter_map(|k| h.machine_api(&k))
+                    .collect()
             })
-            .unwrap_or((Vec::new(), true));
+            .unwrap_or_default();
         let already_revoked = self
             .hangar
             .read_with(cx, |h, _| h.company_inbox.revoked_local.contains(&id))
@@ -572,7 +561,6 @@ impl CompanyInboxDialog {
                     }
                 }
                 if !revoked_anywhere {
-                    let _ = skipped_other;
                     return (
                         false,
                         Err(first_http_err.unwrap_or_else(|| tr_shared("company_inbox_cancel_origin_unreachable", &[]))),
@@ -1345,7 +1333,7 @@ impl Hangar {
         let sample = OrgSessionInvite {
             id: "preview".into(), org_slug: "empresa-exemplo".into(), org_name: Some("Empresa Exemplo".into()), kind: "pair".into(),
             from_account: "ana".into(), from_display_name: Some("Ana Souza".into()), to_account: "voce".into(), to_display_name: None,
-            level: Some("view".into()), session_name: "revisao-api".into(), note: None, created_at: 0., expires_at: 0.,
+            level: Some("view".into()), session_name: "revisao-api".into(), note: None, created_at: 0.,
             from_avatar_url: None, from_avatar_version: 0,
         };
         let Some(api) = self.api.clone() else { return };

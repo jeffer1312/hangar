@@ -1,12 +1,14 @@
-import { Laptop, ShieldAlert, Smartphone, Users, type LucideIcon } from "lucide-react";
+import { Smartphone } from "lucide-react";
 import { useState } from "react";
-import { Block, BlockSkeleton, Empty, ErrorBox, Mono, Section, useQ } from "@/components/kit";
+import { Block, BlockSkeleton, Empty, ErrorBox, Mono, Parts, Section, useQ } from "@/components/kit";
+import { Figures } from "@/components/figures";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HttpError, useConnect } from "@/lib/api";
 import { connectView, failed, KIND, nameLabel, outcome, type FailureGroup } from "@/lib/connect";
-import { ago, fmt, localStamp } from "@/lib/format";
+import { lowerFirst } from "@/lib/failure";
+import { ago, fmt, localStamp, quantity } from "@/lib/format";
 import { section } from "@/lib/sections";
 import type { ConnectAccount, ConnectEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -14,7 +16,7 @@ import { cn } from "@/lib/utils";
 const since = (iso: string) => ago(iso.slice(0, 19).replace("T", " "));
 const date = (iso: string) => new Date(iso).toLocaleDateString("pt-BR");
 const TONE = { ok: "bg-ok/15 text-ok", warn: "bg-warn/15 text-warn", bad: "bg-destructive/15 text-destructive" };
-const LIMIT = 40;
+const LIMIT = 15;
 
 const ERRORS: Record<string, string> = {
   connect_off: "O painel não tem o endereço e a chave do Connect (CONNECT_ADMIN_URL e CONNECT_ADMIN_KEY).",
@@ -24,40 +26,28 @@ const ERRORS: Record<string, string> = {
 
 function Outcome({ value }: { value: string }) {
   const [label, tone] = outcome(value);
-  return <span className={cn("inline-flex shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[12px] font-medium", TONE[tone])}>{label}</span>;
+  return <span className={cn("inline-flex shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[13px] font-medium", TONE[tone])}>{label}</span>;
 }
 
 function Name({ value }: { value: string }) {
   return value.startsWith("<") ? <span className="italic text-muted-foreground">{nameLabel(value)}</span> : <Mono>{value}</Mono>;
 }
 
-function Stat({ icon: Icon, label, value, note, bad }: { icon: LucideIcon; label: string; value: number; note: string; bad?: boolean }) {
-  return (
-    <div className={cn("flex min-h-[112px] flex-col rounded-xl border bg-card p-4 sm:p-5", bad && "border-destructive/35 bg-[color-mix(in_srgb,var(--destructive)_7%,var(--card))]")}>
-      <span className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-        <Icon className="size-4" style={{ color: bad ? "var(--destructive)" : "var(--hue)" }} strokeWidth={1.75} />{label}
-      </span>
-      <b className="mt-2 text-[30px] font-semibold leading-none tracking-[-0.025em] tabular">{fmt.format(value)}</b>
-      <span className="mt-auto pt-2 text-[12px] text-muted-foreground">{note}</span>
-    </div>
-  );
-}
-
 function Failures({ groups, cut }: { groups: FailureGroup[]; cut: boolean }) {
   const explain = "Últimos 7 dias, juntas por nome e motivo. Senha errada repetida ou bloqueio por excesso de um nome só pede atenção." +
     (cut ? " Contadas só nas tentativas mais recentes que o Connect mandou: o número real é maior." : "");
-  if (!groups.length) return <Block title="Falhas de entrada" explain={explain}><Empty tone="ok">Nenhuma falha de entrada nos últimos 7 dias.</Empty></Block>;
+  if (!groups.length) return <Block title="Falhas de entrada" explain={explain}><Empty tone={cut ? "muted" : "ok"}>{cut ? "Nenhuma falha nas tentativas mais recentes; as anteriores não vieram." : "Nenhuma falha de entrada nos últimos 7 dias."}</Empty></Block>;
   return (
     <Block title="Falhas de entrada" explain={explain} items={groups} text={g => [KIND[g.kind] ?? g.kind, nameLabel(g.name), outcome(g.outcome)[0]].join(" ")}
       className="border-destructive/30 bg-[color-mix(in_srgb,var(--destructive)_5%,var(--card))]">
       {shown => (
         <ul className="divide-y">
           {shown.map(g => (
-            <li key={g.key} className="flex min-h-12 items-center gap-3 py-2.5 text-[13px]">
+            <li key={g.key} className="flex min-h-12 items-center gap-3 py-2.5 text-[14px]">
               <div className="min-w-0 flex-1 space-y-1 sm:flex sm:items-center sm:gap-3 sm:space-y-0">
                 <Outcome value={g.outcome} />
                 <span className="block min-w-0 sm:flex-1"><span className="text-muted-foreground">{KIND[g.kind] ?? g.kind} · </span><Name value={g.name} /></span>
-                <span className="block text-[12px] text-muted-foreground tabular">{g.ips} IP{g.ips === 1 ? "" : "s"} · última {since(g.last)}</span>
+                <span className="block text-[13px] text-muted-foreground tabular">{g.ips} IP{g.ips === 1 ? "" : "s"} · última {since(g.last)}</span>
               </div>
               <b className="w-10 shrink-0 text-right font-semibold tabular">{fmt.format(g.count)}×</b>
             </li>
@@ -72,44 +62,44 @@ function Account({ a }: { a: ConnectAccount }) {
   return (
     <li className="py-4 first:pt-1">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-[13px] font-semibold uppercase ring-1 ring-border-strong">{a.name[0]}</span>
-        <Mono className="text-[13.5px] font-medium">{a.name}</Mono>
-        <span className={cn("rounded-full px-2 py-0.5 text-[12px] font-medium", a.active ? "bg-ok/15 text-ok" : "bg-secondary text-muted-foreground")}>{a.active ? "Ativa" : "Desativada"}</span>
-        <span className="ml-auto text-[12px] text-muted-foreground">criada {date(a.created_at)} · {a.last_session ? "última entrada " + since(a.last_session) : "sem entrada nos últimos 30 dias"}</span>
+        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-[14px] font-semibold uppercase ring-1 ring-border-strong">{a.name[0]}</span>
+        <Mono className="text-[14.5px] font-medium">{a.name}</Mono>
+        <span className={cn("rounded-full px-2 py-0.5 text-[13px] font-medium", a.active ? "bg-ok/15 text-ok" : "bg-secondary text-muted-foreground")}>{a.active ? "Ativa" : "Desativada"}</span>
+        <span className="ml-auto text-[13px] text-muted-foreground">criada {date(a.created_at)} · {a.last_session ? "última entrada " + since(a.last_session) : "sem entrada nos últimos 30 dias"}</span>
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:pl-11">
         <div>
-          <h4 className="mb-1 text-[11.5px] font-medium uppercase tracking-[0.06em] text-faint">Máquinas · {a.machines.length}</h4>
+          <h4 className="mb-1 text-[12.5px] font-medium uppercase tracking-[0.06em] text-faint">Máquinas · {a.machines.length}</h4>
           {a.machines.length ? (
             <ul className="space-y-1">
               {a.machines.map(m => (
-                <li key={m.name} className="flex min-h-8 items-center gap-2 text-[13px]">
+                <li key={m.name} className="flex min-h-8 items-center gap-2 text-[14px]">
                   <span className={cn("size-2 shrink-0 rounded-full", m.online ? "bg-ok" : "bg-faint")} />
                   <Mono>{m.name}</Mono>
-                  {m.status === "pending" ? <span className="rounded-full bg-warn/15 px-2 py-0.5 text-[11.5px] text-warn">esperando liberação</span> : null}
-                  <span className="ml-auto text-[12px] text-muted-foreground">{[m.city, m.online ? "online" : m.last_seen ? "visto " + since(m.last_seen) : "nunca conectou"].filter(Boolean).join(" · ")}</span>
+                  {m.status === "pending" ? <span className="rounded-full bg-warn/15 px-2 py-0.5 text-[12.5px] text-warn">esperando liberação</span> : null}
+                  <span className="ml-auto text-[13px] text-muted-foreground">{[m.city, m.online ? "online" : m.last_seen ? "visto " + since(m.last_seen) : "nunca conectou"].filter(Boolean).join(" · ")}</span>
                 </li>
               ))}
             </ul>
-          ) : <p className="text-[12.5px] text-faint">Nenhuma máquina ligada.</p>}
+          ) : <p className="text-[13.5px] text-faint">Nenhuma máquina ligada.</p>}
         </div>
         <div>
-          <h4 className="mb-1 text-[11.5px] font-medium uppercase tracking-[0.06em] text-faint">Aparelhos · {a.devices.length}</h4>
+          <h4 className="mb-1 text-[12.5px] font-medium uppercase tracking-[0.06em] text-faint">Aparelhos · {a.devices.length}</h4>
           {a.devices.length ? (
             <ul className="space-y-1">
               {a.devices.map((d, i) => (
-                <li key={i} className="flex min-h-8 items-center gap-2 text-[13px]">
+                <li key={i} className="flex min-h-8 items-center gap-2 text-[14px]">
                   <Smartphone className="size-3.5 shrink-0 text-faint" strokeWidth={1.75} />
                   <span className="min-w-0 truncate">{d.name}</span>
-                  {d.test ? <span className="shrink-0 rounded-full bg-warn/15 px-2 py-0.5 text-[11.5px] text-warn">teste</span> : null}
-                  <span className={cn("ml-auto shrink-0 text-[12px]", d.status === "approved" ? "text-muted-foreground" : "text-warn")}>
+                  {d.test ? <span className="shrink-0 rounded-full bg-warn/15 px-2 py-0.5 text-[12.5px] text-warn">teste</span> : null}
+                  <span className={cn("ml-auto shrink-0 text-[13px]", d.status === "approved" ? "text-muted-foreground" : "text-warn")}>
                     {[d.city, d.last_used ? "usado " + since(d.last_used) : null,
                       d.status === "approved" ? "liberado " + (d.approved_at ? date(d.approved_at) : "") : "esperando liberação"].filter(Boolean).join(" · ")}
                   </span>
                 </li>
               ))}
             </ul>
-          ) : <p className="text-[12.5px] text-faint">Nenhum aparelho registrado.</p>}
+          ) : <p className="text-[13.5px] text-faint">Nenhum aparelho registrado.</p>}
         </div>
       </div>
     </li>
@@ -163,10 +153,10 @@ function Attempts({ events, total }: { events: ConnectEvent[]; total: number }) 
                 </div>
                 <ul className="divide-y md:hidden">
                   {shown.map((e, i) => (
-                    <li key={i} className="flex items-start gap-3 py-2.5 text-[13px]">
+                    <li key={i} className="flex items-start gap-3 py-2.5 text-[14px]">
                       <div className="min-w-0 flex-1">
                         <span className="text-muted-foreground">{KIND[e.kind] ?? e.kind} · </span><Name value={e.name} />
-                        <div className="text-[12px] text-muted-foreground">{localStamp(e.at)} · <Mono>{e.ip}</Mono></div>
+                        <div className="text-[13px] text-muted-foreground">{localStamp(e.at)} · <Mono>{e.ip}</Mono></div>
                       </div>
                       <Outcome value={e.outcome} />
                     </li>
@@ -192,13 +182,14 @@ export function Connect() {
   const q = useQ();
   const o = query.data;
   const v = o ? connectView(o, Date.now()) : null;
-  const code = query.error instanceof HttpError ? query.error.code ?? "" : "";
-  if (code === "connect_forbidden") return null;
+  const code = query.off ?? (query.error instanceof HttpError ? query.error.code ?? "" : "");
+  const worst = v?.groups[0];
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
-      aside={v ? <div className="hidden shrink-0 text-right sm:block"><b className="block text-[22px] font-semibold leading-tight tracking-[-0.02em] tabular">{fmt.format(v.accounts)}</b><small className="text-[12px] text-muted-foreground">conta{v.accounts === 1 ? "" : "s"}</small></div> : null}>
+    <Section id={s.id}
+      mood={!v ? undefined : v.fails24h ? "bad" : worst ? "warn" : v.cut7d ? undefined : "ok"}
+      lead={worst ? <><b>Nem todo mundo.</b> Quem mais teve problema foi <b>{nameLabel(worst.name)}</b>: {lowerFirst(outcome(worst.outcome)[0])}, {quantity(worst.count, "vez", "vezes")} em 7 dias, a última {since(worst.last)}.</> : v?.cut7d ? "Nenhuma falha nas tentativas mais recentes. As anteriores não vieram do Connect." : v ? <><b>Sim.</b> Nenhuma falha de entrada nos últimos 7 dias.</> : undefined}>
       {!o || !v ? (
-        query.isError ? <ErrorBox message={ERRORS[code] ?? "Não foi possível ler o Connect."} detail={(query.error as Error).message} onRetry={() => query.refetch()} /> : (
+        query.off || query.lost ? <ErrorBox message={ERRORS[code] ?? "Não foi possível ler o Connect."} detail={query.error?.message} onRetry={() => query.refetch()} /> : (
           <div className="space-y-4" aria-label="Carregando o Connect">
             <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">{Array.from({ length: 4 }, (_, i) => <div key={i} className="h-[112px] animate-pulse rounded-xl border bg-card" />)}</div>
             <BlockSkeleton rows={5} />
@@ -208,16 +199,18 @@ export function Connect() {
         <>
           {query.isError ? <ErrorBox message={(ERRORS[code] ?? "Não foi possível reler o Connect.") + " Mostrando a última leitura."} onRetry={() => query.refetch()} /> : null}
           {!q ? (
-            <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-              <Stat icon={Users} label="Contas" value={v.accounts} note={v.inactive ? fmt.format(v.inactive) + " desativada" + (v.inactive === 1 ? "" : "s") : "todas ativas"} />
-              <Stat icon={Laptop} label="Máquinas online" value={v.online} note={"de " + fmt.format(v.machines) + " ligada" + (v.machines === 1 ? "" : "s") + " ao Connect"} />
-              <Stat icon={Smartphone} label="Aparelhos liberados" value={v.devices} note={v.pending ? fmt.format(v.pending) + " esperando liberação" : "nenhum esperando"} />
-              <Stat icon={ShieldAlert} label="Falhas de entrada" value={v.fails24h} note={v.cut24h ? "pelo menos, nas últimas 24 h" : "nas últimas 24 h"} bad={v.fails24h > 0} />
-            </div>
+            <Figures items={[
+              { label: "Falhas de entrada", value: v.fails24h, note: v.cut24h ? "pelo menos, nas últimas 24 h" : "nas últimas 24 h", bad: v.fails24h > 0 },
+              { label: "Contas", value: v.accounts, note: v.inactive ? fmt.format(v.inactive) + " desativada" + (v.inactive === 1 ? "" : "s") : "todas ativas" },
+              { label: "Máquinas online", value: v.online, note: "de " + fmt.format(v.machines) + " ligada" + (v.machines === 1 ? "" : "s") + " ao Connect" },
+              { label: "Aparelhos liberados", value: v.devices, note: v.pending ? fmt.format(v.pending) + " esperando liberação" : "nenhum esperando" },
+            ]} />
           ) : null}
-          <Failures groups={v.groups} cut={v.cut7d} />
-          <Accounts accounts={o.accounts} />
-          <Attempts events={o.events} total={o.events_total} />
+          <Parts label="Parte do Connect" items={[
+            { id: "failures", name: "Falhas", count: v.groups.reduce((n, g) => n + g.count, 0), bad: v.groups.length > 0, node: <Failures groups={v.groups} cut={v.cut7d} /> },
+            { id: "accounts", name: "Contas", count: o.accounts.length, node: <Accounts accounts={o.accounts} /> },
+            { id: "attempts", name: "Tentativas", count: o.events_total, node: <Attempts events={o.events} total={o.events_total} /> },
+          ]} />
         </>
       )}
     </Section>

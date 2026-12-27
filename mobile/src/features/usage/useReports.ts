@@ -6,8 +6,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 export type ReportKind = 'costs' | 'usage';
 type Reports = { costs: CostReport; usage: UsoReport };
 export interface ReportPart<R> { id: string; label: string; report: Partial<R> | null; pending: boolean; error?: string; warming?: { read: number; total: number } }
-// A Home desmonta ao abrir o teclado; o resumo conserva também os avisos de leitura parcial.
-// Um resultado por pedido: a gaveta (hoje) e a Home (período escolhido) não apagam o cache uma da outra.
+// A gaveta abre e fecha toda hora; o resumo conserva também os avisos de leitura parcial.
 const summaryCache = new Map<string, { at: number; parts: ReportPart<CostReport>[] }>();
 
 export function useReports<K extends ReportKind>(kind: K, servers: Server[], period: string, filters: UsoFiltros, active: boolean, summary = false, renewal: Renovacao | null = null) {

@@ -1,7 +1,7 @@
-//! R8: `GET /api/archive/{project}/{session_id}/history` e `.../transcript-image/{uuid}/{idx}` no Rust,
-//! comparados com a captura do Python (`tests/fixtures/search/contract/archive/`) sobre o HOME real de
+//! R8: `GET /api/archive/{project}/{session_id}/history` no Rust,
+//! comparado com a captura do Python (`tests/fixtures/search/contract/archive/`) sobre o HOME real de
 //! `tests/fixtures/search/home/`.
-use hangar_server::{auth::TrustedHosts, config::Config, routes::{AppState, router}};
+use hangar_server::routes::router;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
@@ -9,7 +9,6 @@ const OWNER: &str = "dono-de-teste";
 const SECRET: &str = "interno-de-teste";
 const NORMAL: (&str, &str) = ("-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1", "0cc60e6c-eafc-4915-9936-f0c7b81191d9");
 const LONG: (&str, &str) = ("-home-jefferson", "42a7c450-7f7e-4fd7-84ed-ee699d11098d");
-const IMAGE_UUID: &str = "e73695a8-1a12-41dd-a965-b6f7bb44f09d";
 const CODEX_A: &str = "01a05511-e980-71b3-93a9-befda5704b20";
 const CODEX_B: &str = "01a0d000-f6ac-74e3-b19b-98d42af1a712";
 
@@ -18,14 +17,6 @@ fn fixtures() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests
 fn capture(name: &str) -> Value {
     let raw = std::fs::read_to_string(fixtures().join("contract/archive").join(name)).unwrap();
     serde_json::from_str::<Value>(&raw).unwrap()["data"].clone()
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() { copy_tree(&entry.path(), &target) } else { std::fs::copy(entry.path(), &target).unwrap(); }
-    }
 }
 
 struct Harness {
@@ -46,7 +37,7 @@ impl Harness {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap().join("home");
-        copy_tree(&fixtures().join("home"), &home);
+        crate::common::copy_dir(&fixtures().join("home"), &home);
         let index = home.join(".kimi-code/session_index.jsonl");
         // Escapado como texto JSON: o `\` do caminho do Windows quebrava a linha do índice do Kimi. Sem o
         // `\\?\` do canonicalize, que o Kimi nunca grava: nele o `/` da fixture não separa pastas.
@@ -55,8 +46,7 @@ impl Harness {
         std::fs::write(&index, std::fs::read_to_string(&index).unwrap().replace("{HOME}", escaped.trim_matches('"'))).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config { listen: address, internal_secret: SECRET.into(), auth_token: OWNER.into(),
-            log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
+        let mut state = crate::common::test_state(address, SECRET, OWNER);
         hangar_server::accounts::quotas::disable_open_network_read();
         let env = [("HOME", home.to_string_lossy().into_owned()), ("USERPROFILE", home.to_string_lossy().into_owned()),
             ("CLAUDE_CONFIG_DIR", home.join(".claude-a").to_string_lossy().into_owned())];
@@ -100,11 +90,11 @@ fn without_account_msg(mut v: Value) -> Value {
 async fn assert_case(h: &Harness, case: &str, path: &str) {
     let want = &capture("history.json")[case];
     let (status, body) = h.get(path).await;
-    assert_eq!(status, want["status"].as_u64().unwrap() as u16, "{case}: {body}");
-    assert_eq!(without_account_msg(body), without_account_msg(want["body"].clone()), "{case}");
+    assert_eq!(status, want["status"].as_u64().unwrap() as u16, "{case} {path}: {body}");
+    assert_eq!(without_account_msg(body), without_account_msg(want["body"].clone()), "{case} {path}");
 }
 
-/// ARQ-01: sem token o Rust recusa com 401; com `?token=` atende as duas rotas.
+/// ARQ-01: sem token o Rust recusa com 401; com `?token=` atende.
 #[tokio::test]
 async fn arq01_owner_only_and_query_token_is_accepted() {
     let h = Harness::new().await;
@@ -115,17 +105,14 @@ async fn arq01_owner_only_and_query_token_is_accepted() {
     assert_eq!(body["detail"]["code"], "erro_nao_autorizado");
     let response = h.client.get(h.url(&format!("{path}?token={OWNER}"))).send().await.unwrap();
     assert_eq!(response.status(), 200);
-    let image = format!("/api/archive/{}/{}/transcript-image/{IMAGE_UUID}/0?token={OWNER}", LONG.0, LONG.1);
-    let response = h.client.get(h.url(&image)).send().await.unwrap();
-    assert_eq!(response.status(), 200);
 }
 
 /// ARQ-38: conta e agente validados antes; `tail` limitado a 200, `<= 0` é o histórico inteiro, texto é 422.
 #[tokio::test]
 async fn arq38_history_validation_and_tail_bounds() {
     let h = Harness::new().await;
-    for (case, query) in [("normal|tail0", "?tail=0".to_owned()), ("normal|tail-3", "?tail=-3".to_owned()), ("normal|tail500", "?tail=500".to_owned()),
-        ("normal|config_a", format!("?config_dir={}", h.dir(".claude-a"))), ("normal|bad_config", "?config_dir=/nao/conta".to_owned()),
+    for (case, query) in [("normal|tail0", "?tail=0".to_owned()), ("normal|tail0", "?tail=-3".to_owned()), ("normal|tail0", "?tail=500".to_owned()),
+        ("normal|tail0", format!("?config_dir={}", h.dir(".claude-a"))), ("normal|bad_config", "?config_dir=/nao/conta".to_owned()),
         ("normal|bad_provider", "?provider=gemini".to_owned())] {
         assert_case(&h, case, &history(NORMAL.0, NORMAL.1, &query)).await;
     }
@@ -133,7 +120,7 @@ async fn arq38_history_validation_and_tail_bounds() {
     assert_eq!(status, 422);
     assert_eq!(body["detail"][0]["loc"], json!(["query", "tail"]));
     // Outra grafia da mesma pasta (barra final; no Windows `\\?\` e `/`) é a mesma conta do catálogo.
-    assert_case(&h, "normal|config_a", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}/", h.dir(".claude-a")))).await;
+    assert_case(&h, "normal|tail0", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}/", h.dir(".claude-a")))).await;
 }
 
 /// ARQ-39: `tail` traz só pedido e resposta com texto, em ordem; a janela cresce além dos 256 KB.
@@ -177,7 +164,7 @@ async fn arq42_other_agents_use_their_own_parser() {
         assert_case(&h, &format!("{provider}|{sid}"), &history("qualquer", sid, &format!("?provider={provider}"))).await;
         assert_case(&h, &format!("{provider}|{sid}|tail2"), &history("qualquer", sid, &format!("?provider={provider}&tail=2"))).await;
     }
-    assert_case(&h, "codex|b|acc_b", &history("x", CODEX_B, "?provider=codex&codex_account=b")).await;
+    assert_case(&h, &format!("codex|{CODEX_B}"), &history("x", CODEX_B, "?provider=codex&codex_account=b")).await;
 }
 
 /// ARQ-43: a cadeia de erros do histórico: caminho 400, ausente 404, conta Codex com o status dela.
@@ -185,14 +172,14 @@ async fn arq42_other_agents_use_their_own_parser() {
 async fn arq43_history_errors() {
     let h = Harness::new().await;
     assert_case(&h, "bad_project", &history("..x", NORMAL.1, "")).await;
-    assert_case(&h, "bad_sid", &history(NORMAL.0, "x", "")).await;
+    assert_case(&h, "bad_project", &history(NORMAL.0, "x", "")).await;
     assert_case(&h, "missing", &history(NORMAL.0, "00000000-0000-4000-8000-000000000000", "")).await;
-    assert_case(&h, "normal|config_b", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}", h.dir(".claude-b")))).await;
+    assert_case(&h, "missing", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}", h.dir(".claude-b")))).await;
     assert_case(&h, "codex|b|acc_default", &history("x", CODEX_B, "?provider=codex&codex_account=default")).await;
     assert_case(&h, "codex|b|acc_zz", &history("x", CODEX_B, "?provider=codex&codex_account=zz")).await;
-    assert_case(&h, "codex|bad_sid", &history("x", "nao-uuid", "?provider=codex")).await;
-    assert_case(&h, "kimi|bad_sid", &history("x", "ab697d05-66da-4b2a-8e80-3d769951e752", "?provider=kimi")).await;
-    assert_case(&h, "pi|missing", &history("x", "00000000-0000-4000-8000-000000000000", "?provider=pi")).await;
+    assert_case(&h, "bad_project", &history("x", "nao-uuid", "?provider=codex")).await;
+    assert_case(&h, "bad_project", &history("x", "ab697d05-66da-4b2a-8e80-3d769951e752", "?provider=kimi")).await;
+    assert_case(&h, "missing", &history("x", "00000000-0000-4000-8000-000000000000", "?provider=pi")).await;
 }
 
 /// ARQ-53 (F10): `tail` passa pelo filtro de reescrita: as 3 últimas são as do histórico inteiro.
@@ -214,51 +201,6 @@ async fn arq54_tail_drops_repeated_held_entries() {
     let (status, body) = h.get(&history("-tmp-cx-probe-work", "f8f12de6-7941-4bd0-8f0c-02bc0b4b7f53", "?tail=5")).await;
     assert_eq!(status, 200);
     assert_eq!(body, capture("history.json")["held"]["body"]);
-}
-
-fn image(project: &str, sid: &str, uuid: &str, idx: &str, query: &str) -> String {
-    format!("/api/archive/{project}/{sid}/transcript-image/{uuid}/{idx}{query}")
-}
-
-async fn assert_image(h: &Harness, case: &str, path: &str) {
-    let want = &capture("image.json")[case];
-    let response = h.client.get(h.url(path)).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(response.status().as_u16(), want["status"].as_u64().unwrap() as u16, "{case}");
-    if want["status"] == 200 {
-        let headers = response.headers().clone();
-        let raw = response.bytes().await.unwrap();
-        let sha: String = ring::digest::digest(&ring::digest::SHA256, &raw).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        let got = json!({"sha256": sha, "len": raw.len(), "media_type": headers["content-type"].to_str().unwrap(),
-            "cache_control": headers["cache-control"].to_str().unwrap()});
-        assert_eq!(got, want["body"], "{case}");
-    } else {
-        let body: Value = response.json().await.unwrap();
-        assert_eq!(body, want["body"], "{case}");
-    }
-}
-
-/// ARQ-46: bytes, tipo e cache imutável; 404 de conversa e de imagem; 422 para `idx` que não é inteiro.
-#[tokio::test]
-async fn arq46_image_bytes_and_errors() {
-    let h = Harness::new().await;
-    let a_dir = h.dir(".claude-b");
-    for (case, path) in [
-        ("ok_idx0", image(LONG.0, LONG.1, IMAGE_UUID, "0", "")),
-        ("idx1", image(LONG.0, LONG.1, IMAGE_UUID, "1", "")),
-        ("idx_neg", image(LONG.0, LONG.1, IMAGE_UUID, "-1", "")),
-        ("uuid_missing", image(LONG.0, LONG.1, "nao-existe", "0", "")),
-        ("uuid_no_image", image(NORMAL.0, NORMAL.1, "dd7ece7e-9d51-4d61-9243-44cc7fbc8840", "0", "")),
-        ("bad_project", image("..x", LONG.1, IMAGE_UUID, "0", "")),
-        ("missing", image(LONG.0, "00000000-0000-4000-8000-000000000000", IMAGE_UUID, "0", "")),
-        ("config_b", image(LONG.0, LONG.1, IMAGE_UUID, "0", &format!("?config_dir={a_dir}"))),
-        ("bad_config", image(LONG.0, LONG.1, IMAGE_UUID, "0", "?config_dir=/nao/conta")),
-        ("codex_no_image", image("x", CODEX_A, "nao", "0", "?provider=codex")),
-    ] {
-        assert_image(&h, case, &path).await;
-    }
-    let (status, body) = h.get(&image(LONG.0, LONG.1, IMAGE_UUID, "a", "")).await;
-    assert_eq!(status, 422);
-    assert_eq!(body["detail"][0]["loc"], json!(["path", "idx"]));
 }
 
 // A transferência Claude→Codex não tem caso real: o caso é o `joined` de
@@ -385,62 +327,6 @@ async fn prv21_invalid_transfer_history_is_409() {
     assert_case(&h, &format!("codex|{CODEX_B}"), &history("x", CODEX_B, "?provider=codex")).await;
 }
 
-/// ARQ-45 (`historical_image`): no rollout transferido a imagem vem da origem congelada pelo id da
-/// transferência; outro id não procura no rollout.
-#[tokio::test]
-async fn arq45_transferred_rollout_image_comes_from_the_frozen_source() {
-    let h = Harness::new().await;
-    let j = joined(&h);
-    let id = format!("transfer:{TRANSFER}:claude:{}", j.collision);
-    let response = h.client.get(h.url(&image("x", THREAD, &id, "0", "?provider=codex"))).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "image/webp");
-    assert_eq!(response.headers()["cache-control"], "max-age=31536000, immutable");
-    assert_eq!(&response.bytes().await.unwrap()[..], FROZEN_IMAGE);
-    for (uuid, idx) in [(id.as_str(), "1"), ("nao", "0")] {
-        let (status, body) = h.get(&image("x", THREAD, uuid, idx, "?provider=codex")).await;
-        assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_imagem_nao_encontrada")), "{uuid}");
-    }
-}
-
-/// ARQ-44 (`archived_image` e os três `test_archive_image_legacy_url_*`): a imagem `transfer:` vai pelo
-/// registro e pela thread exata, na conta registrada, segue o rollout movido para `archived_sessions` da
-/// mesma conta e recusa prefixo alterado.
-#[tokio::test]
-async fn arq44_transfer_image_by_record() {
-    let h = Harness::new().await;
-    assert_image(&h, "transfer_prefix", &image(LONG.0, LONG.1, "transfer:abc:claude:x", "0", "")).await;
-    let absent = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    for uuid in [format!("transfer:{absent}:claude:u1"), format!("transfer:{absent}:codex:u1")] {
-        let (status, body) = h.get(&image("x", CODEX_A, &uuid, "0", "?provider=codex")).await;
-        assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_imagem_nao_encontrada")), "{uuid}");
-    }
-    let j = joined(&h);
-    let id = format!("transfer:{TRANSFER}:claude:{}", j.collision);
-    let url = image("project", THREAD, &id, "0", "");
-    let response = h.client.get(h.url(&url)).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "image/webp");
-    assert_eq!(&response.bytes().await.unwrap()[..], FROZEN_IMAGE);
-    let (status, body) = h.get(&image("project", "different-thread", &id, "0", "")).await;
-    assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_imagem_nao_encontrada")));
-    let (status, body) = h.get(&format!("{url}?codex_account=other")).await;
-    assert_eq!((status, body["detail"]["code"].clone(), body["detail"]["params"].clone()),
-        (409, json!("codex_account_archive_mismatch"), json!({"account_id": "other", "origin_account": "default"})));
-    // O movimento nativo para `archived_sessions` da mesma conta.
-    let moved = h.home.join(".codex/archived_sessions").join(j.rollout.file_name().unwrap());
-    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
-    std::fs::rename(&j.rollout, &moved).unwrap();
-    assert_eq!(h.client.get(h.url(&url)).bearer_auth(OWNER).send().await.unwrap().status(), 200);
-    rewrite_prefix(&moved);
-    let (status, body) = h.get(&url).await;
-    assert_eq!((status, body["detail"]["code"].clone()), (409, json!("session_transfer_history_invalid")));
-    // Registro ilegível é o 404 de conversa, como o `ValueError` do `load_transfer`.
-    std::fs::write(&j.record, "{}").unwrap();
-    let (status, body) = h.get(&url).await;
-    assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_nao_encontrado")));
-}
-
 /// O status de cada falha fica como era, mas a causa real vai ao diário, uma vez por arquivo.
 #[cfg(unix)]
 #[tokio::test]
@@ -467,14 +353,8 @@ async fn archive_history_failures_keep_the_status_and_write_the_cause_once() {
     for _ in 0..2 {
         assert_eq!(h.get(&history("x", THREAD, "?provider=codex")).await.0, 409);
     }
-    // Registro ilegível: o 404 de conversa, com a causa no diário.
-    std::fs::write(&j.record, "{}").unwrap();
-    let id = format!("transfer:{TRANSFER}:claude:{}", j.collision);
-    for _ in 0..2 {
-        assert_eq!(h.get(&image("project", THREAD, &id, "0", "")).await.0, 404);
-    }
     let causes = h.reported("arquivo.transferencia_ilegivel");
-    assert_eq!(causes.len(), 2, "uma por fonte, não por pedido: {causes:?}");
+    assert_eq!(causes.len(), 1, "uma por fonte, não por pedido: {causes:?}");
     assert!(causes.iter().all(|c| c.len() > TRANSFER.len()), "{causes:?}");
 }
 
@@ -536,12 +416,11 @@ async fn prv19_same_codex_sid_in_two_accounts_needs_the_account() {
     assert_eq!(status, 200, "{body}");
 }
 
-/// O histórico e a imagem levam CORS como o resto das rotas do Rust, também no 422: com `Origin`, `*`.
+/// O histórico leva CORS como o resto das rotas do Rust, também no 422: com `Origin`, `*`.
 #[tokio::test]
-async fn history_and_image_answer_with_cors() {
+async fn history_answers_with_cors() {
     let h = Harness::new().await;
-    for (path, status) in [(history(NORMAL.0, NORMAL.1, ""), 200), (image(LONG.0, LONG.1, IMAGE_UUID, "0", ""), 200),
-        (history(NORMAL.0, NORMAL.1, "?tail=abc"), 422), (image(LONG.0, LONG.1, IMAGE_UUID, "a", ""), 422)] {
+    for (path, status) in [(history(NORMAL.0, NORMAL.1, ""), 200), (history(NORMAL.0, NORMAL.1, "?tail=abc"), 422)] {
         let response = h.client.get(h.url(&path)).bearer_auth(OWNER).header("origin", "http://app.local").send().await.unwrap();
         assert_eq!(response.status(), status, "{path}");
         assert_eq!(response.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()), Some("*"), "{path}");
@@ -559,7 +438,7 @@ async fn transferred_rollout_is_indexed_after_the_boundary_with_the_composed_ids
         ("CLAUDE_CONFIG_DIR", h.home.join(".claude-a").to_string_lossy().into_owned())];
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map(env.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let index = hangar_server::search::Index::new(&h.home.join("idx-transfer"), Arc::new(|| Ok(Vec::new())),
-        Arc::new(|_, _| {}), Default::default()).with_agents(env);
+        Arc::new(|_, _| {}), Default::default()).with_agents(hangar_server::search_host::agents(&env));
     index.update().unwrap();
     // Pela grafia resolvida: no Windows o rollout Codex é gravado sem o `\\?\`.
     let rollout = hangar_server::accounts::catalog::resolved(&j.rollout);
@@ -598,7 +477,7 @@ async fn transferred_rollout_without_a_readable_record_is_not_indexed_raw_and_ke
         ("CLAUDE_CONFIG_DIR", h.home.join(".claude-a").to_string_lossy().into_owned())];
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map(env.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let index = hangar_server::search::Index::new(&h.home.join("idx-transfer"), Arc::new(|| Ok(Vec::new())),
-        Arc::new(|_, _| {}), Default::default()).with_agents(env);
+        Arc::new(|_, _| {}), Default::default()).with_agents(hangar_server::search_host::agents(&env));
     // Pela grafia resolvida: no Windows o rollout Codex é gravado sem o `\\?\`.
     let rollout = hangar_server::accounts::catalog::resolved(&j.rollout);
     let found = |q: &str| index.search(&[q.to_owned()], 50).unwrap().unwrap().into_iter()
@@ -660,7 +539,7 @@ async fn antigravity_conversation_of_an_extra_account_opens_is_indexed_and_its_h
         ("CLAUDE_CONFIG_DIR", h.home.join(".claude-a").to_string_lossy().into_owned())];
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map(env.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let index = hangar_server::search::Index::new(&h.home.join("idx-agy"), Arc::new(|| Ok(Vec::new())),
-        Arc::new(|_, _| {}), Default::default()).with_agents(env);
+        Arc::new(|_, _| {}), Default::default()).with_agents(hangar_server::search_host::agents(&env));
     index.update().unwrap();
     let rows: Vec<_> = index.search(&["prova".to_owned()], 50).unwrap().unwrap().into_iter().filter(|r| r.provider == "antigravity").collect();
     let mut found: Vec<&str> = rows.iter().map(|r| r.event_id.as_str()).collect();

@@ -8,19 +8,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Todas as interfaces
 
+- **São dois clientes: o desktop nativo (`desktop-native/`) e o app do celular (`mobile/`). A tela web não existe mais.** O
+  servidor não serve página do Hangar, e nenhum texto manda abrir o Hangar no navegador. O nativo não importa
+  `packages/core`; compartilha a API do servidor e `messages/*.json`. `frontend/package.json`, sem código, fica: não o apague
+  nem o tire dos `workspaces`. [Motivo](#a-tela-web-foi-removida-25122026).
 - **Mudança numa lista ou barra de sessões é conferida em todas as outras.** Nativo: barra
   lateral (cheia e trilho), abas em cima ou embaixo, que não têm barra lateral, com a bandeja
-  "Máquinas e convidados", seletor de sessões e busca. Expo: lista, barra do tablet e seletor. A
-  `SessionList` do PWA entra só para conserto, pela regra acima. Cada uma recebe a mudança ou
-  fica fora com o motivo dito no plano.
+  "Máquinas e convidados", seletor de sessões e busca. Expo: lista, barra do tablet e seletor. Cada uma recebe a
+  mudança ou fica fora com o motivo dito no plano.
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
 - **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; as linhas do grupo em árvore
   nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
   Conversas todas, cada uma com as dela; abas quatro mais `hide_child_tags` e `hide_child_count`, só delas) e em
-  `stores/rowOptions.ts` no Expo; opção nova entra desligada, salvo mock aprovado que a traga ligada, com chave própria e
-  na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
+  `stores/rowOptions.ts` no Expo, onde `row_ask_fill` nasce ligada; opção nova entra desligada, salvo mock aprovado que a
+  traga ligada, com chave própria e na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
   [Árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
-- **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
+- **Markdown NUNCA aparece cru.** Todo `.md` exibido passa pelo renderizador de Markdown do cliente. Texto com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
 - **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
@@ -29,8 +32,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
   abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
 - **Sessão que a bancada abriu não entra em lista de sessões: ela aparece na página da bancada, ao lado da comparação, só
-  para leitura.** O servidor marca a linha com `bench_env`, e o nativo e o celular a separam ao receber a lista; a web, que
-  não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
+  para leitura.** O servidor marca a linha com `bench_env`, e o nativo e o celular a separam ao receber a lista. Na tela, a
   bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
   [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
 - **No duelo de layout, a página do agente só abre isolada e sem rede, nenhum nome aparece antes da revelação e começar é
@@ -81,11 +83,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **WebSocket do dono com `?token=` não confere Origin** (terminal, voz e navegador). A Origin
   (`terminal_origin_allowed`, `CP_TERM_ORIGINS`) só barra credencial que o navegador manda
   sozinho: hoje, o login de convidado no terminal. [Motivo](plataforma.md#websocket-do-dono-com-token-não-confere-origin-17102026).
-- **Arrastar sessão sobre sessão (Sidebar/Board/Canvas/celular) abre diálogo, nunca pareia
-  direto**, porque parear funde os grupos inteiros e sair avisa quem ficou — sem desfazer. No
-  Canvas o alvo é só a faixa de cabeçalho do card (tiles se sobrepõem livremente); no celular a
-  alça mora na trilha do swipe; em tablet na largura desktop o arrasto HTML5 não responde ao
-  toque, e ali o caminho é o `PairSheet` (também a alternativa exigida pela WCAG 2.2 SC 2.5.7).
+- **Arrastar sessão sobre sessão abre diálogo, nunca pareia direto**, porque parear funde os grupos
+  inteiros e sair avisa quem ficou — sem desfazer. Parear sem arrastar continua possível: é a
+  alternativa exigida pela WCAG 2.2 SC 2.5.7.
+- **As mensagens geradas ficam fora do `tsconfig` do core (`exclude`) e os tipos delas vêm do `_index.d.ts` do
+  `scripts/i18n-compile.mjs`.** [Motivo](#tipos-das-mensagens-num-arquivo-compacto-25122026).
 
 - **A bolinha da linha "trabalhando" é um desenho só nos dois apps.** `desktop-native/src/app/working_orb.rs` e
   `mobile/src/ui/orbFrame.ts` repetem os mesmos números, presos pelos quadros de `packages/core/src/workingOrb.fixtures.json`:
@@ -115,9 +117,33 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   avisam em âmbar a partir de 90% dele e nunca chegam ao vermelho. Sem limite, com motor ou com o autocompact desligado o
   campo não vem, e valem as faixas de 70% e 90% da janela.
   [Medição](#ponto-do-autocompact-no-anel-de-contexto-23122026).
+- **O limite do autocompact se muda no cartão do anel, no aviso de compactação e em Configurações › Avançado**, com o mesmo
+  slider. É o campo `auto_compact_thousands` do `/api/config` (`null` = o Claude escolhe), só para a sessão Claude do dono sem
+  motor. O servidor grava no `settings.json` principal e leva na hora a todas as contas da máquina: as criadas pelo Hangar
+  recebem a cópia do principal, e as de `CP_CLAUDE_CONFIG_DIRS` ou sem marcador, só o limite. Conta que não recebeu vira
+  erro na resposta. Sem limite escolhido vem `context.compact_auto`, e só então a tela diz que o Claude escolhe. O aviso só traz o tamanho (`compacted_tokens`) na compactação automática: a pedida e a da conversa
+  parada não têm a ver com o limite. [Motivo](#escolher-o-limite-do-autocompact-24122026).
+- **O Computer Use tem cartão de etapas e linha própria em toda pele**, fora de grupo, dobra, cápsula, pensamento e do
+  resumo que o servidor faz do histórico. Rodando ou parado no meio, o cartão fica aberto; terminado, recolhe numa linha,
+  salvo escolha da pessoa. Sem etapa separada pelo servidor, vale o desenho comum da ferramenta.
+  [Motivo](harnesses.md#progresso-de-mcp-no-claude-sem-terminal) · mock em `desktop-native/mocks/computer-steps/`.
+
+- **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
+  apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
+  a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
 
 ### Desktop nativo
 
+- **Sem Hangar no computador e sem conexão salva, o app abre em "Boas-vindas ao Hangar"**, em tela cheia, com **Instalar neste computador** em destaque e
+  **Já uso o Hangar**; endereço e token ficam num link embaixo. Um Hangar achado no computador continua indo ao cartão "já está neste computador".
+- **O assistente só termina depois de passar por "Sua conta" e "Suas pastas".** As duas têm **Fazer depois**, que não segura as etapas seguintes. O
+  login é o mesmo painel de Contas (`accounts/first_login.rs`), sem tela própria. O que ficou para depois aparece na nova conversa, no cartão "Falta pouco
+  para a primeira conversa". [Motivo](#primeira-abertura-conta-e-pastas-no-assistente-27122026).
+- **O nativo é o único app de desktop do instalador**, que o baixa da release `native-latest` no pacote da máquina
+  (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o app do celular. O Electron não é mais instalado: os
+  passos `2026-10-02-electron-removido-*` o tiram de quem ainda o tem, menos no macOS. O nativo atende o
+  `hangar-preview` (um navegador por sessão, até 8 abas, repasse em `/cdp`): no Windows por CDP dentro do WebView2; no
+  Linux por um Chromium sem janela com CDP por pipe, pintado no painel pelo screencast.
 - **Na barra de abas, "Esperando você" fica na placa de cima, antes da conta, e o agendamento na linha de baixo: nada disso
   divide a linha com o nome.** Vale para o estado "Automático" na conversa nova e "Ícone no fim"; aba com menos de 200 px
   mostra só o ícone. No Automático, só o avatar mostra que a sessão trabalha; sem avatar, o ícone fica no fim da linha.
@@ -184,12 +210,27 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
   a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
   [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
+- **"Perto do topo" na lista da conversa só se pergunta depois do layout do quadro** (`near_top`, chamado por um `canvas` depois da
+  lista). Antes dele, linha acima da tela ainda sem medida vale 0 px e o meio da conversa passa por topo. Quando a página
+  anterior entra no grupo do topo, o lugar da leitura se conta do fim da linha (`ListState::scroll_to_grown_item`).
+  [Medição](#subir-a-conversa-pedia-o-histórico-inteiro-no-nativo-27122026).
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
+- **O que anima sem parar numa área guardada do nativo é pintado fora dela, num lugar que ela deixa** (`Floating`/`MarkPlace`, em
+  `panes.rs`): view própria não basta, porque avisar uma view redesenha todas as que a contêm. O relógio da animação sai da
+  grade comum (`SMOOTH_TICK`, `PULSE_TICK`). Antes de tirar um redesenho constante de uma tela, procure o que dependia dele: na
+  Central, o relógio de 1 s fica dentro da área de propósito e mantém em dia as idades e as releituras com prazo.
+  [Medição](#central-animava-redesenhando-a-tela-inteira-27122026).
+- **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
+  mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
+  [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
 
 ### App Expo
 
+- **Quem espera a pessoa tem cor própria, `status.waiting`, a mesma do desktop; `status.warning` fica para limite e contexto
+  cheio.** Na linha da sessão: balão no selo da marca (antes do robô e do logo da filha), "Esperando você" antes da resposta ou
+  da pergunta, e fundo e faixa na mesma cor. Ninguém muda de lugar. [Motivo](#quem-espera-você-na-lista-do-celular-26122026).
 - **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
   dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
   com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
@@ -203,16 +244,33 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
 - **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
+  provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
+  com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`.
+  [Motivo](#seletor-de-modelos-do-celular-igual-ao-do-computador-24122026).
+- **Modelo do OpenCode é uma linha só, por família, com os provedores em "Usar por".** Vale nos dois apps; as regras moram em
+  `openCodeOffers.ts` (core) e `controls/offers.rs` (nativo) e mudam juntas.
+  [Motivo](#modelos-do-opencode-por-família-25122026).
 - **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
   dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
+- **Menu de ações da sessão no Expo é a `ActionTray` (`mobile/src/features/tray/`), nunca `ActionSheetIOS` nem o `MenuView` nativo.** Quem monta é a
+  lista ou a tela, não a linha; o que troca de conteúdo (Parear, Fechar) troca na mesma folha; ação que abre outra tela espera a folha sair;
+  mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
+- **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
+  alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
-  - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
+  - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
+    inicial (`SessionsDrawer` `locked`). [Motivo](#voltar-e-anexo-no-iphone-26122026).
   - Alvo de toque mínimo 44×44 pt; visual menor ganha `hitSlop`.
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
+  - Lista ou formulário com campo de texto na tela leva `keyboardDismissMode="on-drag"` junto do `keyboardShouldPersistTaps="handled"`, menos
+    a rolagem de dentro do próprio campo, as faixas coladas nele e o terminal. Coberta por outra tela, a lista de sessões solta o foco da busca.
+    [Motivo](#teclado-do-celular-fecha-ao-arrastar-26122026).
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
-  - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+  - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat, rota em `formSheet` e "Enviar para" (`/share-to`), que fecha
+    com X porque a pessoa veio de outro app, usam cabeçalho local.
     Se a rolagem é filha direta da folha, o cabeçalho é um único `View collapsable={false}` logo antes dela; senão, no
     iPhone, ela cobre o cabeçalho e fica com o toque dele.
   - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
@@ -230,7 +288,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
+  - A página antiga é pedida com `work=summary`: cada trecho de raciocínios e chamadas chega num evento `work` já contado, e
+    o detalhe vem por `work_from`/`work_to`, 40 chamadas por vez, quando a pessoa abre a linha. O que a conversa desenha fora do trecho
+    (subagente, página, arquivo enviado, tarefa, pergunta) continua inteiro: ferramenta nova com cartão próprio entra em
+    `SHOWN_WHOLE` (`work_summary.rs`) e, se deve sobrar com as ferramentas escondidas, em `toolFilter`.
+    [Motivo](#ferramentas-em-resumo-e-marcas-das-próprias-mensagens-no-celular-24122026).
+  - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
+  - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+  - Conexão sem cursor só dispensa a releitura da cauda se o primeiro evento do reenvio que marca posição já está na tela (fila, nota
+    local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é relida no `caught_up`.
+    [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -242,7 +310,30 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   --platform all --message "…"`. Mudança nativa (pacote com código nativo, permissão, plugin,
   versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
   binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
-  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`. O workflow guarda o cache do Metro
+  entre publicações, com os `EXPO_PUBLIC_*` do EAS na chave, porque o valor fica gravado nos módulos transformados. Por
+  isso ele empacota num passo próprio e publica com `--skip-bundler`: o `eas update --environment` sozinho apaga o cache.
+  [Medição](#cache-do-metro-na-ota-25122026).
+- **Push no iOS só existe no build da App Store.** O perfil `production` do `eas.json` define `HANGAR_IOS_PUSH=1`, e o
+  `withoutApsEnvironment` tira o `aps-environment` de todo o resto, inclusive do IPA do SideStore. O JS não olha perfil, versão nem
+  `extra`: pergunta à Apple antes de pedir permissão, e a recusa que cita `aps-environment` vira "indisponíveis" em Notificações. Por
+  isso ligar o entitlement não subiu o `native-N`. [Motivo](#push-no-iphone-só-no-build-da-app-store-25122026).
+- **Conexão SSE do Expo nasce só em `createEventSource` (`mobile/src/net/sse.ts`), com `timeoutBeforeConnection: 0`.** O padrão do
+  `react-native-sse` segura cada conexão por meio segundo. Freio de reconexão é o backoff de quem consome, nunca esse atraso.
+  [Medição](#conexão-sse-do-celular-sem-meio-segundo-de-espera-26122026).
+- **O que chega pelo Compartilhar do sistema espera no campo da conversa escolhida, e nunca é enviado sozinho.** A tela `/share-to`
+  copia os arquivos para a pasta do app e deixa em `stores/sharedIntake.ts`; quem recolhe é o campo de destino. A
+  extensão do iPhone só existe no build da App Store (`HANGAR_IOS_SHARE`), e o JS roda no binário sem ela.
+  [Motivo](#compartilhar-para-o-hangar-26122026).
+- **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
+  não tem servidor. O texto nunca promete uso sem limite: diz para instalar no computador e usar as assinaturas da pessoa. Conta do
+  Connect sem computador mostra os passos de instalação, nunca "Esperando liberação": sem outro aparelho, não há quem libere.
+  Pergunta digitada na Ajuda tem aceite próprio, e a política de privacidade nomeia os provedores dela: trocou o provedor no
+  OmniRoute, muda o texto nos dois idiomas.
+  [Motivo](#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026).
+- **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
+  raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
+  [Motivo](#typescript-7-no-app-expo-25122026).
 
 ### Navegador embutido
 
@@ -290,75 +381,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca renumeram as refs, e nenhum leitor mostra valor nem tamanho de senha.
   [Decisão](#navegador-embutido-ação-diz-o-que-mudou-e-abertura-espera-a-página-23122026).
 
-### Web
+### Eventos SSE do chat
 
-- **A web (`frontend/`, PWA incluído) não recebe recurso novo: fica com o que já tem.** Desktop
-  evolui no Rust (`desktop-native/`) e celular no app `mobile/`. No Svelte entra só conserto do que
-  já existe e o necessário para ele continuar funcionando com o servidor. O Electron e o desktop
-  web estão em descontinuação: preserve o que existe; remoção exige pedido explícito. A paridade
-  entre a web e os outros clientes deixou de ser requisito.
-  O nativo não importa `packages/core`; compartilha a API do backend e `messages/*.json`.
-  Decisão e alcance em [frontend.md](#a-web-fica-com-o-que-já-tem-30102026).
-  O nativo é o único app de desktop do instalador: ele o baixa da release `native-latest` no
-  pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o navegador.
-  O instalador não instala mais o Electron. No Windows e no Linux o nativo atende o
-  `hangar-preview` e a tela remota do navegador no celular (um navegador por sessão, até 8 abas,
-  repasse em `/cdp`): no Windows por CDP dentro do WebView2; no Linux por um Chromium sem janela
-  com CDP por pipe, pintado no painel pelo screencast. Os passos `2026-10-02-electron-removido-*`
-  tiram o Electron de quem ainda o tem. No macOS, quem já o tinha fica com ele.
-- **A web existente tem duas vistas (820px):** `Sidebar` (desktop legado) e `SessionList`
-  (mobile). Nenhuma das duas ganha recurso novo.
-  Preserve as duas ao tocar código compartilhado. Lógica da lista vai
-  no `lib/sessionListModel.svelte.ts`, e a agregação SSE no `lib/sessionsStore.svelte.ts` — uma
-  por servidor, nunca uma por card.
-- **Config e opção moram em MODAL, não em painel docado.** Só o `DesktopSessionContext` fica
-  docado. Tela de config usa **container query**, nunca media query — quem aperta a linha é a
-  largura do painel.
-- **Transparência é padrão, não enfeite.** Superfície dentro de painel de vidro é `transparent`;
-  precisando de material próprio, `--surface-raised` / `--surface-inset`. `--bg-elevated` cru só
-  para realce de estado. Verificação: ligue um papel de parede e procure retângulo opaco.
-- **Bloco com overflow próprio é `position: relative`.** Um `.sr-only` absoluto dentro dele vaza
-  para a área rolável da conversa e trava o chat no fim.
-- **Animação de `transform` NUNCA em `<svg>`/`<g>`/`<path>` — só em elemento HTML.** O Chromium
-  não compõe isso e cada quadro repinta a página inteira. Compor é aninhar spans.
-- **iOS: nada de `backdrop-filter`/`transform`/`translateZ` no vidro da NavBar/Composer.**
-  Promovem camada que renderiza preto durante o scroll.
-- **A lista de mensagens é janelada** (`WINDOW=120`). Não renderize o transcript inteiro.
-- **Vite HMR pode servir componente VAZIO** (stub <1KB, sem erro no console): a tela some sem
-  nada quebrar. Remédio: reiniciar o serviço do front. Verificação de front SEMPRE inclui abrir
-  a tela e confirmar que montou.
-- **O shell autenticado mantém a lista SSE mesmo com janela estreita ou outra tela aberta.**
-  Pedidos de navegador de outras sessões chegam por ela; reutilize o `sessionsStore` compartilhado.
-
-**Estrutura da web.** Frontend (`frontend/src/`): `screens/` (Chat, Board, …), `components/` (MessageList, NavBar, Composer,
-bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts`, `markdown.ts`,
-`format.ts`, `types.ts`), `app.css` (design tokens + shared keyframes).
-
-**Three sibling desktop views**, toggled by the grid button in the sidebar header/rail:
-- **list + chat** — `Sidebar` + `Chat` (the original).
-- **board** (`#/board`) — `screens/Board.svelte`: a kanban of sessions in 3 columns by state
-  (`awaiting_input` / `working` / `idle`), each card a live mini-chat (`components/BoardCard.svelte`):
-  tail of the conversation, an inline input, and option buttons for a pending picker. Clicking a card
-  opens the **real `Chat`** as an overlay via the route `#/board/<serverId>/<name>` (so deep-link, browser
-  back and reload all work). Entering the board auto-collapses the sidebar to its rail.
-  - **The board must never open an SSE per card** — browsers cap ~6 per host. Live state comes from the
-    aggregated `openSessionsStream` (one per *server*); the card's conversation comes from
-    `GET /history?limit=N` on mount only. There is no `dead` column: `classify()` never returns `dead`
-    for a live terminal row (only the per-session SSE does). The list does carry `dead` rows for a headless
-    process that died (`headless_processo_caiu`) and for a terminal session the systemd killed
-    (`terminal_out_of_memory`/`terminal_died`, `session_open/fallen.rs`: Reabrir and Dispensar); the board,
-    home and canvas leave those out.
-- **canvas** (`#/canvas`) — `screens/Canvas.svelte`: the free-form sibling of the board. Same
-  `BoardCard` (now with a `fill` prop), but each card is a floating tile you drag by its handle and
-  resize with the native CSS resize corner (a `ResizeObserver` captures the size). No columns and no
-  auto-grouping by state — the trade-off the user chose for full position/size freedom. Same
-  invariants as the board: **never an SSE per card** (state comes from the shared `sessionsStore`),
-  and clicking a card opens the real `Chat` as an overlay via `#/canvas/<serverId>/<name>` (peek
-  covers the canvas, Esc restores). Layout is persisted in `localStorage` under `cp_canvas_layout`,
-  keyed `serverId::name`; first-seen cards get an initial slot in per-server columns via
-  `lib/canvasLayout.ts` (`placeNew`). Mobile falls back to `SessionList` (canvas is desktop-only).
-
-**Eventos SSE do chat.** The frontend `EventSource` (`screens/Chat.svelte`) listens for:
+O que os clientes ouvem em `/events`:
 
 - `message` — transcript events: `user_msg` / `assistant_msg` / `tool_use` / `tool_result`.
 - `state` — live state + status line (model / context / cost / rate badges).
@@ -369,6 +394,194 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Central animava redesenhando a tela inteira (27/12/2026)
+
+Os dois logos e o brilho do campo já eram views próprias, a 30 passos por segundo cada. Uma view avisada redesenha as que a contêm, então
+cada passo refazia a área inteira da Central; e, com relógios soltos, os passos caíam em momentos diferentes e somavam 60 quadros/s.
+
+Medido no Linux, numa tela virtual com servidor de demonstração, 3 vezes cada, em % de um núcleo:
+
+| Cena | Antes | Depois |
+|---|--:|--:|
+| Com foco | 37,9 a 39,7% | 14,0 a 14,4% |
+| Tema de fábrica | 36,5 a 39,2% | 13,1 a 13,2% |
+| 200 sessões | 36,0 a 43,1% | 15,2 a 15,9% |
+| Pausada | 0,7 a 1,1% | 0,6 a 0,9% |
+| Sem foco | 0,3 a 0,5% | 0,2 a 0,3% |
+| Tecla até o quadro, com movimento (mediana) | 12,8 a 14,6 ms | 6,5 a 7,1 ms |
+
+- **Mesmo desenho e mesma cadência:** cada peça continua a 30 passos/s; o que caiu foi o total de quadros, de 60 para cerca de 32.
+  Pausada, com o menu "@" aberto e com texto, a tela saiu igual pixel a pixel, fora o relógio e a cor do ícone da máquina, sorteada a
+  cada abertura.
+- **O relógio de 1 s ficou dentro da área.** Na primeira versão ele também saiu, e a revisão achou cinco coisas que só andavam por
+  causa do redesenho constante: o cartão da máquina, a idade dos cartões, a releitura do uso a cada 60 s, o nome das etiquetas e a nova
+  tentativa depois de uma falha. Uma vez por segundo é o que a Central já fazia com a animação pausada.
+- **O menu do campo não recorta os logos** (`mark_cover`): na Central ele é adiado e já sai por cima de tudo.
+
+## Teclado do celular fecha ao arrastar (26/12/2026)
+
+Print do dono na lista de sessões: com a busca focada, o teclado cobria meia tela e não havia como fechá-lo. Com
+`keyboardShouldPersistTaps="handled"`, tocar numa linha não fecha o teclado, abre a sessão; e quase toda a lista é linha. A conversa, a
+busca e a criação de sessão já fechavam ao arrastar; a lista de sessões e cerca de 30 telas, não.
+
+- **Foco solto quando a lista é coberta.** Abrir uma sessão deixava a busca focada atrás da conversa, e o iPhone pode devolver o teclado
+  na volta. Lido no código, não medido no aparelho. Sai pelo `WorkingMarkPaused`, que já cobre toda saída da lista, e só do campo dela: um
+  `Keyboard.dismiss()` ali fecharia o teclado da tela que abre com o campo em foco.
+- **No iPhone, quem fecha é o JavaScript.** Com o modo do sistema (`UIScrollViewKeyboardDismissModeOnDrag`) o teclado sumia de uma vez no
+  aparelho do dono, e pela tecla de busca ele descia animado. O `mobile/scripts/patch-scroll-view.cjs` faz o `on-drag` soltar o foco no começo
+  do arrasto, como o React Native já faz no Android, e vale para toda rolagem sem mexer nas telas. O campo de uma página HTML fica fora do React Native:
+  na conversa, o `KeyboardController.dismiss()` o solta. Tela com `KeyboardAwareScrollView` leva `disableScrollOnKeyboardHide`, senão a volta da
+  rolagem durante a descida briga com o dedo. O sumiço sem animação tem relatos no
+  iOS 26 fora do React Native ([#53626](https://github.com/facebook/react-native/issues/53626)). Com o ajuste, o dono viu a descida animada no iPhone dele.
+- **Sem botão de fechar:** o arrasto resolve sem peça nova na tela.
+
+## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
+
+O GPUI chama `cosmic_text::FontSystem::new()` na thread principal, antes da janela. O fontdb 0.23 abre cada fonte por mmap,
+em série, e com o cache de disco frio a leitura antecipada do kernel traz cerca de 650 MB para usar poucos KB de cada arquivo.
+O `font_warmup.rs` lê antes, em 8 threads, só o cabeçalho e as tabelas `name`, `OS/2` e `post`.
+
+Medidor à parte com `cosmic-text` 0.19 e o próprio `font_warmup.rs`, sete rodadas alternadas, NVMe, 954 arquivos e 1.020 fontes.
+O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arquivos de fonte; pastas e XML do fontconfig ficam:
+
+| Cache de disco | Sem aquecer | Aquecendo |
+|---|---|---|
+| Frio | mediana 708 ms (701 a 729) | 71 ms (71 a 76) |
+| Quente | 8,7 ms (8,5 a 9,7) | 11,7 ms (11,0 a 12,9) |
+
+- **As fontes carregadas são as mesmas**, com o mesmo hash de famílias, índice, nome PostScript e peso.
+- **Pastas pela configuração do fontconfig**, como no fontdb (a feature `fontconfig` vem ligada pelo `cosmic-text`).
+- **Atalho de pasta não é seguido.** O fontdb segue; fonte que só existe atrás de um atalho carrega como antes, sem o ganho.
+- **O vendor não mudou.**
+- **No app inteiro o ganho é de 2,6x.** `app.pronto` em release, com os outros PRs da mesma série: 978 ms antes e 372 ms depois com
+  as fontes fora do cache (cinco rodadas alternadas); quente, 254 e 258 ms (nove).
+
+## Conexão SSE do celular sem meio segundo de espera (26/12/2026)
+
+No diário de uso, 1.790 conexões SSE do iOS tinham mínimo de 508 ms e mediana de cerca de 535 ms, em toda rota; o desktop
+abria a conversa em 66 ms de mediana. O `react-native-sse` 1.2.1 espera `timeoutBeforeConnection` (500 ms por padrão) antes da
+primeira conexão, e o app não passava a opção. Conversa, lista, Status e toda reconexão que cria uma conexão nova pagavam a espera.
+
+Com zero a lib ainda abre por `setTimeout`, depois do tick em que os ouvintes são registrados, e `close()` cancela o timer.
+
+Medido em Node, com o `createEventSource` do app e a lib real sobre um `XMLHttpRequest` mínimo e um servidor SSE local; antes e
+depois alternados: mediana de 21 rodadas nos cenários de abrir e de cair, uma execução nos de troca e de servidor fora. Latência é
+o atraso do servidor até responder.
+
+| Cenário | Antes | Depois |
+|---|---|---|
+| Até o 1º evento, latência 0 | 503,4 ms | 2,9 ms |
+| Até o 1º evento, latência 50 ms | 552,9 ms | 52,2 ms |
+| Até o 1º evento, latência 300 ms | 803,5 ms | 303,1 ms |
+| Conexão cai e volta, com a espera de 3 s da conversa | 3.502 ms | 3.003 ms |
+| Servidor fora por 60 s, 5 conexões (porta fechada e 503) | 25 tentativas | 25 tentativas |
+| 10 trocas em 1 s, soltura de 1 s da conversa | 10 conexões, 6 ao mesmo tempo | 10 conexões, 10 ao mesmo tempo |
+| 10 trocas em 1 s, fechando na hora | 1 conexão | 10 conexões, 1 por vez |
+
+Os eventos recebidos foram idênticos nos cenários de abrir, cair e servidor que encerra a resposta.
+
+- **O atraso não freava a troca de conversas.** A tela solta só fecha o SSE 1 s depois (`releaseGraceMs` em `chat.ts`), mais que os
+  500 ms: as 10 conexões já abriam. O que muda é que elas convivem por mais tempo.
+- **Custo aceito, só no extremo.** Com teto simulado de 6 conexões por servidor (mediana de 7 rodadas), 10 trocas em 1 s atrasaram o histórico da última
+  de 51 para 398 ms, com o primeiro evento igual (650 e 649 ms); com teto de 4, o histórico foi de 348 para 449 ms e o primeiro
+  evento, de 900 para 850 ms. Com 4 trocas em 2 s, ou 3 em 1 s, o histórico não mudou e o primeiro evento caiu de 602 para 104 ms.
+- **Não medido no aparelho.** Os números são do transporte em Node; o ganho no iPhone sai do diário depois da OTA.
+
+## A tela web foi removida (25/12/2026)
+
+Jefferson decidiu usar só o app do computador e o do celular. A tela no navegador passou a vir desligada
+([números de uso](instalacao.md#tela-web-desligada-por-padrão-25122026)) e saiu do repositório quando o app do Android foi
+aprovado na loja: as fontes em `frontend/`, a rota `/api/web-ui`, o download da tela, o interruptor nos dois apps e os
+testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador se apaga na próxima abertura
+([motivo](instalacao.md#porta-do-front-e-página-antiga-depois-da-retirada-da-tela-26122026)).
+
+O que fica, e por quê:
+
+- **`frontend/package.json`, sem código.** O Atualizar de servidor antigo no git roda `npm ci --workspace=@hangar/core
+  --workspace=frontend` já com o checkout novo; sem o workspace o comando falha e a versão volta atrás. O `preview` dele só
+  fica vivo: o `deploy.sh` antigo exige a unit `hangar-frontend` de pé para aceitar a versão.
+- **O `/` em 200.** O motor `git` prova o servidor novo por `GET /`. Com a tela só desligada ele respondia 404, e o
+  Atualizar de todo checkout voltava atrás.
+- **O `frontend-dist.sha` e a tag `dist-latest`.** A atualização automática do motor `git` só anda quando esse sha é o do
+  topo da `main`, e a tag é a base do número de versão. O CI os publica a cada push, sem compilar tela.
+- **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
+  pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
+  uma volta de versão deixaria a porta sem ninguém.
+- **`GET /api/push/vapid`, que responde `{"key":""}`.** O resto do web push saiu em
+  [O que só a web usava saiu](#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
+
+Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
+
+## A tela Sincronização saiu dos apps (27/12/2026)
+
+O dono abriu a página no celular, não entendeu para que servia e a confundiu com a máquina principal. Ela guardava a lista de
+máquinas numa conta com usuário e senha, para recuperá-la em outro aparelho. Quem mantinha a lista em dia era a tela web:
+desde a [retirada dela](#a-tela-web-foi-removida-25122026), o cadastro pelo desktop gravava só a máquina ativa, nenhum app
+acrescentava as outras e o celular nem criava a conta. O Hangar Connect já traz os computadores da conta para o aparelho novo.
+
+- **Saiu:** a página dos dois apps, a entrada na busca e na voz, os textos e as chamadas de cadastrar, ligar e desligar.
+- **Fica no servidor:** `/api/sync/*` e o `sync-vault.json`. O login do convidado e o por endereço usam as mesmas rotas,
+  "Contas antigas" em Convidados lê `GET /api/sync/setup`, e app já instalado ainda mostra a página.
+- **Limite aceito:** quem ligou a sincronização pela tela só a desliga pela rota (comando no `docs/USAGE.md`), e com ela
+  desligada as contas antigas de convidado não aparecem para trazer ao Connect.
+
+## O que só a web usava saiu do servidor e do core (26/12/2026)
+
+**Web push.** Saíram o envio (`push/webpush.rs`), as inscrições, as chaves VAPID, o `vapid-setup` dos instaladores e a
+nota de atualização dele. O aviso do iPhone e do Android nunca passou por ali: o app pede o token do Expo e o entrega em
+`POST /api/push/expo/subscribe` (`mobile/src/features/push/expoPush.ts`), e nenhum commit de `mobile/` ou de
+`desktop-native/` citou `/api/push/vapid` ou `/api/push/subscribe`. O silêncio por sessão e o horário de silêncio valiam
+para os dois canais e ficaram.
+
+**Página antiga ainda aberta no navegador.** Ela lê a chave antes de oferecer o aviso: vazia, trata o push como desligado
+(`GET /api/push/vapid` responde `{"key":""}` só por isso). A inscrição devolve 404, que ela pula. As chaves que já estão no
+`.env` ficam lá, sem uso.
+
+**Rotas que nenhum app chamava.** Narração guiada (`/api/tts/narrar`), terminal nativo (`open-terminal` e `CP_TERMINAL`),
+imagem de conversa do Arquivo, feed do condutor (`/api/orq/{id}/conductor`) e, no git da sessão, arquivos, diff, branches e
+comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pick ou revert em conflito continua.
+
+**Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
+ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
+
+**O que ficou, por dúvida:** as rotas de plano (`plan`, `plans`, `plan-pin`, `plan-step`, `plan-archive`), que o app do
+celular anterior a 02/10/2026 (`97842b553`) chama. Aparelho com OTA não chama: o `expo-updates` só entrou em 17/10/2026, já
+sem o painel. Resta o binário gerado antes disso, que não recebe OTA; falta saber se alguém ainda tem um instalado. Ficou também `tool-progress`, em que o Computer Use grava.
+
+## Duas opções que não mudavam nada saíram (26/12/2026)
+
+O dono mandou apagar as duas, em vez de fazê-las funcionar.
+
+**Traduzir o raciocínio para português.** A opção do Avançado só mudava a rota `POST /api/pensamento/pt`, que nenhum app
+chamava desde a saída da web. Saíram a opção, a rota, a tradução (`hangar-speech/src/thought.rs`) e a linha só leitura
+"Tradução do raciocínio disponível". O raciocínio aparece como o agente escreveu.
+
+- **App já instalado com servidor novo:** `traduzir_pensamento` mandado em `/api/config` é ignorado sem erro, como toda
+  chave que o servidor não conhece; o campo não volta na resposta, e o app mostra a linha desligada.
+- **App novo com servidor antigo:** ele ainda manda `somente_leitura.traducao_pensamento`, que os dois apps escondem
+  (`READ_HIDDEN`), senão a linha apareceria com o nome cru.
+
+**Vista "Conversas" do celular.** A opção "Organizar sessões" da Aparência só valia na gaveta antiga, a variante `drawer` do
+`SessionList`, que nenhuma tela montava desde a gaveta nova (`DrawerMenu`). Saíram a opção, a variante, o
+`ConversationList` e o `mergeConversations` do core; o `SessionList` é só a lista da tela inicial. O modo Conversas do PC é
+outra peça e continua. O app deixou de mandar `list_organize` na telemetria, e o servidor e o painel continuam aceitando,
+porque versão antiga manda.
+
+## Código sem uso nos dois apps (26/12/2026)
+
+**Saiu.** No nativo, o [bloco de pensamento separado](superado.md#bloco-de-pensamento-separado-na-conversa-do-nativo-26122026)
+e a posição de aba empilhada nas contas de rolagem: todo grupo tem aba da mãe. No Expo, o `removeEventListener` da conexão ao
+vivo (quem encerra chama `close()`), o estilo de ditado sem servidor (com o `patchConfig` do core, que só ele chamava) e o
+`expo-status-bar`. Ele tem código nativo só no Android, que só age com a opção do plugin dele, nunca usada aqui: por isso o
+`native-N` não subiu, e o pacote some do binário no próximo build que houver. No `shell/`, a receita de empacotar com o
+`electron-builder`, que o dono mandou tirar; a janela Electron e o que o `hangar-preview` usa continuam.
+
+**O que ficou, por dúvida:**
+
+- **O desenho de abas empilhadas em `render_tab_groups`.** Ele ainda aparece por um instante ao trocar de servidor, quando a aba
+  da mãe não tem foco registrado.
+- **A proteção de `PortTunnelView` nulo.** No `npm run web` do Expo, `requireNativeView` lança erro já no import da tela.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
@@ -385,6 +598,20 @@ editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; n
   círculos animados. Sem pacote nativo novo, sai por OTA.
 - **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
   pontos se juntam. O consumo de CPU não foi medido.
+
+## Quem espera você na lista do celular (26/12/2026)
+
+O dono mandou um print com seis sessões num grupo e disse que não sabia qual esperava resposta. A que esperava tinha só o anel
+laranja, e outra, já pronta, tinha o anel laranja pelo contexto cheio. O robô dos subagentes ocupava o canto da marca, e o fundo
+de destaque existia, mas nascia desligado.
+
+- **Escolha dele, entre dois desenhos feitos sobre o print:** marca, texto e fundo. O outro não tinha o fundo.
+- **Recusado:** um atalho "1 esperando você" embaixo da busca, que rolaria até a sessão.
+- **O balão vence o robô** porque o canto é um só; a etiqueta "3 subagentes" continua na linha.
+- **O fundo deixou de seguir "Destaque das perguntas"**, que agora vale só para a moldura da pergunta na conversa.
+- **Pergunta aberta com o turno andando** (`pending_questions`) também ganha o texto e o fundo; a marca segue girando, porque a
+  sessão trabalha de fato.
+- **Fora daqui:** a linha do subagente dentro da conversa segue em âmbar.
 
 ## Logo do agente da filha no selo (24/12/2026)
 
@@ -571,11 +798,9 @@ que não pode voltar; abaixo, o porquê de cada uma.
 **Interface** (auditoria de 16/10/2026):
 
 - **Voltar pela borda.** O chat desligava o arrasto de voltar do iOS para a gaveta abrir pela
-  borda, e isso quebra memória muscular (HIG, Gestos). Agora a borda de 0–20 pt é do voltar
-  (`mobile/app/_layout.tsx:92`), e a gaveta do chat fica travada fechada para o arrasto dela e abre
-  por uma faixa de 20–52 pt (`mobile/src/features/sessions/SessionsDrawer.tsx:54` e `:73`). O
-  gesture-handler fixa a faixa da gaveta colada na borda, por isso o arrasto de dentro é um `Pan`
-  próprio, com `hitSlop` de `left` negativo. No Android nada mudou.
+  borda, e isso quebra memória muscular (HIG, Gestos). A primeira correção deu 0–20 pt ao voltar e a
+  faixa seguinte à gaveta; em 26/12/2026 a gaveta saiu do arrasto do chat no iOS
+  ([motivo](#voltar-e-anexo-no-iphone-26122026)). No Android nada mudou.
 - **44 pt e símbolo, não caractere.** O voltar da atividade tinha 32×32 e um "‹" de texto; o
   LoopChip tinha 28 pt (`mobile/src/chat/LoopChip.tsx:32`).
 - **Teclado do formulário do loop.** O `KeyboardAvoidingView` do React Native, sem offset, dentro de
@@ -673,6 +898,57 @@ todas, e o bundle não mudou. O custo estava nos testes: cada arquivo de teste i
 `m.*()`, e o vitest, que isola cada arquivo, transformava e carregava os ~8 mil módulos de novo.
 O build do Expo com o core nesse formato não foi conferido.
 
+**Sem `emitTsDeclarations` (24/12/2026).** Regra: nenhuma compilação do Paraglide liga essa opção. O plugin
+do `vite.config.ts` ligava, e o job `dist` do CI gastava 8 min 12 s nele, dentro do `vite build`. O
+mesmo `compile()`, isolado: 5,5 s sem a opção; com ela, passou de 3 min 31 s sem terminar, usando
+mais de 2 GB, porque roda o TypeScript sobre os `.js` gerados. O tempo do job `dist` sem a opção não foi
+medido. O `.d.ts` que existe é outro, escrito sem o TypeScript:
+[Tipos das mensagens num arquivo compacto](#tipos-das-mensagens-num-arquivo-compacto-25122026).
+
+## Tipos das mensagens num arquivo compacto (25/12/2026)
+
+O `scripts/i18n-compile.mjs` escreve `messages/_index.d.ts` a partir do `_index.js` já compilado: uma
+assinatura por conjunto de parâmetros, dividida por todas as mensagens que a usam. O TypeScript prefere o
+`.d.ts` ao `.js` vizinho e deixa de abrir `_index.js`, `en.js` e `pt.js`; Vite, Vitest e Metro seguem no
+`.js`. O `exclude` de `src/paraglide/messages` no `tsconfig` do core e no do front tira os três da lista
+do projeto, que os puxava mesmo sem import. Perde-se a prévia do texto em inglês ao passar o mouse na mensagem.
+O plugin do Vite escreve na mesma pasta sem conhecer o arquivo: `vite dev` e `vite build` o apagam ao abrir, e
+chave nova com o `vite dev` aberto só aparece para o editor depois de `npm run i18n:compile`, que o `check` já roda.
+
+- **Tamanho**, na cópia gerada de 16.412 mensagens: 20,98 MB de `.js` contra 0,91 MB de `.d.ts`, com 626
+  assinaturas, escrito em 0,2 s. Hoje são 18.837 chaves (~1,05 MB, pela proporção).
+- **Custo do JSDoc**, medido em 06 e 07/12: um arquivo que só importa as mensagens criava 287.650 tipos e
+  usava 1.220 MB (sem o import, 87 tipos e 107 MB); o `tsc` do app, 3,31 GB e 29 s. O depois sai do CI.
+- **O `svelte-check` não conferia nada.** Ele desliga a análise do projeto quando os arquivos que não são
+  TypeScript passam de 20 MiB somados (`maxProgramSizeForNonTsFiles`, 4.7.1) e sai com "0 errors", sem aviso.
+  No CI, o `check` do front caiu de 58 s em 23/11 para 8 s em 29/11; em 25/12 sobrava 1,2 s para ele depois
+  da compilação das mensagens. Com o `exclude` ficam ~4,3 MB (os `.svelte` e o runtime), e o
+  `disableSizeLimit` tira o limite: excesso novo aparece como lentidão, não como verde falso.
+- **Diferença para o que já foi recusado:** em 23/10 os `.js` perderam o JSDoc e continuaram na lista do
+  projeto, daí os 14.257 erros neles; aqui ficam como o Paraglide os escreve e saem da lista. O
+  `emitTsDeclarations` roda o TypeScript; aqui é leitura de texto, e formato que ela não conhece derruba a compilação.
+
+## Subir a conversa pedia o histórico inteiro no nativo (27/12/2026)
+
+O app decidia "perto do topo" (menos de 300 px acima da tela) antes do layout. A lista do GPUI só mede o que desenha e mais 300 px,
+e linha sem medida vale 0 px: três giros da roda já pediam histórico, e cada página que chegava, ainda sem altura, contava como topo
+de novo e pedia a seguinte. Como cada pedido do computador relê tudo desde o fim (`limit` 400 maior), a conta crescia ao quadrado.
+
+Medido no Linux, numa tela virtual com servidor de demonstração e conversa de 12.000 eventos, 3 vezes cada, antes e depois:
+
+| Cena | Pedidos | Baixado | Quadros acima de 100 ms |
+|---|--:|--:|--:|
+| 10 giros da roda | 6 → 0 | 6,8 MB → 0 | iguais |
+| 15 s subindo sem parar | 30 → 4 | 124,2 MB → 3,5 MB | 6 a 9 → 0 |
+
+- **A pergunta passou para depois do layout**, com o mesmo `near_top` da prévia da aba. Roda, trackpad e Page Up chegaram ao começo de uma
+  conversa de 3.000 eventos; Home e a volta depois de uma falha do servidor ficaram como eram.
+- **A página agora chega com a pessoa no topo de verdade**, e ali o primeiro grupo de ferramentas quase sempre ganha chamadas mais
+  antigas e troca de id. A âncora antiga ia para o começo da página nova. Agora ela segue a linha que tem a chamada antiga e conta do
+  fim dela, porque o grupo aberto cresce para cima. Com o grupo aberto, a tela ficou no mesmo pixel.
+- **Sobra um deslize de 28 px** quando a página corta entre uma chamada e o resultado dela com o grupo fechado: duas linhas viram uma.
+- **Ficou de fora:** pedir só o pedaço novo (`before=`), como o celular faz.
+
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
 A conversa usa a lista do GPUI sem a folga do fim (`ListState::hold_tail`, retirada do vendor). Com o
@@ -694,9 +970,10 @@ conta Claude. O padrão marcado no Hangar não chegava à abertura do celular.
 
 `GET` e `PUT /api/session-defaults` leem e guardam o padrão no servidor Rust, separado por provedor,
 motor e conta do motor. O arquivo `session-defaults.json` fica na pasta de dados do Hangar, com
-escrita atômica sob trava. Remover grava uma entrada nula: o arquivo antigo de outro desktop não
-pode ressuscitar uma escolha removida. Ao conectar, o desktop importa seus padrões locais daquele
-servidor apenas onde ainda não há registro; a leitura do seletor também faz essa importação. O
+escrita atômica sob trava. Remover grava uma entrada nula: desktop anterior a 26/12/2026 ainda importa o
+arquivo antigo dele (`if_absent`), e não pode ressuscitar uma escolha removida. O desktop atual não lê mais
+esse arquivo ([o que saiu](superado.md#suporte-a-versões-antigas-do-hangar-até-26122026)); a importação das
+opções da tela Beta continua. O
 Claude sem motor continua espelhando a escolha marcada no `settings.json` principal. O APK lê o
 registro antes de habilitar a criação; opções alteradas à mão valem só para aquela abertura. Uma
 falha de leitura é exibida e pode ser repetida, sem abrir com outra permissão. O Connect só
@@ -827,6 +1104,14 @@ não foi executada em um aparelho Android físico.
     pasta do core. Com duas cópias o `tsc` do app lia as duas e passava do heap padrão do Node
     (medido em 06/12/2026 com `tsc --extendedDiagnostics`: 4,27 GB e 140 s com as duas, 3,29 GB e
     30 s com uma).
+  - **Tipos do core, do app Expo e da configuração do Vite são conferidos pelo `tsrs`** (port do TypeScript 7 em
+    Rust, do projeto Oxc), com versão fixa nos três `package.json`. Medido em 25/12/2026, na mesma máquina: app de
+    46–48 s e 4,8 GB (`tsc` 6) para 4–6 s e 1,2 GB; core de 8–9 s e 1,65 GB para 1,7 s e 0,43 GB. Com erros plantados nos
+    três, as mensagens saíram iguais às do `tsc`. O `typescript` continua instalado: o `svelte-check` usa a API dele, e
+    os `.svelte` seguem por ele. Ao subir a versão do `tsrs`, repita a comparação com erros plantados.
+    **Não volte a checagem para o `tsc`, nem para o do TypeScript 7 (Go) que o app tem instalado:** medido no mesmo dia, três
+    rodadas intercaladas, o 7 levou 5,6–7,1 s e 2,6 GB no app (`tsrs`: 3,8–4,6 s e 1,2 GB) e 2,5–3,2 s e 0,84 GB no core
+    (`tsrs`: 1,7–1,8 s e 0,5 GB). Trocar pede uma medição nova que mostre o contrário.
   Dentro do front web, a divisão continua sendo esta:
 
 ## Two views: mobile & desktop (820px breakpoint).
@@ -1007,10 +1292,11 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 
 | Chave | O que faz | Barra lateral | Abas | Conversas | Expo |
 |---|---|---|---|---|---|
+| `waiting_group_on_top` | quem aguarda resposta sobe para "Esperando você" com o grupo inteiro; só na ordem automática | sim | — | sim | sim |
 | `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e nas linhas do grupo | sim | sim | sim | sim |
 | `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | sim | sim |
 | `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | sim | sim |
-| `row_ask_fill` | fundo de quem aguarda resposta, na cor de `theme::ask_highlight()` | sim | sim | sim | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`; no Expo, `status.waiting`, também nas abas do tablet); nas abas, no trilho e na bandeja do nativo, `theme::ask_highlight()` | sim | sim | sim | sim, ligada de fábrica |
 | `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | sim | sim |
 | `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | sim | sim |
 | `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |
@@ -1061,8 +1347,10 @@ regra de 30/11, porque o mock aprovado a traz assim; as opções antigas ficam n
 - **Linhas do grupo** (`ViewLayout.group_lines`): árvore, faixa ou nada. Cada linha desenha só o seu trecho
   (`grouping::group_edge`); a cor é translúcida, então os trechos se encontram sem se sobrepor.
 - **Quem espera resposta não sai do grupo.** Uma opção que a levava sozinha para o topo entrou no mesmo dia e saiu: o dono não a
-  pediu, e ela separava a sessão do grupo dela. Na ordem automática o grupo inteiro vai para "Esperando você"; na manual,
-  ninguém muda de lugar.
+  pediu, e ela separava a sessão do grupo dela. A seção "Esperando você" é uma opção da lista (`waiting_group_on_top`),
+  desligada de fábrica por pedido dele: ligada, sobe o grupo inteiro, só na ordem automática. A chave é nova para quem tinha
+  ligado a anterior (`waiting_on_top`) não a receber ligada. Nas abas ela não vale. Desligada, quem pergunta no meio do turno segue em "Trabalhando" (celular e agrupar
+  por máquina), senão a linha desceria; o cabeçalho recolhido da máquina e da seção conta quantas aguardam.
 - **O nome tem largura mínima** (`row_pieces::name_box`): ele encolhe primeiro até o mínimo, e daí em diante são as outras
   peças da faixa que encolhem e cortam (`Parts::yield_to_name`).
 - **Animação da lista abaixo de 300 ms**: deslize em qualquer agrupamento, linha nova, "certo" ao terminar e troca do texto,
@@ -1278,8 +1566,8 @@ Shared tokens/keyframes live in `app.css` (`--ease-out`, `--spring`, …); a glo
 **Who owns the PTY.** Every panel is a Rust PTY, Windows included
 (`crates/hangar-server/src/term/`), and the front door is the Rust too on every port: owner,
 share guest, guest with login and owner via Connect, with every handshake refusal answered there.
-One panel per session across ALL ports lives in the Rust `Terms`; the 409 asks it (`term.active`),
-and `terminal_panel` comes from its health. The Python engines described below no longer exist;
+One panel per session across ALL ports lives in the Rust `Terms`; the 409 asks it (`Terms::is_active`),
+and `terminal_panel` comes from `/api/config`. The Python engines described below no longer exist;
 the text stays as the history of the rules.
 
 (`app/termsock.py` + `components/TerminalPanel.svelte`,
@@ -2560,6 +2848,13 @@ Decisão:
   `about:blank` do navegador recém-aberto não é página pronta.
   Teto de 10 s depois da carga no `goto` e de 12 s no `open`. O `Network` liga no nascimento do navegador, porque a espera só conta a
   requisição que viu sair, e com os tamanhos de buffer em 0, para o Chromium não guardar corpos que ninguém lê.
+- **Iframe em outro processo (25/12/2026).** Em 9 aberturas medidas depois do PR #1190, 5 voltaram com a nota da consulta longa, entre elas
+  as 3 de `html_render`, cujo HTML vai num iframe isolado. O Chromium anuncia o documento do iframe na sessão da página e o fim
+  dele só na sessão do iframe, que o app não ouve (Puppeteer e Playwright tratam o mesmo caso). As requisições do quadro
+  deixam de contar no `Page.frameDetached` (`swap` ou `remove`): até ali o iframe segura a espera, e os 500 ms de rede calada
+  recomeçam. Depois da troca, o que o iframe ainda carrega não conta: o que a página cria depois da própria carga pode
+  sair em branco na resposta, sem nota. Só vale para o Chrome completo e o Ardia: o `chrome-headless-shell` não isola o iframe e
+  já respondia em 0,7 s. Nos outros dois, a regra de espera repetida num script contra o navegador real caiu de 5,1 s para 0,6 a 0,8 s.
 - **Diferença.** Compara o que se aciona mais títulos e avisos (`alert`, `status`, `dialog`), pelo id do nó na árvore de
   acessibilidade. Avisos vêm primeiro, com teto de 8 por papel e 30 no total. Nó trocado por um igual só é casado
   com a ref antiga quando o par é único: com dois "Excluir" iguais, dizer qual virou qual poderia apagar a linha errada.
@@ -2588,7 +2883,8 @@ Decisão:
 ## Ponto do autocompact no anel de contexto (23/12/2026)
 
 - **O Claude compacta 33 mil tokens antes do limite configurado.** Medido com o limite em 400 mil: a compactação saiu com
-  367 mil. Com 550 mil o ponto esperado é 517 mil, ainda não observado.
+  367 mil. Com 550 mil, 25 compactações automáticas de 23 e 24/12 saíram entre 513 e 526 mil, perto dos 517 mil esperados
+  (`compactMetadata.preTokens` das linhas `compact_boundary` dos transcripts).
 - **De onde sai o limite**, nesta ordem, no `settings.json` da conta com o `.claude/settings.json` e o
   `.claude/settings.local.json` da pasta da sessão por cima: `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
   `modelSettings.<modelo>.autoCompactWindow`, `autoCompactWindow`. Desligam: `autoCompactEnabled: false`,
@@ -2602,6 +2898,20 @@ Decisão:
   de 1 milhão o ponto cairia cedo demais.
 - **Por que nunca vermelho:** chegar ao ponto só faz o Claude resumir a conversa. Vermelho dizia que a janela ia acabar.
 - A web não mostra o risco: ela só recebe conserto.
+
+## Escolher o limite do autocompact (24/12/2026)
+
+- **Por que três lugares.** O limite só existia no `settings.json`. Num campo de Configurações ninguém o acharia: o cartão do
+  anel é onde a pessoa vê o ponto, e o aviso de compactação é a hora em que ela quer mudá-lo. Nada recomenda um valor: não há
+  medição que diga qual é melhor.
+- **Por que copiar na hora.** O espelho das contas só rodava ao abrir sessão, e uma conta parada ficou com 400 mil depois de o
+  principal passar a 550 mil. Ele copia chave presente e não apaga a ausente: por isso o `env` que esvazia fica como `{}`.
+- **Por que a variável e não `autoCompactWindow`.** `CLAUDE_CODE_AUTO_COMPACT_WINDOW` vence o limite por modelo; a chave geral
+  perde para ele. Sem ela, "o Claude escolhe" devolve a vez ao `modelSettings` e ao automático.
+- **Conversa aberta:** a documentação do Claude Code diz que ele relê o `settings.json` com a sessão viva e não lista `env` entre
+  as exceções. Não foi medido isoladamente, e a tela não promete nem uma coisa nem outra.
+- **"Compactar a partir de" acima do ponto nunca vale:** a conversa é compactada antes de chegar lá. A linha avisa e não muda o
+  valor.
 
 ## O nome da aba não divide a linha com o estado (23/12/2026)
 
@@ -2630,3 +2940,275 @@ Decisão:
   daquela tela aparece como "Você" enquanto ela está aberta; as outras, como "Mensagem".
 - **Sem prova ainda.** Em aparelho: o arrasto, a folha do iPhone com a lista e o detalhe montados juntos e o TalkBack.
 - **Pendente:** o nativo segue com o desenho anterior.
+
+## Menus da sessão no celular em folha própria (24/12/2026)
+
+- **Caso.** Segurar uma sessão no iPhone abria a folha padrão do sistema com 11 botões empilhados, sem ícone nem grupo: a
+  `ActionSheetIOS` não aceita nenhum dos dois. O "⋯" da conversa era outra lista comprida, sem rolagem: em tela baixa os últimos itens
+  ficavam cortados.
+- **Por que não o menu nativo.** O `MenuView` no toque longo engolia o toque simples da linha dentro da gaveta.
+- **Desenho.** Quatro atalhos no topo, linhas agrupadas, e o que é raro ou pede confirmação numa tela de dentro da mesma folha. Grupo
+  com um item só aparece direto. "Só com a sessão parada" é dito uma vez para os itens que dependem disso.
+- **Quem monta.** A lista, com a sessão relida a cada rodada. Montada pela linha, a folha saía da árvore quando a sessão mudava de
+  seção com o menu aberto. Sessão que sumiu fecha o menu.
+- **Leitor de tela.** As ações continuam também na própria linha, pela mesma regra (`useSessionActions`).
+- **Sem prova ainda.** Em aparelho: a altura da folha mudando entre as telas, o giro do × e a rolagem com texto ampliado.
+- **Só no celular.** O nativo e a web seguem com o menu deles.
+
+## Seletor de modelos do celular igual ao do computador (24/12/2026)
+
+- **Caso.** A conversa nova e a aberta tinham telas diferentes, e as duas piores que a do computador: três modelos "em destaque" e
+  um toque a mais para ver o resto, o raciocínio em outra página, modelos repetidos com o id cru do lado e um "Concluir" que não
+  concluía nada. Na aberta, o rodapé passava por cima de "Trocar a conta" e "Provedores do Claude".
+- **Causa do rodapé.** Com `scrollable`, a true-sheet 3.11 no iOS estica a primeira rolagem que acha até o fim da folha
+  (`updateScrollViewHeight`), sem contar o que vem depois dela. Sem `scrollable`, com detent `auto` e altura calculada, a rolagem
+  fica entre o cabeçalho e o rodapé.
+- **Uma peça.** O dono escolheu, entre duas propostas, a barra de agentes ao lado, como no computador. A lista, os favoritos e a
+  busca moram no core (`modelPicker.ts`); o rodapé é de quem abre: raciocínio na aberta, e mais velocidade, padrão e "Mais opções"
+  na nova.
+- **Outro agente na conversa aberta.** O toque só marca; quem leva é o botão do pé, para a conta com menos uso entre as que têm o
+  modelo, e o servidor espera o turno acabar. A escolha manual da conta continua em "Trocar a conta", na aba Sessão.
+- **Favoritos.** A chave guardada é a de antes, `models.favorites.opencode`, para não perder os já marcados; os dos outros agentes
+  entram nela com o agente na frente.
+- **No aceite de par** a tela já é uma folha, então o mesmo conteúdo abre preso à pílula.
+- **Conta que não recebe.** Fica de fora a cheia, a que falhou na leitura e a adicional do Antigravity, que a troca recusa. No Kimi, a
+  conta é o provedor do `config.toml`, e não o começo do alias: `/api/agent-models` mandava o segundo, e a troca não achava a conta.
+- **OpenCode na barra.** Só aparece quando `/api/agent-models` diz que a máquina o tem, e recebe a conversa por `opencode:default`.
+  Essa rota é a mesma do `@` e lê o catálogo dele ao abrir o seletor, porque a busca e os favoritos juntam todos os agentes; no
+  computador a leitura espera a aba do OpenCode.
+- **O pé da conversa nova é curto.** A primeira versão publicada fugiu da proposta aprovada: provedor do Claude e motivo de cada agente
+  ausente em cima da lista, raciocínio em duas linhas, duas caixas de padrão e "Mais opções" em linha própria. Sobravam menos de duas
+  linhas de modelo. Provedores do Claude têm aba própria; o motivo só aparece na aba do agente ausente; "Em todas as minhas máquinas"
+  fica em "Mais opções", mas a falha dela aparece no pé.
+- **Raciocínio é uma barra com paradas** (`ui/StopSlider.tsx`), a mesma na conversa nova e na aberta. Os pontos dizem onde ela para, o
+  cérebro da bolinha enche com o nível e cada nível tem a sua comemoração, da menor à maior; a força sai da posição, então o último
+  nível é sempre o mais forte, com três ou com seis. A escolha só sobe ao soltar, e a bolinha volta se a gravação falhar. Só o arraste de
+  lado é da barra: rolar a tela por cima dela não troca nada. Na conversa nova a primeira parada é "Padrão"; no Codex e no OpenCode ela
+  mostra os níveis do modelo padrão, e escolher um fixa esse modelo. Os níveis são os do modelo, nunca palpite pelo nome: o servidor repassa
+  os `supportedEffortLevels` do CLI do Claude como `efforts` (o Haiku 5.5 tem os cinco e o Opus 4.6 não tem `xhigh`), e o palpite só vale em
+  servidor antigo. `ultracode` é do `/effort` do terminal. Na aba de outro agente a barra só aparece depois de escolher um modelo dele. A folha nativa fica fora da raiz de gestos do app: a barra traz a própria `GestureHandlerRootView`.
+- **Permissão fora de "Mais opções".** Na conversa nova é um bloco no pé, que abre uma página da mesma folha com o que cada modo faz;
+  na aberta os modos ficam direto na aba Sessão. A velocidade foi para "Mais opções" na conversa nova. As frases são só dos modos do Claude: em outro agente o mesmo nome pode agir diferente.
+- **Uso.** O contexto vem primeiro, com o que ele quer dizer, e os números raros ficam atrás de "Ver tudo". O limite de compactação usa
+  ali uma barra de seis paradas; a de passo fino continua nos ajustes do servidor e no aviso de conversa compactada.
+- **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
+- **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto, o TalkBack e o arraste da barra dentro do pé que rola.
+
+## Modelos do OpenCode por família (25/12/2026)
+
+- **Caso.** Com chave de vários provedores a lista passa de 250 linhas, em blocos por provedor, e o mesmo modelo aparece em três ou
+  quatro. Numa máquina real, 259 linhas eram 173 modelos.
+- **Uma linha por modelo.** O servidor manda em cada um o `offer` (`ModelOffer`): a chave que junta o mesmo modelo, a família, o
+  lançamento e o preço. Quem o oferece vem em "Usar por", na ordem grátis, plano Go e menor preço; o provedor em uso continua marcado.
+- **Ordem.** Favoritos, os três últimos usados e as famílias, fechadas, com três nomes de amostra. Aberta, a família mostra os seis
+  mais novos e o resto atrás de "Mostrar mais". Família de um modelo só vai para "Outros"; até doze modelos a lista é corrida.
+- **Filtros.** Todos, Grátis, Go, OpenCode e um por provedor conectado, com a contagem. O grátis do OpenCode sai do filtro OpenCode,
+  porque tem o próprio. O filtro fica guardado por aparelho; o de um provedor que saiu volta a "Todos". A busca obedece a ele e, sem
+  resultado, oferece procurar em todos, contando também os outros agentes. Na busca que junta agentes, o da conversa vem antes, para
+  o Enter não levá-la embora, e a linha diz o provedor.
+- **O provedor da pessoa vence o preferido.** Buscar pelo nome dele, a estrela e o recente usam o provedor pedido, marcado ou usado.
+- **Preço zerado fora do provedor `opencode` não é grátis:** num login por assinatura ele vem zerado, então a linha fica sem rótulo,
+  mas vem antes do que é cobrado por uso.
+- **Onde moram as regras.** `packages/core/src/openCodeOffers.ts` e `desktop-native/src/app/controls/offers.rs`, com os mesmos casos de
+  teste. Valem na conversa aberta e na nova, nos dois apps, e no celular também no formulário de Nova sessão.
+- **Servidor antigo** não manda o `offer`, e a lista por provedor continua.
+- **Sem prova ainda.** Em aparelho: a altura do pé com "Usar por" e o raciocínio juntos.
+
+## Cache do Metro na OTA (25/12/2026)
+
+Cada OTA transformava de novo os cerca de 5.400 módulos de cada sistema: no run 51697170209 e no 51699404707, quase
+todo o tempo do job (864 s de 913 s no segundo) era o empacotamento. O Metro já guarda cada módulo pronto em
+`/tmp/metro-cache`, com o conteúdo do arquivo na chave, e o runner começava sempre vazio.
+
+Guardar a pasta não bastava: com `--environment`, o `eas update` empacota sempre com `--clear`, e o Metro começa apagando o
+cache ("Bundler cache is empty" no log da OTA). Ele faz isso porque o valor das `EXPO_PUBLIC_*` fica gravado nos módulos. O
+workflow empacota num passo próprio, com o mesmo ambiente e os mesmos argumentos (`eas env:exec` e `expo export`), põe essas
+variáveis na chave do cache e publica com `--skip-bundler`.
+
+Medido no run 51739436440, com os passos do workflow menos a publicação: 968 s sem cache, 170 s com ele e 171 s com um
+arquivo do core mudado. O cache tem 280 MB, 83 MB compactado. O pacote sem cache saiu com o mesmo sha256 do `expo export`
+direto (run 51718679618). Com cache, um sistema por vez, o resultado é byte a byte o mesmo. Com os dois juntos o sha256 pode
+variar, com ou sem cache: eles dividem a numeração dos módulos, e ela segue a ordem em que terminam; o conteúdo e as
+dependências dos 5.312 módulos do iOS e dos 5.401 do Android saíram iguais.
+
+A chave do Actions leva o que o Metro não vê: lock, `app.json`, configuração do Babel e do Metro e as `EXPO_PUBLIC_*`. O
+`restore-keys` exige o mesmo hash: cache de outra versão dos plugins daria módulo velho. A semana no fim da chave regrava o
+cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam refeitos em toda OTA.
+
+## Mensagens que sumiam ao abrir a conversa no celular (26/12/2026)
+
+- **Caso.** A abertura lê os 400 últimos eventos e só depois conecta. A conexão sem cursor recebe as 200 últimas linhas; se o agente
+  gravou mais do que isso entre uma coisa e outra, o meio não vinha por nenhum dos dois, e a conversa ficava com o buraco até ser
+  reaberta. Medido em Node com o `chat.ts` de antes, em conversas sintéticas do tamanho p50 e p90 das reais: 300 linhas no
+  intervalo deixavam um buraco de 25 e 42 eventos; 2.000 linhas, de 441 e 756.
+- **Conserto.** A conexão pede `settled=1` e o servidor avisa o fim do reenvio com `caught_up`. Primeiro evento do reenvio já na
+  tela prova que não falta nada. Sem a prova, a cauda é relida e entra no lugar certo. A dívida sobrevive à queda da conexão, e a
+  releitura que falha se repete com espera de 3 s que dobra até 30 s.
+- **Ids que não provam.** `held:`, `delivery:` e `repl-eval:` o transcript repete em linhas novas (`is_dedup_id` do servidor); a bolha
+  da fila e a nota local não são dele. São pulados, e decide o evento seguinte.
+- **Cauda que nem chega ao que a tela tinha.** A lista é trocada pela do servidor, sem a nota local nem a bolha da fila que ele não
+  devolveu: a sobra virava o cursor da parte antiga, e o buraco ficava.
+- **Estado ao vivo.** A releitura roda com a conexão aberta: o que entra no meio não apaga a ferramenta, o raciocínio nem a prévia da
+  tela; só o que veio depois do último evento já mostrado os substitui.
+- **Custo.** A abertura comum não ganha pedido novo; só a que ficou sem prova relê a cauda. Servidor sem `settled` não manda
+  `caught_up`, e a conversa fica como era.
+- **O reenvio continua em 200 linhas.** Encurtar para 32 e guardar o ETag desde a abertura foi tentado no #1314 e fechado: no
+  Android o cache HTTP do sistema já evita baixar de novo, e o ganho medido no aparelho foi nenhum.
+
+## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
+
+- **Caso.** Na sessão da migração para o Bun, subir a conversa no celular só trazia chamadas de ferramenta. O transcript tinha
+  27.903 eventos: 37 mensagens do dono, 428 textos do agente, 1.492 raciocínios e 25.946 chamadas e resultados. Em páginas de
+  400 eventos são 70 páginas, 58 delas sem mensagem do dono e 6 sem texto nenhum.
+- **Esconder só na tela não resolve.** A página que só tem ferramentas não muda a altura da lista, e a lista não pede a
+  seguinte: a pessoa continuaria presa no topo. Por isso o resumo é do servidor, e cada página traz conversa.
+- **Cursor.** O evento `work` leva o id do primeiro item do trecho, que é um cursor válido. O resultado de ferramenta mantida que
+  cai no meio de um trecho sai depois do resumo, e a página nunca começa por resultado: o corte ali contaria o trecho duas vezes.
+  Os resultados são lidos da conversa inteira, porque o de uma chamada pode estar depois do cursor.
+- **Resumo, e não sumiço.** Esconder tudo sem deixar rastro foi recusado: a pessoa quer saber que o agente pensou, leu e editou. A
+  linha fica sempre, e esconder é opção, para todas as conversas do aparelho. Começa em mostrar.
+- **Outros estilos.** Clássico, Chips, Terminal e Claude Desktop desenham as chamadas recentes como antes; a parte antiga vem em
+  resumo em todos.
+- **Onde ficam as próprias mensagens.** Foram recusadas a pílula com texto, as setas sobre a conversa e uma faixa. As marcas na
+  margem não cobrem o texto, porque só existem durante a rolagem.
+- **Máquina com Hangar antigo** ignora o parâmetro e manda as chamadas, como antes.
+- **Pendente:** o desktop nativo passa a pedir a página resumida, com a mesma aparência de hoje.
+- **Sem prova ainda.** Em aparelho: quantas páginas a conversa do Bun pede agora, a posição ao esconder e ao mostrar, o deslizar
+  nas marcas dentro da lista e o TalkBack.
+
+## TypeScript 7 no app Expo (25/12/2026)
+
+- **Por quê.** O typecheck do app levava 43 s em média no TypeScript 6.0.3 (62 rodadas desde 07/12/2026). O 7 é o compilador nativo.
+  No mesmo dia a checagem passou para o `tsrs` (regra na divisão entre front, core e app); o 7 segue como o pacote `typescript` do
+  app, que o Expo e o editor usam.
+- **Quem usa a API JS do pacote no app.** Só dois. O `@expo/require-utils` 57.0.7, que lê o `app.config.ts`, já trata a API nova
+  (`typescript/sync`, do 7.1 em diante). O Paraglide só a usa com `emitTsDeclarations`, que fica desligado.
+- **EAS, OTA e IPA.** Instalam pelo lock da raiz, onde o `@expo/require-utils` fica ao lado do TypeScript 6: a leitura do
+  `app.config.ts` não muda ali. Com o lock de `mobile/`, ela passa pelo 7.
+- **Saíram** o `ignoreDeprecations` (nenhuma opção antiga em uso) e o `--max-old-space-size` do script, que não vale para o binário nativo.
+- **`expo.install.exclude`.** A lista de versões do SDK 57 pede `~6.0.3`.
+- **Provado com o lock de `mobile/`.** O `expo config` lê o `app.config.ts` com o 7.1.2, e a suíte do app passa. Sem prova: um build do EAS.
+
+## Push no iPhone só no build da App Store (25/12/2026)
+
+- **Caso.** O app nasceu sem push no iOS porque o IPA também é reassinado pelo SideStore com Apple ID gratuito, que não tem essa
+  capacidade. Com o app na App Store, a assinatura paga permite push, e o servidor já manda pela Expo para as duas plataformas.
+- **Variável própria, e não `EAS_BUILD_PROFILE`.** A `eas-cli` lê os entitlements na máquina de quem dispara o build, com o `env` do
+  perfil, para ligar a capacidade no App ID e gerar o perfil de provisionamento. A variável do worker não existe nessa hora, e a
+  capacidade sairia desligada. Conferido no código da `eas-cli` 23.2.0 e com `expo config --type introspect`: com a variável sai
+  `aps-environment`; sem ela, nada. Com `--non-interactive` a `eas-cli` não liga capacidade: no App ID ela foi ligada pelo portal. O valor `development` é o do `expo-notifications`; a assinatura de loja o troca por `production`.
+- **Quem diz se há push é a Apple.** A OTA é a mesma para a App Store e o SideStore, e o `Constants.expoConfig` vem dela, não do
+  binário. O perfil embutido (`expo-application`) também não serve: a App Store o retira, e a 0.1.1, sem push, ficaria igual à 0.1.2.
+  O registro na Apple não depende da permissão, então vem primeiro, e quem não pode receber não vê a pergunta do sistema. Outra falha
+  (rede) é reportada e tentada de novo na volta ao app. Sem alcançar a Apple o iOS não chama nem o erro, então o pedido tem prazo de
+  15 s; sem ele a rodada ficava presa e nada era tentado de novo.
+- **Som.** No Android o som é do canal; no iOS o aviso sem `sound` chega mudo. Por isso o servidor manda `sound: default` a todos.
+- **Outros perfis desligariam o push da loja.** O App ID é um só, e a `eas-cli` desliga a capacidade que não vê nos entitlements:
+  `eas build` e `eas credentials` do iOS em `preview` ou `development` levam `EXPO_NO_CAPABILITY_SYNC=1`.
+- **`native-9` mantido.** O JS novo roda no binário antigo e só mostra "indisponíveis". Subir o runtime cortaria a OTA de quem já
+  tem o app, nas duas plataformas. A versão visível foi a 0.1.2 porque a 0.1.1 já está publicada e a Apple fecha a versão aprovada.
+- **Chave APNs.** `3UAGTDY78J` ("Hangar Push"), só de produção e só para `com.hangar.mobile`, ligada ao projeto no EAS. O time já
+  tinha duas chaves de time inteiro, que outros apps da empresa podem estar usando: não revogar para abrir vaga. Chave restrita a um app não
+  aceita "Sandbox & Production": push em build de desenvolvimento pediria outra chave.
+- **Sem prova ainda.** Em aparelho: o aviso chegando pela App Store, a recusa no SideStore e o texto dela em português.
+
+## Voltar e anexo no iPhone (26/12/2026)
+
+Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de voltar pelo conteúdo) e o diário das máquinas.
+
+- **O arrasto abria a gaveta em vez de voltar.** A borda de 0–20 pt era do voltar e a faixa de 20–40 pt abria a gaveta: o mesmo
+  movimento, a milímetros de distância, fazia duas coisas. O `Pan` da gaveta também ganhava do voltar do iOS 26, que começa em
+  qualquer ponto da tela. Alargar a faixa do voltar só empurraria a gaveta para dentro do conteúdo, então ela saiu do arrasto do
+  chat; na tela inicial o arrasto e o botão continuam. Arrasto torto que a lista entende como rolagem segue a regra do iOS.
+- **O anexo caía ao sair do app.** O envio usava a sessão de rede de primeiro plano, que o iOS corta: o app saiu da frente às
+  14:06:54 e o envio falhou às 14:06:57. Agora é `sessionType: 'background'`, padrão do `expo-file-system`. A mensagem só parte
+  quando o app volta, porque quem a envia é o JS. No Android a opção não muda nada. Três consequências, tratadas no mesmo PR: arquivo
+  que não existe fecha o app nessa sessão (conferido antes); sem rede ela espera em vez de falhar, e o prazo corrido venceria na volta
+  ao app, então quem desiste são 30 s sem progresso de nenhum envio, com o app na frente; e a espera dos quadros do vídeo ganha mais
+  um minuto quando volta com o prazo vencido. Fica de fora: se o iOS encerrar o app no meio, o arquivo sobe de novo ao reabrir a conversa.
+- **As conversas abriam escondidas.** O diário registrou `chat.opened` a cada toque, com a lista parada na tela: o JS navegava e a
+  pilha nativa não. O `react-native-screens` adia a troca enquanto o UIKit diz que há transição e só tenta de novo quando ela
+  avisa que acabou ([#4503](https://github.com/software-mansion/react-native-screens/issues/4503), aberta; o trecho é igual na
+  4.31.0). O app tinha ido para o fundo cerca de 1 s depois de um voltar. O `mobile/scripts/patch-react-native-screens.cjs` confere
+  a transição a cada 100 ms enquanto há troca adiada e, parada além do prazo com o app na frente e sem dedo na tela, troca as telas
+  sem animação. A ideia é a do PR [#5532](https://github.com/software-mansion/react-native-screens/pull/5532), que ainda não entrou:
+  sai quando a versão usada trouxer a correção.
+- **`native-9` mantido no ajuste da pilha.** Ele não muda o contrato com o JS; quem tem o binário antigo segue recebendo OTA, sem ele.
+- **Sem prova ainda.** Em aparelho: os três. A transição presa não foi reproduzida; a causa vem do diário, do vídeo e do código.
+
+## Compartilhar para o Hangar (26/12/2026)
+
+- **Caso.** O dono procurou o Hangar na folha Compartilhar do iPhone e ele não estava: o app não recebia nada de outros apps, em nenhum
+  dos dois sistemas. O mock aprovado tem a tela "Enviar para", com o arquivo no alto, "Nova conversa" e as sessões, e a conversa abre com
+  o arquivo no campo.
+- **`expo-sharing`, que já estava no app.** A versão do SDK 57 traz a extensão do iOS, os filtros do Android e a leitura. Ela ainda é
+  marcada como experimental. Fica nossa só a troca do nome mostrado na folha, que saía "expo-sharing-extension"
+  (`plugins/withShareExtensionName.js`).
+- **Só no perfil da App Store.** A extensão grava num App Group e usa um segundo App ID (`com.hangar.mobile.expo-sharing-extension`). O IPA
+  do SideStore sai sem assinatura: o Hangar apareceria na folha e não receberia nada.
+- **O campo recolhe, a tela não escreve no rascunho.** A conversa pode já estar montada por baixo, com o rascunho em memória: gravar por
+  fora seria desfeito na primeira tecla. Na conversa aberta, a entrada só sai da espera depois de gravada no rascunho; na conversa nova ela
+  passa para o campo, que só vive em memória, e antes espera acabar um envio em andamento, que o limparia. A espera fica gravada no
+  aparelho: o destino pode não estar aberto.
+- **Link não é resolvido.** O `getResolvedSharedPayloadsAsync` abre a página de cada link, sem prazo próprio. No iOS o valor cru já é o
+  arquivo, então ele só é chamado no Android, onde o arquivo ainda precisa ser copiado.
+- **O Android mente em três pontos.** Arquivo `text/*` (csv, md) vem marcado como texto; a cópia que falhou vem com endereço de arquivo que não
+  existe; e o tamanho desconhecido vem zero, o que daria ao envio o prazo mínimo. A leitura confere o endereço, a existência e o tamanho no disco.
+- **Recentes do Android.** A tela recriada recebe de novo o pedido que a abriu, e "Enviar para" voltaria com um arquivo já entregue. O
+  `plugins/withShareIntents.js` descarta esse pedido antes de o `expo-sharing` ler.
+- **HEIC vira JPEG** (`expo-image-manipulator`), como a galeria do próprio app já fazia. Se a conversão falhar, vai a foto original.
+- **`native-9` mantido.** Os dois módulos nativos são carregados só quando chega um compartilhamento, o que não acontece no binário
+  antigo. Subir o runtime cortaria a OTA de quem já tem o app.
+- **Arquivo `.txt` no Android.** O `expo-sharing` só procura texto num pedido `text/plain`, e o arquivo se perdia: no emulador, a nota
+  compartilhada pelo app Arquivos dava "não deu para ler". O mesmo plugin troca o tipo do pedido quando ele traz arquivo e nenhum texto, e o
+  arquivo passa a ser lido como os outros. Com texto e arquivo juntos em `text/plain`, vale o texto;
+  texto formatado, que a biblioteca não lê, conta como nenhum.
+- **Prova.** Android, em 26/12/2026, num emulador com o app em modo de produção e um servidor de demonstração: foto pelo Google Fotos; PDF, vídeo,
+  duas fotos e `.txt` pelo app Arquivos; link e texto. Com o app fechado e aberto, na conversa que já existe e na nova, e sem repetir pelos
+  Recentes. Foto, PDF e `.txt` chegaram iguais ao servidor. No iPhone, só a compilação com a extensão: nada foi testado em aparelho.
+
+## Demonstração e instalação para quem só tem o celular (26/12/2026)
+
+- **Caso.** Quem baixava só o app criava a conta do Connect e parava. Das 6 contas criadas primeiro pelo celular, 1 ligou um
+  computador. As outras 5 confirmaram o e-mail e não voltaram depois da primeira hora. Contagem no banco do Connect em 26/12/2026, sem
+  as contas de teste; quatro das cinco são de iPhone e podem incluir revisores da Apple.
+- **Causa.** Depois do cadastro a tela dizia "Esperando liberação… toque em Liberar em qualquer aparelho", e a conta nova não tem outro
+  aparelho. Nada dizia que o Hangar roda no computador.
+- **Escolha.** A demonstração roda no próprio app, com respostas prontas: não gasta servidor nem chave de IA, e a pessoa escolhe,
+  aprova e vê o teste passar. Ficou fora um chat de IA no celular, porque não mostra o que o Hangar faz.
+- **Saiu de "Outras formas de entrar"** e fica à mostra na tela de entrada de quem não tem servidor. Chegou máquina ou convite, ela sai
+  sozinha da lista: misturada às sessões de verdade, confunde.
+- **Aviso de IA.** O envio por texto na demonstração não pede o consentimento, porque nada sai do aparelho. Ditado e anexo ainda pedem.
+- **Pergunta digitada na Ajuda.** Vai pela rota `POST /v1/help` do `hangar-connect`, com conta grátis e e-mail confirmado: o limite é por e-mail e a
+  chave do modelo nunca chega ao app. O aceite é próprio (`ai.help.consent.v1`), porque o da conversa descreve o envio ao computador da
+  pessoa. As respostas prontas seguem sem conta, sem rede e sem aceite. A política de privacidade nomeia os serviços: trocou o provedor, muda o texto no
+  mesmo trabalho.
+- **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.
+
+## Pastas de projetos têm página própria (27/12/2026)
+
+- **Caso.** As pastas que a nova conversa lista só se mudavam no fim de Configurações › Avançado, como lista de caminhos com Salvar. O dono, instalando
+  do zero, não achou: "não deveria ficar em avançado", "tinha que ficar mais fácil do usuário saber onde é".
+- **Quem varre é o servidor.** `GET /api/fs/project-folders` devolve as gravadas, com o que há dentro e se existem, e as achadas na home que ainda não
+  estão na lista. O celular não enxerga o disco da máquina, e o nativo ligado a outra também não. A varredura mora em
+  `hangar-workspace::project_folders` e é a mesma do assistente da instalação.
+- **Tirar a última grava `,`.** Vazio volta ao `CP_SCAN_ROOTS` e ao padrão, e a pasta que a pessoa tirou reapareceria.
+- **Padrão fora do Windows.** Era `~/pessoal,~/sistemas` para todo mundo, e a instalação nova mostrava duas pastas que a pessoa nunca teve. Agora só entra
+  a que existe: quem já as usa continua com elas.
+- **Adicionar.** No nativo ligado a este computador abre o seletor do sistema; ligado a outra máquina, o campo do endereço, porque o seletor mostraria
+  as pastas erradas. No celular, uma folha navega as pastas do servidor a partir da home, por `/api/fs/list`.
+- **Sem prova ainda.** As telas abertas, nos dois apps, e o Windows.
+
+## Primeira abertura: conta e pastas no assistente (27/12/2026)
+
+- **Caso.** O dono instalou o app do zero num CachyOS e gravou a tela. A primeira coisa que viu foi o login do Connect; o instalador estava atrás de
+  "Outras formas de entrar". Depois de instalar, a conta do Claude só entrava em Configurações › Contas e as pastas só em Avançado, sem nada que levasse
+  até lá: a nova conversa dizia "Nenhuma pasta configurada neste servidor" e parava ali.
+- **Escolha.** Perguntar por onde começar antes de pedir login, e pôr conta e pastas dentro do assistente, na ordem em que a pessoa precisa delas.
+- **Pastas.** A varredura é do app, na pasta pessoal deste computador: um nível, mais as pastas de projeto dentro de Documentos. Vêm marcadas as que têm
+  repositório git dentro ou nome de projeto. No macOS, Documentos, Mesa e Downloads ficam fora, porque só listar já abre um pedido de permissão. O padrão do
+  servidor mudou no mesmo dia: [Pastas de projetos têm página própria](#pastas-de-projetos-têm-página-própria-27122026).
+- **Navegador do login.** No assistente ele é escolhido sozinho quando a máquina oferece o padrão ou um só; em Contas a pergunta continua.
+- **Nome da máquina.** O nome automático era o primeiro pedaço do endereço, e `127.0.0.1` virava "127". Agora é o nome do computador no loopback e o IP
+  inteiro nos outros; "127" e "192" já gravados se consertam ao ler o arquivo.
+- **Sem prova ainda.** A tela aberta num computador de verdade, com o login de cada assistente: a compilação é do CI, e a folha da galeria não foi feita.

@@ -58,8 +58,6 @@ pub fn op(method: &Method, path: &str) -> Option<(String, Op)> {
     Some((seg.to_owned(), op))
 }
 
-pub(crate) fn matches(method: &Method, path: &str) -> bool { op(method, path).is_some() }
-
 /// O que as rotas pedem ao servidor; o teste troca tudo (inclusive o aviso no celular).
 pub trait Backend: Send + Sync {
     fn store(&self) -> Store;
@@ -180,10 +178,6 @@ fn public_loop(mut d: Option<Loop>) -> Option<Loop> {
 fn loop_reply(d: Option<Loop>) -> Reply { (StatusCode::OK, json!({"loop": public_loop(d)})) }
 
 /// Uma rota já autorizada e com a trava de transferência (menos o `GET`).
-pub async fn handle(b: &dyn Backend, name: &str, op: Op, body: &[u8]) -> Reply {
-    handle_request(b, name, op, body, None).await
-}
-
 async fn handle_request(b: &dyn Backend, name: &str, op: Op, body: &[u8], owner: Option<&AppState>) -> Reply {
     match op {
         Op::Get => get(b, name).await,
@@ -326,12 +320,8 @@ pub fn suggest_checks(cwd: &std::path::Path) -> Vec<String> {
     let package = cwd.join("package.json");
     if package.is_file() {
         let Ok(Ok(v)) = std::fs::read(&package).map(|raw| serde_json::from_slice::<Value>(&raw)) else { return out };
-        match v.get("scripts") {
-            Some(Value::Object(scripts)) => out.extend(["check", "test", "lint"].iter().filter(|s| scripts.contains_key(**s)).map(|s| format!("npm run {s}"))),
-            // `in` do Python numa lista procura o item.
-            Some(Value::Array(items)) => out.extend(["check", "test", "lint"].iter().filter(|s| items.iter().any(|i| i == **s)).map(|s| format!("npm run {s}"))),
-            Some(Value::String(text)) => out.extend(["check", "test", "lint"].iter().filter(|s| text.contains(**s)).map(|s| format!("npm run {s}"))),
-            _ => {}
+        if let Some(Value::Object(scripts)) = v.get("scripts") {
+            out.extend(["check", "test", "lint"].iter().filter(|s| scripts.contains_key(**s)).map(|s| format!("npm run {s}")));
         }
     }
     if cwd.join("pyproject.toml").is_file() || cwd.join("pytest.ini").is_file() { out.push("uv run pytest -x -q".into()); }

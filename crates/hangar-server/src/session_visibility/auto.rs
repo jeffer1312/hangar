@@ -2,64 +2,24 @@
 //! e nunca fecha nem interrompe nada, só tira a linha da lista principal.
 use std::io;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 
+use super::config::{AutoHide, Sleep, in_range, load, path, save};
 use super::{blocking, home, refuse};
 use crate::routes::{AppState, cors, gate};
 use crate::session_write::json_response;
-
-/// A rota aceita de 1 min (verificação manual) a 7 dias; a tela só oferece horas inteiras.
-const MAX_MINUTES: u32 = 7 * 24 * 60;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutoHide { pub enabled: bool, pub after_minutes: u32, #[serde(default)] pub sleep: Sleep }
-
-impl Default for AutoHide {
-    fn default() -> Self { Self { enabled: false, after_minutes: 180, sleep: Sleep::default() } }
-}
-
-/// Prazo para fechar o processo da sessão oculta e parada; ela acorda na próxima mensagem.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sleep { pub enabled: bool, pub after_minutes: u32 }
-
-impl Default for Sleep {
-    fn default() -> Self { Self { enabled: false, after_minutes: 1440 } }
-}
 
 /// Corpo do `PUT`: sem `sleep` o gravado fica (clientes antigos não o conhecem).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Put { enabled: bool, after_minutes: u32, sleep: Option<Sleep> }
-
-fn path(home: &Path) -> PathBuf { home.join(".hangar").join("session-auto-hide.json") }
-
-/// Ausente = o padrão; ilegível é erro, para um "desligado" nunca aparecer no lugar do que foi gravado.
-pub fn load(home: &Path) -> io::Result<AutoHide> {
-    let file = path(home);
-    // Lido a cada rodada da lista e quase sempre ausente: a espera do Windows fica para o arquivo que existe.
-    if !file.exists() { return Ok(AutoHide::default()); }
-    match crate::runtime::queue::read_replaced(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(AutoHide::default()),
-        Err(error) => Err(error),
-    }
-}
-
-pub fn save(home: &Path, value: &AutoHide) -> io::Result<()> {
-    let file = path(home);
-    std::fs::create_dir_all(file.parent().ok_or_else(|| io::Error::other("pasta ausente"))?)?;
-    crate::runtime::queue::atomic_write(&file, &serde_json::to_vec(value)?)
-}
 
 /// `GET`/`PUT /api/session-auto-hide`.
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -89,15 +49,15 @@ async fn serve(st: &AppState, req: Request) -> Response {
             Err(error) => store_failed(st, &error),
         };
     }
-    let in_range = |minutes: u32| (1..=MAX_MINUTES).contains(&minutes);
     let parsed = to_bytes(req.into_body(), 4096).await.ok()
         .and_then(|raw| serde_json::from_slice::<Put>(&raw).ok())
         .filter(|put| in_range(put.after_minutes) && put.sleep.is_none_or(|s| in_range(s.after_minutes)));
     let Some(put) = parsed else {
         return refuse(StatusCode::UNPROCESSABLE_ENTITY, "session_auto_hide_invalid", "prazo fora de 1 minuto a 7 dias, ou campo desconhecido");
     };
-    // Ler e gravar no mesmo trabalho bloqueante: o merge não vê o arquivo de antes de outro PUT.
+    // Ler e gravar sob a trava: o merge não vê o arquivo de antes de outra gravação.
     let saved = blocking(move || {
+        let _lock = hangar_runtime::session_defaults::store::lock(&path(&home))?;
         let sleep = match put.sleep { Some(sleep) => sleep, None => load(&home)?.sleep };
         let value = AutoHide { enabled: put.enabled, after_minutes: put.after_minutes, sleep };
         save(&home, &value).map(|()| value)
@@ -113,6 +73,7 @@ async fn serve(st: &AppState, req: Request) -> Response {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::super::config::MAX_MINUTES;
     use super::super::fixture::{call, state};
     use super::*;
 

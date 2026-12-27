@@ -61,7 +61,6 @@ pub(super) struct Listing {
     pub(super) capped: bool,
     pub(super) next: Option<u64>,
     pub(super) paused: Option<bool>,
-    pub(super) loading: bool,
     pub(super) more: bool,
     pub(super) loaded: bool,
     pub(super) error: Option<String>,
@@ -481,14 +480,14 @@ impl Hangar {
         let offset = if more { match ex.list.next { Some(next) => next, None => return } } else { 0 };
         ex.list.seq += 1;
         let seq = ex.list.seq;
-        if more { ex.list.more = true; } else { (ex.list.loading, ex.list.error) = (true, None); }
+        if more { ex.list.more = true; } else { ex.list.error = None; }
         let mut body = json!({"action": "list", "sort": ex.sort.wire(), "query": ex.query, "offset": offset, "limit": PAGE});
         if let Some(kind) = ex.kind { body["kind"] = json!(kind); }
         cx.notify();
         self.memory_place_post(body, cx, move |this, result, cx| {
             let ex = &mut this.settings_ui.memory_page.explorer;
             if ex.list.seq != seq { return; }
-            (ex.list.loading, ex.list.more) = (false, false);
+            ex.list.more = false;
             match result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<PlaceList>(v).map_err(|_| tr("invalid_response"))) {
                 Ok(page) => {
                     ex.list_page(page, more);

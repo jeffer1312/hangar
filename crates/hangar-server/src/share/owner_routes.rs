@@ -124,13 +124,6 @@ pub async fn sync_tunnel(share: &ShareState) {
     }
 }
 
-pub async fn sweep_once(share: &ShareState) {
-    if let Err(e) = life::sweep(&share.store, &share.lives).await {
-        tracing::warn!(%e, "[share] varredura de convites falhou");
-    }
-    sync_tunnel(share).await;
-}
-
 /// Varredura completa no servidor: revoga convites mortos/renascidos, desvincula e poda pares
 /// externos cuja raiz já foi revogada (mantendo coerência com os sidecars de grupo) e sincroniza o
 /// túnel.

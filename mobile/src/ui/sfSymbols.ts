@@ -6,12 +6,14 @@ import type { IconName } from './Icon';
 // do expo-symbols): nome que o aparelho não tem desenha vazio, sem cair no Lucide.
 export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Activity: 'waveform.path.ecg',
+  AppWindow: 'macwindow',
   ArrowDown: 'arrow.down',
   ArrowLeft: 'arrow.left',
   ArrowLeftRight: 'arrow.left.arrow.right',
   ArrowRight: 'arrow.right',
   ArrowRightToLine: 'arrow.right.to.line',
   ArrowUp: 'arrow.up',
+  ArrowUpDown: 'arrow.up.arrow.down',
   AtSign: 'at',
   AudioLines: 'waveform',
   BadgeCheck: 'checkmark.seal',
@@ -91,6 +93,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   House: 'house',
   IdCard: 'person.text.rectangle',
   Image: 'photo',
+  Images: 'photo.on.rectangle',
   Info: 'info.circle',
   Key: 'key',
   KeyRound: 'key',
@@ -121,6 +124,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   MicOff: 'mic.slash',
   Minimize2: 'arrow.down.right.and.arrow.up.left',
   Monitor: 'desktopcomputer',
+  MousePointerClick: 'cursorarrow.click',
   MemoryStick: 'memorychip',
   Moon: 'moon',
   Network: 'network',
@@ -166,6 +170,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Star: 'star',
   Tag: 'tag',
   Terminal: 'terminal',
+  TextCursorInput: 'character.cursor.ibeam',
   Ticket: 'ticket',
   Trash2: 'trash',
   TrendingDown: 'chart.line.downtrend.xyaxis',
@@ -186,6 +191,9 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Zap: 'bolt',
 };
 
-export function sfSymbol(name: IconName, os: string): SFSymbol | undefined {
-  return os === 'ios' ? SF_SYMBOLS[name] : undefined;
+/** A versão cheia de cada símbolo; sem ela aqui, o ícone cheio fica no Lucide. */
+const SF_FILLED: Partial<Record<IconName, SFSymbol>> = { Star: 'star.fill', MessageCircle: 'bubble.left.fill' };
+
+export function sfSymbol(name: IconName, os: string, filled = false): SFSymbol | undefined {
+  return os === 'ios' ? (filled ? SF_FILLED : SF_SYMBOLS)[name] : undefined;
 }

@@ -95,6 +95,7 @@ impl Hangar {
 
     /// O conteúdo do cartão de conexão enquanto há entrada; `None` mostra o cartão de endereço + token de sempre.
     pub(in crate::app) fn render_entry(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.welcome_door == Some(super::Door::Address) { return None; }
         let entry = self.entry.as_ref()?;
         let title = |text: String| div().text_base().font_weight(FontWeight::SEMIBOLD).child(text);
         let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);

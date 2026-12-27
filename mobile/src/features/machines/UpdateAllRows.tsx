@@ -5,7 +5,7 @@ import { useSettingsColors } from '../config/colors';
 import { Icon } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export type RowTone = 'busy' | 'waiting' | 'ok' | 'warn' | 'error';
+export type RowTone = 'busy' | 'ok' | 'warn' | 'error';
 
 export function checkText(check: UpdateAllCheck): string {
   switch (check.status) {
@@ -42,7 +42,6 @@ export function UpdateRow({ label, text, tone, detail }: { label: string; text: 
     <View style={styles.icon}>
       {tone === 'busy' ? <ActivityIndicator size="small" color={c.muted} />
         : tone === 'ok' ? <Icon name="CircleCheck" size={18} color={theme.tokens.status.success} />
-        : tone === 'waiting' ? <Icon name="Circle" size={18} color={c.faint} />
         : <Icon name={tone === 'error' ? 'CircleAlert' : 'TriangleAlert'} size={18} color={color} />}
     </View>
     <View style={styles.text}>

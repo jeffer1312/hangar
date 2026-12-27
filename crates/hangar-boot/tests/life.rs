@@ -46,6 +46,19 @@ fn b24_life_without_clean_stop_counts_on_the_next_boot() {
     assert_eq!(life(dir.path())["running"], false);
 }
 
+/// O lançador do Windows lê o arquivo com o servidor de pé: leitor aberto não impede a marca.
+#[test]
+fn b24_an_open_reader_does_not_block_the_running_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    boot(dir.path(), 1, T);
+    begin(dir.path(), T, dead).unwrap();
+    let reader = std::fs::File::open(dir.path().join(FILE)).unwrap();
+    assert_eq!(mark_running(dir.path(), 2, Some(2.0), None, T, dead).unwrap(), Mark::Marked);
+    drop(reader);
+    assert_eq!(life(dir.path())["pid"], 2);
+    assert_eq!(unclean_exits(dir.path()).unwrap(), 1);
+}
+
 #[test]
 fn b24_a_boot_that_never_got_ready_is_not_a_fall() {
     // Porta tomada, identidade indisponível: a vida sai antes de se marcar de pé, e o systemd tenta de novo.

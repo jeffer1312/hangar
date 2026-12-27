@@ -182,13 +182,6 @@ export function visualPath(url: string): string {
   return match[2] || '/';
 }
 
-/** Endereço sem o esquema ("localhost:5173/pedidos"). */
-export function visualAddress(url: string): string {
-  const match = URL_PARTS.exec(url);
-  if (!match) return url;
-  return `${match[1]}${match[2] === '/' ? '' : match[2]}`;
-}
-
 /** Pares de um turno; `turn` é o índice em `starts`, -1 = antes do primeiro turno conhecido. */
 export interface VisualTurnGroup { turn: number; pairs: VisualPair[] }
 

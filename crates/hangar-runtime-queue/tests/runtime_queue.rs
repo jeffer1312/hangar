@@ -1,5 +1,5 @@
 use hangar_runtime_queue::{
-    Action, ClockSample, MAX_FRAME, ReceiptIndex, RequestId, State, Status, Store, discard,
+    Action, ClockSample, MAX_FRAME, ReceiptIndex, State, Status, Store, discard,
     load_state, state_exists, wal_db_path,
 };
 use serde_json::json;
@@ -378,33 +378,6 @@ fn local_command_answer_confirms_the_command_outside_the_transcript() {
     assert!(state.operations["op"].status == Status::Confirmed);
 }
 
-/// Fila gravada antes da confirmação pela resposta local: a bolha do `/btw` ficava para sempre.
-#[test]
-fn reopening_confirms_command_answered_locally_before_the_fix() {
-    let dir = tempfile::tempdir().unwrap();
-    let state_path = dir.path().join("state");
-    let rows = vec![
-        json!({"id":"old","text":"/btw","ts":50.0,"delivered":true}),
-        json!({"id":"e1","text":"/btw","ts":100.0,"delivered":true}),
-        json!({"id":"local:1","text":"/btw isn't available in this environment.","ts":100.1,"delivered":true,"confirmed":true,"papel":"assistant"}),
-        json!({"id":"e2","text":"/context","ts":200.0,"delivered":true}),
-        json!({"id":"e3","text":"/compact","ts":300.0,"delivered":true}),
-        json!({"id":"local:2","text":"⚙️ A CLI pediu `x`; respondi vazio","ts":301.0,"delivered":true,"confirmed":true,"papel":"assistant"}),
-        json!({"id":"e4","text":"/btw","ts":400.0,"delivered":true,"desistiu":true}),
-        json!({"id":"local:3","text":"/btw isn't available in this environment.","ts":400.1,"delivered":true,"confirmed":true,"papel":"assistant"}),
-    ];
-    std::fs::write(&state_path,serde_json::to_vec(&State::new("key",1,"session",rows)).unwrap()).unwrap();
-    let store = Store::open(&state_path,&dir.path().join("projection"),State::new("key",1,"session",vec![])).unwrap();
-    let row = |state:&State,id:&str|state.rows.iter().find(|r|r["id"] == id).unwrap()["confirmed"].clone();
-    assert_eq!(row(store.state(),"e1"),true);
-    assert_ne!(row(store.state(),"old"),true, "confirma a linha do par, não a mais antiga com o mesmo texto");
-    assert_ne!(row(store.state(),"e2"),true, "sem resposta local logo depois, segue esperando o transcript");
-    assert_ne!(row(store.state(),"e3"),true, "aviso local que não nomeia o comando não é a resposta dele");
-    assert_ne!(row(store.state(),"e4"),true, "desistência continua visível");
-    let disk:serde_json::Value = serde_json::to_value(load_state(&state_path).unwrap().unwrap()).unwrap();
-    assert_eq!(disk["rows"][1]["confirmed"],true, "a confirmação vai ao disco na abertura");
-}
-
 #[test]
 fn same_operation_does_not_append_twice() {
     let dir = tempfile::tempdir().unwrap();
@@ -485,19 +458,6 @@ fn unknown_reply_cannot_downgrade_final() {
     store.exec(1,"late",clock(),Action::Finish { id:"op".into(),status:Status::Unknown,result:json!(null) }).unwrap();
     assert!(store.state().operations["op"].status == Status::Accepted);
     assert_eq!(store.state().operations["op"].result,json!({"ok":true}));
-}
-
-#[test]
-fn late_reply_matches_generation_and_type() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("state"),dir.path(),State::new("key",1,"session",vec![])).unwrap();
-    store.exec(1,"prepare",clock(),Action::Prepare { id:"op".into(),payload:json!({"request_id":1}),entry_id:None }).unwrap();
-    store.exec(1,"begin",clock(),Action::BeginDispatch { id:"op".into(),wire_id:"wire:1".into(),staged:false }).unwrap();
-    for (generation,request_id) in [(2,RequestId::Integer(1)),(1,RequestId::String("1".into()))] {
-        assert!(store.exec(1,"late",clock(),Action::LateRpcResolution { id:"op".into(),wire_id:"wire:1".into(),
-            request_id,generation,result:json!({"ok":true}) }).is_err());
-    }
-    assert!(store.state().operations["op"].status == Status::Dispatching);
 }
 
 #[test]

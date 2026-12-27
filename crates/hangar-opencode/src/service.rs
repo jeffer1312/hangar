@@ -102,7 +102,7 @@ async fn running(launch: &Launch) -> Result<Option<Client>, Failure> {
     let refused = |detail: String| Failure::new("opencode_service_refused", detail);
     let Some(found) = descriptor(launch)? else { return Ok(None) };
     if !belongs(found.pid, &launch.home)? { return Ok(None); }
-    let client = Client::new(&found.url, &found.password).map_err(refused)?;
+    let client = Client::new(&found.url, &found.password).map_err(refused)?.of(found.pid);
     let info = match client.call_within(Duration::from_secs(5), "GET", "/api/info", None).await {
         Ok(info) => info,
         Err(CallError::NotSent(_)) => return Ok(None),

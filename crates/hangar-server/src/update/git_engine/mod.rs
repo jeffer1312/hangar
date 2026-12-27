@@ -31,6 +31,8 @@ pub struct Service {
     pub environment: BTreeMap<String, String>,
     pub writing: bool,
     ordered_keys: Vec<String>,
+    /// O teste o encurta para ver o prazo estourar.
+    windows_restart_seconds: u64,
     settings: Result<std::sync::Arc<crate::machine_peers::dotenv::SettingsSnapshot>,String>,
 }
 impl Service {
@@ -45,6 +47,7 @@ impl Service {
         let settings=crate::machine_peers::dotenv::SettingsSnapshot::capture(&home,Some(&root.join("backend")),captured).map(std::sync::Arc::new);
         Self {
             ordered_keys,
+            windows_restart_seconds: system::WINDOWS_RESTART_SECONDS,
             settings,
             home,
             root,
@@ -123,7 +126,7 @@ impl Service {
         )
     }
     pub fn preflight(&self) -> Result<Value, String> {
-        let missing = ["git", "node", "npm"]
+        let missing = ["git"]
             .into_iter()
             .filter(|name| self.binary(name).is_none())
             .map(str::to_owned)
@@ -464,7 +467,6 @@ impl Service {
                 };
                 state.warn(&format!("app nativo nao atualizou: {why}"));
             }
-            let _ = std::fs::remove_dir_all(self.root.join("frontend/.dist-velho"));
             state.write(json!({"fase":"pronto","ok":true,"texto":"Atualizado"}));
         } else {
             state.write(json!({"fase":"pronto","ok":false,"voltou":false,"no_ar":true,"pid":owner,"erro":"a atualizacao foi interrompida — o processo que a executava nao existe mais"}));

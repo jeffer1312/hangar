@@ -350,6 +350,7 @@ impl Receiver for ServerReceiver {
         if cloned.leftover.is_some() {
             self.0.diag.report("rust.machine_move_clone_leftover", "", "placement_clone_tmp_left", "pasta temporária do clone ficou no disco");
         }
+        if cloned.result.is_ok() { hangar_workspace::worktrees::discovery_changed(); }
         cloned.result.map_err(|r| OpenError::new(r.status, r.code, r.msg).with_params(r.params))
     }
 
@@ -364,7 +365,7 @@ impl Receiver for ServerReceiver {
     fn forget_session(&self, name: &str, key: &str) -> Result<(), OpenError> {
         let home = home_of(&self.0);
         crate::session_open::restore::forget(&home, name);
-        crate::session_open::record::remove(&home, key).map_err(|_| OpenError::new(500, "machine_move_spec_left", "o spec da sessão ficou"))
+        crate::session_open::remove_record(&home, key).map_err(|_| OpenError::new(500, "machine_move_spec_left", "o spec da sessão ficou"))
     }
 
     fn new_conversation_id(&self) -> String { crate::session_open::open::uuid4(&hangar_core::ids::random_hex(16)) }

@@ -31,6 +31,13 @@ describe('aparencia', () => {
     expect(useAparencia.getState().answerButtons).toBe('prominent');
   });
 
+  it('as ferramentas começam à mostra e a escolha de esconder fica gravada', () => {
+    expect(useAparencia.getState().hideTools).toBe(false);
+    useAparencia.getState().setHideTools(true);
+    _reloadAparenciaForTests();
+    expect(useAparencia.getState().hideTools).toBe(true);
+  });
+
   it('restaura a opção Terminal gravada nas chamadas de ferramenta', () => {
     useAparencia.getState().setFerramentas('terminal');
     expect(mem.get('aparencia.ferramentas')).toBe('terminal');

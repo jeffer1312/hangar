@@ -4,5 +4,5 @@ pub use hangar_peer_store::client::{
     PeerCfg, PeerClient, PeerError, Route, TOO_LARGE,
 };
 pub(crate) use hangar_peer_store::client::{
-    MAX_BODY, chain, client, json_body, request, transport,
+    chain, client, request, transport,
 };

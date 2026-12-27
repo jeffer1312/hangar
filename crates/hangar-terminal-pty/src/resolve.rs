@@ -10,6 +10,10 @@ pub struct MuxDown;
 
 pub(crate) async fn tmux(cfg: &TermConfig, args: &[&str]) -> Result<Output, MuxDown> {
     let mut command = hangar_core::terminal_process::child_command(&cfg.program);
+    // Sem idioma UTF-8 no ambiente, o tmux troca a tabulação das respostas por `_`, e nenhuma coluna é lida.
+    if cfg!(unix) {
+        command.arg("-u");
+    }
     if let Some(socket) = &cfg.socket {
         command.arg("-S").arg(socket);
     }

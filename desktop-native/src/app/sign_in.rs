@@ -113,9 +113,15 @@ fn write_saved(generation: u64, saved: &Saved) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-fn device_name() -> String { format!("Hangar desktop {}", super::invite::device_label()) }
+pub(super) fn device_name() -> String { format!("Hangar desktop {}", super::invite::device_label()) }
 
 type Client = Arc<ConnectClient<ReqwestTransport>>;
+
+/// A credencial com o identificador da máquina, quando ela respondeu.
+pub(super) async fn entered(entry: MachineEntry) -> (MachineEntry, Option<String>) {
+    let machine_id = api::route::machine_id_at(&entry.base_url, &entry.token).await;
+    (entry, machine_id)
+}
 
 pub(super) fn new_client() -> Result<Client, String> {
     ReqwestTransport::new(reqwest::Client::builder()).map(|transport| Arc::new(ConnectClient::new(transport).on_warning(crate::log_line)))
@@ -668,10 +674,7 @@ impl Hangar {
                     let (pending, id) = (tx.clone(), machine.machine_id.clone());
                     let notify = id.clone();
                     let result = match client.add_machine(session, machine, name, Some(install_id.as_str()), move || { let _ = pending.try_send(Reply::Pending(notify)); }).await {
-                        Ok(entry) => {
-                            let machine_id = api::route::machine_id_at(&entry.base_url, &entry.token).await;
-                            Ok((entry, machine_id))
-                        }
+                        Ok(entry) => Ok(entered(entry).await),
                         Err(error) => Err(failure_text(&error, false)),
                     };
                     let _ = tx.send(Reply::Entered(id, result)).await;
@@ -772,9 +775,7 @@ impl Hangar {
                     Ok((entry, machine_id)) => {
                         // O token sai uma vez só: vai para a lista na hora.
                         let server_id = format!("{}{}", super::servers::new_id(), self.sign_in.added.len());
-                        let connect = machine_id.map(|id| api::route::ConnectRoute {
-                            url: entry.base_url.trim_end_matches('/').to_owned(), id, device_id: entry.device_id.clone(), token: entry.token.clone() });
-                        let server = self.merge_connected(server_entry(server_id, entry.label, entry.base_url, entry.token), connect, cx);
+                        let server = self.keep_entered(server_id, entry, machine_id, cx);
                         self.sign_in.added.push(server);
                         Row::Added
                     }
@@ -796,6 +797,13 @@ impl Hangar {
             }
         }
         cx.notify();
+    }
+
+    /// Grava na lista a máquina que acabou de dar uma credencial a este app.
+    pub(super) fn keep_entered(&mut self, server_id: String, entry: MachineEntry, machine_id: Option<String>, cx: &mut Context<Self>) -> ServerEntry {
+        let connect = machine_id.map(|id| api::route::ConnectRoute {
+            url: entry.base_url.trim_end_matches('/').to_owned(), id, device_id: entry.device_id.clone(), token: entry.token.clone() });
+        self.merge_connected(server_entry(server_id, entry.label, entry.base_url, entry.token), connect, cx)
     }
 
     fn sign_in_recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {

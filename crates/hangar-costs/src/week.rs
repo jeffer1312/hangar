@@ -185,7 +185,7 @@ mod tests {
     fn row(provider: &str, secs: i64, input: i64) -> UsageRow {
         UsageRow { ts: LocalTs(secs * 1_000_000), source: "claude".into(), provider: provider.into(), model: "?".into(),
             project: String::new(), session_id: String::new(), input, output: 2, cache_write: 3, cache_read: 4, subagente: false,
-            account_id: None, codex_long_context: false, cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0 }
+            account_id: None, codex_long_context: false, cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0, reported_usd: None }
     }
 
     #[test]

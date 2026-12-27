@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use crate::orchestration::{body, codec};
 
 pub(crate) const ROUTES: &[(&str, &str)] = &[
-    ("/api/fs/roots","GET"), ("/api/fs/roots","POST"), ("/api/fs/scan","GET"), ("/api/fs/mkdir","POST"),
+    ("/api/fs/roots","GET"), ("/api/fs/roots","POST"), ("/api/fs/roots","DELETE"), ("/api/fs/project-folders","GET"),
+    ("/api/fs/scan","GET"), ("/api/fs/mkdir","POST"),
     ("/api/fs/read","GET"), ("/api/fs/list","GET"), ("/api/fs/status","GET"),
     ("/api/fs/branches","GET"), ("/api/fs/git","GET"), ("/api/fs/git/fetch","POST"),
     ("/api/fs/git/pull","POST"), ("/api/fs/git/switch","POST"), ("/api/fs/git/branch","POST"),
@@ -15,12 +16,8 @@ pub(crate) const ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{name}/git/log","GET"), ("/api/sessions/{name}/git/last-message","GET"),
     ("/api/sessions/{name}/git/diff","POST"), ("/api/sessions/{name}/git/path-diff","POST"),
     ("/api/sessions/{name}/git/discard","POST"), ("/api/sessions/{name}/git/commit","POST"),
-    ("/api/sessions/{name}/git/revert","POST"), ("/api/sessions/{name}/git/cherry-pick","POST"),
-    ("/api/sessions/{name}/git/push","POST"), ("/api/sessions/{name}/git/reset","POST"),
-    ("/api/sessions/{name}/git/branch","POST"), ("/api/sessions/{name}/git/tag","POST"),
-    ("/api/sessions/{name}/git/commit/{sha}/files","GET"), ("/api/sessions/{name}/git/commit/{sha}/diff","GET"),
-    ("/api/sessions/{name}/git/commit/{sha}/diff-full","GET"), ("/api/sessions/{name}/git/commit/{sha}/diff-worktree","GET"),
-    ("/api/sessions/{name}/git/commit/{sha}/branches","GET"),
+    ("/api/sessions/{name}/git/push","POST"), ("/api/sessions/{name}/git/branch","POST"),
+    ("/api/sessions/{name}/git/commit/{sha}/diff-full","GET"),
     ("/api/sessions/{name}/files/list","GET"), ("/api/sessions/{name}/files/read","GET"),
     ("/api/sessions/{name}/files/write","POST"), ("/api/sessions/{name}/files/search","GET"),
     ("/api/sessions/{name}/files/resolver","POST"), ("/api/sessions/{name}/file","GET"),
@@ -58,10 +55,7 @@ fn schema(tail: &str) -> Option<(&'static [Field], bool)> {
         "git/diff" | "git/discard" => (&[("path",T,true)], true),
         "git/path-diff" => (&[("path",T,true),("escopo",T,false)], true),
         "git/commit" => (&[("message",M,true),("paths",L,false),("amend",B,false),("new_branch",N,false)], true),
-        "git/revert" | "git/cherry-pick" => (&[("sha",T,true)], true),
-        "git/reset" => (&[("sha",T,true),("mode",E(&["soft","mixed","hard"]),true)], true),
         "git/branch" => (&[("name",T,true),("sha",N,false),("switch_after",B,false)], true),
-        "git/tag" => (&[("name",T,true),("sha",N,false),("message",N,false)], true),
         "files/write" | "file/text" => (&[("path",T,true),("text",T,true),("digest",N,false)], true),
         "files/resolver" => (&[("caminhos",L,true)], true),
         "files/rename" => (&[("path",T,true),("name",T,true)], true),
@@ -170,8 +164,9 @@ pub(crate) fn query(tail: &str, method: &Method, raw: Option<&str>) -> Result<Ha
         "files/read" | "file" => Some("path"), "file/text" if *method == Method::GET => Some("path"),
         "files/search" => Some("q"),
         "/api/fs/read" => Some("path"),
+        "/api/fs/roots" if *method == Method::DELETE => Some("entry"),
         "/api/fs/scan" | "/api/fs/branches" | "/api/fs/git" => Some("root"),
-        t if t.starts_with("git/commit/") && t.ends_with("/diff") => Some("path"), _ => None,
+        _ => None,
     };
     if let Some(key) = required.filter(|key|!q.contains_key(*key)) { errors.push(error("missing",json!(["query",key]),&Value::Null,None)); }
     if tail == "git/log" { if let Some(raw) = q.get("n") {

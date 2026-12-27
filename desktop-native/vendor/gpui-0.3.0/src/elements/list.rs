@@ -85,6 +85,8 @@ struct ScrollAnchor {
 enum PendingScroll {
     Absolute(Pixels),
     Proportional(f32),
+    /// Distance from the scroll top to the end of the item.
+    FromEnd(Pixels),
 }
 
 enum ScrollAnchorMode {
@@ -413,6 +415,11 @@ impl ListState {
             && range.contains(&anchor.position.item_ix)
         {
             anchor.pending = match mode {
+                ScrollAnchorMode::Absolute
+                    if matches!(anchor.pending, Some(PendingScroll::FromEnd(_))) =>
+                {
+                    anchor.pending
+                }
                 ScrollAnchorMode::Absolute => {
                     Some(PendingScroll::Absolute(anchor.position.offset_in_item))
                 }
@@ -659,7 +666,36 @@ impl ListState {
             state.follow_state.stop_following();
         }
 
+        // An explicit destination is not the reading place that `scroll_to_grown_item` was holding.
+        if let Some(anchor) = state.scroll_anchor.as_mut()
+            && matches!(anchor.pending, Some(PendingScroll::FromEnd(_)))
+        {
+            anchor.pending = None;
+        }
         state.set_scroll_anchor(Some(scroll_top));
+    }
+
+    /// Scroll to the item that replaced one with the given `size`, scrolled by `offset_in_item`, and that grew from its
+    /// top: what was on screen stays there once the item is measured.
+    pub fn scroll_to_grown_item(&self, scroll_top: ListOffset, size: Size<Pixels>) {
+        self.scroll_to(scroll_top);
+        let state = &mut *self.0.borrow_mut();
+        let ix = scroll_top.item_ix;
+        let (_, _, item) = state.items.find::<Count, _>((), &Count(ix), Bias::Right);
+        let Some(item) = item else {
+            return;
+        };
+        // The old size keeps pixel scrolling inside this item until the next layout.
+        let hinted = ListItem::Unmeasured {
+            size_hint: Some(size),
+            focus_handle: item.focus_handle(),
+        };
+        state.items = replace_item_range(&state.items, ix..ix + 1, [hinted]);
+        if let Some(anchor) = state.scroll_anchor.as_mut() {
+            anchor.pending = Some(PendingScroll::FromEnd(
+                (size.height - scroll_top.offset_in_item).max(px(0.)),
+            ));
+        }
     }
 
     /// Scroll the list to the given item, such that the item is fully visible.
@@ -966,6 +1002,14 @@ impl StateInner {
                 (PendingScroll::Absolute(_), _) | (_, true) => {
                     Some(PendingScroll::Absolute(position.offset_in_item))
                 }
+                (PendingScroll::FromEnd(_), false) => {
+                    let (_, _, item) =
+                        self.items
+                            .find::<Count, _>((), &Count(position.item_ix), Bias::Right);
+                    item.and_then(|item| item.size_hint()).map(|size| {
+                        PendingScroll::FromEnd((size.height - position.offset_in_item).max(px(0.)))
+                    })
+                }
                 (PendingScroll::Proportional(_), false) => {
                     let (_, _, item) =
                         self.items
@@ -1094,6 +1138,7 @@ impl StateInner {
                     scroll_top.offset_in_item = match pending {
                         PendingScroll::Absolute(offset) => offset.min(element_size.height),
                         PendingScroll::Proportional(fraction) => element_size.height * fraction,
+                        PendingScroll::FromEnd(rest) => (element_size.height - rest).max(px(0.)),
                     };
                     anchor.position = scroll_top;
                 }

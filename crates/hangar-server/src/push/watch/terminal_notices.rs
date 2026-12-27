@@ -73,27 +73,17 @@ mod tests {
     use super::*;
     use serde_json::{json,Value};
     use std::sync::Mutex;
-    struct Fake {scenario:String,sleeps:Mutex<Vec<f64>>,captures:Mutex<usize>,questions:Mutex<usize>,notices:Mutex<Vec<Value>>}
+    struct Fake {notices:Mutex<Vec<Value>>}
     impl Sources for Fake {
-        fn question(&self,_:&SessionRow)->Option<String> {
-            *self.questions.lock().unwrap()+=1;
-            (self.scenario=="question"||self.scenario=="late_question"&&!self.sleeps.lock().unwrap().is_empty()).then(||"pergunta do sidecar".into())
-        }
-        fn pane<'a>(&'a self,_:&'a SessionRow)->BoxFuture<'a,Result<PaneAnalysis,&'static str>> {
-            Box::pin(async move {
-                *self.captures.lock().unwrap()+=1;
-                if self.scenario=="capture_error" {return Err("fixture_capture_failed");}
-                let menu=self.scenario=="menu"||self.scenario=="late_menu"&&!self.sleeps.lock().unwrap().is_empty();
-                Ok(PaneAnalysis {state:if menu{"awaiting_input"}else{"idle"}.into(),question:menu.then(||"pergunta do pane".into()),overlay:self.scenario=="overlay",..Default::default()})
-            })
-        }
-        fn sleep(&self,duration:Duration)->BoxFuture<'_,()> {Box::pin(async move {self.sleeps.lock().unwrap().push(duration.as_secs_f64());})}
+        fn question(&self,_:&SessionRow)->Option<String> {Some("pergunta do sidecar".into())}
+        fn pane<'a>(&'a self,_:&'a SessionRow)->BoxFuture<'a,Result<PaneAnalysis,&'static str>> {unreachable!()}
+        fn sleep(&self,_:Duration)->BoxFuture<'_,()> {unreachable!()}
         fn awaiting(&self,name:&str,body:Option<String>) {self.notices.lock().unwrap().push(json!([name,body]));}
     }
     #[tokio::test]
     async fn guest_push_first_question_refreshes_missing_snapshot() {
         for provider in ["pi", "omp", "kimi"] {
-            let source = Fake {scenario:"question".into(),sleeps:Mutex::default(),captures:Mutex::default(),questions:Mutex::default(),notices:Mutex::default()};
+            let source = Fake {notices:Mutex::default()};
             let calls = Mutex::new(Vec::new());
             let row = super::super::resolve_row(|fresh| {
                 calls.lock().unwrap().push(fresh);

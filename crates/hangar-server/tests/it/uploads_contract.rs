@@ -4,7 +4,7 @@
 //! e o que o Rust faz diferente são as exceções nomeadas abaixo.
 use super::fake::OWNER;
 use base64::Engine;
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, locate::{BoxFuture, InfoFailed, Locate}, routes::{AppState, router}, transcript::InternalInfo, uploads::store::{Naming, UploadStore, project_key}};
+use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, locate::{BoxFuture, InfoFailed, Locate}, routes::router, transcript::InternalInfo, uploads::store::{Naming, UploadStore, project_key}};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::{Duration, UNIX_EPOCH}};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -88,22 +88,10 @@ impl Replay {
         ] {
             sessions.0.lock().unwrap().insert(name.into(), info(&root, key, cwd));
         }
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            auth_token: OWNER.into(),
-            internal_secret: SECRET.into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), SECRET, OWNER);
         state.side.locate = sessions.clone();
         state.hangar_dir = root.join(".hangar");
-        state.accounts = AccountService::new(AccountEnvironment::from_map(
-            [
-                ("HOME".into(), home.to_string_lossy().into_owned()),
-                ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-            ]
-            .into(),
-        ));
+        state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
         // Relógio fixo e contador hexadecimal reiniciado por fixture, como o `token_hex` da captura.
         let counter = Arc::new(AtomicU64::new(0));
         state.upload_naming = Naming {

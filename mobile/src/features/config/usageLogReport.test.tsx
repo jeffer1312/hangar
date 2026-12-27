@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiagReportAllResult, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -39,19 +38,9 @@ vi.mock('../../ui/haptics', () => ({ haptic: { selection: () => {}, success: () 
 
 import UsageLogPage from '../../../app/config/usage-log';
 import { resetKept } from './keptState';
+import { mountElement, unmountAll } from '../../tests/dom';
 
-const roots = new Set<Root>();
-async function mount() {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(UsageLogPage)));
-  return container;
-}
-async function unmountAll() {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-}
+const mount = () => mountElement(createElement(UsageLogPage));
 const button = (c: HTMLElement, label: string) => [...c.querySelectorAll('button')].find((b) => b.textContent === label);
 const textarea = (c: HTMLElement) => c.querySelector<HTMLTextAreaElement>(`[aria-label="${m.native_settings_diary_report_text_label()}"]`)!;
 

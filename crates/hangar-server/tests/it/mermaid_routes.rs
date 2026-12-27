@@ -80,7 +80,7 @@ async fn cached_png_and_parse_error_are_served() {
     assert_eq!(r.bytes().await.unwrap().to_vec(), png(1000, 300));
 
     let r = post(&s, &json!({"source": "flowchat", "theme": "light", "width": 9000}).to_string(), true).await;
-    assert_eq!(r.status(), 422, "largura acima do teto vale a borda (1600)");
+    assert_eq!(r.status(), 422, "a largura do corpo não recusa o pedido");
     assert_eq!(json_of(r).await, json!({"code": "mermaid_invalido", "message": "No diagram type detected"}));
 }
 

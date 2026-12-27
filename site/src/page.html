@@ -8,11 +8,21 @@
 <link rel="canonical" href="«canonical»">
 <link rel="alternate" hreflang="pt-BR" href="https://hangar.dev.br/">
 <link rel="alternate" hreflang="en" href="https://hangar.dev.br/en/">
-<link rel="alternate" hreflang="x-default" href="https://hangar.dev.br/">
+<link rel="alternate" hreflang="x-default" href="https://hangar.dev.br/en/">
+<meta name="robots" content="max-image-preview:large">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hangar">
+<meta property="og:url" content="«canonical»">
+<meta property="og:locale" content="«og_locale»">
+<meta property="og:locale:alternate" content="«og_locale_alt»">
 <meta property="og:title" content="«title»">
 <meta property="og:description" content="«description»">
 <meta property="og:image" content="«og_image»">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="«og_image_alt»">
 <meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">«JSON_LD»</script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -68,18 +78,19 @@
 <section id="top" class="hero" data-scene="hero">
 <div class="hero-pin">
 <div class="hero-copy">
-<a class="hero-new" href="«APPSTORE_URL»"><span>«new_badge»</span>«new_iphone»<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"></path><path d="M8 7h9v9"></path></svg></a>
+<a class="hero-new" href="#download"><span>«new_badge»</span>«new_phone»<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"></path><path d="M8 7h9v9"></path></svg></a>
 <h1>«H1»</h1>
 <p class="lead">«AGENTS_LEAD» «hero_sub»</p>
 <div class="actions">
-<a class="btn" href="#download" data-cta-os data-label-linux="«cta_for» Linux" data-label-macos="«cta_for» macOS" data-label-windows="«cta_for» Windows" data-label-phone="«cta_phone»" data-label-iphone="«cta_appstore»" data-label-android="«cta_apk»" data-href-iphone="«APPSTORE_URL»" data-href-android="«APK_URL»"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg><span class="cta-text">«cta_main»</span></a>
+<a class="btn" href="#download" data-cta-os data-label-linux="«cta_for» Linux" data-label-macos="«cta_for» macOS" data-label-windows="«cta_for» Windows" data-label-phone="«cta_phone»" data-label-iphone="«cta_appstore»" data-label-android="«cta_play»" data-href-iphone="«APPSTORE_URL»" data-href-android="«PLAY_URL»"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg><span class="cta-text">«cta_main»</span></a>
 <a class="btn btn-quiet" href="«APPSTORE_URL»" data-hide-on-phone><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="«APPLE_PATH»"></path></svg>«cta_iphone»</a>
+<a class="btn btn-quiet" href="«PLAY_URL»" data-hide-on-phone><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="«ANDROID_PATH»"></path></svg>«cta_android»</a>
 </div>
 </div>
 <div class="rig-win win"><video width="1592" height="952" muted playsinline preload="metadata" poster="«POSTER_agents»" src="«VIDEO_agents»" aria-label="«ALT_agents»"></video></div>
 <div class="rig-phone phone"><div class="phone-screen"><video muted playsinline preload="metadata" poster="«POSTER_phone»" src="«VIDEO_phone»" aria-label="«ALT_phone»"></video></div></div>
 <p class="toast" aria-hidden="true"><i class="dot d-need"></i>«notif»</p>
-<i class="slot" data-slot="claude" data-r="-14"></i><i class="slot" data-slot="codex" data-r="11"></i><i class="slot" data-slot="antigravity" data-r="13"></i><i class="slot" data-slot="pi" data-r="9"></i><i class="slot" data-slot="omp" data-r="-9"></i><i class="slot" data-slot="kimi" data-r="-11"></i>
+<i class="slot" data-slot="claude" data-r="-14"></i><i class="slot" data-slot="codex" data-r="11"></i><i class="slot" data-slot="antigravity" data-r="13"></i><i class="slot" data-slot="pi" data-r="9"></i><i class="slot" data-slot="omp" data-r="-9"></i><i class="slot" data-slot="kimi" data-r="-11"></i><i class="slot" data-slot="opencode" data-r="8"></i>
 </div>
 </section>
 <div class="wrap arrive"><p>«cap_agents»</p><a href="https://github.com/jeffer1312/hangar">«badge»</a></div>
@@ -335,7 +346,7 @@
 <div class="wrap"><h2 class="mega" data-words>«close_h2»</h2>
 <div class="actions"><a class="btn" href="#download">«cta_main»</a><a class="btn btn-quiet" href="https://github.com/jeffer1312/hangar">«cta_star»</a></div></div>
 <div class="barn"><img class="barn-off" src="/assets/media/hangar-night.webp" width="1774" height="887" loading="lazy" alt="«alt_barn»"><img class="barn-on" src="/assets/media/hangar-night.webp" width="1774" height="887" loading="lazy" alt="">
-<ul class="bays"><li>«SLOT_pi»</li><li>«SLOT_claude»</li><li>«SLOT_antigravity»</li><li>«SLOT_codex»</li><li>«SLOT_kimi»</li><li>«SLOT_omp»</li></ul></div>
+<ul class="bays"><li>«SLOT_pi»</li><li>«SLOT_claude»</li><li>«SLOT_antigravity»</li><li>«SLOT_codex»</li><li>«SLOT_kimi»</li><li>«SLOT_omp»</li><li>«SLOT_opencode»</li></ul></div>
 </section>
 </main>
 
@@ -348,7 +359,7 @@
 </div>
 <div class="foot-links">
 <a href="#tutorials">«tutorials»</a>
-<a href="https://github.com/jeffer1312/hangar">GitHub</a>
+«GRATIS_LINK»<a href="https://github.com/jeffer1312/hangar">GitHub</a>
 <a href="https://github.com/jeffer1312/hangar/releases">Releases</a>
 <a href="https://github.com/jeffer1312/hangar/blob/main/docs/USAGE.md">«docs»</a>
 <a href="https://github.com/jeffer1312/hangar/blob/main/LICENSE">«license»</a>

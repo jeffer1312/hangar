@@ -23,14 +23,18 @@
     "production": {
       "channel": "preview",
       "environment": "preview",
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "HANGAR_IOS_PUSH": "1",
+        "HANGAR_IOS_SHARE": "1"
+      }
     }
   },
   "submit": {
     "production": {
       "android": {
         "serviceAccountKeyPath": "$HOME/.config/hangar/play-service-account.json",
-        "track": "alpha"
+        "track": "production"
       },
       "ios": {
         "ascAppId": "6843352272",

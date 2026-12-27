@@ -14,10 +14,7 @@ const PLAN: &str = "### Task 1: X\n\n- [x] **Step 1: A**\n- [ ] **Step 2: verifi
 async fn call(addr: SocketAddr, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
     let mut req = client().request(method.parse().unwrap(), format!("http://{addr}{path}")).bearer_auth(OWNER);
     if let Some(body) = body { req = req.header("content-type", "application/json").body(body.to_string()); }
-    let resp = req.send().await.unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(req).await
 }
 
 fn code(v: &Value) -> &str { v["detail"]["code"].as_str().unwrap_or("") }
@@ -61,7 +58,7 @@ async fn plan_detail_carries_stem_index_manual_and_markdown() {
 async fn pin_validates_the_stem_and_writes_the_pin() {
     let dir = tempfile::tempdir().unwrap();
     let srv = list_support::server(dir.path(), 1).await;
-    let plans = repo(dir.path());
+    repo(dir.path());
     std::fs::write(dir.path().join("w0/segredo.md"), "x").unwrap();
     let pin_file = dir.path().join("w0/.git/cp-plan-pin");
     let (status, body) = call(srv.addr, "POST", "/api/sessions/s0/plan-pin", Some(json!({"stem": "../../../segredo"}))).await;
@@ -84,7 +81,6 @@ async fn pin_validates_the_stem_and_writes_the_pin() {
     assert!(!pin_file.exists());
     let (status, _) = call(srv.addr, "POST", "/api/sessions/s0/plan-pin", Some(json!({"stem": "x", "outro": 1}))).await;
     assert_eq!(status, 422, "campo desconhecido, como o _StrictBody");
-    let _ = plans;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -121,11 +117,9 @@ async fn archive_moves_to_done_and_refuses_what_is_missing() {
 }
 
 /// O transcript da `s0`, trocado pelo do teste; a conta é `home/.claude`.
-fn transcript(root: &Path, lines: &[Value]) -> PathBuf {
+fn transcript(root: &Path, lines: &[Value]) {
     let proj = root.join("home/.claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(root.join("w0").to_str().unwrap()));
-    let path = proj.join("00000000-0000-0000-0000-000000000000.jsonl");
-    std::fs::write(&path, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
-    path
+    std::fs::write(proj.join("00000000-0000-0000-0000-000000000000.jsonl"), lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

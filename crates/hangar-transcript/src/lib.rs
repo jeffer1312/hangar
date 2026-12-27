@@ -12,9 +12,15 @@ pub use agents::{parse_pi_object, parse_kimi_object, PiStream};
 pub use antigravity::voice as agy_voice;
 pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, is_force_cancellation as agy_is_force_cancellation, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
+pub mod images;
+pub mod location;
+pub mod peek;
+pub mod plain;
 pub mod current_tool;
 pub mod effort;
 pub mod turn_facts;
+pub mod wire;
+pub mod work_summary;
 mod peer;
 pub mod terminal_input;
 pub mod interactions;
@@ -35,6 +41,7 @@ pub use claude::{hook_failure_reason, is_cli_note, is_command_meta, strip_meta_b
 pub use code_mode::ReplLinks;
 pub use history::{agy_seed_start, turn_seed_start};
 pub use codex::is_context_wrapper;
+pub use location::session_key;
 
 /// O histórico transferido já validou ramo e fronteira; não passa pelo filtro temporal do stream.
 pub fn parse_claude_object(object: &serde_json::Map<String, Value>) -> Vec<ChatEvent> {
@@ -129,6 +136,7 @@ pub struct LineParser {
     pi: PiStream,
     agy: AgyStream,
     repl: code_mode::ReplLinks,
+    compact: claude::CompactSize,
     coord: coord_turn::CoordTurn,
 }
 
@@ -142,7 +150,7 @@ impl LineParser {
     pub fn has_pending(&self) -> bool { self.pi.has_pending() }
     pub fn pending_offset(&self) -> Option<u64> { self.pi.pending_offset() }
     pub fn new(provider: Provider) -> Self {
-        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default(), coord: coord_turn::CoordTurn::default() }
+        Self { provider, rewrite: claude::RewriteFilter::default(), peer_resolver: peer::name_of_pid, run_dir: None, path: None, notices: None, pi: PiStream::default(), agy: AgyStream::for_transcript(None), repl: code_mode::ReplLinks::default(), compact: claude::CompactSize::default(), coord: coord_turn::CoordTurn::default() }
     }
 
     /// Com as notas dos avisos da CLI (hook que falha, nova tentativa, recusa). Só o chat as pede: quem procura
@@ -172,7 +180,7 @@ impl LineParser {
     pub fn seed(&mut self, line: &[u8], offset: u64) {
         if self.provider == Provider::Antigravity {
             self.at_line(offset);
-            if let Some(value) = line_value(line) {
+            if let Some(value) = line_value(line, false) {
                 self.agy.seed(&value);
             }
             return;
@@ -182,10 +190,11 @@ impl LineParser {
         }
         self.at_line(offset);
         let text = String::from_utf8_lossy(line);
-        if let Some(Value::Object(obj)) = pyjson::loads_lossless(py::strip(&text)) {
+        if let Some(Value::Object(obj)) = pyjson::loads_lossless(&wire::shrink_line(py::strip(&text))) {
             // O fold também precisa do começo do turno que já passou: senão a 2ª falha viraria a "primeira".
             if !self.rewrite.keep(&obj) { return; }
             if let Some(fold) = self.notices.as_mut() { fold.feed_seed(&obj); }
+            self.compact.apply(&obj, &mut []);
             // O script despachado antes de o leitor começar: o resultado dele ainda vai chegar.
             if text.contains("(dispatched #") {
                 self.repl.apply(&mut claude::parse_obj(&obj, self.peer_resolver), None, offset);
@@ -213,7 +222,8 @@ impl LineParser {
     /// Eventos de uma linha completa; `offset` é o byte onde ela começa (vira o `id:` do SSE).
     pub fn feed(&mut self, line: &[u8], offset: u64) -> Vec<ChatEvent> {
         self.at_line(offset);
-        let Some(value) = line_value(line) else { return Vec::new() };
+        // Só o chat ao vivo pede as notas: os outros leitores precisam do texto inteiro da ferramenta.
+        let Some(value) = line_value(line, self.notices.is_some()) else { return Vec::new() };
         let mut evs = match (self.provider, &value) {
             (Provider::Codex, _) => codex::parse_rollout_obj(&value),
             (Provider::Pi | Provider::Omp, _) => self.pi.feed_with_offset(&value, Some(offset)),
@@ -224,6 +234,7 @@ impl LineParser {
                 let mut evs = claude::parse_obj(obj, self.peer_resolver);
                 if let Some(fold) = self.notices.as_mut() { fold.feed(obj, &mut evs); }
                 self.repl.apply(&mut evs, self.path.as_deref(), offset);
+                self.compact.apply(obj, &mut evs);
                 evs
             }
             _ => Vec::new(),
@@ -237,13 +248,14 @@ impl LineParser {
 }
 
 /// `parse_line` (transcript.py:304): strip e json; linha em branco não conta como pulada.
-fn line_value(raw: &[u8]) -> Option<Value> {
+fn line_value(raw: &[u8], shrink: bool) -> Option<Value> {
     let text = String::from_utf8_lossy(raw);
     let t = py::strip(&text);
     if t.is_empty() {
         return None;
     }
-    match pyjson::loads_lossless(t) {
+    let t = if shrink { wire::shrink_line(t) } else { t.into() };
+    match pyjson::loads_lossless(&t) {
         Some(v @ Value::Object(_)) => Some(v),
         _ => {
             SKIPPED_LINES.fetch_add(1, Ordering::Relaxed);
@@ -258,6 +270,10 @@ pub fn event(kind: ChatKind, id: String) -> ChatEvent {
 
 /// O `scrub_surrogates` que o validador do `ChatEvent` aplica em todo campo (models.py:241).
 pub fn finish(ev: &mut ChatEvent) {
+    // Os avisos guardados que foram junto da mensagem já apareceram na conversa quando chegaram.
+    if ev.kind == ChatKind::UserMsg && let Some(text) = &mut ev.text {
+        if let std::borrow::Cow::Owned(shown) = hangar_core::handoff::strip_notices(text) { *text = shown; }
+    }
     py::scrub_str(&mut ev.id);
     for s in [&mut ev.text, &mut ev.tool_name, &mut ev.tool_use_id, &mut ev.result, &mut ev.hook_error]
         .into_iter()

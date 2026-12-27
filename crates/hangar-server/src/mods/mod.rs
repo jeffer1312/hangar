@@ -4,4 +4,5 @@ pub use hangar_mods::{click, model, screen, state, surface, tree};
 pub mod bridge;
 pub(crate) mod http;
 pub mod routes;
-pub mod terminal;
+pub use hangar_runtime::mods::terminal;
+pub use hangar_session_base::plugin_token as token;

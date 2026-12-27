@@ -55,10 +55,6 @@ export function ms(iso: string | undefined): number | null {
   return Number.isFinite(t) && t > 0 ? t : null
 }
 
-/** Volta de ms à data do gh, para remontar o run de um commit que não respondeu. */
-// `undefined`: leitura gravada pela versão que ainda não guardava as datas.
-export const iso = (t: number | null | undefined) => (t == null ? undefined : new Date(t).toISOString())
-
 /** Runs a mostrar, de listas por commit do mais novo para o mais velho (cada uma como o `gh` lista,
  *  do run mais novo): o último de cada workflow e, além dele, todo run que ainda não terminou. */
 export function runsVisiveis(porCommit: readonly (readonly RunGh[])[]): RunGh[] {

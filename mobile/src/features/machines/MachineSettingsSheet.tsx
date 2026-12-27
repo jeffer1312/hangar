@@ -14,11 +14,11 @@ import { ServerSettings } from './ServerSettings';
 import { MachineOperations } from './MachineOperations';
 import { PeerSettings } from './PeerSettings';
 import { MachineDevices } from './MachineDevices';
-import { WebUiSetting } from './WebUiSetting';
 import { AutoReportSetting } from './AutoReportSetting';
 import { TelemetrySetting } from './TelemetrySetting';
 import { DevModeSetting } from './DevModeSetting';
 import { TagEditor } from '../tags/TagEditor';
+import { MachineSync } from '../mainMachine/Differences';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export function useForgetMachine(onForgot?: () => void) {
@@ -71,7 +71,7 @@ function MaintenancePage({ server, focus }: { server: Server; focus?: 'telemetry
   const reveal = (e: LayoutChangeEvent) => !touched.current && scroll.current?.scrollTo({
     y: Math.max(0, e.nativeEvent.layout.y - (Platform.OS === 'ios' ? header : 0) - theme.base.space[2]) });
   return <MachinePage title={m.mobile_machines_maintenance()} scrollRef={scroll}>
-    <MachineOperations server={server} /><WebUiSetting server={server} /><AutoReportSetting key={`auto-report-${server.id}`} server={server} />
+    <MachineOperations server={server} /><AutoReportSetting key={`auto-report-${server.id}`} server={server} />
     {focus === 'telemetry' ? <View onLayout={reveal} onTouchStart={() => { touched.current = true; }} style={{ gap: theme.base.space[4] }}>{telemetry}</View> : telemetry}
     <DevModeSetting server={server} />
   </MachinePage>;
@@ -107,6 +107,7 @@ function MachineEditor({ server, onNavigate, onClose }: {
       <MachineField label={m.mobile_machines_label()} value={label} onChangeText={setLabel} editable={!local.busy} />
       <MachineField label={m.mobile_machines_endpoint()} value={address} onChangeText={setAddress} editable={!local.busy} keyboardType="url" stacked />
     </MachineGroup>
+    <MachineSync server={server} onNavigate={onNavigate} />
     <MachineGroup>
       <MachineRow title={m.mobile_machines_connection_title()} value={status} disabled={local.busy} onPress={() => onNavigate('connection')} />
       <MachineRow title={m.tags_machine_title()} disabled={local.busy} onPress={() => onNavigate('tag')} />

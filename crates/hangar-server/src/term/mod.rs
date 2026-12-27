@@ -67,11 +67,6 @@ impl Terms {
         Self { cfg, panels: Mutex::default(), live: Arc::default(), next_id: AtomicU64::new(1) }
     }
 
-    /// Alvos com painel aberto.
-    pub fn active(&self) -> Vec<String> {
-        self.panels.lock().unwrap().keys().cloned().collect()
-    }
-
     pub fn is_active(&self, target: &str) -> bool {
         self.panels.lock().unwrap().contains_key(target)
     }

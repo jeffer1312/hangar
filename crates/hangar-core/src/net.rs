@@ -1,11 +1,6 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use axum::body::Body;
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioTimer};
-
 /// Cliente TLS com o verificador do sistema; sem ALPN. Com `extra_root` (só teste), ela é a única raiz aceita.
 pub fn platform_tls(extra_root: Option<rustls::pki_types::CertificateDer<'static>>) -> Result<rustls::ClientConfig, rustls::Error> {
     let provider = rustls::crypto::CryptoProvider::get_default()
@@ -66,24 +61,8 @@ pub fn nodelay(tcp: &mut tokio::net::TcpStream) {
     }
 }
 
-pub type HttpClient = Client<HttpConnector, Body>;
-
 /// Tamanho máximo do quadro do runtime e do texto de um lote.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
-
-/// Abaixo dos 5 s em que o uvicorn fecha a conexão ociosa: reaproveitar uma que ele está
-/// fechando derruba o pedido no meio e vira 502 na tela.
-pub const POOL_IDLE: Duration = Duration::from_secs(3);
-
-pub fn client() -> HttpClient {
-    let mut connector = HttpConnector::new();
-    // Upload em pedaços ao Python esbarra no mesmo Nagle das respostas (ver `nodelay`).
-    connector.set_nodelay(true);
-    Client::builder(TokioExecutor::new())
-        .pool_idle_timeout(POOL_IDLE)
-        .pool_timer(TokioTimer::new())
-        .build(connector)
-}
 
 /// Código de quem recusa abrir prévia de porta que não é página (Postgres, Redis).
 pub const PORT_NOT_HTTP: &str = "port_not_http";
@@ -132,6 +111,70 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) { self.0.abort(); }
 }
 
+pub fn local_url(url: &str) -> bool {
+    reqwest::Url::parse(url.trim())
+        .is_ok_and(|url| url.host_str().is_some_and(local_host))
+}
+
+/// Endereço que só existe nesta máquina ou na rede privada dela.
+pub fn local_host(host: &str) -> bool {
+    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            let [a, b, c, d] = ip.octets();
+            if a == 192 && b == 0 && c == 0 && matches!(d, 9 | 10) {
+                return false;
+            }
+            // A definição Python inclui endereços especiais sem alcance global.
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || a == 0
+                || a >= 240
+                || (a == 192 && b == 0 && (c == 0 || c == 2))
+                || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
+                || (a == 203 && b == 0 && c == 113)
+        }
+        Ok(std::net::IpAddr::V6(ip)) => ip
+            .to_ipv4_mapped()
+            .map(|ip| local_host(&ip.to_string()))
+            .unwrap_or_else(|| {
+                let n = u128::from(ip);
+                let inside = |network: &str, prefix: u32| {
+                    let base = u128::from(network.parse::<std::net::Ipv6Addr>().unwrap());
+                    n >> (128 - prefix) == base >> (128 - prefix)
+                };
+                if [
+                    ("2001:1::1", 128),
+                    ("2001:1::2", 128),
+                    ("2001:3::", 32),
+                    ("2001:4:112::", 48),
+                    ("2001:20::", 28),
+                    ("2001:30::", 28),
+                ]
+                .iter()
+                .any(|(net, p)| inside(net, *p))
+                {
+                    return false;
+                }
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.is_unique_local()
+                    || ip.is_unicast_link_local()
+                    || [
+                        ("64:ff9b:1::", 48),
+                        ("100::", 64),
+                        ("2001::", 23),
+                        ("2001:db8::", 32),
+                        ("2002::", 16),
+                        ("3fff::", 20),
+                    ]
+                    .iter()
+                    .any(|(net, p)| inside(net, *p))
+            }),
+        Err(_) => matches!(host, "localhost" | "localhost.localdomain"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Error, ErrorKind};
@@ -148,7 +191,6 @@ mod tests {
 
     #[test]
     fn http_client_builds_with_shared_preconfigured_tls() {
-        assert_eq!(super::POOL_IDLE, std::time::Duration::from_secs(3), "conexão ociosa do pool sai em 3 s");
         let tls = super::shared_tls().expect("verificador TLS do sistema disponível");
         assert_eq!(tls.alpn_protocols, vec![b"http/1.1".to_vec()]);
         // Prova que o `reqwest::ClientBuilder::tls_backend_preconfigured` aceitou a versão do `rustls::ClientConfig`.

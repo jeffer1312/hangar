@@ -1,6 +1,7 @@
 //! Credencial de dono por aparelho: resgate do bilhete, aprovação, a recusa por padrão da entrada do
 //! Connect e o fim do acesso. Listener de verdade contra o Python falso.
 #![cfg(unix)]
+use crate::connect_peers::{sign, vector};
 use crate::connect_port::{GUEST, free_port, get, guest_server, wait_up};
 use crate::fake::{OWNER, client, config, spawn_fake, spawn_state_for};
 use crate::voice_support;
@@ -30,19 +31,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
-fn vector() -> Value {
-    serde_json::from_str(include_str!("../fixtures/connect-ticket-vector.json")).unwrap()
-}
-
 fn identity() -> ServiceIdentity {
     let key = STANDARD.decode(vector()["public_key"].as_str().unwrap()).unwrap();
     ServiceIdentity { public_key: key.try_into().unwrap(), machine_id: "pc1".into(), account: "acme".into() }
-}
-
-fn sign(text: &str) -> String {
-    let seed = vector()["seed_hex"].as_str().unwrap().to_owned();
-    let seed: Vec<u8> = (0..seed.len()).step_by(2).map(|i| u8::from_str_radix(&seed[i..i + 2], 16).unwrap()).collect();
-    STANDARD.encode(ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap().sign(text.as_bytes()))
 }
 
 fn real_now() -> u64 {
@@ -230,7 +221,7 @@ async fn redeem_refuses_bad_or_replayed_ticket() {
     let (text, signature) = ticket("pc1", "acme", "n2", "segredo");
     let later = real_now() + 121;
     let late = Store::new(e.dir.path().join("depois"), Some(identity())).with_clock(Arc::new(move || later));
-    assert!(matches!(late.redeem(&text, &signature, "segredo"), Err(Refusal::Ticket)), "bilhete vencido");
+    assert!(matches!(late.redeem_from(&text, &signature, "segredo", None), Err(Refusal::Ticket)), "bilhete vencido");
     let (text, signature) = ticket_until("pc1", "acme", "n3", "segredo", real_now() + MAX_TICKET_AHEAD + 60);
     assert_eq!(redeem(e.connect, &text, &signature, "segredo").await.status(), 401, "validade longa demais");
 }
@@ -289,8 +280,8 @@ async fn ticket_of_another_machine_or_account_is_refused() {
     let dir = crate::physical_tempdir();
     let (text, signature) = ticket("pc1", "acme", "n2", "segredo");
     let elsewhere = Store::new(dir.path().to_path_buf(), Some(ServiceIdentity { machine_id: "pc2".into(), ..identity() }));
-    assert!(matches!(elsewhere.redeem(&text, &signature, "segredo"), Err(Refusal::Ticket)));
-    Store::new(dir.path().to_path_buf(), Some(identity())).redeem(&text, &signature, "segredo").unwrap();
+    assert!(matches!(elsewhere.redeem_from(&text, &signature, "segredo", None), Err(Refusal::Ticket)));
+    Store::new(dir.path().to_path_buf(), Some(identity())).redeem_from(&text, &signature, "segredo", None).unwrap();
 }
 
 #[test]
@@ -303,7 +294,7 @@ fn ticket_signature_matches_the_shared_vector() {
     let dir = crate::physical_tempdir();
     // O vetor vale até 2100: o relógio fica um minuto antes, dentro do que a máquina aceita.
     let store = Store::new(dir.path().to_path_buf(), Some(identity())).with_clock(Arc::new(|| 4102444800u64 - 60));
-    store.redeem(text, signature, secret).unwrap();
+    store.redeem_from(text, signature, secret, None).unwrap();
     assert_eq!(store.list()[0].name, "celular");
 }
 
@@ -404,12 +395,12 @@ fn at_most_five_pending_requests_and_they_expire() {
     let store = Store::new(dir.path().to_path_buf(), Some(identity())).with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     let ids: Vec<String> = (0..5).map(|i| {
         let (text, signature) = ticket_until("pc1", "acme", &format!("n{i}"), "segredo", 1060);
-        store.redeem(&text, &signature, "segredo").unwrap()
+        store.redeem_from(&text, &signature, "segredo", None).unwrap().0
     }).collect();
     let (text, signature) = ticket_until("pc1", "acme", "sexto", "segredo", 1060);
-    assert!(matches!(store.redeem(&text, &signature, "segredo"), Err(Refusal::TooManyPending)));
+    assert!(matches!(store.redeem_from(&text, &signature, "segredo", None), Err(Refusal::TooManyPending)));
     store.remove(&ids[0]).unwrap();
-    store.redeem(&text, &signature, "segredo").expect("o pedido acima não gastou o nonce");
+    store.redeem_from(&text, &signature, "segredo", None).expect("o pedido acima não gastou o nonce");
     now.store(1000 + PENDING_TTL, Ordering::SeqCst);
     assert_eq!(store.status(&ids[1], "segredo").unwrap(), Poll::Denied, "pedido vencido não vira aprovação");
     assert!(matches!(store.approve(&ids[1], None), Err(Refusal::Unknown)));
@@ -423,7 +414,7 @@ fn approved_token_not_picked_up_in_time_expires() {
     let store = Store::new(dir.path().to_path_buf(), Some(identity())).with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     let ids: Vec<String> = ["n1", "n2"].into_iter().map(|nonce| {
         let (text, signature) = ticket_until("pc1", "acme", nonce, "segredo", 1060);
-        let id = store.redeem(&text, &signature, "segredo").unwrap();
+        let id = store.redeem_from(&text, &signature, "segredo", None).unwrap().0;
         store.approve(&id, None).unwrap();
         id
     }).collect();

@@ -148,7 +148,7 @@ impl Scene {
             use hangar_server::list::bridge::{ListBridge, ListEnv, parse_dirs};
             let dirs = parse_dirs(&crate::fake::dirs_json(&root.join("home")));
             // O `true` responde vazio ao `list-panes`: nenhuma sessão com pane.
-            state.list = Arc::new(ListBridge::new(ListEnv { mux: hangar_server::list::mux::Mux::with_program("true", std::time::Duration::from_secs(5)),
+            state.list = Arc::new(ListBridge::new(ListEnv { mux: hangar_server::list::mux::Mux::with_program("true", std::time::Duration::from_secs(60)),
                 capture_program: "true".into(), procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs },
                 hangar_server::list::facts::FactsClient::new()));
             state.state = Arc::new(hangar_server::state::live::StateEnv::new(state.terminal.clone(), state.list.clone(), state.diag.clone()));

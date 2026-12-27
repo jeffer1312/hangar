@@ -29,7 +29,7 @@ export interface LoopState {
 // "antigravity" é o Antigravity CLI do Google (`agy`), no tmux como o Pi e o Kimi.
 // "opencode" conversa pelo servidor do Hangar sempre; o `headless` da linha só diz se há um terminal aberto nela.
 // Tipo nomeado porque a mesma uniao viaja pela cadeia de criacao (CreateSessionSheet -> handleCreate
-// das duas views -> api.createSession): quando o Pi entrou, as copias literais ficaram pra tras.
+// -> api.createSessionForServer): quando o Pi entrou, as copias literais ficaram pra tras.
 export type Provider = 'claude' | 'codex' | 'pi' | 'kimi' | 'omp' | 'antigravity' | 'opencode' | 'orq';
 
 /** Um servidor da sessão: a porta e quem escuta nela (`process` = nome curto do executável). */
@@ -49,7 +49,7 @@ export type ToolFamily = 'read' | 'edit' | 'create' | 'search' | 'run' | 'agent'
 export interface CurrentTool { family: ToolFamily; name: string; target: string | null }
 
 /** Melhorias opcionais da lista de sessões; todas nascem desligadas. Os nomes valem no nativo, no Expo e na telemetria. */
-export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
+export const ROW_OPTIONS = ['waiting_group_on_top', 'group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
   'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
 export type RowOption = typeof ROW_OPTIONS[number];
 
@@ -171,14 +171,16 @@ export interface SessionInfo {
   // parseStatusLine (modelo/contexto no composer; ⚡5h/📅7d na RateStrip). Chat usa a versão ao vivo.
   status_line?: string | null;
   // Contexto lido do transcript pela lista do Rust (Claude e Antigravity); vence a statusline no anel.
-  context?: { used: number; 'window': number; compact_at?: number } | null;
+  context?: { used: number; 'window': number; compact_at?: number; compact_auto?: boolean } | null;
   // Id do modelo em uso na sessão Claude (`claude-opus-5-5[1m]`) ou Antigravity (`gemini-4-neon-low`): dá nome à
   // pílula quando a statusline não é a do Hangar ou ainda não chegou.
   model?: string | null;
   // Esforço em uso na sessão Claude, resolvido pela lista do Rust; vence o da statusline.
   effort?: string | null;
-  // Custo da sessão Claude em US$ calculado pelo servidor (transcript × tarifas); vence o 💵 da statusline.
+  // Custo da sessão Claude ou OpenCode em US$ dito pelo servidor; vence o 💵 da statusline.
   cost_usd?: number | null;
+  // Janelas de uso que valem para o modelo da sessão OpenCode (Go ou limite de gasto do Console); vencem as da statusline.
+  usage_windows?: { label: string; pct: number; reset_ts?: number | null }[];
   // Feature loop runner (Task 9+): estado de um loop autônomo por sessão
   loop_status?: LoopState['status'] | null;
   loop_iter?: number | null;    // iteração atual dentro do loop
@@ -225,20 +227,6 @@ export interface PairExternal { alias: string; owner: string; session: string; a
 export interface PairPerson { account: string; display_name: string; org_slug: string }
 export type LegacyPairExternal = Pick<PairExternal, 'alias' | 'owner' | 'session'> & Partial<PairExternal>;
 
-// Detalhe do plano (GET /api/sessions/{name}/plan, Task 5): granularidade de Task/Step que o
-// SessionInfo.plan_* não carrega (aquele é o resumo pra chip/barra na lista). 404 = sem plano ativo.
-// `idx` é a posição 0-based do step na ordem do DOCUMENTO (não dentro da Task): é a chave que o
-// POST /plan-step devolve pro backend, porque título repete entre Tasks.
-export interface PlanStep { title: string; done: boolean; manual: boolean; idx: number }
-export interface PlanTask { title: string; done: number; total: number; steps: PlanStep[] }
-export interface PlanDetail {
-  name: string; path: string;
-  stem: string;              // nome do arquivo sem .md — reabre o plano pra marcar/arquivar
-  task: number; task_total: number;
-  done: number; total: number; complete: boolean;
-  tasks: PlanTask[];
-  markdown: string;
-}
 
 // Sessão marcada com o servidor de origem (visão agregada multi-servidor).
 export interface AggSession extends SessionInfo {
@@ -285,7 +273,8 @@ export interface ChatEvent {
   // `notice` = aviso de sistema (turno interrompido e afins): o `text` traz um CÓDIGO
   // (`interrupted`, `turn_aborted`), e a frase é da interface — o servidor não manda texto de tela.
   // `handoff` = divisor da troca de agente: a conversa seguiu noutro modelo a partir daqui (campos em `handoff`).
-  kind: 'user_msg' | 'assistant_msg' | 'tool_use' | 'tool_result' | 'thinking' | 'notice' | 'handoff';
+  // `work` = resumo de um trecho de ferramentas, só na página antiga pedida com resumo (campos em `work`).
+  kind: 'user_msg' | 'assistant_msg' | 'tool_use' | 'tool_result' | 'thinking' | 'notice' | 'handoff' | 'work';
   id: string;
   /** Só na sessão do orquestrador sem LLM: a linha do tempo enriquecida (recado, avanço, descarte). */
   orq?: OrqEntry | null;
@@ -324,8 +313,27 @@ export interface ChatEvent {
   skill?: { name: string; path?: string | null; body: string } | null;
   /** Só em `thinking` do Claude: frase de andamento, que a tela mostra como fala (ver `isProgressUpdate`). */
   progress_update?: boolean | null;
+  /** Só no aviso `compacted` de compactação automática do Claude: os tokens da conversa quando ela compactou. */
+  compacted_tokens?: number | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
+  /** Só em `work`: o que o trecho fez. O `id` do evento é o do primeiro item dele. */
+  work?: WorkSummary | null;
+}
+
+/** Raciocínios e chamadas de um trecho, contados pelo servidor; o detalhe vem por `getWorkDetail`. */
+export interface WorkSummary {
+  /** Id do último item do trecho. */
+  to: string;
+  thoughts: number;
+  read: number;
+  searched: number;
+  edited: number;
+  created: number;
+  ran: number;
+  other: number;
+  failures: number;
+  memories: number;
 }
 
 /** Os dois lados do divisor da troca de agente. */
@@ -655,6 +663,8 @@ export interface DimBucket {
   regravado?: number;
   // O que esses tokens custaram A MAIS do que se tivessem sido lidos do cache.
   custo_regravado?: number;
+  // Tokens de custo conhecido e igual a zero: distingue o grátis do que está sem preço.
+  free_tokens?: number;
 }
 
 // Uma linha por combinação que REALMENTE aconteceu (dia × provedor × fonte × projeto × modelo ×
@@ -685,6 +695,7 @@ export interface ComboRow {
   cache_write_1h?: number;
   regravado?: number;
   custo_regravado?: number;
+  free_tokens?: number;
 }
 
 // A MESMA linha, depois de carimbada com a máquina de onde veio. O carimbo é do CLIENTE: nenhum
@@ -718,6 +729,7 @@ export interface SessaoCusto {
   cost_cache_write?: number;
   cost_cache_read?: number;
   custo_regravado: number;
+  free_tokens?: number;
 }
 
 // Limite semanal (`/api/costs/week`): o uso de cada conta desde a renovação, somado entre as máquinas do dono.
@@ -873,26 +885,6 @@ export interface CostReport {
   sessoes?: SessaoCusto[];
   applied: Applied;
   usd_brl: number | null;
-}
-
-export interface Runner {
-  label: string;
-  command: string;
-  source: 'npm' | 'make' | 'stack' | 'custom';
-  is_dev_guess: boolean;
-}
-
-export interface RunInfo {
-  command: string;
-  since?: number | null;
-}
-
-export interface RunnersResponse {
-  detected: Runner[];
-  // Ausente num servidor mais antigo: a seção some, em vez de a tela quebrar.
-  custom?: Runner[];
-  remembered: string | null;
-  running: RunInfo | null;
 }
 
 // Janela de rate-limit normalizada (GET /limits, Task B) — so Codex; ver docs/codex-app-server-contract.md.
@@ -1077,7 +1069,7 @@ export interface OrqFicha {
   rodadas_media: number;
 }
 
-// ── Condutor (GET /api/orq/{id}/conductor) — espelha backend/app/orq_conductor.py ──────
+// ── Orquestração: vigia, decisões do Jev e linhas da conversa ──────
 export interface OrqWatchdog {
   alive: boolean;
   last_cycle: string | null;   // ts do último batimento (vigia.json)
@@ -1090,8 +1082,6 @@ export interface OrqWatchdog {
   source: 'heartbeat' | 'systemd' | 'none' | 'unavailable';
 }
 
-export type OrqFeedKind = 'woke' | 'dropped' | 'notice' | 'alarm' | 'event';
-
 export interface OrqJev {
   mode: string | null;
   choice: string | null;
@@ -1101,22 +1091,6 @@ export interface OrqJev {
   held: string[];              // vetos acima do limiar: os que mantiveram o árbitro acordado
   would_drop: boolean | null;
   error: string | null;
-}
-
-export interface OrqFeedItem {
-  id: string;                  // estável entre revalidações: fonte + linha do arquivo
-  ts: string;
-  kind: OrqFeedKind;
-  text: string;
-  task: number | null;
-  jev: OrqJev | null;
-}
-
-export interface OrqConductor {
-  watchdog: OrqWatchdog;
-  feed: OrqFeedItem[];
-  truncated: boolean;
-  skipped: number;
 }
 
 export type OrqEntryKind = 'advance' | 'woke' | 'would_drop' | 'dropped' | 'failed' | 'notice';

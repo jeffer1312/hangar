@@ -214,18 +214,6 @@ export function textoEtapaCodex(etapa: CodexIntegracaoEstado['etapa'],
   return (etapa.codigo ? traduz(etapa.codigo, etapa.params ?? {}) : undefined) ?? etapa.texto ?? '';
 }
 
-/**
- * O que oferecer depois do login: a padrão (primeira conta) importa do Claude; a adicional herda
- * da padrão — só se a padrão tiver algo e esta nunca tiver herdado. `null` = nada a perguntar.
- */
-export function importacaoAposLoginCodex(accounts: CodexAccount[] | undefined, id: string): 'claude' | 'heranca' | null {
-  const conta = accounts?.find((a) => a.id === id);
-  if (!conta) return null;
-  if (conta.is_default) return 'claude';
-  const padrao = accounts?.find((a) => a.is_default);
-  return conta.sync.status === 'idle' && padrao?.has_settings ? 'heranca' : null;
-}
-
 export function codexAccountMessage(issue: { code: string; params?: Record<string, string> }): string {
   return mensagemDeErro(issue.code, issue.params) ?? m.codex_account_error_unknown();
 }
@@ -235,12 +223,4 @@ export function codexAccountIssueText(issue: { code: string; params?: Record<str
   const text = codexAccountMessage(issue);
   const target = issue.params?.plugin ?? issue.params?.marketplace;
   return target ? `${text.replace(/\.$/, '')}: ${target}` : text;
-}
-
-export function codexPreparationMessage(stage?: string | null): string {
-  if (stage === 'principal') return m.codex_etapa_principal();
-  if (stage === 'configuracoes') return m.codex_etapa_configuracoes();
-  if (stage === 'recursos') return m.codex_etapa_recursos();
-  if (stage === 'plugins') return m.codex_etapa_plugins();
-  return m.codex_ui_preparing();
 }

@@ -1,4 +1,4 @@
-//! As rotas do zap que o Hangar chama: estado, perfil, conta, pareamento, a fila do agente e os
+//! As rotas do zap que o Hangar chama: estado, conta, pareamento, a fila do agente e os
 //! eventos. Cada pedido abre uma conexão própria, sem reaproveitar conexão que o zap já fechou.
 
 use std::path::Path;
@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::events::decode;
 use crate::transport::Endpoint;
 use crate::types::{
-    AgentAccount, AgentRequest, AgentState, Connection, Contact, Outcome, OwnerCall, PairingCode, Profile, SentMessage, Status, TranscriptLine,
+    AgentAccount, AgentRequest, AgentState, Connection, Contact, Outcome, OwnerCall, PairingCode, SentMessage, Status, TranscriptLine,
     ZapEvent,
 };
 
@@ -96,12 +96,7 @@ impl ZapClient {
         self.get("/status").await
     }
 
-    /// `GET /api/perfil`.
-    pub async fn profile(&self) -> Result<Profile, ZapError> {
-        self.get("/api/perfil").await
-    }
-
-    /// `GET /api/estado`: a conexão e o pareamento em andamento.
+    /// `GET /api/estado`: o pareamento em andamento.
     pub async fn connection(&self) -> Result<Connection, ZapError> {
         self.get("/api/estado").await
     }

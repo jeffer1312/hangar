@@ -72,10 +72,12 @@ vi.mock('./queueDelivery', async (original) => ({
 const realFirstInput = vi.hoisted(() => ({ enabled: false, send: vi.fn(), steer: vi.fn(), history: vi.fn(), transcribe: vi.fn(), relimpar: vi.fn(),
   upload: vi.fn(async (): Promise<{ path: string; media?: 'pending'; media_id?: string }> => ({ path: '/up/sess/ditado-1.m4a' })),
   media: vi.fn(async (): Promise<{ frames: string[]; transcript: string } | null> => null) }));
-const voiceInput = vi.hoisted(() => ({ recording: false, simulateRecorder: false, delayStop: false, stop: vi.fn(),
+const voiceInput = vi.hoisted(() => ({ simulateRecorder: false, delayStop: false, stop: vi.fn(),
   startPending: null as Promise<void> | null, startError: null as Error | null, stopWithoutResult: false,
   stopPending: null as Promise<void> | null, finishStop: null as null | (() => void), finished: null as Promise<void> | null,
-  onFim: null as null | ((file: File, reason: MotivoFim, uri: string) => Promise<void>),
+  onFim: null as null | ((file: File, reason: MotivoFim, uri: string, stop?: undefined,
+    pieces?: import('../features/ditado/livePieces').PiecesHandle | null) => Promise<void>),
+  pieces: null as import('../features/ditado/livePieces').PiecesHandle | null, styleReady: false,
   finishRecording: null as null | ((reason: MotivoFim) => void), onStopError: null as null | ((e: Error) => void) }));
 vi.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => focusNavigation.focused ? effect() : undefined, [effect, focusNavigation.focused]),
@@ -99,7 +101,7 @@ vi.mock('@hangar/core', async (original) => ({
   setModoExecucao: vi.fn(async (_name: string, terminal: boolean) => ({ ok: true, terminal })),
   implementCodexPlan: vi.fn(async () => {}),
   setPermissionMode: vi.fn(async () => ({ mode: 'acceptEdits', current: 'acceptEdits', previous_non_plan: 'acceptEdits' })),
-  getCredentialsForServer: vi.fn(async () => []),
+  getCredentialsForServer: vi.fn(async () => []), getAgentModels: vi.fn(async () => null),
   getCodexModels: vi.fn(async () => ({ current: { model: 'gpt-test', effort: 'high' }, models: [] })),
   getModelOptions: realSettings.models, getPermissionModes: realSettings.permissions, getCommands: realSettings.commands,
   sendInputForServer: realFirstInput.send,
@@ -141,17 +143,16 @@ vi.mock('../features/create/CreateSessionSheet', () => ({ CreateSessionSheet: ({
   createElement('div', { 'data-create': layout }, createElement('button', { 'aria-label': 'comum_cancelar', onClick: onClose })) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../ui/HangarMark', () => ({ HangarMark: () => null }));
-const sheetEvents = vi.hoisted(() => ({ presented: undefined as (() => void) | undefined, dismissed: undefined as (() => void) | undefined }));
-vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidPresent, onDidDismiss }: {
-  children: ReactNode; onDidPresent?: () => void; onDidDismiss?: () => void;
+const sheetEvents = vi.hoisted(() => ({ dismissed: undefined as (() => void) | undefined }));
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: {
+  children: ReactNode; onDidDismiss?: () => void;
 }, ref) {
   const [visible, setVisible] = useState(false);
-  const events = useRef({ onDidPresent, onDidDismiss });
-  events.current = { onDidPresent, onDidDismiss };
+  const events = useRef({ onDidDismiss });
+  events.current = { onDidDismiss };
   useImperativeHandle(ref, () => ({
     present: async () => {
       setVisible(true);
-      sheetEvents.presented = () => events.current.onDidPresent?.();
       sheetEvents.dismissed = () => { setVisible(false); events.current.onDidDismiss?.(); };
     },
     dismiss: async () => { setVisible(false); },
@@ -173,7 +174,7 @@ vi.mock('../ui/AnchoredPanel', () => ({ AnchoredPanel: ({ open, onDismissed, onC
 vi.mock('../ui/AttachSheet', () => ({ AttachSheet: ({ open, sendToGroup }: {
   open: boolean; sendToGroup?: { onPress: () => void };
 }) => open && sendToGroup ? createElement('button', { 'aria-label': 'send-to-group', onClick: sendToGroup.onPress }) : null }));
-vi.mock('../features/usage/HomeUsageCard', () => ({ HomeUsageCard: () => null, TextTabs: () => null }));
+vi.mock('../features/usage/HomeUsageCard', () => ({ TextTabs: () => null }));
 vi.mock('./ContextRing', () => ({ ContextRing: () => null }));
 // Cada chave devolve o próprio nome, como nos outros testes de componente do app.
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
@@ -181,7 +182,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
   ...Object.fromEntries(
   ('arq_aba askq_sua_resposta bastao_dossie_sub bastao_dossie_titulo chat_ir_inicio chat_voltar_sessoes codex_limites_titulo compartilhar_menu media_title ctx_atividade ctx_grupo ctx_limites ctx_repositorio ctx_terminal modo_so_ociosa more_fotos_videos_arquivos more_tarefas_agentes mods_celular_mostrar mods_celular_mostrar_um mods_celular_mostrar_paineis mods_celular_ocultar mods_celular_sub plugin_band_label navbar_mais_acoes par_titulo recarregar_sessao recarregar_sessao_detalhe sessao_trocar_de switcher_buscar_conversas term_titulo '
     + 'askq_enviando board_arquivo board_imagem board_remover_anexo codex_orientar composer_anexar_arquivo composer_desfazer_limpeza composer_ditado_limpo composer_enviando_cancelar composer_enviar_mensagem composer_fila_acao composer_fila_aria composer_fila_contagem composer_gravando_audio composer_gravar_audio composer_mandando_grupo composer_mandar_grupo composer_mandar_tambem composer_mensagem composer_parar composer_parar_gravacao composer_pro_grupo composer_pros_dois composer_sessao_trabalhando composer_transcrevendo_audio composer_transcrever_de_novo')
-    .concat(' sessao_git chat_acao_git_detalhe cota_conta_ativa accounts_switch_title native_ctl_model_title native_new_chat_reasoning native_mode_bypassPermissions chat_mode_label native_usage_card_session live_voice_action_usage_label native_ctl_all_models native_ctl_featured_models')
+    .concat(' sessao_git chat_acao_git_detalhe cota_conta_ativa accounts_switch_title native_ctl_model_title native_new_chat_reasoning native_mode_bypassPermissions chat_mode_label native_usage_card_session live_voice_action_usage_label')
     .concat(' live_voice_open composer_mic_style_hint composer_dictation_style composer_session_settings composer_session_settings_hint composer_steer_current_text ditado_estilo_titulo uso_aria codex_orientar_ajuda composer_fila_titulo composer_submission_recover_first queue_steer_uncertain')
     .concat(' composer_interromper_claude composer_interromper_msg composer_interromper comum_cancelar')
     .concat(' orq_tab_title orq_row_badge orq_talk_to_arbiter')
@@ -192,11 +193,12 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
     .concat(' composer_ditado_cru composer_ditado_versao composer_ditado_trocando native_dictation_draft_changed composer_voice_send_cancelled composer_voice_starting native_queue_discard_message')
     .concat(' sessao_nova nova_conversa_placeholder nova_conversa_sem_destino nova_conversa_opcoes nova_conversa_opcoes_fechar nova_conversa_destino_hint nova_conversa_config_hint nova_conversa_enviar criar_criando')
     .concat(' composer_mensagem_para comandos_titulo native_new_chat_title native_empty_chat_hint criar_mais_opcoes')
-    .concat(' uso_titulo uso_vazio uso_secao_cota uso_secao_conversa uso_secao_numeros uso_statusline uso_custo uso_tempo_sessao uso_linha_projeto uso_reset composer_modelo ctx_contexto stats_faixa_aria')
+    .concat(' uso_titulo uso_vazio uso_secao_cota uso_secao_conversa uso_secao_numeros uso_statusline uso_custo uso_tempo_sessao uso_linha_projeto uso_reset composer_modelo ctx_contexto stats_faixa_aria usage_room_calm')
+    .concat(' ctx_compacts_auto ctx_compacts_at ctx_compacts_soon compact_limit_change compact_limit_close')
     // Telas do redesign (Nova conversa, folha de anexo, lista de tarefas, uso na inicial).
     .concat(' ask_perguntas chat_abrir_terminal_codex chat_carregando_historico chat_codex_buffering chat_historico_antigo chat_sem_historico_anterior chat_sem_thread_codex chat_sem_thread_codex_hint chat_sessao_encerrada chat_sse_recusado chat_sse_tentar composer_adicionar_ao_chat composer_adicionar_arquivos composer_camera composer_fotos composer_sem_acesso_camera comum_falha_envio_opcao comum_voltar criar_retomar ctx_anexos_da_sessao')
     .concat(' home_usage_30d home_usage_7d home_usage_active_days home_usage_activity home_usage_show_activity home_usage_hide_activity home_usage_all home_usage_cost home_usage_day home_usage_empty home_usage_load_failed home_usage_method home_usage_model_count home_usage_models home_usage_overview home_usage_partial home_usage_partial_short home_usage_period_unsupported home_usage_sessions home_usage_today home_usage_tokens home_usage_top_model home_usage_warming home_usage_warming_timeout lista_tentar_novamente')
-    .concat(' native_action_uncertain native_ask_fallback native_close native_dictation_active native_dictation_cancel native_dictation_level native_loading native_new_chat_folder native_tasks_all_done native_tasks_completed native_tasks_expand native_tasks_in_progress native_tasks_left native_tasks_left_1 native_tasks_minimize native_tasks_pending native_tasks_untitled native_thinking native_tools_failed native_tools_failed_1 native_tree_thoughts')
+    .concat(' native_action_uncertain native_ask_fallback native_close native_dictation_active native_dictation_cancel native_dictation_level native_loading native_new_chat_folder native_tasks_all_done native_tasks_completed native_tasks_expand native_tasks_in_progress native_tasks_left native_tasks_left_1 native_tasks_minimize native_tasks_pending native_tasks_untitled native_thinking native_tools_failed native_tools_failed_1')
     .concat(' new_conversation_no_received_messages new_conversation_received_messages notice_compacted notice_hook_prompt notice_interrupted notice_skill_loaded nova_conversa_abrir nova_conversa_adotar nova_conversa_conferir nova_conversa_descartar nova_conversa_guardada nova_conversa_reenviar')
     .concat(' native_working_line pensamento_vivo tool_executando_ha estado_em_execucao atividade_subagente tool_abrir_agente tool_fase_escrevendo')
     .concat(' native_par_so_leitura chat_plan_implementar chat_plan_iniciando chat_plan_continuar chat_plan_erro chat_plan_indisponivel chat_plan_pedido native_plan_send_failed_stuck')
@@ -221,9 +223,13 @@ vi.mock('react-native-mmkv', () => ({
       storage.memory.delete(key);
     },
     getNumber: () => undefined, getBoolean: () => undefined, contains: (key: string) => storage.memory.has(key),
+    getAllKeys: () => [...storage.memory.keys()],
   }),
 }));
 beforeEach(() => {
+  // Sem rede: nem a cópia local do áudio, nem a conferência do que está no servidor.
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+  _reloadPendingForTests();
   storage.memory.clear(); storage.failSet = false; storage.failRemove = false; sessionsState.rows = []; realFirstInput.enabled = false; voiceInput.simulateRecorder = false;
   voiceInput.startPending = null; voiceInput.startError = null; voiceInput.stopWithoutResult = false;
   realFirstInput.upload.mockReset().mockResolvedValue({ path: '/up/sess/ditado-1.m4a' });
@@ -231,15 +237,15 @@ beforeEach(() => {
   _limparEsfriamentoParaTestes();
   _resetRotasForTests();
 });
-afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); });
+afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); vi.unstubAllGlobals(); });
 
-const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by'> & { serverId: string })[], byServerRecord: {},
+const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by' | 'lifecycle_id'> & { serverId: string; state?: SessionInfo['state'] })[], byServerRecord: {},
   holders: 0, retain: () => { sessionsState.holders++; return () => { sessionsState.holders--; }; } }));
 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
 const composerChat = vi.hoisted(() => ({ state: 'idle' as string, send: vi.fn(async (_text: string) => {}) }));
 vi.mock('expo-image-picker', () => ({}));
-vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
+vi.mock('@react-native-menu/menu', async () => (await import('../tests/nativeFakes')).menuModule);
 vi.mock('expo-document-picker', () => ({}));
 vi.mock('./draftAttachments', () => ({
   retainDraftAttachment: vi.fn(async (attachment: import('../stores/drafts').DraftAttachment) => attachment),
@@ -272,10 +278,10 @@ vi.mock('../features/ditado/useDitado', () => ({ useDitado: (callbacks: {
   voiceInput.onStopError = callbacks.onErroParada ?? null;
   const finishRecording = (reason: MotivoFim) => {
     setRecording(false);
-    voiceInput.finished = callbacks.onFim(new File(['audio'], 'ditado.m4a', { type: 'audio/m4a' }), reason, 'file:///cache/ditado.m4a');
+    voiceInput.finished = callbacks.onFim(new File(['audio'], 'ditado.m4a', { type: 'audio/m4a' }), reason, 'file:///cache/ditado.m4a', undefined, voiceInput.pieces);
   };
   voiceInput.finishRecording = finishRecording;
-  return { gravando: voiceInput.recording || recording, rms: 0,
+  return { gravando: recording, rms: 0,
     iniciar: async () => {
       if (voiceInput.startPending) await voiceInput.startPending;
       if (voiceInput.startError) throw voiceInput.startError;
@@ -301,7 +307,7 @@ vi.mock('../features/ditado/useDitado', () => ({ useDitado: (callbacks: {
     },
   };
 } }));
-vi.mock('../features/ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: false }) }) }));
+vi.mock('../features/ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: voiceInput.styleReady, valor: 'prosa' }) }) }));
 vi.mock('./CommandSheet', async () => {
   const actual = await vi.importActual<typeof import('./CommandSheet')>('./CommandSheet');
   return { ...actual, CommandSheet: () => null,
@@ -358,7 +364,9 @@ vi.mock('./AssistantBubble', () => ({ AssistantBubble: ({ text }: { text: string
 vi.mock('./UserBubble', () => ({ UserBubble: () => null }));
 // Anexos da bolha puxam módulos nativos (gesture-handler, expo-audio, expo-file-system) que o node não carrega.
 vi.mock('./ImageThumb', () => ({ ImageThumb: () => null }));
-vi.mock('./AudioChip', () => ({ AudioChip: ({ uri }: { uri: string }) => createElement('span', { 'data-audio': uri }) }));
+vi.mock('expo-audio', async () => (await import('../tests/nativeFakes')).audioModule);
+vi.mock('./AudioChip', async (original) => ({ ...await original<typeof import('./AudioChip')>(),
+  AudioChip: ({ uri }: { uri: string }) => createElement('span', { 'data-audio': uri }) }));
 vi.mock('../features/attachments/DocumentViewer', () => ({ DocumentViewer: () => null }));
 vi.mock('../features/attachments/mediaCache', () => ({ canShareFile: false, shareFile: async () => {} }));
 vi.mock('../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {}, progress: () => '', dismiss: () => {} } }));
@@ -402,12 +410,15 @@ import { NewConversation } from '../features/create/NewConversation';
 import { _resetNewConversationForTests, recoverAttempt, restoreAttempt, useNewConversation } from '../stores/newConversation';
 import { AccessibilityInfo, Alert } from 'react-native';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { retainDraftAttachment } from './draftAttachments';
+import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
+import { _reloadPendingForTests } from '../stores/pendingDictations';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
 import { useServers } from '../stores/servers';
 import { useMods } from '../stores/mods';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
-import { readDictation, readDraft, setDictationInFlight, writeDictation, writeDraft } from '../stores/drafts';
+import { readDictation, readDraft, readRecoverableDraft, setDictationInFlight, writeDictation, writeDraft } from '../stores/drafts';
+import { setFieldValue } from '../tests/dom';
+import { menuIn } from '../tests/nativeFakes';
 
 async function render(el: ReturnType<typeof createElement>) {
   const container = document.createElement('div');
@@ -418,12 +429,12 @@ async function render(el: ReturnType<typeof createElement>) {
 const button = (container: HTMLElement, label: string) => [...container.querySelectorAll('button, [role="button"]')]
   .find((el) => el.textContent === label || el.getAttribute('aria-label') === label) as HTMLElement | undefined;
 
+const type = (container: HTMLElement, value: string) => act(() => setFieldValue(container.querySelector('textarea')!, value));
 // Depois de Enviar, a próxima edição começa quando a pessoa volta ao campo.
 const resumeTyping = (container: HTMLElement, value: string) => act(() => {
   const field = container.querySelector('textarea')!;
   field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-  field.dispatchEvent(new Event('input', { bubbles: true }));
+  setFieldValue(field, value);
 });
 
 const header = { name: 'g1-orq', state: null, onBack: () => {}, onMore: () => {}, onTitlePress: () => {} };
@@ -468,7 +479,7 @@ describe('ações e atualização da conversa na rota', () => {
     vi.mocked(implementCodexPlan).mockClear();
     vi.mocked(setPermissionMode).mockClear();
     configureApi({ getBaseUrl: () => 'http://unused', getToken: () => '', onUnauthorized: () => {}, origin: null,
-      createEventSource: () => ({ addEventListener: () => {}, removeEventListener: () => {}, close: () => {},
+      createEventSource: () => ({ addEventListener: () => {}, close: () => {},
         onerror: null, onopen: null, readyState: 1 }) });
   });
   afterEach(() => { _resetChatsForTests(); chatRow.extra = {}; vi.useRealTimers(); });
@@ -536,7 +547,6 @@ describe('ações e atualização da conversa na rota', () => {
         for (const label of ['native_mode_bypassPermissions', 'native_mode_bypassPermissions']) {
           await openFooter(container, label);
           expect(container.querySelectorAll('[data-testid="session-settings-sheet"]')).toHaveLength(1);
-          expect(panel(container)!.textContent).toContain('cota_conta_ativa');
           expect(panel(container)!.textContent).toContain('route-account');
           expect(panel(container)!.textContent).not.toContain('active-server');
           expect(panel(container)!.textContent).not.toContain('other-session');
@@ -579,7 +589,7 @@ describe('ações e atualização da conversa na rota', () => {
         expect(context).toBeDefined();
         await act(async () => context!.click());
         expect(button(panel(container)! as HTMLElement, 'live_voice_action_usage_label')?.getAttribute('aria-selected')).toBe('true');
-        expect(panel(container)!.textContent).toContain('uso_secao_conversa');
+        expect(panel(container)!.textContent).toContain('usage_room_calm');
         await act(async () => button(panel(container)! as HTMLElement, 'native_usage_card_session')!.click());
         expect(container.querySelector('textarea')?.value).toBe('rascunho preservado');
         await closePanel(container);
@@ -627,7 +637,7 @@ describe('ações e atualização da conversa na rota', () => {
           expect(suggestion).toBeDefined();
           await act(async () => suggestion!.click());
           expect(panel(container)).not.toBeNull();
-          expect(panel(container)!.textContent).toContain(command === '/effort' ? 'native_new_chat_reasoning' : 'native_ctl_featured_models');
+          expect(panel(container)!.textContent).toContain('native_new_chat_reasoning');
           expect(field.value).toBe('');
           await closePanel(container);
         }
@@ -779,7 +789,7 @@ describe('ações e atualização da conversa na rota', () => {
     configureApi({ getBaseUrl: () => 'http://unused', getToken: () => '', onUnauthorized: () => {}, origin: null,
       createEventSource: () => ({
         addEventListener: (type, callback) => { (listeners[type] ??= []).push(callback); },
-        removeEventListener: () => {}, close: () => {}, onerror: null, onopen: null, readyState: 1,
+        close: () => {}, onerror: null, onopen: null, readyState: 1,
       }) });
     realFirstInput.history.mockResolvedValue(Array.from({ length: 400 }, (_, i) => ({
       id: `history:${i}`, kind: i % 2 ? 'assistant_msg' : 'user_msg', text: `histórico ${i}`, ts: 1_700_000_000,
@@ -853,10 +863,7 @@ describe('ações e atualização da conversa na rota', () => {
       session: 'sess', state: 'awaiting_input', question: 'permission', options: ['Yes', 'No'], interaction_id: 'perm:1',
     } }));
     const field = container.querySelector('textarea')!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'digitado');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    act(() => setFieldValue(field, 'digitado'));
     act(() => [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '✕comum_cancelar')!.click());
     expect(interrupt).toHaveBeenCalledExactlyOnceWith('sess', true, useServers.getState().servers[0]);
     expect(field.value).toBe('digitado');
@@ -889,10 +896,7 @@ describe('ações e atualização da conversa na rota', () => {
       expect(interrupt).toHaveBeenCalledExactlyOnceWith('sess', true, useServers.getState().servers[0]);
       // Parar exige campo vazio; a edição ocorre enquanto a interrupção aguarda resposta.
       const field = container.querySelector('textarea')!;
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'digitado');
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+      act(() => setFieldValue(field, 'digitado'));
       expect(field.value).toBe('digitado');
       expect(chat.use.getState().pending).toEqual(pending);
       // A entrega pelo SSE retira só a última mensagem, antes da confirmação do interrupt.
@@ -917,6 +921,7 @@ describe('ações e atualização da conversa na rota', () => {
     }, events: [{ id: 'plan:1', kind: 'assistant_msg', text: action === 'codex' ? '<proposed_plan>\n# Plano\n</proposed_plan>' : '# Plano' }] }));
     if (action === 'recarregar') {
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
+      await act(async () => button(container, m.chat_menu_session())!.click());
       await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="recarregar_sessao"]')!.click());
       await act(async () => sheetEvents.dismissed?.());
       expect(recarregarSessao).toHaveBeenCalledExactlyOnceWith('sess', target);
@@ -938,7 +943,7 @@ describe('ações e atualização da conversa na rota', () => {
 
   it('OpenCode: quem diz se há terminal é a linha da lista, e fechá-lo não pergunta nem espera o turno', async () => {
     chatRow.extra = { provider: 'opencode', headless: false };
-    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'opencode', headless: false };
+    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'opencode', headless: false, state: 'working' };
     sessionsState.rows = [row];
     vi.mocked(setModoExecucao).mockClear();
     const alert = vi.spyOn(Alert, 'alert');
@@ -948,6 +953,7 @@ describe('ações e atualização da conversa na rota', () => {
       act(() => chatStore('s1', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'working', headless: true } }));
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
       expect(button(container, 'term_titulo')).toBeTruthy();
+      await act(async () => button(container, m.chat_menu_session())!.click());
       await act(async () => button(container, m.modo_continuar_sem_terminal())!.click());
       await act(async () => sheetEvents.dismissed?.());
       expect(alert).not.toHaveBeenCalled();
@@ -957,6 +963,7 @@ describe('ações e atualização da conversa na rota', () => {
       await act(async () => root.render(createElement(ChatScreen)));
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
       expect(button(container, 'term_titulo')).toBeUndefined();
+      await act(async () => button(container, m.chat_menu_session())!.click());
       expect(button(container, m.modo_abrir_no_terminal())).toBeTruthy();
     } finally {
       act(() => root.unmount());
@@ -1022,6 +1029,7 @@ describe('terminal escondido', () => {
   it('"⋯" do orquestrador não lista Terminal, resposta, anexos nem grupo', async () => {
     const { container, root } = await render(createElement(MoreSheet, { ...sheet, orq: true }));
     expect(container.querySelector('[aria-label="term_titulo"]')).toBeNull();
+    expect(button(container, m.chat_menu_team())).toBeUndefined();
     expect(container.querySelector('[aria-label="par_titulo"]')).toBeNull();
     expect(container.querySelector('[aria-label="askq_sua_resposta"]')).toBeNull();
     expect(container.querySelector('[aria-label="media_title"]')).toBeNull();
@@ -1034,6 +1042,7 @@ describe('terminal escondido', () => {
     expect(container.querySelector('[aria-label="term_titulo"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="askq_sua_resposta"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="media_title"]')).not.toBeNull();
+    act(() => button(container, m.chat_menu_team())!.click());
     expect(container.querySelector('[aria-label="par_titulo"]')).not.toBeNull();
     act(() => root.unmount());
   });
@@ -1356,11 +1365,7 @@ describe('primeiro envio incerto com os stores reais', () => {
 
     const creation = await render(createElement(NewConversation,
       newConversationProps({ id: 's1', label: 'S1', baseUrl: 'http://s1', token: 'fixture' })));
-    act(() => {
-      const field = creation.container.querySelector('textarea')!;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'outra conversa');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    type(creation.container, 'outra conversa');
     expect((button(creation.container, 'nova_conversa_enviar') as HTMLButtonElement).disabled).toBe(false);
     expect(realFirstInput.send).toHaveBeenCalledTimes(1);
     act(() => creation.root.unmount());
@@ -1389,11 +1394,7 @@ describe('primeiro envio incerto com os stores reais', () => {
     realFirstInput.transcribe.mockResolvedValueOnce({ text: 'Execute a tarefa solicitada.', raw: '', aviso: null });
     const { container, root } = await render(createElement(Composer, props));
     act(() => button(container, 'composer_draft_recover')!.click());
-    act(() => {
-      const field = container.querySelector('textarea')!;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    type(container, '');
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="composer_gravar_audio"]')!.click());
     await act(async () => voiceInput.onFim!(new File(['audio'], 'voice.m4a', { type: 'audio/mp4' }), 'silencio', 'file:///voice.m4a'));
     expect(container.textContent).toContain('composer_enviando_cancelar');
@@ -1440,11 +1441,6 @@ describe('primeiro envio incerto com os stores reais', () => {
 
 describe('rascunho guardado no Composer', () => {
   const props = { serverId: 's1', name: 'sess', queuePanel: noQueue };
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   const stored = (serverId: string, name: string) => {
     const raw = storage.memory.get(`draft.v1:${serverId}::${name}`);
     return raw ? JSON.parse(raw) as { text: string; revision: number; transcript: string | null } : null;
@@ -1797,23 +1793,16 @@ describe('Orientar texto do composer com os stores reais', () => {
   const props = { serverId: 's1', name: 'sess', sessionProvider: 'codex', queuePanel: noQueue };
   const steer = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_steer_current_text"]');
   const send = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!;
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   beforeEach(() => {
     _resetChatsForTests();
     realFirstInput.enabled = true;
     realFirstInput.steer.mockReset().mockResolvedValue({ ok: true });
     realFirstInput.send.mockReset().mockResolvedValue(undefined);
     useServers.getState().activeId = 's2';
-    voiceInput.recording = false;
     firstInput.attempt = null;
     chatStore('s1', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'working' } });
   });
   afterEach(() => {
-    voiceInput.recording = false;
     setDictationInFlight('s1', 'sess', 'steer-voice', false);
     _resetChatsForTests();
   });
@@ -1996,12 +1985,7 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
   const roots = new Set<ReturnType<typeof createRoot>>();
   const send = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!;
   const steer = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_steer_current_text"]')!;
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  const answer = { path: '/up/sess/ditado.m4a', text: 'texto organizado', raw: 'texto cru', aviso: null as string | null };
+  const answer = { path: '/up/sess/ditado-1.m4a', text: 'texto organizado', raw: 'texto cru', aviso: null as string | null };
   const pendingTranscription = () => {
     let done!: (value: typeof answer) => void;
     let fail!: (e: Error) => void;
@@ -2033,7 +2017,6 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
     realFirstInput.upload.mockReset().mockResolvedValue({ path: answer.path });
     realFirstInput.transcribe.mockReset().mockResolvedValue(answer);
     voiceInput.simulateRecorder = true;
-    voiceInput.recording = false;
     voiceInput.delayStop = false;
     voiceInput.stopPending = null;
     voiceInput.finishStop = null;
@@ -2074,7 +2057,7 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
     expect(realFirstInput.send).not.toHaveBeenCalled();
     expect(readDraft('s1', 'sess')?.text).toBe(before);
     await act(async () => uploaded({ path: answer.path }));
-    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith(source, 'sess', 'ditado.m4a', { limpar: true, estilo: undefined });
+    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith(source, 'sess', 'ditado-1.m4a', { limpar: true, estilo: undefined });
     expect(realFirstInput.send).not.toHaveBeenCalled();
     expect(send(container).disabled).toBe(true);
     await complete(request);
@@ -2122,8 +2105,20 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
     expect(realFirstInput.send).not.toHaveBeenCalled();
     expect(realFirstInput.steer).not.toHaveBeenCalled();
     expect(readDraft('s1', 'sess')?.text).toBe(result === 'aviso' ? `antes ${answer.raw}` : 'antes');
-    if (result !== 'aviso') expect(readDictation('s1', 'sess')).toMatchObject({ status: 'failed', serverPath: answer.path, audio: { uri: 'file:///cache/ditado.m4a' } });
-    expect(container.textContent).toContain(result === 'falha' ? 'transcrição indisponível' : result === 'vazio' ? 'composer_transcricao_vazia' : 'organização falhou');
+    if (result === 'aviso') expect(container.textContent).toContain('organização falhou');
+    else if (result === 'vazio') {
+      // Sem fala, o áudio não vai sozinho na mensagem: fica na linha, com o aviso.
+      expect(readDraft('s1', 'sess')?.attachments).toEqual([]);
+      expect(container.textContent).toContain('composer_transcricao_vazia');
+      expect(button(container, m.dictation_remove_audio_n({ n: 1 }))).toBeDefined();
+      expect((button(container, 'composer_gravar_audio') as HTMLButtonElement).disabled).toBe(false);
+    } else {
+      // Sem erro na tela: o áudio passou a anexo da mensagem, já no servidor.
+      expect(readDictation('s1', 'sess')).toBeNull();
+      expect(readDraft('s1', 'sess')?.attachments).toMatchObject([{ uri: 'file:///cache/ditado.m4a', voiceId: expect.any(String), uploadedPath: answer.path }]);
+      expect(container.textContent).toContain(m.dictation_goes_as_audio());
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    }
     expect(container.textContent).not.toContain('composer_voice_send_cancelled');
     await act(async () => vi.advanceTimersByTimeAsync(4000));
     expect(realFirstInput.send).not.toHaveBeenCalled();
@@ -2502,6 +2497,125 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
       expect(back.container.querySelector('textarea')!.value).toBe('');
     }
   });
+
+  it('sessão sem transcript recriada durante a transcrição não recebe o texto da anterior', async () => {
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', lifecycle_id: 'k:antiga' }];
+    const request = pendingTranscription();
+    const { container, root } = await start('abc');
+    await act(async () => voiceInput.finishRecording!('botao'));
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', lifecycle_id: 'k:nova' }];
+    await act(async () => root.render(createElement(Composer, props)));
+    expect(container.querySelector('textarea')!.value).toBe('');
+    await complete(request);
+    expect(container.querySelector('textarea')!.value).toBe('');
+    expect(readDictation('s1', 'sess')).toMatchObject({ status: 'ready', text: answer.text });
+  });
+
+  describe('em pedaços, com o áudio subindo depois do texto', () => {
+    const localCopy = 'file:///cache/ditado.m4a';
+    let upload: PromiseWithResolvers<{ path: string }>;
+    beforeEach(() => {
+      upload = Promise.withResolvers();
+      realFirstInput.upload.mockImplementationOnce(() => upload.promise);
+      realFirstInput.relimpar.mockReset().mockResolvedValueOnce({ text: answer.text, aviso: null, estilo_aplicado: 'prosa' });
+      vi.mocked(removeDraftAttachment).mockClear();
+      voiceInput.styleReady = true;
+      voiceInput.pieces = { result: Promise.resolve({ raw: answer.raw, aviso: '', count: 2 }), abort: () => {} };
+    });
+    afterEach(() => { voiceInput.styleReady = false; voiceInput.pieces = null; });
+
+    it('Enviar pendente sai com o texto, sem esperar o áudio, e a cópia local fica até a subida terminar', async () => {
+      const { container } = await start();
+      await act(async () => send(container).click());
+      await act(async () => { await voiceInput.finished; });
+      expect(realFirstInput.send).toHaveBeenCalledExactlyOnceWith(useServers.getState().servers.find((s) => s.id === 's1'), 'sess', answer.text);
+      expect(realFirstInput.upload).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain('composer_voice_send_cancelled');
+      expect(removeDraftAttachment).not.toHaveBeenCalled();
+      await act(async () => upload.resolve({ path: answer.path }));
+      expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith(localCopy);
+      expect(readDraft('s1', 'sess')?.recordings ?? []).toHaveLength(0);
+      expect(realFirstInput.send).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['chega', 'falha'])('Enviar com o cru já no campo espera o organizado, que %s', async (outcome) => {
+      const reply = Promise.withResolvers<{ text: string; aviso: null; estilo_aplicado: string }>();
+      realFirstInput.relimpar.mockReset().mockImplementationOnce(() => reply.promise);
+      const { container } = await start();
+      await act(async () => { voiceInput.finishRecording!('botao'); await voiceInput.finished; });
+      expect(container.querySelector('textarea')!.value).toBe(answer.raw);
+      expect(container.querySelector<HTMLButtonElement>('[aria-label="composer_gravar_audio"]')!.disabled).toBe(false);
+      await act(async () => send(container).click());
+      expect(send(container).disabled).toBe(true);
+      expect(realFirstInput.send).not.toHaveBeenCalled();
+      await act(async () => {
+        if (outcome === 'chega') reply.resolve({ text: answer.text, aviso: null, estilo_aplicado: 'prosa' });
+        else reply.reject(new Error('fora do ar'));
+      });
+      if (outcome === 'chega') {
+        expect(realFirstInput.send).toHaveBeenCalledExactlyOnceWith(useServers.getState().servers.find((s) => s.id === 's1'), 'sess', answer.text);
+      } else {
+        expect(realFirstInput.send).not.toHaveBeenCalled();
+        expect(container.querySelector('textarea')!.value).toBe(answer.raw);
+        expect(container.textContent).toContain('fora do ar');
+      }
+      expect(container.textContent).not.toContain('composer_voice_send_cancelled');
+    });
+
+    it('microfone com o Enviar esperando cancela o envio e devolve o botão depois do segundo ditado', async () => {
+      realFirstInput.relimpar.mockReset().mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValueOnce({ text: 'segundo', aviso: null, estilo_aplicado: 'prosa' });
+      const { container } = await start();
+      const finish = () => act(async () => { voiceInput.finishRecording!('botao'); await voiceInput.finished; });
+      await finish();
+      await act(async () => send(container).click());
+      await act(async () => button(container, 'composer_gravar_audio')!.click());
+      expect(container.textContent).toContain('composer_voice_send_cancelled');
+      await finish();
+      expect(container.querySelector('textarea')!.value).toBe(`${answer.raw} segundo`);
+      expect(send(container).disabled).toBe(false);
+      expect(realFirstInput.send).not.toHaveBeenCalled();
+    });
+
+    it('organizado que chega depois de tirar outro ditado mantém o Desfazer, já com o texto trocado', async () => {
+      const reply = Promise.withResolvers<{ text: string; aviso: null; estilo_aplicado: string }>();
+      realFirstInput.relimpar.mockImplementationOnce(() => reply.promise);
+      const { container } = await start();
+      const field = container.querySelector('textarea')!;
+      const finish = () => act(async () => { voiceInput.finishRecording!('botao'); await voiceInput.finished; });
+      await finish();
+      await act(async () => upload.resolve({ path: answer.path }));
+      await act(async () => button(container, 'composer_gravar_audio')!.click());
+      await finish();
+      expect(field.value).toBe(`${answer.text} ${answer.raw}`);
+      await act(async () => button(container, m.dictation_remove_audio_n({ n: 1 }))!.click());
+      await act(async () => button(container, m.dictation_remove_both())!.click());
+      expect(field.value).toBe(answer.raw);
+      await act(async () => reply.resolve({ text: 'segundo', aviso: null, estilo_aplicado: 'prosa' }));
+      expect(field.value).toBe('segundo');
+      await act(async () => button(container, m.comum_desfazer())!.click());
+      expect(field.value).toBe(`${answer.text} segundo`);
+    });
+
+    it('ditado aplicado na volta à tela, com a subida em curso, não apaga a cópia local', async () => {
+      const { container } = await start();
+      await act(async () => {
+        focusNavigation.focused = false;
+        focusNavigation.listeners.get('blur')?.forEach((listener) => listener({ data: { closing: false } }));
+      });
+      await act(async () => { await voiceInput.finished; });
+      expect(readDictation('s1', 'sess')?.status).toBe('ready');
+      act(() => {
+        focusNavigation.focused = true;
+        chatStore('s1', 'sess').use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
+      });
+      expect(container.querySelector('textarea')!.value).toBe(answer.text);
+      expect(removeDraftAttachment).not.toHaveBeenCalled();
+      await act(async () => upload.resolve({ path: answer.path }));
+      expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith(localCopy);
+      expect(readDraft('s1', 'sess')?.recordings).toHaveLength(1);
+    });
+  });
 });
 
 describe('par externo só leitura', () => {
@@ -2554,10 +2668,7 @@ describe('handoff nas rotas reais', () => {
   it.each([false, true])('ACK que chega após o handoff limpa somente o snapshot, edição nova: %s', async (edited) => {
     const { container, root } = await render(createElement(ChatScreen));
     const field = container.querySelector('textarea')!;
-    if (edited) act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'outra mensagem');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    if (edited) act(() => setFieldValue(field, 'outra mensagem'));
     firstInput.attempt = { ...firstInput.attempt!, phase: 'sent' };
     await act(async () => root.render(createElement(ChatScreen)));
     expect(field.value).toBe(edited ? 'outra mensagem' : '');
@@ -2667,11 +2778,6 @@ it('plano real preserva prosa, links e abertura do arquivo sem tags do protocolo
 
 describe('ditado entregue à conversa de origem', () => {
   const props = { serverId: 's1', name: 'sess', queuePanel: noQueue };
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   const mic = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_gravar_audio"]')!;
   const audio = { uri: 'file:///doc/draft-attachments/1-1.m4a', name: 'ditado.m4a', mime: 'audio/m4a', kind: 'file' };
   const voiceRecord = (patch: Record<string, unknown> = {}) => ({
@@ -2783,7 +2889,7 @@ describe('ditado entregue à conversa de origem', () => {
     act(() => { first.root.unmount(); second.root.unmount(); });
   });
 
-  it('"Transcrever de novo" usa o arquivo já enviado pelo nome, sem subir outra cópia', async () => {
+  it('"Transcrever de novo" sem a cópia do aparelho usa o arquivo já enviado pelo nome', async () => {
     realFirstInput.upload.mockClear();
     realFirstInput.transcribe.mockClear().mockResolvedValueOnce({ path: '/up/sess/ditado-1.m4a', text: 'de novo', raw: 'de novo', aviso: null });
     storeDraft({ text: '', revision: 1 });
@@ -2806,32 +2912,56 @@ describe('ditado entregue à conversa de origem', () => {
     await act(async () => mic(container).click());
     await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
     expect(realFirstInput.upload).toHaveBeenCalledExactlyOnceWith({ id: 's1' }, 'sess', expect.any(File), { audioOnly: true });
-    expect(JSON.parse(storage.memory.get('draft.v1.dictation:s1::sess')!)).toMatchObject({
-      status: 'failed', serverPath: '/up/sess/ditado-1.m4a', issue: '502: groq',
-    });
+    expect(storage.memory.has('draft.v1.dictation:s1::sess')).toBe(false);
+    expect(readDraft('s1', 'sess')?.attachments).toMatchObject([{ uploadedPath: '/up/sess/ditado-1.m4a', voiceId: expect.any(String) }]);
+    expect(container.textContent).not.toContain('502: groq');
     expect(button(container, 'composer_transcrever_de_novo')).toBeDefined();
     act(() => root.unmount());
   });
 
-  it('depois de /clear, o "de novo" pelo caminho absoluto guardado volta com "Recuperar", sem entrar sozinho', async () => {
+  it('a fala de antes de um /clear sobe para a conversa atual, e o "de novo" usa essa cópia', async () => {
     sessionsState.rows = [{ serverId: 's1', name: 'sess', jsonl: '/t/clear.jsonl' }];
-    realFirstInput.upload.mockClear();
-    realFirstInput.transcribe.mockClear().mockResolvedValueOnce({ path: '/up/sess/ditado-1.m4a', text: 'antigo', raw: 'antigo', aviso: null });
-    storeDraft({ text: '', revision: 1, transcript: '/t/clear.jsonl' });
+    realFirstInput.upload.mockClear().mockResolvedValueOnce({ path: '/up/sess/ditado-2.m4a' });
+    realFirstInput.transcribe.mockClear().mockResolvedValueOnce({ path: '/up/sess/ditado-2.m4a', text: 'antigo', raw: 'antigo', aviso: null });
     storage.memory.set('draft.v1.dictation:s1::sess', JSON.stringify(voiceRecord({
       status: 'failed', text: '', raw: '', issue: '502: groq', draftRevision: 1, before: '', serverPath: '/up/sess/ditado-1.m4a',
     })));
     const { container, root } = await render(createElement(Composer, props));
+    expect(readDraft('s1', 'sess')?.attachments).toMatchObject([{ uri: audio.uri, voiceId: 'v1' }]);
     await act(async () => button(container, 'composer_transcrever_de_novo')!.click());
-    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith({ id: 's1' }, 'sess', '/up/sess/ditado-1.m4a', { limpar: true, estilo: undefined });
-    expect(realFirstInput.upload).not.toHaveBeenCalled();
-    expect(container.querySelector('textarea')!.value).toBe('');
-    expect(container.textContent).toContain('composer_ditado_recuperavel');
-    expect(button(container, 'composer_draft_recover')).toBeDefined();
+    expect(realFirstInput.transcribe).toHaveBeenCalledExactlyOnceWith({ id: 's1' }, 'sess', 'ditado-2.m4a', { limpar: true, estilo: undefined });
+    expect(realFirstInput.upload).toHaveBeenCalledOnce();
+    expect(container.querySelector('textarea')!.value).toBe('antigo');
     act(() => root.unmount());
   });
 
-  it('barra do ditado: cru sem rede, estilo pelo relimpar, edição fora do ditado recusa a troca', async () => {
+  it('conversa aberta antes de a lista dizer quem ela é acha depois o que ficou no nome antigo', async () => {
+    sessionsState.rows = [];
+    storage.memory.set('draft.v1:s1::antiga', JSON.stringify({ version: 1, text: 'antes', revision: 2, transcript: '/t/a.jsonl', attachments: [], submission: null }));
+    const { container, root } = await render(createElement(Composer, props));
+    expect(container.querySelector('textarea')!.value).toBe('');
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', jsonl: '/t/a.jsonl' }];
+    await act(async () => root.render(createElement(Composer, props)));
+    expect(container.querySelector('textarea')!.value).toBe('antes');
+    expect(readDraft('s1', 'sess')?.text).toBe('antes');
+    expect(storage.memory.has('draft.v1:s1::antiga')).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it('ditado interrompido espera a lista dizer de quem é a conversa: o de outra sessão vai ao rascunho anterior', async () => {
+    sessionsState.rows = [];
+    storage.memory.set('draft.v1.dictation:s1::sess', JSON.stringify(voiceRecord({ status: 'failed', text: '', raw: '', transcript: '/t/old.jsonl', life: 'k:velha' })));
+    const { container, root } = await render(createElement(Composer, props));
+    expect(readDraft('s1', 'sess')).toBeNull();
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', jsonl: '/t/new.jsonl', lifecycle_id: 'k:nova' }];
+    await act(async () => root.render(createElement(Composer, props)));
+    expect(readDraft('s1', 'sess')?.attachments ?? []).toEqual([]);
+    expect(readRecoverableDraft('s1', 'sess')?.attachments).toMatchObject([{ uri: audio.uri, voiceId: 'v1' }]);
+    expect(container.textContent).not.toContain(m.dictation_goes_as_audio());
+    act(() => root.unmount());
+  });
+
+  it('versão do ditado: cru sem rede, estilo pelo relimpar; editar fora do trecho não impede a troca, editar dentro recusa', async () => {
     realFirstInput.transcribe.mockClear().mockResolvedValueOnce({
       path: '/up/sess/ditado-1.m4a', text: 'texto prosa', raw: 'texto cru', aviso: null, estilo_aplicado: 'prosa',
     });
@@ -2841,35 +2971,81 @@ describe('ditado entregue à conversa de origem', () => {
     await act(async () => mic(container).click());
     await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
     expect(container.querySelector('textarea')!.value).toBe('antes texto prosa');
-    // As versões ficam na barra; os áudios pertencem ao rascunho e têm remoção própria.
-    const labels = ['composer_ditado_cru', ...estilosDitado().map((e) => e.rotulo)];
-    const row = button(container, 'composer_ditado_cru')!.parentElement!;
-    expect([...row.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(labels);
-    const selected = () => [...row.querySelectorAll('button[aria-selected="true"]')].map((b) => b.getAttribute('aria-label'));
-    const prosa = estilosDitado().find((e) => e.valor === 'prosa')!.rotulo;
-    expect(selected()).toEqual([prosa]);
-    expect(container.querySelector('[data-audio$="/uploads/ditado-1.m4a"]')).not.toBeNull();
+    // As versões ficam num menu só; os áudios pertencem ao rascunho e têm remoção própria.
+    const versions = () => menuIn(container, 'composer_ditado_versao');
+    const pick = (version: string) => act(async () => versions()!.pick(version));
+    expect(versions()!.ids).toEqual(['cru', ...estilosDitado().map((e) => e.valor)]);
+    expect(versions()!.current).toBe('prosa');
+    expect(button(container, m.dictation_remove_audio_n({ n: 1 }))).toBeDefined();
     // O "Cru" faz o papel do desfazer: os dois não aparecem juntos.
     expect(button(container, 'composer_desfazer_limpeza')).toBeUndefined();
-    await act(async () => button(container, 'composer_ditado_cru')!.click());
+    await pick('cru');
     expect(container.querySelector('textarea')!.value).toBe('antes texto cru');
     expect(realFirstInput.relimpar).not.toHaveBeenCalled();
-    expect(selected()).toEqual(['composer_ditado_cru']);
-    const limpar = estilosDitado().find((e) => e.valor === 'limpar')!.rotulo;
-    await act(async () => button(container, limpar)!.click());
+    expect(versions()!.current).toBe('cru');
+    await pick('limpar');
     expect(realFirstInput.relimpar).toHaveBeenCalledExactlyOnceWith('texto cru', 'limpar', { id: 's1' }, { session: 'sess' });
     expect(container.querySelector('textarea')!.value).toBe('antes texto limpo');
-    expect(selected()).toEqual([limpar]);
-    // Texto ditado intacto: as versões ficam, mas a troca recusa para não perder a edição.
+    expect(versions()!.current).toBe('limpar');
+    // O que a pessoa escreveu em volta do ditado fica.
     type(container, 'antes texto limpo e mais');
-    await act(async () => button(container, 'composer_ditado_cru')!.click());
-    expect(container.querySelector('textarea')!.value).toBe('antes texto limpo e mais');
+    await pick('cru');
+    expect(container.querySelector('textarea')!.value).toBe('antes texto cru e mais');
+    type(container, 'antes texto bem cru e mais');
+    await pick('limpar');
+    expect(container.querySelector('textarea')!.value).toBe('antes texto bem cru e mais');
     expect(container.textContent).toContain('native_dictation_draft_changed');
-    // Editar o texto esconde as versões, mas conserva o áudio gravado.
-    type(container, 'antes outro texto');
-    expect(button(container, 'composer_ditado_cru')).toBeUndefined();
-    expect(container.querySelector('[data-audio$="/uploads/ditado-1.m4a"]')).not.toBeNull();
+    // Sem a fala no campo não há versão a trocar, mas o áudio gravado continua.
+    type(container, 'outra coisa');
+    expect(versions()).toBeNull();
+    expect(button(container, m.dictation_remove_audio_n({ n: 1 }))).toBeDefined();
     act(() => root.unmount());
+  });
+
+  it('versão que chega depois de começar outra gravação é descartada, e o ditado novo entra sozinho', async () => {
+    let answer!: (r: { text: string; aviso: null; estilo_aplicado: string }) => void;
+    const reply = (text: string) => ({ path: '/up/sess/ditado-1.m4a', text, raw: `${text} cru`, aviso: null, estilo_aplicado: 'prosa' });
+    realFirstInput.transcribe.mockClear().mockResolvedValueOnce(reply('primeiro')).mockResolvedValueOnce(reply('segundo'));
+    realFirstInput.relimpar.mockClear().mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const { container, root } = await render(createElement(Composer, props));
+    const dictate = () => act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
+    await act(async () => mic(container).click());
+    await dictate();
+    await act(async () => menuIn(container, 'composer_ditado_versao')!.pick('briefing'));
+    await act(async () => mic(container).click());
+    await act(async () => answer({ text: 'versão atrasada', aviso: null, estilo_aplicado: 'briefing' }));
+    expect(container.querySelector('textarea')!.value).toBe('primeiro');
+    await dictate();
+    expect(container.querySelector('textarea')!.value).toBe('primeiro segundo');
+    expect(button(container, 'composer_draft_recover')).toBeUndefined();
+    act(() => root.unmount());
+  });
+
+  it('versão que chega depois de abrir a edição de uma mensagem igual da fila não entra no texto dela', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer!: (r: { text: string; aviso: null; estilo_aplicado: string }) => void;
+      realFirstInput.transcribe.mockClear().mockResolvedValueOnce({
+        path: '/up/sess/ditado-1.m4a', text: 'texto prosa', raw: 'texto cru', aviso: null, estilo_aplicado: 'prosa',
+      });
+      realFirstInput.relimpar.mockClear().mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      const queuePanel: QueuePanel = { actions: true, entries: [{ id: 'q1', text: 'texto prosa', ts: null }] };
+      const chat = chatStore('s1', 'sess');
+      chat.use.setState({ queuePanel });
+      const { container, root } = await render(createElement(Composer, { ...props, queuePanel }));
+      await act(async () => vi.advanceTimersByTimeAsync(QUEUE_PANEL_APPEAR_MS));
+      await act(async () => mic(container).click());
+      await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
+      await act(async () => menuIn(container, 'composer_ditado_versao')!.pick('briefing'));
+      await act(async () => menuIn(container, 'queue_panel_actions')!.pick('edit'));
+      expect(chat.use.getState().queueEdit).not.toBeNull();
+      await act(async () => answer({ text: 'versão do rascunho', aviso: null, estilo_aplicado: 'briefing' }));
+      expect(container.querySelector('textarea')!.value).toBe('texto prosa');
+      act(() => root.unmount());
+      chat.use.setState({ queuePanel: null });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('trocar de versão durante a contagem do envio automático cancela o envio', async () => {
@@ -2883,7 +3059,7 @@ describe('ditado entregue à conversa de origem', () => {
       await act(async () => mic(container).click());
       await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'silencio', 'file:///cache/ditado.m4a'));
       expect(container.textContent).toContain('composer_enviando_cancelar');
-      await act(async () => button(container, 'composer_ditado_cru')!.click());
+      await act(async () => menuIn(container, 'composer_ditado_versao')!.pick('cru'));
       expect(container.querySelector('textarea')!.value).toBe('texto cru');
       expect(container.textContent).not.toContain('composer_enviando_cancelar');
       await act(async () => vi.advanceTimersByTimeAsync(3250));
@@ -2892,21 +3068,5 @@ describe('ditado entregue à conversa de origem', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('enviar fecha a barra do ditado', async () => {
-    realFirstInput.transcribe.mockClear().mockResolvedValueOnce({
-      path: '/up/sess/ditado-1.m4a', text: 'texto prosa', raw: 'texto cru', aviso: null, estilo_aplicado: 'prosa',
-    });
-    const { container, root } = await render(createElement(Composer, props));
-    await act(async () => mic(container).click());
-    await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
-    expect(button(container, 'composer_ditado_cru')).toBeDefined();
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!.click());
-    expect(button(container, 'composer_ditado_cru')).toBeUndefined();
-    // O campo vazio já esconde a barra; só o mesmo texto de volta prova que ela foi solta no envio.
-    type(container, 'texto prosa');
-    expect(button(container, 'composer_ditado_cru')).toBeUndefined();
-    act(() => root.unmount());
   });
 });

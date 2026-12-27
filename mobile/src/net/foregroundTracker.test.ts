@@ -5,7 +5,6 @@ describe('createForegroundReturnTracker', () => {
   it('ignora inactive -> active sem passagem por background (Central de Controle, Face ID, alerta)', () => {
     const tracker = createForegroundReturnTracker('active');
     expect(tracker.isForeground()).toBe(true);
-    expect(tracker.wasInBackground()).toBe(false);
 
     expect(tracker.onChange('inactive')).toEqual({
       foreground: true,
@@ -35,7 +34,6 @@ describe('createForegroundReturnTracker', () => {
       returnedFromBackground: false,
       enteredBackground: true,
     });
-    expect(tracker.wasInBackground()).toBe(true);
 
     // No iOS, o retorno passa por `inactive` antes de `active`: não pode perder a marca de fundo.
     expect(tracker.onChange('inactive')).toEqual({
@@ -43,14 +41,12 @@ describe('createForegroundReturnTracker', () => {
       returnedFromBackground: false,
       enteredBackground: false,
     });
-    expect(tracker.wasInBackground()).toBe(true);
 
     expect(tracker.onChange('active')).toEqual({
       foreground: true,
       returnedFromBackground: true,
       enteredBackground: false,
     });
-    expect(tracker.wasInBackground()).toBe(false);
 
     // Segundo `active` seguido não repete o retorno.
     expect(tracker.onChange('active')).toEqual({
@@ -83,7 +79,6 @@ describe('createForegroundReturnTracker', () => {
   it('trata abertura inicial já em background como retorno quando chega em active', () => {
     const tracker = createForegroundReturnTracker('background');
     expect(tracker.isForeground()).toBe(false);
-    expect(tracker.wasInBackground()).toBe(true);
 
     expect(tracker.onChange('active')).toEqual({
       foreground: true,

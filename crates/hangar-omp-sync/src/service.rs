@@ -106,7 +106,7 @@ impl Service {
                 return;
             }
             if context {
-                let result = super::context::configure(&clone.sync, &template, true).await;
+                let result = super::context::configure(&clone.sync, &template).await;
                 if !result["errors"].as_array().is_some_and(Vec::is_empty) {
                     tracing::warn!(
                         code = "omp_context_configuration_failed",

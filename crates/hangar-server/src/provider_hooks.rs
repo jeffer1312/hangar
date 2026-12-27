@@ -1,11 +1,7 @@
 //! Hooks autônomos: ponte fina para a crate `hangar-provider-hooks`.
 use std::{path::{Path, PathBuf}, process::ExitCode};
 
-pub(crate) use hangar_provider_hooks::{clear_agy_ticket_after, timestamp};
-
-pub fn command(home: &Path, mode: &str) -> Result<String, String> {
-    crate::codex_setup::hook_command::hook_command(home, mode)
-}
+pub use hangar_harness_hooks::program::hook_command as command;
 
 struct ServerHost;
 

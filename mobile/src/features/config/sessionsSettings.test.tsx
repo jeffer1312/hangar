@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AutoHideResult, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -43,15 +42,9 @@ vi.mock('react-native', async (original) => ({
 }));
 
 import SessionsSettings from '../../../app/config/sessions';
+import { mountElement, roots, unmountAll } from '../../tests/dom';
 
-const roots = new Set<Root>();
-async function mount() {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(SessionsSettings)));
-  return container;
-}
+const mount = () => mountElement(createElement(SessionsSettings));
 const byLabel = (c: HTMLElement, label: string) => c.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
 const ok = (serverId: string, enabled: boolean, after_minutes = 180): AutoHideResult => ({ serverId, ok: true, config: { enabled, after_minutes } });
 
@@ -60,10 +53,7 @@ beforeEach(() => {
   calls.servers = [a, b];
   calls.rows = [];
 });
-afterEach(async () => {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-});
+afterEach(unmountAll);
 
 describe('página Sessões', () => {
   it('sem máquina própria mostra o vazio; lendo, o carregando', async () => {
@@ -170,15 +160,13 @@ describe('página Sessões: sair e voltar', () => {
     calls.save.mockReturnValue(new Promise<AutoHideResult[]>((resolve) => { finish = resolve; }));
     const first = await mount();
     await act(async () => first.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
-    for (const root of roots) await act(async () => root.unmount());
-    roots.clear();
+    await unmountAll();
 
     // Voltou com a gravação em curso: mostra "salvando" e não relê por cima dela.
     const during = await mount();
     expect(during.textContent).toContain(m.native_server_saving());
     expect(calls.read).toHaveBeenCalledTimes(1);
-    for (const root of roots) await act(async () => root.unmount());
-    roots.clear();
+    await unmountAll();
 
     await act(async () => finish([ok('a', true), { serverId: 'b', ok: false, error: 'sem rota' }]));
     const back = await mount();
@@ -195,11 +183,9 @@ describe('página Sessões: sair e voltar', () => {
       input.value = '12';
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    for (const root of roots) await act(async () => root.unmount());
-    roots.clear();
+    await unmountAll();
     expect((await mount()).querySelector<HTMLInputElement>('[data-hours]')?.value).toBe('12');
-    for (const root of roots) await act(async () => root.unmount());
-    roots.clear();
+    await unmountAll();
 
     calls.servers = [a];
     calls.read.mockResolvedValue([ok('a', false)]);

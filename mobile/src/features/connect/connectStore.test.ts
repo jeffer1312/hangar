@@ -73,6 +73,8 @@ async function elapse(ms: number, step = 500) {
   for (let spent = 0; spent < ms; spent += step) await vi.advanceTimersByTimeAsync(step);
 }
 const connect = () => useConnect.getState();
+const accountLookup = ({ url }: Call) => (url.pathname === '/v1/lookup' ? json({ kind: 'account' }) : undefined);
+const open = (name = 'acme', token = 'account-token') => connect().adoptAccount({ serviceUrl: CONNECT_SERVICE_URL, token, name });
 const servers = () => useServers.getState().servers;
 
 async function seed(list: Server[]) {
@@ -102,9 +104,9 @@ describe('conta do Connect', () => {
   it('stores the account token only in the secure store', async () => {
     const stored = vi.fn();
     definirArmazem({ getItem: () => null, setItem: stored, removeItem: vi.fn() });
-    network();
+    network({ route: accountLookup });
 
-    await connect().signIn(' acme ', 'long-password');
+    await connect().signInAnywhere(' acme ', 'long-password');
     await settle();
 
     expect(JSON.parse(vault.get(ACCOUNT_KEY)!)).toEqual({ serviceUrl: CONNECT_SERVICE_URL, token: 'account-token', name: 'acme' });
@@ -140,14 +142,12 @@ describe('conta do Connect', () => {
   it('não entra quando o cofre recusa guardar o token', async () => {
     network();
     const set = vi.spyOn(vault, 'set').mockImplementation(() => { throw new Error('fixture-vault'); });
-    await expect(connect().signIn('acme', 'long-password')).rejects.toThrow(m.connect_error_vault());
+    await expect(open()).rejects.toThrow(m.connect_error_vault());
     set.mockRestore();
     expect(connect().account).toBeNull();
   });
 
-  it('diz o que houve com nome ou senha errados', async () => {
-    network({ route: () => json({}, 401) });
-    await expect(connect().signIn('acme', 'wrong-password')).rejects.toThrow(m.connect_error_login());
+  it('diz o que houve com nome ou e-mail já usados', async () => {
     network({ route: () => json({}, 409) });
     await expect(connect().signUp('acme', 'long-password', 'ana@example.com')).rejects.toThrow(m.connect_error_name_taken());
     network({ route: () => json({ error: 'x', reason: 'email_taken' }, 409) });
@@ -168,7 +168,7 @@ describe('conta do Connect', () => {
 
   it('volta ao login quando a sessão da conta acabou', async () => {
     network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
     network({ route: () => json({}, 401) });
 
@@ -182,7 +182,7 @@ describe('conta do Connect', () => {
   it('signs out without removing added servers', async () => {
     await seed([entry]);
     network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
 
     await connect().signOut();
@@ -194,7 +194,7 @@ describe('conta do Connect', () => {
 
   it('ends every session and changes the password', async () => {
     const calls = network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
 
     await connect().changePassword('long-password', 'new-long-password');
@@ -211,7 +211,7 @@ describe('conta do Connect', () => {
 
   it('a lista mais nova vence uma resposta atrasada, e máquina igual mantém o mesmo objeto', async () => {
     network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
     const kept = connect().machines![0];
     let release!: () => void;
@@ -236,7 +236,7 @@ describe('conta do Connect', () => {
 
   it('quem pediu a lista só ouve o fim quando a leitura mais nova acaba', async () => {
     network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
     const gates: (() => void)[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
@@ -265,7 +265,7 @@ describe('conta do Connect', () => {
 
   it('sair da conta leva junto os pedidos e aparelhos que ela mostrava', async () => {
     network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
     useConnect.setState({ entries: { pc1: { phase: 'failed', error: 'x' } }, devices: { rows: [], error: '' } });
 
@@ -278,7 +278,7 @@ describe('conta do Connect', () => {
 
   it('senha atual errada não derruba a conta', async () => {
     network({ route: ({ url }) => (url.pathname === '/v1/accounts/password' ? json({}, 401) : undefined) });
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
 
     await expect(connect().changePassword('wrong-password', 'new-long-password')).rejects.toThrow(m.connect_error_wrong_password());
@@ -324,7 +324,7 @@ describe('e-mail e recuperação da senha', () => {
   it('serviço sem as rotas de e-mail: a leitura não vira erro, e as ações dizem que o e-mail está fora do ar', async () => {
     const missing = () => json({}, 404);
     network({ route: ({ url }) => (url.pathname.startsWith('/v1/accounts/') || url.pathname === '/v1/lookup' ? missing() : undefined) });
-    await connect().signIn('acme', 'long-password');
+    await open();
     await connect().refreshEmail();
     expect(connect()).toMatchObject({ email: null, emailError: '', emailSupported: false });
 
@@ -369,7 +369,7 @@ describe('e-mail e recuperação da senha', () => {
 describe('máquinas da conta', () => {
   beforeEach(async () => {
     network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   });
@@ -572,12 +572,11 @@ describe('máquinas da conta', () => {
   });
 
   it('a resposta de outra conta não marca a entrada da conta nova', async () => {
-    network({ statuses: [{ status: 'denied' }], route: ({ url, method, body }) => (url.origin === CONNECT_SERVICE_URL
-      && url.pathname === '/v1/sessions' && method === 'POST' && body?.name === 'other' ? json({ token: 'other-token' }) : undefined) });
+    network({ statuses: [{ status: 'denied' }] });
     const entering = connect().enter(online);
     await elapse(500);
     await connect().signOut();
-    await connect().signIn('other', 'long-password');
+    await open('other', 'other-token');
 
     await elapse(6000);
     await entering;
@@ -597,7 +596,7 @@ describe('remover um computador da conta', () => {
   const other: Server = { id: 'pc9', label: 'pc9', baseUrl: 'https://pc9.tail.ts.net', token: 'owner-password' };
   beforeEach(async () => {
     network();
-    await connect().signIn('acme', 'long-password');
+    await open();
     await settle();
   });
 
@@ -685,11 +684,10 @@ describe('aparelho da conta', () => {
   const tickets = (calls: Call[]) => calls.filter((call) => /^\/v1\/machines\/\w+\/devices$/.test(call.url.pathname));
   const registers = (calls: Call[]) => calls.filter((call) => call.url.pathname === '/v1/devices' && call.method === 'POST');
   const vouches = (calls: Call[]) => calls.filter((call) => call.url.pathname === '/api/connect/account-devices/self');
-  const signIn = () => connect().signIn('acme', 'long-password');
 
   it('no login registra o aparelho, guarda id e segredo no cofre e, pendente, não entra em nada', async () => {
     const calls = network();
-    await signIn();
+    await open();
     await settle();
 
     expect(connect().device).toEqual({ id: 'ad1', secret: 'ad-secret', status: 'pending' });
@@ -711,7 +709,7 @@ describe('aparelho da conta', () => {
         return isPc2 ? json({ identificador: 'pc2', lan_url: '' }) : undefined;
       } });
 
-    await signIn();
+    await open();
     await vi.waitFor(() => expect(connect().machines?.map((machine) => machine.machine_id)).toEqual(['pc1', 'pc2']));
     await settle();
     expect(connect().device?.status).toBe('approved');
@@ -731,8 +729,8 @@ describe('aparelho da conta', () => {
 
   it('entrar com outra caixa no nome usa a conta em minúsculas e reaproveita o aparelho guardado', async () => {
     vault.set(DEVICE_KEY, JSON.stringify({ name: 'Acme', serviceUrl: CONNECT_SERVICE_URL, id: 'ad1', secret: 'ad-secret' }));
-    const calls = network({ device: 'approved' });
-    await connect().signIn(' ACME ', 'long-password');
+    const calls = network({ device: 'approved', route: accountLookup });
+    await connect().signInAnywhere(' ACME ', 'long-password');
     await settle();
 
     expect(calls.find((call) => call.url.pathname === '/v1/sessions' && call.method === 'POST')?.body?.name).toBe('acme');
@@ -763,7 +761,7 @@ describe('aparelho da conta', () => {
       return undefined;
     } });
 
-    await signIn();
+    await open();
 
     expect(connect().device?.status).toBe('approved');
     expect(vouches(calls)).toHaveLength(1);
@@ -776,7 +774,7 @@ describe('aparelho da conta', () => {
     saveDevice();
     const calls = network({ route: (call) => (vouches([call]).length ? json({}, 404) : undefined) });
 
-    await signIn();
+    await open();
     await connect().refreshDevices();
 
     expect(connect().device?.status).toBe('pending');
@@ -788,14 +786,14 @@ describe('aparelho da conta', () => {
     saveDevice();
     const newId = (call: Call) => (registers([call]).length ? json({ device_id: 'ad9', device_secret: 'ad9-secret', status: 'pending' }, 201) : undefined);
     network({ route: (call) => newId(call) ?? (call.url.pathname === '/v1/devices/ad1' ? json({}, 404) : undefined) });
-    await signIn();
+    await open();
     expect(connect().device).toEqual({ id: 'ad9', secret: 'ad9-secret', status: 'pending' });
     expect(JSON.parse(vault.get(DEVICE_KEY)!)).toMatchObject({ id: 'ad9', secret: 'ad9-secret' });
 
     await connect().signOut();
     saveDevice();
     const calls = network({ device: 'revoked', route: newId });
-    await signIn();
+    await open();
     expect(connect().device?.status).toBe('revoked');
     expect(registers(calls)).toEqual([]);
 
@@ -807,7 +805,7 @@ describe('aparelho da conta', () => {
     saveDevice();
     broken.read.add(DEVICE_KEY);
     const calls = network();
-    await signIn();
+    await open();
     expect(connect().device).toBeNull();
     expect(connect().deviceError).toBe(m.connect_error_vault());
     expect(registers(calls)).toEqual([]);
@@ -816,7 +814,7 @@ describe('aparelho da conta', () => {
   it('sessão vencida na consulta do aparelho volta ao login', async () => {
     saveDevice();
     network({ route: (call) => (call.url.pathname === '/v1/devices/ad1' ? json({}, 401) : undefined) });
-    await signIn();
+    await open();
     expect(connect().account).toBeNull();
     expect(connect().notice).toBe(m.connect_session_ended());
   });
@@ -826,7 +824,7 @@ describe('aparelho da conta', () => {
     const rows = [{ device_id: 'ad1', name: 'fixture-phone', status: 'approved', created_at: 1, approved_at: 2, revoked_at: null },
       { device_id: 'ad2', name: 'Pixel', status: 'pending', created_at: 3, approved_at: null, revoked_at: null }];
     const calls = network({ device: 'approved', rows, machines: [] });
-    await signIn();
+    await open();
     expect(connect().devices).toEqual({ rows, error: '' });
 
     await connect().answerDevice('ad2', true);
@@ -840,7 +838,7 @@ describe('aparelho da conta', () => {
     saveDevice();
     const rows = [{ device_id: 'ad1', name: 'fixture-phone', status: 'approved', created_at: 1, approved_at: 2, revoked_at: null }];
     network({ device: 'approved', rows, machines: [] });
-    await signIn();
+    await open();
     network({ device: 'approved', machines: [], route: (call) => (call.url.pathname === '/v1/devices' ? json({}, 500) : undefined) });
 
     await connect().refreshDevices();
@@ -853,7 +851,7 @@ describe('aparelho da conta', () => {
     saveDevice();
     network({ device: 'approved', machines: [],
       route: (call) => (tickets([call]).length ? json({ error: 'fixture', reason: 'device_revoked' }, 403) : undefined) });
-    await signIn();
+    await open();
 
     expect(await connect().enter(online)).toBeNull();
 

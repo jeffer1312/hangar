@@ -10,8 +10,10 @@ const state = vi.hoisted(() => ({
   rows: [] as AggSession[], byServer: [] as ServerBucket[], loading: false, keyboardVisible: false,
   retain: vi.fn(), release: vi.fn(), collapsed: false, toggleCollapsed: vi.fn(),
   tabsDetail: 'compact', tabsWorkingFirst: false, tabsRecentFirst: false,
-  servers: [] as { id: string; invite?: boolean }[], activeId: 'nb' as string | null,
+  push: vi.fn(),
+  servers: [] as { id: string; invite?: boolean; baseUrl?: string }[], activeId: 'nb' as string | null,
 }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }) }));
 vi.mock('../../stores/sessions', () => ({ useSessions: Object.assign(
   (selector: (s: typeof state) => unknown) => selector(state), { getState: () => state },
 ) }));
@@ -24,7 +26,6 @@ vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: new M
 vi.mock('../vault/VaultRequests', () => ({ VaultRequestsButton: () => null }));
 vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequestsButton: () => null }));
 vi.mock('../whatsapp/OutboxRequests', () => ({ OutboxRequestsButton: () => null }));
-vi.mock('../company/CompanyInvitesBanner', () => ({ CompanyInvitesButton: () => null }));
 vi.mock('react-native-keyboard-controller', () => ({
   useKeyboardState: (selector: (s: { isVisible: boolean }) => unknown) => selector({ isVisible: state.keyboardVisible }),
 }));
@@ -55,6 +56,7 @@ vi.mock('react-native', async (original) => {
 });
 
 import { SessionsBar } from './SessionsBar';
+import { DEMO_BASE_URL } from '../../net/demo';
 import { SessionChip } from './SessionChip';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../sessions/keptSummary';
@@ -93,6 +95,7 @@ const click = (label: string) => {
 
 describe('SessionsBar', () => {
   it.each(['left', 'bottom', 'top'] as const)('%s aplica as preferências de ordem ao vivo', placement => {
+    useRowOptions.setState({ options: { ...useRowOptions.getState().options, waiting_group_on_top: true } });
     state.rows = [
       { ...session, name: 'pergunta', state: 'awaiting_input', last_reply_at: 2 },
       { ...session, name: 'ocupada', state: 'working', last_reply_at: 1 },
@@ -398,6 +401,33 @@ it('o chip da revisão na aba pede a revisão da sessão; convite e sessão de f
   state.rows = [{ ...session, outside: { alias: 'ana', owner: 'ana', localServerId: 'nb', localSession: 'x' } }];
   renderBar();
   expect(container.querySelector('[data-testid="review-chip"]')).toBeNull();
+});
+
+describe('demonstração na barra do tablet', () => {
+  beforeEach(() => { state.servers = [{ id: 'nb', baseUrl: DEMO_BASE_URL }]; });
+
+  it('aberta à esquerda mostra a faixa que leva a Instalar', () => {
+    render('left');
+    expect(container.textContent).toContain(m.demo_strip());
+    click(m.install_title());
+    expect(state.push).toHaveBeenCalledExactlyOnceWith('/install');
+  });
+
+  it.each(['top', 'bottom', 'rail'] as const)('%s mostra Instalar e Ajuda como ícones', (placement) => {
+    state.collapsed = placement === 'rail';
+    render(placement === 'rail' ? 'left' : placement);
+    expect(container.textContent).not.toContain(m.demo_strip());
+    click(m.install_title()); click(m.help_title());
+    expect(state.push.mock.calls).toEqual([['/install'], ['/help']]);
+  });
+
+  it('com máquina de verdade não aparecem', () => {
+    state.servers = [{ id: 'nb', baseUrl: 'http://pc.test:8765' }];
+    for (const placement of ['left', 'top'] as const) {
+      render(placement);
+      expect(container.querySelector(`[aria-label="${m.install_title()}"]`)).toBeNull();
+    }
+  });
 });
 
 describe('melhorias opcionais na barra do tablet', () => {

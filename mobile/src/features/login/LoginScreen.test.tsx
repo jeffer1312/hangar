@@ -45,7 +45,9 @@ vi.mock('./syncCrypto', () => ({
 import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from '../connect/connectStore';
 import { LoginScreen } from './LoginScreen';
+import { hasDemo } from '../../net/demo';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const GUEST_HOST = 'https://notebook.acme.hangar.dev.br';
 const MACHINE_HOST = 'https://pc2.acme.hangar.dev.br';
@@ -68,7 +70,7 @@ const click = async (label: string) => {
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 const signIn = async (name: string, password: string) => {
   await type(m.login_account_or_user(), name);
@@ -144,7 +146,7 @@ describe('entrar no Hangar', () => {
     expect(button(m.login_address_token())).toBeUndefined();
 
     await click(m.login_other_ways());
-    for (const label of [m.login_qr(), m.login_address_token(), m.mobile_share_invite_open(), m.mobile_demo_open()]) {
+    for (const label of [m.login_qr(), m.login_address_token(), m.mobile_share_invite_open()]) {
       expect(button(label), label).toBeTruthy();
     }
     await click(m.login_address_token());
@@ -152,9 +154,18 @@ describe('entrar no Hangar', () => {
     expect(button(m.mobile_sync_login_open()), 'endereço + usuário e senha continua lá dentro').toBeTruthy();
   });
 
-  it('a demonstração só aparece sem servidores', async () => {
+  it('sem servidores, a demonstração fica à mostra e abre a lista com ela', async () => {
+    await render();
+    expect(el.textContent).toContain(m.mobile_demo_open_hint());
+    await click(m.mobile_demo_open());
+    expect(hasDemo(useServers.getState().servers)).toBe(true);
+    expect(mocks.replace).toHaveBeenCalledWith('/');
+  });
+
+  it('com servidores, a demonstração não aparece', async () => {
     await setup([{ id: 'pc1', label: 'fixture-pc', baseUrl: 'https://pc1.test', token: 't' }]);
     await render();
+    expect(button(m.mobile_demo_open())).toBeUndefined();
     await click(m.login_other_ways());
     expect(button(m.login_qr())).toBeTruthy();
     expect(button(m.mobile_demo_open())).toBeUndefined();

@@ -141,15 +141,9 @@ struct Inner {
 
 /// Gerenciador de pontes de webhook (estado persistido + ring buffer em memória + listener `8770`).
 pub struct Webhooks {
-    file: Option<PathBuf>,
+    file: PathBuf,
     reserved: Mutex<HashSet<u16>>,
     inner: Mutex<Inner>,
-}
-
-impl Default for Webhooks {
-    fn default() -> Self {
-        Self::in_memory()
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -231,21 +225,6 @@ fn read_persisted(path: &Path) -> Result<Vec<WebhookRecord>, String> {
 }
 
 impl Webhooks {
-    /// Instância somente em memória (útil para testes).
-    pub fn in_memory() -> Self {
-        Self {
-            file: None,
-            reserved: Mutex::new(default_reserved_ports()),
-            inner: Mutex::new(Inner {
-                order: Vec::new(),
-                bridges: HashMap::new(),
-                hook_host: None,
-                store_unreadable: None,
-                session_close_gen: HashMap::new(),
-            }),
-        }
-    }
-
     /// Carrega pontes fixas da máquina a partir de `file` (ex.: `~/.hangar/webhooks.json`).
     pub fn open(file: PathBuf) -> Self {
         let (records, store_unreadable) = match read_persisted(&file) {
@@ -259,7 +238,7 @@ impl Webhooks {
             bridges.insert(record.id.clone(), BridgeRuntime::new(record));
         }
         Self {
-            file: Some(file),
+            file,
             reserved: Mutex::new(default_reserved_ports()),
             inner: Mutex::new(Inner {
                 order,
@@ -290,9 +269,6 @@ impl Webhooks {
     }
 
     fn persist_locked(&self, inner: &Inner) -> Result<(), WebhookError> {
-        let Some(path) = &self.file else {
-            return Ok(());
-        };
         if let Some(reason) = &inner.store_unreadable {
             return Err(WebhookError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -307,7 +283,7 @@ impl Webhooks {
             .filter(|rt| rt.record.scope == WebhookScope::Machine)
             .map(|rt| rt.record.clone())
             .collect();
-        write_persisted(path, &machine_records).map_err(|cause| {
+        write_persisted(&self.file, &machine_records).map_err(|cause| {
             tracing::warn!(code = "webhooks_store_write_failed", "não consegui gravar webhooks.json: {cause}");
             WebhookError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -826,19 +802,10 @@ mod tests {
 
     #[test]
     fn update_rate_limit_distinguishes_absent_null_and_value() {
-        let store = Webhooks::in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Webhooks::open(dir.path().join("webhooks.json"));
         let created = store
-            .create(CreateWebhook {
-                name: "Limite".to_owned(),
-                port: 3456,
-                target_path: String::new(),
-                scope: WebhookScope::Machine,
-                session_name: None,
-                allowed_methods: Vec::new(),
-                rate_limit_per_min: Some(10),
-                max_body_bytes: None,
-                allowed_ips: Vec::new(),
-            })
+            .create(serde_json::from_value(serde_json::json!({"name": "Limite", "port": 3456, "rate_limit_per_min": 10})).unwrap())
             .unwrap();
         assert_eq!(created.rate_limit_per_min, Some(10));
 
@@ -864,17 +831,7 @@ mod tests {
         let path = dir.path().join("webhooks.json");
         std::fs::write(&path, b"{corrompido").unwrap();
         let store = Webhooks::open(path.clone());
-        let input = CreateWebhook {
-            name: "Nova".to_owned(),
-            port: 3457,
-            target_path: String::new(),
-            scope: WebhookScope::Machine,
-            session_name: None,
-            allowed_methods: Vec::new(),
-            rate_limit_per_min: None,
-            max_body_bytes: None,
-            allowed_ips: Vec::new(),
-        };
+        let input: CreateWebhook = serde_json::from_value(serde_json::json!({"name": "Nova", "port": 3457})).unwrap();
         assert_eq!(store.validate_create(&input).unwrap_err().code, "erro_webhook_armazenamento");
         let err = store.create(input).unwrap_err();
         assert_eq!(err.code, "erro_webhook_armazenamento");
@@ -883,22 +840,13 @@ mod tests {
 
     #[test]
     fn session_create_refuses_when_session_closed_mid_flight() {
-        let store = Webhooks::in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Webhooks::open(dir.path().join("webhooks.json"));
         let close_gen = store.session_close_generation("sess-a");
         store.remove_for_session("sess-a");
         let err = store
             .create_checked(
-                CreateWebhook {
-                    name: "Sessão".to_owned(),
-                    port: 3458,
-                    target_path: String::new(),
-                    scope: WebhookScope::Session,
-                    session_name: Some("sess-a".to_owned()),
-                    allowed_methods: Vec::new(),
-                    rate_limit_per_min: None,
-                    max_body_bytes: None,
-                    allowed_ips: Vec::new(),
-                },
+                serde_json::from_value(serde_json::json!({"name": "Sessão", "port": 3458, "scope": "session", "session_name": "sess-a"})).unwrap(),
                 Some(close_gen),
             )
             .unwrap_err();
@@ -907,19 +855,10 @@ mod tests {
 
     #[tokio::test]
     async fn replay_refuses_truncated_raw_body() {
-        let store = Webhooks::in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Webhooks::open(dir.path().join("webhooks.json"));
         let created = store
-            .create(CreateWebhook {
-                name: "Grande".to_owned(),
-                port: 3459,
-                target_path: String::new(),
-                scope: WebhookScope::Machine,
-                session_name: None,
-                allowed_methods: Vec::new(),
-                rate_limit_per_min: None,
-                max_body_bytes: Some(2 * 1024 * 1024),
-                allowed_ips: Vec::new(),
-            })
+            .create(serde_json::from_value(serde_json::json!({"name": "Grande", "port": 3459, "max_body_bytes": 2 * 1024 * 1024})).unwrap())
             .unwrap();
         let oversized = vec![b'x'; REPLAY_RAW_LIMIT + 1];
         let captured = build_captured(

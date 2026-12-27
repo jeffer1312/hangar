@@ -8,72 +8,6 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 
-#[tokio::test]
-async fn connects_to_desktop_without_python() {
-    if support::isolated(
-        "remote_browser::transport::connects_to_desktop_without_python",
-        |root| {
-            assert!(!root.join("git.calls").exists(), "descoberta iniciou Git");
-        },
-    )
-    .await
-    {
-        return;
-    }
-    let scene = Scene::new().await;
-    let desktop = Server::owner(Router::new().route(
-        "/cdp",
-        get(|ws: WebSocketUpgrade| async {
-            ws.on_upgrade(|mut ws| async move {
-                while let Some(Ok(Message::Text(raw))) = ws.next().await {
-                    let message: serde_json::Value = serde_json::from_str(&raw).unwrap();
-                    if ws
-                        .send(Message::Text(
-                            json!({"id":message["id"],"result":{}}).to_string().into(),
-                        ))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-        }),
-    ))
-    .await;
-    std::fs::write(scene.nav_dir().join("browser.json"), json!({"chave":"contract::headless","url":"http://contract.test/original","targetId":null,"pid":123}).to_string()).unwrap();
-    std::fs::write(
-        scene.nav_dir().join("_srv.json"),
-        json!({"porta":desktop.address.port(),"token":"desktop-contract","pid":123}).to_string(),
-    )
-    .unwrap();
-    let response = tokio_tungstenite::connect_async(format!(
-        "ws://{}/api/sessions/headless/nav-remoto?token={OWNER}",
-        scene.owner.address
-    ))
-    .await;
-    assert!(
-        response.is_ok(),
-        "rota deve aceitar 101 sem Python: {response:?}"
-    );
-    let (mut socket, handshake) = response.unwrap();
-    assert_eq!(handshake.status(), 101);
-    let initial = tokio::time::timeout(std::time::Duration::from_secs(3), socket.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(initial.to_text().unwrap()).unwrap(),
-        json!({"t":"url","url":"http://contract.test/original"})
-    );
-    socket.close(None).await.unwrap();
-    while socket.next().await.is_some() {}
-    scene.upstream.assert_no_browser_or_discovery_calls();
-    desktop.close().await;
-    scene.close().await;
-}
-
 use axum::{
     extract::{Request, State},
     response::IntoResponse,
@@ -418,15 +352,14 @@ fn d02_expected(case: &Value) -> Value {
     expected
 }
 
+async fn isolated(name: &str) -> bool {
+    support::isolated(&format!("remote_browser::transport::{name}"), |root| {
+        assert!(!root.join("git.calls").exists(), "descoberta iniciou Git");
+    }).await
+}
+
 async fn frozen_case(name: &str) {
-    let exact = format!("remote_browser::transport::{name}");
-    if support::isolated(&exact, |root| {
-        assert!(!root.join("git.calls").exists(), "descoberta iniciou Git")
-    })
-    .await
-    {
-        return;
-    }
+    if isolated(name).await { return; }
     let corpus = support::contract("transport");
     let corpus_name = name.replace("_minus_", "_-");
     let case = corpus["cases"]
@@ -671,14 +604,7 @@ auth_success_does_not_reset_ws_failures, opening_missing_browser, opening_wrong_
 
 #[tokio::test]
 async fn arbitrary_external_sidecar_bytes_never_panic_or_consult_python() {
-    if support::isolated(
-        "remote_browser::transport::arbitrary_external_sidecar_bytes_never_panic_or_consult_python",
-        |root| assert!(!root.join("git.calls").exists()),
-    )
-    .await
-    {
-        return;
-    }
+    if isolated("arbitrary_external_sidecar_bytes_never_panic_or_consult_python").await { return; }
     use proptest::{
         prelude::*,
         test_runner::{Config, TestRunner},
@@ -717,14 +643,7 @@ async fn arbitrary_external_sidecar_bytes_never_panic_or_consult_python() {
 
 #[tokio::test]
 async fn overflowing_cdp_queue_keeps_latest_64_and_accepts_large_frames() {
-    if support::isolated(
-        "remote_browser::transport::overflowing_cdp_queue_keeps_latest_64_and_accepts_large_frames",
-        |root| assert!(!root.join("git.calls").exists()),
-    )
-    .await
-    {
-        return;
-    }
+    if isolated("overflowing_cdp_queue_keeps_latest_64_and_accepts_large_frames").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let commands = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -795,14 +714,7 @@ async fn overflowing_cdp_queue_keeps_latest_64_and_accepts_large_frames() {
 
 #[tokio::test]
 async fn closed_cdp_ends_transport_after_screenshot_fallback() {
-    if support::isolated(
-        "remote_browser::transport::closed_cdp_ends_transport_after_screenshot_fallback",
-        |root| assert!(!root.join("git.calls").exists()),
-    )
-    .await
-    {
-        return;
-    }
+    if isolated("closed_cdp_ends_transport_after_screenshot_fallback").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Server::owner(Router::new().route(
@@ -855,14 +767,7 @@ async fn closed_cdp_ends_transport_after_screenshot_fallback() {
 
 #[tokio::test]
 async fn cdp_keepalive_closes_1011_after_20_seconds_without_pong() {
-    if support::isolated(
-        "remote_browser::transport::cdp_keepalive_closes_1011_after_20_seconds_without_pong",
-        |root| assert!(!root.join("git.calls").exists()),
-    )
-    .await
-    {
-        return;
-    }
+    if isolated("cdp_keepalive_closes_1011_after_20_seconds_without_pong").await { return; }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let scene = Scene::new().await;
     seed_session(&scene);
@@ -1002,7 +907,7 @@ async fn cdp_keepalive_closes_1011_after_20_seconds_without_pong() {
 
 #[tokio::test]
 async fn screenshot_wait_does_not_hold_unicode_input_or_external_controller() {
-    if support::isolated("remote_browser::transport::screenshot_wait_does_not_hold_unicode_input_or_external_controller",|root|assert!(!root.join("git.calls").exists())).await{return;}
+    if isolated("screenshot_wait_does_not_hold_unicode_input_or_external_controller").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let (capture_tx, mut capture_rx) = mpsc::unbounded_channel();
@@ -1111,14 +1016,7 @@ async fn screenshot_wait_does_not_hold_unicode_input_or_external_controller() {
 
 #[tokio::test]
 async fn pending_cdp_command_times_out_after_ten_seconds_and_closes() {
-    if support::isolated(
-        "remote_browser::transport::pending_cdp_command_times_out_after_ten_seconds_and_closes",
-        |root| assert!(!root.join("git.calls").exists()),
-    )
-    .await
-    {
-        return;
-    }
+    if isolated("pending_cdp_command_times_out_after_ten_seconds_and_closes").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Server::owner(Router::new().route(
@@ -1170,14 +1068,7 @@ async fn pending_cdp_command_times_out_after_ten_seconds_and_closes() {
 
 #[tokio::test]
 async fn electron_target_precedes_native_and_queries_live_url() {
-    if support::isolated(
-        "remote_browser::transport::electron_target_precedes_native_and_queries_live_url",
-        |root| assert!(!root.join("git.calls").exists()),
-    )
-    .await
-    {
-        return;
-    }
+    if isolated("electron_target_precedes_native_and_queries_live_url").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let methods = Arc::new(Mutex::new(Vec::new()));
@@ -1254,12 +1145,7 @@ async fn electron_target_precedes_native_and_queries_live_url() {
 
 #[tokio::test]
 async fn python_numeric_query_preserves_unbounded_integers_and_underscores() {
-    if support::isolated(
-        "remote_browser::transport::python_numeric_query_preserves_unbounded_integers_and_underscores",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("python_numeric_query_preserves_unbounded_integers_and_underscores").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Desktop::new(&json!({})).await;
@@ -1312,12 +1198,7 @@ async fn python_numeric_query_preserves_unbounded_integers_and_underscores() {
 
 #[tokio::test]
 async fn arbitrary_client_messages_keep_transport_recoverable_without_panicking() {
-    if support::isolated(
-        "remote_browser::transport::arbitrary_client_messages_keep_transport_recoverable_without_panicking",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("arbitrary_client_messages_keep_transport_recoverable_without_panicking").await { return; }
     use proptest::test_runner::{Config, TestRunner};
     let scene = Scene::new().await;
     seed_session(&scene);
@@ -1354,12 +1235,7 @@ async fn arbitrary_client_messages_keep_transport_recoverable_without_panicking(
 
 #[tokio::test]
 async fn arbitrary_cdp_metadata_never_panics_and_next_connection_still_opens() {
-    if support::isolated(
-        "remote_browser::transport::arbitrary_cdp_metadata_never_panics_and_next_connection_still_opens",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("arbitrary_cdp_metadata_never_panics_and_next_connection_still_opens").await { return; }
     use proptest::test_runner::{Config, TestRunner};
     let scene = Scene::new().await;
     seed_session(&scene);
@@ -1401,12 +1277,7 @@ async fn arbitrary_cdp_metadata_never_panics_and_next_connection_still_opens() {
 
 #[tokio::test]
 async fn live_browser_repeats_frozen_auth_sequences_at_the_handshake() {
-    if support::isolated(
-        "remote_browser::transport::live_browser_repeats_frozen_auth_sequences_at_the_handshake",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("live_browser_repeats_frozen_auth_sequences_at_the_handshake").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Desktop::new(&json!({})).await;
@@ -1455,12 +1326,7 @@ async fn live_browser_repeats_frozen_auth_sequences_at_the_handshake() {
 
 #[tokio::test]
 async fn static_page_stops_polling_screenshots_until_activity_or_navigation() {
-    if support::isolated(
-        "remote_browser::transport::static_page_stops_polling_screenshots_until_activity_or_navigation",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("static_page_stops_polling_screenshots_until_activity_or_navigation").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Desktop::new(&json!({"capture_errors": 0})).await;
@@ -1536,12 +1402,7 @@ async fn static_page_stops_polling_screenshots_until_activity_or_navigation() {
 
 #[tokio::test]
 async fn python_numeric_separators_are_validated_before_input_dispatch() {
-    if support::isolated(
-        "remote_browser::transport::python_numeric_separators_are_validated_before_input_dispatch",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("python_numeric_separators_are_validated_before_input_dispatch").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Desktop::new(&json!({})).await;
@@ -1578,12 +1439,7 @@ async fn python_numeric_separators_are_validated_before_input_dispatch() {
 
 #[tokio::test]
 async fn native_without_controller_or_key_is_refused_before_accept() {
-    if support::isolated(
-        "remote_browser::transport::native_without_controller_or_key_is_refused_before_accept",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("native_without_controller_or_key_is_refused_before_accept").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     for sidecar in [json!({"chave": KEY, "pid": 123}), json!({"chave": KEY}), json!({"pid": 123})] {
@@ -1597,12 +1453,7 @@ async fn native_without_controller_or_key_is_refused_before_accept() {
 
 #[tokio::test]
 async fn later_user_layout_choice_is_preserved_on_disconnect() {
-    if support::isolated(
-        "remote_browser::transport::later_user_layout_choice_is_preserved_on_disconnect",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("later_user_layout_choice_is_preserved_on_disconnect").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Desktop::new(&json!({})).await;
@@ -1630,12 +1481,7 @@ async fn later_user_layout_choice_is_preserved_on_disconnect() {
 
 #[tokio::test]
 async fn subframe_navigation_never_replaces_the_main_frame_url() {
-    if support::isolated(
-        "remote_browser::transport::subframe_navigation_never_replaces_the_main_frame_url",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("subframe_navigation_never_replaces_the_main_frame_url").await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Desktop::new(&json!({})).await;
@@ -1767,12 +1613,7 @@ impl Drop for RaceController {
 
 #[tokio::test]
 async fn layout_wait_only_overwrites_live_dimensions_after_confirmed_size() {
-    if support::isolated(
-        "remote_browser::transport::layout_wait_only_overwrites_live_dimensions_after_confirmed_size",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("layout_wait_only_overwrites_live_dimensions_after_confirmed_size").await { return; }
     let reference = support::contract("transport-review-supplement");
     let scene = Scene::new().await;
     seed_session(&scene);
@@ -1826,12 +1667,7 @@ async fn layout_wait_only_overwrites_live_dimensions_after_confirmed_size() {
 
 #[tokio::test]
 async fn plain_http_get_and_head_are_the_path_without_handler_without_discovery() {
-    if support::isolated(
-        "remote_browser::transport::plain_http_get_and_head_are_the_path_without_handler_without_discovery",
-        |root| assert!(!root.join("git.calls").exists()),
-    ).await {
-        return;
-    }
+    if isolated("plain_http_get_and_head_are_the_path_without_handler_without_discovery").await { return; }
     let scene = Scene::new().await;
     let program = std::path::PathBuf::from(scene.state.list.env().capture_program.clone());
     assert!(program.starts_with(scene.root.path()));

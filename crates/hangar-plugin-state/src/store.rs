@@ -667,12 +667,6 @@ impl Store {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
         Ok(session(&mut memory, binding)?.reported.clone())
     }
-    pub fn recent_state(&self, binding: &InteractionBinding, now: Instant) -> Result<Option<(String, Option<String>)>, ServiceError> {
-        let mut memory = self.memory.lock().map_err(|_| unavailable())?;
-        let s = session(&mut memory, binding)?;
-        Ok(s.state.as_ref().filter(|(at, _, _)| s.waiter.is_some() || now.saturating_duration_since(*at) <= Duration::from_secs(90))
-            .map(|(_, state, reason)| (state.clone(), reason.clone())))
-    }
 
     pub fn record_state(&self, binding: &InteractionBinding, state: String, reason: Option<String>, now: Instant) -> Result<(), ServiceError> {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
@@ -1342,20 +1336,17 @@ mod tests {
     }
 
     #[test]
-    fn conversation_held_liveness_and_state_age_use_the_monotonic_clock() {
+    fn conversation_held_liveness_uses_the_monotonic_clock() {
         let (store, binding) = setup();
         let now = Instant::now();
-        store.record_state(&binding, "working".into(), None, now).unwrap();
         let poll = store.begin_pull(&binding, pull("i"), now).unwrap();
         assert!(store.waiting(&binding).unwrap());
         assert!(store.declared_modes(&binding).unwrap().contains("receipt_v2"));
-        assert_eq!(store.recent_state(&binding, now + Duration::from_secs(91)).unwrap().unwrap().0, "working");
         drop(poll);
         let now = Instant::now();
         assert!(!store.waiting(&binding).unwrap());
         assert!(store.alive(&binding, now).unwrap());
         assert!(!store.alive(&binding, now + ALIVE).unwrap());
-        assert!(store.recent_state(&binding, now + Duration::from_secs(91)).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1553,7 +1544,6 @@ mod tests {
         let _poll = store.begin_pull(&binding, only_agents("sid"), Instant::now()).unwrap();
         assert!(store.can_message_agents(&binding, Instant::now()));
         assert_eq!(store.publish(&binding, request(PluginMode::User)).await.unwrap(), PluginReply::NotWritten);
-        assert_eq!(store.recent_state(&binding, Instant::now()).unwrap(), None);
     }
 
     #[tokio::test]

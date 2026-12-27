@@ -111,7 +111,7 @@ fn real_cost(t: &UsoLinha, pricing: &Pricing) -> Share {
         model: t.model.clone(), project: t.cwd.clone(), session_id: t.session_id.clone(),
         input: t.input, output: t.output, cache_write: t.cache_write, cache_read: t.cache_read,
         cache_write_1h: t.cache_write_1h, fast: t.fast, subagente: false,
-        account_id: None, codex_long_context: false, regravado: 0, regravado_1h: 0,
+        account_id: None, codex_long_context: false, regravado: 0, regravado_1h: 0, reported_usd: None,
     };
     let split = report_costs::row_cost(&row, pricing).unwrap_or([0.0; 4]);
     Share { total: report_costs::cost_sum(split), split }

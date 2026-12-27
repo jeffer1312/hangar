@@ -39,11 +39,6 @@ vi.mock('../../ui/Sheet', () => ({
       createElement('button', { 'aria-label': 'dismiss-sheet', disabled: dismissible === false, onClick: () => { setVisible(false); onDismiss?.(); } }));
   }),
 }));
-vi.mock('@hangar/core/src/paraglide/messages', async original => ({
-  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
-  mobile_accounts_claude_invalid_url: () => 'Link de autorização inválido.',
-  mobile_accounts_claude_invalid_code: () => 'Código inválido.',
-}));
 vi.mock('react-native', async original => ({
   ...await original<typeof import('react-native')>(),
   Alert: { alert: calls.alert },
@@ -56,12 +51,6 @@ vi.mock('react-native', async original => ({
       onInput: (event: { currentTarget: { value: string } }) => props.onChangeText?.(event.currentTarget.value) }),
 }));
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 const roots: ReturnType<typeof createRoot>[] = [];
 function mount() {
   const container = document.createElement('div');
@@ -227,7 +216,7 @@ describe('ClaudeAccountActions', () => {
     await click(container, m.contas_sair()); const stale = alertButtons()[1];
     await act(async () => root.render(createElement(ClaudeAccountActions, { server: other, credential, onChanged: changed })));
     await act(async () => stale.onPress?.()); expect(calls.logout).not.toHaveBeenCalled();
-    const pending = deferred<void>(); calls.logout.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<void>(); calls.logout.mockReturnValueOnce(pending.promise);
     await click(container, m.contas_sair()); await confirm(m.contas_sair());
     expect(calls.logout).toHaveBeenCalledWith(other, 'Natural');
     await act(async () => root.render(createElement(ClaudeAccountActions, { server, credential, onChanged: changed })));
@@ -248,7 +237,7 @@ describe('ClaudeAccountCreate', () => {
   describe('releitura da criação', () => {
     it('atualiza antes de concluir login e cancelar não perde a conta criada', async () => {
       calls.create.mockResolvedValue({ path: '/home/user/.claude-work', label: 'Returned', active: false });
-      const refresh = deferred<void>(), changed = vi.fn(() => refresh.promise), close = vi.fn();
+      const refresh = Promise.withResolvers<void>(), changed = vi.fn(() => refresh.promise), close = vi.fn();
       const { root, container } = mount();
       try {
         await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [], onChanged: changed, onClose: close })));
@@ -274,7 +263,7 @@ describe('ClaudeAccountCreate', () => {
     });
 
     it('usa callback capturado na ação mesmo se a prop mudar antes da resposta', async () => {
-      const pending = deferred<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
+      const pending = Promise.withResolvers<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
       const { root, container } = mount(); const original = vi.fn(), replacement = vi.fn();
       await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [], onChanged: original, onClose: vi.fn() })));
       await input(container, 'work'); await click(container, m.comum_criar());
@@ -315,7 +304,7 @@ describe('ClaudeAccountCreate', () => {
     });
 
     it.each(['servidor', 'unmount'])('resposta de criação após %s não chama callback antigo nem novo', async change => {
-      const pending = deferred<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
+      const pending = Promise.withResolvers<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
       const { root, container } = mount(); const original = vi.fn(), next = vi.fn();
       await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [], onChanged: original, onClose: vi.fn() })));
       await input(container, 'work'); await click(container, m.comum_criar());
@@ -328,7 +317,7 @@ describe('ClaudeAccountCreate', () => {
 
     it.each(['servidor', 'unmount'])('falha tardia da atualização após %s não mostra alerta nem chama callback novo', async change => {
       calls.create.mockResolvedValue({ path: '/home/user/.claude-work', label: 'Returned', active: false });
-      const refresh = deferred<void>(), original = vi.fn(() => refresh.promise), next = vi.fn();
+      const refresh = Promise.withResolvers<void>(), original = vi.fn(() => refresh.promise), next = vi.fn();
       const { root, container } = mount();
       try {
         await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [], onChanged: original, onClose: vi.fn() })));
@@ -373,7 +362,7 @@ describe('ClaudeAccountCreate', () => {
   });
 
   it('Criar e Cancelar no mesmo evento não fecham a criação em voo', async () => {
-    const pending = deferred<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
     const { root, container } = mount(); const close = vi.fn();
     await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [], onChanged: vi.fn(), onClose: close })));
     await input(container, 'work');
@@ -398,7 +387,7 @@ describe('ClaudeAccountCreate', () => {
   });
 
   it('resposta perdida na criação mostra causa sem repetição, inclusive por toque duplo', async () => {
-    const pending = deferred<never>(); calls.create.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<never>(); calls.create.mockReturnValueOnce(pending.promise);
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [], onChanged: vi.fn(), onClose: vi.fn() })));
     await input(container, 'work'); await click(container, m.comum_criar());
@@ -410,7 +399,7 @@ describe('ClaudeAccountCreate', () => {
   });
 
   it('criação que responde depois da troca não autentica a máquina nova', async () => {
-    const pending = deferred<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ path: string; label: string; active: boolean }>(); calls.create.mockReturnValueOnce(pending.promise);
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [], onChanged: vi.fn(), onClose: vi.fn() })));
     await input(container, 'work'); await click(container, m.comum_criar());
@@ -458,7 +447,7 @@ describe('ClaudeAccountActions: sair e voltar', () => {
 
   it('código confirmado com a tela fechada: a volta mostra a conta conectada uma vez', async () => {
     const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
-    const confirmed = deferred<{ ok: true; email: string; plano: string }>();
+    const confirmed = Promise.withResolvers<{ ok: true; email: string; plano: string }>();
     calls.code.mockReturnValueOnce(confirmed.promise);
     const changed = vi.fn();
     const first = mount();
@@ -522,7 +511,7 @@ describe('ClaudeAccountActions: sair e voltar', () => {
   });
 
   it('início recusado com a folha fechada: a volta mostra a recusa uma vez', async () => {
-    const refused = deferred<{ ok: boolean }>();
+    const refused = Promise.withResolvers<{ ok: boolean }>();
     calls.start.mockReturnValueOnce(refused.promise);
     const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
     const first = mount();
@@ -545,7 +534,7 @@ describe('ClaudeAccountActions: sair e voltar', () => {
 
   it('código confirmado enquanto a volta espera a fila: a conclusão aparece uma vez e Concluir não reabre', async () => {
     const loggedOut = { ...credential, login: { estado: 'ok', loggedIn: false } } as Credencial;
-    const confirmed = deferred<{ ok: true; email: string; plano: string }>();
+    const confirmed = Promise.withResolvers<{ ok: true; email: string; plano: string }>();
     calls.code.mockReturnValueOnce(confirmed.promise);
     const changed = vi.fn();
     const first = mount();
@@ -650,18 +639,18 @@ describe('ClaudeAccountLogin', () => {
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     await click(container, m.contas_login_abrir()); await click(container, m.contas_login_copiar_link());
     expect(calls.open).not.toHaveBeenCalled(); expect(calls.copy).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Link de autorização inválido.');
+    expect(container.textContent).toContain(m.mobile_accounts_claude_invalid_url());
   });
 
   it.each(['abc\nxyz', 'abc\rxyz', 'abc\0xyz', 'a'.repeat(4097), '   '])('recusa código inválido sem POST (%#)', async value => {
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     await input(container, value); await click(container, m.contas_confirmar_codigo());
-    expect(calls.code).not.toHaveBeenCalled(); expect(container.textContent).toContain('Código inválido.');
+    expect(calls.code).not.toHaveBeenCalled(); expect(container.textContent).toContain(m.mobile_accounts_claude_invalid_code());
   });
 
   it('código em voo bloqueia swipe e segundo envio, e falha mantém código para leitura manual', async () => {
-    const pending = deferred<{ ok: boolean }>(); calls.code.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ ok: boolean }>(); calls.code.mockReturnValueOnce(pending.promise);
     const { root, container } = mount(); const complete = vi.fn();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: complete, onClose: vi.fn() })));
     await input(container, 'code');
@@ -683,7 +672,7 @@ describe('ClaudeAccountLogin', () => {
   });
 
   it('leitura antiga abortada não conclui a conta da nova máquina', async () => {
-    const pending = deferred<typeof completed>(); calls.read.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<typeof completed>(); calls.read.mockReturnValueOnce(pending.promise);
     const { root, container } = mount(); const complete = vi.fn();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: complete, onClose: vi.fn() })));
     const signal = calls.read.mock.calls[0][2] as AbortSignal;
@@ -708,7 +697,7 @@ describe('ClaudeAccountLogin', () => {
     calls.cancel.mockRejectedValueOnce(new Error('cancel failed'));
     await click(container, m.comum_cancelar());
     expect(close).not.toHaveBeenCalled(); expect(container.textContent).toContain('cancel failed'); expect(container.textContent).toContain(waiting.url);
-    const pending = deferred<{ ok: boolean }>(); calls.cancel.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ ok: boolean }>(); calls.cancel.mockReturnValueOnce(pending.promise);
     await click(container, m.novacred_codex_tentar());
     expect(calls.start).toHaveBeenCalledTimes(1); expect(container.querySelector('section')!.dataset.dismissible).toBe('false');
     await act(async () => pending.resolve({ ok: true }));
@@ -739,7 +728,7 @@ describe('ClaudeAccountLogin', () => {
   });
 
   it('trocar servidor durante abertura limpa o original e não cancela a tentativa nova', async () => {
-    const pending = deferred<{ ok: boolean }>(); calls.start.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ ok: boolean }>(); calls.start.mockReturnValueOnce(pending.promise);
     const { root, container } = mount(); const complete = vi.fn();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: complete, onClose: vi.fn() })));
     expect(container.querySelector('section')!.dataset.dismissible).toBe('false');
@@ -751,7 +740,7 @@ describe('ClaudeAccountLogin', () => {
   });
 
   it('sair com o início em curso noutra máquina com o mesmo id espera a fila antes de abrir a nova, sem cancelar', async () => {
-    const pending = deferred<{ ok: boolean }>(); calls.start.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ ok: boolean }>(); calls.start.mockReturnValueOnce(pending.promise);
     const moved = { ...server, baseUrl: 'https://b-new.local', token: 'new-token' };
     const first = mount();
     await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'moved', onComplete: vi.fn(), onClose: vi.fn() })));
@@ -782,7 +771,7 @@ describe('ClaudeAccountLogin', () => {
   });
 
   it.each([true, false])('código enviado antes de sair (confirmado=%s): a volta relê o passo, sem cancelar nem abrir outro login', async confirmed => {
-    const code = deferred<{ ok: boolean; email?: string; plano?: string }>(); calls.code.mockReturnValueOnce(code.promise);
+    const code = Promise.withResolvers<{ ok: boolean; email?: string; plano?: string }>(); calls.code.mockReturnValueOnce(code.promise);
     const first = mount();
     await act(async () => first.root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     await input(first.container, 'code'); await click(first.container, m.contas_confirmar_codigo());
@@ -800,7 +789,7 @@ describe('ClaudeAccountLogin', () => {
   });
 
   it.each([true, false])('troca de máquina com código pendente confirmado=%s limpa só a origem', async confirmed => {
-    const pending = deferred<{ ok: boolean }>(); calls.code.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<{ ok: boolean }>(); calls.code.mockReturnValueOnce(pending.promise);
     const { root, container } = mount(); const complete = vi.fn();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: complete, onClose: vi.fn() })));
     await input(container, 'code'); await click(container, m.contas_confirmar_codigo());

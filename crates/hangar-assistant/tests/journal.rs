@@ -392,8 +392,8 @@ fn journal_retention_purges_old_closed_and_hard_capped_rows_keeping_fts_clean() 
         )
         .unwrap();
 
-    // start_round executa a poda do diário na mesma transação das rodadas.
-    store.start_round(RoundTrigger::Schedule, None, now).unwrap();
+    // start_round_from executa a poda do diário na mesma transação das rodadas.
+    store.start_round_from(RoundTrigger::Schedule, None, None, now).unwrap();
 
     assert!(store.journal_entry(&old_done.id).is_err());
     assert!(store.journal_entry(&open_61d.id).is_err());

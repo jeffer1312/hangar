@@ -3,10 +3,8 @@
 
 pub mod body;
 pub mod config;
-pub mod narration;
 pub mod suggestion;
 pub mod text_client;
-pub mod thought;
 pub mod translations;
 pub mod tts;
 

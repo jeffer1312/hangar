@@ -27,7 +27,6 @@ pub(super) struct BentoLayout {
     pub cols: usize,
     pub col_pitch: f32,
     pub row_pitch: f32,
-    pub total_rows: usize,
     pub stage_height: f32,
     pub placed: Vec<PlacedCard>,
 }
@@ -124,7 +123,6 @@ pub(super) fn pack_bento(
         cols,
         col_pitch,
         row_pitch,
-        total_rows,
         stage_height,
         placed,
     }
@@ -273,7 +271,7 @@ mod tests {
             ("d".into(), WidgetSpan::new(2, 1)),
         ];
         let layout = pack_bento(&items, 6, 1200., ROW_HEIGHT, GRID_GAP);
-        assert_eq!(layout.total_rows, 3);
+        assert_eq!(layout.stage_height, 3. * ROW_HEIGHT + 2. * GRID_GAP);
         assert_eq!((layout.placed[0].col, layout.placed[0].row, layout.placed[0].row_span), (0, 0, 3));
         assert_eq!((layout.placed[1].col, layout.placed[1].row), (2, 0));
         assert_eq!((layout.placed[2].col, layout.placed[2].row), (4, 0));

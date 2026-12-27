@@ -6,6 +6,10 @@ use serde_json::{Value, json};
 
 use crate::marker;
 
+/// Pedido maior que isto fica sem busca: o servidor confere o texto inteiro, e um pedaço esconderia dele
+/// o segredo ou o texto injetado que ficou de fora.
+const PROMPT_BYTES: usize = 64 * 1024;
+
 /// Recebe o ID nativo do turno em cada evento da conversa principal.
 /// Só devolve contexto na pausa após uma ferramenta desse mesmo turno.
 pub fn recall(
@@ -28,7 +32,7 @@ pub fn recall(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && name == "UserPromptSubmit" => {
             let turn = turn?;
             let query = prompt?;
-            if query.len() > 1024 || query.trim().is_empty() || query.contains('\0') {
+            if query.len() > PROMPT_BYTES || query.trim().is_empty() || query.contains('\0') {
                 return None;
             }
             let reply = request(json!({"action":"recall_start", "turn_id":turn, "query":query}));
@@ -141,12 +145,30 @@ mod tests {
     }
 
     #[test]
+    fn memory_hook_sends_long_and_multiline_prompts() {
+        let temp = tempfile::tempdir().unwrap();
+        let sent = |sid: &str, prompt: &str| {
+            let mut query = String::new();
+            let event = json!({"prompt_id":"turn-1", "prompt":prompt});
+            handle(temp.path(), sid, "UserPromptSubmit", &event, |body| {
+                query = body["query"].as_str().unwrap().to_owned();
+                Some(json!({"accepted":true}))
+            });
+            query
+        };
+        let lines = format!("Troca de conta:\n{}", "- passo\n".repeat(500));
+        assert_eq!(sent("lines", &lines), lines);
+        assert_eq!(sent("limit", &"a".repeat(PROMPT_BYTES)).len(), PROMPT_BYTES);
+        assert_eq!(sent("over", &"a".repeat(PROMPT_BYTES + 1)), "");
+    }
+
+    #[test]
     fn memory_hook_stops_even_if_the_next_prompt_is_unusable() {
         for name in ["Stop", "UserPromptSubmit"] {
             let temp = tempfile::tempdir().unwrap();
             let ctx = temp.path();
             let event = start(ctx);
-            let next = json!({"prompt_id":"turn-2", "prompt":"x".repeat(1025)});
+            let next = json!({"prompt_id":"turn-2", "prompt":" "});
             let end = if name == "Stop" { &event } else { &next };
             let mut stopped = false;
             assert!(
@@ -227,7 +249,6 @@ mod tests {
         for event in [
             json!({"prompt":"pedido"}),
             json!({"prompt_id":"turn-1"}),
-            json!({"prompt_id":"turn-1","prompt":"á".repeat(513)}),
             json!({"prompt_id":"turn-1","prompt":"  "}),
         ] {
             assert!(handle(ctx, "sid", "UserPromptSubmit", &event, reject).is_none());

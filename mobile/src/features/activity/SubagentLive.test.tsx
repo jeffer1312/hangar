@@ -64,12 +64,7 @@ vi.mock('@legendapp/list/react-native', () => ({
   },
 }));
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
-const requests: { url: string; init: RequestInit | undefined; response: ReturnType<typeof deferred<Response>> }[] = [];
+const requests: { url: string; init: RequestInit | undefined; response: PromiseWithResolvers<Response> }[] = [];
 const roots: Root[] = [];
 type Props = ComponentProps<typeof SubagentLive>;
 const initial = { sessionName: 'sess', agentId: 'one', server: servers.servers[0] };
@@ -124,7 +119,7 @@ beforeEach(() => {
   configureApi({ getBaseUrl: () => 'http://active.test:8765', getToken: () => 'active-token',
     onUnauthorized: () => {}, origin: null, createEventSource: () => { throw new Error('unexpected SSE'); } });
   vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
-    const response = deferred<Response>();
+    const response = Promise.withResolvers<Response>();
     requests.push({ url: String(url), init, response });
     return response.promise;
   }));

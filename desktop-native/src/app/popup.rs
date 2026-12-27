@@ -281,7 +281,7 @@ impl Hangar {
     /// As peças de dentro do painel suspenso aberto que podem ter balão de dica; `None` sem painel aberto.
     pub(super) fn popup_tip_anchors(&self) -> Option<&'static [&'static str]> {
         self.floating().map(|floating| match floating { Floating::Health => crate::tour::anchors::HEALTH_POPOVER,
-            Floating::Usage => crate::tour::anchors::USAGE_CARD, _ => &[] })
+            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD, _ => &[] })
     }
 
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
@@ -305,6 +305,7 @@ impl Hangar {
         self.command_panel = false;
         self.accounts.card = false;
         self.context_card = false;
+        if self.compact_limit.open_at(&compact_limit::Place::Card) { self.compact_limit.close(); }
         self.close_recent();
         open
     }
@@ -337,7 +338,7 @@ impl Hangar {
             Floating::Commands => ("composer".to_owned(), Align::Start, false, Some(self.render_command_panel(cx))),
             Floating::Usage => ((if self.accounts.card_top { "topbar-account" } else { "composer-account" }).to_owned(), Align::End, true,
                 Some(self.render_usage_card(window, cx))),
-            Floating::Context => ("composer-ctx".to_owned(), Align::End, true, Some(self.render_context_card())),
+            Floating::Context => ("composer-ctx".to_owned(), Align::End, true, Some(self.render_context_card(cx))),
             Floating::Hangar => ("hangar-chip".to_owned(), Align::Start, true, Some(self.render_hangar_popover(window, cx))),
             Floating::Health => (crate::tour::anchors::HEALTH_ICON.to_owned(), Align::Start, true, Some(self.render_health_popover(window, cx))),
             Floating::Artifacts => {
@@ -441,12 +442,15 @@ pub(super) fn install_kit_surface(cx: &mut App) {
 }
 
 /// O mesmo cartão para confirmações e formulários; o kit continua cuidando do foco, da altura e da rolagem.
-pub(crate) fn dialog(surface: Dialog) -> Dialog {
-    let surface = gpui_kit::component::StyledExt::refine_style(surface, &dialog_surface_look());
+pub(crate) fn dialog(surface: Dialog) -> Dialog { dialog_rounded(surface, 16.) }
+
+/// O mesmo cartão com outro raio, para o diálogo grande.
+pub(super) fn dialog_rounded(surface: Dialog, radius: f32) -> Dialog {
+    let surface = gpui_kit::component::StyledExt::refine_style(surface, &dialog_surface_look()).rounded(px(radius));
     if appearance::get().surface_material == appearance::SurfaceMaterial::Glass {
-        surface.bg(transparent_black()).border_color(transparent_black()).background_painter(|bounds, window, _| {
-            chrome::paint_glass(bounds, px(16.), window);
-            window.paint_quad(quad(bounds, px(16.), theme::popup_fill(theme::raised()), px(1.), theme::glass_border(), BorderStyle::Solid));
+        surface.bg(transparent_black()).border_color(transparent_black()).background_painter(move |bounds, window, _| {
+            chrome::paint_glass(bounds, px(radius), window);
+            window.paint_quad(quad(bounds, px(radius), theme::popup_fill(theme::raised()), px(1.), theme::glass_border(), BorderStyle::Solid));
         })
     } else { surface }
 }
@@ -468,7 +472,7 @@ pub(crate) fn title(text: String, key: Option<&'static str>) -> Div {
 pub(super) const INSET: f32 = 4.;
 
 /// Filete de borda a borda entre seções; o recuo negativo desfaz o do cartão.
-pub(super) fn separator() -> Div { div().h(px(1.)).mx(px(-INSET)).my(px(2.)).bg(theme::border()) }
+pub(super) fn separator() -> Div { div().h(px(1.)).flex_shrink_0().mx(px(-INSET)).my(px(2.)).bg(theme::border()) }
 
 /// Tecla de atalho dentro de uma linha do popover.
 pub(super) fn key_hint(keys: &'static str) -> Div {

@@ -22,8 +22,8 @@ const TEXT_MAX: usize = 300;
 /// Linhas por envio; acima disso é ruído ou cliente com defeito.
 const BATCH_MAX: usize = 50;
 const LEVELS: [&str; 3] = ["ok", "aviso", "erro"];
-const LATEST_DEFAULT: i64 = 60;
-const LATEST_MAX: i64 = 200;
+/// Quantas linhas o resumo mostra.
+pub const LATEST_DEFAULT: usize = 60;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -73,10 +73,7 @@ static ONE_WRITER: Mutex<()> = Mutex::new(());
 /// Grava um lote da tela (`{"eventos": [...]}` ou a lista crua) em `base` (a pasta `diario`).
 /// Devolve quantas linhas foram tratadas: linha descartada (teto, inválida) conta, porque a tela
 /// reenvia quando o número não bate; corpo ilegível dá 0, e o disco recusando também.
-pub fn record_screen(base: &Path, body: &[u8], now: DateTime<FixedOffset>) -> Result<usize, WriteError> {
-    record_screen_with_owner(base, body, now, None)
-}
-
+///
 /// `owner_collection` vem do portão do servidor, nunca do corpo do cliente.
 ///
 /// # Errors
@@ -424,71 +421,6 @@ pub fn dated_files(base: &Path) -> Vec<(String, PathBuf)> {
 fn day_of(name: &str) -> Option<&str> {
     let day = name.strip_prefix("uso-")?.strip_suffix(".jsonl")?;
     iso_date(day).then_some(day)
-}
-
-/// Quantas linhas o resumo mostra: `?ultimas=` (padrão 60) entre 1 e 200. `Err` traz o valor
-/// recusado, como a validação de inteiro da rota antiga.
-pub fn latest_count(query: Option<&str>) -> Result<usize, String> {
-    let raw = query.into_iter().flat_map(|query| form_pairs(query))
-        .filter(|(key, _)| key == "ultimas").map(|(_, value)| value).last();
-    let count = match raw {
-        None => LATEST_DEFAULT,
-        Some(raw) => parse_int(&raw).ok_or(raw)?,
-    };
-    Ok(count.clamp(1, LATEST_MAX) as usize)
-}
-
-fn form_pairs(query: &str) -> Vec<(String, String)> {
-    query.split('&').filter(|pair| !pair.is_empty()).map(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let decode = |part: &str| percent_decode(&part.replace('+', " "));
-        (decode(key), decode(value))
-    }).collect()
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        if bytes[at] == b'%' && let (Some(high), Some(low)) = (bytes.get(at + 1).and_then(|b| hex(*b)), bytes.get(at + 2).and_then(|b| hex(*b))) {
-            out.push((high * 16 + low) as u8);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Inteiro em texto como a validação da rota antiga o lia: espaço em volta, sinal, `_` entre dígitos
-/// e `.000` no fim. Fora de `i64` satura (o resultado é limitado a 200 de qualquer jeito).
-fn parse_int(raw: &str) -> Option<i64> {
-    let text = raw.trim();
-    let text = match text.split_once('.') {
-        Some((whole, zeros)) if zeros.bytes().all(|b| b == b'0') => whole,
-        Some(_) => return None,
-        None => text,
-    };
-    let (negative, digits) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let valid = !digits.is_empty() && !digits.starts_with('_') && !digits.ends_with('_') && !digits.contains("__")
-        && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_');
-    if !valid {
-        return None;
-    }
-    let digits = digits.replace('_', "");
-    Some(match digits.parse::<i64>() {
-        Ok(value) if negative => -value,
-        Ok(value) => value,
-        Err(_) if negative => i64::MIN,
-        Err(_) => i64::MAX,
-    })
 }
 
 /// As `count` linhas mais recentes, já lidas, mais novas primeiro. Lê de trás para frente, arquivo por

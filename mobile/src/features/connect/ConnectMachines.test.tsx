@@ -5,14 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, installCode, type ConnectMachine, type Server } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>(), sheetEvents: [] as string[] }));
+const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>(), sheetEvents: [] as string[],
+  push: vi.fn(), replace: vi.fn(), share: vi.fn(async () => ({})) }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async (key: string) => mocks.vault.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => { mocks.vault.set(key, value); },
   deleteItemAsync: async (key: string) => { mocks.vault.delete(key); },
 }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
-vi.mock('expo-router', () => ({ useFocusEffect: () => {}, useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+vi.mock('expo-router', async () => {
+  const { useEffect } = await import('react');
+  return { useFocusEffect: (effect: () => () => void) => useEffect(effect, [effect]), useRouter: () => ({ push: mocks.push, replace: mocks.replace }) };
+});
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 // Como a nativa: `open={false}` fecha a folha e avisa `onDismiss`; desmontar aberta não avisa nada.
 vi.mock('../../ui/Sheet', async () => {
@@ -30,7 +34,7 @@ vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: Reac
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getNumber: (key: string) => mocks.prefs.get(key), set: (key: string, value: number) => { mocks.prefs.set(key, value); },
   getString: () => undefined, getBoolean: () => undefined, remove: () => {} }) }));
-vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(),
+vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(), Share: { share: mocks.share },
   TextInput: (p: { accessibilityLabel?: string; value?: string; onChangeText?: (t: string) => void }) =>
     <input aria-label={p.accessibilityLabel} value={p.value ?? ''} onChange={(e) => p.onChangeText?.(e.target.value)} />,
 }));
@@ -38,9 +42,11 @@ vi.mock('react-native', async (original) => ({ ...await original<typeof import('
 import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectMachines } from './ConnectMachines';
+import { hasDemo } from '../../net/demo';
 import { useAnchors } from '../tour/anchors';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const machine = (id: string): Server => ({ id, label: id, baseUrl: `https://${id}.acme.hangar.dev.br`, token: 't', credential: 'device', deviceId: `dev-${id}` });
@@ -170,6 +176,91 @@ it('pendente mostra "Liberar este celular" com o código deste aparelho e não d
   expect(pc3Row.disabled || pc3Row.getAttribute('aria-disabled') === 'true').toBe(true);
   expect(button(m.login_guest_enter_one())).toBeUndefined();
   expect(el.textContent).not.toContain(m.connect_devices_all());
+});
+
+describe('conta sem computador', () => {
+  const press = async (label: string) => {
+    const target = el.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(target, label).toBeTruthy();
+    await act(async () => target!.click());
+  };
+  const shown = () => vi.waitFor(() => expect(el.textContent).toContain(m.connect_install_missing()));
+  beforeEach(() => {
+    machinesFail = false;
+    for (const fn of [mocks.push, mocks.replace, mocks.share]) fn.mockClear();
+    mocks.vault.set('cp_connect_install_id_v1', 'a'.repeat(32));
+    for (const { id } of useServers.getState().servers) useServers.getState().remove(id);
+  });
+
+  it('com o computador já neste celular por outro caminho, fica a lista vazia', async () => {
+    useServers.getState().add({ baseUrl: 'http://pc.test:8765', token: 't', label: 'pc' });
+    await render();
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_machines_empty()));
+    expect(el.textContent).not.toContain(m.connect_install_missing());
+  });
+
+  it('a leitura que falha mostra o erro sem tirar os passos', async () => {
+    await render();
+    await shown();
+    machinesFail = true;
+    await act(async () => { await useConnect.getState().refreshMachines(); });
+    expect(button(m.mobile_machines_retry())).toBeTruthy();
+    expect(el.textContent).toContain(m.connect_install_missing());
+    expect(el.textContent).not.toContain(m.connect_release_waiting());
+  });
+
+  it('pendente mostra os passos e o código, não "Esperando liberação"', async () => {
+    await render();
+    await shown();
+    await vi.waitFor(() => expect(el.textContent).toContain(installCode('a'.repeat(32))));
+    expect(el.textContent).toContain(m.connect_step_sign_in({ name: 'acme' }));
+    expect(el.textContent).toContain(m.connect_waiting_computer());
+    expect(el.textContent).not.toContain(m.connect_release_waiting());
+    expect(el.textContent).not.toContain(m.connect_account_computers_title());
+
+    await press(m.install_send());
+    expect(mocks.share).toHaveBeenCalledOnce();
+    await press(m.connect_step_command());
+    await press(m.demo_question());
+    expect(mocks.push.mock.calls).toEqual([['/install'], ['/help']]);
+  });
+
+  it('liberada, não pede liberação nem mostra o código', async () => {
+    deviceStatus = 'approved';
+    await render();
+    await shown();
+    expect(el.textContent).not.toContain(m.connect_step_release_body());
+    expect(el.textContent).not.toContain(installCode('a'.repeat(32)));
+  });
+
+  it('sem acesso, segue o aviso de antes', async () => {
+    deviceStatus = 'revoked';
+    await render();
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_device_revoked_notice()));
+    expect(el.textContent).not.toContain(m.connect_install_missing());
+    expect(el.textContent).toContain(m.connect_account_computers_title());
+  });
+
+  it('a demonstração só é oferecida a quem não tem servidor', async () => {
+    await render();
+    await shown();
+    await press(m.connect_demo_meanwhile());
+    expect(hasDemo(useServers.getState().servers)).toBe(true);
+    expect(mocks.replace).toHaveBeenCalledWith('/');
+    expect(el.querySelector(`[aria-label="${m.connect_demo_meanwhile()}"]`)).toBeNull();
+  });
+
+  it('o computador que entra na conta troca os passos pela lista, sem toque', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(NOW);
+    await render();
+    await shown();
+    machineList = [pc3];
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    await vi.waitFor(() => expect(el.textContent).toContain('pc3'));
+    expect(el.textContent).not.toContain(m.connect_install_missing());
+    expect(el.textContent).toContain(m.connect_release_title());
+  });
 });
 
 it('liberado, as ligadas vêm marcadas, a desligada não marca, e Entrar pede só as marcadas', async () => {
@@ -308,7 +399,7 @@ it('computador mostra no ar ou desligado com a cidade, quando foi visto e se já
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 const remount = async () => {
   await act(async () => root.unmount());

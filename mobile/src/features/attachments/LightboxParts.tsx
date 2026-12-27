@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 
@@ -10,7 +10,7 @@ export const THUMB_W = 44;
 const THUMB_H = 58;
 
 /** `slot`: o download em andamento ocupa o lugar do botão (o anel que cancela), com o mesmo rótulo embaixo. */
-export interface LightboxAction { icon: IconName; label: string; a11y: string; onPress: () => void; busy?: boolean; slot?: ReactNode }
+export interface LightboxAction { icon: IconName; label: string; a11y: string; onPress: () => void; slot?: ReactNode }
 
 /** Nome e, embaixo, "tamanho · data · origem". */
 export function LightboxCaption({ filename, details }: { filename: string; details?: string }) {
@@ -32,9 +32,9 @@ export function LightboxActions({ actions }: { actions: LightboxAction[] }) {
           <Text style={styles.actionLabel} numberOfLines={1}>{a.label}</Text>
         </View>
       ) : (
-        <Pressable key={a.icon} onPress={a.onPress} disabled={a.busy} style={styles.action}
-          accessibilityRole="button" accessibilityLabel={a.a11y} accessibilityState={{ busy: !!a.busy }}>
-          {a.busy ? <ActivityIndicator size="small" color={theme.ink.onAccent} /> : <Icon name={a.icon} size={22} color={theme.ink.onAccent} />}
+        <Pressable key={a.icon} onPress={a.onPress} style={styles.action}
+          accessibilityRole="button" accessibilityLabel={a.a11y}>
+          <Icon name={a.icon} size={22} color={theme.ink.onAccent} />
           <Text style={styles.actionLabel} numberOfLines={1}>{a.label}</Text>
         </Pressable>
       ))}

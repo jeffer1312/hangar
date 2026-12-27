@@ -501,7 +501,7 @@ fn idle_left(quiet: Duration) -> Option<Duration> { WHATS_NEW_IDLE.checked_sub(q
 fn for_desktop(news: &News) -> bool { matches!(news.platforms.as_str(), "desktop" | "all") }
 
 /// Sobe junto com o `NEWS_APP_LEVEL` do `packages/core`.
-pub(crate) const NEWS_APP_LEVEL: u64 = 21;
+pub(crate) const NEWS_APP_LEVEL: u64 = 31;
 
 /// A resposta de `GET /api/update/arrived`, já só com as novidades do desktop. `Seen`: nada a abrir, só marcar visto.
 #[derive(Debug, PartialEq)]
@@ -515,7 +515,7 @@ pub(super) fn arrived(read: Result<Value, Failure>, last: Option<u64>) -> Arrive
     match read.map(serde_json::from_value::<Wire>) {
         Ok(Ok(wire)) if last.is_some_and(|last| wire.through <= last) => Arrived::Already,
         Ok(Ok(Wire { mut news, through })) => {
-            news.retain(|item| for_desktop(item) && !legacy_shown(&item.id));
+            news.retain(for_desktop);
             if news.is_empty() { Arrived::Seen(through) } else { Arrived::Show { news, through } }
         }
         Ok(Err(error)) => Arrived::Failed(error.to_string()),
@@ -579,11 +579,16 @@ pub(crate) fn device_id() -> Option<String> {
     Some(ID.get_or_init(|| id).clone())
 }
 
-/// Abre "O que chegou para você" na janela ativa (ou na primeira), com o "Mostrar no app" do app; `false` sem janela.
-pub(super) fn show_news(items: Vec<News>, cx: &mut App) -> bool {
+/// Abre "O que chegou para você" na janela ativa (ou na primeira), com o "Mostrar no app" do app; `false` sem janela ou com
+/// a pergunta da máquina principal aberta nela.
+pub(crate) fn show_news(items: Vec<News>, cx: &mut App) -> bool {
     let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return false };
     let show = show_in_app(cx);
-    handle.update(cx, |_, window, cx| open_whats_new(items, show, window, cx)).is_ok()
+    handle.update(cx, |_, window, cx| {
+        if crate::app::main_machine::question_open(window, cx) { return false; }
+        open_whats_new(items, show, window, cx);
+        true
+    }).unwrap_or(false)
 }
 
 // Chamado também do `Updater`, que não tem a entidade do app no contexto: ela vem do global.
@@ -593,26 +598,6 @@ fn show_in_app(cx: &App) -> Option<ShowInApp> {
             let _ = hangar.update(cx, |this, cx| this.show_news(note, window, cx));
         })
     })
-}
-
-/// Ids que a lista antiga já mostrou nesta abertura: a primeira leitura do servidor não os repete.
-static LEGACY_SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-fn legacy_shown(id: &str) -> bool { LEGACY_SHOWN.lock().is_ok_and(|ids| ids.iter().any(|shown| shown == id)) }
-
-/// A lista que o "Atualizar?" de um app anterior guardou em `novidades-pendentes.json`: abre uma vez se o app foi
-/// trocado desde então, e o arquivo some. O servidor guarda o que chegou desde esta versão.
-pub(crate) fn show_legacy_pending(window: &mut Window, cx: &mut App) {
-    #[derive(Deserialize)]
-    struct Pending { from_native: String, items: Vec<News> }
-    let Some(path) = crate::appearance::dir().map(|dir| dir.join("novidades-pendentes.json")) else { return };
-    let Ok(bytes) = std::fs::read(&path) else { return };
-    let _ = std::fs::remove_file(&path);
-    let Ok(pending) = serde_json::from_slice::<Pending>(&bytes) else { return };
-    if pending.from_native == super::CURRENT || pending.items.is_empty() { return; }
-    if let Ok(mut ids) = LEGACY_SHOWN.lock() { ids.extend(pending.items.iter().map(|item| item.id.clone())); }
-    let show = show_in_app(cx);
-    open_whats_new(pending.items, show, window, cx);
 }
 
 /// `HANGAR_NATIVE_PREVIEW=update-confirm` e `=whats-new` (build de debug): os dois modais com uma amostra fixa.

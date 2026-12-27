@@ -9,6 +9,8 @@ use crate::i18n::tr_shared;
 
 /// Tentativa de login numa conta; enquanto existe, a página mostra os passos no lugar da lista, como no web.
 pub(super) struct SignIn {
+    /// A linha em `/api/credenciais`.
+    id: String,
     /// Nome no disco: é ele que vai para as rotas, nunca o apelido.
     label: String,
     name: String,
@@ -97,6 +99,11 @@ const VIEW_EVERY: Duration = Duration::from_millis(350);
 const VIEW_RETRIES_SILENT: u32 = 10;
 const VIEW_INPUT_QUEUE: usize = 32;
 
+impl SignIn {
+    /// Ainda pode terminar em login: escolhendo o navegador, abrindo ou esperando a autorização.
+    pub(super) fn alive(&self) -> bool { self.done.is_none() && !self.failed && (self.choosing.is_some() || self.starting || self.open) }
+}
+
 impl Drop for SignIn {
     // Tarefa do tokio não morre com o handle: sem isto a leitura do passo seguiria no servidor anterior.
     fn drop(&mut self) { if let Some(poll) = self.poll.take() { poll.abort(); } }
@@ -147,6 +154,13 @@ fn login_turn(api: &Api, label: &str) -> Arc<tokio::sync::Mutex<()>> {
     static TURNS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
     TURNS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
         .entry(format!("{}\n{label}", api.identity())).or_default().clone()
+}
+
+/// Tentativa do Codex ou do Antigravity que nenhum painel espera mais: sem fechá-la, o servidor segura a conta até ela vencer.
+pub(super) async fn close_attempt(api: &Api, route: &str, id: &str, attempt: &str) {
+    if let Err(error) = api.server_delete(&[route, id, "login"], &[("attempt_id", attempt)], 15).await {
+        eprintln!("login sem tela em {route} não foi fechado no servidor: {}", error.detail);
+    }
 }
 
 /// Fecha a tentativa sem tela. É o único resultado que não aparece (não há tela onde mostrá-lo): a falha vai
@@ -233,6 +247,12 @@ impl Render for AddAccount {
                 .child(choice(tr("accounts_add_model_path"), tr("accounts_add_model_desc"),
                     Button::new("accounts-add-pick-model").outline().small().label(tr("accounts_add_pick"))
                         .on_click(cx.listener(|this, _, window, cx| this.go(AddStep::Catalog(true), window, cx)))))
+                .child(choice(tr_shared("opencode_providers_add", &[]), tr_shared("opencode_providers_add_desc", &[]),
+                    Button::new("accounts-add-pick-opencode").outline().small().label(tr("accounts_add_pick"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = this.hangar.update(cx, |hangar, cx| { hangar.accounts.add = None; hangar.open_opencode(None, window, cx); });
+                        }))))
                 .child(choice(tr("accounts_add_key_path"), tr("accounts_add_key_desc"),
                     Button::new("accounts-add-pick-key").outline().small().label(tr("accounts_add_pick"))
                         .on_click(cx.listener(|this, _, window, cx| this.go(AddStep::Catalog(false), window, cx))))),
@@ -305,7 +325,7 @@ impl Hangar {
         self.accounts.sign_in.is_some() || self.accounts.change.is_some() || self.accounts.rename.as_ref().is_some_and(|r| r.saving)
             || self.accounts.form.as_ref().is_some_and(EngineForm::busy) || self.accounts.cookie.as_ref().is_some_and(|c| c.saving)
             || self.accounts.cookie_clearing.is_some() || self.accounts.codex.is_some() || self.accounts.antigravity.is_some() || self.accounts.cliproxy.is_some()
-            || self.accounts.reset.as_ref().is_some_and(|r| r.consuming)
+            || self.accounts.reset.as_ref().is_some_and(|r| r.consuming) || self.accounts.opencode.removing.is_some()
     }
 
     pub(super) fn start_sign_in(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -326,7 +346,7 @@ impl Hangar {
         self.accounts.outcome = None;
         self.accounts.login_attempt += 1;
         let attempt = self.accounts.login_attempt;
-        self.accounts.sign_in = Some(SignIn { label: label.clone(), name, email, attempt, open: false, starting: false, sending: false, stopping: false,
+        self.accounts.sign_in = Some(SignIn { id, label: label.clone(), name, email, attempt, open: false, starting: false, sending: false, stopping: false,
             failed: false, url: None, copied: false, step_failed: false, error: None, done: None, code, has_code: false, poll: None,
             _subscription: subscription, choosing: Some(Choosing::Loading), target: None, browser: None, view: None, view_focus: cx.focus_handle(), manual: false, server_machine: None });
         let Some(api) = self.api.clone() else { return };
@@ -540,8 +560,16 @@ impl Hangar {
 
     fn finish_login(&mut self, email: Option<String>, plan: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_login_view(window, cx);
+        let first_login = self.first_login_here();
         let Some(s) = self.accounts.sign_in.as_mut() else { return };
         if let Some(poll) = s.poll.take() { poll.abort(); }
+        if first_login {
+            let id = s.id.clone();
+            self.accounts.sign_in = None;
+            self.mark_signed_in(|c| c.id == id, email, plan);
+            self.load_accounts(true, cx);
+            return;
+        }
         (s.open, s.sending, s.failed, s.error, s.step_failed, s.done) = (false, false, false, None, false, Some((email, plan)));
         // A cota nova só vem com a leitura forçada; a falha dela aparece na tela de conectada.
         self.accounts.notice = None;
@@ -565,7 +593,8 @@ impl Hangar {
     /// aqui, na vez da conta. Começando ou com o código em voo, a própria tarefa fecha pela resposta. A redefinição pedida
     /// fica com a chave dela: voltar e repetir tem de ser a mesma tentativa.
     pub(in crate::app) fn leave_accounts(&mut self) {
-        (self.accounts.form, self.accounts.cookie, self.accounts.codex) = (None, None, None);
+        (self.accounts.form, self.accounts.cookie) = (None, None);
+        self.codex_left();
         self.agy_left();
         self.accounts.reset = None;
         let Some(s) = self.accounts.sign_in.take() else { return };
@@ -660,7 +689,7 @@ impl Hangar {
     pub(super) fn receive_action(&mut self, reply: ActionReply, window: &mut Window, cx: &mut Context<Self>) {
         match reply {
             ActionReply::Targets(attempt, result) => {
-                let Some(s) = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.choosing.is_some()) else { return };
+                if !self.accounts.sign_in.as_ref().is_some_and(|s| s.attempt == attempt && s.choosing.is_some()) { return; }
                 let targets = result.as_ref().ok().and_then(|reply| reply["targets"].as_array().cloned()).unwrap_or_default();
                 let machines: Vec<LoginMachine> = result.as_ref().ok().and_then(|reply| reply["machines"].as_array())
                     .map(|rows| rows.iter().filter_map(|row| Some(LoginMachine {
@@ -673,6 +702,13 @@ impl Hangar {
                     self.choose_target(None, window, cx);
                     return;
                 }
+                // Quem está instalando não escolhe navegador quando só um serve: o login abre nele.
+                if self.first_login_here() && let Some(target) = machines.first().and_then(|m| super::first_login::only_browser(&m.id, &targets)) {
+                    if let Some(s) = self.accounts.sign_in.as_mut() { s.server_machine = machines.first().map(|machine| machine.id.clone()); }
+                    self.choose_target(Some(target), window, cx);
+                    return;
+                }
+                let Some(s) = self.accounts.sign_in.as_mut() else { return };
                 let last = result.ok().map(|reply| reply["last"].clone()).filter(|last| !last.is_null());
                 s.server_machine = machines.first().map(|machine| machine.id.clone());
                 s.choosing = Some(Choosing::Ready { machines, targets, last, machine: None });
@@ -1010,7 +1046,7 @@ impl Hangar {
             let machine = target["machine"].as_str().unwrap_or_default();
             let address = self.api.as_ref().map(|api| api.server_address()).unwrap_or_default();
             let viewable = target["kind"] == "chrome_profile"
-                && !browser_is_here(machine, s.server_machine.as_deref(), &address, this_computer());
+                && !browser_is_here(machine, s.server_machine.as_deref(), &address, crate::app::invite::computer_name().as_deref());
             let state = s.browser.as_ref().and_then(|browser| browser["state"].as_str()).unwrap_or("opening");
             if state == "error" {
                 let reason = s.browser.as_ref().and_then(|browser| browser["reason"].as_str());
@@ -1088,15 +1124,6 @@ impl Hangar {
                 .label(tr(if s.stopping { "accounts_login_stopping" } else { "accounts_retry" })).disabled(s.stopping)
                 .on_click(cx.listener(|this, _, window, cx| this.stop_sign_in(true, window, cx)))))))
     }
-}
-
-/// Lido uma vez: a tela pergunta a cada quadro, e isso roda na thread da interface.
-fn this_computer() -> Option<&'static str> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| {
-        let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok()? } else { std::fs::read_to_string("/etc/hostname").ok()? };
-        Some(name.trim().to_owned()).filter(|name| !name.is_empty())
-    }).as_deref()
 }
 
 /// O navegador está na frente da pessoa: transmitir a janela para a própria tela não serve para nada.

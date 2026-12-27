@@ -148,7 +148,7 @@ fn bench_refusal(target: &str) -> String {
 pub(crate) async fn refuse_bench(st: &Arc<AppState>, target: &str) -> Result<(), String> {
     let unread = |reason: String| format!("assistant_unavailable: não deu para conferir a sessão '{target}' ({reason}); tente de novo");
     let bench = match target.split_once("::") {
-        Some((peer, name)) => super::followup::remote_rows(st, peer).await.map_err(|code| unread(code.to_owned()))?.iter().any(|row| row.name == name && row.bench_env.is_some()),
+        Some((peer, name)) => super::followup::remote_rows(&super::shared(st), peer).await.map_err(|code| unread(code.to_owned()))?.iter().any(|row| row.name == name && row.bench_env.is_some()),
         None => {
             let (home, name) = (home(st), target.to_owned());
             tokio::task::spawn_blocking(move || crate::session_write::relaunch::bench_env_checked(&home, &name)).await

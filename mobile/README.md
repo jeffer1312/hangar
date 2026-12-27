@@ -7,7 +7,7 @@ se o token for recusado ou se você removê-lo; sem nenhum servidor restante, o 
 
 ## Conectar ao servidor
 
-1. O backend imprime no boot um QR com URL + token (o mesmo do PWA, ver `docs/USAGE.md`).
+1. O backend imprime no boot um QR com URL + token (ver `docs/USAGE.md`).
 2. No app: **Escanear QR**, ou digitar a URL (`http://<ip-da-lan>:8765` ou o endereço Tailscale) e o token.
 3. O token fica no SecureStore do aparelho. Token recusado mostra a causa na tela de login;
    re-pareie pelo QR se ele foi trocado no servidor.
@@ -25,8 +25,7 @@ O app é um workspace do monorepo e importa `@hangar/core` por `file:../packages
 
 - Não tire `mobile` dos `workspaces` da raiz: o EAS detecta o monorepo por eles e envia o
   `packages/core` junto. Detalhe em `docs/decisoes/instalacao.md` (instalação seletiva).
-- O `npm ci` do CI e dos instaladores é seletivo (`@hangar/core` + `frontend`) e **não** instala
-  o app.
+- O `npm ci` do CI na raiz é seletivo (`@hangar/core`) e **não** instala o app.
 - `react-dom` (só para testes de componente) acompanha a versão exata de `react`.
 
 ## Traduções
@@ -35,7 +34,7 @@ O app usa as mensagens compiladas do core (`@hangar/core/src/paraglide/messages`
 cópia só, gerada e ignorada pelo git. Os scripts `start`, `android`, `ios`, `test` e `typecheck`
 a compilam (`i18n:compile`). No EAS, o hook `eas-build-post-install` a compila antes do bundle; sem
 ela o build quebra em `Unable to resolve module .../paraglide/messages`. Não volte a compilar uma
-cópia própria no app: o `tsc` lê as duas, e com ~3.000 chaves isso já passava do heap padrão do Node.
+cópia própria no app: o checador de tipos leria as ~3.000 chaves em dobro.
 
 ## Perfis de build (`eas.json`)
 
@@ -43,7 +42,7 @@ cópia própria no app: o `tsc` lê as duas, e com ~3.000 chaves isso já passav
 |---|---|---|
 | `preview` | uso diário: APK Android e iOS ad hoc, instalação interna, sem Metro | caminho de instalação deste README |
 | `development` | `developmentClient: true`, carrega o JS do Metro | iPhone sem conta paga: ver "iPhone com Apple ID gratuito" |
-| `production` | loja (Android: teste fechado), canal OTA `preview` | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
+| `production` | loja, canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) e com o Compartilhar (`HANGAR_IOS_SHARE`) | só com ok do dono: `eas submit --platform android --id <build>` envia direto à produção da Play, que publica assim que o Google aprova, com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
 
 ## Atualizações OTA (EAS Update)
 
@@ -69,15 +68,20 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
 
 ## Versão
 
-- Versão visível (`app.json` → `expo.version`, mostrada na tela Sobre das configurações) = `major.minor.patch`
-  do arquivo `VERSION` da raiz. Muda à mão, junto com o `VERSION`.
+- Versão visível (`app.json` → `expo.version`, mostrada na tela Sobre das configurações) é a da loja, independente do
+  `VERSION` da raiz. Muda à mão, quando a loja exige uma maior.
 - Número do build (Android `versionCode`, iOS `buildNumber`) mora no servidor EAS
   (`appVersionSource: remote`) e sobe sozinho a cada build `preview` (`autoIncrement`). Android só
-  instala por cima um APK com o mesmo pacote (`com.hangar.mobile`), a mesma assinatura e número
+  instala por cima um APK com o mesmo pacote (`br.dev.hangar`), a mesma assinatura e número
   igual ou maior.
 - A tela Sobre não mostra o número do build: para saber qual binário está instalado, compare
   `appBuildVersion`/`gitCommitHash` do `eas build:list` com
-  `adb shell dumpsys package com.hangar.mobile | grep version`.
+  `adb shell dumpsys package br.dev.hangar | grep version`.
+- O pacote Android é `br.dev.hangar`, e o iOS continua `com.hangar.mobile`: o `com.hangar.mobile` da Play
+  nasceu em conta pessoal e herdou a exigência de 14 dias de teste fechado mesmo depois de transferido para a
+  conta da empresa, e um pacote nunca pode ser reaproveitado na Play. O `runtimeVersion` não subiu na
+  troca: o JS é o mesmo, e o app antigo segue recebendo OTA. Quem tem o APK antigo instalado não recebe o
+  novo por cima: o `br.dev.hangar` entra como um segundo app, sem os dados do primeiro.
 - Não troque o `package`/`bundleIdentifier` para instalar "ao lado": vira outro app, sem os dados.
 
 ```bash
@@ -101,7 +105,7 @@ inclusive o que depois se mostra errado: cancele cedo o que saiu por engano.
   aparelho e as correções juntas num build só. Nunca dispare com a revisão do diff ainda rodando.
 - Saldo do mês: `(cd mobile && eas account:usage jeffer1312 --non-interactive)`.
 
-CLI: `eas-cli` 23.2.0 (o `eas.json` exige `>= 12.0.0`). Rode sempre em subshell dentro de
+CLI: `eas-cli` 28.5.0 (o `eas.json` exige `>= 12.0.0`; na 23.2.0 o login da Apple para em "iTunes service key is empty"). Sem instalação global, troque `eas` por `npx eas-cli@28.5.0` nos comandos abaixo. Rode sempre em subshell dentro de
 `mobile/`, nunca na raiz: na raiz o CLI não acha o projeto e pode deixar um `app.json` vazio.
 O EAS empacota a árvore de trabalho, incluindo alterações em arquivos rastreados ainda
 não commitadas. Gere da revisão conferida e registre também o diff: o `gitCommitHash` do
@@ -109,15 +113,29 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
 
 ```bash
 (cd mobile && eas build --platform android --profile preview)
-(cd mobile && eas build --platform ios --profile preview)
+(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas build --platform ios --profile preview)
 ```
 
 - **Android**: o keystore mora no servidor Expo e as builds `preview` reutilizam o mesmo, o que
-  mantém a atualização por cima. Não há keystore no repositório; não gere outro.
+  mantém a atualização por cima. Não há keystore no repositório; não gere outro. O `br.dev.hangar`
+  tem keystore próprio, criado pelo EAS no primeiro build dele, e a chave FCM V1 de push
+  (`hangar-fcm@hangar-app-push`) ligada nas credenciais desse pacote; o `GOOGLE_SERVICES_JSON` do EAS
+  traz os dois pacotes.
 - **iOS**: precisa de conta Apple Developer ligada ao projeto EAS, certificado de distribuição e
   perfil ad hoc com o UDID de cada iPhone (`eas device:create`). Criar essas credenciais exige
-  login Apple interativo: `(cd mobile && eas credentials --platform ios)`, ou o `eas build` acima
+  login Apple interativo: `(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas credentials --platform ios)`, ou o `eas build` acima
   sem `--non-interactive`. Aparelho fora do perfil não instala.
+- **Push no iOS**: a chave APNs `3UAGTDY78J` está no EAS, ligada ao `com.hangar.mobile`, e a cópia fica em
+  `~/.config/hangar/`. Push Notifications já está ligado no App ID. Se for desligado, ligue de novo no portal da Apple:
+  o build com `--non-interactive` não liga capacidade, só refaz o perfil de provisionamento que ela invalidou, e para
+  isso precisa de `EXPO_ASC_API_KEY_PATH`, `EXPO_ASC_KEY_ID` e `EXPO_ASC_ISSUER_ID`. Build ou `eas credentials` do iOS em outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
+  ([motivo](../docs/decisoes/frontend.md#push-no-iphone-só-no-build-da-app-store-25122026)).
+
+- **Compartilhar no iOS**: a extensão `com.hangar.mobile.expo-sharing-extension` tem App ID e perfil próprios, e os dois App IDs usam o App Group
+  `group.com.hangar.mobile`, já registrados. O Expo cria e liga os dois sozinho, mas só com o login de um Apple ID da equipe; com a chave da App Store Connect ele
+  pula essa parte. Para refazer sem gerar build: `(cd mobile && HANGAR_IOS_PUSH=1 HANGAR_IOS_SHARE=1 npx eas-cli@28.5.0 credentials:configure-build --platform ios --profile production)`.
+  Para só conferir que a extensão compila, rode o **iOS dev build** em Debug com `share` ligado
+  ([motivo](../docs/decisoes/frontend.md#compartilhar-para-o-hangar-26122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.
 
@@ -135,7 +153,7 @@ Dev build: instala uma vez e depois cada edição aparece na hora, pelo Metro.
    mostra.
 
 Limites do Apple ID gratuito: a assinatura vale 7 dias (o SideStore renova), no máximo 3 apps
-instalados assim e sem push da Apple.
+instalados assim e sem push da Apple (a tela Notificações mostra "indisponíveis").
 
 ## Emulador Android com o app de desenvolvimento
 
@@ -192,7 +210,7 @@ quando pedidos. Não contorne a trava.
 | Desktop Rust | consome a API do backend e os catálogos `messages/*.json`; mantém UI própria e não importa o core TypeScript |
 
 Os stores nativos coordenam conexões, respostas antigas, SecureStore/MMKV, URIs de anexos
-e áudio Expo. Não devem ir para o core só porque têm o mesmo nome que stores do PWA.
+e áudio Expo, e não vão para o core.
 A criação já usa as transições puras do core; sua execução e persistência ficam no app.
 
 Duplicações concretas ainda presentes, sem refatoração nesta entrega:
@@ -203,8 +221,7 @@ Duplicações concretas ainda presentes, sem refatoração nesta entrega:
 - Validação de opacidade em `src/stores/aparencia.ts` e `src/theme/unistyles.ts`; o tema
   precisa inicializar antes do store.
 
-Esses exemplos foram conferidos no código mobile/core. A equivalência entre implementações
-web e nativa não foi auditada neste lote. A fronteira define onde manter cada integração,
+Esses exemplos foram conferidos no código mobile/core. A fronteira define onde manter cada integração,
 sem afirmar que toda regra compartilhável já foi extraída.
 
 ## Limitações conhecidas
@@ -213,7 +230,7 @@ sem afirmar que toda regra compartilhável já foi extraída.
   Kimi não têm aceitação registrada no aparelho.
 - Voz/ditado dependem dos recursos de áudio configurados no servidor; sem eles, aparecem
   indisponíveis com o motivo.
-- Sem notificação push com o app fechado e sem loja.
-- Board, Canvas e navegador embutido são do desktop/PWA, não do app. O app tem terminal real
+- iPhone: push só no app da App Store, a partir da 0.1.2; o IPA do SideStore não recebe.
+- Board, Canvas e navegador embutido são do desktop, não do app. O app tem terminal real
   para sessões com terminal, com espelho disponível como alternativa explícita.
 - Situação de aceitação de cada entrega: `docs/analysis/2026-09-29-mobile-acceptance.md`.

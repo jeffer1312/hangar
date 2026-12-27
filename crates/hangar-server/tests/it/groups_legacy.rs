@@ -37,16 +37,11 @@ type Calls = Arc<Mutex<Vec<Value>>>;
 async fn machine(root: &Path, id: &str) -> Machine {
     let script = list_support::sessions(root, NAMES.len());
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let (python, _) = fake::spawn_fake().await;
     let mut state = AppState::new(fake::config(""));
     state.diag = python.bind_diary(state.diag.clone());
-    state.accounts = hangar_server::accounts::AccountService::new(
-        hangar_server::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(),home.to_string_lossy().into_owned()),
-             ("USERPROFILE".into(),home.to_string_lossy().into_owned())].into()));
+    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::for_home(&home));
     state.list = Arc::new(ListBridge::new(ListEnv { mux: Mux::with_program(&script, Duration::from_secs(5)),
         capture_program: script.into_os_string(), procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs },
         FactsClient::new()));
@@ -145,10 +140,7 @@ fn peers_json(root: &Path, lab: SocketAddr, off: SocketAddr) {
 async fn call(addr: SocketAddr, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
     let mut req = client().request(method.parse().unwrap(), format!("http://{addr}/api/sessions/{path}")).bearer_auth(OWNER);
     if let Some(body) = body { req = req.header("content-type", "application/json").body(body.to_string()); }
-    let resp = req.send().await.unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(req).await
 }
 
 fn inputs(m: &Machine) -> Vec<usize> {

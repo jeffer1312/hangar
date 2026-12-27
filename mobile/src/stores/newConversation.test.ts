@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionInfo } from '@hangar/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseImageMessage, splitContextRefs, type SessionInfo } from '@hangar/core';
 
 const { memory, calls, failWrites } = vi.hoisted(() => ({
   memory: new Map<string, string>(),
@@ -26,6 +26,7 @@ vi.mock('react-native-mmkv', () => ({
       if (failWrites.remove) throw new Error('disk unavailable');
       memory.delete(key);
     },
+    getAllKeys: () => [...memory.keys()],
   }),
 }));
 vi.mock('expo-secure-store', () => ({
@@ -45,24 +46,19 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: (uri: string) => ({ fromDisk: uri }), diskFileSize: async () => 4096 }));
 
+import { contextRefsKey, contextRefsSnapshot, useContextRefs, type DraftContextRef } from './contextRefs';
 import { useServers } from './servers';
-import { readDraft, readRecoverableDraft, writeDraft } from './drafts';
+import { readDraft, readRecoverableDraft, recoverHeldAudios, writeDraft } from './drafts';
+import { dictationAttachment, savePending, setDictationBusy, usePendingDictations, waitingDictations } from './pendingDictations';
 import * as m from '@hangar/core/src/paraglide/messages';
 import {
   _resetNewConversationForTests, abandonUnknownAttempt, adoptCandidate, beginAttempt, discardAttempt, recoverAttempt,
-  restoreAttempt, useNewConversation, sendFirstInput, readFirstInput, confirmFirstInput, autoSessionName,
+  restoreAttempt, restoreAttempts, useNewConversation, sendFirstInput, readFirstInput, confirmFirstInput, autoSessionName, recordingsInCreation,
 } from './newConversation';
 
 const serverA = { id: 'server-a', label: 'A', baseUrl: 'http://a', token: 'secret-a' };
 const serverB = { id: 'server-b', label: 'B', baseUrl: 'http://b', token: 'secret-b' };
 const input = { body: { cwd: '/repo/mobile', provider: 'codex' as const }, text: 'oi' };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (cause: unknown) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
-}
 
 async function settle() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -85,6 +81,8 @@ describe('newConversation', () => {
     calls.sessions.mockResolvedValue([]);
     calls.progress.mockResolvedValue({ step: null, params: {} });
   });
+  beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => new Response(null))); });
+  afterEach(() => { vi.unstubAllGlobals(); });
 
   it('criação publica sessão somente depois de gravar texto na chave real; recuperação termina handoff interrompido', async () => {
     calls.create.mockImplementation(async (_server, body) => {
@@ -105,7 +103,7 @@ describe('newConversation', () => {
   });
 
   it('persiste body, destino, nome e texto antes do POST e nunca grava token', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     void beginAttempt('server-a', input);
     await settle();
@@ -152,7 +150,7 @@ describe('newConversation', () => {
   });
 
   it('dois toques e remontagem durante a criação disparam um único POST', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     const first = beginAttempt('server-a', input);
     const second = beginAttempt('server-a', { ...input, text: 'outro' });
@@ -282,7 +280,7 @@ describe('newConversation', () => {
   });
 
   it('nome explícito é gravado antes do POST e não ganha sufixo nem troca após conflito', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     calls.sessions.mockResolvedValue([{ name: 'meu-nome', state: 'idle' }]);
     void beginAttempt('server-a', { ...input, body: { ...input.body, name: ' meu-nome ' } });
@@ -372,7 +370,7 @@ describe('newConversation', () => {
   });
 
   it('destino fica congelado no servidor capturado; troca de máquina não recebe o resultado', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     void beginAttempt('server-a', input);
     await settle();
@@ -393,7 +391,7 @@ describe('newConversation', () => {
     discardAttempt('server-a', old.id);
     expect(memory.has('create.attempt.v1:server-a')).toBe(false);
 
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     void beginAttempt('server-a', { ...input, text: 'nova' });
     await settle();
@@ -430,7 +428,9 @@ describe('primeiro input', () => {
     calls.create.mockImplementation(async (_server, body) => ({ name: body.name, state: 'idle' }));
     calls.send.mockResolvedValue(undefined);
     calls.history.mockResolvedValue([]);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null)));
   });
+  afterEach(() => { vi.unstubAllGlobals(); });
 
   it('anexo escolhido antes da sessão sobe direto do arquivo no disco e a primeira mensagem leva o caminho', async () => {
     calls.upload.mockResolvedValue({ path: '/up/pacote.zip' });
@@ -442,6 +442,163 @@ describe('primeiro input', () => {
       { name: 'pacote.zip', type: 'application/zip', size: 4096 }, { fromDisk: 'file:///docs/draft-attachments/1-1.zip' });
     expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName, expect.stringContaining('/up/pacote.zip'));
     expect(calls.media).not.toHaveBeenCalled();
+  });
+
+  describe('ditado que está no texto', () => {
+    const spoken = { id: 'd1', screen: 'create' as const, serverId: 'server-a', uri: 'file:///docs/draft-attachments/1-1.wav', name: 'ditado.wav',
+      mime: 'audio/wav', durationMs: 3000, delivered: true };
+    const dictated = { spans: { text: 'oi', list: [{ id: 'd1', start: 0, end: 2, typed: [], joined: false }] },
+      dictations: [{ id: 'd1', number: 1, durationMs: 3000, raw: 'oi', applied: 'cru', versions: { cru: 'oi' } }],
+      recordings: [{ id: 'd1' }] };
+    const inDraft = { ...dictated, recordings: [{ id: 'd1', uri: spoken.uri }] };
+    const kept = () => usePendingDictations.getState().items.map((x) => x.id);
+    beforeEach(() => {
+      savePending([spoken]);
+      calls.create.mockReset().mockImplementation(async (_s, body) => ({ name: body.name, state: 'idle' }));
+      calls.send.mockReset().mockResolvedValue(undefined);
+    });
+
+    it('a mensagem vai só com o texto, e o áudio passa ao rascunho da sessão até ela chegar', async () => {
+      await beginAttempt('server-a', { ...input, dictated });
+      const name = attempt()!.sessionName!;
+      expect(kept()).toEqual([]);
+      expect(readDraft('server-a', name)).toMatchObject({ text: 'oi', attachments: [], ...inDraft });
+      await sendFirstInput('server-a', attempt()!.id);
+      expect(calls.send.mock.calls[0][2]).toBe('oi');
+      expect(readDraft('server-a', name)).toMatchObject({ text: '', recordings: [] });
+    });
+
+    it('envio que falha devolve texto, trecho e áudio ao rascunho da sessão', async () => {
+      calls.send.mockRejectedValueOnce(httpError(422));
+      await beginAttempt('server-a', { ...input, dictated });
+      await sendFirstInput('server-a', attempt()!.id);
+      expect(readDraft('server-a', attempt()!.sessionName!)).toMatchObject({ text: 'oi', ...inDraft });
+    });
+
+    it('app encerrado com a mensagem a caminho: o áudio continua no disco e volta ao abrir a conversa', async () => {
+      const ack = Promise.withResolvers<void>();
+      calls.send.mockReturnValueOnce(ack.promise);
+      await beginAttempt('server-a', { ...input, dictated });
+      const name = attempt()!.sessionName!;
+      const sending = sendFirstInput('server-a', attempt()!.id);
+      await settle();
+      const atKill = memory.get(`draft.v1:server-a::${name}`)!;
+      expect(readDraft('server-a', name)?.recordings).toEqual([]);
+      ack.resolve();
+      await sending;
+      memory.set(`draft.v1:server-a::${name}`, atKill);
+      recoverHeldAudios('server-a', name);
+      expect(readDraft('server-a', name)).toMatchObject({ recordings: inDraft.recordings, dictations: inDraft.dictations, submission: { status: 'unknown', recordingIds: ['d1'] } });
+      expect(readDraft('server-a', name)?.submission?.held).toBeUndefined();
+    });
+
+    it('criação recusada ou incerta não tira o áudio do campo', async () => {
+      calls.create.mockRejectedValueOnce(httpError(422)).mockRejectedValueOnce(httpError(500));
+      await beginAttempt('server-a', { ...input, dictated });
+      expect(kept()).toEqual(['d1']);
+      expect([...recordingsInCreation(useNewConversation.getState().attempts)]).toEqual([]);
+      await beginAttempt('server-a', { ...input, dictated });
+      expect(kept()).toEqual(['d1']);
+      expect([...recordingsInCreation(useNewConversation.getState().attempts)]).toEqual(['d1']);
+    });
+
+    it('áudio tirado do campo com a criação incerta não volta no rascunho da sessão', async () => {
+      const create = Promise.withResolvers<SessionInfo>();
+      calls.create.mockReturnValueOnce(create.promise);
+      const sending = beginAttempt('server-a', { ...input, dictated });
+      await settle();
+      savePending([]);
+      create.resolve({ name: attempt()!.body.name, state: 'idle' } as SessionInfo);
+      await sending;
+      expect(readDraft('server-a', attempt()!.sessionName!)?.recordings).toBeUndefined();
+    });
+  });
+
+  describe('fala que não virou texto', () => {
+    const voice = { id: 'v1', screen: 'create' as const, serverId: 'server-a', uri: 'file:///docs/draft-attachments/1-1.m4a', name: 'ditado.m4a',
+      mime: 'audio/m4a', durationMs: 134_000 };
+    const attachment = dictationAttachment(voice);
+    const waiting = () => waitingDictations(usePendingDictations.getState(), 'create').map((x) => x.id);
+    beforeEach(() => { savePending([voice]); setDictationBusy([voice.id], false); });
+
+    it('vai sozinha para a sessão nova, com o pedido de transcrição, e a sessão passa a ser dona do arquivo', async () => {
+      calls.upload.mockResolvedValue({ path: '/up/1-a.m4a' });
+      await beginAttempt('server-a', { ...input, text: '', attachments: [attachment] });
+      expect(usePendingDictations.getState().items).toEqual([]);
+      expect(readDraft('server-a', attempt()!.sessionName!)?.attachments).toEqual([attachment]);
+      await sendFirstInput('server-a', attempt()!.id);
+      const sent = calls.send.mock.calls[0][2] as string;
+      expect(sent).toBe(`📎 ${m.board_arquivo()}: /up/1-a.m4a ${m.dictation_audio_request_time({ time: '2:14' })}`);
+      // A conversa mostra o arquivo, sem a frase como legenda.
+      expect(parseImageMessage(sent)).toMatchObject({ caption: '', files: ['1-a.m4a'] });
+      expect(attempt()?.phase).toBe('sent');
+    });
+
+    it('envio que falha deixa o áudio no rascunho da sessão', async () => {
+      calls.upload.mockRejectedValue(new Error('offline'));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      await sendFirstInput('server-a', attempt()!.id);
+      expect(calls.send).not.toHaveBeenCalled();
+      expect(readDraft('server-a', attempt()!.sessionName!)?.attachments).toEqual([attachment]);
+    });
+
+    it('presa enquanto a criação corre; recusada, volta a esperar na tela', async () => {
+      const create = Promise.withResolvers<SessionInfo>();
+      calls.create.mockReturnValue(create.promise);
+      const sending = beginAttempt('server-a', { ...input, attachments: [attachment] });
+      await settle();
+      expect(waiting()).toEqual([]);
+      create.reject(httpError(422));
+      await sending;
+      expect(waiting()).toEqual(['v1']);
+    });
+
+    it('com a criação incerta segue presa até a pessoa descartar a tentativa', async () => {
+      calls.create.mockRejectedValue(httpError(500));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      expect(attempt()?.phase).toBe('create_unknown');
+      expect(waiting()).toEqual([]);
+      discardAttempt('server-a', attempt()!.id);
+      expect(waiting()).toEqual(['v1']);
+    });
+
+    it('outra máquina criando com o mesmo áudio segura a reserva quando a recusada é relida ou descartada', async () => {
+      calls.create.mockRejectedValueOnce(httpError(422)).mockRejectedValueOnce(httpError(500));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      await beginAttempt('server-b', { ...input, attachments: [attachment] });
+      const refused = attempt()!;
+      expect(refused.phase).toBe('draft');
+      restoreAttempt('server-a');
+      expect(waiting()).toEqual([]);
+      discardAttempt('server-a', refused.id);
+      expect(waiting()).toEqual([]);
+    });
+
+    it('o app reaberto com outra máquina escolhida ainda sabe que a criação de lá leva o áudio', async () => {
+      calls.create.mockRejectedValue(httpError(500));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      _resetNewConversationForTests();
+      setDictationBusy([voice.id], false);
+      useServers.setState({ activeId: 'server-b' });
+      restoreAttempts();
+      expect(waiting()).toEqual([]);
+      discardAttempt('server-a', attempt()!.id);
+      expect(waiting()).toEqual(['v1']);
+    });
+
+    it('o que já tinha subido e o servidor apagou sobe de novo da cópia do aparelho', async () => {
+      calls.upload.mockResolvedValueOnce({ path: '/up/velho.m4a' }).mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ path: '/up/novo.m4a' }).mockResolvedValueOnce({ path: '/up/tela.png' });
+      const photo = { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const };
+      await beginAttempt('server-a', { ...input, attachments: [attachment, photo] });
+      await sendFirstInput('server-a', attempt()!.id);
+      expect(calls.send).not.toHaveBeenCalled();
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+      await sendFirstInput('server-a', attempt()!.id);
+      const sent = calls.send.mock.calls[0][2] as string;
+      expect(sent).toContain('/up/novo.m4a');
+      expect(sent).not.toContain('/up/velho.m4a');
+    });
   });
 
   it('nome reaproveitado: o rascunho que ficou da sessão antiga não tira o anexo da primeira mensagem', async () => {
@@ -601,7 +758,7 @@ describe('primeiro input', () => {
   });
 
   it('persiste sessão antes do input; dois toques usam snapshot único e só ACK permite finalizar', async () => {
-    const ack = deferred<void>();
+    const ack = Promise.withResolvers<void>();
     calls.send.mockImplementation(() => {
       expect(stored()).toMatchObject({ phase: 'sending', sessionName: attempt()!.sessionName, text: 'oi' });
       expect(JSON.parse(memory.get(`draft.v1:server-a::${attempt()!.sessionName}`)!).submission)
@@ -648,6 +805,79 @@ describe('primeiro input', () => {
     expect(calls.send).toHaveBeenCalledTimes(2);
     expect(calls.send.mock.calls[1]).toEqual([serverA, created.sessionName, 'oi']);
     expect(attempt()?.phase).toBe('sent');
+  });
+
+  describe('menções da primeira mensagem', () => {
+    const text = 'avisa @api e @site e pede ao Opus';
+    const session = (name: string, machine: string, serverId: string): DraftContextRef => ({
+      kind: 'session', draftId: `d-${name}`, serverId, target: `${machine}::${name}`, name, machine, machineLabel: machine, token: `@${name}`, comment: '',
+    });
+    const refs: DraftContextRef[] = [
+      session('api', 'pc-a', 'server-a'), session('site', 'pc-b', 'server-b'),
+      { kind: 'model', draftId: 'd-m', serverId: 'server-a', provider: 'claude', model: 'opus', label: 'Opus', account: '/casa', accountLabel: 'Casa', token: 'Opus', comment: '' },
+    ];
+    const tray = () => contextRefsSnapshot(contextRefsKey('server-a', attempt()!.sessionName!)).map((r) => ('token' in r ? r.token : r.kind));
+    beforeEach(() => useContextRefs.setState({ drafts: {} }));
+
+    it('vão no texto com o alvo visto da máquina onde a conversa nasceu, e não ficam na bandeja dela', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe(text);
+      await sendFirstInput('server-a', created.id);
+      const sent = splitContextRefs(calls.send.mock.calls[0][2])!;
+      expect(sent.typed).toBe(text);
+      expect(sent.refs).toMatchObject([
+        { kind: 'session', target: 'api' }, { kind: 'session', target: 'pc-b::site' },
+        { kind: 'model', model: 'opus', account: '/casa' },
+      ]);
+      expect(tray()).toEqual([]);
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe('');
+    });
+
+    it('a menção já escrita na mensagem seguinte fica quando a primeira é entregue', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      calls.send.mockImplementationOnce(async () => {
+        const draft = readDraft('server-a', created.sessionName!)!;
+        writeDraft('server-a', created.sessionName!, { ...draft, text: 'e pergunta ao @api', revision: draft.revision + 1 });
+      });
+      await sendFirstInput('server-a', created.id);
+      expect(attempt()?.phase).toBe('sent');
+      expect(tray()).toEqual(['@api']);
+    });
+
+    it('reenvio depois de apagar o texto na conversa limpa o campo ao ser entregue', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      memory.delete([...memory.keys()].find((key) => key.startsWith('draft.v1:'))!);
+      await sendFirstInput('server-a', created.id);
+      expect(attempt()?.phase).toBe('sent');
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe('');
+    });
+
+    it('a conta trocada na bandeja depois de uma recusa continua na recusa seguinte', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      const key = contextRefsKey('server-a', created.sessionName!);
+      calls.send.mockRejectedValue(httpError(404, 'sessão indisponível'));
+      await sendFirstInput('server-a', created.id);
+      useContextRefs.setState((s) => ({ drafts: { ...s.drafts, [key]: s.drafts[key].map((r) => (r.kind === 'model' ? { ...r, account: '/trabalho' } : r)) } }));
+      await sendFirstInput('server-a', created.id);
+      expect(contextRefsSnapshot(key).flatMap((r) => (r.kind === 'model' ? [r.account] : []))).toEqual(['/trabalho']);
+    });
+
+    it('com o envio recusado ou o app reaberto, esperam na bandeja da sessão junto do texto', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      calls.send.mockRejectedValueOnce(httpError(404, 'sessão indisponível'));
+      await sendFirstInput('server-a', created.id);
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe(text);
+      expect(tray()).toEqual(['@api', '@site', 'Opus']);
+      _resetNewConversationForTests();
+      useContextRefs.setState({ drafts: {} });
+      restoreAttempt('server-a');
+      expect(tray()).toEqual(['@api', '@site', 'Opus']);
+    });
   });
 
   it('503 com código anterior à escrita é recusa no primeiro envio, igual ao rascunho', async () => {
@@ -759,7 +989,7 @@ describe('primeiro input', () => {
     const created = attempt()!;
     calls.send.mockRejectedValueOnce(new TypeError('offline'));
     await sendFirstInput('server-a', created.id);
-    const history = deferred<[]>();
+    const history = Promise.withResolvers<[]>();
     calls.history.mockReturnValueOnce(history.promise);
     const recovery = recoverAttempt('server-a');
     expect(abandonUnknownAttempt('server-a', created.id)).toBe(false);
@@ -847,7 +1077,7 @@ describe('primeiro input', () => {
     await beginAttempt('server-a', input);
     const created = attempt()!;
     expect(readDraft('server-a', created.sessionName!)?.text).toBe('oi');
-    const ack = deferred<void>();
+    const ack = Promise.withResolvers<void>();
     calls.send.mockReturnValue(ack.promise);
     const sending = sendFirstInput('server-a', created.id);
     const current = readDraft('server-a', created.sessionName!)!;

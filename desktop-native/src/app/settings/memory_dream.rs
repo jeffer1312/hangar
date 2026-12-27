@@ -1618,14 +1618,15 @@ impl DreamPage {
     }
 }
 
-// Partes da página que a animação da novidade (`news/memory_dream.rs`) também desenha: quem chama liga o clique.
+// Peças da linha de projeto do Sonho: quem as desenha é a animação da novidade (`news/memory_dream.rs`); só o
+// `file_button` serve também ao diálogo de mudanças.
 
-/// O que se sabe do projeto numa linha: máquinas, conversas novas (quando contadas) e o último sonho (quando e quanto custou).
-pub(crate) fn facts(machines: String, new_sessions: impl Into<Option<u64>>, last: Option<(String, f64)>) -> String {
+/// O que se sabe do projeto numa linha: máquinas, conversas novas e o último sonho (quando e quanto custou).
+pub(crate) fn facts(machines: String, new_sessions: u64, last: Option<(String, f64)>) -> String {
     let last = last
         .map(|(when, cost)| tr_shared("dream_last", &[("when", &when), ("cost", &usd(cost))]))
         .unwrap_or_else(|| t("dream_never"));
-    let sessions = new_sessions.into().map(|n| tr_shared("dream_new_sessions", &[("n", &n.to_string())])).unwrap_or_default();
+    let sessions = tr_shared("dream_new_sessions", &[("n", &new_sessions.to_string())]);
     [machines, sessions, last]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -1633,19 +1634,15 @@ pub(crate) fn facts(machines: String, new_sessions: impl Into<Option<u64>>, last
         .join(" · ")
 }
 
-pub(crate) fn project_switch(project_id: &str, name: &str, enabled: bool, busy: bool) -> Switch {
+pub(crate) fn project_switch(project_id: &str, name: &str, enabled: bool) -> Switch {
     Switch::new(SharedString::from(format!("dream-project-{project_id}")))
         .checked(enabled)
-        .disabled(busy)
         .accessibility_label(format!("{}, {}", t("dream_project_enabled"), name))
 }
 
 /// "Quem paga": uma silhueta só, o escolhido com o fundo de destaque, como os segmentados das Configurações.
-/// Sem `on_pick` só é desenhado, fora da ordem do Tab.
-pub(crate) fn mode_picker<F>(project_id: &str, mode: &str, busy: bool, on_pick: Option<F>, cx: &App) -> Div
-where
-    F: Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
-{
+/// Só desenhado, fora da ordem do Tab.
+pub(crate) fn mode_picker(project_id: &str, mode: &str, cx: &App) -> Div {
     let modes = [("key", "dream_mode_key"), ("account", "dream_mode_account")];
     div().flex().rounded(px(6.)).border_1().border_color(theme::border_strong()).overflow_hidden().children(modes.iter().enumerate().map(
         |(n, &(choice, key))| {
@@ -1666,16 +1663,8 @@ where
                 .when(on, |el| el.bg(theme::accent_dim()))
                 .when(n == 0, |el| el.border_r_1().border_color(theme::border_strong()))
                 .selected(on)
-                .disabled(busy)
                 .label(t(key))
-                .map(|el| match on_pick.clone() {
-                    Some(pick) => el.on_click(move |_, window, cx| {
-                        if !on {
-                            pick(choice, window, cx);
-                        }
-                    }),
-                    None => el.tab_stop(false),
-                })
+                .tab_stop(false)
         },
     ))
 }
@@ -1689,12 +1678,12 @@ pub(crate) fn changes_button(project_id: &str) -> Button {
     Button::new(SharedString::from(format!("dream-changes-{project_id}"))).ghost().small().icon(IconName::FileText).label(t("dream_changes"))
 }
 
-pub(crate) fn undo_button(project_id: &str, busy: bool) -> Button {
-    Button::new(SharedString::from(format!("dream-undo-{project_id}"))).ghost().small().icon(IconName::Undo2).label(t("dream_undo")).disabled(busy)
+pub(crate) fn undo_button(project_id: &str) -> Button {
+    Button::new(SharedString::from(format!("dream-undo-{project_id}"))).ghost().small().icon(IconName::Undo2).label(t("dream_undo"))
 }
 
-pub(crate) fn refresh_button(loading: bool) -> Button {
-    Button::new("dream-refresh").ghost().small().icon(IconName::RefreshCw).accessibility_label(tr("reload")).tooltip(tr("reload")).disabled(loading)
+pub(crate) fn refresh_button() -> Button {
+    Button::new("dream-refresh").ghost().small().icon(IconName::RefreshCw).accessibility_label(tr("reload")).tooltip(tr("reload"))
 }
 
 /// Cabeçalho "Projetos" com as ações da seção (recarregar e sonhar todos). Sonhando, o bloco de andamento
@@ -1718,7 +1707,7 @@ pub(crate) fn row_frame(project_id: &str) -> Stateful<Div> {
 }
 
 /// Nome do projeto e os fatos dele, com o interruptor à direita.
-pub(crate) fn row_head(name: String, enabled: bool, facts: impl IntoElement, switch: Switch) -> Div {
+pub(crate) fn row_head(name: String, facts: impl IntoElement, switch: Switch) -> Div {
     div()
         .flex()
         .items_start()
@@ -1730,14 +1719,14 @@ pub(crate) fn row_head(name: String, enabled: bool, facts: impl IntoElement, swi
                 .flex()
                 .flex_col()
                 .gap(px(3.))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(if enabled { theme::text() } else { theme::muted() }).truncate().child(name))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::text()).truncate().child(name))
                 .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(facts)),
         )
         .child(switch)
 }
 
 /// Barra de baixo da linha: quem paga à esquerda, as ações à direita.
-pub(crate) fn row_bar(picker: Div, pair: Option<AnyElement>, run: Button, changes: Option<Button>, undo: Option<Button>) -> Div {
+pub(crate) fn row_bar(picker: Div, run: Button, changes: Option<Button>, undo: Option<Button>) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -1745,7 +1734,6 @@ pub(crate) fn row_bar(picker: Div, pair: Option<AnyElement>, run: Button, change
         .gap_2()
         .child(div().text_xs().text_color(theme::muted()).child(t("dream_mode")))
         .child(picker)
-        .children(pair)
         .child(div().flex_1())
         .child(run)
         .children(changes)
@@ -2514,7 +2502,7 @@ fn dropped_lines(dropped: &[String]) -> Vec<String> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, dropped_lines, error_text, facts, file_changes, fraction, missing_text, model_name, notes_summary, pick_dreamer, reconcile_targets, retry_wait, scan_notice, shown_slot, span, t, tr_shared,
+        call_title, cap, dropped_lines, error_text, file_changes, fraction, missing_text, model_name, notes_summary, pick_dreamer, reconcile_targets, retry_wait, scan_notice, shown_slot, span, t, tr_shared,
         uncounted, valid_hour, Api, Config, Dreamer, NoteCounts, Off, Place, Progress, ProjectProgress, Status, Target,
     };
 
@@ -2730,13 +2718,6 @@ mod tests {
             projects: vec![project("done", 4), project("analyzing", 2), project("queued", 0), project("skipped", 0)],
         };
         assert!((fraction(&progress) - 0.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn unknown_session_count_is_left_out() {
-        let counted = tr_shared("dream_new_sessions", &[("n", "3")]);
-        assert_eq!(facts("vps".into(), 3u64, None), format!("vps · {counted} · {}", t("dream_never")));
-        assert_eq!(facts("vps".into(), None::<u64>, None), format!("vps · {}", t("dream_never")));
     }
 
     #[test]

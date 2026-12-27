@@ -71,11 +71,11 @@ async fn reply(st: &AppState, peer: SocketAddr, req: Request, base: Option<PathB
         return record_screen_events(base, req, telemetry, ctx, now).await;
     }
     // O pedido não atravessa a espera: `&Request` tiraria o `Send` do handler.
-    let (headers, query) = (req.headers().clone(), req.uri().query().map(str::to_owned));
+    let headers = req.headers().clone();
     drop(req);
     let normalized = path.trim_end_matches('/');
     if normalized == "/api/diag" {
-        summary(base, query.as_deref(), &headers).await
+        summary(base, &headers).await
     } else if normalized == "/api/diag/queue" {
         queue_wal(st).await
     } else {
@@ -134,18 +134,12 @@ async fn record_screen_events(base: Option<PathBuf>, req: Request, telemetry: Op
     }
 }
 
-async fn summary(base: Option<PathBuf>, query: Option<&str>, headers: &HeaderMap) -> Response {
-    let count = match hangar_usage_diary::latest_count(query) {
-        Ok(count) => count,
-        Err(input) => return hangar_core::http::json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": [{
-            "type": "int_parsing", "loc": ["query", "ultimas"],
-            "msg": "Input should be a valid integer, unable to parse string as an integer", "input": input}]})),
-    };
+async fn summary(base: Option<PathBuf>, headers: &HeaderMap) -> Response {
     // Pasta vazia não existe: o resumo sai zerado.
     let base = base.unwrap_or_default();
     let value = tokio::task::spawn_blocking(move || {
         let mut value = hangar_usage_diary::summary(&base);
-        value["ultimas"] = Value::Array(hangar_usage_diary::latest(&base, count));
+        value["ultimas"] = Value::Array(hangar_usage_diary::latest(&base, hangar_usage_diary::LATEST_DEFAULT));
         value
     }).await;
     let value = match value {
@@ -327,7 +321,7 @@ async fn header_line(st: &AppState) -> String {
         "recursos_no_download": resources(),
         "dias_guardados": hangar_usage_diary::DAYS_KEPT,
         "ordem": "por dia; use ts e seq para ordenar eventos de origens distintas",
-        "campos_documentados_em": "crates/hangar-usage-diary/src/lib.rs (FIELDS) e frontend/src/lib/diag.ts",
+        "campos_documentados_em": "crates/hangar-usage-diary/src/lib.rs (FIELDS)",
         "nao_contem": "conversa, prompt, resposta do agente, chave de API, conteúdo de arquivo",
         "backend": backend,
     });
@@ -747,56 +741,4 @@ mod download_tests {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use serde_json::Value;
-    use std::path::Path;
-    pub fn rows(dir: &Path) -> Vec<Value> {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Vec::new();
-        };
-        entries
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "jsonl")
-            })
-            .flat_map(|path| {
-                let raw = std::fs::read_to_string(path).unwrap();
-                let complete = raw.rsplit_once('\n').map_or("", |(complete, _)| complete);
-                complete
-                    .lines()
-                    .filter(|line| !line.is_empty())
-                    .map(|line| serde_json::from_str(line).unwrap())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-    pub async fn wait_for(dir: &Path, predicate: impl Fn(&Value) -> bool) -> Vec<Value> {
-        use notify::Watcher;
-        let (tx, mut changes) = tokio::sync::mpsc::unbounded_channel();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let _ = tx.send(event);
-            })
-            .unwrap();
-        watcher
-            .watch(dir, notify::RecursiveMode::NonRecursive)
-            .unwrap();
-        // Teto generoso: só estoura se o diário travar; a espera é pelo aviso do sistema de arquivos.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                let found = rows(dir);
-                if found.iter().any(&predicate) {
-                    return found;
-                }
-                changes
-                    .recv()
-                    .await
-                    .expect("a observação encerrou")
-                    .expect("a observação falhou");
-            }
-        })
-        .await
-        .expect("o evento não chegou ao diário local")
-    }
-}
+pub(crate) use hangar_runtime::diag::test_support;

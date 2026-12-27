@@ -1,19 +1,22 @@
-import { useContext, useEffect, useMemo } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useKeyboardState } from 'react-native-keyboard-controller';
-import { machineNoticeVisible, machinesAllDown, rotuloEstado, type AggSession } from '@hangar/core';
+import { machineNoticeVisible, machinesAllDown, rotuloEstado, shownState, type AggSession } from '@hangar/core';
 import { useTabletPrefs, type SessionsBarPlacement } from '../../stores/tabletPrefs';
 import { useAparencia } from '../../stores/aparencia';
 import { orderRanks } from '../sessions/manualOrder';
 import { useSessions } from '../../stores/sessions';
 import { useListedRows } from '../sessions/useListedRows';
 import { useServers } from '../../stores/servers';
+import { hasDemo } from '../../net/demo';
+import { DemoIcons, DemoStrip, HelpRow } from '../demo/DemoStrip';
 import { useIdentities } from '../pair/identities';
 import { VaultRequestsButton } from '../vault/VaultRequests';
 import { IntegrationRequestsButton } from '../integrations/IntegrationRequests';
 import { OutboxRequestsButton } from '../whatsapp/OutboxRequests';
 import { SessionRow } from '../sessions/SessionRow';
+import { SessionMenu } from '../sessions/SessionMenu';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { SessionSubagents } from '../sessions/SessionSubagents';
 import { useNoticeClock } from '../sessions/useNoticeClock';
@@ -45,6 +48,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const noticeNow = useNoticeClock(byServer);
   const servers = useServers(s => s.servers);
   const activeId = useServers(s => s.activeId);
+  const demo = hasDemo(servers);
   const crossMachine = rows.some(s => s.pair_owner || s.pair_peers?.some(p => p.includes('::')));
   const identityServers = useMemo(() => crossMachine ? servers : [], [crossMachine, servers]);
   const { identities } = useIdentities(identityServers);
@@ -55,9 +59,11 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const currentName = selected?.name;
   const manualOrder = useAparencia(s => s.sessionOrder === 'manual' ? s.manualOrder : null);
   const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
+  // Nas abas a opção não vale, como no nativo.
+  const waitingOnTop = useRowOptions(s => s.options.waiting_group_on_top);
   const items = useMemo(() => barRows(rows, identities, horizontal, { tabsWorkingFirst, tabsRecentFirst },
-    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined, ranks),
-    [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName, ranks]);
+    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined, ranks, horizontal || waitingOnTop),
+    [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName, ranks, waitingOnTop]);
   const tabsDetail = useTabletPrefs(s => s.tabsDetail);
   // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas e abas lê daqui.
   const childCounts = useMemo(() => {
@@ -65,6 +71,9 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     for (const r of rows) if (r.linked_by) counts.set(`${r.serverId}::${r.linked_by}`, (counts.get(`${r.serverId}::${r.linked_by}`) ?? 0) + 1);
     return counts;
   }, [rows]);
+  const [menu, setMenu] = useState<{ session: AggSession; open: boolean } | null>(null);
+  const menuNow = menu && rows.find(r => keyOf(r) === keyOf(menu.session));
+  const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
   const collapsed = useTabletPrefs(s => s.collapsed);
   const toggleCollapsed = useTabletPrefs(s => s.toggleCollapsed);
   const keyboardVisible = useKeyboardState(s => s.isVisible);
@@ -74,21 +83,22 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
 
   if ((horizontal && collapsed) || (placement === 'bottom' && keyboardVisible)) return null;
   const rail = placement === 'left' && collapsed;
+  const wide = placement === 'left' && !rail;
   const notices = byServer.filter(b => machineNoticeVisible(b, noticeNow));
   const allDown = machinesAllDown(byServer);
   const isSelected = (s: AggSession) => s.serverId === selected?.serverId && s.name === selected?.name;
   // Mesma regra da lista do celular: convite e sessão de fora não abrem revisão.
   const reviewOf = (s: AggSession) => !s.outside && servers.some(x => x.id === s.serverId && !x.invite) ? onWorkReview : undefined;
   const sessionItem = (s: AggSession, code?: string | null) => {
-    if (placement === 'left' && !rail) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
-      childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
+    if (wide) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
+      onMenu={openMenu} childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
     if (rail) return (
       <SessionSubagents key={keyOf(s)} session={s}>{(shown, subagentsText) =>
         <Pressable onPress={() => onPick(s)} accessibilityRole="button"
-          accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(s.state)}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${subagentsText}`} accessibilityState={{ selected: isSelected(s) }}
+          accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(shownState(s))}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${subagentsText}`} accessibilityState={{ selected: isSelected(s) }}
           style={({ pressed }) => [styles.railItem, { backgroundColor: isSelected(s) || pressed ? superficie(theme, 0.8) : 'transparent' }]}>
           <SessionAvatar session={shown} size={30} />
-          <View style={styles.dot}><StateDot state={s.state} size={6} /></View>
+          <View style={styles.dot}><StateDot state={shownState(s)} size={6} /></View>
         </Pressable>}</SessionSubagents>
     );
     return <SessionChip key={keyOf(s)} session={s} selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(s)} childrenCount={childCounts.get(keyOf(s)) ?? 0} />;
@@ -115,10 +125,12 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
 
   return (
     <Glass variant="panel" style={[styles.bar, horizontal ? [styles.horizontal, tabsDetail === 'full' && styles.fullHorizontal] : rail ? styles.rail : styles.left]}>
+      {demo && wide ? <DemoStrip /> : null}
       <FlatList key={horizontal ? 'horizontal' : 'vertical'} data={items} horizontal={horizontal}
         style={styles.list} contentContainerStyle={[styles.items, horizontal && styles.horizontalItems]}
         keyExtractor={item => item.kind === 'single' ? keyOf(item.session) : item.key}
         renderItem={renderItem} showsHorizontalScrollIndicator={false} showsVerticalScrollIndicator={false}
+        ListFooterComponent={demo && wide ? <HelpRow /> : null}
         ListEmptyComponent={<View style={styles.emptyState}>
           {/* Todas fora com aviso vermelho na tela: o aviso já explica a lista vazia. */}
           {loading ? <ActivityIndicator animating={!paused} accessibilityLabel={m.lista_carregando()} /> : allDown && notices.length ? null :
@@ -131,6 +143,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
           </Text>)}
         </View>} />
       <View style={[styles.controls, horizontal && styles.horizontalControls]}>
+        {demo && !wide ? <DemoIcons style={styles.control} /> : null}
         <VaultRequestsButton style={styles.control} />
         <IntegrationRequestsButton style={styles.control} />
         <OutboxRequestsButton style={styles.control} />
@@ -142,6 +155,8 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
           <Icon name="Plus" size={22} color={theme.tokens.accent.base} />
         </Pressable>
       </View>
+      {menu ? <SessionMenu session={menuNow ?? menu.session} onWorkReview={reviewOf(menu.session)} open={menu.open && !!menuNow}
+        onClose={() => setMenu(x => x && { ...x, open: false })} onDismissed={() => setMenu(null)} /> : null}
     </Glass>
   );
 }

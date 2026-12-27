@@ -107,8 +107,6 @@ pub struct OpenApprovalRequest {
 /// Resultado imediato da resposta do dono para que o chamador persista `AllowAlways`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnsweredApproval {
-    pub integration_id: String,
-    pub tool: String,
     pub decision: ApprovalDecision,
 }
 
@@ -358,31 +356,9 @@ impl ApprovalStore {
         })
     }
 
-    /// Registra a decisão do dono para o cartão aberto.
-    ///
-    /// # Errors
-    ///
-    /// Retorna [`ApprovalError::Lost`] se o pedido sumiu, foi cancelado ou já expirou,
-    /// [`ApprovalError::Answered`] se já foi respondido, [`ApprovalError::Claimed`] se há outra
-    /// resposta em andamento e [`ApprovalError::Stale`] se o `interaction_id` não confere.
-    pub fn answer(
-        &self,
-        request_id: &str,
-        interaction_id: &str,
-        decision: ApprovalDecision,
-    ) -> Result<AnsweredApproval, ApprovalError> {
-        self.claim_answer(request_id, interaction_id, decision)?
-            .commit()
-    }
-
     /// Tenta cancelar um pedido ainda aberto, distinguindo reserva em andamento de ausência.
     pub fn try_cancel(&self, request_id: &str) -> CancelOutcome {
         cancel_pending(&self.inner, request_id)
-    }
-
-    /// Cancela um pedido ainda aberto e remove o cartão da fila.
-    pub fn cancel(&self, request_id: &str) -> bool {
-        self.try_cancel(request_id) == CancelOutcome::Cancelled
     }
 
     /// Cancela todos os pedidos abertos vinculados a uma integração removida.
@@ -509,11 +485,7 @@ impl ClaimedApproval {
         let _ = req.tx.send_replace(Some(resolution));
         let _ = req.state_tx.send_replace(());
 
-        let answered = AnsweredApproval {
-            integration_id: req.card.integration_id.clone(),
-            tool: req.card.tool.clone(),
-            decision: self.decision,
-        };
+        let answered = AnsweredApproval { decision: self.decision };
         let session_key = req.session_key.clone();
 
         if self.decision == ApprovalDecision::Deny && self.inner.config.cooldown > Duration::ZERO {
@@ -557,11 +529,6 @@ impl ApprovalWaiter {
     /// Cartão público aberto na fila para exibição ou notificação.
     pub fn card(&self) -> &ApprovalCard {
         &self.card
-    }
-
-    /// Identificador único deste pedido de aprovação.
-    pub fn request_id(&self) -> &str {
-        &self.card.id
     }
 
     /// Aguarda até o pedido receber uma decisão, expirar ou ser cancelado.
@@ -790,6 +757,19 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    impl ApprovalStore {
+        /// Reserva e confirma a resposta de uma vez.
+        fn answer(
+            &self,
+            request_id: &str,
+            interaction_id: &str,
+            decision: ApprovalDecision,
+        ) -> Result<AnsweredApproval, ApprovalError> {
+            self.claim_answer(request_id, interaction_id, decision)?
+                .commit()
+        }
+    }
+
     fn sample_request(session_key: &str, tool: &str) -> OpenApprovalRequest {
         OpenApprovalRequest {
             origin: format_origin("mac-1", "sessao-a"),
@@ -819,11 +799,12 @@ mod tests {
         assert_eq!(card.tool, "create_issue");
         assert_eq!(feed.borrow().requests.len(), 1);
 
-        let answered = store
-            .answer(&card.id, &card.interaction_id, ApprovalDecision::AllowAlways)
-            .expect("allow_always deve responder pedido aberto");
-        assert_eq!(answered.integration_id, "github");
-        assert_eq!(answered.tool, "create_issue");
+        let claim = store
+            .claim_answer(&card.id, &card.interaction_id, ApprovalDecision::AllowAlways)
+            .unwrap_or_else(|err| panic!("allow_always deve reservar pedido aberto: {err}"));
+        assert_eq!(claim.integration_id(), "github");
+        assert_eq!(claim.tool(), "create_issue");
+        let answered = claim.commit().expect("allow_always deve responder pedido aberto");
         assert_eq!(answered.decision, ApprovalDecision::AllowAlways);
         assert!(feed.borrow().requests.is_empty());
 
@@ -951,12 +932,12 @@ mod tests {
         let waiter = store
             .open_request(sample_request("sess-ttl", "send_email"))
             .expect("deve abrir");
-        let id = waiter.request_id().to_owned();
+        let id = waiter.card().id.clone();
         assert_eq!(feed.borrow().requests.len(), 1);
 
         assert_eq!(waiter.wait().await, ApprovalResolution::TimedOut);
         assert!(feed.borrow().requests.is_empty());
-        assert!(!store.cancel(&id));
+        assert_ne!(store.try_cancel(&id), CancelOutcome::Cancelled);
     }
 
     #[tokio::test]
@@ -967,7 +948,7 @@ mod tests {
         let waiter = store
             .open_request(sample_request("sess-cancel", "send_email"))
             .expect("deve abrir");
-        let id = waiter.request_id().to_owned();
+        let id = waiter.card().id.clone();
         assert_eq!(feed.borrow_and_update().requests.len(), 1);
 
         // Simula o cancelamento do cliente MCP num `tokio::select!` abandonando `waiter.wait()`.
@@ -1215,10 +1196,11 @@ mod tests {
         let card = waiter.card().clone();
         assert_eq!(card.tool, "publish ");
 
-        let answered = store
-            .answer(&card.id, &card.interaction_id, ApprovalDecision::AllowAlways)
-            .expect("deve responder");
-        assert_eq!(answered.tool, "publish ");
+        let claim = store
+            .claim_answer(&card.id, &card.interaction_id, ApprovalDecision::AllowAlways)
+            .unwrap_or_else(|err| panic!("deve reservar: {err}"));
+        assert_eq!(claim.tool(), "publish ");
+        claim.commit().expect("deve responder");
         assert_eq!(waiter.wait().await, ApprovalResolution::AllowAlways);
     }
 }

@@ -11,7 +11,8 @@ use tokio::sync::{Notify, mpsc};
 
 const CAPACITY: usize = 4096;
 const PARENTS: usize = 4096;
-const MAX_DEPTH: usize = 8;
+/// Níveis de conversa, contando a raiz.
+pub const MAX_DEPTH: usize = 8;
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_WANTED: Duration = Duration::from_secs(30);
 const RETRY_IDLE: Duration = Duration::from_secs(5);
@@ -87,7 +88,16 @@ fn session_of(event: &Value) -> Option<&str> {
     data["sessionID"].as_str().or_else(|| data["form"]["sessionID"].as_str())
 }
 
-fn climbs(kind: &str) -> bool { ["permission.", "form.", "session.execution."].iter().any(|prefix| kind.starts_with(prefix)) }
+/// O que grava na conversa do subagente: os `.delta` dele encheriam a fila da mãe.
+pub fn child_wrote(kind: &str) -> bool {
+    matches!(kind, "session.tool.called" | "session.tool.success" | "session.tool.failed" | "session.step.ended" | "session.step.failed")
+}
+
+pub const SPENT: &str = "session.usage.updated";
+
+fn climbs(kind: &str) -> bool {
+    ["permission.", "form.", "session.execution."].iter().any(|prefix| kind.starts_with(prefix)) || child_wrote(kind) || kind == SPENT
+}
 
 pub struct Hub { inner: Arc<Inner> }
 
@@ -114,6 +124,18 @@ impl Hub {
     /// `launch` pode bloquear (sondagem do escopo): roda fora do runtime, a cada tentativa.
     pub fn new(launch: impl Fn() -> Launch + Send + Sync + 'static) -> Self {
         Self { inner: Arc::new(Inner { launch: Box::new(launch), state: Mutex::default(), woken: Notify::new(), opening: tokio::sync::Mutex::new(()) }) }
+    }
+
+    /// Já ligado ao dublê do serviço, sem a tarefa dos eventos.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn connected(client: Client) -> Self {
+        let hub = Self::new(|| -> Launch { unreachable!("o dublê já está ligado") });
+        {
+            let mut state = hub.inner.state();
+            state.client = Some(client);
+            state.running = true;
+        }
+        hub
     }
 
     pub fn subscribe(&self, session: &str) -> Subscription {
@@ -144,14 +166,19 @@ impl Hub {
 
     /// `session` é a conversa `root` ou um subagente dela, em qualquer profundidade.
     pub async fn belongs(&self, client: &Client, session: &str, root: &str) -> Result<bool, CallError> {
+        Ok(self.depth(client, session, root).await?.is_some())
+    }
+
+    /// A quantos níveis de `root` está `session`; `None` quando não é dela.
+    pub async fn depth(&self, client: &Client, session: &str, root: &str) -> Result<Option<usize>, CallError> {
         let mut at = session.to_owned();
-        for _ in 0..MAX_DEPTH {
-            if at == root { return Ok(true); }
-            if !valid_id("ses_", &at) { return Ok(false); }
-            let Some(parent) = self.inner.parent(client, &at).await? else { return Ok(false) };
+        for depth in 0..MAX_DEPTH {
+            if at == root { return Ok(Some(depth)); }
+            if !valid_id("ses_", &at) { return Ok(None); }
+            let Some(parent) = self.inner.parent(client, &at).await? else { return Ok(None) };
             at = parent;
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Recusa antes de criar a sessão: programa ausente ou antigo demais. No ar, a versão já foi conferida.
@@ -235,6 +262,8 @@ impl Inner {
             };
             if !valid_id("ses_", &asked) { return; }
             if let Err(error) = self.parent(client, &asked).await {
+                // Só adia a leitura ou o custo do subagente: o próximo traz o que faltou.
+                if child_wrote(&kind) || kind == SPENT { return; }
                 tracing::warn!(cause = error.cause(), kind, "dona de uma sessão do OpenCode não encontrada; as sessões refazem o retrato");
                 self.state().lose();
                 return;
@@ -294,7 +323,12 @@ mod tests {
         assert_eq!(state.owner("ses_grandchild"), Owner::Found("ses_root".into()));
         assert_eq!(state.owner("ses_other"), Owner::Nobody);
         assert_eq!(state.owner("ses_new"), Owner::Ask("ses_new".into()));
-        assert!(climbs("permission.asked") && climbs("form.created") && !climbs("session.text.delta"));
+        for kind in ["permission.asked", "form.created", "session.execution.started", "session.tool.called", "session.tool.success", "session.step.ended", SPENT] {
+            assert!(climbs(kind), "{kind}");
+        }
+        for kind in ["session.text.delta", "session.reasoning.delta", "session.tool.input.delta", "session.tool.progress", "session.step.started"] {
+            assert!(!climbs(kind), "{kind}");
+        }
         assert_eq!(session_of(&json!({"data": {"form": {"sessionID": "ses_child"}}})), Some("ses_child"));
     }
 

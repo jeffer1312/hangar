@@ -11,7 +11,7 @@ const disk = vi.hoisted(() => ({ values: new Map<string, string>(), fail: false 
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: (key: string) => disk.values.get(key),
   set: (key: string, value: string) => { if (disk.fail) throw new Error('disk'); disk.values.set(key, value); },
-  remove: (key: string) => { disk.values.delete(key); },
+  remove: (key: string) => { disk.values.delete(key); }, getAllKeys: () => [...disk.values.keys()],
 }) }));
 const servidores = vi.hoisted(() => ({
   lista: [] as { id: string; label: string; baseUrl: string; token: string; lan?: { url: string; id: string } }[],
@@ -54,7 +54,6 @@ function fakeCreateEventSource(url: string): unknown {
     addEventListener(type: string, fn: (e: never) => void) {
       (fake.listeners[type] ??= []).push(fn as never);
     },
-    removeEventListener() {},
     close: fake.close,
     // setter do store escreve AQUI; fake.fail() lê daqui
     get onerror() {
@@ -1311,7 +1310,8 @@ test('loadOlder pede a página antes do primeiro evento e para no começo da con
   await tick();
   await tick();
   expect(pages[0].searchParams.get('before')).toBe('t:5');
-  expect(pages[0].searchParams.get('limit')).toBe('400');
+  expect(pages[0].searchParams.get('limit')).toBe('100');
+  expect(pages[0].searchParams.get('work')).toBe('summary');
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:3', 't:4', 't:5', 't:6']);
   expect(chat.use.getState().olderLoading).toBe(false);
 
@@ -1319,6 +1319,49 @@ test('loadOlder pede a página antes do primeiro evento e para no começo da con
   chat.loadOlder();
   await tick();
   expect(pages).toHaveLength(1);
+});
+
+test('trecho resumido busca as chamadas uma vez, e a falha pode ser tentada de novo', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const summary: ChatEvent = { id: 't:1', kind: 'work', work: {
+    to: 't:3', thoughts: 0, read: 0, searched: 0, edited: 0, created: 0, ran: 2, other: 0, failures: 0, memories: 0 } };
+  const asked: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const query = new URL(historyUrl(input)).searchParams;
+    if (!query.has('work_from')) return new Response(null, { status: 204 });
+    asked.push(query);
+    if (asked.length === 1) return new Response('{}', { status: 500 });
+    const ids = asked.length === 2 ? ['t:1', 't:2'] : ['t:2', 't:3'];
+    return new Response(JSON.stringify(ids.map((id) => ev({ id }))), { status: 200, headers: { 'x-hangar-history-page': 'work' } });
+  }));
+  const detail = () => Object.values(chat.use.getState().workDetails)[0];
+
+  chat.loadWork(summary);
+  chat.loadWork(summary);
+  expect(detail().state).toBe('loading');
+  await vi.waitFor(() => expect(detail().state).toBe('failed'), { timeout: 5_000 });
+  expect(asked).toHaveLength(1);
+
+  chat.loadWork(summary);
+  await vi.waitFor(() => expect(detail().state).toBe('ready'), { timeout: 5_000 });
+  expect([asked[1].get('work_from'), asked[1].get('work_to')]).toEqual(['t:1', 't:3']);
+  chat.loadWork(summary);
+  expect(detail().state).toBe('ready');
+  expect(asked).toHaveLength(2);
+
+  // A parte seguinte começa no último item recebido e não o repete.
+  chat.loadWork(summary, true);
+  await vi.waitFor(() => expect(detail().state).toBe('ready'), { timeout: 5_000 });
+  expect(asked[2].get('work_from')).toBe('t:2');
+  expect(detail().events.map((e) => e.id)).toEqual(['t:1', 't:2', 't:3']);
+  // A conversa não muda: o detalhe é só da linha aberta.
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:5']);
+
+  chat.resetConversation();
+  expect(chat.use.getState().workDetails).toEqual({});
 });
 
 test('evento que saiu do transcript (409) cai no histórico inteiro', async () => {
@@ -2419,6 +2462,38 @@ test('recusa devolve texto e áudios ao campo vazio; com texto novo conserva o n
     submission: { text: 'outro', status: 'rejected' } });
 });
 
+test('os trechos dos ditados saem do campo com o texto enviado e voltam com a recusa', async () => {
+  const spans = { text: 'ditado', list: [{ id: 'voice-1', start: 0, end: 6, typed: [], joined: false }] };
+  const dictations = [{ id: 'voice-1', number: 1, raw: 'cru', applied: 'prosa', versions: { cru: 'cru', prosa: 'ditado' } }];
+  writeDraft('srv1', 'sess', { version: 1, text: 'ditado', revision: 7, transcript: '/first', spans, dictations,
+    recordings: [{ id: 'voice-1', serverPath: '/uploaded/voice.m4a' }], attachments: [], submission: null });
+  const requests = fetchManual();
+  const sending = expect(chatStore('srv1', 'sess').send('ditado', 7)).rejects.toMatchObject({ status: 400 });
+  // O mesmo texto digitado de novo não herda o ditado que já foi.
+  expect(readDraft('srv1', 'sess')?.spans).toBeUndefined();
+  expect(readDraft('srv1', 'sess')?.dictations).toBeUndefined();
+  requests[0].responder(null, { status: 400 });
+  await sending;
+  expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'ditado', spans, dictations });
+});
+
+test('áudio que termina de subir durante ou depois de um envio recusado volta com o ditado dele', async () => {
+  const segment = (id: string, start: number, end: number, joined: boolean) => ({ id, start, end, typed: [], joined });
+  const dictation = (id: string, number: number, text: string) => ({ id, number, raw: '', applied: 'cru', versions: { cru: text } });
+  writeDraft('srv1', 'sess', { version: 1, text: 'um dois', revision: 7, transcript: '/first', dictationId: 'voice-2',
+    spans: { text: 'um dois', list: [segment('voice-1', 0, 2, false), segment('voice-2', 3, 7, true)] },
+    dictations: [dictation('voice-1', 1, 'um'), dictation('voice-2', 2, 'dois')], attachments: [], submission: null });
+  const requests = fetchManual();
+  const sending = expect(chatStore('srv1', 'sess').send('um dois', 7)).rejects.toMatchObject({ status: 400 });
+  attachDictationPath('srv1', 'sess', 'voice-1', '/uploaded/one.wav');
+  expect(readDraft('srv1', 'sess')?.recordings ?? []).toEqual([]);
+  requests[0].responder(null, { status: 400 });
+  await sending;
+  expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'um dois', recordings: [{ id: 'voice-1', serverPath: '/uploaded/one.wav' }] });
+  expect(attachDictationPath('srv1', 'sess', 'voice-2', '/uploaded/two.wav')).toBe(true);
+  expect(readDraft('srv1', 'sess')?.recordings?.map((r) => r.id)).toEqual(['voice-1', 'voice-2']);
+});
+
 test('recusa com texto novo devolve os áudios enviados sem duplicar os novos', async () => {
   const sent = { id: 'voice-1', serverPath: '/uploaded/voice.m4a' };
   const added = { id: 'voice-2', serverPath: '/uploaded/new.m4a' };
@@ -2569,6 +2644,158 @@ describe('primeiro plano', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('reenvio que não alcança o histórico da abertura', () => {
+    const line = (id: number | string) => ev({ id: typeof id === 'number' ? `s:${id}` : id, kind: 'assistant_msg', text: `linha ${id}` });
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const shown = (chat: ReturnType<typeof chatStore>) => chat.use.getState().events.map((e) => e.id);
+    async function opened(...ids: (number | string)[]) {
+      const requests = fetchManual();
+      const chat = chatStore('srv1', 'sess');
+      chat.retain();
+      requests[0].responder(ids.map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      const send = (id: number | string, at = `s:${id}`) => created.at(-1)!.trigger('message', JSON.stringify(line(id)), at);
+      return { requests, chat, send };
+    }
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    test('300 linhas gravadas entre o histórico e a conexão aparecem sem reabrir a conversa', async () => {
+      const { requests, chat, send } = await opened(...range(1, 400));
+      expect(created[0].url).toContain('settled=1');
+      // O servidor reenvia só as 200 últimas linhas: de 401 a 500 não chegam por aqui.
+      for (const id of range(501, 700)) send(id);
+      created[0].trigger('caught_up', '{}');
+      send(701);
+      requests[1].responder(range(301, 700).map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(range(1, 701).map((id) => `s:${id}`));
+      chat.release();
+    });
+
+    test('reenvio que alcança o histórico não relê nada', async () => {
+      const { requests, chat, send } = await opened(1, 2, 3);
+      send(2); send(3); send(4);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(1);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4']);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A4');
+      expect(created[1].url).not.toContain('settled');
+      chat.release();
+    });
+
+    test('conexão que caiu antes de provar continua devendo a releitura na seguinte', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(5);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A5');
+      expect(created[1].url).toContain('settled=1');
+      send(5);
+      created[1].trigger('caught_up', '{}');
+      requests[1].responder([2, 3, 4, 5].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5']);
+      chat.release();
+    });
+
+    test('cauda nova além do que a tela tinha troca a lista, sem nota local nem bolha da fila de sobra', async () => {
+      const { requests, chat, send } = await opened(1, 2, 'local-nota', 'queued-q');
+      send(9);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([7, 8, 9].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      chat.loadOlder();
+      expect(new URL(requests[2].url).searchParams.get('before')).toBe('s:7');
+      chat.release();
+    });
+
+    test('na troca da lista a mensagem real leva a bolha que sumiu, não a de mesmo texto que ainda espera', async () => {
+      const queued = (id: string) => ev({ id, text: 'ok' });
+      const requests = fetchManual();
+      const chat = chatStore('srv1', 'sess');
+      chat.retain();
+      requests[0].responder([line(1), queued('queued-a'), queued('queued-b')]);
+      await vi.advanceTimersByTimeAsync(0);
+      created[0].trigger('message', JSON.stringify(line(9)), 's:9');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([line(7), ev({ id: 's:8', text: 'ok' }), line(9), queued('queued-a')]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9', 'queued-a']);
+      chat.release();
+    });
+
+    test('o que entra no meio não apaga a ferramenta nem a prévia que estão ao vivo', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(5);
+      created[0].trigger('ferramenta', JSON.stringify({ text: JSON.stringify({ nome: 'Bash', input: {} }) }));
+      created[0].trigger('preview', JSON.stringify({ text: 'escrevendo' }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([line(2), ev({ id: 's:3', kind: 'tool_use', tool_name: 'Read' }), line(4), line(5)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5']);
+      expect(chat.use.getState().ferramenta?.nome).toBe('Bash');
+      expect(chat.use.getState().preview).toBe('escrevendo');
+      chat.release();
+    });
+
+    test('na troca da lista a resposta que veio depois do que a tela tinha tira a prévia dela', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(8);
+      created[0].trigger('preview', JSON.stringify({ text: 'linha 9' }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(chat.use.getState().preview).toBe('linha 9');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([7, 8, 9].map(line));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      expect(chat.use.getState().preview).toBe('');
+      chat.release();
+    });
+
+    test('id que o transcript repete não prova alcance; quem decide é o evento seguinte', async () => {
+      const { requests, chat, send } = await opened('held:a', 1, 2);
+      send('held:a', 's:4');
+      send(5);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(2);
+      chat.release();
+    });
+
+    test('/clear entre o histórico e a conexão mostra só a conversa nova', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send('nova:1', 'nova:1');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder(['nova:1', 'nova:2'].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['nova:1', 'nova:2']);
+      chat.release();
+    });
+
+    test('releitura que falha é repetida com espera crescente, na mesma conexão', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(4);
+      created[0].trigger('caught_up', '{}');
+      for (const wait of [3_000, 6_000, 12_000, 24_000, 30_000, 30_000]) {
+        const before = requests.length;
+        requests.at(-1)!.responder([], { status: 500 });
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(requests).toHaveLength(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(requests).toHaveLength(before + 1);
+      }
+      requests.at(-1)!.responder([1, 2, 3, 4].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4']);
+      expect(created).toHaveLength(1);
+      chat.release();
+    });
   });
 
   test('consulta antiga não sobrescreve a geração atual', async () => {
@@ -2825,6 +3052,21 @@ describe('envio incerto que a conversa confirma', () => {
     releaseHistory();
     await tick();
     expect(chat.use.getState().events.map((e) => e.id)).toContain('u:antes');
+    expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'sim', submission: { status: 'unknown' } });
+  });
+
+  test('envio com um trecho ainda por reler não se confirma pela fala antiga que a releitura traz', async () => {
+    historyResponses = [[ev({ id: 'a:1' })], [ev({ id: 'a:7' }), ev({ id: 'a:8', text: 'sim', ts: null }), ev({ id: 'a:9' })]];
+    stubInput(async () => { throw new TypeError('Network request failed'); });
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await tick();
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a:9' })), 'a:9');
+    await expect(chat.send('sim')).rejects.toThrow(m.chat_envio_incerto());
+    registrarSucesso('srv1');
+    created[0].trigger('caught_up', '{}');
+    await tick();
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['a:7', 'a:8', 'a:9']);
     expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'sim', submission: { status: 'unknown' } });
   });
 

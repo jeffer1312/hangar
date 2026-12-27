@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const calls = vi.hoisted(() => ({
   openDrawer: vi.fn(), closeDrawer: vi.fn(), dismiss: vi.fn(), push: vi.fn(),
-  focused: true, back: null as null | (() => boolean),
+  tablet: false, focused: true, back: null as null | (() => boolean),
   params: {} as { compose?: string | string[] }, setParams: vi.fn(),
   pan: null as null | { onMoveShouldSetPanResponder: (e: unknown, g: { dx: number; dy: number }) => boolean; onPanResponderRelease: (e: unknown, g: { dy: number }) => void },
 }));
@@ -40,6 +40,8 @@ vi.mock('../../stores/aparencia', async () => {
   return { useAparencia: create(() => ({ homeScreen: 'sessions' })) };
 });
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
+vi.mock('../tablet/layout', () => ({ useTabletLandscape: () => calls.tablet }));
+vi.mock('../demo/InstallScreen', () => ({ InstallSteps: () => React.createElement('div', { 'data-install-steps': true }) }));
 vi.mock('../tablet/TabletShell', () => ({ TabletShell: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name }) }));
 vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null }));
@@ -47,7 +49,7 @@ vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null
 vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => null }));
 // O botão do Assistente tem testes próprios e pergunta às máquinas; aqui só a navegação da inicial.
 vi.mock('../assistant/AssistantButton', () => ({ AssistantButton: () => null }));
-vi.mock('../sessions/SessionList', () => ({ SessionList: ({ variant }: { variant?: string }) => React.createElement('div', { 'data-list': variant }) }));
+vi.mock('../sessions/SessionList', () => ({ SessionList: () => React.createElement('div', { 'data-list': 'home' }) }));
 vi.mock('../sessions/ServerSheet', () => ({ ServerSheet: () => null }));
 vi.mock('../sessions/SessionsDrawer', () => ({
   SessionsDrawer: ({ ref, children }: { ref: React.RefObject<unknown>; children: ReactNode }) => {
@@ -66,15 +68,20 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
 
 import Index from '../../../app/index';
 import { useAparencia } from '../../stores/aparencia';
+import { useServers } from '../../stores/servers';
+import { DEMO_BASE_URL } from '../../net/demo';
+const machine = { id: 'server', label: 'casa', baseUrl: 'http://10.0.0.1:8765', token: 'token' };
 let root: Root;
 let container: HTMLDivElement;
 const click = (label: string) => container.querySelector<HTMLElement>(`button[aria-label="${label}"], [role="button"][aria-label="${label}"]`)!.click();
 const mode = () => container.querySelector('[data-mode]')?.getAttribute('data-mode');
 beforeEach(() => {
   vi.clearAllMocks();
+  calls.tablet = false;
   calls.focused = true;
   calls.back = null;
   calls.params = {};
+  useServers.setState({ servers: [machine] });
   calls.setParams.mockImplementation((params) => { calls.params = { ...calls.params, ...params }; });
   useAparencia.setState({ homeScreen: 'sessions' });
   container = document.createElement('div');
@@ -171,5 +178,39 @@ describe('inicial Expo', () => {
     await act(async () => click('open-mic'));
     expect(mode()).toBe('newConversation');
     expect(container.querySelector('[data-mode]')!.getAttribute('data-focus')).toBe('1');
+  });
+
+  describe('na demonstração', () => {
+    beforeEach(() => useServers.setState({ servers: [{ ...machine, baseUrl: DEMO_BASE_URL }] }));
+
+    it.each(['open-text', 'open-mic'])('%s abre Instalar e a inicial fica na lista', async (door) => {
+      await act(async () => root.render(React.createElement(Index)));
+      await act(async () => click(door));
+      expect(calls.push).toHaveBeenCalledExactlyOnceWith('/install');
+      expect(mode()).toBe('sessions');
+    });
+
+    it('fica na lista mesmo com "Nova conversa" escolhida como tela inicial', async () => {
+      useAparencia.setState({ homeScreen: 'newConversation' });
+      await act(async () => root.render(React.createElement(Index)));
+      expect(mode()).toBe('sessions');
+      expect(calls.push).not.toHaveBeenCalled();
+    });
+
+    it('nova conversa pedida pela conversa também abre Instalar, uma vez', async () => {
+      calls.params = { compose: '1' };
+      await act(async () => root.render(React.createElement(Index)));
+      await act(async () => root.render(React.createElement(Index)));
+      expect(calls.push).toHaveBeenCalledExactlyOnceWith('/install');
+      expect(calls.setParams).toHaveBeenCalledExactlyOnceWith({ compose: undefined });
+    });
+
+    it('no tablet o centro mostra como instalar, e a lista fica na barra', async () => {
+      calls.tablet = true;
+      await act(async () => root.render(React.createElement(Index)));
+      expect(mode()).toBe('sessions');
+      expect(container.querySelector('[data-install-steps]')).not.toBeNull();
+      expect(container.querySelector('[data-list]')).toBeNull();
+    });
   });
 });

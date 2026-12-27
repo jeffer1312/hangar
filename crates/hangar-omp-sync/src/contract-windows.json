@@ -31090,59 +31090,6 @@
       }
     },
     {
-      "name": "context-disabled",
-      "operation": "context",
-      "enabled": false,
-      "template": "---\nname: carregar-claude-md-do-projeto\ndescription: \"Sempre carregar o CLAUDE.md do projeto, mesmo quando o OMP injeta apenas AGENTS.md.\"\nalwaysApply: true\n---\n\n## Contexto obrigatório do projeto\nSempre carregue o conteúdo do `CLAUDE.md` do projeto antes de trabalhar nele. Se o contexto inicial contiver apenas `AGENTS.md`, leia explicitamente o `CLAUDE.md` do projeto; não trate o `AGENTS.md` como substituto e não dependa da descoberta automática. Verificar existência ou configuração não equivale a carregar o conteúdo. Se a leitura falhar, informe o impedimento concreto, sem afirmar que o arquivo foi carregado.\n",
-      "env": {
-        "HOME": "<HOME>",
-        "USERPROFILE": "<HOME>",
-        "CLAUDE_CONFIG_DIR": "<HOME>\\.claude",
-        "PI_CODING_AGENT_DIR": "<HOME>\\.omp\\agent"
-      },
-      "initial": {
-        ".claude": {
-          "dir": true
-        },
-        ".claude/CLAUDE.md": {
-          "text": "Contexto global pessoal.\r\n"
-        },
-        ".omp": {
-          "dir": true
-        },
-        ".omp/agent": {
-          "dir": true
-        },
-        ".omp/agent/config.yml": {
-          "text": "{\r\n  \"theme\": \"titanium\",\r\n  \"custom\": {\r\n    \"keep\": [\r\n      1,\r\n      false\r\n    ]\r\n  },\r\n  \"disabledExtensions\": [\r\n    \"extension-module:personal\"\r\n  ]\r\n}\r\n"
-        }
-      },
-      "calls": [],
-      "report": {
-        "enabled": false,
-        "changed": false,
-        "items": [],
-        "errors": []
-      },
-      "final": {
-        ".claude": {
-          "dir": true
-        },
-        ".claude/CLAUDE.md": {
-          "text": "Contexto global pessoal.\r\n"
-        },
-        ".omp": {
-          "dir": true
-        },
-        ".omp/agent": {
-          "dir": true
-        },
-        ".omp/agent/config.yml": {
-          "text": "{\r\n  \"theme\": \"titanium\",\r\n  \"custom\": {\r\n    \"keep\": [\r\n      1,\r\n      false\r\n    ]\r\n  },\r\n  \"disabledExtensions\": [\r\n    \"extension-module:personal\"\r\n  ]\r\n}\r\n"
-        }
-      }
-    },
-    {
       "name": "context-append-file",
       "operation": "context",
       "enabled": true,

@@ -10,18 +10,8 @@ use serde_json::{Map, Value, json};
 
 use super::shared_guard;
 use crate::routes::AppState;
-#[cfg(test)]
-use super::shared_guard::{has_remote_member, record_is_shared, shared_here};
-#[cfg(test)]
-use crate::groups::model::Sidecar;
-use crate::share::pairs::PairStore;
-use crate::share::store::ShareStore;
 use crate::vault::exec;
 
-#[allow(dead_code)]
-pub(super) const SHARED_REFUSAL: &str = shared_guard::WHATSAPP.shared_refusal;
-#[allow(dead_code)]
-pub(super) const CHECK_FAILED: &str = shared_guard::WHATSAPP.check_failed_prefix;
 pub(super) const MEDIA_MAYBE_SENT: &str = "o pedido de mídia já pode ter chegado ao celular e contado no teto do dia: não repita";
 
 /// Delega a guarda de sessão compartilhada ao módulo compartilhado preservando os códigos do WhatsApp.
@@ -189,8 +179,6 @@ fn size(value: &Value, depth: usize) -> usize {
 mod tests {
     use super::*;
     use crate::login_guests::store::Store as GuestStore;
-    use crate::share::pairs::ExternalPair;
-    use crate::share::store::Kind;
 
     /// Como no cofre: sessão sem o prazo longo do MCP não cria rascunho; com ele, a pasta vai como `origin_cwd`.
     #[test]
@@ -216,53 +204,6 @@ mod tests {
         let agy = |t: i64| exec::lacks_deadline("antigravity", Some(&json!({"mcpServers": {"hangar": {"timeoutSeconds": t}}}).to_string()));
         assert!(!agy(secs) && agy(secs - 1));
         assert!(TOOL_DEADLINE < CALL_CUTOFF_MIN);
-    }
-
-    fn stores(dir: &std::path::Path) -> (ShareStore, PairStore) {
-        (ShareStore::open(dir.join("shares.json"), Arc::new(|| 1_000.0)), PairStore::open(dir.join("external_pairs.json")))
-    }
-
-    fn external(local: &str) -> ExternalPair {
-        ExternalPair { share_id: "sh1".into(), local_session: local.into(), alias: "ana".into(), peer_owner: "Ana".into(),
-            peer_session: "dela".into(), peer_address: "https://ana.tail.ts.net:8443".into(), peer_token: "t".repeat(24), created_at: 1.0 }
-    }
-
-    fn group(peers: &[&str]) -> Sidecar {
-        Sidecar { peers: peers.iter().map(|p| (*p).to_owned()).collect(), gid: "g1".into(), ..Sidecar::default() }
-    }
-
-    #[test]
-    fn a_session_with_a_live_invite_or_an_outside_pair_is_shared() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, pairs) = stores(dir.path());
-        assert!(!shared_here(&store, &pairs, "s0", None), "sem convite nem par");
-        assert!(!shared_here(&store, &pairs, "s0", Some(&group(&["s1", "s2"]))), "grupo só desta máquina, sem convite");
-
-        store.create("s1", None, Kind::Share, false).unwrap();
-        assert!(shared_here(&store, &pairs, "s1", None), "convite de convidado vivo");
-        assert!(!shared_here(&store, &pairs, "s0", None), "o convite é da outra sessão");
-        assert!(shared_here(&store, &pairs, "s0", Some(&group(&["s1"]))), "par do grupo nesta máquina com convite");
-
-        pairs.add(external("s2")).unwrap();
-        assert!(shared_here(&store, &pairs, "s2", None), "par externo feito nesta sessão");
-        assert!(shared_here(&store, &pairs, "s0", Some(&group(&["s2", "ana::dela"]))), "par de fora no grupo");
-    }
-
-    #[test]
-    fn a_group_with_a_member_of_another_machine_is_refused() {
-        assert!(!has_remote_member(None), "sem grupo");
-        assert!(!has_remote_member(Some(&group(&["s1", "s2"]))), "grupo só desta máquina");
-        assert!(has_remote_member(Some(&group(&["s1", "lab::s1"]))), "membro de outra máquina do dono");
-        assert!(has_remote_member(Some(&group(&["ana::dela"]))), "par de fora");
-    }
-
-    #[test]
-    fn a_revoked_invite_no_longer_shares() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, pairs) = stores(dir.path());
-        let (share, _) = store.create("s0", None, Kind::Share, false).unwrap();
-        store.revoke(&share.id).unwrap();
-        assert!(!shared_here(&store, &pairs, "s0", None));
     }
 
     fn guest_store(dir: &std::path::Path) -> GuestStore { GuestStore::new(dir.join("guests.json")) }
@@ -307,17 +248,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("guests.json"), "{torto").unwrap();
         assert!(guest_store(dir.path()).seen_by_any_guest("s0", None).is_err());
-    }
-
-    #[test]
-    fn an_owner_record_with_an_outside_pair_or_a_member_of_another_machine_is_shared() {
-        let local = json!([{"server": "casa", "name": "s0"}, {"server": "casa", "name": "s1"}]);
-        assert_eq!(record_is_shared(&json!({"members": local, "outside": []}), "casa"), Some(false));
-        assert_eq!(record_is_shared(&json!({"members": local, "outside": [{"server": "lab", "address": "ana::dela"}]}), "casa"), Some(true));
-        let remote = json!([{"server": "casa", "name": "s0"}, {"server": "lab", "name": "s1"}]);
-        assert_eq!(record_is_shared(&json!({"members": remote, "outside": []}), "casa"), Some(true), "membro de outra máquina");
-        assert_eq!(record_is_shared(&json!({"members": local}), "casa"), None, "sem a lista de fora");
-        assert_eq!(record_is_shared(&json!({"outside": []}), "casa"), None, "sem a lista de membros");
     }
 
     #[test]

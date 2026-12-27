@@ -20,12 +20,9 @@ use serde_json::{Value, json};
 
 /// O `reqwest` dos testes não tem a função `json`: o corpo vai pronto, com o tipo.
 async fn post_as(server: std::net::SocketAddr, route: &str, body: Value, token: &str) -> (u16, Value) {
-    let response = client().post(format!("http://{server}/api/sessions/t/plugin/{route}"))
+    crate::fake::replied(client().post(format!("http://{server}/api/sessions/t/plugin/{route}"))
         .header("authorization", format!("Bearer {token}")).header("content-type", "application/json")
-        .body(body.to_string()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        .body(body.to_string())).await
 }
 
 async fn terminal_app() -> (Arc<Fake>, std::net::SocketAddr, Mods, Arc<FakePane>) {
@@ -36,7 +33,7 @@ async fn terminal_app() -> (Arc<Fake>, std::net::SocketAddr, Mods, Arc<FakePane>
     let server = spawn_state_for(&python, state).await;
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-01-tres-paineis-150"));
     let life = mods.new_life();
-    mods.attach_terminal("t", "proc-t", life, TerminalLink::new("t".into(), life, pane.clone(), mods.clone(), Limits::quick()));
+    mods.attach_terminal("t", "proc-t", life, TerminalLink::anchored("t".into(), life, pane.clone(), mods.clone(), Limits::quick(), Default::default()));
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx"),
         ("pm-mock-jenkins", "Jenkins", "jenkins-a", "xxxxx")]));
     (python, server, mods, pane)

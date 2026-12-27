@@ -94,10 +94,6 @@ impl Auth {
         if decision.became_blocked != 0 { tracing::warn!(ip=%origin, "token errado 8 vezes em 30 s; origem bloqueada"); }
         Ok(decision)
     }
-    pub fn evaluate_at_local(&self, attempt: AuthAttempt, now: Instant) -> AuthDecision {
-        assert!(!self.shared(), "autenticação compartilhada exige a operação assíncrona");
-        self.transaction(|origins| origins.evaluate(&self.token, &attempt, self.wall(now))).expect("contador local")
-    }
     pub async fn owner(&self, ip: &str, token: Option<&[u8]>) -> Result<bool, AuthError> {
         self.evaluate(AuthAttempt { profile: Profile::LegacyOwnerProbe, origin: ip.into(),
             presented_token: token.map(Vec::from), verified_guest: false, login_guest: false }).await.map(|d| d.status == 0)
@@ -119,29 +115,12 @@ impl Auth {
             Ok::<_, AuthError>(())
         })?).await.map_err(|_| AuthError::Panic)?
     }
-    pub async fn mark_blocked_async(&self, ip: &str) -> Result<(), AuthError> {
-        let auth = self.clone(); let ip = ip.to_owned();
-        tokio::task::spawn_blocking(move || auth.transaction(|origins| {
-            let now = auth.operation_time()?;
-            origins.is_blocked(&ip, now);
-            for _ in 0..hangar_auth::MAX_FAILS { origins.record_failure(&ip, now); }
-            Ok::<_, AuthError>(())
-        })?).await.map_err(|_| AuthError::Panic)?
-    }
     // Só RNG e HMAC, sem o arquivo do contador: não precisa do pool bloqueante.
     pub async fn receipt(&self, context: &ReceiptContext) -> Result<Option<String>, AuthError> {
         match &self.backend {
             Backend::Shared(shared) => shared.receipt(context).map(Some),
             Backend::Local(_) => Ok(None), Backend::Broken(error) => Err(*error),
         }
-    }
-
-    // Compatibilidade dos ensaios locais; chamadas de produção usam a operação assíncrona.
-    pub fn is_owner(&self, ip: &str, token: Option<&[u8]>) -> bool {
-        assert!(!self.shared(), "autenticação compartilhada exige a operação assíncrona");
-        self.transaction(|origins| origins.evaluate(&self.token, &AuthAttempt { profile: Profile::LegacyOwnerProbe,
-            origin: ip.into(), presented_token: token.map(Vec::from), verified_guest: false, login_guest: false },
-            self.wall(Instant::now())).status == 0).expect("contador local")
     }
 
     /// Comparação sem efeito na contagem: o WebSocket conserva falhas mesmo no acerto.
@@ -160,7 +139,7 @@ impl Auth {
         self.transaction(|o| o.is_blocked(ip, self.wall(now))).expect("contador local")
     }
 
-    pub fn record_fail(&self, ip: &str) {
+    fn record_fail(&self, ip: &str) {
         self.record_fail_at(ip, Instant::now());
     }
 
@@ -398,31 +377,31 @@ mod tests {
         assert_eq!(presented_token(&plain, None, &Method::GET, false), Some(b"x".to_vec()));
     }
 
-    #[test]
-    fn owner_compare_block_and_loopback() {
+    #[tokio::test]
+    async fn owner_compare_block_and_loopback() {
         let a = Auth::new("tok");
-        assert!(a.is_owner("192.0.2.5", Some(b"tok")));
-        assert!(!a.is_owner("192.0.2.5", Some(b"tok-maior")));
-        assert!(!a.is_owner("192.0.2.5", None));
+        assert!(a.owner("192.0.2.5", Some(b"tok")).await.unwrap());
+        assert!(!a.owner("192.0.2.5", Some(b"tok-maior")).await.unwrap());
+        assert!(!a.owner("192.0.2.5", None).await.unwrap());
         for _ in 0..MAX_FAILS {
-            a.record_fail("192.0.2.5");
+            a.record_failure("192.0.2.5").await.unwrap();
         }
-        assert!(!a.is_owner("192.0.2.5", Some(b"tok")), "bloqueado não avalia o token");
+        assert!(!a.owner("192.0.2.5", Some(b"tok")).await.unwrap(), "bloqueado não avalia o token");
         for _ in 0..MAX_FAILS {
-            a.record_fail("127.0.0.1");
+            a.record_failure("127.0.0.1").await.unwrap();
         }
-        assert!(a.is_owner("127.0.0.1", Some(b"tok")), "loopback é isento");
+        assert!(a.owner("127.0.0.1", Some(b"tok")).await.unwrap(), "loopback é isento");
     }
 
-    #[test]
-    fn owner_success_clears_the_origin() {
+    #[tokio::test]
+    async fn owner_success_clears_the_origin() {
         let a = Auth::new("tok");
         for _ in 0..MAX_FAILS - 1 {
-            a.record_fail("192.0.2.6");
+            a.record_failure("192.0.2.6").await.unwrap();
         }
-        assert!(a.is_owner("192.0.2.6", Some(b"tok")));
-        a.record_fail("192.0.2.6");
-        assert!(a.is_owner("192.0.2.6", Some(b"tok")));
+        assert!(a.owner("192.0.2.6", Some(b"tok")).await.unwrap());
+        a.record_failure("192.0.2.6").await.unwrap();
+        assert!(a.owner("192.0.2.6", Some(b"tok")).await.unwrap());
     }
 
     #[test]

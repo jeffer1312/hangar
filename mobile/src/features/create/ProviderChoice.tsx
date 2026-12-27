@@ -5,18 +5,21 @@ import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-type Probe = Record<string, { disponivel: boolean; motivo?: string | null }>;
+export type Probe = Record<string, { disponivel: boolean; motivo?: string | null }>;
 
 // Sem sonda (falhou ou não chegou) todos ficam oferecidos: o servidor recusa o que faltar.
-const unavailable = (probe: Probe | null | undefined, p: string) => probe?.[p]?.disponivel === false;
+export const unavailable = (probe: Probe | null | undefined, p: string) => probe?.[p]?.disponivel === false;
 
 function reason(p: Provider, motivo: string | null | undefined) {
   return motivo == null || motivo === 'nao_encontrado' ? m.native_create_provider_missing({ p: providerName(p) })
     : motivo === 'sem_permissao' ? m.native_create_provider_execution_denied({ p: providerName(p) }) : motivo;
 }
 
+/** Por que o agente não pode ser escolhido, ou `null` quando pode. */
+export const unavailableReason = (probe: Probe | null | undefined, p: Provider) => unavailable(probe, p) ? reason(p, probe?.[p]?.motivo) : null;
+
 // O motivo de cada agente apagado continua à vista, embaixo da escolha.
-function Reasons({ probe }: { probe: Probe | null | undefined }) {
+function ProviderReasons({ probe }: { probe: Probe | null | undefined }) {
   const off = CREATE_SESSION_PROVIDERS.filter((p) => unavailable(probe, p));
   return off.length ? <View style={styles.reasons}>
     {off.map((p) => <Text key={p} style={styles.reason}>{reason(p, probe?.[p]?.motivo)}</Text>)}
@@ -28,29 +31,6 @@ const pick = (value: Provider, p: Provider, onChange: (p: Provider) => void) => 
   if (p !== value) haptic.selection();
   onChange(p);
 };
-
-/** As abas de agente do menu de modelo, como o app de PC: só o logo, o escolhido aceso. */
-export function ProviderLogoTabs({ value, onChange, probe, disabled = false }: {
-  value: Provider; onChange: (p: Provider) => void; probe?: Probe | null; disabled?: boolean;
-}) {
-  const { theme } = useUnistyles();
-  return <View>
-    <View style={styles.tabs} accessibilityRole="radiogroup" accessibilityLabel={m.native_create_provider_aria()}>
-      {CREATE_SESSION_PROVIDERS.map((p) => {
-        const on = p === value;
-        const off = disabled || unavailable(probe, p);
-        return <Pressable key={p} disabled={off} onPress={() => pick(value, p, onChange)}
-          style={({ pressed }) => [styles.tab, { backgroundColor: on ? theme.tokens.accent.dim : pressed ? theme.tokens.fillSubtle : 'transparent' },
-            off && styles.off]}
-          accessibilityRole="radio" accessibilityLabel={providerName(p)}
-          accessibilityState={{ selected: on, checked: on, disabled: off }}>
-          <ProviderGlyph provider={p} size={18} inline />
-        </Pressable>;
-      })}
-    </View>
-    <Reasons probe={probe} />
-  </View>;
-}
 
 /** O seletor de agente do formulário: controle segmentado com logo e nome, três por linha. */
 export function ProviderTrack({ value, onChange, probe, disabled = false }: {
@@ -72,13 +52,11 @@ export function ProviderTrack({ value, onChange, probe, disabled = false }: {
         </Pressable>;
       })}
     </View>
-    <Reasons probe={probe} />
+    <ProviderReasons probe={probe} />
   </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  tabs: { flexDirection: 'row', gap: theme.base.space[0.5], paddingHorizontal: theme.base.space[1], paddingBottom: theme.base.space[1] },
-  tab: { flex: 1, minWidth: 0, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.sm },
   off: { opacity: 0.4 },
   reasons: { paddingHorizontal: theme.base.space[2], paddingBottom: theme.base.space[1], gap: theme.base.space[0.5] },
   reason: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },

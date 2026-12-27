@@ -1,5 +1,4 @@
 //! Tipos do contrato HTTP (JSON snake_case) e a validação do que chega do cliente.
-use std::fmt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -175,14 +174,6 @@ impl InputError {
         }
     }
 }
-
-impl fmt::Display for InputError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code())
-    }
-}
-
-impl std::error::Error for InputError {}
 
 /// Regra de `valid_part` em `hangar-server/src/claude_customizations.rs`, com o primeiro caractere
 /// alfanumérico: assim nada vira opção da CLI nem caminho relativo.

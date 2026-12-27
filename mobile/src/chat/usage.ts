@@ -4,23 +4,21 @@ import * as m from '@hangar/core/src/paraglide/messages';
 const fmtDur = (ms: number) =>
   ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
 
-// Mesma ordem da faixa da PWA; campo que não veio não vira parte vazia.
-export function linhaStats(s: StatsEvent): string[] {
-  const p = [
-    s.turns === 1 ? m.stats_turnos_1() : m.stats_turnos({ n: s.turns }),
-    s.steps === 1 ? m.stats_chamadas_1() : m.stats_chamadas({ n: s.steps }),
-  ];
+export interface UsageNumber { label: string; value: string }
+
+/** O que fica atrás do "Ver tudo"; turnos e cache já estão no cartão. Campo que não veio não vira linha. */
+export function usageNumbers(s: StatsEvent): UsageNumber[] {
+  const out: UsageNumber[] = [{ label: m.uso_num_chamadas(), value: String(s.steps) }];
   if (s.llm_ms) {
-    p.push(m.stats_llm({ t: fmtDur(s.llm_ms) }));
-    if (s.tool_ms) p.push(m.stats_tools({ t: fmtDur(s.tool_ms) }));
+    out.push({ label: m.uso_num_llm(), value: fmtDur(s.llm_ms) });
+    if (s.tool_ms) out.push({ label: m.uso_num_tools(), value: fmtDur(s.tool_ms) });
   }
-  if (s.tok_s) p.push(m.stats_toks({ n: Math.round(s.tok_s) }));
-  if (s.tok_s_now) p.push(m.stats_toks_now({ n: rateLabel(s.tok_s_now, s.tok_s_exact) }));
-  if (s.tok_s_recent) p.push(m.stats_toks_recent({ n: rateLabel(s.tok_s_recent, s.tok_s_exact) }));
-  if (s.ttft_ms) p.push(m.stats_ttft({ t: fmtDur(s.ttft_ms) }));
-  if (s.cache_pct != null) p.push(m.stats_cache({ n: s.cache_pct }));
-  p.push(m.stats_io({ i: abbrevNum(s.in_tok), o: abbrevNum(s.out_tok) }));
-  return p;
+  if (s.ttft_ms) out.push({ label: m.uso_num_ttft(), value: `~${fmtDur(s.ttft_ms)}` });
+  const speed = [s.tok_s && m.stats_toks({ n: Math.round(s.tok_s) }), s.tok_s_now && m.stats_toks_now({ n: rateLabel(s.tok_s_now, s.tok_s_exact) }),
+    s.tok_s_recent && m.stats_toks_recent({ n: rateLabel(s.tok_s_recent, s.tok_s_exact) })].filter(Boolean).join(' · ');
+  if (speed) out.push({ label: m.native_ctl_speed(), value: speed });
+  out.push({ label: m.uso_num_io(), value: `${abbrevNum(s.in_tok)} / ${abbrevNum(s.out_tok)}` });
+  return out.map((it) => ({ ...it, label: it.label.charAt(0).toUpperCase() + it.label.slice(1) }));
 }
 
 export type UsageWindow = { key: '5h' | '7d' | '30d'; label: string; pct: number; reset?: string };
@@ -61,12 +59,12 @@ export function spacedModel(model: string): string {
   return model.replace(/([A-Za-z]{2})(\d)/g, '$1 $2').replace(/\s*·\s*/g, ' · ').trim();
 }
 
-// Sem ponto de compactação não há linha.
-export function compactLine(f: StatusFields | null): string | null {
+// Sem ponto de compactação não há linha. `size` escreve os tokens.
+export function compactLine(f: StatusFields | null, size: (tokens: number) => string = ctxWindow): string | null {
   if (!known(f?.ctxCompactAt) || !known(f.ctxUsed)) return null;
-  const at = ctxWindow(f.ctxCompactAt);
+  const at = size(f.ctxCompactAt);
   const left = f.ctxCompactAt - f.ctxUsed;
-  return left > 0 ? m.ctx_compacts_at({ at, left: ctxWindow(left) }) : m.ctx_compacts_soon({ at });
+  return left > 0 ? m.ctx_compacts_at({ at, left: size(left) }) : m.ctx_compacts_soon({ at });
 }
 
 export type ComposerStatus = {
