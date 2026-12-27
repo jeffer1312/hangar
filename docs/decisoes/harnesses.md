@@ -941,6 +941,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   confirmada identificam um alias (o mesmo pacote tem nome diferente em cada manifesto);
   associar só pelo nome deixa o plugin antigo executando. Hook de arquivo em subpasta preserva
   o caminho relativo inteiro — homônimo na raiz não o substitui.
+- **A sincronização lista os plugins do Codex por catálogo (`plugin list --marketplace=<nome> --json`), nunca a lista
+  inteira.** A inteira baixa antes o catálogo remoto, que a sincronização não usa, e um catálogo quebrado derruba a
+  resposta de todos. Entram só os catálogos do `config.toml` com a origem de um plugin desejado; o que o CLI recusa fica de
+  fora e os outros seguem, e todos recusados é falha. A preparação da conta adicional precisa dos plugins remotos: usa a
+  lista inteira, com prazo maior. Ver [medição](#lista-de-plugins-do-codex-por-catálogo-27122026).
 - **A conta Codex padrão vence na origem do catálogo da adicional**: `marketplace remove` e `add`
   nativos, com `config.toml` e catálogo copiados antes e devolvidos se o `add` falhar. Não troca quando
   um plugin só da adicional não existe na origem nova, nem catálogo embutido ou plugin remoto. O
@@ -4801,6 +4806,22 @@ catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. Uma conta adicional tin
 se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172: `plugin marketplace
 remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
 origem nova some do `plugin list`. A troca de versão do Codex continua na abertura, por escolha do dono.
+
+## Lista de plugins do Codex por catálogo (27/12/2026)
+
+Na telemetria de 21 a 27/12/2026, `codex_integration_failed` somou 1.321 ocorrências em 26 máquinas. Reproduzido com o
+codex-cli 0.177.4: com o cache do catálogo remoto vencido, `codex plugin list --json` levou 122,95 s e passou do prazo de
+120 s; com `--marketplace`, de 0,07 a 0,1 s; sem filtro logo depois, 0,85 s. O tempo é do download do catálogo remoto
+(cache de 331 MB), que o CLI só dispensa quando o filtro nomeia outro catálogo.
+
+- **A união dá a mesma lista.** Em 14 catálogos configurados, a união trouxe 26 instalados e a lista inteira, 30, com os
+  mesmos campos. Os 4 a mais são do próprio catálogo remoto (`openai-curated-remote`), que a sincronização não usa: ela só
+  casa plugin com catálogo configurado da mesma origem.
+- **Plugin de catálogo fora do `config.toml`**: a consulta filtrada responde lista vazia com saída 0.
+- **Catálogo quebrado** (pasta sumida ou manifesto inválido): a lista inteira falha toda, com saída 1; com o filtro, só
+  a consulta dele falha.
+- **CLI antiga**: pelo código das versões, `--marketplace` já existe na 0.132 e `--json` só chega na 0.138, então a CLI que
+  aceitava o comando de antes aceita o filtro.
 
 ## Herança Codex: catálogo sem origem no Windows (02/12/2026)
 

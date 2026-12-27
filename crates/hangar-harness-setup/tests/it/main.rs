@@ -6,6 +6,7 @@ mod codex_fragments;
 mod codex_normalize;
 mod codex_pipeline_round;
 mod codex_plugin_edits;
+mod codex_plugin_list;
 mod codex_plugins;
 mod codex_service;
 mod codex_skills;

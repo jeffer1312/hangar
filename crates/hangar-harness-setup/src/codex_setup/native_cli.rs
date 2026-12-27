@@ -23,9 +23,9 @@ struct Operation {
     directory: Mutex<Option<PathBuf>>,
 }
 #[derive(Debug)]
-struct Failure { message:String, stderr:String }
+struct Failure { message:String, stderr:String, refused:bool }
 impl From<String> for Failure {
-    fn from(message:String)->Self { Self {message,stderr:String::new()} }
+    fn from(message:String)->Self { Self {message,stderr:String::new(),refused:false} }
 }
 
 impl AdminCli {
@@ -47,6 +47,20 @@ impl AdminCli {
     pub async fn plugins(&self,timeout:Duration)->Result<Vec<Value>,String> {
         let result = self.run(vec!["plugin".into(),"list".into(),"--json".into()],timeout).await?;
         inventory(result,"installed","O Codex retornou um inventário de plugins inválido.")
+    }
+    /// Os instalados destes catálogos. Sem o filtro, a CLI baixa antes o catálogo remoto inteiro do ChatGPT e
+    /// passa do prazo, e um catálogo quebrado derruba a lista toda.
+    pub async fn plugins_from(&self,marketplaces:&[String],timeout:Duration)->Result<Vec<Value>,String> {
+        let (mut installed,mut answered,mut refused)=(Vec::new(),false,None);
+        for name in marketplaces {
+            match self.execute(vec!["plugin".into(),"list".into(),format!("--marketplace={name}"),"--json".into()],timeout,"").await {
+                Ok(result)=>{answered=true;installed.extend(inventory(result,"installed","O Codex retornou um inventário de plugins inválido.")?);},
+                // Só o catálogo que a CLI recusou fica de fora: prazo e encerramento param a rodada.
+                Err(error) if error.refused=>refused=Some(error.message),
+                Err(error)=>return Err(error.message),
+            }
+        }
+        match refused {Some(message) if !answered=>Err(message),_=>Ok(installed)}
     }
     pub async fn marketplaces(&self,timeout:Duration)->Result<Vec<Value>,String> {
         let result = self.run(vec!["plugin".into(),"marketplace".into(),"list".into(),"--json".into()],timeout).await?;

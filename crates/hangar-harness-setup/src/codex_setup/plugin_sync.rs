@@ -10,7 +10,7 @@ pub struct Paths<'a> {
 }
 
 pub trait Actions {
-    fn installed(&mut self)->impl Future<Output=Result<Vec<Value>,Error>>+Send;
+    fn installed(&mut self,marketplaces:&[String])->impl Future<Output=Result<Vec<Value>,Error>>+Send;
     fn detect(&mut self)->impl Future<Output=Result<Vec<Value>,Error>>+Send;
     fn import(&mut self,items:Vec<Value>)->impl Future<Output=Result<Value,Error>>+Send;
     fn upgrade(&mut self,market:&str)->impl Future<Output=Result<Value,Error>>+Send;

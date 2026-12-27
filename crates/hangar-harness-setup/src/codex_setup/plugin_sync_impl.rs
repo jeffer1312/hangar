@@ -99,6 +99,25 @@ fn origin(id: &str, known: &Value, paths: &Paths<'_>) -> Result<selection::Origi
         .map_err(selected)?
         .ok_or_else(|| error("ValueError", "Origem do marketplace indisponível"))
 }
+/// Os catálogos configurados que podem ter um destes plugins: a origem decide, porque o nome muda entre as CLIs.
+fn relevant(
+    ids: &BTreeSet<String>,
+    known: &Value,
+    market: &Value,
+    paths: &Paths<'_>,
+) -> Result<Vec<String>, Error> {
+    let origins = ids
+        .iter()
+        .map(|id| origin(id, known, paths))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    Ok(object(market)?
+        .iter()
+        .filter(|(_, data)| {
+            matches!(selection::origin(data, false, paths.home), Ok(Some(found)) if origins.contains(&found))
+        })
+        .map(|(name, _)| name.clone())
+        .collect())
+}
 fn timestamp(reg: &Value, key: &str, default: f64) -> Result<f64, Error> {
     match reg.get(key) {
         None => Ok(default),
@@ -179,7 +198,8 @@ async fn reconcile(
         .cloned()
         .collect::<BTreeSet<_>>();
     stage(state, a.now(), "etapa_lendo_plugins", json!({}));
-    let mut installed = inventory(a.installed().await?)?;
+    let mut installed =
+        inventory(a.installed(&relevant(&candidates, &known, &market, paths)?).await?)?;
     let mut present = BTreeSet::new();
     for id in &candidates {
         match selection::identity(
@@ -269,7 +289,8 @@ async fn reconcile(
             }
         }
         market = markets(paths)?;
-        installed = inventory(a.installed().await?)?;
+        installed =
+            inventory(a.installed(&relevant(&candidates, &known, &market, paths)?).await?)?;
     }
     let mut identities = BTreeMap::new();
     for id in &candidates {
@@ -342,7 +363,8 @@ async fn reconcile(
         if failed.is_empty() {
             reg["marketplaces_em"] = json!(now);
         }
-        installed = inventory(a.installed().await?)?;
+        installed =
+            inventory(a.installed(&relevant(&candidates, &known, &markets(paths)?, paths)?).await?)?;
     } else {
         for name in old_failed {
             report(
