@@ -734,7 +734,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Ditado, voz e leitura
 
-- **TTS, narração, tradução de pensamento/descrições e sugestão de tarefa do grupo são do Rust.**
+- **TTS, narração, tradução de descrições e sugestão de tarefa do grupo são do Rust.**
   `speech/` lê a configuração viva diretamente, preserva o cache de áudio e atende as rotas sem
   bridge ou motor Python. A voz ao vivo também não conserva transporte privado para o Connect do
   Python. A configuração geral mantém seus campos e escritor compartilhado; a capacidade

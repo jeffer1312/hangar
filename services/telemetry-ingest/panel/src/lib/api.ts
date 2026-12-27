@@ -47,6 +47,14 @@ export function useSummary(days: number, live: boolean) {
   });
 }
 
+// O mesmo número no período anterior sai da janela maior que o receptor já serve; 90 dias não têm com o que comparar.
+const WIDER: Record<number, number> = { 7: 30, 30: 90 };
+export function useWider(days: number, live: boolean) {
+  const wider = WIDER[days];
+  return useQuery({ queryKey: ["data", wider], queryFn: ({ signal }) => api<Summary>("/panel/data?days=" + wider, { signal }), enabled: !!wider,
+    refetchInterval: live ? false : REFRESH_MS }).data;
+}
+
 export function useTrail(machine: string | undefined, day: string | undefined) {
   return useQuery({
     queryKey: ["trail", machine, day],
@@ -56,16 +64,23 @@ export function useTrail(machine: string | undefined, day: string | undefined) {
   });
 }
 
+// Sem configuração ou conta que não é do dono: é resposta, não falha, e não muda até o próximo deploy.
+type ConnectOff = "connect_off" | "connect_forbidden";
+const offCode = (e: unknown) => (e instanceof HttpError && (e.code === "connect_off" || e.code === "connect_forbidden") ? (e.code as ConnectOff) : null);
+
 // O Connect não avisa por canal ao vivo: relê a cada minuto com a página visível.
 export function useConnect() {
-  // Sem configuração ou conta que não é do dono: a resposta não muda até o próximo deploy, não relê.
-  const off = (e: unknown) => e instanceof HttpError && (e.code === "connect_off" || e.code === "connect_forbidden");
-  return useQuery({
+  const query = useQuery({
     queryKey: ["connect"],
-    queryFn: ({ signal }) => api<ConnectOverview>("/panel/connect", { signal }),
-    refetchInterval: q => (off(q.state.error) ? false : REFRESH_MS),
-    retry: (n, e) => !off(e) && !isUnauthorized(e) && n < 3,
+    queryFn: async ({ signal }): Promise<{ view?: ConnectOverview; off?: ConnectOff }> => {
+      try { return { view: await api<ConnectOverview>("/panel/connect", { signal }) }; }
+      catch (e) { const off = offCode(e); if (off) return { off }; throw e; }
+    },
+    refetchInterval: q => (q.state.data?.off ? false : REFRESH_MS),
+    retry: (n, e) => !isUnauthorized(e) && n < 3,
   });
+  // Sem nenhuma leitura boa, a nova tentativa apaga o erro da consulta: a contagem de erros é que fica.
+  return { ...query, data: query.data?.view, off: query.data?.off, lost: query.isError || (!query.data && query.errorUpdateCount > 0) };
 }
 
 export function useMe() {
