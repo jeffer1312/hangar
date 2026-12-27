@@ -475,7 +475,7 @@ async fn unreadable_state_reaches_status_and_a_new_link_keeps_the_old_file() {
     let (_, refusing) = spawn_service(true).await;
     let (_, accepting) = spawn_service(false).await;
     let request = |service: SocketAddr| LinkRequest { service_url: format!("http://{service}"), account: "acme".into(),
-        password: PASSWORD.into(), machine_name: "pc1".into(), create_account: false, email: None };
+        password: PASSWORD.into(), session_token: None, only_new: false, machine_name: "pc1".into(), create_account: false, email: None };
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let supervisor = alone(dir);

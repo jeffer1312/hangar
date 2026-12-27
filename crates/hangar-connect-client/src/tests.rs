@@ -418,13 +418,13 @@ async fn ticket_for_another_host_or_http_is_refused_before_the_secret_leaves() {
 #[tokio::test]
 async fn device_is_registered_with_the_install_id_and_checked_with_its_proof() {
     let client = client(|request| match (path(request).as_str(), crate::fake::route(request).starts_with("GET")) {
-        ("/v1/devices", false) => json(201, json!({"device_id": "dev2", "device_secret": "s2"})),
+        ("/v1/devices", false) => json(201, json!({"device_id": "dev2", "device_secret": "s2", "status": "approved"})),
         ("/v1/devices/dev2", true) => json(200, json!({"status": "approved"})),
         _ => json(404, json!({})),
     });
     let account = AccountSession { device: None, ..session() };
-    let key = client.register_device(&account, "Hangar PC", Some("inst-1")).await.unwrap();
-    assert_eq!(key, DeviceKey { id: "dev2".into(), secret: "s2".into() });
+    let (key, status) = client.register_device(&account, "Hangar PC", Some("inst-1")).await.unwrap();
+    assert_eq!((&key, status), (&DeviceKey { id: "dev2".into(), secret: "s2".into() }, DeviceStatus::Approved));
     assert_eq!(client.device_status(&account, &key).await.unwrap(), DeviceStatus::Approved);
     let calls = client.transport.calls();
     assert_eq!(body(&calls[0]), json!({"name": "Hangar PC", "install_id": "inst-1"}));
@@ -512,10 +512,35 @@ async fn machine_registration_keeps_the_service_answer() {
             "frps_addr": "f:7000", "frps_token": "ft", "service_public_key": "pk", "extra": 1,
         }))
     });
-    let machine = client.register_machine(&AccountSession { device: None, ..session() }, "notebook").await.unwrap();
+    let machine = client.register_machine(&AccountSession { device: None, ..session() }, "notebook", false).await.unwrap();
     assert_eq!((machine.machine_id.as_str(), machine.machine_key.as_str()), ("notebook", "k"));
     let missing = self::client(|_| json(200, json!({"machine_id": "x"})));
-    assert_eq!(code(missing.register_machine(&session(), "x").await), Code::ConnectResponseInvalid);
+    assert_eq!(code(missing.register_machine(&session(), "x", false).await), Code::ConnectResponseInvalid);
+}
+
+#[tokio::test]
+async fn email_code_and_google_open_the_account_session() {
+    let client = client(|request| match path(request).as_str() {
+        "/v1/login/email" => json(200, json!({"request_id": "r1"})),
+        "/v1/login/email/confirm" if body(request)["code"] == "123456" => json(200, json!({"token": "t", "name": "c1", "created": true})),
+        "/v1/login/email/confirm" => json(401, json!({"error": "x", "reason": null})),
+        "/v1/login/google" => json(200, json!({"url": "https://accounts.google.com/o/oauth2/v2/auth?state=s"})),
+        "/v1/login/google/finish" => json(200, json!({"token": "t2", "name": "c1", "created": false})),
+        _ => json(404, json!({})),
+    });
+    let request = client.request_login_code(SERVICE, "ana@casa.dev").await.unwrap();
+    let entered = client.confirm_login_code(SERVICE, &request, "ana@casa.dev", "123456").await.unwrap();
+    assert_eq!((entered.session.token.as_str(), entered.session.name.as_deref(), entered.created), ("t", Some("c1"), true));
+    assert_eq!(body(&client.transport.calls()[1]), json!({"request_id": "r1", "email": "ana@casa.dev", "code": "123456"}));
+    assert_eq!(code(client.confirm_login_code(SERVICE, &request, "ana@casa.dev", "000000").await), Code::ConnectCodeMismatch);
+    assert!(client.start_google_login(SERVICE, "c", "http://127.0.0.1:5000/connect-login").await.unwrap().contains("state=s"));
+    assert!(!client.finish_google_login(SERVICE, "k", "v").await.unwrap().created);
+}
+
+#[tokio::test]
+async fn google_address_must_be_from_google() {
+    let client = client(|_| json(200, json!({"url": "https://accounts.google.com.evil.example/"})));
+    assert_eq!(code(client.start_google_login(SERVICE, "c", "r").await), Code::ConnectResponseInvalid);
 }
 
 #[test]

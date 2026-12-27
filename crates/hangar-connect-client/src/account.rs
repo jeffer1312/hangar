@@ -7,6 +7,8 @@ use crate::error::{Code, Error, fail, fail_with};
 use crate::sync_login::VaultServer;
 use crate::transport::{Method, Transport};
 
+const GOOGLE_AUTHORIZE: &str = "https://accounts.google.com/";
+
 /// Credencial deste aparelho na conta (`POST /v1/devices`); vai ao serviço, nunca à máquina.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceKey {
@@ -68,6 +70,27 @@ pub struct AccountDevice {
     /// Emulador ou simulador, decidido pelo serviço a partir do nome. Nulo vale `false`, como no app.
     #[serde(default, deserialize_with = "false_when_null")]
     pub test: bool,
+    /// Entrou sozinho, pela prova do e-mail, sem outro aparelho liberar.
+    #[serde(default)]
+    pub self_approved: bool,
+    /// O login com que entrou: o PC e o app dele têm o mesmo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+}
+
+/// Entrada pelo código do e-mail ou pelo Google. `created`: o e-mail ainda não tinha conta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedIn {
+    pub session: AccountSession,
+    pub created: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSettings {
+    /// Quem entrar espera a liberação, mesmo tendo provado o e-mail.
+    pub require_approval: bool,
+    #[serde(default)]
+    pub has_password: bool,
 }
 
 fn false_when_null<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
@@ -222,6 +245,80 @@ impl<T: Transport> ConnectClient<T> {
         self.account_session(service_url, "/v1/accounts", body).await
     }
 
+    /// Manda o código de entrada e devolve o pedido, que a confirmação repete. A resposta é a mesma exista ou não a conta.
+    ///
+    /// # Errors
+    ///
+    /// [`Code::ConnectTooManyAttempts`], [`Code::ConnectEmailInvalid`], [`Code::ConnectEmailUnavailable`] e os de qualquer
+    /// pedido (404 = serviço sem esta entrada, com o status).
+    pub async fn request_login_code(&self, service_url: &str, email: &str) -> Result<String, Error> {
+        let answer = self.post(service_url, "/v1/login/email", json!({"email": email}), Vec::new()).await
+            .map_err(|error| proving(error, None))?;
+        filled(&answer, "request_id").map(str::to_owned).ok_or_else(|| fail(Code::ConnectResponseInvalid))
+    }
+
+    /// # Errors
+    ///
+    /// [`Code::ConnectCodeMismatch`] (errado, vencido ou de outro pedido), [`Code::ConnectTooManyAttempts`] e os de qualquer pedido.
+    pub async fn confirm_login_code(&self, service_url: &str, request_id: &str, email: &str, code: &str) -> Result<SignedIn, Error> {
+        let body = json!({"request_id": request_id, "email": email, "code": code});
+        self.signed_in(service_url, "/v1/login/email/confirm", body).await
+    }
+
+    /// O endereço do Google para abrir no navegador. `challenge` é o SHA-256, em base64url, do segredo que
+    /// [`Self::finish_google_login`] mostra depois.
+    ///
+    /// # Errors
+    ///
+    /// [`Code::ConnectGoogleUnavailable`], [`Code::ConnectTooManyAttempts`], [`Code::ConnectResponseInvalid`] se o endereço não for
+    /// do Google, e os de qualquer pedido.
+    pub async fn start_google_login(&self, service_url: &str, challenge: &str, redirect: &str) -> Result<String, Error> {
+        let body = json!({"challenge": challenge, "redirect": redirect});
+        let answer = self.post(service_url, "/v1/login/google", body, Vec::new()).await.map_err(|error| proving(error, None))?;
+        filled(&answer, "url").filter(|url| url.starts_with(GOOGLE_AUTHORIZE)).map(str::to_owned)
+            .ok_or_else(|| fail(Code::ConnectResponseInvalid))
+    }
+
+    /// # Errors
+    ///
+    /// Como [`Self::confirm_login_code`].
+    pub async fn finish_google_login(&self, service_url: &str, code: &str, verifier: &str) -> Result<SignedIn, Error> {
+        self.signed_in(service_url, "/v1/login/google/finish", json!({"code": code, "verifier": verifier})).await
+    }
+
+    async fn signed_in(&self, service_url: &str, path: &str, body: Value) -> Result<SignedIn, Error> {
+        let answer = self.post(service_url, path, body, Vec::new()).await
+            .map_err(|error| proving(error, Some(Code::ConnectCodeMismatch)))?;
+        match (filled(&answer, "token"), filled(&answer, "name")) {
+            (Some(token), Some(name)) => Ok(SignedIn {
+                session: AccountSession {
+                    service_url: service_url.to_owned(), token: token.to_owned(), name: Some(name.to_owned()), device: None,
+                },
+                created: answer.get("created").and_then(Value::as_bool).unwrap_or(false),
+            }),
+            _ => Err(fail(Code::ConnectResponseInvalid)),
+        }
+    }
+
+    /// Só responde a aparelho ou máquina liberada.
+    ///
+    /// # Errors
+    ///
+    /// Os de qualquer pedido e [`Code::ConnectResponseInvalid`].
+    pub async fn account_settings(&self, session: &AccountSession) -> Result<AccountSettings, Error> {
+        let answer = self.call(&session.service_url, "/v1/accounts/settings", Method::Get, None, auth(session)).await?;
+        serde_json::from_value(answer).map_err(|_| fail(Code::ConnectResponseInvalid))
+    }
+
+    /// # Errors
+    ///
+    /// Como [`Self::account_settings`].
+    pub async fn set_require_approval(&self, session: &AccountSession, on: bool) -> Result<AccountSettings, Error> {
+        let body = json!({"require_approval": on});
+        let answer = self.call(&session.service_url, "/v1/accounts/settings", Method::Put, Some(body), auth(session)).await?;
+        serde_json::from_value(answer).map_err(|_| fail(Code::ConnectResponseInvalid))
+    }
+
     /// Com a sessão da conta (ou a chave de uma máquina aprovada).
     ///
     /// # Errors
@@ -293,12 +390,17 @@ impl<T: Transport> ConnectClient<T> {
     }
 
     /// Registra a máquina que chama na conta. Só o servidor usa: o aparelho entra por [`Self::add_machine`].
+    /// `only_new` recusa nome já usado, em vez de tomar o lugar do computador que o tem.
     ///
     /// # Errors
     ///
-    /// Os de qualquer pedido e [`Code::ConnectResponseInvalid`] com campo faltando.
-    pub async fn register_machine(&self, session: &AccountSession, name: &str) -> Result<MachineRegistration, Error> {
-        let answer = self.post(&session.service_url, "/v1/machines", json!({"name": name}), bearer(session)).await?;
+    /// Os de qualquer pedido, [`Code::ConnectMachineTaken`] e [`Code::ConnectResponseInvalid`] com campo faltando.
+    pub async fn register_machine(&self, session: &AccountSession, name: &str, only_new: bool) -> Result<MachineRegistration, Error> {
+        let mut body = json!({"name": name});
+        if only_new {
+            body["only_new"] = json!(true);
+        }
+        let answer = self.post(&session.service_url, "/v1/machines", body, bearer(session)).await?;
         serde_json::from_value(answer).map_err(|_| fail(Code::ConnectResponseInvalid))
     }
 
@@ -315,19 +417,24 @@ impl<T: Transport> ConnectClient<T> {
         serde_json::from_value(rows).map_err(|_| fail(Code::ConnectResponseInvalid))
     }
 
-    /// Registra este aparelho na conta: nasce pendente e espera a liberação de um aparelho ou PC já liberado.
+    /// Registra este aparelho na conta: quem acabou de provar o e-mail entra liberado, os outros esperam a liberação de um
+    /// aparelho ou PC já liberado.
     ///
     /// # Errors
     ///
     /// Os de qualquer pedido e [`Code::ConnectResponseInvalid`] sem `device_id`/`device_secret`.
-    pub async fn register_device(&self, session: &AccountSession, name: &str, install_id: Option<&str>) -> Result<DeviceKey, Error> {
+    pub async fn register_device(&self, session: &AccountSession, name: &str, install_id: Option<&str>)
+        -> Result<(DeviceKey, DeviceStatus), Error> {
         let mut body = json!({"name": name});
         if let Some(install_id) = install_id.filter(|id| !id.is_empty()) {
             body["install_id"] = json!(install_id);
         }
         let answer = self.post(&session.service_url, "/v1/devices", body, auth(session)).await?;
         match (filled(&answer, "device_id"), filled(&answer, "device_secret")) {
-            (Some(id), Some(secret)) => Ok(DeviceKey { id: id.to_owned(), secret: secret.to_owned() }),
+            (Some(id), Some(secret)) => Ok((
+                DeviceKey { id: id.to_owned(), secret: secret.to_owned() },
+                answer.get("status").cloned().and_then(|status| serde_json::from_value(status).ok()).unwrap_or(DeviceStatus::Pending),
+            )),
             _ => Err(fail(Code::ConnectResponseInvalid)),
         }
     }
@@ -370,6 +477,15 @@ impl<T: Transport> ConnectClient<T> {
     pub async fn revoke_account_device(&self, session: &AccountSession, id: &str) -> Result<(), Error> {
         let path = format!("/v1/devices/{}", segment(id));
         self.call(&session.service_url, &path, Method::Delete, None, auth(session)).await.map(drop)
+    }
+
+    /// "Não fui eu": tira o aparelho, o que entrou no mesmo login e o que esses liberaram, e encerra as sessões deles.
+    ///
+    /// # Errors
+    ///
+    /// [`Code::ConnectSameLogin`] quando quem pede entrou no mesmo login, e os de qualquer pedido.
+    pub async fn deny_account_device(&self, session: &AccountSession, id: &str) -> Result<(), Error> {
+        self.post(&session.service_url, &format!("/v1/devices/{}/deny", segment(id)), json!({}), auth(session)).await.map(drop)
     }
 
     /// Apaga a máquina da conta: a chave dela deixa de valer e a entrada dela entre os aparelhos é revogada.

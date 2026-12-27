@@ -28,7 +28,14 @@ const INBOX_MAX_BODY: usize = 8 * 1024 * 1024;
 pub struct LinkRequest {
     pub service_url: String,
     pub account: String,
+    #[serde(default)]
     pub password: String,
+    /// Sessão da conta já aberta no app, no lugar da senha: quem entrou pelo e-mail ou pelo Google não tem uma.
+    #[serde(default)]
+    pub session_token: Option<String>,
+    /// Nome já usado por outro computador da conta é recusado, em vez de tomar o lugar dele.
+    #[serde(default)]
+    pub only_new: bool,
     pub machine_name: String,
     #[serde(default)]
     pub create_account: bool,
@@ -257,6 +264,9 @@ fn service_failed(error: hangar_connect_client::Error) -> ConnectError {
         (Code::ConnectEmailUnavailable, _) => {
             return ConnectError::new(StatusCode::SERVICE_UNAVAILABLE, "connect_email_unavailable", "o serviço do Connect está sem envio de e-mail");
         }
+        (Code::ConnectMachineTaken, _) => {
+            return ConnectError::new(StatusCode::CONFLICT, "connect_machine_taken", "já existe um computador com esse nome na conta");
+        }
         _ => {}
     }
     match error.status() {
@@ -287,7 +297,13 @@ pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result
         .ok_or_else(|| ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_service_unreachable", "cliente HTTP indisponível"))?;
     let service_url = base.as_str().trim_end_matches('/').to_owned();
     // Criar a conta já devolve a sessão dela, no mesmo formato do login.
-    let session = if request.create_account {
+    let session = if let Some(token) = request.session_token.as_deref().filter(|token| !token.is_empty()) {
+        // O endereço da máquina leva o nome da conta: com o e-mail no lugar dele a ligação gravada sairia errada.
+        if !valid_label(&request.account) {
+            return Err(ConnectError::new(StatusCode::BAD_REQUEST, "connect_name_invalid", "nome de conta ou de máquina inválido"));
+        }
+        Ok(AccountSession { service_url: service_url.clone(), token: token.to_owned(), name: Some(request.account.clone()), device: None })
+    } else if request.create_account {
         client.sign_up(&service_url, &request.account, &request.password, request.email.as_deref()).await
     } else {
         client.sign_in(&service_url, &request.account, &request.password).await
@@ -298,7 +314,7 @@ pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result
         } else { error })?;
     let account = session.name.clone().unwrap_or_else(|| request.account.clone());
     signed_in();
-    let machine = client.register_machine(&session, &request.machine_name).await.map_err(service_failed)
+    let machine = client.register_machine(&session, &request.machine_name, request.only_new).await.map_err(service_failed)
         // A conta nasceu: criar de novo daria nome já usado, então quem chama passa a entrar nela.
         .map_err(|error| if request.create_account {
             ConnectError::new(error.status, "connect_account_created_link_failed", format!("conta criada; entre com ela para ligar este computador ({})", error.msg))
