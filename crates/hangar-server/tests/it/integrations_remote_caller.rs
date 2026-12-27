@@ -60,10 +60,7 @@ fn find<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
 
 /// Porta que ninguém escuta: conexão recusada na hora.
 pub(crate) async fn closed_port() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    format!("http://{addr}")
+    format!("http://{}", crate::refused_address())
 }
 
 #[tokio::test(flavor = "multi_thread")]

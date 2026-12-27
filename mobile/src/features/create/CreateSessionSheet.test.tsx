@@ -256,7 +256,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
     'board_arquivo board_imagem board_remover_anexo ' +
     'composer_adicionar_ao_chat ' +
     'composer_gravar_audio ' +
-    'composer_parar_gravacao ' +
+    'composer_parar_gravacao composer_transcrevendo_audio ' +
     'criar_mais_opcoes ' +
     'criar_modo_exec criar_modo_exec_headless criar_modo_exec_tmux ' +
     'ditado_estilo_titulo ' +
