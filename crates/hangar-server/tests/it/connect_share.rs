@@ -182,7 +182,7 @@ async fn guest_entrance_still_refuses_owner_token() {
     let mut server = AppState::new(config("127.0.0.1"));
     server.share = Some(e.share.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let guest = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let guest = crate::connect_port::free_port();
     tokio::spawn(hangar_server::routes::serve_with_guest(listener, server, Some(guest)));
     tokio::time::timeout(Duration::from_secs(20), async {
         while tokio::net::TcpStream::connect(guest).await.is_err() {
