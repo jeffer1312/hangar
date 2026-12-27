@@ -42,7 +42,7 @@ cópia própria no app: o checador de tipos leria as ~3.000 chaves em dobro.
 |---|---|---|
 | `preview` | uso diário: APK Android e iOS ad hoc, instalação interna, sem Metro | caminho de instalação deste README |
 | `development` | `developmentClient: true`, carrega o JS do Metro | iPhone sem conta paga: ver "iPhone com Apple ID gratuito" |
-| `production` | loja (Android: teste fechado), canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) e com o Compartilhar (`HANGAR_IOS_SHARE`) | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
+| `production` | loja, canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) e com o Compartilhar (`HANGAR_IOS_SHARE`) | só com ok do dono: `eas submit --platform android --id <build>` envia direto à produção da Play, que publica assim que o Google aprova, com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
 
 ## Atualizações OTA (EAS Update)
 
