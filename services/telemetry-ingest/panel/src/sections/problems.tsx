@@ -360,7 +360,7 @@ export function Problems({ data, d }: { data: Summary; d: Derived }) {
   return (
     <Section id={s.id}
       mood={!d.failCount ? "ok" : active.some(r => r.level === "error") ? "bad" : "warn"}
-      lead={!d.failCount ? <><b>Nada.</b> Nenhuma falha no período.</> : <><b>{quantity(d.failKinds, "problema diferente", "problemas diferentes")}</b>{active.length ? <>, {fmt.format(active.length)} ainda acontecendo</> : data.records.length ? ", nenhum nas últimas " + ACTIVE_HOURS + " h" : " no período"}.{widest ? <> O que atinge mais gente: “{headline(widest)}”, em <b>{quantity(widest.machines, "máquina", "máquinas")}</b>.</> : null}</>}>
+      lead={!d.failCount ? <><b>Nada.</b> Nenhuma falha no período.</> : <><b>{quantity(d.failKinds, "problema diferente", "problemas diferentes")}</b>{active.length ? <>, {d.recordsCut ? "pelo menos " : ""}{fmt.format(active.length)} ainda acontecendo</> : data.records.length ? ", nenhum nas últimas " + ACTIVE_HOURS + " h" : " no período"}.{widest ? <> O que atinge mais gente: “{headline(widest)}”, em <b>{quantity(widest.machines, "máquina", "máquinas")}</b>.</> : null}</>}>
       {d.failuresDaily.some(r => r.value) ? (
         <Block title="Falhas por dia" explain="Soma das falhas de cada dia.">
           <Columns rows={d.failuresDaily.map(r => ({ key: r.day, label: fullDay(r.day), value: r.value }))} unit={["falha", "falhas"]} color={s.hue} height={120}

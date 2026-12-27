@@ -335,7 +335,7 @@ export function Dashboard({ email }: { email: string }) {
           ) : (
             <DataVersion value={query.dataUpdatedAt}><QueryScope value={needle}>
               {/* Sem pacote no período, toda página mostra o aviso da Visão geral em vez de ficar em branco. */}
-              {!needle && (page === "overview" || !data.period.batches) ? <Overview data={data} d={d!} /> : null}
+              {!needle && (page === "overview" || !data.period.batches) ? <Overview data={data} d={d!} live={live} /> : null}
               {data.period.batches ? (
                 <>
                   {on("problems") ? <Problems data={data} d={d!} /> : null}

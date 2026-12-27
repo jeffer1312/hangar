@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Block, Info, useQ } from "@/components/kit";
 import { fmt, pct0 } from "@/lib/format";
 import type { Bar, EventCard } from "@/lib/derive";
@@ -9,9 +10,9 @@ const STEPS = [100, 66, 44, 30, 21, 15];
 const shade = (i: number, label: string) => (/falhou|queda/.test(label) ? "var(--destructive)" : "color-mix(in oklab, var(--hue) " + (STEPS[i] ?? 12) + "%, var(--muted))");
 
 function Split({ bars, counted }: { bars: Bar[]; counted?: boolean }) {
-  const q = useQ();
+  const q = useQ(), [all, setAll] = useState(false);
   const total = bars.reduce((n, b) => n + b.value, 0);
-  const named = q ? bars : bars.slice(0, LIMIT);
+  const named = q || all ? bars : bars.slice(0, LIMIT);
   // Faixas ficam na ordem delas; o destaque vai para a mais comum.
   const byValue = [...bars].sort((a, b) => b.value - a.value), rank = (b: Bar) => byValue.indexOf(b);
   if (bars.length === 1) return <p className="text-[14px]"><b className="font-medium">{bars[0].label}</b> <span className="text-muted-foreground tabular">{counted ? fmt.format(total) : "100%"}</span></p>;
@@ -27,7 +28,7 @@ function Split({ bars, counted }: { bars: Bar[]; counted?: boolean }) {
             <span className={cn(rank(b) === 0 && "font-medium")}>{b.label}</span><span className="tabular">{counted ? fmt.format(b.value) : pct0.format(b.value / total)}</span>
           </li>
         ))}
-        {bars.length > named.length ? <li className="text-faint">mais {bars.length - named.length} em Dados brutos</li> : null}
+        {bars.length > named.length ? <li><button type="button" className="relative text-primary after:absolute after:-inset-2.5 hover:underline" onClick={() => setAll(true)}>mais {bars.length - named.length}</button></li> : null}
       </ul>
     </div>
   );

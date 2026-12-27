@@ -25,41 +25,22 @@ const SOURCE_COLOR: Record<MessageSource, string> = { person: "#45c2a8", hangar:
 type View = "agent" | "source" | "turns";
 const VIEWS: [View, string][] = [["agent", "Por agente"], ["source", "Por quem enviou"], ["turns", "Respostas"]];
 
-export function Agents({ d }: { d: Derived }) {
-  const s = section("agents");
-  const [picked, setView] = useState<View>("agent");
+// Lista e gráfico da mesma divisão: a linha destacada é sempre uma série do gráfico ao lado.
+function Messages({ d, source }: { d: Derived; source?: boolean }) {
   const [pinned, setPinned] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
-  const q = useQ();
+  const focus = hover ?? pinned, sources = d.messageSources.map(i => i.key);
   const sum = d.agents.reduce((n, k) => n + (d.agentTotals[k] ?? 0), 0);
-  const ranked = [...d.agents].sort((x, y) => (d.agentTotals[y] ?? 0) - (d.agentTotals[x] ?? 0));
-  const sources = d.messageSources.map(i => i.key);
-  // Receptor antigo não separa por agente: sobra a divisão por origem.
-  const view = picked === "agent" && !sum ? "source" : picked;
-  const focus = hover ?? pinned;
-  const byAgent = ranked.map(k => ({ key: k as string, name: agentName(k), color: AGENT_COLOR[k], n: d.agentTotals[k] ?? 0, of: sum, icon: <AgentLogo provider={k} size={18} /> }));
-  const bySource = d.messageSources.map(i => ({ key: i.key as string, name: VALUES.sent_by[i.key], color: SOURCE_COLOR[i.key], n: i.count, of: d.messages, icon: <i className="size-2.5 rounded-full" style={{ background: SOURCE_COLOR[i.key] }} /> }));
-  const list = view === "source" ? bySource : byAgent, max = Math.max(1, ...list.map(r => r.n));
-  const person = d.messageSources.find(i => i.key === "person");
-  if (!d.messages) return <Section id={s.id}><Block title="Mensagens enviadas"><Empty>Nenhuma mensagem enviada no período.</Empty></Block></Section>;
+  const list = source
+    ? d.messageSources.map(i => ({ key: i.key as string, name: VALUES.sent_by[i.key], color: SOURCE_COLOR[i.key], n: i.count, of: d.messages, icon: <i className="size-2.5 rounded-full" style={{ background: SOURCE_COLOR[i.key] }} /> }))
+    : rankedAgents(d).map(k => ({ key: k as string, name: agentName(k), color: AGENT_COLOR[k], n: d.agentTotals[k] ?? 0, of: sum, icon: <AgentLogo provider={k} size={18} /> }));
+  const max = Math.max(1, ...list.map(r => r.n));
   return (
-    <Section id={s.id}
-      lead={<><b>{quantity(d.messages, "mensagem enviada", "mensagens enviadas")}</b>.{sum ? <> {agentName(ranked[0])} recebeu <b>{pct0.format((d.agentTotals[ranked[0]] ?? 0) / sum)}</b>.</> : null}{person && !d.messageSources.some(i => i.key === "unknown" && i.count) ? <> {pct0.format(person.share)} foram escritas pelo dono.</> : null}</>}>
-      {q ? null : (
-        <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={v => { if (v) { setView(v as View); setPinned(null); } }} aria-label="Dividir as mensagens">
-          {VIEWS.map(([v, name]) => <ToggleGroupItem key={v} value={v} disabled={v === "agent" && !sum} className="h-10 px-3 text-[14px] sm:h-8">{name}</ToggleGroupItem>)}
-        </ToggleGroup>
-      )}
-      {view === "turns" && !q ? (
-        <Block title="Respostas do agente por dia" explain={EVENTS.turn_finished[2]}>
-          <DailyArea rows={d.turnsDaily} unit={["resposta", "respostas"]} color={s.hue} label="Respostas do agente por dia" height={300} />
-        </Block>
-      ) : (
-        <Block title={view === "source" ? "Mensagens por quem enviou" : "Mensagens por agente"} explain={view === "source" ? EVENTS.message_sent[2] : "Cada cor é um agente; a altura é o total do dia. Toque num agente para destacá-lo."}
-          items={[...byAgent, ...bySource]} text={r => r.name + " " + r.key}>
+        <Block title={source ? "Mensagens por quem enviou" : "Mensagens por agente"} explain={source ? EVENTS.message_sent[2] : "Cada cor é um agente; a altura é o total do dia. Toque num agente para destacá-lo."}
+          items={list} text={r => r.name + " " + r.key}>
           {found => (
             <div className="grid gap-x-10 gap-y-5 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-              {view === "source" ? <table className="sr-only">
+              {source ? <table className="sr-only">
           <caption>Mensagens por origem e dia</caption>
           <thead>
             <tr>
@@ -78,11 +59,11 @@ export function Agents({ d }: { d: Derived }) {
             ))}
           </tbody>
         </table> : null}
-              {view === "source"
+              {source
                 ? <StackedDays rows={d.sourceDays} keys={sources} color={k => SOURCE_COLOR[k]} name={k => VALUES.sent_by[k]} focus={focus as MessageSource | null} height={300} />
                 : <StackedDays rows={d.agentDays} keys={d.agents} color={k => AGENT_COLOR[k]} name={agentName} focus={focus as AgentKey | null} height={300} />}
               <ul className="self-center">
-                {(q ? found : list).map(r => (
+                {found.map(r => (
                   <li key={r.key}>
                     <button type="button" aria-pressed={pinned === r.key} onClick={() => setPinned(p => (p === r.key ? null : r.key))} onMouseEnter={() => setHover(r.key)} onMouseLeave={() => setHover(null)}
                       aria-label={r.name + ": " + fmt.format(r.n) + " mensagens, " + pct0.format(r.n / r.of) + ". Destacar no gráfico"}
@@ -96,7 +77,7 @@ export function Agents({ d }: { d: Derived }) {
                   </li>
                 ))}
               </ul>
-              {view === "source" && d.legacyMessages > 0 ? (
+              {source && d.legacyMessages > 0 ? (
                 <p className="text-[13.5px] text-muted-foreground lg:col-span-2">
                   Em “Sem classificação”, {quantity(d.legacyMessages, "envio veio", "envios vieram")} de versões que não informavam a origem. Evite comparar períodos com versões diferentes.
                 </p>
@@ -104,6 +85,36 @@ export function Agents({ d }: { d: Derived }) {
             </div>
           )}
         </Block>
+  );
+}
+const rankedAgents = (d: Derived) => [...d.agents].sort((x, y) => (d.agentTotals[y] ?? 0) - (d.agentTotals[x] ?? 0));
+
+export function Agents({ d }: { d: Derived }) {
+  const s = section("agents");
+  const [picked, setView] = useState<View>("agent");
+  const q = useQ();
+  const ranked = rankedAgents(d), sum = ranked.reduce((n, k) => n + (d.agentTotals[k] ?? 0), 0);
+  // Mensagem de antes do período pode ter a resposta dentro dele.
+  const answered = d.turnsDaily.some(r => r.value);
+  // Receptor antigo não separa por agente: sobra a divisão por origem.
+  const view = !d.messages ? "turns" : picked === "agent" && !sum ? "source" : picked;
+  const person = d.messageSources.find(i => i.key === "person");
+  if (!d.messages && !answered) return <Section id={s.id}><Block title="Mensagens enviadas"><Empty>Nenhuma mensagem enviada no período.</Empty></Block></Section>;
+  const turns = (
+        <Block title="Respostas do agente por dia" explain={EVENTS.turn_finished[2]}>
+          <DailyArea rows={d.turnsDaily} unit={["resposta", "respostas"]} color={s.hue} label="Respostas do agente por dia" height={300} />
+        </Block>
+  );
+  return (
+    <Section id={s.id}
+      lead={!d.messages ? "Nenhuma mensagem enviada no período, só respostas a mensagens de antes dele." : <><b>{quantity(d.messages, "mensagem enviada", "mensagens enviadas")}</b>.{sum ? <> {agentName(ranked[0])} recebeu <b>{pct0.format((d.agentTotals[ranked[0]] ?? 0) / sum)}</b>.</> : null}{person && !d.messageSources.some(i => i.key === "unknown" && i.count) ? <> {pct0.format(person.share)} foram escritas pelo dono.</> : null}</>}>
+      {q ? <>{sum ? <Messages d={d} /> : null}{d.messages ? <Messages d={d} source /> : null}{turns}</> : (
+        <>
+          <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={v => v && setView(v as View)} aria-label="Dividir as mensagens">
+            {VIEWS.map(([v, name]) => <ToggleGroupItem key={v} value={v} disabled={v === "agent" ? !sum : v === "source" && !d.messages} className="h-10 px-3 text-[14px] sm:h-8">{name}</ToggleGroupItem>)}
+          </ToggleGroup>
+          {view === "turns" ? turns : <Messages key={view} d={d} source={view === "source"} />}
+        </>
       )}
     </Section>
   );
@@ -231,8 +242,9 @@ export function Effort({ d }: { d: Derived }) {
                 <li key={r.provider} className="grid min-h-9 grid-cols-[20px_84px_minmax(0,1fr)_auto] items-center gap-x-3 text-[14px]">
                   <AgentLogo provider={r.provider} size={18} />
                   <span className="truncate font-medium">{AGENTS[r.provider] ?? r.provider}</span>
+                  <span className="sr-only">{ENDS.map(([k, name]) => name + " " + pct0.format((r.counts[k] ?? 0) / r.total)).join(", ")}</span>
                   <span className="grow-x flex h-3 gap-0.5 overflow-hidden rounded-full" aria-hidden="true">{ENDS.map(([k, , color]) => r.counts[k] ? <i key={k} className="min-w-[3px]" style={{ flex: r.counts[k], background: color }} /> : null)}</span>
-                  <span className="text-right tabular"><b className="font-medium">{pct0.format((r.counts.completed ?? 0) / r.total)}</b>{r.counts.failed ? <span className="ml-3 text-destructive">{pct0.format(r.counts.failed / r.total)}</span> : null}</span>
+                  <span className="text-right tabular" aria-hidden="true"><b className="font-medium">{pct0.format((r.counts.completed ?? 0) / r.total)}</b>{r.counts.failed ? <span className="ml-3 text-destructive">{pct0.format(r.counts.failed / r.total)}</span> : null}</span>
                 </li>
               ))}
             </ul>

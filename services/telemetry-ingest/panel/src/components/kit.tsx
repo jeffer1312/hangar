@@ -97,8 +97,8 @@ export function Group({ title, children }: { title: string; children: ReactNode 
 // Página longa em partes: mostra uma por vez; buscando, mostra todas.
 export function Parts({ label, items }: { label: string; items: { id: string; name: string; count?: number; bad?: boolean; node: ReactNode }[] }) {
   const [pick, setPick] = useState(items[0]?.id);
-  const q = useQ();
-  if (q || items.length < 2) return <>{items.map(i => <Fragment key={i.id}>{i.node}</Fragment>)}</>;
+  const searching = useContext(SearchingContext);
+  if (searching || items.length < 2) return <>{items.map(i => <Fragment key={i.id}>{i.node}</Fragment>)}</>;
   const chosen = items.find(i => i.id === pick) ?? items[0];
   return (
     <div className="space-y-4">

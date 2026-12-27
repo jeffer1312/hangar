@@ -36,7 +36,7 @@ function Name({ value }: { value: string }) {
 function Failures({ groups, cut }: { groups: FailureGroup[]; cut: boolean }) {
   const explain = "Últimos 7 dias, juntas por nome e motivo. Senha errada repetida ou bloqueio por excesso de um nome só pede atenção." +
     (cut ? " Contadas só nas tentativas mais recentes que o Connect mandou: o número real é maior." : "");
-  if (!groups.length) return <Block title="Falhas de entrada" explain={explain}><Empty tone="ok">Nenhuma falha de entrada nos últimos 7 dias.</Empty></Block>;
+  if (!groups.length) return <Block title="Falhas de entrada" explain={explain}><Empty tone={cut ? "muted" : "ok"}>{cut ? "Nenhuma falha nas tentativas mais recentes; as anteriores não vieram." : "Nenhuma falha de entrada nos últimos 7 dias."}</Empty></Block>;
   return (
     <Block title="Falhas de entrada" explain={explain} items={groups} text={g => [KIND[g.kind] ?? g.kind, nameLabel(g.name), outcome(g.outcome)[0]].join(" ")}
       className="border-destructive/30 bg-[color-mix(in_srgb,var(--destructive)_5%,var(--card))]">
@@ -186,8 +186,8 @@ export function Connect() {
   const worst = v?.groups[0];
   return (
     <Section id={s.id}
-      mood={!v ? undefined : v.fails24h ? "bad" : worst ? "warn" : "ok"}
-      lead={worst ? <><b>Nem todo mundo.</b> Quem mais teve problema foi <b>{nameLabel(worst.name)}</b>: {lowerFirst(outcome(worst.outcome)[0])}, {quantity(worst.count, "vez", "vezes")} em 7 dias, a última {since(worst.last)}.</> : v ? <><b>Sim.</b> Nenhuma falha de entrada nos últimos 7 dias.</> : undefined}>
+      mood={!v ? undefined : v.fails24h ? "bad" : worst ? "warn" : v.cut7d ? undefined : "ok"}
+      lead={worst ? <><b>Nem todo mundo.</b> Quem mais teve problema foi <b>{nameLabel(worst.name)}</b>: {lowerFirst(outcome(worst.outcome)[0])}, {quantity(worst.count, "vez", "vezes")} em 7 dias, a última {since(worst.last)}.</> : v?.cut7d ? "Nenhuma falha nas tentativas mais recentes. As anteriores não vieram do Connect." : v ? <><b>Sim.</b> Nenhuma falha de entrada nos últimos 7 dias.</> : undefined}>
       {!o || !v ? (
         query.off || query.lost ? <ErrorBox message={ERRORS[code] ?? "Não foi possível ler o Connect."} detail={query.error?.message} onRetry={() => query.refetch()} /> : (
           <div className="space-y-4" aria-label="Carregando o Connect">

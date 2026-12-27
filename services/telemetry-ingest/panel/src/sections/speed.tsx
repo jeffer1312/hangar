@@ -167,9 +167,10 @@ const Fact = ({ name, children }: { name: string; children: ReactNode }) => <div
 export const momentText = (c: SpeedCard) => lowerFirst(TEXT[c.event].title) + (c.provider ? " no " + nameOf(c).join(" ") : "");
 const RANK: Record<Verdict, number> = { bad: 0, warn: 1, ok: 2, few: 3 };
 export const slowFirst = (a: SpeedCard, b: SpeedCard) => RANK[a.verdict] - RANK[b.verdict] || b.level - a.level;
+const byTime = (a: SpeedCard, b: SpeedCard) => Number(a.few) - Number(b.few) || b.level - a.level || RANK[a.verdict] - RANK[b.verdict];
 function Rows({ families, searching }: { families: SpeedFamily[]; searching: boolean }) {
-  const all = families.flatMap(f => (f.split ? [...f.cards].sort(slowFirst) : f.cards.slice(0, 1)).map(card => ({ family: f, card })));
-  const worst = [...all].sort((a, b) => slowFirst(a.card, b.card))[0]?.card.id;
+  const all = families.flatMap(f => (f.split ? f.cards : f.cards.slice(0, 1)).map(card => ({ family: f, card }))).sort((a, b) => byTime(a.card, b.card));
+  const worst = all[0]?.card.id;
   // A mais lenta já vem aberta: é a que se veio procurar.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const isOpen = (id: string) => toggled[id] ?? id === worst;
@@ -283,12 +284,14 @@ export function Speed({ data, d, page }: { data: Summary; d: Derived; page: stri
   if (q && !families.length && !others.length) return null;
   const split = families.filter(f => f.split), whole = families.filter(f => !f.split);
   const nothing = families.every(f => !f.cards.length);
-  const worst = families.flatMap(f => f.cards).filter(c => !c.few && c.total).sort(slowFirst)[0];
+  const timed = families.flatMap(f => f.cards).filter(c => !c.few && c.total);
+  // O sinal vem do pior veredito; as frases de tempo, do mais demorado: cada momento tem o próprio limite.
+  const worst = [...timed].sort(slowFirst)[0], slowest = [...timed].sort(byTime)[0];
   const judged = families.flatMap(f => f.cards).filter(c => c.verdict !== "few"), quick = judged.filter(c => c.verdict === "ok").length;
   const mood = !worst ? undefined : (worst.verdict as Mood);
-  const lead = !worst ? undefined : worst.verdict === "ok" ? <><b>Sim, tudo rápido.</b> {page === "speed" ? "Todos os momentos medidos estão bons." : <>O mais demorado leva <b>{worst.usually}</b>.</>}</>
-    : page === "speed" ? <><b>{!quick ? "Ainda não." : worst.verdict === "bad" ? "Nem sempre." : "Quase sempre."}</b> {quick ? fmt.format(quick) + " de " + quantity(judged.length, "momento está rápido", "momentos estão rápidos") : "Nenhum momento medido está rápido"}. O mais lento: {momentText(worst)}, normalmente <b>{worst.usually}</b>.</>
-    : <>{judged.length > 1 ? "O mais lento é " : "Hoje: "}<b>{worst.provider ? nameOf(worst).join(" ") : lowerFirst(TEXT[worst.event].title)}</b>, que normalmente leva <b>{worst.usually}</b>.</>;
+  const lead = !worst ? undefined : worst.verdict === "ok" ? <><b>Sim, tudo rápido.</b> {page === "speed" ? "Todos os momentos medidos estão bons." : <>O mais demorado leva <b>{slowest.usually}</b>.</>}</>
+    : page === "speed" ? <><b>{!quick ? "Ainda não." : worst.verdict === "bad" ? "Nem sempre." : "Quase sempre."}</b> {quick ? fmt.format(quick) + " de " + quantity(judged.length, "momento está rápido", "momentos estão rápidos") : "Nenhum momento medido está rápido"}. O mais lento: {momentText(slowest)}, normalmente <b>{slowest.usually}</b>.</>
+    : <>{judged.length > 1 ? "O mais lento é " : "Hoje: "}<b>{slowest.provider ? nameOf(slowest).join(" ") : lowerFirst(TEXT[slowest.event].title)}</b>, que normalmente leva <b>{slowest.usually}</b>.</>;
   return (
     <Section id={s.id} lead={page && page !== "speed-other" ? lead : undefined} mood={page && page !== "speed-other" ? mood : undefined}>
       {page === "speed-other" ? null : <ToggleGroup type="single" variant="outline" size="sm" className="flex-wrap justify-start" value={system} onValueChange={v => v && setSystem(v as System)} aria-label="Sistema">
