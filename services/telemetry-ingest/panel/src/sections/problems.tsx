@@ -33,8 +33,6 @@ export function LevelBadge({ level }: { level: string }) {
 
 type Sort = "active" | "machines" | "count" | "recent";
 const ORIGINS: ["all" | Origin, string][] = [["all", "Todas"], ["app", "App"], ["server", "Servidor"], ["mcp", "Ferramenta do agente"]];
-// Os dois grupos de filtro começavam por "Todas · N" iguais: o nome na frente diz o que cada um filtra.
-const FilterName = ({ children }: { children: ReactNode }) => <span className="text-[13px] text-muted-foreground">{children}</span>;
 const recordText = (r: FailureRecord) => { const h = happened(r); return [headline(r), r.event, r.level === "error" ? "erro" : "aviso", h.summary, h.cause ?? "",
   ...fieldsOf(r).map(f => f.key + " " + f.label + " " + f.value), ...(r.trail ?? []), ...(r.versions ?? []), ...(r.os ?? [])].join(" "); };
 
@@ -301,7 +299,7 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
             </ToggleGroup>
             <Button variant="ghost" size="sm" className="ml-auto h-10 text-muted-foreground sm:h-8" aria-expanded={more} onClick={() => setMore(m => !m)}><SlidersHorizontal /><span className="max-sm:sr-only">Filtros</span></Button>
             {more ? <div className="flex w-full flex-wrap items-center gap-2 pt-1">
-            <FilterName>Onde</FilterName>
+            <span className="text-[13px] text-muted-foreground">Onde</span>
             <ToggleGroup type="single" className="flex-wrap" value={origin || "all"} onValueChange={v => v && setOrigin(v === "all" ? "" : (v as Origin))} variant="outline" size="sm" aria-label="Onde">
               {ORIGINS.map(([value, label]) => (
                 <ToggleGroupItem key={value} value={value} className="h-10 px-3 sm:h-8">
@@ -358,11 +356,11 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
 
 export function Problems({ data, d }: { data: Summary; d: Derived }) {
   const s = section("problems");
-  const active = splitActive(data.records).active, widest = [...active].sort((a, b) => b.machines - a.machines)[0];
+  const active = splitActive(data.records).active, widest = active[0];
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
+    <Section id={s.id}
       mood={!d.failCount ? "ok" : active.some(r => r.level === "error") ? "bad" : "warn"}
-      lead={!d.failCount ? <><b>Nada.</b> Nenhuma falha no período.</> : <><b>{quantity(d.failKinds, "problema diferente", "problemas diferentes")}</b>{active.length ? <>, {fmt.format(active.length)} ainda acontecendo</> : ", nenhum nas últimas " + ACTIVE_HOURS + " h"}.{widest ? <> O que atinge mais gente: “{headline(widest)}”, em <b>{quantity(widest.machines, "máquina", "máquinas")}</b>.</> : null}</>}>
+      lead={!d.failCount ? <><b>Nada.</b> Nenhuma falha no período.</> : <><b>{quantity(d.failKinds, "problema diferente", "problemas diferentes")}</b>{active.length ? <>, {fmt.format(active.length)} ainda acontecendo</> : data.records.length ? ", nenhum nas últimas " + ACTIVE_HOURS + " h" : " no período"}.{widest ? <> O que atinge mais gente: “{headline(widest)}”, em <b>{quantity(widest.machines, "máquina", "máquinas")}</b>.</> : null}</>}>
       {d.failuresDaily.some(r => r.value) ? (
         <Block title="Falhas por dia" explain="Soma das falhas de cada dia.">
           <Columns rows={d.failuresDaily.map(r => ({ key: r.day, label: fullDay(r.day), value: r.value }))} unit={["falha", "falhas"]} color={s.hue} height={120}
@@ -373,7 +371,7 @@ export function Problems({ data, d }: { data: Summary; d: Derived }) {
         : <Block title="Cada problema"><Empty tone="ok">Nenhuma falha com detalhe no período.</Empty></Block>}
       {d.failures.length ? (
         <Block title="Falhas por tipo" explain="Tudo o que falhou, somado por tipo; a barra compara com a maior." items={d.failures} text={f => f.label}>
-          {shown => <BarList items={shown.map(f => ({ ...f, text: f.label }))} limit={8} />}
+          {shown => <BarList items={shown} limit={8} />}
         </Block>
       ) : <Block title="Falhas por tipo"><Empty tone="ok">Nenhuma falha somada no período.</Empty></Block>}
     </Section>
@@ -396,7 +394,7 @@ export function Log({ data }: { data: Summary }) {
   const logs = data.logs;
   const errors = logs.filter(l => l.level === "error").length;
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
+    <Section id={s.id}
       mood={errors ? "warn" : "ok"} lead={logs.length ? <><b>{quantity(errors, "erro diferente", "erros diferentes")}</b> e {quantity(logs.length - errors, "aviso", "avisos")} no período. O texto abaixo é o que o servidor escreveu.</> : <><b>De nada.</b> Nenhum erro no período.</>}>
       {!logs.length ? <Block title="Log de erros"><Empty tone="ok">Nenhuma linha de erro no período.</Empty></Block> : (
         <Block title="Linhas do período" flush items={logs} text={logText}

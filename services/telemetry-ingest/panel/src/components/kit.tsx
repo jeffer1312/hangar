@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import { fmt, pct0 } from "@/lib/format";
-import { section } from "@/lib/sections";
+import { section, sectionText } from "@/lib/sections";
 
 // Busca: cada seção e cada cartão que casam pelo título mostram tudo o que têm dentro.
 const QueryContext = createContext("");
@@ -37,19 +37,18 @@ export type Mood = "ok" | "warn" | "bad";
 const MOOD: Record<Mood, [LucideIcon, string, string]> = { ok: [Check, "Tudo certo", "bg-ok/15 text-ok"], warn: [TriangleAlert, "Dá para melhorar", "bg-warn/15 text-warn"], bad: [X, "Precisa de atenção", "bg-destructive/15 text-destructive"] };
 
 // O título é a pergunta da página e `lead`, a resposta; `mood` diz se ela é boa ou ruim. Sem resposta, entra a explicação.
-export function Section({ id, title, explain, hue, lead, mood, aside, children }: {
-  id: string; title: string; explain: string; hue: string; icon: LucideIcon; lead?: ReactNode; mood?: Mood; aside?: ReactNode; children: ReactNode;
-}) {
+export function Section({ id, lead, mood, aside, children }: { id: string; lead?: ReactNode; mood?: Mood; aside?: ReactNode; children: ReactNode }) {
+  const s = section(id);
   const [Face, said, tint] = MOOD[mood ?? "ok"];
   const q = useQ();
   return (
-    <QueryScope value={matches(q, title) ? "" : q}>
-      <section id={"s-" + id} data-section={id} aria-labelledby={"h-" + id} className="scroll-mt-20 space-y-4" style={{ "--hue": hue } as React.CSSProperties}>
+    <QueryScope value={matches(q, sectionText(s)) ? "" : q}>
+      <section id={"s-" + id} data-section={id} aria-labelledby={"h-" + id} className="scroll-mt-20 space-y-4" style={{ "--hue": s.hue } as React.CSSProperties}>
         <header className="flex items-start gap-3.5 pt-1 pb-1">
           {mood ? <span role="img" aria-label={said} className={cn("mt-0.5 grid size-10 shrink-0 place-items-center rounded-full", tint)}><Face className="size-5" strokeWidth={2.25} /></span> : null}
           <div className="min-w-0 flex-1">
-            <h2 id={"h-" + id} className="text-[23px] font-semibold leading-tight tracking-[-0.02em] text-balance">{section(id).ask}{" "}{lead ? <Info about={title}>{explain}</Info> : null}</h2>
-            <p className={cn("mt-1.5 max-w-[68ch] text-[16px] leading-relaxed text-muted-foreground text-pretty [&_b]:font-medium [&_b]:text-foreground")}>{lead ?? explain}</p>
+            <h2 id={"h-" + id} className="text-[23px] font-semibold leading-tight tracking-[-0.02em] text-balance">{s.ask}{" "}{lead ? <Info about={s.name}>{s.explain}</Info> : null}</h2>
+            <p className={cn("mt-1.5 max-w-[68ch] text-[16px] leading-relaxed text-muted-foreground text-pretty [&_b]:font-medium [&_b]:text-foreground")}>{lead ?? s.explain}</p>
           </div>
           {aside}
         </header>
@@ -137,7 +136,7 @@ export function Num({ value, format = intFormat, className }: { value: number; f
   return <span ref={ref} className={cn("tabular", className)}>{format(value)}</span>;
 }
 
-export interface BarItem { key: string; label: ReactNode; text?: string; value: number; machines?: number; icon?: ReactNode; note?: ReactNode; color?: string; bad?: number }
+export interface BarItem { key: string; label: ReactNode; value: number; machines?: number; icon?: ReactNode; note?: ReactNode; color?: string; bad?: number }
 
 // Lista de barras: rótulo e número numa linha, a barra fina embaixo; `bad` pinta de vermelho a parte que falhou.
 export function BarList({ items, total, unit = ["vez", "vezes"], color = "var(--hue)", limit }: {

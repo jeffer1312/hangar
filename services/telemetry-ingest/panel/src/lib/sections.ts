@@ -1,6 +1,6 @@
 import { Bot, Cpu, HeartPulse, KeyRound, Laptop, LayoutGrid, MessageSquare, MessagesSquare, Monitor, MousePointerClick, Plus, Route, ScrollText, Settings2, Smartphone, Table2, Timer, TriangleAlert, Zap, type LucideIcon } from "lucide-react";
 
-// Cada seção tem cor e ícone próprios: o item da navegação, o título e as barras dela usam a mesma cor.
+// A cor da seção vale na navegação e nas barras dela.
 export type TabId = "overview" | "problems" | "usage" | "speed" | "machines";
 // Cada aba agrupa páginas no menu; cada seção é uma página, para nada ficar escondido no fim de uma rolagem.
 export const TABS: { id: TabId; name: string; hue: string; icon: LucideIcon }[] = [
@@ -11,9 +11,9 @@ export const TABS: { id: TabId; name: string; hue: string; icon: LucideIcon }[] 
   { id: "machines", name: "Máquinas", hue: "#b48cf0", icon: Monitor },
 ];
 
-// `ask` é a pergunta que a página responde (o título); `menu`, o nome curto; `name`, o que a busca casa.
+// `ask` é a pergunta que a página responde (o título); `menu`, o nome curto da navegação.
 export const SECTIONS: { id: string; ask: string; name: string; menu?: string; hue: string; icon: LucideIcon; explain: string; tab: TabId }[] = [
-  { id: "overview", ask: "Como está o Hangar?", name: "Visão geral", menu: "Início", hue: "#8b93f0", icon: LayoutGrid, explain: "Quantas máquinas e pessoas usam o Hangar, o que mais falhou e quem aceitou mandar dados. A seta ao lado do número compara com o período anterior do mesmo tamanho.", tab: "overview" },
+  { id: "overview", ask: "Como está o Hangar?", name: "Visão geral", menu: "Início", hue: "#8b93f0", icon: LayoutGrid, explain: "Quantas máquinas e pessoas usam o Hangar, o que mais falhou e quem aceitou mandar dados. A seta ao lado do número compara os dias já fechados com o mesmo tanto de dias antes.", tab: "overview" },
   { id: "problems", ask: "O que está dando errado?", name: "Falhas", hue: "#f2766b", icon: TriangleAlert, explain: "O que deu errado para quem usa: ação que falhou, sessão que caiu, app que fechou.", tab: "problems" },
   { id: "log", ask: "Do que o servidor reclamou?", name: "Log de erros", menu: "Avisos do servidor", hue: "#f2a36b", icon: ScrollText, explain: "Linhas de aviso e erro do servidor, limpas na máquina antes de sair.", tab: "problems" },
   { id: "agents", ask: "Quais agentes as pessoas usam?", name: "Uso por agente", menu: "Agentes", hue: "#45c2a8", icon: MessagesSquare, explain: "Quem enviou as mensagens, quais agentes as receberam e quantas respostas deram.", tab: "usage" },
@@ -36,6 +36,8 @@ export const SECTIONS: { id: string; ask: string; name: string; menu?: string; h
   { id: "raw", ask: "Quer conferir um número?", name: "Dados brutos", hue: "#a9a0a4", icon: Table2, explain: "Cada contador como chegou, para conferir um número.", tab: "machines" },
 ];
 export const section = (id: string) => SECTIONS.find(s => s.id === id)!;
+// A busca casa qualquer nome que a pessoa vê na tela.
+export const sectionText = (s: (typeof SECTIONS)[number]) => [s.name, s.menu, s.ask].join(" ");
 export const firstPage = (tab: TabId) => SECTIONS.find(s => s.tab === tab)!.id;
 // Endereço antigo (#s-log) ou âncora de dentro de uma seção abre a página que a contém.
 export const pageOfHash = (hash: string): string | null => {

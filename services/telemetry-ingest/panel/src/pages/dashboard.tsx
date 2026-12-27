@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { api, isUnauthorized, useConnect, useLive, useSummary } from "@/lib/api";
+import { HttpError, api, isUnauthorized, useConnect, useLive, useSummary } from "@/lib/api";
 import { connectView } from "@/lib/connect";
 import { derive } from "@/lib/derive";
 import { compact, fmt } from "@/lib/format";
@@ -184,10 +184,14 @@ export function Dashboard({ email }: { email: string }) {
   const main = useRef<HTMLElement>(null);
 
   const tabs = TABS.filter(t => t.id !== "speed" || !d || d.speed.length > 0);
-  // Velocidade sem medida no período sai do menu; quem estava nela cai na Visão geral.
-  const page = tabs.some(t => t.id === section(asked).tab) ? asked : "overview";
+  // Só o dono do painel lê o Connect: para outra conta a página não existe.
+  const noConnect = connectQuery.error instanceof HttpError && connectQuery.error.code === "connect_forbidden";
+  const pages = (t: TabId) => SECTIONS.filter(s => s.tab === t && (s.id !== "connect" || !noConnect));
+  // Velocidade sem medida no período sai do menu; quem estava nela cai no Início.
+  const page = tabs.some(t => pages(t.id).some(s => s.id === asked)) ? asked : "overview";
   const tab = section(page).tab;
-  const pages = (t: TabId) => SECTIONS.filter(s => s.tab === t);
+  // Fica no Início de vez: um pacote novo não pode levar a pessoa de volta sozinho.
+  useEffect(() => { if (page !== asked) { setPage(page); history.replaceState(null, "", "?days=" + days + "#s-" + page); } }, [page, asked, days]);
 
   useEffect(() => { history.replaceState(null, "", "?days=" + days + (location.hash || "#s-" + page)); }, [days, page]);
   // O menu e os atalhos são links: o voltar do navegador anda entre as páginas.
@@ -197,10 +201,11 @@ export function Dashboard({ email }: { email: string }) {
     return () => window.removeEventListener("hashchange", go);
   }, []);
   useLayoutEffect(() => {
-    window.scrollTo({ top: 0 });
+    const inside = location.hash.startsWith("#s-") ? null : document.getElementById(location.hash.slice(1));
+    if (inside) inside.scrollIntoView(); else window.scrollTo({ top: 0 });
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
       main.current?.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
-  }, [page]);
+  }, [page, !data]);
 
   // Depois de desenhar: quantos achados a busca deu.
   useLayoutEffect(() => {
@@ -344,14 +349,14 @@ export function Dashboard({ email }: { email: string }) {
                   {on("trail") ? <Trail data={data} /> : null}
                   {on("machines") ? <Machines data={data} /> : null}
                   {on("env") ? <Env data={data} /> : null}
-                  {on("health") ? <Health d={d!} /> : null}
+                  {on("health") ? <Health data={data} d={d!} /> : null}
                   {on("settings") ? <Settings d={d!} /> : null}
                   {on("raw") ? <Raw data={data} /> : null}
                 </>
               ) : null}
             </QueryScope></DataVersion>
           )}
-          {on("connect") ? (
+          {on("connect") && !noConnect ? (
             <DataVersion value={connectQuery.dataUpdatedAt}><QueryScope value={needle}>
               <Connect />
             </QueryScope></DataVersion>

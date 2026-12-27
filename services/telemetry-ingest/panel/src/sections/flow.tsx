@@ -12,6 +12,9 @@ import type { Summary, TrailDay } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Big, LevelBadge } from "./problems";
 
+// A tela vem num campo à parte do evento.
+const sayStep = (st: { event: string; screen: string | null }) => stepText(st.screen ? st.event + ":" + st.screen : st.event);
+
 function DayTrail({ days, total }: { days: TrailDay[]; total: number }) {
   const key = (t: TrailDay) => t.machine + "|" + t.day;
   const [pick, setPick] = useState(key(days[0]));
@@ -20,10 +23,10 @@ function DayTrail({ days, total }: { days: TrailDay[]; total: number }) {
   const trail = useTrail(chosen.machine, chosen.day);
   const q = useQ();
   const steps = (trail.data?.machine === chosen.machine && trail.data.day === chosen.day ? trail.data.steps : null);
-  const shown = steps?.filter(st => (!onlyProblems || st.level !== "ok") && matches(q, [st.t, st.event, stepText(st.event).text, st.screen, st.level === "error" ? "erro" : st.level === "warn" ? "aviso" : ""].join(" ")));
+  const shown = steps?.filter(st => (!onlyProblems || st.level !== "ok") && matches(q, [st.t, st.event, sayStep(st).text, st.level === "error" ? "erro" : st.level === "warn" ? "aviso" : ""].join(" ")));
   return (
     <Block title="Um dia de uso" explain="Passos de uma máquina na ordem registrada, com horários em UTC. Falhas e avisos ficam marcados."
-      items={[0]} text={() => (steps ?? []).map(st => st.event + " " + st.t).join(" ") + " " + days.map(t => t.label + " " + t.os + " " + t.version).join(" ")}>
+      items={[0]} text={() => (steps ?? []).map(st => st.event + " " + sayStep(st).text + " " + st.t).join(" ") + " " + days.map(t => t.label + " " + t.os + " " + t.version).join(" ")}>
       {() => (
         <div className="space-y-3">
           {total > days.length ? <p className="text-[13px] text-muted-foreground">O painel recebeu {fmt.format(total)} dias de máquinas com caminho. A lista está limitada a {fmt.format(days.length)}.</p> : null}
@@ -56,18 +59,18 @@ function DayTrail({ days, total }: { days: TrailDay[]; total: number }) {
                   {trail.isError ? <span className="text-destructive"> Não foi possível reler este dia; os passos podem estar velhos.</span> : null}
                 </p>
                 <ol className={cn("max-h-[460px] overflow-y-auto overscroll-contain rounded-lg border", trail.isFetching && "opacity-80")}>
-                  {shown!.map((st, i) => (
+                  {shown!.map((st, i) => { const said = sayStep(st); return (
                     <li key={i} className={cn("grid grid-cols-[64px_minmax(0,1fr)] items-center gap-3 border-b px-3 py-2 last:border-b-0",
                       st.level === "error" && "bg-destructive/8", st.level === "warn" && "bg-warn/7")}>
                       <time dateTime={chosen.day + "T" + st.t + "Z"} className="font-mono text-[13px] text-muted-foreground tabular">{st.t}</time>
                       <span className="flex min-w-0 flex-wrap items-center gap-2">
-                        {stepText(st.event).known ? <span className="text-[14px]">{stepText(st.event).text}</span> : <Mono>{st.event}</Mono>}
-                        {st.screen && !stepText(st.event).known ? <span className="rounded bg-muted px-1.5 py-px text-[12px] text-muted-foreground">{st.screen}</span> : null}
+                        {said.known ? <span className="text-[14px]">{said.text}</span> : <Mono>{st.event}</Mono>}
+                        {st.screen && !said.known ? <span className="rounded bg-muted px-1.5 py-px text-[12px] text-muted-foreground">{st.screen}</span> : null}
                         {st.count > 1 ? <span className="text-[13px] text-muted-foreground tabular">×{fmt.format(st.count)}</span> : null}
                         {st.level !== "ok" ? <LevelBadge level={st.level} /> : null}
                       </span>
                     </li>
-                  ))}
+                  ); })}
                 </ol>
               </>
             )}
@@ -84,7 +87,7 @@ export function Trail({ data }: { data: Summary }) {
   const items = transitions.map(t => ({ key: t.from + ">" + t.to, label: <span>{stepText(t.from).text} <ArrowRight className="mx-0.5 inline size-3.5 text-faint" aria-label="e depois" /> {stepText(t.to).text}</span>,
     text: [t.from, t.to, stepText(t.from).text, stepText(t.to).text].join(" "), value: t.count, machines: t.machines }));
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon} aside={<Big value={dayTotal} note={dayTotal === 1 ? "dia com caminho" : "dias com caminho"} />}>
+    <Section id={s.id} aside={<Big value={dayTotal} note={dayTotal === 1 ? "dia com caminho" : "dias com caminho"} />}>
       {!transitions.length && !days.length ? (
         <Block title="Caminho de uso"><Empty>Nenhuma máquina enviou o caminho de uso no período. Ele chega a cada hora nas versões que coletam o diário.</Empty></Block>
       ) : (

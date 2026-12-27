@@ -7,6 +7,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AGENT_COLOR, AgentLogo, agentName, type AgentKey } from "@/lib/agents";
 import type { MessageSource } from "@/lib/messageSources";
 import { TOKEN_BAND_LABEL, TOKEN_BANDS, TOKEN_KIND_LABEL, TOKEN_KINDS } from "@/lib/responses";
+import { byFailRate, failNote, failRate } from "@/lib/compare";
 import { effortColor, effortLabel, effortRank, type Derived } from "@/lib/derive";
 import { lowerFirst } from "@/lib/failure";
 import { fmt, fullDay, pct0, quantity, upper } from "@/lib/format";
@@ -40,10 +41,10 @@ export function Agents({ d }: { d: Derived }) {
   const bySource = d.messageSources.map(i => ({ key: i.key as string, name: VALUES.sent_by[i.key], color: SOURCE_COLOR[i.key], n: i.count, of: d.messages, icon: <i className="size-2.5 rounded-full" style={{ background: SOURCE_COLOR[i.key] }} /> }));
   const list = view === "source" ? bySource : byAgent, max = Math.max(1, ...list.map(r => r.n));
   const person = d.messageSources.find(i => i.key === "person");
-  if (!d.messages) return <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}><Block title="Mensagens enviadas"><Empty>Nenhuma mensagem enviada no período.</Empty></Block></Section>;
+  if (!d.messages) return <Section id={s.id}><Block title="Mensagens enviadas"><Empty>Nenhuma mensagem enviada no período.</Empty></Block></Section>;
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
-      lead={<><b>{quantity(d.messages, "mensagem enviada", "mensagens enviadas")}</b>.{sum ? <> {agentName(ranked[0])} recebeu <b>{pct0.format((d.agentTotals[ranked[0]] ?? 0) / sum)}</b>.</> : null}{person ? <> {pct0.format(person.share)} foram escritas pelo dono.</> : null}</>}>
+    <Section id={s.id}
+      lead={<><b>{quantity(d.messages, "mensagem enviada", "mensagens enviadas")}</b>.{sum ? <> {agentName(ranked[0])} recebeu <b>{pct0.format((d.agentTotals[ranked[0]] ?? 0) / sum)}</b>.</> : null}{person && !d.messageSources.some(i => i.key === "unknown" && i.count) ? <> {pct0.format(person.share)} foram escritas pelo dono.</> : null}</>}>
       {q ? null : (
         <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={v => { if (v) { setView(v as View); setPinned(null); } }} aria-label="Dividir as mensagens">
           {VIEWS.map(([v, name]) => <ToggleGroupItem key={v} value={v} disabled={v === "agent" && !sum} className="h-10 px-3 text-[14px] sm:h-8">{name}</ToggleGroupItem>)}
@@ -113,12 +114,12 @@ export function Top({ d }: { d: Derived }) {
   const fItems = d.features.map(([key, value]) => ({ key, value, text: (VALUES.feature[key] ?? key) + " " + key,
     label: VALUES.feature[key] ? upper(VALUES.feature[key]) : key, icon: <Ico name={FEATURE_ICON[key] ?? "zap"} /> }));
   const tItems = d.tools.map(([key, t]) => ({ key, value: t.value, text: (TOOLS[key]?.[0] ?? key) + " " + key,
-    label: TOOLS[key]?.[0] ?? key, icon: <Ico name={TOOLS[key]?.[1] ?? "wrench"} />, bad: t.failed || undefined, note: t.failed ? pct0.format(t.failed / t.value) + " falhou" : null }));
-  const worst = d.tools.filter(([, t]) => t.failed).sort((x, y) => y[1].failed / y[1].value - x[1].failed / x[1].value)[0];
+    label: TOOLS[key]?.[0] ?? key, icon: <Ico name={TOOLS[key]?.[1] ?? "wrench"} />, bad: t.failed || undefined, note: failNote(t) }));
+  const worst = d.tools.filter(([, t]) => failRate(t)).sort((x, y) => byFailRate(x[1], y[1]))[0];
   const fTotal = fItems.reduce((n, i) => n + i.value, 0), tTotal = tItems.reduce((n, i) => n + i.value, 0);
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
-      lead={fItems.length ? <><b>{fItems[0].label}</b> é o recurso mais usado do app.{worst ? <> Entre as ferramentas, <b>{TOOLS[worst[0]]?.[0] ?? worst[0]}</b> é a que mais falha: {pct0.format(worst[1].failed / worst[1].value)} das chamadas.</> : null}</> : undefined}>
+    <Section id={s.id}
+      lead={fItems.length ? <><b>{fItems[0].label}</b> é o recurso mais usado do app.{worst ? <> Entre as ferramentas, <b>{TOOLS[worst[0]]?.[0] ?? worst[0]}</b> é a que mais falha: {fmt.format(worst[1].failed)} de {quantity(worst[1].value, "chamada", "chamadas")}.</> : null}</> : undefined}>
       <div className="grid gap-4 lg:grid-cols-2">
         <Block title="O que as pessoas mais usam" explain="Ações que deram certo no app." items={fItems} text={i => i.text}>
           {shown => shown.length ? <BarList items={shown} total={fTotal} limit={10} /> : <Empty>Nenhum recurso usado no período.</Empty>}
@@ -134,12 +135,12 @@ export function Top({ d }: { d: Derived }) {
 export function Events({ d }: { d: Derived }) {
   const s = section("events");
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}>
+    <Section id={s.id}>
       {!d.usage.length ? <Block title={s.name}><Empty>Nenhum outro evento no período.</Empty></Block> : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {d.usage.map(c => (
             <Block key={c.event} title={c.title} explain={c.explain} items={c.bars} text={b => b.label}>
-              {shown => <BarList items={shown.map(b => ({ ...b, text: b.label }))} limit={5} />}
+              {shown => <BarList items={shown} limit={5} />}
             </Block>
           ))}
         </div>
@@ -161,7 +162,7 @@ export function Effort({ d }: { d: Derived }) {
   const text = (m: (typeof rows)[number]) => [m.name, m.model, m.provider, ...m.efforts.map(([e]) => effortLabel(e))].join(" ");
   const turns = d.turnModels, turnTotal = turns.reduce((n, m) => n + m.total, 0), opened = rows.reduce((n, m) => n + m.total, 0);
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
+    <Section id={s.id}
       lead={rows.length ? <><b>{rows[0].name}</b> abre {pct0.format(rows[0].total / opened)} das sessões, mais vezes no esforço <b>{effortLabel(rows[0].most)}</b>.</> : undefined}>
       <Block title="Sessões abertas por modelo" explain="Cada faixa da barra é um nível de esforço, do mais leve ao maior." items={rows} text={text}>
         {shown => {
@@ -277,11 +278,11 @@ export function Places({ d }: { d: Derived }) {
   const sTotal = kinds.reduce((n, [k]) => n + d.surfaces.get(k)!, 0);
   const most = [...devices].sort((a, b) => d.minutes.get(b[0])! - d.minutes.get(a[0])!)[0];
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
+    <Section id={s.id}
       lead={most ? <><b>{pct0.format(d.minutes.get(most[0])! / total)} do tempo</b> é no {lowerFirst(most[1])}.{d.surfaces.get("terminal") ? <> {pct0.format(d.surfaces.get("terminal")! / sTotal)} das mensagens vão para sessões com terminal.</> : null}</> : undefined}>
       <div className="grid gap-4">
         <Block title="Tempo com o app aberto" explain="Tempo de tela de cada app no período." items={devices} text={([k, label]) => label + " " + k}>
-          {shown => shown.length ? <Tall parts={shown.map(([k, name, Icon, color]) => ({ key: k, name, Icon, color, share: d.minutes.get(k)! / total, note: quantity(Math.round(d.minutes.get(k)! / 60), "hora", "horas") }))} />
+          {shown => shown.length ? <Tall parts={shown.map(([k, name, Icon, color]) => ({ key: k, name, Icon, color, share: d.minutes.get(k)! / total, note: d.minutes.get(k)! < 60 ? quantity(d.minutes.get(k)!, "minuto", "minutos") : quantity(Math.round(d.minutes.get(k)! / 60), "hora", "horas") }))} />
           : <Empty>Nenhum app mandou o tempo de tela no período.</Empty>}
         </Block>
         <Block title="Com ou sem terminal" explain="Mensagens a sessões com terminal (tmux) e sem terminal." items={kinds} text={([, label]) => label}>

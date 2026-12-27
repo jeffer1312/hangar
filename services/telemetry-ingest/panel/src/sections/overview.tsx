@@ -2,44 +2,46 @@ import { useMemo, type ReactNode } from "react";
 import { ArrowRight, CalendarX, CircleCheck, Info } from "lucide-react";
 import { BarList, Block, Empty, Num, Section } from "@/components/kit";
 import { Figures } from "@/components/figures";
-import { useConnect, useWider } from "@/lib/api";
+import { HttpError, useConnect, useWider } from "@/lib/api";
 import { DailyArea } from "@/components/charts";
+import { byFailRate, failRate, periodChange } from "@/lib/compare";
 import { connectView, nameLabel, outcome } from "@/lib/connect";
 import { derive, recordKey, type Derived } from "@/lib/derive";
 import { happened, headline, lowerFirst, splitActive } from "@/lib/failure";
 import { fmt, pct0, quantity } from "@/lib/format";
 import { TOOLS } from "@/lib/labels";
 import { section } from "@/lib/sections";
-import { speedFamilies } from "@/lib/speed";
-import type { Summary } from "@/lib/types";
-import { versionView } from "@/lib/versions";
+import { speedFamilies, type SpeedCard } from "@/lib/speed";
+import type { ConnectOverview, Summary } from "@/lib/types";
+import { comparedVersions } from "@/lib/versions";
 import { momentText, slowFirst } from "./speed";
 
-// Abaixo disto a falha de uma ferramenta é ruído, não aviso.
+// Abaixo disto a falha de uma ferramenta é ruído.
 const TOOL_FAIL_SHARE = 0.05;
 
 type Task = { id: string; now: boolean; title: ReactNode; note: string; act: string };
 
 // O que pede ação, de qualquer página, já em frase: o que houve, com quem e onde ver.
-function useTasks(data: Summary, d: Derived): Task[] {
-  const connect = useConnect().data;
+function tasksOf(data: Summary, d: Derived, speed: SpeedCard[], connect: ConnectOverview | undefined): Task[] {
   const view = connect ? connectView(connect, Date.now()) : null, who = view?.groups[0];
-  const active = splitActive(data.records).active.filter(r => r.level === "error").sort((a, b) => b.machines - a.machines);
-  const v = data.machines && data.published && Object.keys(data.published.channels).length ? versionView(data.machines, data.published) : null;
-  const slow = speedFamilies(data.speed ?? [], "all").flatMap(f => f.cards).filter(c => c.verdict === "bad").sort(slowFirst);
-  const tools = d.tools.filter(([, t]) => t.failed / t.value >= TOOL_FAIL_SHARE).sort((x, y) => y[1].failed / y[1].value - x[1].failed / x[1].value);
+  const active = splitActive(data.records).active.filter(r => r.level === "error");
+  const v = comparedVersions(data);
+  const slow = speed.filter(c => c.verdict === "bad").sort(slowFirst);
+  const tools = d.tools.filter(([, t]) => (failRate(t) ?? 0) >= TOOL_FAIL_SHARE).sort((x, y) => byFailRate(x[1], y[1]));
   const logErrors = data.logs.filter(l => l.level === "error").length;
   const [tool, use] = tools[0] ?? [];
   return [
     view?.fails24h ? { id: "connect", now: true, title: <><b>{quantity(view.fails24h, "tentativa", "tentativas")}</b> de entrar no Connect {view.fails24h === 1 ? "falhou" : "falharam"} nas últimas 24 h</>,
       note: who ? "Quem mais aparece: " + nameLabel(who.name) + ", " + lowerFirst(outcome(who.outcome)[0]) + ", " + quantity(who.count, "vez", "vezes") + " em 7 dias." : "", act: "Ver quem foi" } : null,
     active.length ? { id: "problems", now: true, title: <><b>{quantity(active.length, "erro", "erros")}</b> {active.length === 1 ? "continua acontecendo" : "continuam acontecendo"}</>,
-      note: "O que atinge mais gente: “" + headline(active[0]) + "”, em " + quantity(active[0].machines, "máquina", "máquinas") + ".", act: "Ver os erros" } : null,
+      note: "O que atinge mais gente: “" + headline(active[0]) + "”, em " + quantity(active[0].machines, "máquina", "máquinas") + ".", act: "Ver os erros" }
+      // Receptor antigo só conta: não dá para dizer o que ainda acontece.
+      : !data.records.length && d.failCount ? { id: "problems", now: false, title: <><b>{quantity(d.failCount, "falha", "falhas")}</b> no período</>, note: "Sem o detalhe de quando foi a última.", act: "Ver as falhas" } : null,
     tool && use ? { id: "top", now: false, title: <>{TOOLS[tool]?.[0] ?? tool} falha em <b>{pct0.format(use.failed / use.value)}</b> das vezes</>,
       note: fmt.format(use.failed) + " de " + quantity(use.value, "uso", "usos") + "." + (tools.length > 1 ? " Mais " + quantity(tools.length - 1, "ferramenta falha", "ferramentas falham") + " bastante." : ""), act: "Ver ferramentas" } : null,
     slow.length ? { id: "speed", now: false, title: <><b>Lento:</b> {momentText(slow[0])}</>, note: "Normalmente " + slow[0].usually + "." + (slow.length > 1 ? " Mais " + quantity(slow.length - 1, "momento lento", "momentos lentos") + "." : ""), act: "Ver tempos" } : null,
     v && v.near + v.far ? { id: "machines", now: false, title: <><b>{quantity(v.far || v.near, "máquina", "máquinas")}</b> {v.far ? "bem para trás na versão" : "com versão um pouco atrás"}</>,
-      note: v.far ? "3 ou mais versões de atraso." + (v.near ? " Outras " + fmt.format(v.near) + " estão quase em dia." : "") : "1 ou 2 versões de atraso.", act: "Ver máquinas" } : null,
+      note: v.far ? "3 ou mais versões de atraso." + (v.near ? (v.near === 1 ? " Outra está" : " Outras " + fmt.format(v.near) + " estão") + " quase em dia." : "") : "1 ou 2 versões de atraso.", act: "Ver máquinas" } : null,
     logErrors ? { id: "log", now: false, title: <>O servidor registrou <b>{quantity(logErrors, "erro diferente", "erros diferentes")}</b></>, note: "No período, somando todas as máquinas.", act: "Ver avisos" } : null,
   ].filter(t => t !== null);
 }
@@ -79,16 +81,20 @@ function Good({ items }: { items: ReactNode[] }) {
 }
 
 const ACCEPT = { send: "#5fb98a", declined: "#d97757", revoked: "#c08a1c" };
-function Acceptance({ data }: { data: Summary }) {
+function acceptance(data: Summary) {
   const send = data.period.machines || 0, declined = data.refusals?.declined || 0, revoked = data.refusals?.revoked || 0;
   const refused = declined + revoked, total = send + refused;
+  return { send, declined, revoked, refused, total, share: total ? send / total : 0 };
+}
+function Acceptance({ data }: { data: Summary }) {
+  const { send, declined, revoked, refused, total, share } = acceptance(data);
   const parts = ([["send", send, ["enviou", "enviam"]], ["declined", declined, ["recusou no aviso", "recusaram no aviso"]],
     ["revoked", revoked, ["desligou depois", "desligaram depois"]]] as const).filter(p => p[1]);
   return (
     <Block title="Quem aceita mandar dados" explain="Máquinas que mandaram dados no período contra as recusas do período. As recusas contam uma vez por máquina e não trazem identificação.">
       {!total ? <Empty icon={Info}>Nenhuma máquina mandou dados nem recusou no período.</Empty> : (
         <div className="space-y-4">
-          <p className="text-[16px] font-medium">{refused ? "Cerca de " + pct0.format(send / total) + " das máquinas enviam dados" : "Nenhuma recusa no período."}</p>
+          <p className="text-[16px] font-medium">{refused ? "Cerca de " + pct0.format(share) + " das máquinas enviam dados" : "Nenhuma recusa no período."}</p>
           <div className="flex h-3 gap-0.5 overflow-hidden rounded-full" role="img"
             aria-label={parts.map(([, n, verb]) => fmt.format(n) + " " + verb[n === 1 ? 0 : 1]).join(", ")}>
             {parts.map(([k, n]) => <span key={k} className="grow-x min-w-[3px]" style={{ flex: n, background: ACCEPT[k] }} />)}
@@ -110,26 +116,26 @@ function Acceptance({ data }: { data: Summary }) {
 
 export function Overview({ data, d }: { data: Summary; d: Derived }) {
   const s = section("overview"), a = data.active;
-  const tasks = useTasks(data, d), wider = useWider(data.days);
+  const speed = useMemo(() => speedFamilies(data.speed ?? [], "all").flatMap(f => f.cards), [data]);
+  const connect = useConnect(), code = connect.error instanceof HttpError ? connect.error.code : undefined;
+  // Connect desligado ou de outra conta não faz falta; os outros erros deixam a resposta incompleta.
+  const connectLost = !connect.data && connect.isError && code !== "connect_off" && code !== "connect_forbidden";
+  const tasks = tasksOf(data, d, speed, connect.data), wider = useWider(data.days), accept = acceptance(data);
   const change = useMemo(() => {
-    const w = wider?.period.batches ? derive(wider) : null, n = d.failCountDaily.length;
-    // Período anterior sem dado não vira "subiu 100%".
-    const versus = (xs: number[]) => { const sum = (v: number[]) => v.reduce((t, x) => t + x, 0), before = sum(xs.slice(-2 * n, -n)); return before ? sum(xs.slice(-n)) / before - 1 : null; };
-    return { messages: w && versus(w.sourceDays.map(r => r.total)), fails: w && versus(w.failCountDaily.map(r => r.value)) };
-  }, [wider, d]);
+    const w = wider?.period.batches ? derive(wider) : null, first = wider?.daily[0]?.day;
+    return { messages: w && periodChange(w.sourceDays.map(r => ({ day: r.day, value: r.total })), data.days, first), fails: w && periodChange(w.failCountDaily, data.days, first) };
+  }, [wider, data.days]);
   if (!data.period.batches) {
-    const refused = (data.refusals?.declined || 0) + (data.refusals?.revoked || 0);
     return (
-      <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}>
+      <Section id={s.id}>
         <Block title="Nenhum pacote chegou neste período">
           <Empty icon={CalendarX}>Nas versões com envio horário, cada máquina atualiza o dia a cada hora e manda o pacote final depois que o dia fecha em UTC.</Empty>
         </Block>
-        {refused ? <Acceptance data={data} /> : null}
+        {accept.refused ? <Acceptance data={data} /> : null}
       </Section>
     );
   }
   const partial = data.period.partial_batches || 0, dropped = d.droppedRecords + d.droppedSteps;
-  const onlyRecords = !d.failTotal && data.records.length > 0;
   // Receptor antigo não manda as pessoas do período: os cartões ficam nos 30 dias.
   const legacy = data.period.owners == null, days = data.days;
   const inPeriod = (n7: number) => (days === 7 ? "nos últimos 7 dias" : fmt.format(n7) + " na última semana");
@@ -146,8 +152,8 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
     return extra ? h + " (" + lowerFirst(extra) + ")" : h;
   };
   const common = topRecords.length
-    ? topRecords.map(r => { const label = recordLabel(r); return { key: recordKey(r), label, text: label, value: r.count, machines: r.machines }; })
-    : d.failures.slice(0, 7).map(f => ({ ...f, text: f.label }));
+    ? topRecords.map(r => ({ key: recordKey(r), label: recordLabel(r), value: r.count, machines: r.machines }))
+    : d.failures.slice(0, 7);
   const commonLink = d.failKinds === 1 ? "Ver a falha" : "Ver as " + fmt.format(d.failKinds) + " falhas";
   const notes = [
     partial ? "Parte dos envios ainda não fechou: os números podem mudar." : "",
@@ -155,18 +161,20 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
       d.droppedSteps ? quantity(d.droppedSteps, "passo do caminho não coube", "passos do caminho não couberam") : ""].filter(Boolean).join("; ") + "." : "",
   ].filter(Boolean);
   const now = tasks.filter(t => t.now), later = tasks.filter(t => !t.now);
-  const lead = now.length ? <><b>Funcionando, com {quantity(now.length, "coisa", "coisas")} para olhar agora.</b>{later.length ? " Outras " + fmt.format(later.length) + " podem esperar." : ""}</>
+  const lead = now.length ? <><b>Funcionando, com {quantity(now.length, "coisa", "coisas")} para olhar agora.</b>{later.length ? (later.length === 1 ? " Outra pode" : " Outras " + fmt.format(later.length) + " podem") + " esperar." : ""}</>
+    : connectLost ? <><b>Nada urgente no que deu para ler.</b> O Connect não respondeu, então as tentativas de entrada ficaram de fora.</>
+    : connect.isPending ? undefined
     : later.length ? <><b>Está tudo bem.</b> {quantity(later.length, "coisa pode", "coisas podem")} ser vista{later.length === 1 ? "" : "s"} quando der.</> : <><b>Está tudo bem.</b> Nada precisa de você agora.</>;
-  const quick = speedFamilies(data.speed ?? [], "all").flatMap(f => f.cards).filter(c => c.verdict === "ok").sort((a, b) => b.total - a.total)[0];
-  const refused = (data.refusals?.declined || 0) + (data.refusals?.revoked || 0), before = "que nos " + days + " dias anteriores";
+  const quick = speed.filter(c => c.verdict === "ok").sort((a, b) => b.total - a.total)[0];
+  const before = "que nos " + days + " dias anteriores";
   const good: ReactNode[] = [
     change.messages && change.messages > 0.02 ? <><b>{pct0.format(change.messages)} mais mensagens</b> {before}.</> : null,
     change.fails && change.fails < -0.02 ? <><b>{pct0.format(-change.fails)} menos falhas</b> {before}.</> : null,
     quick ? <><b>Rápido:</b> {momentText(quick)}, {quick.usually}.</> : null,
-    data.period.machines ? <><b>{pct0.format(data.period.machines / (data.period.machines + refused))} das máquinas</b> aceitam mandar dados.</> : null,
+    accept.send ? <><b>{pct0.format(accept.share)} das máquinas</b> aceitam mandar dados.</> : null,
   ].filter(x => x !== null);
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon} lead={lead} mood={now.length ? "warn" : "ok"}>
+    <Section id={s.id} lead={lead} mood={now.length || connectLost ? "warn" : lead ? "ok" : undefined}>
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <div className="grid gap-4">
           {now.length ? <Tasks title="Para olhar agora" explain="O que está falhando neste momento. Toque para abrir a página." tasks={now} /> : null}
@@ -179,7 +187,7 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
         { label: "Pessoas", value: ownersKpi.value, note: ownersKpi.note, href: "#s-machines" },
         { label: "Mensagens enviadas", value: d.messages, note: quantity(d.turns, "resposta do agente", "respostas do agente"), href: "#s-agents", change: change.messages,
           trend: d.sourceDays.map(r => r.total), hue: section("agents").hue },
-        { label: "Falhas", value: d.failCount, note: d.failCount ? quantity(d.failKinds, "tipo", "tipos") + " no período" : "nenhuma no período", href: onlyRecords ? "#failure-details" : "#s-problems",
+        { label: "Falhas", value: d.failCount, note: d.failCount ? quantity(d.failKinds, "tipo", "tipos") + " no período" : "nenhuma no período", href: "#s-problems",
           bad: d.failCount > 0, change: change.fails, upIsBad: true, trend: d.failCountDaily.map(r => r.value), hue: section("problems").hue },
       ]} />
       <div className="grid gap-4 lg:grid-cols-2">

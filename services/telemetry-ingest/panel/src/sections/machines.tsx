@@ -11,13 +11,13 @@ import { OS_LABEL, VALUES } from "@/lib/labels";
 import { section } from "@/lib/sections";
 import type { Summary } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { standingText, versionView, type Tier, type VersionRow } from "@/lib/versions";
+import { comparedVersions, standingText, type Tier, type VersionRow } from "@/lib/versions";
 
 const UNIT: [string, string] = ["máquina", "máquinas"];
 
 export function Machines({ data }: { data: Summary }) {
-  const s = section("machines"), v = data.machines && data.published && Object.keys(data.published.channels).length ? versionView(data.machines, data.published) : null;
-  const env = (key: string, say: (v: string) => string) => data.env.filter(e => e.key === key).sort((a, b) => b.machines - a.machines).map(e => ({ key: e.value, label: say(e.value), value: e.machines }));
+  const s = section("machines"), v = comparedVersions(data);
+  const env = (key: string, say: (v: string) => string) => data.env.filter(e => e.key === key).map(e => ({ key: e.value, label: say(e.value), value: e.machines }));
   const cards = ([
     { event: "os", title: "Sistema", explain: "Sistema operacional de cada máquina.", bars: env("os", osName) },
     { event: "channel", title: "Canal de atualização", explain: "Estável recebe só versões publicadas; testes recebe antes.", bars: env("channel", c => VALUES.channel[c] ?? c) },
@@ -25,10 +25,10 @@ export function Machines({ data }: { data: Summary }) {
       bars: data.per_owner.map(p => ({ key: String(p.machines), label: quantity(p.machines, "máquina", "máquinas"), value: p.owners })) },
   ] as EventCard[]).filter(c => c.bars.length);
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
+    <Section id={s.id}
       mood={!v || !(v.ok + v.near + v.far) ? undefined : v.far ? "warn" : "ok"}
-      lead={v && v.ok + v.near + v.far ? <><b>{fmt.format(v.ok)} de {quantity(v.ok + v.near + v.far, "máquina", "máquinas")}</b>.{v.near ? " Outras " + fmt.format(v.near) + " estão quase em dia." : ""}{v.far ? <> <b>{fmt.format(v.far)}</b> {v.far === 1 ? "ficou" : "ficaram"} bem para trás.</> : null}</> : undefined}>
-      <Versions data={data} />
+      lead={v && v.ok + v.near + v.far ? <><b>{fmt.format(v.ok)} de {quantity(v.ok + v.near + v.far, "máquina", "máquinas")}</b>.{v.near ? (v.near === 1 ? " Outra está" : " Outras " + fmt.format(v.near) + " estão") + " quase em dia." : ""}{v.far ? <> <b>{fmt.format(v.far)}</b> {v.far === 1 ? "ficou" : "ficaram"} bem para trás.</> : null}</> : undefined}>
+      <Versions data={data} v={v} />
       {cards.length ? <ShareTable title="Como são essas máquinas" cards={cards} unit={UNIT} /> : null}
     </Section>
   );
@@ -37,13 +37,13 @@ export function Machines({ data }: { data: Summary }) {
 export function Env({ data }: { data: Summary }) {
   const s = section("env"), groups = envGroups(data.machine_env ?? []);
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}>
+    <Section id={s.id}>
       {groups.length ? groups.map(g => {
         const cards = g.cards.map(c => ({ ...c, event: c.key })), installed = cards.find(c => c.event === "cli_installed");
         return (
           <Fragment key={g.title}>
             {/* Uma máquina tem vários agentes: não é proporção, é contagem. */}
-            {installed ? <Block title={installed.title} explain={installed.explain} items={installed.bars} text={b => b.label}>{shown => <BarList items={shown.map(b => ({ ...b, text: b.label }))} unit={UNIT} />}</Block> : null}
+            {installed ? <Block title={installed.title} explain={installed.explain} items={installed.bars} text={b => b.label}>{shown => <BarList items={shown} unit={UNIT} />}</Block> : null}
             <ShareTable title={g.title} explain="Pelo último envio de cada máquina no período." cards={cards.filter(c => c !== installed)} unit={UNIT} />
           </Fragment>
         );
@@ -52,12 +52,14 @@ export function Env({ data }: { data: Summary }) {
   );
 }
 
-export function Health({ d }: { d: Derived }) {
-  const s = section("health"), stops = d.health.find(c => c.event === "server_exit")?.bars ?? [], crash = stops.find(b => /queda/.test(b.label));
+export function Health({ data, d }: { data: Summary; d: Derived }) {
+  // A parada chega como falha com detalhe; o contador antigo dela não sai mais das máquinas.
+  const s = section("health"), stops = data.records.filter(r => r.event === "health.server_exit").reduce((n, r) => n + r.count, 0);
+  const whole = data.records.length > 0 && (data.records_total ?? data.records.length) <= data.records.length;
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
-      mood={!stops.length ? undefined : crash ? "warn" : "ok"}
-      lead={crash ? <>Ele parou {quantity(stops.reduce((n, b) => n + b.value, 0), "vez", "vezes")} no período e <b>{crash.value === 1 ? "uma foi queda" : fmt.format(crash.value) + " foram quedas"}</b>. As outras foram paradas normais.</> : stops.length ? <><b>Sim.</b> Nenhuma queda no período.</> : undefined}>
+    <Section id={s.id}
+      mood={stops ? "warn" : whole ? "ok" : undefined}
+      lead={stops ? <><b>Nem sempre.</b> Ele parou de repente <b>{quantity(stops, "vez", "vezes")}</b> no período; o motivo de cada parada está em Falhas.</> : whole ? <><b>Sim.</b> Nenhuma parada inesperada no período.</> : undefined}>
       {d.health.length ? <ShareTable title="O que o servidor registrou" cards={d.health} unit={["vez", "vezes"]} /> : <Block title={s.name}><Empty>Nenhum registro do servidor no período.</Empty></Block>}
     </Section>
   );
@@ -118,14 +120,14 @@ function Fleet({ rows }: { rows: VersionRow[] }) {
   );
 }
 
-function Versions({ data }: { data: Summary }) {
+function Versions({ data, v }: { data: Summary; v: ReturnType<typeof comparedVersions> }) {
   const [all, setAll] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const { machines, published } = data;
   if (!machines || !published) {
     return <VersionsOnly data={data}><ErrorBox message="O receptor não mandou as versões publicadas, então não dá para dizer quem está atrás." /></VersionsOnly>;
   }
-  if (!Object.keys(published.channels).length) {
+  if (!v) {
     return (
       <VersionsOnly data={data}>
         {published.error
@@ -135,7 +137,6 @@ function Versions({ data }: { data: Summary }) {
     );
   }
   if (!machines.length) return <Block title={TITLE}><Empty>Nenhuma máquina mandou dados no período.</Empty></Block>;
-  const v = versionView(machines, published);
   const rows = v.rows.map(r => ({ ...r, text: [r.machine.label, osName(r.machine.os), r.machine.version, standingText(r.standing)].join(" ") }));
   return (
     <div className="grid items-start gap-4 lg:grid-cols-2">
@@ -192,9 +193,9 @@ function Versions({ data }: { data: Summary }) {
 export function Settings({ d }: { d: Derived }) {
   const s = section("settings");
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}>
+    <Section id={s.id}>
       {!d.settingGroups.length ? <Block title="Preferências"><Empty>Nenhuma máquina mandou as preferências ainda: elas chegam a partir da versão que coleta esse retrato.</Empty></Block>
-        : <Parts label="Grupo" items={d.settingGroups.map(([group, cards]) => ({ id: group, name: group, count: cards.length, node: <ShareTable title={group} cards={cards} unit={UNIT} /> }))} />}
+        : <Parts label="Grupo" items={d.settingGroups.map(([group, cards]) => ({ id: group, name: group, count: cards.length, node: <ShareTable title={group} explain="Quantas máquinas usaram cada opção. Quem trocou de opção no período conta nas duas." cards={cards} unit={UNIT} counted /> }))} />}
     </Section>
   );
 }
@@ -205,7 +206,7 @@ export function Raw({ data }: { data: Summary }) {
   const RAW_LIMIT = 20;
   const rows = data.counters.map((c, i) => ({ i, c, detail: dimsLabel(c.dims), bucket: c.bucket ? bucketLabel(c.bucket) : "" }));
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}>
+    <Section id={s.id}>
       <Block title={rows.length + " linhas, como chegaram"} items={rows} text={r => r.c.event + " " + r.detail + " " + r.bucket}
         action={<button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
           className="inline-flex min-h-10 items-center gap-1 rounded-md px-2 text-[14px] text-primary hover:bg-accent/50">

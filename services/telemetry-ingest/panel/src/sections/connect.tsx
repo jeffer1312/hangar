@@ -183,10 +183,9 @@ export function Connect() {
   const o = query.data;
   const v = o ? connectView(o, Date.now()) : null;
   const code = query.error instanceof HttpError ? query.error.code ?? "" : "";
-  if (code === "connect_forbidden") return null;
-  const worst = v ? [...v.groups].sort((a, b) => b.count - a.count)[0] : undefined;
+  const worst = v?.groups[0];
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
+    <Section id={s.id}
       mood={!v ? undefined : v.fails24h ? "bad" : worst ? "warn" : "ok"}
       lead={worst ? <><b>Nem todo mundo.</b> Quem mais teve problema foi <b>{nameLabel(worst.name)}</b>: {lowerFirst(outcome(worst.outcome)[0])}, {quantity(worst.count, "vez", "vezes")} em 7 dias, a última {since(worst.last)}.</> : v ? <><b>Sim.</b> Nenhuma falha de entrada nos últimos 7 dias.</> : undefined}>
       {!o || !v ? (

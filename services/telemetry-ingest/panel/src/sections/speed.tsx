@@ -9,17 +9,18 @@ import { quantileBucket, type Derived } from "@/lib/derive";
 import { has, lowerFirst } from "@/lib/failure";
 import { fmt, pct0, quantity } from "@/lib/format";
 import { BUCKET_LABEL, MODEL_LABEL, VALUES } from "@/lib/labels";
-import { section } from "@/lib/sections";
+import { section, sectionText } from "@/lib/sections";
 import { OLD, SPEED_BUCKETS, SPEED_EVENTS, speedFamilies, type Dist, type SpeedCard, type SpeedFamily, type SpeedLine, type System, type Verdict } from "@/lib/speed";
 import type { Summary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+const said = (id: string) => ({ title: section(id).name, explain: section(id).explain });
 const TEXT: Record<string, { title: string; explain: string; icon: LucideIcon; unit: [string, string]; tech: string }> = {
-  session_ready: { title: "Abrir uma conversa nova", explain: "Do toque em \"Nova conversa\" até o agente estar pronto para receber a mensagem.",
+  session_ready: { ...said("speed-new"),
     icon: Plus, unit: ["abertura", "aberturas"], tech: "opened_by=person" },
-  first_reply: { title: "Primeira resposta do agente", explain: "Do envio da mensagem até a resposta começar a aparecer. A entrega é a parte do Hangar; o resto é o modelo pensando.",
+  first_reply: { ...said("speed-reply"),
     icon: MessageSquare, unit: ["mensagem", "mensagens"], tech: "send_ack" },
-  session_first_send: { title: "Um agente abrindo outra sessão", explain: "Do pedido da sessão por outro agente até a primeira mensagem dele chegar nela.",
+  session_first_send: { ...said("speed-agent"),
     icon: Bot, unit: ["abertura", "aberturas"], tech: "provider · surface" },
   app_ready: { title: "Abrir o app", explain: "Do app começar a abrir até a lista de sessões aparecer.",
     icon: Smartphone, unit: ["abertura", "aberturas"], tech: "client · route · servers" },
@@ -204,8 +205,8 @@ const PAGE_EVENTS: Record<string, string[]> = { "speed-new": ["session_ready"], 
   "speed-app": ["app_ready", "chat_open", "server_startup", "dictation"], "speed-other": [] };
 const pageOf = (event: string) => Object.keys(PAGE_EVENTS).find(p => PAGE_EVENTS[p].includes(event)) ?? "speed";
 const CELL: Record<Verdict, string> = { ok: "bg-ok/16 text-ok", warn: "bg-warn/16 text-warn", bad: "bg-destructive/20 text-destructive", few: "bg-muted/60 text-faint" };
-const HEAD: Record<string, string> = { session_ready: "Conversa nova", first_reply: "1ª resposta", session_first_send: "Outro agente" };
-const brief = (c: SpeedCard) => (c.few ? "poucos" : { lt100ms: "até 0,1 s", ge30s: "+ de 30 s", lt300ms: "até 0,3 s" }[SPEED_BUCKETS[c.level]] ?? "até " + SPEED_BUCKETS[c.level].replace("lt", "").replace("s", " s"));
+const HEAD: Record<string, string> = { session_ready: "Conversa nova", first_reply: "1ª resposta", session_first_send: "Outro agente", chat_open: "Entrar numa conversa" };
+const brief = (c: SpeedCard) => (c.few ? "poucos" : { lt100ms: "até 0,1 s", ge30s: "30 s ou +", lt300ms: "até 0,3 s" }[SPEED_BUCKETS[c.level]] ?? "até " + SPEED_BUCKETS[c.level].replace("lt", "").replace("s", " s"));
 
 // Agente na linha, momento na coluna: o lento salta pela cor e pelo ícone.
 function Grid({ families }: { families: SpeedFamily[] }) {
@@ -259,7 +260,7 @@ function Moments({ families }: { families: SpeedFamily[] }) {
           const c = f.cards[0], v = c && c.verdict !== "few" ? VERDICT[c.verdict] : null;
           return (
             <a key={f.event} href={"#s-" + pageOf(f.event)} className="flex flex-col bg-card p-4 transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_45%,var(--card))] sm:p-5">
-              <span className="text-[14px] text-muted-foreground text-pretty">{HEAD_WHOLE[f.event] ?? TEXT[f.event].title}</span>
+              <span className="text-[14px] text-muted-foreground text-pretty">{HEAD[f.event] ?? TEXT[f.event].title}</span>
               <span className={cn("mt-1 font-semibold leading-tight tracking-[-0.02em] tabular", v ? "text-[26px]" : "text-[16px] text-faint")}>{!c?.total ? "sem dados" : c.few ? "poucos dados" : brief(c)}</span>
               {v ? <span className={cn("mt-1 inline-flex items-center gap-1 text-[13.5px] font-medium", CELL[c.verdict].split(" ")[1])}><v.icon className="size-3.5" strokeWidth={2} />{v.label}</span> : null}
             </a>
@@ -270,13 +271,12 @@ function Moments({ families }: { families: SpeedFamily[] }) {
     </>
   );
 }
-const HEAD_WHOLE: Record<string, string> = { app_ready: "Abrir o app", chat_open: "Entrar numa conversa", server_startup: "Ligar o Hangar", dictation: "Ditado" };
 
 export function Speed({ data, d, page }: { data: Summary; d: Derived; page: string | null }) {
   const s = section(page ?? "speed");
   const [system, setSystem] = useState<System>("all");
   const outer = useQ();
-  const q = matches(outer, s.name) ? "" : outer;
+  const q = matches(outer, sectionText(s)) ? "" : outer;
   const wanted = page ? PAGE_EVENTS[page] : null;
   const families = speedFamilies(data.speed ?? [], system).filter(f => !wanted || wanted.includes(f.event)).filter(f => !q || matches(q, TEXT[f.event].title + " " + TEXT[f.event].explain + " " + f.event));
   const others = page && page !== "speed-other" ? [] : d.speed.filter(c => !SPEED_EVENTS.includes(c.event));
@@ -287,10 +287,10 @@ export function Speed({ data, d, page }: { data: Summary; d: Derived; page: stri
   const judged = families.flatMap(f => f.cards).filter(c => c.verdict !== "few"), quick = judged.filter(c => c.verdict === "ok").length;
   const mood = !worst ? undefined : (worst.verdict as Mood);
   const lead = !worst ? undefined : worst.verdict === "ok" ? <><b>Sim, tudo rápido.</b> {page === "speed" ? "Todos os momentos medidos estão bons." : <>O mais demorado leva <b>{worst.usually}</b>.</>}</>
-    : page === "speed" ? <><b>{worst.verdict === "bad" ? "Nem sempre." : "Quase sempre."}</b> {fmt.format(quick)} de {fmt.format(judged.length)} momentos estão rápidos. O mais lento: {momentText(worst)}, normalmente <b>{worst.usually}</b>.</>
+    : page === "speed" ? <><b>{!quick ? "Ainda não." : worst.verdict === "bad" ? "Nem sempre." : "Quase sempre."}</b> {quick ? fmt.format(quick) + " de " + quantity(judged.length, "momento está rápido", "momentos estão rápidos") : "Nenhum momento medido está rápido"}. O mais lento: {momentText(worst)}, normalmente <b>{worst.usually}</b>.</>
     : <>{judged.length > 1 ? "O mais lento é " : "Hoje: "}<b>{worst.provider ? nameOf(worst).join(" ") : lowerFirst(TEXT[worst.event].title)}</b>, que normalmente leva <b>{worst.usually}</b>.</>;
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon} lead={page && page !== "speed-other" ? lead : undefined} mood={page && page !== "speed-other" ? mood : undefined}>
+    <Section id={s.id} lead={page && page !== "speed-other" ? lead : undefined} mood={page && page !== "speed-other" ? mood : undefined}>
       {page === "speed-other" ? null : <ToggleGroup type="single" variant="outline" size="sm" className="flex-wrap justify-start" value={system} onValueChange={v => v && setSystem(v as System)} aria-label="Sistema">
         {SYSTEMS.map(([value, label]) => <ToggleGroupItem key={value} value={value} className="h-11 px-3 sm:h-8">{value === "all" ? <span>Todos<span className="max-sm:hidden">&nbsp;os sistemas</span></span> : label}</ToggleGroupItem>)}
       </ToggleGroup>}

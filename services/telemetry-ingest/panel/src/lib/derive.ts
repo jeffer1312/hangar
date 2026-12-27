@@ -195,7 +195,7 @@ export function derive(data: Summary) {
   for (const r of data.records) for (const x of r.daily ?? []) recordDay.set(x.day, (recordDay.get(x.day) ?? 0) + x.count);
   const recordsDaily = series(data.days, day => recordDay.get(day) ?? 0, skipToday);
   return {
-    skipToday, failures, failTotal, failuresDaily: perDay(isFailure), machinesDaily, turnsDaily: perDay(e => e === "turn_finished"),
+    skipToday, failures, failuresDaily: perDay(isFailure), machinesDaily, turnsDaily: perDay(e => e === "turn_finished"),
     messages: sources.total, messageSources: sources.items, legacyMessages: sources.legacy, sourceDays,
     turns: total("turn_finished"),
     agentDays, agentTotals, agents,
@@ -204,7 +204,6 @@ export function derive(data: Summary) {
     models, minutes, surfaces, speed, usage, health,
     settingGroups: [...settingGroups].filter(([, cards]) => cards.length),
     droppedRecords: droppedOf("records"), droppedSteps: droppedOf("trail"),
-    hasErrors: failTotal > 0 || data.records.some(r => r.level === "error"),
     // A mesma conta no cartão da Visão geral, no título de Problemas e na aba: as falhas com detalhe; receptor antigo fica com os contadores.
     // Receptor antigo sem o total: com a lista cortada, a soma dela ficaria abaixo do real, então vale a conta dos contadores.
     failCount: !data.records.length ? failTotal : data.records_count_total ?? (cut ? failTotal : data.records.reduce((s, r) => s + r.count, 0)),
