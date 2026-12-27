@@ -158,6 +158,9 @@ impl Flow {
     /// O botão de seguir: tudo acabou, ou já demorou demais.
     pub(super) fn released(&self, clock: Clock) -> bool { self.settled(clock).is_some() }
 
+    /// Passou do prazo sem acabar; depois do fim, diz como foi, para a frase que está saindo não mudar.
+    pub(super) fn late(&self, clock: Clock) -> bool { self.go.is_some_and(|go| self.end.unwrap_or(clock.now) >= go + RELEASE) }
+
     /// Desde quando cada máquina pode mostrar como ficou.
     fn settled(&self, clock: Clock) -> Option<f32> { self.end.or_else(|| self.go.map(|go| go + RELEASE).filter(|at| clock.now >= *at)) }
 }

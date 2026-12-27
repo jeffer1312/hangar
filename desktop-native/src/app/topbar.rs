@@ -202,7 +202,7 @@ impl Hangar {
                 else { this.open_settings(gear_page, window, cx) }
             }));
         let gear = div().relative().child(gear).when(differing > 0, |el| popup::anchor(el, crate::tour::anchors::MACHINE_DIFFERENCES)
-            .child(div().absolute().left(px(18.)).top(px(-2.)).h(px(17.)).min_w(px(17.)).px(px(4.)).rounded_full().bg(theme::warning())
+            .child(div().absolute().right(px(-4.)).top(px(-2.)).h(px(17.)).min_w(px(17.)).px(px(4.)).rounded_full().bg(theme::warning())
                 .shadow(vec![BoxShadow { color: theme::background(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.5), inset: false }])
                 .flex().items_center().justify_center().text_size(px(11.)).line_height(px(17.)).font_weight(FontWeight::BOLD).text_color(theme::raised())
                 .child(if differing > 99 { "99+".to_owned() } else { differing.to_string() })));

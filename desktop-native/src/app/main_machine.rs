@@ -560,12 +560,12 @@ impl Chooser {
             .filter(|machine| machine.role == MachineRole::Receives && matches!(machine.state, MachineState::Failed | MachineState::Unlinked)).collect()
     }
 
-    fn texts(&self, phase: Phase) -> (String, String) {
+    fn texts(&self, phase: Phase, clock: Clock) -> (String, String) {
         let pair = |title: &str, body: &str| (tr_shared(title, &[]), tr_shared(body, &[]));
         match phase {
             Phase::Choose => pair("main_machine_choose_title", "main_machine_choose_body"),
             Phase::Receive => pair("main_machine_receive_title", "main_machine_receive_body"),
-            Phase::Linking => pair("main_machine_linking_title", if self.foot == Foot::Continue { "main_machine_slow_body" } else { "main_machine_linking_body" }),
+            Phase::Linking => pair("main_machine_linking_title", if self.flow.late(clock) { "main_machine_slow_body" } else { "main_machine_linking_body" }),
             Phase::Done if !self.troubled().is_empty() => pair("main_machine_partial_title", "main_machine_partial_body"),
             Phase::Done => (tr_shared("main_machine_done_title", &[]), self.progress.as_ref().map(rules::done_text).unwrap_or_default()),
         }
@@ -573,13 +573,13 @@ impl Chooser {
 
     fn title(&self, clock: Clock) -> Stateful<Div> {
         let block = |phase: Phase, shown: f32, from: f32| {
-            let (title, body) = self.texts(phase);
+            let (title, body) = self.texts(phase, clock);
             div().absolute().left(px(24.)).right(px(24.)).top(px((1. - shown) * from)).opacity(shown).flex().flex_col().items_center().text_center()
                 .child(div().text_size(px(27.)).line_height(px(31.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().mt(px(8.)).max_w(px(460.)).text_size(px(15.)).line_height(px(21.)).text_color(theme::muted()).whitespace_normal().child(body))
+                .child(div().mt(px(8.)).max_w(px(530.)).text_size(px(15.)).line_height(px(21.)).text_color(theme::muted()).whitespace_normal().child(body))
         };
         let leaving = 1. - clock.run(self.phase_at, SHOW.lasting(200));
-        let (title, body) = self.texts(self.phase);
+        let (title, body) = self.texts(self.phase, clock);
         // A etapa é anunciada a cada troca.
         div().id("main-machine-step").role(Role::Status).aria_label(format!("{title}. {body}")).relative().h(px(TITLE)).flex_shrink_0()
             .children(self.before.filter(|_| leaving > 0.01).map(|before| block(before, leaving, -8.)))
@@ -629,8 +629,8 @@ impl Chooser {
                 .border(px(1.5)).border_color(theme::accent()).bg(theme::accent().opacity(0.15))))
             .child(chrome::small_icon(machine.icon, 21., theme::body_text()))
             .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(row.name.clone()))
-                .child(div().relative().min_h(px(19.)).text_size(px(13.)).text_color(theme::muted())
+                .child(div().truncate().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(row.name.clone()))
+                .child(div().relative().min_h(px(19.)).text_size(px(13.)).line_height(px(19.)).text_color(theme::muted())
                     .child(div().whitespace_normal().opacity(first).child(row.text.clone()))
                     .when(second > 0.01, |el| el.child(div().absolute().left_0().top_0().whitespace_nowrap().opacity(second).child(other.clone())))))
             .child(slot)

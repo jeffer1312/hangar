@@ -59,11 +59,47 @@ pub(super) fn many() -> (Vec<ServerEntry>, Reads) {
 
 const FRAME: f32 = 1. / 60.;
 
+fn opened(window: &mut Window, cx: &mut App) -> Entity<Chooser> {
+    let icons = vec![IconName::Laptop, IconName::Monitor, IconName::Server, IconName::Monitor];
+    let rows = rules::gate(&servers(), &unchosen(), None).machines;
+    cx.new(|cx| Chooser::new(WeakEntity::new_invalid(), rows, icons, window, cx))
+}
+
+/// A tela andando sozinha nos tempos do vídeo do mock.
+#[cfg(debug_assertions)]
+fn live(window: &mut Window, cx: &mut App) -> Entity<Chooser> {
+    fn arrive(chooser: &mut Chooser, steps: [&str; 3], cx: &mut Context<Chooser>) {
+        chooser.progress = Some(rules::progress(&servers(), &sent(steps), None, &[]));
+        cx.notify();
+    }
+    type Move = fn(&mut Chooser, &mut Context<Chooser>);
+    let moves: [(f32, Move); 8] = [
+        (3., |chooser, cx| chooser.click_row("notebook", cx)),
+        (5.2, |chooser, cx| chooser.click_row("office", cx)),
+        (6.7, |chooser, cx| chooser.click_row("office", cx)),
+        (8.2, |chooser, cx| chooser.link(cx)),
+        (9.6, |chooser, cx| arrive(chooser, ["sending", "waiting", "waiting"], cx)),
+        (10.9, |chooser, cx| arrive(chooser, ["done", "sending", "waiting"], cx)),
+        (12.2, |chooser, cx| arrive(chooser, ["done", "done", "sending"], cx)),
+        (13.6, |chooser, cx| arrive(chooser, ["done"; 3], cx)),
+    ];
+    // A galeria grava com a janela sem foco, em que nada se mexe.
+    chrome::set_window_active(true);
+    let view = opened(window, cx);
+    view.update(cx, |_, cx| cx.spawn(async move |this, cx| {
+        let mut before = 0.;
+        for (at, act) in moves {
+            cx.background_executor().timer(Duration::from_secs_f32(at - before)).await;
+            before = at;
+            if this.update(cx, act).is_err() { return; }
+        }
+    }).detach());
+    view
+}
+
 /// O diálogo parado no ponto que o estado pede, montado pelos mesmos cliques e pelo mesmo envio da tela de verdade.
 pub(super) fn posed(state: &str, window: &mut Window, cx: &mut App) -> Entity<Chooser> {
-    let (servers, icons) = (servers(), vec![IconName::Laptop, IconName::Monitor, IconName::Server, IconName::Monitor]);
-    let rows = rules::gate(&servers, &unchosen(), None).machines;
-    let view = cx.new(|cx| Chooser::new(WeakEntity::new_invalid(), rows, icons, window, cx));
+    let (servers, view) = (servers(), opened(window, cx));
     view.update(cx, |chooser, cx| {
         chooser.frozen = Some(2.);
         if state == "choose" { chooser.frozen = Some(5.); return; }
@@ -84,19 +120,21 @@ pub(super) fn posed(state: &str, window: &mut Window, cx: &mut App) -> Entity<Ch
         }
         (chooser.progress, chooser.frozen) = (Some(progress), Some(now));
     });
+    // Com a hora parada, a troca do botão ficaria no primeiro quadro.
+    view.update(cx, |chooser, cx| chooser.foot = chooser.current_foot(chooser.clock(cx)));
     view
 }
 
 #[cfg(debug_assertions)]
 impl Hangar {
-    /// `HANGAR_NATIVE_PREVIEW=main-machine-choose|selected|sending|done|failed|difference|many` (build de debug).
+    /// `HANGAR_NATIVE_PREVIEW=main-machine-choose|selected|sending|done|failed|live|difference|many` (build de debug).
     pub(in crate::app) fn main_machine_preview(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         (self.main_machine.sample, self.main_machine.poll) = (true, None);
         let state = name.strip_prefix("main-machine-").unwrap_or("choose");
         let (mut servers, reads) = match state {
             "difference" => one(None),
             "many" => many(),
-            _ => { let view = posed(state, window, cx); show_dialog(view, window, cx); return; }
+            _ => { let view = if state == "live" { live(window, cx) } else { posed(state, window, cx) }; show_dialog(view, window, cx); return; }
         };
         // As linhas da página são das máquinas daqui: a amostra toma o id delas, na ordem.
         self.main_machine.reads = reads;

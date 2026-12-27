@@ -294,7 +294,9 @@ capture_app_state() {
         wf-recorder -g "$geom" -c libx264rgb -p crf=0 -p preset=ultrafast -f "$raw_vid" >/dev/null 2>&1 &
         REC_PID=$!
         # A cena ao vivo da barra só começa a mudar depois de 4 s.
-        if [[ $SCREEN/$state == sidebar/ao-vivo && -z ${GALERIA_VIDEO_SECS:-} ]]; then sleep 16; else sleep "$VIDEO_SECS"; fi
+        if [[ $SCREEN/$state == sidebar/ao-vivo && -z ${GALERIA_VIDEO_SECS:-} ]]; then sleep 16
+        elif [[ $SCREEN/$state == main-machine/live && -z ${GALERIA_VIDEO_SECS:-} ]]; then sleep 20
+        else sleep "$VIDEO_SECS"; fi
         kill -INT "$REC_PID" 2>/dev/null || true
         wait "$REC_PID" 2>/dev/null || true
         REC_PID=""
@@ -662,12 +664,13 @@ run_sidebar() {
 }
 
 run_main_machine() {
+    local PREVIEW_WAIT=2.5
     # O mock é a janela de 1280 × 960: na padrão, o palco do diálogo encolhe.
     [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=960
     local fixture_args=() specs=() st
     [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
     # A prévia abre 3 s depois de o app subir.
-    for st in choose selected sending done failed difference many; do
+    for st in choose selected sending done failed live difference many; do
         specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-conversas' HANGAR_NATIVE_PREVIEW=main-machine-$st|4200")
     done
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
