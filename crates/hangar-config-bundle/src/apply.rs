@@ -1274,13 +1274,37 @@ pub fn put_back(context: &Context, backups: &Path, entry: &str, at: &Path, from:
     }
     Ok(())
 }
+/// A mesma skill em `~/.agents/skills`, de onde os outros agentes a leem: apagada só a do Claude, eles continuariam com ela.
+fn shared_skill(roots: &paths::Roots, item: &str, dest: &Path) -> Option<PathBuf> {
+    let shared = Path::new(&roots.home).join(".agents/skills").join(dest.file_name()?);
+    let same = |a: &Path, b: &Path| a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
+    // As duas pastas de skills podem ser uma só.
+    (item == "claude_skills" && same(dest, &shared) && !same(dest.parent()?, shared.parent()?)).then_some(shared)
+}
 fn remove_folder_entry(context: &Context, backups: &Path, item: &str, name: &str) -> Result<(), Error> {
     let dest = Path::new(&context.roots.claude).join(name);
     let own = (item == rules::ITEM && rules::is_root(name) && !dest.is_symlink())
         .then(|| std::fs::read_to_string(&dest).ok())
         .flatten()
         .and_then(|text| rules::block(&text).map(str::to_owned));
-    files::remove_entry(&dest, &context.roots, backups)?;
+    match shared_skill(&context.roots, item, &dest) {
+        // O backup guarda a pasta no lugar do link: é dela que o desfazer precisa.
+        Some(folder) if !folder.is_symlink() => {
+            let kept = files::backup_target(&dest, &context.roots, backups)?;
+            let link = kept.with_file_name(format!(".link-{}", dest.file_name().unwrap_or_default().to_string_lossy()));
+            files::move_path(&dest, &link)?;
+            if let Err(error) = files::move_path(&folder, &kept) {
+                files::move_path(&link, &dest)?;
+                return Err(error);
+            }
+        }
+        shared => {
+            if let Some(link) = shared {
+                files::remove_entry(&link, &context.roots, backups)?;
+            }
+            files::remove_entry(&dest, &context.roots, backups)?;
+        }
+    }
     // O bloco do Hangar não é da regra apagada.
     if let Some(own) = own {
         files::write_file(&dest, &Blob { data: rules::with_block("", Some(&own)).into_bytes(), mode: 0o644 })?;

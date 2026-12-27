@@ -450,6 +450,38 @@ fn erased(outcome: &Outcome) -> bool {
     matches!(outcome, Outcome::Applied { stored: None, received: None, replaced: true })
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn erasing_a_skill_also_takes_the_shared_folder_it_is_linked_to() {
+    let here = Machine::new();
+    let entry = "claude_skills/skills/x";
+    for name in ["x", "outra"] {
+        std::fs::create_dir_all(here.path(&format!(".agents/skills/{name}"))).unwrap();
+        here.write(&format!(".agents/skills/{name}/SKILL.md"), "corpo");
+    }
+    std::fs::create_dir_all(here.path(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink("../../.agents/skills/x", here.path(".claude/skills/x")).unwrap();
+    let before = hash_here(&here, entry);
+    let mut bundle = Bundle::default();
+    bundle.remove(entry);
+    let apply = here.receive(&bundle, [(entry.to_owned(), before.clone())].into()).await;
+    assert!(erased(&apply.outcomes[entry]), "{:?}", apply.outcomes);
+    let gone = |path: &str| here.path(path).symlink_metadata().is_err();
+    assert!(gone(".claude/skills/x") && gone(".agents/skills/x") && !gone(".agents/skills/outra"));
+    // Link dos dois lados para uma pasta de fora: saem os links, a pasta fica.
+    std::fs::create_dir_all(here.path("fora")).unwrap();
+    here.write("fora/SKILL.md", "corpo");
+    for link in [".claude/skills/fora", ".agents/skills/fora"] {
+        std::os::unix::fs::symlink(here.path("fora"), here.path(link)).unwrap();
+    }
+    assert!(erased(&tap(&here, None, "claude_skills/skills/fora", None).await));
+    assert!(gone(".claude/skills/fora") && gone(".agents/skills/fora") && !gone("fora/SKILL.md"));
+    // O desfazer devolve a skill inteira a partir do backup.
+    let (at, kept) = (here.path(".claude/skills/x"), apply.backups.join("files/.claude/skills/x"));
+    hangar_config_bundle::apply::put_back(&here.ctx, &here.path("volta"), entry, &at, Some(&kept)).unwrap();
+    assert_eq!((here.text(".claude/skills/x/SKILL.md").as_str(), hash_here(&here, entry)), ("corpo", before));
+}
+
 #[tokio::test]
 async fn erasing_a_setting_takes_only_what_was_asked() {
     let here = Machine::new();
