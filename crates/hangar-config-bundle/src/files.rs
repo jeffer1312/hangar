@@ -29,16 +29,20 @@ pub fn write_file(path: &Path, blob: &Blob) -> Result<(), Error> {
     hangar_core::fs::replace(file.path(), path)?;
     Ok(())
 }
-pub fn backup_target(path: &Path, roots: &Roots, backups: &Path) -> Result<PathBuf, Error> {
-    #[cfg(test)]
-    publication_race(path);
+/// Onde a cópia de `path` fica dentro de `backups`.
+pub fn backup_path(path: &Path, roots: &Roots, backups: &Path) -> std::io::Result<PathBuf> {
     let absolute = hangar_core::fs::without_verbatim(std::path::absolute(path)?);
     // Sem prefixo de disco nem raiz: com eles, o `join` sairia da pasta de backup.
     let rel = absolute
         .strip_prefix(&roots.home)
         .map(Path::to_path_buf)
         .unwrap_or_else(|_| absolute.components().filter(|part| matches!(part, Component::Normal(_))).collect());
-    let target = backups.join("files").join(rel);
+    Ok(backups.join("files").join(rel))
+}
+pub fn backup_target(path: &Path, roots: &Roots, backups: &Path) -> Result<PathBuf, Error> {
+    #[cfg(test)]
+    publication_race(path);
+    let target = backup_path(path, roots, backups)?;
     std::fs::create_dir_all(target.parent().unwrap())?;
     chmod(backups, 0o700)?;
     Ok(target)
@@ -68,14 +72,37 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 pub fn move_path(src: &Path, dst: &Path) -> Result<(), Error> {
-    match std::fs::rename(src, dst) {
+    match rename(src, dst) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            copy_tree(src, dst)?;
+            let fresh = dst.symlink_metadata().is_err();
+            if let Err(error) = copy_tree(src, dst) {
+                // A cópia pela metade ocuparia o lugar de quem ainda vai voltar para lá.
+                if fresh {
+                    let _ = hangar_core::fs::remove_tree(dst);
+                }
+                return Err(error.into());
+            }
             hangar_core::fs::remove_tree(src)?;
             Ok(())
         }
         Err(e) => Err(e.into()),
+    }
+}
+fn rename(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(all(test, unix))]
+    if OTHER_DISK.with(|disk| disk.borrow().as_ref().is_some_and(|disk| src.starts_with(disk) != dst.starts_with(disk))) {
+        return Err(std::io::ErrorKind::CrossesDevices.into());
+    }
+    std::fs::rename(src, dst)
+}
+/// Um arquivo vazio vai de uma pasta à outra: só a troca de nome diz, em todo sistema, se elas estão no mesmo disco.
+fn same_disk(from: &Path, to: &Path) -> std::io::Result<bool> {
+    let probe = tempfile::Builder::new().prefix(".hangar-config-").tempfile_in(from)?.into_temp_path();
+    match rename(&probe, &to.join("disco")) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => Ok(false),
+        Err(e) => Err(e),
     }
 }
 fn current(path: &Path) -> Result<Option<BTreeMap<String, (Vec<u8>, u32)>>, Error> {
@@ -193,24 +220,71 @@ pub fn write_entry(
         }
         Ok(())
     })();
-    if let Err(error) = outcome {
-        for (now, back) in done.into_iter().rev() {
-            if let Err(rollback) = move_path(&now, &back) {
-                return Err(Error::new(
-                    "config_sync_rollback_failed",
-                    format!("{error}; restauração falhou: {rollback}"),
-                    json!({}),
-                ));
-            }
-        }
-        return Err(error);
+    match outcome {
+        Ok(()) => Ok((true, link)),
+        Err(error) => Err(rolled_back(done, error)),
     }
-    Ok((true, link))
+}
+const ROLLBACK_FAILED: &str = "config_sync_rollback_failed";
+
+/// A gravação parou no meio: o que já saiu do lugar volta, do último movimento ao primeiro.
+fn rolled_back(done: Vec<(PathBuf, PathBuf)>, error: Error) -> Error {
+    for (now, back) in done.into_iter().rev() {
+        if let Err(rollback) = move_path(&now, &back) {
+            return Error::new(
+                ROLLBACK_FAILED,
+                format!("{error}; restauração falhou: {rollback}"),
+                json!({}),
+            );
+        }
+    }
+    error
 }
 
 /// Tira a entrada do lugar e a guarda no backup.
 pub fn remove_entry(dest: &Path, roots: &Roots, backups: &Path) -> Result<(), Error> {
     move_path(dest, &backup_target(dest, roots, backups)?)
+}
+
+/// Devolve ao lugar o que a gravação tinha posto no backup, inteiro. O que está lá agora vai para `backups`, menos as pastas
+/// que a cópia de antes deixou para trás ao sair (`.git`, dependências).
+pub fn put_back(at: &Path, from: &Path, roots: &Roots, backups: &Path) -> Result<(), Error> {
+    let folder = |path: &Path| path.is_dir() && !path.is_symlink();
+    let (Some(parent), Some(stored)) = (at.parent(), from.parent()) else { return Err(Error::invalid("entrada sem pasta")) };
+    std::fs::create_dir_all(parent)?;
+    let staging = tempfile::Builder::new().prefix(".hangar-config-").tempdir_in(parent)?;
+    let ready = staging.path().join("volta");
+    let same = same_disk(stored, staging.path())?;
+    let mut done = Vec::new();
+    let mut move_one = |now: PathBuf, to: PathBuf| -> Result<(), Error> {
+        move_path(&now, &to)?;
+        done.push((to, now));
+        Ok(())
+    };
+    let outcome = (|| -> Result<(), Error> {
+        if folder(at) && folder(from) {
+            for name in HEAVY_DIRS {
+                let (now, back) = (at.join(name), from.join(name));
+                if now.symlink_metadata().is_ok() && back.symlink_metadata().is_err() {
+                    move_one(now, back)?;
+                }
+            }
+        }
+        // Noutro disco, a cópia fica pronta ao lado de `at` antes de o que está lá sair. As pastas de cima já estão no
+        // backup: numa queda, a retomada as acha ali.
+        if !same { copy_tree(from, &ready)?; }
+        if at.symlink_metadata().is_ok() {
+            move_one(at.to_owned(), backup_target(at, roots, backups)?)?;
+        }
+        move_path(if same { from } else { &ready }, at)
+    })();
+    let Err(error) = outcome else { return Ok(()) };
+    let error = rolled_back(done, error);
+    // O que não voltou ao lugar pode estar só ali.
+    if error.code == ROLLBACK_FAILED {
+        let _ = staging.keep();
+    }
+    Err(error)
 }
 
 fn optional_read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
@@ -354,6 +428,23 @@ fn publication_race(target: &Path) {
 #[cfg(test)]
 thread_local! {
     static PUBLICATION_RACE: std::cell::RefCell<Option<(PathBuf, Box<dyn FnOnce()>)>> = const {std::cell::RefCell::new(None)};
+}
+#[cfg(all(test, unix))]
+thread_local! {
+    static OTHER_DISK: std::cell::RefCell<Option<PathBuf>> = const {std::cell::RefCell::new(None)};
+}
+/// Durante `action`, a pasta `disk` está noutro disco.
+#[cfg(all(test, unix))]
+pub(super) fn with_other_disk<R>(disk: &Path, action: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OTHER_DISK.with(|disk| disk.borrow_mut().take());
+        }
+    }
+    OTHER_DISK.with(|other| *other.borrow_mut() = Some(disk.to_owned()));
+    let _reset = Reset;
+    action()
 }
 #[cfg(test)]
 pub(super) fn with_publication_race<R>(

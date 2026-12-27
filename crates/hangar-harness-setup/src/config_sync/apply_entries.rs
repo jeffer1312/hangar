@@ -196,7 +196,8 @@ fn service(apply: &mut Apply, runtime: &RuntimeConfig, service: &'static Service
         let result = runtime.apply_with(|current| {
             let here = of(current, keys);
             before = here.hash();
-            outcome = if here == Portable::Stays {
+            // Desfazer devolve o serviço ao lado do que é só daqui.
+            outcome = if here == Portable::Stays && !this.bundle.restoring {
                 Some(Outcome::Stale)
             } else {
                 this.verdict(&entry, &[before.as_deref()])

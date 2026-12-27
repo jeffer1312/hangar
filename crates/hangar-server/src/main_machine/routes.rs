@@ -4,6 +4,7 @@ use std::{
     io,
     net::SocketAddr,
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -14,15 +15,17 @@ use axum::{
     response::Response,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hangar_main_machine::{Choice, Entry, Role, choose, is_automatic, receive_choice, update_state};
+use hangar_main_machine::{Choice, Entry, Role, choose, is_automatic, receive_choice, update_state, valid_batch};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{
     Standing, blocking,
     cycle::FRAGILE,
-    differences::{self, JOB_UNKNOWN, Keep, Order, Wanted},
-    now_ms, publish, settle_choice, snapshot, unavailable, view,
+    differences::{self, JOB_UNKNOWN, Keep, Order, Seen as SeenVersions, Wanted},
+    now_ms, publish, settle_choice, snapshot, unavailable,
+    undo::{self, UNDONE},
+    view,
 };
 use crate::{
     config_sync::{
@@ -45,6 +48,11 @@ pub(super) const COPY_ORDER: &str = "/api/main-machine/heavy/copy";
 const SYNC: &str = "/api/main-machine/differences/sync";
 const COPY: &str = "/api/main-machine/differences/copy";
 const IGNORE: &str = "/api/main-machine/differences/ignore";
+const UNDO: &str = "/api/main-machine/undo";
+/// Quanto a resposta de `entries` espera a liberação do que acabou de ser gravado; menos que o prazo de quem pergunta.
+const SETTLING: Duration = Duration::from_secs(5);
+/// Uma máquina mostra poucas formas da mesma versão.
+const MAX_SEEN: usize = 16;
 
 pub(super) const NOT_MAIN: &str = "main_machine_not_main";
 pub(super) const APART: &str = "main_machine_apart";
@@ -97,17 +105,36 @@ struct SeenConflict {
 #[derive(Deserialize)]
 struct Tapped {
     entries: Vec<TappedEntry>,
+    /// A confirmação de que tudo isto saiu: é por ela que se desfaz.
+    #[serde(default)]
+    batch: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct TappedEntry {
     entry: Entry,
     keep: Keep,
+    /// Só para quem não tem, como em `differences/copy`.
+    #[serde(default)]
+    missing: bool,
+    /// A `version` que a diferença mostrou nesta máquina; ausente quando ela não tinha a entrada.
+    #[serde(default)]
+    version: Option<String>,
+    /// A `main_version` que ela mostrou; ausente quando a principal não tinha a entrada.
+    #[serde(default)]
+    main_version: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Ignored {
     entries: Vec<Entry>,
+    #[serde(default)]
+    batch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Undo {
+    batch: String,
 }
 
 #[derive(Deserialize)]
@@ -154,26 +181,45 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
         COPY_ORDER => heavy(st, request, true).await,
         HEAVY => job(st, query.as_deref()).await,
         SYNC | COPY => {
-            let missing = path == COPY;
+            let copy = path == COPY;
             let tapped: Tapped = body(request).await?;
-            if missing && tapped.entries.iter().any(|tapped| tapped.keep == Keep::Delete) {
+            if tapped.entries.iter().any(|tapped| (copy || tapped.missing) && tapped.keep == Keep::Delete) {
                 return Err(invalid());
             }
             if tapped.entries.is_empty() || !tapped.entries.iter().all(|tapped| snapshot::travels(&tapped.entry)) {
                 return Err(invalid());
             }
+            named(tapped.batch.as_deref())?;
             let standing = taking_part(st).await?;
-            let wanted: BTreeMap<Entry, Wanted> =
-                tapped.entries.into_iter().map(|TappedEntry { entry, keep }| (entry, Wanted { keep, missing })).collect();
-            Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted)})))
+            // A principal não mostra diferenças, e o app sem lote não diz a versão: neles, a falta dela não diz nada.
+            let told = !copy && tapped.batch.is_some() && standing.role != Role::Main;
+            let shown = |version: Option<String>| (told || version.is_some()).then_some(version);
+            let wanted = tapped.entries.into_iter().map(|TappedEntry { entry, keep, missing, version, main_version }| {
+                let seen = SeenVersions { here: shown(version), main: shown(main_version) };
+                (entry, (Wanted { keep, missing: copy || missing }, seen))
+            });
+            let wanted: BTreeMap<Entry, (Wanted, SeenVersions)> = wanted.collect();
+            Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted, tapped.batch)})))
         }
         IGNORE => {
             let ignored: Ignored = body(request).await?;
+            named(ignored.batch.as_deref())?;
             taking_part(st).await?;
-            shown(blocking(st, move |st| {
-                differences::ignore(st, &ignored.entries)?;
-                view(st)
-            }).await)
+            let kept = blocking(st, move |st| differences::ignore(st, &ignored.entries, ignored.batch.as_deref()));
+            if !kept.await.map_err(|error| unreadable(&error))? {
+                return Err(failure(StatusCode::CONFLICT, UNDONE, "essa confirmação já foi desfeita", None));
+            }
+            shown(blocking(st, view).await)
+        }
+        UNDO => {
+            let undo: Undo = body(request).await?;
+            named(Some(&undo.batch))?;
+            commanding(st, "").await?;
+            let started = blocking(st, move |st| undo::start(st, &undo.batch));
+            if !started.await.map_err(|error| unreadable(&error))? {
+                return Err(failure(StatusCode::NOT_FOUND, undo::UNKNOWN, "esta máquina não guarda mais essa confirmação", None));
+            }
+            shown(blocking(st, view).await)
         }
         WAKE => {
             st.main_machine.wake();
@@ -227,6 +273,10 @@ async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     serde_json::from_slice(&raw).map_err(|_| invalid())
 }
 
+fn named(batch: Option<&str>) -> Result<(), Response> {
+    if batch.is_none_or(valid_batch) { Ok(()) } else { Err(invalid()) }
+}
+
 /// O papel desta máquina, se ela é a principal ou segue uma.
 async fn taking_part(st: &Arc<AppState>) -> Result<Standing, Response> {
     let refused = |code, message, choice| Err(failure(StatusCode::CONFLICT, code, message, choice));
@@ -260,10 +310,19 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     let asked = |key| crate::auth::query_param(query, key).unwrap_or_default();
     let (machine, revision) = (asked("machine"), asked("revision"));
     let choice = commanding(st, &machine).await?;
+    let busy = || failure(StatusCode::CONFLICT, BUSY, "a principal está terminando uma mudança", Some(&choice));
+    let settled = tokio::time::timeout(SETTLING, st.main_machine.settling.lock()).await.map_err(|_| busy())?;
     let published = blocking(st, publish).await.map_err(|error| unreadable(&error))?;
+    drop(settled);
+    let mut published = published.ok_or_else(busy)?;
+    // Sem saber desfazer, ela apagaria ou trocaria algo que depois não teria volta. No que vai sozinho, a cópia só para quem
+    // não tem segue: sem ela, a versão de lá, mudada nos dois lados, daria lugar à da principal.
+    if asked("undo") != "1" {
+        published.released.retain(|entry, release| release.batch.is_none() || (release.missing && is_automatic(entry)));
+    }
     let reply = if published.revision == revision {
         // O `PeerClient` trata 304 como recusa.
-        json!({"same": true, "choice": choice})
+        json!({"same": true, "undo": true, "undone": published.undone, "choice": choice})
     } else {
         json!({
             "store_id": published.store_id,
@@ -272,6 +331,9 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
             "version": st.main_machine.version,
             "snapshot": published.snapshot,
             "released": published.released,
+            "undo": true,
+            "undone": published.undone,
+            "asked": published.asked,
             "choice": choice,
         })
     };
@@ -305,7 +367,8 @@ async fn heavy(st: &Arc<AppState>, request: Request, missing: bool) -> Result<Re
     let choice = commanding(st, &order.machine).await?;
     let item = order.entry.split_once('/').map_or("", |(item, _)| item);
     let only_it = |bundle: &Bundle| bundle.removed.is_empty() && bundle.items.keys().all(|key| key == item);
-    let named = (1..=32).contains(&order.id.len()) && order.id.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    // O id do pedido segue a mesma regra do nome de um lote.
+    let named = valid_batch(&order.id) && order.batch.as_deref().is_none_or(valid_batch) && order.seen.len() <= MAX_SEEN;
     let whole = bundle.is_some() == (order.keep == Keep::Here) && bundle.as_ref().is_none_or(only_it);
     if !named || !whole || missing && order.keep == Keep::Delete || !snapshot::travels(&order.entry) {
         return Err(invalid());

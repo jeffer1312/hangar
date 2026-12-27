@@ -192,7 +192,7 @@ impl Hangar {
         // Algo difere entre as máquinas: o ponto fica na engrenagem, e o clique leva direto a Máquinas.
         let differing = self.machines_differ();
         let gear_page = if differing { settings::Page::Servers } else { settings::Page::Appearance };
-        let gear_label = if differing { format!("{}. {}", tr("settings"), crate::api::main_machine::equal_text(false)) } else { tr("settings") };
+        let gear_label = if differing { format!("{}. {}", tr("settings"), crate::api::main_machine::pending_text()) } else { tr("settings") };
         let gear = Button::new("topbar-settings").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
             .icon(chrome::small_icon(IconName::Settings, 16., theme::muted())).size(px(28.)).rounded(px(6.)).selected(settings_open)

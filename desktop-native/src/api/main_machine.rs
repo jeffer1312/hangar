@@ -52,7 +52,7 @@ pub(crate) enum Keep { Here, Main, Delete }
 pub(crate) enum SyncState { Sending, Done, Failed }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct FailureRow { entry: String, #[serde(default)] name: Option<String>, code: String }
+struct FailureRow { entry: String, #[serde(default)] name: Option<String>, code: String, #[serde(default)] detail: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: i64, #[serde(default)] backup: String,
     /// `both`, `first`, `release` ou `delete`; o servidor antigo não diz.
@@ -60,9 +60,21 @@ struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, kind: Kind, #[serde(default)] can_delete: bool,
     /// Igual em duas máquinas: o mesmo conteúdo. `None`: não existe nela, ou o servidor não disse.
-    #[serde(default)] version: Option<String> }
+    #[serde(default)] version: Option<String>,
+    /// A da principal nesta comparação; `None`: ela não tem.
+    #[serde(default)] main_version: Option<String>,
+    /// O que ela faz; ausente quando a máquina não sabe dizer.
+    #[serde(default)] about: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct SyncRow { #[serde(default)] id: String, entry: String, state: SyncState, #[serde(default)] code: Option<String>, #[serde(default)] detail: Option<String> }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BatchState { Applied, Undoing, Undone, Partial }
+
+/// O que esta máquina fez numa confirmação da pessoa.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct BatchRow { id: String, at: i64, state: BatchState, #[serde(default, deserialize_with = "rows")] failures: Vec<FailureRow> }
 
 /// O corpo de `GET /api/main-machine`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -85,7 +97,18 @@ pub(crate) struct View {
     differences: Vec<DifferenceRow>,
     #[serde(default, deserialize_with = "rows")]
     syncs: Vec<SyncRow>,
+    /// Já comparou desde que o servidor subiu: antes disso, lista vazia não prova nada. O servidor antigo não diz.
+    #[serde(default = "yes")]
+    compared: bool,
+    /// O servidor antigo não diz: não sabe desfazer.
+    #[serde(default)]
+    can_undo: bool,
+    /// Do mais novo ao mais velho.
+    #[serde(default, deserialize_with = "rows")]
+    batches: Vec<BatchRow>,
 }
+
+fn yes() -> bool { true }
 
 /// As linhas que esta versão entende: a de um servidor mais novo não derruba a leitura.
 fn rows<'de, D: Deserializer<'de>, T: DeserializeOwned>(input: D) -> Result<Vec<T>, D::Error> {
@@ -121,6 +144,8 @@ fn code_key(code: &str) -> Option<&'static str> {
             | "config_sync_invalid_bundle" | "config_sync_runtime_failed" | "config_sync_account_failed" | "config_sync_unavailable"
             | "config_sync_after_failed" => "main_machine_err_failed",
         "main_machine_no_difference" => "main_machine_err_same",
+        "main_machine_batch_undone" => "main_machine_decide_already_undone",
+        "main_machine_undo_expired" => "main_machine_decide_undo_expired",
         "main_machine_older_version" | "config_sync_version" | "config_sync_pref_unknown" | "config_sync_unknown_item"
             | "config_sync_entry_unsupported" | "config_sync_hangar_outdated" => "main_machine_err_older",
         "config_sync_unreadable" | "config_sync_invalid_json" | "config_sync_invalid_toml" => "main_machine_err_unreadable",
@@ -145,6 +170,10 @@ fn text(key: &str) -> String { tr_shared(key, &[]) }
 
 /// O que houve e o que fazer. Código que o app não conhece leva a frase geral, nunca o código cru.
 fn code_text(code: &str) -> String { text(code_key(code).unwrap_or("main_machine_err_failed")) }
+
+fn undo_text(code: &str) -> String {
+    if code == "config_sync_item_changed" { text("main_machine_decide_undo_changed") } else { tap_text(code) }
+}
 
 /// `code_text` para o que a pessoa mandou enviar: o servidor não repete o toque, e a frase não pode prometer isso.
 fn tap_text(code: &str) -> String {
@@ -519,7 +548,7 @@ fn receiving(view: &View, choice: &Choice, failure: Option<&MachineFailure>) -> 
     }
     if view.steps.has(StepState::Sending) { return (MachineState::Sending, String::new()); }
     if view.steps.has(StepState::Failed) { return (MachineState::Failed, code_text(view.failures.first().map_or("", |row| row.code.as_str()))); }
-    (if view.steps.has(StepState::Waiting) { MachineState::Waiting } else { MachineState::Done }, String::new())
+    (if view.steps.has(StepState::Waiting) || !view.compared { MachineState::Waiting } else { MachineState::Done }, String::new())
 }
 
 fn machine_progress(machine: Machine, choice: &Choice, failed: &[MachineFailure]) -> MachineProgress {
@@ -684,25 +713,21 @@ pub(crate) fn done_text(progress: &Progress) -> String {
     }
 }
 
-pub(crate) fn equal_text(equal: bool) -> String { text(if equal { "main_machine_all_equal" } else { "main_machine_unequal" }) }
+/// O aviso de quem ainda tem o que decidir.
+pub(crate) fn pending_text() -> String { text("main_machine_decide_pending") }
 
 // ---- Diferenças ----
 
-/// Um botão da diferença: a quem mandar o pedido e o que fica valendo em todas.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DifferenceOption {
-    pub keep: Keep,
+pub(crate) struct MachineDifference {
     pub server: String,
-    pub text: String,
-    /// Só copia para quem não tem: outra versão, mesmo a de uma máquina desligada, fica como está.
-    pub missing: bool,
+    pub name: String,
+    pub kind: Kind,
+    pub can_delete: bool,
+    pub version: Option<String>,
+    /// A da principal quando esta máquina comparou.
+    main_version: Option<String>,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MachineDifference { pub server: String, pub name: String, pub kind: Kind }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChangeKind { New, Changed, Gone }
 
 /// O envio de uma entrada, visto em todas as máquinas.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -714,31 +739,17 @@ pub(crate) struct Difference {
     /// O item da configuração (`claude_skills`, …): agrupa a lista.
     pub item: String,
     pub name: String,
-    pub kind: ChangeKind,
-    pub title: String,
-    pub detail: String,
+    pub about: Option<String>,
     pub machines: Vec<MachineDifference>,
-    /// Mais de uma: a pessoa escolhe. Apagar em todas vem por último, e as telas pedem confirmação.
-    pub options: Vec<DifferenceOption>,
     pub sync: Option<Sync>,
 }
 
-impl Difference {
-    /// Só tem um caminho além de apagar, o primeiro da lista. O apagado numa máquina sempre espera a escolha.
-    pub(crate) fn simple(&self) -> bool {
-        self.options.iter().filter(|option| option.keep != Keep::Delete).count() == 1 && (self.kind != ChangeKind::Gone || self.options.len() == 1)
-    }
-
-    /// Só falta em alguma: vai em "Deixar todas iguais" pela primeira opção. As outras esperam a pessoa escolher.
-    pub(crate) fn missing(&self) -> bool { self.options.first().is_some_and(|option| option.missing) }
-}
-
 /// Os tipos de ajuste, na ordem da tela.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Group { Keys, Skills, Plugins, Agents, Other }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Group { Skills, Plugins, Agents, Keys, Other }
 
 impl Group {
-    pub(crate) const ALL: [Self; 5] = [Self::Keys, Self::Skills, Self::Plugins, Self::Agents, Self::Other];
+    pub(crate) const ALL: [Self; 5] = [Self::Skills, Self::Plugins, Self::Agents, Self::Keys, Self::Other];
 
     pub(crate) fn of(item: &str) -> Self {
         match item {
@@ -748,45 +759,6 @@ impl Group {
             "claude_agents" => Self::Agents,
             _ => Self::Other,
         }
-    }
-
-    pub(crate) fn text(self) -> String {
-        text(match self {
-            Self::Keys => "main_machine_group_keys",
-            Self::Skills => "main_machine_group_skills",
-            Self::Plugins => "main_machine_group_plugins",
-            Self::Agents => "main_machine_group_agents",
-            Self::Other => "main_machine_group_other",
-        })
-    }
-}
-
-/// As máquinas que têm o que falta em outras; `main` é o nome da principal.
-pub(crate) fn missing_sources(differences: &[&Difference], main: &str) -> String {
-    let mut names = std::collections::BTreeSet::new();
-    for difference in differences {
-        if difference.options.first().is_some_and(|option| option.keep == Keep::Main) { names.insert(main); continue; }
-        names.extend(difference.machines.iter().filter(|machine| machine.kind == Kind::OnlyHere).map(|machine| machine.name.as_str()));
-    }
-    and_list(&names.into_iter().collect::<Vec<_>>())
-}
-
-fn new_key(item: &str) -> &'static str {
-    match item {
-        "claude_instructions" => "main_machine_new_claude_instructions",
-        "claude_skills" => "main_machine_new_claude_skills",
-        "claude_agents" => "main_machine_new_claude_agents",
-        "claude_hooks" => "main_machine_new_claude_hooks",
-        "claude_plugins" => "main_machine_new_claude_plugins",
-        "claude_mcp" => "main_machine_new_claude_mcp",
-        "claude_env" => "main_machine_new_claude_env",
-        "claude_settings" => "main_machine_new_claude_settings",
-        "codex" => "main_machine_new_codex",
-        "engines" => "main_machine_new_engines",
-        "api_keys" => "main_machine_new_api_keys",
-        "hangar_prefs" => "main_machine_new_hangar_prefs",
-        "hangar_settings" => "main_machine_new_hangar_settings",
-        _ => "main_machine_new_other",
     }
 }
 
@@ -800,6 +772,13 @@ pub(crate) fn failed_syncs(reads: &Reads, entry: &str) -> Vec<String> {
 
 fn failed_in<'a>(view: &'a View, entry: &'a str) -> impl Iterator<Item = &'a str> {
     view.syncs.iter().filter(move |row| row.entry == entry && row.state == SyncState::Failed && !row.id.is_empty()).map(|row| row.id.as_str())
+}
+
+/// O que o programa respondeu, para embaixo do motivo.
+fn failure_detail(code: &str, detail: Option<&str>) -> String {
+    // No script diferente, o `detail` é o caminho dele, e não a resposta de um programa.
+    let key = if code == "config_sync_script_differs" { "main_machine_failure_script" } else { "main_machine_failure_detail" };
+    detail.filter(|detail| !detail.is_empty()).map(|detail| tr_shared(key, &[("detail", detail)])).unwrap_or_default()
 }
 
 fn sync_in(machines: &[Machine], entry: &str, old: &[String]) -> Option<Sync> {
@@ -816,9 +795,7 @@ fn sync_in(machines: &[Machine], entry: &str, old: &[String]) -> Option<Sync> {
             let sync = sync.get_or_insert_with(|| Sync { state: SyncState::Done, failures: Vec::new() });
             if row.state == SyncState::Failed {
                 let code = row.code.as_deref().unwrap_or_default();
-                // No script diferente, o `detail` é o caminho dele, e não a resposta de um programa.
-                let key = if code == "config_sync_script_differs" { "main_machine_failure_script" } else { "main_machine_failure_detail" };
-                let detail = row.detail.as_deref().filter(|detail| !detail.is_empty()).map(|detail| tr_shared(key, &[("detail", detail)])).unwrap_or_default();
+                let detail = failure_detail(code, row.detail.as_deref());
                 sync.failures.push(MachineFailure { detail, ..MachineFailure::new(machine.entry, tap_text(code)) });
             }
             sync.state = match (sync.state, row.state) {
@@ -831,85 +808,479 @@ fn sync_in(machines: &[Machine], entry: &str, old: &[String]) -> Option<Sync> {
     sync
 }
 
-struct Found<'a> { entry: &'a ServerEntry, kind: Kind, can_delete: bool, version: Option<&'a str> }
-
-/// Quem tem o mesmo conteúdo é uma versão só; sem `version`, cada máquina é a sua.
-fn versions_of<'a>(holders: &[&Found<'a>]) -> Vec<(Option<&'a str>, Vec<&'a ServerEntry>)> {
-    let mut versions: Vec<(Option<&str>, Vec<&ServerEntry>)> = Vec::new();
-    for one in holders {
-        match versions.iter().position(|(version, _)| version.is_some() && *version == one.version) {
-            Some(at) => versions[at].1.push(one.entry),
-            None => versions.push((one.version, vec![one.entry])),
-        }
-    }
-    versions
-}
-
-fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Option<Sync>) -> Difference {
-    let of = |kinds: &[Kind]| found.iter().filter(|one| kinds.contains(&one.kind)).collect::<Vec<_>>();
-    let has = |kind: Kind| found.iter().any(|one| one.kind == kind);
-    let kind = if has(Kind::GoneHere) || has(Kind::GoneMain) { ChangeKind::Gone }
-        else if has(Kind::Changed) || (has(Kind::OnlyHere) && has(Kind::OnlyMain)) { ChangeKind::Changed } else { ChangeKind::New };
-    let in_main = of(&[Kind::OnlyMain, Kind::Changed, Kind::GoneHere]).first().map(|one| one.entry);
-    let holders = of(&[Kind::OnlyHere, Kind::Changed, Kind::GoneMain]);
-    // Apagada numa, o que resta para manter é a da principal, se ela ainda a tem.
-    let versions = if kind == ChangeKind::Gone && in_main.is_some() { Vec::new() } else { versions_of(&holders) };
-    let single = versions.len() + usize::from(in_main.is_some()) == 1;
-    let label = |keep: Keep, machine: &str| match (kind, keep, single) {
-        (ChangeKind::Gone, Keep::Main, _) => text("main_machine_bring_back"),
-        (_, _, false) => tr_shared("main_machine_version_of", &[("machine", machine)]),
-        (ChangeKind::Gone, ..) => text("main_machine_keep"),
-        _ => text("main_machine_sync"),
-    };
-    let missing = kind == ChangeKind::New && single;
-    let option = |keep: Keep, entry: &ServerEntry, text: String| DifferenceOption { keep, server: entry.id.clone(), text, missing: missing && keep != Keep::Delete };
-    let mut options = Vec::new();
-    if let Some(entry) = in_main { options.push(option(Keep::Main, entry, label(Keep::Main, main))); }
-    options.extend(versions.iter().map(|(_, same)| {
-        let machines: Vec<&str> = same.iter().map(|entry| entry.label.as_str()).collect();
-        option(Keep::Here, same[0], label(Keep::Here, &and_list(&machines)))
-    }));
-    // Existe num lado e falta no outro: a que só mudou não se apaga por aqui.
-    if let Some(one) = found.iter().find(|one| one.can_delete && one.kind != Kind::Changed) {
-        options.push(option(Keep::Delete, one.entry, text("main_machine_delete_all")));
-    }
-
-    let place = if kind == ChangeKind::Gone {
-        let mut gone: Vec<&str> = of(&[Kind::GoneHere]).into_iter().map(|one| one.entry.label.as_str()).collect();
-        if has(Kind::GoneMain) { gone.push(main); }
-        and_list(&gone)
-    } else if in_main.is_some() { main.to_owned() } else { and_list(&holders.iter().map(|one| one.entry.label.as_str()).collect::<Vec<_>>()) };
-    let name = entry_name(id, given);
-    let item = item_of(id);
-    let (title, detail) = match kind {
-        ChangeKind::Gone => (tr_shared("main_machine_gone_title", &[("machine", place.as_str())]), text("main_machine_gone_detail")),
-        ChangeKind::Changed => (tr_shared("main_machine_changed_title", &[("name", name.as_str())]), text("main_machine_changed_detail")),
-        ChangeKind::New => (tr_shared(new_key(item), &[("machine", place.as_str())]), tr_shared("main_machine_only_in", &[("machine", place.as_str())])),
-    };
-    let machines = found.iter().map(|one| MachineDifference { server: one.entry.id.clone(), name: one.entry.label.clone(), kind: one.kind }).collect();
-    Difference { entry: id.to_owned(), item: item.to_owned(), name, kind, title, detail, machines, options, sync }
-}
-
 /// Uma linha por entrada, juntando as máquinas que a veem diferente da principal.
 pub(crate) fn differences(servers: &[ServerEntry], reads: &Reads) -> Vec<Difference> {
-    let Some(choice) = current_choice(servers, reads, None) else { return Vec::new() };
+    if current_choice(servers, reads, None).is_none() { return Vec::new(); }
     let machines = machines_of(servers, reads);
-    // Fora da lista do app, o identificador dela.
-    let main = machines.iter().find(|machine| machine.id == choice.main).map_or(choice.main.as_str(), |machine| machine.entry.label.as_str());
-    let mut entries: BTreeMap<&str, (Option<&str>, Vec<Found>)> = BTreeMap::new();
+    let mut entries: BTreeMap<&str, (Option<&str>, Option<&str>, Vec<MachineDifference>)> = BTreeMap::new();
     for machine in &machines {
         for row in machine.view.into_iter().flat_map(|view| &view.differences) {
-            let (name, found) = entries.entry(row.entry.as_str()).or_default();
+            let (name, about, found) = entries.entry(row.entry.as_str()).or_default();
             *name = name.or(row.name.as_deref());
-            found.push(Found { entry: machine.entry, kind: row.kind, can_delete: row.can_delete, version: row.version.as_deref() });
+            *about = about.or(row.about.as_deref().filter(|about| !about.is_empty()));
+            found.push(MachineDifference { server: machine.entry.id.clone(), name: machine.entry.label.clone(), kind: row.kind, can_delete: row.can_delete,
+                version: row.version.clone(), main_version: row.main_version.clone() });
         }
     }
-    entries.into_iter().map(|(entry, (name, found))| merged(entry, name, &found, main, sync_in(&machines, entry, &[]))).collect()
+    entries.into_iter().map(|(entry, (name, about, machines_with))| Difference {
+        entry: entry.to_owned(), item: item_of(entry).to_owned(), name: entry_name(entry, name), about: about.map(str::to_owned), machines: machines_with,
+        sync: sync_in(&machines, entry, &[]),
+    }).collect()
 }
 
-/// "Skills só vão para as outras quando você manda."
-pub(crate) fn manual_text(item: &str) -> String {
-    text(if item == "claude_skills" { "main_machine_manual_skills" } else { "main_machine_manual_other" })
+// ---- Decidir ----
+
+/// Um cartão da tela: o que falta na principal, por tipo; o que só ela tem; o que existe em mais de uma e não é igual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CardKind { Missing(Group), FromMain, Different }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Leave,
+    Bring,
+    Delete,
+    Send,
+    Main,
+    /// `None`, só no cartão: a única outra versão de cada item.
+    There(Option<String>),
+}
+
+/// Uma versão que não é a da principal, e quem a tem. O pedido vai ao primeiro servidor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Version { pub servers: Vec<String>, pub names: Vec<String> }
+
+impl Version {
+    fn choice(&self) -> Decision { Decision::There(self.servers.first().cloned()) }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecisionItem {
+    pub entry: String,
+    pub item: String,
+    pub name: String,
+    pub about: Option<String>,
+    pub versions: Vec<Version>,
+    pub options: Vec<Decision>,
+    pub initial: Decision,
+    /// O que não foi no último envio.
+    pub failed: Vec<MachineFailure>,
+    /// A quem pedir a versão da principal e o apagar, e todas as que veem a diferença.
+    main_at: Option<String>,
+    delete_at: Option<String>,
+    seen: Vec<MachineDifference>,
+}
+
+impl DecisionItem {
+    /// As máquinas que têm o que a principal não tem, ou tem diferente.
+    pub(crate) fn holders(&self) -> Vec<&str> { self.versions.iter().flat_map(|version| version.names.iter().map(String::as_str)).collect() }
+
+    /// As máquinas que o pedido muda. A cópia só vai a quem não tem: a versão própria de outra fica como está.
+    pub(crate) fn changed_by(&self, path: TaskPath) -> Vec<String> {
+        self.seen.iter().filter(|one| path != TaskPath::Copy || one.kind != Kind::Changed).map(|one| one.server.clone()).collect()
+    }
+
+    /// A escolha tocada, como ela se chama agora: quem tem a mesma versão pode ter mudado de ordem. A que deixou de existir não faz nada.
+    fn settled(&self, wanted: &Decision) -> Decision {
+        let now = match wanted {
+            Decision::There(Some(server)) => self.versions.iter().find(|version| version.servers.contains(server)).map(Version::choice),
+            other => Some(other.clone()),
+        };
+        now.filter(|now| self.options.contains(now)).unwrap_or(Decision::Leave)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecisionCard {
+    pub kind: CardKind,
+    /// Onde está, em ordem de nome; a principal vem primeiro.
+    pub machines: Vec<String>,
+    pub options: Vec<Decision>,
+    pub initial: Decision,
+    pub items: Vec<DecisionItem>,
+}
+
+/// O que a pessoa marcou. O resto vale como vem marcado.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Choices { pub cards: HashMap<CardKind, Decision>, pub items: HashMap<String, Decision> }
+
+/// Quem tem o mesmo conteúdo é uma versão só; sem `version`, cada máquina é a sua.
+fn versions_of(holders: &[&MachineDifference]) -> Vec<Version> {
+    let mut versions: Vec<(Option<&str>, Version)> = Vec::new();
+    for one in holders {
+        let hash = one.version.as_deref();
+        match versions.iter_mut().find(|(known, _)| hash.is_some() && *known == hash) {
+            Some((_, version)) => { version.servers.push(one.server.clone()); version.names.push(one.name.clone()); }
+            None => versions.push((hash, Version { servers: vec![one.server.clone()], names: vec![one.name.clone()] })),
+        }
+    }
+    versions.into_iter().map(|(_, version)| version).collect()
+}
+
+fn decision_item(difference: &Difference) -> (CardKind, DecisionItem) {
+    let of = |kinds: &[Kind]| difference.machines.iter().filter(|one| kinds.contains(&one.kind)).collect::<Vec<_>>();
+    let first = |kinds: &[Kind]| of(kinds).first().map(|one| one.server.clone());
+    let in_main = !of(&[Kind::OnlyMain, Kind::Changed, Kind::GoneHere]).is_empty();
+    let gone = !of(&[Kind::GoneHere]).is_empty();
+    let versions = versions_of(&of(&[Kind::OnlyHere, Kind::Changed, Kind::GoneMain]));
+    let there = || versions.iter().map(Version::choice);
+    let deletable = difference.machines.iter().find(|one| one.can_delete && one.kind != Kind::Changed).map(|one| one.server.clone());
+    let (kind, options, initial) = if in_main && (gone || versions.is_empty()) {
+        // Alguém apagou o que a principal ainda tem: mandar de volta é escolha da pessoa.
+        (CardKind::FromMain, vec![Decision::Send, Decision::Leave], if gone { Decision::Leave } else { Decision::Send })
+    } else if in_main {
+        (CardKind::Different, [Decision::Main].into_iter().chain(there()).chain([Decision::Leave]).collect(), Decision::Main)
+    } else if versions.len() > 1 {
+        (CardKind::Different, there().chain([Decision::Leave]).collect(), Decision::Leave)
+    } else {
+        let options = [Decision::Leave, Decision::Bring].into_iter().chain(deletable.is_some().then_some(Decision::Delete)).collect();
+        (CardKind::Missing(Group::of(&difference.item)), options, Decision::Leave)
+    };
+    // Copiar só vale onde ela falta: a máquina com outra versão recusaria.
+    let main_at = if kind == CardKind::FromMain { first(&[Kind::OnlyMain, Kind::GoneHere]) } else { first(&[Kind::OnlyMain, Kind::Changed]) };
+    (kind, DecisionItem {
+        entry: difference.entry.clone(), item: difference.item.clone(), name: difference.name.clone(), about: difference.about.clone(), options, initial,
+        failed: difference.sync.as_ref().filter(|sync| sync.state == SyncState::Failed).map(|sync| sync.failures.clone()).unwrap_or_default(),
+        main_at, delete_at: deletable, seen: difference.machines.clone(), versions,
+    })
+}
+
+/// Os cartões na ordem da tela; `main` é o nome da principal.
+pub(crate) fn decision_cards(differences: &[Difference], main: &str) -> Vec<DecisionCard> {
+    let mut sorted: Vec<(CardKind, DecisionItem)> = differences.iter().map(decision_item).collect();
+    let kinds = Group::ALL.map(CardKind::Missing).into_iter().chain([CardKind::FromMain, CardKind::Different]);
+    kinds.filter_map(|kind| {
+        let (items, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut sorted).into_iter().partition(|(card, _)| *card == kind);
+        sorted = rest;
+        let items: Vec<DecisionItem> = items.into_iter().map(|(_, item)| item).collect();
+        if items.is_empty() { return None; }
+        let any = |decision: Decision| items.iter().any(|item| item.options.contains(&decision)).then_some(decision);
+        let options: Vec<Decision> = match kind {
+            CardKind::Missing(_) => [Some(Decision::Leave), Some(Decision::Bring), any(Decision::Delete)].into_iter().flatten().collect(),
+            CardKind::FromMain => vec![Decision::Send, Decision::Leave],
+            CardKind::Different => {
+                let single = items.iter().all(|item| item.versions.len() == 1).then_some(Decision::There(None));
+                [any(Decision::Main), single, Some(Decision::Leave)].into_iter().flatten().collect()
+            }
+        };
+        let holders: std::collections::BTreeSet<&str> = items.iter().flat_map(DecisionItem::holders).collect();
+        let machines = match kind {
+            CardKind::FromMain => vec![main.to_owned()],
+            CardKind::Different if items.iter().any(|item| item.options.contains(&Decision::Main)) => {
+                [main].into_iter().chain(holders).map(str::to_owned).collect()
+            }
+            _ => holders.into_iter().map(str::to_owned).collect(),
+        };
+        let initial = items.iter().map(|item| &item.initial).find(|initial| **initial != Decision::Leave).cloned().unwrap_or(Decision::Leave);
+        Some(DecisionCard { kind, machines, options, initial, items })
+    }).collect()
+}
+
+impl DecisionCard {
+    /// O que está marcado no cartão. A escolha tocada que deixou de existir vira "deixar": o que já vem marcado a pessoa não escolheu.
+    pub(crate) fn chosen(&self, choices: &Choices) -> &Decision {
+        static LEAVE: Decision = Decision::Leave;
+        match choices.cards.get(&self.kind) {
+            None => &self.initial,
+            Some(wanted) => self.options.iter().find(|option| *option == wanted).unwrap_or(&LEAVE),
+        }
+    }
+
+    /// O que vale para `item`: a escolha dele, a do cartão ou, sem nenhuma, a que já vem marcada.
+    pub(crate) fn decided(&self, item: &DecisionItem, choices: &Choices) -> Decision {
+        if let Some(own) = choices.items.get(&item.entry) { return item.settled(own); }
+        if !choices.cards.contains_key(&self.kind) { return item.initial.clone(); }
+        match self.chosen(choices) {
+            Decision::There(None) => item.versions.first().map_or(Decision::Leave, Version::choice),
+            wanted => item.settled(wanted),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effect { Enter, Remove, Change, Stay }
+
+/// Uma linha de "Vai acontecer isto".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EffectLine {
+    pub effect: Effect,
+    /// Entrada, tipo e nome, na ordem dos cartões.
+    pub items: Vec<(String, Group, String)>,
+    /// De onde sai, em ordem de nome; só no apagar.
+    pub machines: Vec<String>,
+}
+
+pub(crate) fn decision_summary(cards: &[DecisionCard], choices: &Choices) -> Vec<EffectLine> {
+    let decided: Vec<(&DecisionItem, Effect)> = cards.iter().flat_map(|card| card.items.iter().map(move |item| (item, match card.decided(item, choices) {
+        Decision::Bring | Decision::Send => Effect::Enter,
+        Decision::Delete => Effect::Remove,
+        Decision::Main | Decision::There(_) => Effect::Change,
+        Decision::Leave => Effect::Stay,
+    }))).collect();
+    [Effect::Enter, Effect::Remove, Effect::Change, Effect::Stay].into_iter().filter_map(|effect| {
+        let found: Vec<&DecisionItem> = decided.iter().filter(|(_, one)| *one == effect).map(|(item, _)| *item).collect();
+        let machines: std::collections::BTreeSet<&str> = found.iter().filter(|_| effect == Effect::Remove).flat_map(|item| item.holders()).collect();
+        (!found.is_empty()).then(|| EffectLine { effect, machines: machines.into_iter().map(str::to_owned).collect(),
+            items: found.iter().map(|item| (item.entry.clone(), Group::of(&item.item), item.name.clone())).collect() })
+    }).collect()
+}
+
+/// A rota de cada pedido. A cópia tem a dela: um Hangar anterior a recusa, em vez de trocar o que já existe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TaskPath { Copy, Sync, Ignore }
+
+/// Um pedido a uma máquina, com tudo o que é dela. No `Ignore`, sem `Keep`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecisionTask { pub server: String, pub path: TaskPath, pub entries: Vec<(String, Option<Keep>)> }
+
+pub(crate) fn decision_tasks(cards: &[DecisionCard], choices: &Choices) -> Vec<DecisionTask> {
+    let mut tasks: BTreeMap<(TaskPath, String), Vec<(String, Option<Keep>)>> = BTreeMap::new();
+    let holder = |item: &DecisionItem| item.versions.first().and_then(|version| version.servers.first().cloned());
+    for (card, item) in cards.iter().flat_map(|card| card.items.iter().map(move |item| (card, item))) {
+        let (path, keep, servers) = match card.decided(item, choices) {
+            Decision::Leave => (TaskPath::Ignore, None, item.changed_by(TaskPath::Ignore)),
+            Decision::Bring => (TaskPath::Copy, Some(Keep::Here), holder(item).into_iter().collect()),
+            Decision::Send => (TaskPath::Copy, Some(Keep::Main), item.main_at.clone().into_iter().collect()),
+            Decision::Main => (TaskPath::Sync, Some(Keep::Main), item.main_at.clone().into_iter().collect()),
+            Decision::There(server) => (TaskPath::Sync, Some(Keep::Here), server.into_iter().collect()),
+            Decision::Delete => (TaskPath::Sync, Some(Keep::Delete), item.delete_at.clone().into_iter().collect()),
+        };
+        for server in servers { tasks.entry((path, server)).or_default().push((item.entry.clone(), keep)); }
+    }
+    tasks.into_iter().map(|((path, server), entries)| DecisionTask { server, path, entries }).collect()
+}
+
+/// O que vai pela rede; `tasks`: a posição das decisões que ele leva.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecisionRequest { server: String, path: TaskPath, rows: Vec<Value>, tasks: Vec<usize> }
+
+/// Com lote, a cópia e a troca da mesma máquina vão num pedido só, com as versões dela e da principal que a tela mostrou.
+/// Sem lote há um Hangar anterior, que só entende os pedidos separados.
+pub(crate) fn decision_requests(cards: &[DecisionCard], tasks: &[DecisionTask], batch: bool) -> Vec<DecisionRequest> {
+    let mut requests: Vec<DecisionRequest> = Vec::new();
+    for (index, task) in tasks.iter().enumerate() {
+        let joined = batch && task.path != TaskPath::Ignore;
+        let rows: Vec<Value> = task.entries.iter().map(|(entry, keep)| {
+            let Some(keep) = keep else { return json!(entry) };
+            let mut row = json!({"entry": entry, "keep": keep});
+            if joined && task.path == TaskPath::Copy { row["missing"] = json!(true); }
+            let shown = cards.iter().filter(|_| joined).flat_map(|card| &card.items).find(|item| item.entry == *entry)
+                .and_then(|item| item.seen.iter().find(|one| one.server == task.server));
+            for (key, version) in shown.into_iter().flat_map(|one| [("version", &one.version), ("main_version", &one.main_version)]) {
+                if let Some(version) = version { row[key] = json!(version); }
+            }
+            row
+        }).collect();
+        let path = if joined { TaskPath::Sync } else { task.path };
+        match requests.iter_mut().find(|request| joined && request.path == path && request.server == task.server) {
+            Some(request) => { request.rows.extend(rows); request.tasks.push(index); }
+            None => requests.push(DecisionRequest { server: task.server.clone(), path, rows, tasks: vec![index] }),
+        }
+    }
+    requests
+}
+
+// ---- Os textos dela ----
+
+fn counted(key: &str, count: usize, params: &[(&str, &str)]) -> String {
+    let number = count.to_string();
+    let params: Vec<(&str, &str)> = params.iter().copied().chain([("count", number.as_str())]).collect();
+    tr_shared(&format!("main_machine_decide_{key}_{}", if count == 1 { "one" } else { "many" }), &params)
+}
+
+fn group_count(group: Group, count: usize) -> String {
+    counted(match group {
+        Group::Skills => "skills",
+        Group::Plugins => "plugins",
+        Group::Agents => "agents",
+        Group::Keys => "keys",
+        Group::Other => "other",
+    }, count, &[])
+}
+
+/// "37 skills", "3 só em Notebook".
+pub(crate) fn card_title(card: &DecisionCard, main: &str) -> String {
+    match card.kind {
+        CardKind::Missing(group) => group_count(group, card.items.len()),
+        CardKind::FromMain => counted("from_main", card.items.len(), &[("main", main)]),
+        CardKind::Different => counted("different", card.items.len(), &[]),
+    }
+}
+
+/// Onde está; vazio quando o título já diz.
+pub(crate) fn card_where(card: &DecisionCard) -> String {
+    if card.kind == CardKind::FromMain { return String::new(); }
+    tr_shared("main_machine_decide_where", &[("machines", and_list(&card.machines).as_str())])
+}
+
+/// O texto de uma escolha; `item` só para as escolhas dele.
+pub(crate) fn decision_text(kind: CardKind, decision: &Decision, main: &str, item: Option<&DecisionItem>) -> String {
+    let using = |machine: &str| tr_shared("main_machine_decide_use", &[("machine", machine)]);
+    match decision {
+        Decision::Leave => text(match kind {
+            CardKind::Missing(_) => "main_machine_decide_leave",
+            CardKind::FromMain => "main_machine_decide_stay",
+            CardKind::Different => "main_machine_decide_each",
+        }),
+        Decision::Bring => text("main_machine_decide_bring"),
+        Decision::Delete => text("main_machine_decide_delete"),
+        Decision::Send => text("main_machine_decide_send"),
+        Decision::Main => using(main),
+        Decision::There(server) => item.zip(server.as_ref()).and_then(|(item, server)| item.versions.iter().find(|version| version.servers.contains(server)))
+            .map_or_else(|| text("main_machine_decide_use_there"), |version| using(&and_list(&version.names))),
+    }
+}
+
+/// A linha embaixo das escolhas: o que a marcada faz, ou a conta quando nem todos os itens vão pelo mesmo caminho.
+pub(crate) fn card_hint(card: &DecisionCard, choices: &Choices, main: &str) -> String {
+    let lines = decision_summary(std::slice::from_ref(card), choices);
+    let counts = || lines.iter().map(|line| format!("{}.", line_title(line, false))).collect::<Vec<_>>().join(" ");
+    let card_only = Choices { cards: choices.cards.clone(), items: HashMap::new() };
+    if card.items.iter().any(|item| card.decided(item, choices) != card.decided(item, &card_only)) {
+        return format!("{} {}", text("main_machine_decide_mixed"), counts());
+    }
+    let machines = and_list(&card.machines);
+    let picked = card.chosen(choices);
+    if *picked == Decision::Delete {
+        let hint = tr_shared("main_machine_decide_delete_hint", &[("machines", machines.as_str())]);
+        return match lines.iter().find(|line| line.effect == Effect::Stay) {
+            Some(kept) => format!("{hint} {}", counted("cannot_delete", kept.items.len(), &[])),
+            None => hint,
+        };
+    }
+    if lines.len() > 1 { return counts(); }
+    match picked {
+        Decision::Bring => tr_shared("main_machine_decide_bring_hint", &[("main", main)]),
+        Decision::Send => text("main_machine_decide_send_hint"),
+        Decision::Main => tr_shared("main_machine_decide_use_hint", &[("machine", main)]),
+        Decision::There(_) | Decision::Delete => {
+            let holders: std::collections::BTreeSet<&str> = card.items.iter().flat_map(DecisionItem::holders).collect();
+            tr_shared("main_machine_decide_use_hint", &[("machine", and_list(&holders.into_iter().collect::<Vec<_>>()).as_str())])
+        }
+        Decision::Leave => match card.kind {
+            CardKind::Missing(_) => tr_shared("main_machine_decide_leave_hint", &[("machines", machines.as_str())]),
+            CardKind::FromMain => tr_shared("main_machine_decide_stay_hint", &[("main", main)]),
+            CardKind::Different => text("main_machine_decide_each_hint"),
+        },
+    }
+}
+
+pub(crate) fn line_title(line: &EffectLine, done: bool) -> String {
+    let effect = match line.effect { Effect::Enter => "enter", Effect::Remove => "leave", Effect::Change => "change", Effect::Stay => "stay" };
+    counted(&format!("{}_{effect}", if done { "did" } else { "will" }), line.items.len(), &[("machines", and_list(&line.machines).as_str())])
+}
+
+/// Até quantos a linha chama pelo nome; acima disto, conta por tipo.
+const NAMED: usize = 3;
+
+pub(crate) fn line_detail(line: &EffectLine) -> String {
+    let names: Vec<String> = if line.items.len() <= NAMED { line.items.iter().map(|(_, _, name)| name.clone()).collect() } else {
+        Group::ALL.into_iter().filter_map(|group| {
+            let count = line.items.iter().filter(|(_, of, _)| *of == group).count();
+            (count > 0).then(|| group_count(group, count))
+        }).collect()
+    };
+    let names = and_list(&names);
+    match line.effect {
+        Effect::Enter => names,
+        Effect::Stay => tr_shared("main_machine_decide_nothing_changes", &[("names", names.as_str())]),
+        Effect::Remove | Effect::Change => tr_shared("main_machine_decide_copy_kept", &[("names", names.as_str())]),
+    }
+}
+
+// ---- Desfazer ----
+
+/// A principal e as que recebem dela: a decisão chega a todas.
+fn involved<'a>(servers: &'a [ServerEntry], reads: &'a Reads) -> Option<(&'a Choice, Vec<Machine<'a>>)> {
+    let choice = current_choice(servers, reads, None)?;
+    Some((choice, machines_of(servers, reads).into_iter().filter(|machine| machine.id.is_empty() || !choice.apart.iter().any(|id| id == machine.id)).collect()))
+}
+
+/// O nome da principal no app; fora da lista do app, o identificador dela.
+pub(crate) fn main_name(servers: &[ServerEntry], reads: &Reads) -> String {
+    let Some((choice, machines)) = involved(servers, reads) else { return String::new() };
+    machines.iter().find(|machine| machine.id == choice.main).map_or_else(|| choice.main.clone(), |machine| machine.entry.label.clone())
+}
+
+/// As ligadas que não sabem desfazer: com alguma, a confirmação vai sem lote. A desligada não conta.
+pub(crate) fn cannot_undo(servers: &[ServerEntry], reads: &Reads) -> Vec<String> {
+    involved(servers, reads).into_iter().flat_map(|(_, machines)| machines).filter(|machine| machine.view.is_some_and(|view| !view.can_undo))
+        .map(|machine| machine.entry.label.clone()).collect()
+}
+
+/// As ligadas que ainda não compararam: o que falta na leitura delas não quer dizer que terminou.
+pub(crate) fn comparing(servers: &[ServerEntry], reads: &Reads) -> Vec<String> {
+    involved(servers, reads).into_iter().flat_map(|(_, machines)| machines).filter(|machine| machine.view.is_some_and(|view| !view.compared))
+        .map(|machine| machine.entry.id.clone()).collect()
+}
+
+/// O que mudou depois, ou já não tem cópia, não volta nem pedindo de novo.
+fn retriable(failure: &FailureRow) -> bool { !matches!(failure.code.as_str(), "config_sync_item_changed" | "main_machine_undo_expired") }
+
+/// Uma confirmação vista em todas as máquinas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Batch {
+    pub id: String,
+    pub at: i64,
+    pub state: BatchState,
+    /// Desligadas: desfazem quando ligarem.
+    pub later: Vec<String>,
+    /// Ligadas que ainda não desfizeram.
+    pub waiting: Vec<String>,
+    pub failures: Vec<EntryFailure>,
+    /// O que falhou nas máquinas em que pedir de novo ainda resolve, pelo servidor.
+    pub again: BTreeMap<String, Vec<EntryFailure>>,
+    /// Pedir para desfazer ainda muda algo.
+    pub undoable: bool,
+}
+
+/// Sem `id`, a última. `None`: a principal não a guarda mais, ou não dá para desfazer.
+pub(crate) fn batch(servers: &[ServerEntry], reads: &Reads, id: Option<&str>) -> Option<Batch> {
+    let (choice, machines) = involved(servers, reads)?;
+    let row = machines.iter().find(|machine| machine.id == choice.main)?.view?.batches.iter().find(|row| id.is_none_or(|id| row.id == id))?;
+    if !cannot_undo(servers, reads).is_empty() { return None; }
+    let mut batch = Batch { id: row.id.clone(), at: row.at, state: BatchState::Applied, later: Vec::new(), waiting: Vec::new(), failures: Vec::new(), again: BTreeMap::new(),
+        undoable: true };
+    if row.state == BatchState::Applied { return Some(batch); }
+    let found: Vec<(&ServerEntry, &BatchRow)> = machines.iter()
+        .flat_map(|machine| machine.view.into_iter().flat_map(|view| &view.batches).filter(move |one| one.id == row.id).map(move |one| (machine.entry, one))).collect();
+    let failed = |entry: &ServerEntry, one: &BatchRow| one.failures.iter().map(|failure| entry_failure(entry, failure, undo_text)).collect::<Vec<_>>();
+    batch.failures = found.iter().flat_map(|(entry, one)| failed(entry, one)).collect();
+    batch.again = found.iter().filter(|(_, one)| one.state == BatchState::Partial && one.failures.iter().any(retriable))
+        .map(|(entry, one)| (entry.id.clone(), failed(entry, one))).collect();
+    batch.waiting = found.iter().filter(|(_, one)| matches!(one.state, BatchState::Applied | BatchState::Undoing)).map(|(entry, _)| entry.label.clone()).collect();
+    batch.state = if !batch.waiting.is_empty() { BatchState::Undoing }
+        else if !batch.failures.is_empty() || found.iter().any(|(_, one)| one.state == BatchState::Partial) { BatchState::Partial } else { BatchState::Undone };
+    batch.undoable = batch.state == BatchState::Partial && !batch.again.is_empty();
+    batch.later = machines.iter().filter(|machine| machine.read == Some(&Read::Offline)).map(|machine| machine.entry.label.clone()).collect();
+    Some(batch)
+}
+
+/// "Desfazer": quem manda é a principal; as outras desfazem na volta seguinte de cada uma. A frase, quando ela não aceitou.
+pub(crate) async fn undo_batch(servers: &[ServerEntry], reads: &Reads, batch: &str) -> Result<Reads, String> {
+    let failed = tr_shared("main_machine_decide_undo_failed", &[("main", main_name(servers, reads).as_str())]);
+    let main = involved(servers, reads).and_then(|(choice, machines)| machines.into_iter().find(|machine| machine.id == choice.main)).ok_or_else(|| failed.clone())?.entry;
+    match ask(main, Method::POST, &["undo"], json!({"batch": batch})).await.and_then(parse) {
+        Ok(view) => Ok(Reads::from([(main.id.clone(), Read::Ok(Box::new(view)))])),
+        Err(error) => Err(match error.code.as_deref().filter(|code| code_key(code).is_some()) {
+            Some(code) => format!("{failed} {}", tap_text(code)),
+            None => failed,
+        }),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EntryFailure { pub machine: MachineFailure, pub entry: String, pub label: String }
+
+fn entry_failure(entry: &ServerEntry, row: &FailureRow, code_text: fn(&str) -> String) -> EntryFailure {
+    let detail = failure_detail(&row.code, row.detail.as_deref());
+    EntryFailure { machine: MachineFailure { detail, ..MachineFailure::new(entry, code_text(&row.code)) }, entry: row.entry.clone(),
+        label: entry_name(&row.entry, row.name.as_deref()) }
+}
+
+/// Cada entrada que não foi, com a máquina e o motivo.
+pub(crate) fn failures(servers: &[ServerEntry], reads: &Reads) -> Vec<EntryFailure> {
+    machines_of(servers, reads).into_iter()
+        .flat_map(|Machine { entry, view, .. }| view.into_iter().flat_map(|view| &view.failures).map(move |row| entry_failure(entry, row, code_text))).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -937,83 +1308,73 @@ pub(crate) fn conflicts(servers: &[ServerEntry], reads: &Reads) -> Vec<Conflict>
     conflicts
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EntryFailure { pub machine: MachineFailure, pub entry: String, pub label: String }
-
-/// Cada entrada que não foi, com a máquina e o motivo.
-pub(crate) fn failures(servers: &[ServerEntry], reads: &Reads) -> Vec<EntryFailure> {
-    let mut failures = Vec::new();
-    for Machine { entry, view, .. } in machines_of(servers, reads) {
-        failures.extend(view.into_iter().flat_map(|view| &view.failures).map(|row| EntryFailure {
-            machine: MachineFailure::new(entry, code_text(&row.code)), entry: row.entry.clone(), label: entry_name(&row.entry, row.name.as_deref()),
-        }));
-    }
-    failures
-}
-
 // ---- Toques ----
 
 /// O que cada máquina respondeu, para juntar às leituras, e as que não aceitaram.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reply { pub reads: Reads, pub failed: Vec<MachineFailure> }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tap { Sync, Copy, Leave, Understood }
+/// O que as máquinas responderam às decisões; em `failed`, a posição de cada decisão que não foi aceita.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Decided { pub reads: Reads, pub failed: Vec<(usize, MachineFailure)> }
 
-async fn tap(entry: &ServerEntry, tap: Tap, rows: Vec<Value>) -> Result<Option<Read>, Failure> {
-    let (path, field): (&[&str], _) = match tap {
-        Tap::Sync => (&["differences", "sync"], "entries"),
-        // Rota própria: um Hangar anterior a recusa, em vez de trocar o que já existe.
-        Tap::Copy => (&["differences", "copy"], "entries"),
-        Tap::Leave => (&["differences", "ignore"], "entries"),
-        Tap::Understood => (&["conflicts", "seen"], "seen"),
-    };
-    let reply = ask(entry, Method::POST, path, json!({field: rows})).await?;
-    if !matches!(tap, Tap::Sync | Tap::Copy) { return parse(reply).map(|view| Some(Read::Ok(Box::new(view)))); }
+async fn decide_one(entry: &ServerEntry, request: &DecisionRequest, batch: Option<&str>) -> Result<Option<Read>, Failure> {
+    let path = match request.path { TaskPath::Copy => "copy", TaskPath::Sync => "sync", TaskPath::Ignore => "ignore" };
+    let mut body = json!({"entries": request.rows});
+    if let Some(batch) = batch { body["batch"] = json!(batch); }
+    let reply = ask(entry, Method::POST, &["differences", path], body).await?;
+    if request.path == TaskPath::Ignore { return parse(reply).map(|view| Some(Read::Ok(Box::new(view)))); }
     // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
     Ok(Some(read_one(entry).await).filter(|read| read.view().is_some()))
 }
 
-/// Um pedido por máquina, com tudo o que é dela.
-async fn tap_each(servers: &[ServerEntry], kind: Tap, picks: Vec<(&str, Value)>) -> Reply {
-    let (mut entries, mut jobs) = (Vec::new(), Vec::new());
-    for entry in servers {
-        let rows: Vec<Value> = picks.iter().filter(|(server, _)| *server == entry.id).map(|(_, row)| row.clone()).collect();
-        if rows.is_empty() { continue; }
-        entries.push(entry);
-        jobs.push(tap(entry, kind, rows));
+/// Manda as decisões, cada pedido à máquina dele. O andamento sai em `sync_of`; o `Ignore` já volta feito.
+pub(crate) async fn send_decisions(servers: &[ServerEntry], requests: &[DecisionRequest], batch: Option<&str>) -> Decided {
+    let (mut sent, mut jobs) = (Vec::new(), Vec::new());
+    for request in requests {
+        let Some(entry) = servers.iter().find(|entry| entry.id == request.server) else { continue };
+        sent.push((request, entry));
+        jobs.push(decide_one(entry, request, batch));
     }
-    let mut reply = Reply { reads: Reads::new(), failed: Vec::new() };
-    for (entry, result) in entries.into_iter().zip(join_all(jobs).await) {
+    let mut decided = Decided::default();
+    // De trás para a frente: a resposta do `Ignore` pode ser de antes de o envio da mesma máquina começar.
+    for ((request, entry), result) in sent.into_iter().zip(join_all(jobs).await).rev() {
         match result {
-            Ok(read) => reply.reads.extend(read.map(|read| (entry.id.clone(), read))),
-            Err(error) => reply.failed.push(MachineFailure::new(entry, reason_with(&error, tap_text))),
+            Ok(read) => decided.reads.extend(read.map(|read| (entry.id.clone(), read))),
+            Err(error) => {
+                let failure = MachineFailure::new(entry, reason_with(&error, tap_text));
+                decided.failed.extend(request.tasks.iter().map(|index| (*index, failure.clone())));
+            }
         }
     }
-    reply
+    decided
 }
 
-/// "Sincronizar", "Apagar em todas", "Trazer de volta", "Manter": uma ou várias, como (entrada, botão). O andamento sai em `sync_of`.
-pub(crate) async fn sync_differences(servers: &[ServerEntry], picks: &[(String, DifferenceOption)]) -> Reply {
-    let rows = |missing: bool| picks.iter().filter(|(_, option)| option.missing == missing)
-        .map(|(entry, option)| (option.server.as_str(), json!({"entry": entry, "keep": option.keep}))).collect();
-    let (mut reply, chosen) = tokio::join!(tap_each(servers, Tap::Copy, rows(true)), tap_each(servers, Tap::Sync, rows(false)));
-    reply.reads.extend(chosen.reads);
-    reply.failed.extend(chosen.failed);
-    reply
+/// Dezesseis bytes em hexadecimal: o que a rota aceita como lote.
+pub(crate) fn new_batch() -> Option<String> {
+    let mut raw = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).ok()?;
+    Some(raw.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// "Deixar como está": vale em cada máquina que vê a diferença, até um dos lados mudar.
-pub(crate) async fn leave_differences(servers: &[ServerEntry], differences: &[Difference]) -> Reply {
-    let mut rows = Vec::new();
-    for difference in differences { rows.extend(difference.machines.iter().map(|machine| (machine.server.as_str(), json!(difference.entry)))); }
-    tap_each(servers, Tap::Leave, rows).await
+/// Descrição original e a que veio no idioma da tela. `None`: a máquina não traduziu, e vale o original.
+pub(crate) async fn translate(entry: &ServerEntry, texts: Vec<String>, english: bool) -> Option<HashMap<String, String>> {
+    let lang = if english { "en" } else { "pt" };
+    let reply = api_of(entry).ok()?.server_send(Method::POST, &["config-sync", "translate"], Some(json!({"texts": texts, "lang": lang})), 300).await
+        .inspect_err(|error| crate::log_line(&format!("main_machine: descrições não traduzidas ({:?})", error.status))).ok()?;
+    let translated = reply["texts"].as_array()?;
+    Some(texts.into_iter().zip(translated).filter_map(|(text, translated)| Some((text, translated.as_str()?.to_owned()))).collect())
 }
 
 /// "Entendi": o conflito novo que chegou depois da leitura continua na tela.
-pub(crate) async fn acknowledge_conflicts(servers: &[ServerEntry], conflicts: &[Conflict]) -> Reply {
-    let rows = conflicts.iter().map(|conflict| (conflict.server.as_str(), json!({"entry": conflict.entry, "at": conflict.at}))).collect();
-    tap_each(servers, Tap::Understood, rows).await
+pub(crate) async fn acknowledge_conflict(servers: &[ServerEntry], conflict: &Conflict) -> Reply {
+    let mut reply = Reply { reads: Reads::new(), failed: Vec::new() };
+    let Some(entry) = servers.iter().find(|entry| entry.id == conflict.server) else { return reply };
+    match ask(entry, Method::POST, &["conflicts", "seen"], json!({"seen": [{"entry": conflict.entry, "at": conflict.at}]})).await.and_then(parse) {
+        Ok(view) => { reply.reads.insert(entry.id.clone(), Read::Ok(Box::new(view))); }
+        Err(error) => reply.failed.push(MachineFailure::new(entry, reason_with(&error, tap_text))),
+    }
+    reply
 }
 
 #[cfg(test)]
@@ -1126,16 +1487,14 @@ mod tests {
     }
 
     #[test]
-    fn one_line_per_difference_with_its_buttons_as_in_core() {
+    fn one_line_per_difference_as_in_core() {
         let kind_name = |kind: Kind| match kind {
             Kind::OnlyHere => "only_here", Kind::OnlyMain => "only_main", Kind::Changed => "changed", Kind::GoneHere => "gone_here", Kind::GoneMain => "gone_main",
         };
         for case in list(&fixtures()["differences"]) {
             let (servers, reads) = setup(&case["machines"]);
             let found: Vec<Value> = differences(&servers, &reads).iter().map(|one| json!({
-                "entry": one.entry, "item": one.item, "label": one.name, "simple": one.simple(), "missing": one.missing(), "title": one.title, "detail": one.detail,
-                "kind": match one.kind { ChangeKind::New => "new", ChangeKind::Changed => "changed", ChangeKind::Gone => "gone" },
-                "options": one.options.iter().map(|option| json!([option.keep, option.server, option.text])).collect::<Vec<_>>(),
+                "entry": one.entry, "item": one.item, "label": one.name,
                 "machines": one.machines.iter().map(|machine| json!([machine.server, kind_name(machine.kind)])).collect::<Vec<_>>(),
                 "sync": one.sync.as_ref().map(|sync| json!({
                     "state": match sync.state { SyncState::Sending => "sending", SyncState::Done => "done", SyncState::Failed => "failed" },
@@ -1143,16 +1502,159 @@ mod tests {
                 })),
             })).collect();
             let expected: Vec<Value> = list(&case["rows"]).iter().map(|row| {
-                let mut row = row.clone();
-                for field in ["title", "detail"] { row[field] = json!(said(&row[field])); }
-                for option in row["options"].as_array_mut().unwrap() { option[2] = json!(said(&option[2])); }
-                for failure in row["sync"].get_mut("failed").and_then(Value::as_array_mut).into_iter().flatten() {
+                let mut sync = row["sync"].clone();
+                for failure in sync.get_mut("failed").and_then(Value::as_array_mut).into_iter().flatten() {
                     for at in [1, 2] { failure[at] = json!(said(&failure[at])); }
                 }
-                row
+                json!({"entry": row["entry"], "item": row["item"], "label": row["label"], "machines": row["machines"], "sync": sync})
             }).collect();
             assert_eq!(found, expected, "{}", case["name"]);
         }
+    }
+
+    /// A principal e, em cada uma das outras, a lista de diferenças dela; `extra` entra na leitura da máquina.
+    fn fleet(main: &str, differences: &Value, extra: &Value) -> (Vec<ServerEntry>, Reads) {
+        let others = differences.as_object().unwrap().keys().map(String::as_str);
+        let machines: Vec<Value> = [main].into_iter().chain(others).map(|machine| {
+            let mut read = json!({"machine": machine, "choice": {"main": main, "apart": [], "stamp": 10, "origin": main}, "main_known": true, "can_undo": true});
+            if let Some(rows) = differences.get(machine) { read["differences"] = rows.clone(); }
+            for (key, value) in extra.get(machine).and_then(Value::as_object).into_iter().flatten() { read[key.as_str()] = value.clone(); }
+            json!({"server": machine, "id": machine, "read": if extra[machine] == "offline" { json!("offline") } else { read }})
+        }).collect();
+        setup(&json!(machines))
+    }
+
+    fn decision_name(decision: &Decision) -> String {
+        match decision {
+            Decision::Leave => "leave".into(), Decision::Bring => "bring".into(), Decision::Delete => "delete".into(), Decision::Send => "send".into(),
+            Decision::Main => "main".into(), Decision::There(None) => "there".into(), Decision::There(Some(server)) => format!("there:{server}"),
+        }
+    }
+    fn decision_of(name: &Value) -> Decision {
+        match name.as_str().unwrap() {
+            "leave" => Decision::Leave, "bring" => Decision::Bring, "delete" => Decision::Delete, "send" => Decision::Send, "main" => Decision::Main,
+            "there" => Decision::There(None),
+            other => Decision::There(Some(other.strip_prefix("there:").unwrap().to_owned())),
+        }
+    }
+    const CARDS: [(&str, CardKind); 7] = [("skills", CardKind::Missing(Group::Skills)), ("plugins", CardKind::Missing(Group::Plugins)), ("agents", CardKind::Missing(Group::Agents)),
+        ("keys", CardKind::Missing(Group::Keys)), ("other", CardKind::Missing(Group::Other)), ("from_main", CardKind::FromMain), ("different", CardKind::Different)];
+    fn card_of(name: &str) -> CardKind { CARDS.iter().find(|(known, _)| *known == name).unwrap().1 }
+
+    #[test]
+    fn cards_choices_summary_and_requests_as_in_core() {
+        for case in list(&fixtures()["decisions"]) {
+            let (servers, reads) = fleet(case["main"].as_str().unwrap(), &case["differences"], &json!({}));
+            let cards = decision_cards(&differences(&servers, &reads), &main_name(&servers, &reads));
+            let names = |options: &[Decision]| options.iter().map(decision_name).collect::<Vec<_>>();
+            let shown: Vec<Value> = cards.iter().map(|card| json!({
+                "kind": CARDS.iter().find(|(_, kind)| *kind == card.kind).unwrap().0, "machines": card.machines, "options": names(&card.options), "initial": decision_name(&card.initial),
+                "items": card.items.iter().map(|item| json!({"entry": item.entry, "options": names(&item.options), "initial": decision_name(&item.initial)})).collect::<Vec<_>>(),
+            })).collect();
+            assert_eq!(json!(shown), case["cards"], "{}", case["name"]);
+
+            let choices = Choices {
+                cards: case["choices"]["cards"].as_object().unwrap().iter().map(|(kind, decision)| (card_of(kind), decision_of(decision))).collect(),
+                items: case["choices"]["items"].as_object().unwrap().iter().map(|(entry, decision)| (entry.clone(), decision_of(decision))).collect(),
+            };
+            let summary: Vec<Value> = decision_summary(&cards, &choices).iter().map(|line| json!({
+                "effect": match line.effect { Effect::Enter => "enter", Effect::Remove => "remove", Effect::Change => "change", Effect::Stay => "stay" },
+                "entries": line.items.iter().map(|(entry, ..)| entry).collect::<Vec<_>>(), "machines": line.machines,
+            })).collect();
+            assert_eq!(json!(summary), case["summary"], "{}", case["name"]);
+
+            let tasks: Vec<Value> = decision_tasks(&cards, &choices).iter().map(|task| json!({
+                "server": task.server, "path": match task.path { TaskPath::Copy => "copy", TaskPath::Sync => "sync", TaskPath::Ignore => "ignore" },
+                "entries": task.entries.iter().map(|(entry, keep)| keep.map_or_else(|| json!(entry), |keep| json!({"entry": entry, "keep": keep}))).collect::<Vec<_>>(),
+            })).collect();
+            assert_eq!(json!(tasks), case["tasks"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_touched_choice_follows_its_version_or_leaves_everything_as_it_is() {
+        let changed = |version: &str| json!([{"entry": "claude_skills/skills/foto", "kind": "changed", "version": version}]);
+        let card = |differences: Value| { let (servers, reads) = fleet("casa", &differences, &json!({})); super::differences(&servers, &reads) };
+        let item = |server: &str| Choices { items: HashMap::from([("claude_skills/skills/foto".to_owned(), Decision::There(Some(server.to_owned())))]), ..Default::default() };
+        let decided = |differences: Value, choices: &Choices| { let cards = decision_cards(&card(differences), "casa"); cards[0].decided(&cards[0].items[0], choices) };
+
+        let same = json!({"mesa": changed("aaaaaaaaaaaa"), "sala": changed("aaaaaaaaaaaa")});
+        assert_eq!(decided(same, &item("sala")), Decision::There(Some("mesa".into())), "outra máquina com a mesma versão entrou antes na lista");
+        assert_eq!(decided(json!({"mesa": changed("aaaaaaaaaaaa")}), &item("sala")), Decision::Leave, "a versão escolhida sumiu");
+
+        let there = Choices { cards: HashMap::from([(CardKind::Different, Decision::There(None))]), ..Default::default() };
+        let third = json!({"mesa": changed("aaaaaaaaaaaa"), "sala": changed("bbbbbbbbbbbb")});
+        assert_eq!(decision_cards(&card(third.clone()), "casa")[0].chosen(&there), &Decision::Leave);
+        assert_eq!(decided(third, &there), Decision::Leave, "com uma terceira versão, o cartão não sabe mais qual é a de lá");
+    }
+
+    #[test]
+    fn the_card_says_what_the_marked_choice_does() {
+        let skill = |name: &str, can_delete: bool| json!({"entry": format!("claude_skills/skills/{name}"), "kind": "only_here", "can_delete": can_delete, "version": name});
+        let (servers, reads) = fleet("casa", &json!({"mesa": [skill("a", true), skill("b", false)], "sala": [skill("b", false)]}), &json!({}));
+        let cards = decision_cards(&differences(&servers, &reads), "casa");
+        let mut choices = Choices::default();
+        let say = |key: &str, params: Value| said(&json!([key, params]));
+        assert_eq!(card_title(&cards[0], "casa"), say("main_machine_decide_skills_many", json!({"count": "2"})));
+        assert_eq!(card_where(&cards[0]), say("main_machine_decide_where", json!({"machines": "mesa e sala"})));
+        assert_eq!(card_hint(&cards[0], &choices, "casa"), say("main_machine_decide_leave_hint", json!({"machines": "mesa e sala"})));
+        choices.cards.insert(cards[0].kind, Decision::Delete);
+        assert_eq!(card_hint(&cards[0], &choices, "casa"), format!("{} {}", say("main_machine_decide_delete_hint", json!({"machines": "mesa e sala"})),
+            say("main_machine_decide_cannot_delete_one", json!({}))));
+        choices.items.insert("claude_skills/skills/b".into(), Decision::Bring);
+        assert!(card_hint(&cards[0], &choices, "casa").starts_with(&say("main_machine_decide_mixed", json!({}))));
+
+        let lines = decision_summary(&cards, &choices);
+        assert_eq!((line_title(&lines[0], false), line_detail(&lines[0])), (say("main_machine_decide_will_enter_one", json!({})), "b".to_owned()));
+        assert_eq!((line_title(&lines[1], true), line_detail(&lines[1])),
+            (say("main_machine_decide_did_leave_one", json!({"machines": "mesa"})), say("main_machine_decide_copy_kept", json!({"names": "a"}))));
+    }
+
+    #[test]
+    fn the_last_batch_is_followed_on_every_machine() {
+        let row = |state: &str| json!({"batches": [{"id": "b2", "at": 20, "state": state}, {"id": "b1", "at": 10, "state": "undone"}]});
+        let none = json!({"mesa": [], "sala": []});
+        let seen = |extra: Value| { let (servers, reads) = fleet("casa", &none, &extra); batch(&servers, &reads, None) };
+        assert_eq!(seen(json!({})), None, "a principal não guarda nenhum");
+        let applied = seen(json!({"casa": row("applied"), "mesa": row("applied")})).unwrap();
+        assert_eq!((applied.id.as_str(), applied.at, applied.state), ("b2", 20, BatchState::Applied));
+        assert_eq!(seen(json!({"casa": row("undone"), "mesa": row("applied")})).unwrap().state, BatchState::Undoing, "a outra ainda não desfez");
+        let ended = seen(json!({"casa": row("undone"), "mesa": row("undone"), "sala": "offline"})).unwrap();
+        assert_eq!((ended.state, ended.later), (BatchState::Undone, vec!["sala".to_owned()]));
+
+        let failed = json!({"batches": [{"id": "b2", "at": 21, "state": "partial", "failures": [{"entry": "claude_skills/skills/foto", "code": "config_sync_item_changed"}]}]});
+        let partial = seen(json!({"casa": row("undone"), "mesa": failed})).unwrap();
+        assert_eq!((partial.state, partial.failures[0].label.as_str(), partial.failures[0].machine.name.as_str()), (BatchState::Partial, "foto", "mesa"));
+        assert!(applied.undoable && !partial.undoable, "o que mudou depois não volta nem pedindo de novo");
+        let busy = json!({"batches": [{"id": "b2", "at": 21, "state": "partial", "failures": [{"entry": "claude_skills/skills/foto", "code": "config_sync_io"}]}]});
+        assert!(seen(json!({"casa": row("undone"), "mesa": busy})).unwrap().undoable);
+
+        // Uma ligada que não sabe desfazer esconde o Desfazer; a desligada, não.
+        assert_eq!(seen(json!({"casa": row("applied"), "mesa": {"can_undo": false}})), None);
+        let (servers, reads) = fleet("casa", &none, &json!({"mesa": {"can_undo": false}, "sala": "offline"}));
+        assert_eq!(cannot_undo(&servers, &reads), ["mesa"]);
+    }
+
+    #[test]
+    fn a_machine_that_just_started_has_nothing_to_prove_yet() {
+        let seen = |extra: Value| { let (servers, reads) = fleet("casa", &json!({"mesa": []}), &extra); comparing(&servers, &reads) };
+        assert!(seen(json!({})).is_empty(), "o servidor antigo não diz");
+        assert!(seen(json!({"mesa": {"compared": true}})).is_empty());
+        assert_eq!(seen(json!({"mesa": {"compared": false}})), ["mesa"]);
+        let state = |extra: Value| {
+            let (servers, reads) = fleet("casa", &json!({"mesa": []}), &extra);
+            progress(&servers, &reads, None, &[]).machines.into_iter().find(|machine| machine.server == "mesa").unwrap().state
+        };
+        let done = json!({"settings": "done", "keys": "done", "rules": "done"});
+        assert_eq!(state(json!({"mesa": {"steps": done}})), MachineState::Done);
+        assert_eq!(state(json!({"mesa": {"steps": done, "compared": false}})), MachineState::Waiting);
+    }
+
+    #[test]
+    fn a_batch_id_fits_what_the_route_accepts() {
+        let id = new_batch().unwrap();
+        assert!((1..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+        assert_ne!(new_batch().unwrap(), id);
     }
 
     #[test]
@@ -1334,36 +1836,80 @@ mod tests {
         assert_eq!(read_one(&gone).await, Read::Offline);
     }
 
+    #[test]
+    fn with_a_batch_a_machine_gets_one_request_with_what_the_screen_showed() {
+        let row = |name: &str, kind: &str, version: Option<&str>, main: Option<&str>| {
+            json!({"entry": format!("claude_skills/skills/{name}"), "kind": kind, "version": version, "main_version": main})
+        };
+        let (servers, reads) = fleet("casa", &json!({"mesa": [row("a", "only_here", Some("aaaaaaaaaaaa"), None), row("b", "only_main", None, Some("bbbbbbbbbbbb")),
+            row("c", "changed", Some("cccccccccccc"), Some("eeeeeeeeeeee")), row("d", "only_here", Some("dddddddddddd"), None)]}), &json!({}));
+        let cards = decision_cards(&differences(&servers, &reads), "casa");
+        let choices = Choices { items: HashMap::from([("claude_skills/skills/a".to_owned(), Decision::Bring)]), ..Default::default() };
+        let tasks = decision_tasks(&cards, &choices);
+        let requests = |batch: bool| decision_requests(&cards, &tasks, batch).into_iter().map(|request| (request.path, json!(request.rows), request.tasks)).collect::<Vec<_>>();
+        assert_eq!(requests(true), [
+            (TaskPath::Sync, json!([
+                {"entry": "claude_skills/skills/a", "keep": "here", "missing": true, "version": "aaaaaaaaaaaa"},
+                {"entry": "claude_skills/skills/b", "keep": "main", "missing": true, "main_version": "bbbbbbbbbbbb"},
+                {"entry": "claude_skills/skills/c", "keep": "main", "version": "cccccccccccc", "main_version": "eeeeeeeeeeee"},
+            ]), vec![0, 1]),
+            (TaskPath::Ignore, json!(["claude_skills/skills/d"]), vec![2]),
+        ]);
+        assert_eq!(requests(false), [
+            (TaskPath::Copy, json!([{"entry": "claude_skills/skills/a", "keep": "here"}, {"entry": "claude_skills/skills/b", "keep": "main"}]), vec![0]),
+            (TaskPath::Sync, json!([{"entry": "claude_skills/skills/c", "keep": "main"}]), vec![1]),
+            (TaskPath::Ignore, json!(["claude_skills/skills/d"]), vec![2]),
+        ]);
+    }
+
     #[tokio::test]
-    async fn each_machine_is_asked_once_with_all_of_its_entries() {
-        let mesa = Fake::start("mesa", view("mesa"), vec![("POST /api/main-machine/differences/copy", "200 OK", json!({"id": "1"}))]).await;
-        let torre = Fake::start("torre", view("torre"), vec![("POST /api/main-machine/differences/copy", "503 Service Unavailable", refusal("config_sync_busy"))]).await;
+    async fn each_request_goes_to_its_machine_with_the_batch() {
+        let mesa = Fake::start("mesa", view("mesa"), vec![("POST /api/main-machine/differences/sync", "200 OK", json!({"id": "1"}))]).await;
+        let torre = Fake::start("torre", view("torre"), vec![("POST /api/main-machine/differences/sync", "503 Service Unavailable", refusal("config_sync_busy"))]).await;
         let servers = [mesa.entry.clone(), torre.entry.clone()];
-        let (mut here, mut there) = (view("mesa"), view("torre"));
-        here["differences"] = json!([{"entry": "claude_skills/skills/a", "kind": "only_here"}, {"entry": "claude_skills/skills/b", "kind": "only_main"}]);
-        here["conflicts"] = json!([{"entry": "claude_agents/x", "at": 5, "backup": "/b"}]);
-        there["differences"] = json!([{"entry": "claude_skills/skills/b", "kind": "only_main"}, {"entry": "claude_skills/skills/c", "kind": "only_here"}]);
-        let reads = reads(&[here, there]);
-        let found = differences(&servers, &reads);
-        let picks: Vec<_> = found.iter().map(|one| (one.entry.clone(), one.options[0].clone())).collect();
-        let reply = sync_differences(&servers, &picks).await;
+        let task = |server: &str, path: TaskPath, entries: &[(&str, Option<Keep>)]| DecisionTask { server: server.into(), path,
+            entries: entries.iter().map(|(entry, keep)| ((*entry).to_owned(), *keep)).collect() };
+        let tasks = [task("mesa", TaskPath::Copy, &[("claude_skills/skills/a", Some(Keep::Here)), ("claude_skills/skills/b", Some(Keep::Main))]),
+            task("torre", TaskPath::Copy, &[("claude_skills/skills/e", Some(Keep::Main))]),
+            task("torre", TaskPath::Sync, &[("claude_skills/skills/c", Some(Keep::Delete))]), task("torre", TaskPath::Ignore, &[("claude_skills/skills/d", None)])];
+        let reply = send_decisions(&servers, &decision_requests(&[], &tasks, true), Some("lote1")).await;
         assert_eq!(mesa.sent(), [
-            ("POST /api/main-machine/differences/copy".to_owned(),
-                json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here"}, {"entry": "claude_skills/skills/b", "keep": "main"}]})),
+            ("POST /api/main-machine/differences/sync".to_owned(), json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here", "missing": true},
+                {"entry": "claude_skills/skills/b", "keep": "main", "missing": true}], "batch": "lote1"})),
             ("GET /api/main-machine".to_owned(), Value::Null),
         ]);
-        assert_eq!(torre.sent()[0].1, json!({"entries": [{"entry": "claude_skills/skills/c", "keep": "here"}]}));
-        assert_eq!(reply.reads.keys().collect::<Vec<_>>(), ["mesa"]);
-        assert_eq!(reply.failed, [MachineFailure::new(&torre.entry, text("main_machine_tap_busy"))]);
+        assert!(torre.sent().contains(&("POST /api/main-machine/differences/ignore".to_owned(), json!({"entries": ["claude_skills/skills/d"], "batch": "lote1"}))));
+        let busy = MachineFailure::new(&torre.entry, text("main_machine_tap_busy"));
+        assert_eq!(reply.failed, [(1, busy.clone()), (2, busy)], "tudo o que ia no pedido recusado, e só isso");
+        assert!(reply.reads.contains_key("mesa") && reply.reads.contains_key("torre"));
 
-        let left = leave_differences(&servers, &found[1..2]).await;
-        assert_eq!(left.failed, []);
-        for machine in [&mesa, &torre] {
-            assert_eq!(machine.sent().last(), Some(&("POST /api/main-machine/differences/ignore".to_owned(), json!({"entries": ["claude_skills/skills/b"]}))));
-        }
-        let before = torre.sent().len();
-        acknowledge_conflicts(&servers, &conflicts(&servers, &reads)).await;
-        assert_eq!(mesa.sent().last(), Some(&("POST /api/main-machine/conflicts/seen".to_owned(), json!({"seen": [{"entry": "claude_agents/x", "at": 5}]}))));
-        assert_eq!(torre.sent().len(), before);
+        send_decisions(&servers, &decision_requests(&[], &tasks[3..], false), None).await;
+        assert_eq!(torre.sent().last().unwrap().1, json!({"entries": ["claude_skills/skills/d"]}), "sem lote, nada para desfazer");
+    }
+
+    #[tokio::test]
+    async fn only_the_main_machine_undoes() {
+        let casa = Fake::start("casa", view("casa"), vec![]).await;
+        let mesa = Fake::start("mesa", view("mesa"), vec![]).await;
+        let servers = [casa.entry.clone(), mesa.entry.clone()];
+        let known = reads(&[view("casa"), view("mesa")]);
+        assert!(undo_batch(&servers, &known, "lote1").await.unwrap().contains_key("casa"));
+        assert_eq!(casa.sent(), [("POST /api/main-machine/undo".to_owned(), json!({"batch": "lote1"}))]);
+        assert!(mesa.sent().is_empty());
+
+        let refused = Fake::start("casa", view("casa"), vec![("POST /api/main-machine/undo", "409 Conflict", refusal("main_machine_batch_undone"))]).await;
+        let error = undo_batch(&[refused.entry.clone(), mesa.entry.clone()], &known, "lote1").await.unwrap_err();
+        assert_eq!(error, format!("{} {}", tr_shared("main_machine_decide_undo_failed", &[("main", "casa")]), text("main_machine_decide_already_undone")));
+    }
+
+    #[tokio::test]
+    async fn the_seen_conflict_goes_only_to_its_machine() {
+        let mesa = Fake::start("mesa", view("mesa"), vec![]).await;
+        let mut here = view("mesa");
+        here["conflicts"] = json!([{"entry": "claude_agents/x", "at": 5, "backup": "/b"}]);
+        let servers = [mesa.entry.clone()];
+        let found = conflicts(&servers, &reads(&[here]));
+        assert_eq!(acknowledge_conflict(&servers, &found[0]).await.failed, []);
+        assert_eq!(mesa.sent(), [("POST /api/main-machine/conflicts/seen".to_owned(), json!({"seen": [{"entry": "claude_agents/x", "at": 5}]}))]);
     }
 }

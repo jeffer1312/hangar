@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use hangar_core::pycompat::truthy;
 
 use crate::{
-    Services,
-    apply::Apply,
+    Services, TakenFromAccount,
+    apply::{ACCOUNTS_FAILED, Apply},
     bundle::{Error, Outcome, reason},
     files, source as export,
 };
@@ -20,10 +20,19 @@ impl<S: Services> Apply<S> {
     pub async fn apply_codex_config(&mut self) -> Result<(), Error> {
         let item = "codex";
         let mut config = export::uncanon(&self.bundle.items[item]["config"], &self.context.roots);
+        let exact = self.bundle.restoring;
+        let removed: Vec<String> = self.bundle.removed.get(item).into_iter().flatten().filter(|key| exact && key.starts_with("config:")).cloned().collect();
+        for key in &removed {
+            if !config.is_object() {
+                config = json!({});
+            }
+            config[&key["config:".len()..]] = Value::Null;
+        }
         if !truthy(&config) || !self.programs.contains_key("codex") {
             return Ok(());
         }
-        if let Some(servers) = config["mcp_servers"].as_object_mut() {
+        // `get_mut`: o índice criaria a chave vazia, e a lista daqui seria apagada.
+        if let Some(servers) = config.get_mut("mcp_servers").and_then(Value::as_object_mut) {
             for (name, server) in servers {
                 if server.is_object() {
                     self.fix_commands(item, server, name);
@@ -32,8 +41,11 @@ impl<S: Services> Apply<S> {
         }
         let changed = self
             .services
-            .edit_codex(&self.context, &self.backups, &config)
+            .edit_codex(&self.context, &self.backups, &config, exact)
             .await?;
+        for key in removed {
+            self.settle(&format!("{item}/{key}"), Outcome::Applied { stored: None, received: None, replaced: true });
+        }
         for key in changed {
             self.changed(item, key);
         }
@@ -153,14 +165,54 @@ impl<S: Services> Apply<S> {
         }
         self.plugin_settings(&failed.union(&kept).cloned().collect())?;
         for key in self.bundle.removed.get(item).cloned().unwrap_or_default() {
+            if let Some(name) = key.strip_prefix("marketplace:").filter(|_| self.bundle.restoring) {
+                let of = |plugin: &String| plugin.rsplit_once('@').is_some_and(|(_, of)| of == name);
+                let used = installed["plugins"].as_object().is_some_and(|plugins| plugins.keys().any(of));
+                if !used && !self.bundle.installed && known.get(name).is_some() {
+                    let command = ["plugin", "marketplace", "remove", name].map(str::to_owned);
+                    let (ok, detail) = run(std::iter::once(program.clone()).chain(command).collect()).await;
+                    if !ok {
+                        let detail = self.reason(&detail);
+                        self.fail_plugin(&mut failed, key, "config_sync_marketplace_failed", detail);
+                        continue;
+                    }
+                }
+                if !used {
+                    files::edit_json(&Path::new(&self.context.roots.claude).join("settings.json"), &self.backups, |settings| {
+                        if let Some(origins) = settings.get_mut("extraKnownMarketplaces").and_then(Value::as_object_mut) {
+                            origins.shift_remove(name);
+                        }
+                        Ok(())
+                    })?;
+                }
+                self.settle(&format!("{item}/{key}"), Outcome::Applied { stored: None, received: None, replaced: !used });
+                continue;
+            }
             let Some(plugin) = key.strip_prefix("plugin:") else { continue };
             if !export::installed_for_user(&installed, plugin) {
                 self.settle(&format!("{item}/{key}"), Outcome::Applied { stored: None, received: None, replaced: false });
                 continue;
             }
             self.context.emit(json!({"phase":"install","item":item,"entry":key}));
-            let command = ["plugin", "uninstall", "--keep-data", "-s", "user", "--", plugin].map(str::to_owned);
-            let (ok, detail) = run(std::iter::once(program.clone()).chain(command).collect()).await;
+            // As contas antes do programa: depois de uma queda no meio, o plugin ainda consta aqui, e o espelho o repõe nelas.
+            let value = settings["enabledPlugins"].get(plugin).cloned();
+            let gone: Vec<_> = value.map(|value| (vec!["enabledPlugins".to_owned(), plugin.to_owned()], value)).into_iter().collect();
+            let taken = match self.take_from_accounts("settings.json", &gone) {
+                Ok(taken) => taken,
+                Err(reason) => {
+                    self.fail_plugin(&mut failed, key, ACCOUNTS_FAILED, Some(reason));
+                    continue;
+                }
+            };
+            let (ok, detail) = if self.bundle.installed {
+                (true, String::new())
+            } else {
+                let command = ["plugin", "uninstall", "--keep-data", "-s", "user", "--", plugin].map(str::to_owned);
+                run(std::iter::once(program.clone()).chain(command).collect()).await
+            };
+            if !ok {
+                self.return_plugin(plugin, &taken);
+            }
             if !ok && detail.contains("unknown option") {
                 // Sem a opção, a pasta de dados do plugin iria junto, e ela não está no backup.
                 self.fail_plugin(&mut failed, key, "config_sync_claude_outdated", None);
@@ -171,18 +223,30 @@ impl<S: Services> Apply<S> {
                 self.fail_plugin(&mut failed, key, "config_sync_plugin_failed", detail);
                 continue;
             }
-            // Desligado, e não ausente: o espelho das contas não tira delas o que falta no principal.
-            files::edit_json(&Path::new(&self.context.roots.claude).join("settings.json"), &self.backups, |settings| {
-                if !settings["enabledPlugins"].is_object() {
-                    settings["enabledPlugins"] = json!({});
+            let edited = files::edit_json(&Path::new(&self.context.roots.claude).join("settings.json"), &self.backups, |settings| {
+                if let Some(enabled) = settings.get_mut("enabledPlugins").and_then(Value::as_object_mut) {
+                    enabled.shift_remove(plugin);
                 }
-                settings["enabledPlugins"][plugin] = json!(false);
                 Ok(())
-            })?;
+            });
+            if let Err(error) = edited {
+                self.return_plugin(plugin, &taken);
+                return Err(error);
+            }
+            self.clean_accounts(item, "settings.json", &gone);
             self.settle(&format!("{item}/{key}"), Outcome::Applied { stored: None, received: None, replaced: true });
             self.changed(item, key);
         }
         Ok(())
+    }
+
+    /// O plugin não saiu do principal: volta às contas. O programa pode tê-lo tirado dos ajustes antes de falhar, e aí não
+    /// volta.
+    fn return_plugin(&self, plugin: &str, taken: &[TakenFromAccount]) {
+        let settings = export::read_json(&Path::new(&self.context.roots.claude).join("settings.json"));
+        if settings.map_or(true, |settings| settings["enabledPlugins"].get(plugin).is_some()) {
+            self.give_back_to_accounts("settings.json", taken);
+        }
     }
 
     fn fail_plugin(&mut self, failed: &mut BTreeSet<String>, key: String, code: &str, detail: Option<String>) {

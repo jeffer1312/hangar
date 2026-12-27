@@ -8,7 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('react-native-reanimated', async (original) => (await import('./motion.nativeSetup')).withMotion(await original<object>()));
 
 import { moving } from './motion.nativeSetup';
-import { MiniStage, useClock, type MiniState } from './Stage';
+import { useSharedValue } from 'react-native-reanimated';
+import { DecideStage, TRIP_MS } from './Stage';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -24,23 +25,27 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-const stops = [{ id: 'mesa', name: 'mesa', icon: 'Monitor' as const, main: false }, { id: 'casa', name: 'casa', icon: 'Monitor' as const, main: true }];
-function Page({ state }: { state: MiniState }) {
-  return <MiniStage stops={stops} icons={['Blocks']} state={state} width={300} clock={useClock(false)} />;
+const stop = (id: string) => ({ id, name: id, icon: 'Monitor' as const, badge: null });
+const cargo = [{ icon: 'Blocks' as const, from: 'mesa' }];
+function Page({ busy }: { busy: boolean }) {
+  return <DecideStage main={stop('casa')} others={[stop('mesa'), stop('sala')]} cargo={cargo} moving={busy} width={300} shrink={useSharedValue(1)} />;
 }
 /** Desenha, deixa passar `ms` e desenha de novo, para o estilo de agora chegar à página. */
-async function show(state: MiniState, ms: number) {
-  await act(async () => { root.render(<Page state={state} />); });
+async function show(busy: boolean, ms: number) {
+  await act(async () => { root.render(<Page busy={busy} />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-  await act(async () => { root.render(<Page state={state} />); });
+  await act(async () => { root.render(<Page busy={busy} />); });
 }
 const halfway = () => [...container.querySelectorAll('div')].map((one) => Number(one.style.opacity || 1)).filter((opacity) => opacity > 0.01 && opacity < 0.99);
 
-it('o clarão de quem recebe termina, mesmo com o envio saindo da tela no meio dele', async () => {
-  await show('idle', 1_000);
+it('o ícone sai de onde está, repete a viagem enquanto envia e some quando termina', async () => {
+  await show(false, 1_000);
   expect(halfway()).toEqual([]);
-  await show('sending', 1_100);
+  await show(true, 50);
   expect(halfway()).not.toEqual([]);
-  await show('done', 3_000);
+  await show(true, TRIP_MS);
+  await show(true, 50);
+  expect(halfway()).not.toEqual([]);
+  await show(false, 3_000);
   expect(halfway()).toEqual([]);
 });
