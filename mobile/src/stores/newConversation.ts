@@ -83,7 +83,8 @@ export function attemptMentions(attempt: FirstConversationAttempt): DraftContext
   const { refs } = attempt as { refs?: unknown };
   return Array.isArray(refs) ? refs as DraftContextRef[] : [];
 }
-const attemptRefs = (attempt: FirstConversationAttempt): ContextRef[] => refsSeenFrom(attemptMentions(attempt), attempt.serverId);
+const attemptRefs = (attempt: FirstConversationAttempt): DraftContextRef[] => refsSeenFrom(attemptMentions(attempt), attempt.serverId,
+  !!useServers.getState().servers.find((s) => s.id === attempt.serverId)?.invite);
 
 /** As menções, o texto digitado e a citação dos anexos (`inserts`). */
 function messageWith(attempt: FirstConversationAttempt, inserts: readonly string[] = []): string {

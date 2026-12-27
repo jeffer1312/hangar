@@ -42,6 +42,7 @@ export function useFieldMentions({ serverId, session, refsKey, text, caret, off,
     identities,
     excludeSessionName: session,
     allowRemote: !host?.invite,
+    targetServerId: session ? undefined : serverId,
     query,
   });
 

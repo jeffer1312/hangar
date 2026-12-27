@@ -74,9 +74,12 @@ export function useSessionMentionCandidates({
   identities,
   excludeSessionName,
   allowRemote = true,
+  targetServerId,
   query,
 }: {
   hostServerId: string | null;
+  /** Onde a conversa vai nascer: as sessões de lá entram pelo nome enquanto a máquina não se identifica. */
+  targetServerId?: string;
   identities: ReadonlyMap<string, string>;
   excludeSessionName?: string;
   allowRemote?: boolean;
@@ -108,12 +111,12 @@ export function useSessionMentionCandidates({
     const candidates: SessionMentionCandidate[] = [];
     for (const r of rows) {
       if (r.state === 'dead' || r.outside) continue;
-      const isHost = r.serverId === hostServerId;
+      const ident = identities.get(r.serverId) ?? null;
+      const isHost = r.serverId === hostServerId || (!ident && r.serverId === targetServerId);
       if (!isHost && !allowRemote) continue;
       if (isHost && excludeSessionName && r.name === excludeSessionName) continue;
       const server = serverById.get(r.serverId);
       if (!server || server.invite || isDemoUrl(`${server.baseUrl}/`)) continue;
-      const ident = identities.get(r.serverId) ?? null;
       if (!isHost && !ident) continue;
       const label = machineLabel(server, tags?.[server.id] ?? null);
       candidates.push({
@@ -133,7 +136,7 @@ export function useSessionMentionCandidates({
       offlineMachines,
       loading,
     };
-  }, [rows, byServer, tags, servers, hostServerId, identities, excludeSessionName, allowRemote, query]);
+  }, [rows, byServer, tags, servers, hostServerId, identities, excludeSessionName, allowRemote, targetServerId, query]);
 }
 
 export interface FileMentionState {

@@ -67,11 +67,13 @@ const recordingHeight = (lastMinute: boolean) => RECORDING_MIN_HEIGHT + (lastMin
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
 // `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
 // sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
-export function ComposerBox({ focused, children, field, below, footer, popup, underBox = 0, recording = false, lastMinute = false }: {
+export function ComposerBox({ focused, children, field, below, footer, popup, underBox = 0, above = 0, recording = false, lastMinute = false }: {
   /** Sugestões soltas acima da caixa; fora de um `ComposerViewport` (miniaturas), entram no fluxo. */
   popup?: ReactNode;
   /** Espaço entre a caixa e o pé do `ComposerViewport`. */
   underBox?: number;
+  /** Sem `field`: onde o campo começa dentro da caixa, para a lista poder cobrir o que vem antes dele. */
+  above?: number;
   focused: boolean; children?: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode; recording?: boolean;
   /** Último minuto do ditado: a faixa de gravação ganha uma linha. */
   lastMinute?: boolean;
@@ -86,7 +88,8 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
   const [belowHeight, setBelowHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
   const [boxHeight, setBoxHeight] = useState(0);
-  const [overlap, setOverlap] = useState(0);
+  const [sectionHeight, setSectionHeight] = useState(0);
+  const overlap = field === undefined ? Math.max(0, above - theme.base.space[3]) : sectionHeight;
   const host = useContext(PopupHost);
   const measureBox = (e: LayoutChangeEvent) => setBoxHeight(e.nativeEvent.layout.height);
   useLayoutEffect(() => {
@@ -110,7 +113,7 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
     // O Yoga não encolhe o campo quando o trecho de cima já está no piso: sem este teto, texto longo com anexo cobre os botões.
     const fieldMax = Math.max(fieldMin, dockCap(availableHeight ?? height) - minHeight + fieldMin);
     return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, styles.splitBox, { minHeight }, border]}>
-      <ScrollView testID="composer-above" onLayout={(e) => setOverlap(e.nativeEvent.layout.height)} style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
+      <ScrollView testID="composer-above" onLayout={(e) => setSectionHeight(e.nativeEvent.layout.height)} style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
         {children}
       </ScrollView>

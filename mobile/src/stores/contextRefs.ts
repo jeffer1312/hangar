@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { citedRefs, clampContextRefComment, type ContextRef, type ModelRef } from '@hangar/core';
+import { prefs } from './prefs';
 
 // Citações esperando envio, por conversa (`<servidor>::<sessão>`). Só em memória, como na PWA: o
 // toque em "Citar" da resposta põe aqui, a bandeja do Composer lê e o envio tira o que foi.
@@ -22,8 +23,44 @@ export function contextRefsKey(serverId: string | undefined, name: string | unde
   return `${serverId ?? ''}::${name ?? ''}`;
 }
 
-/** A bandeja da conversa nova: como o texto do campo dela, é uma só e segue para outra máquina. */
-export const NEW_CHAT_REFS = contextRefsKey(undefined, undefined);
+// A bandeja da conversa nova acompanha o texto do campo dela (`useDictatedField`): uma por tela aberta, e a última mexida
+// vai ao disco e abre na próxima.
+const NEW_CHAT_TRAY = 'new-chat';
+const NEW_CHAT_KEY = 'create.refs.v1';
+
+function storedMentions(): DraftContextRef[] {
+  try {
+    const refs = JSON.parse(prefs.getString(NEW_CHAT_KEY) ?? '[]') as unknown;
+    return Array.isArray(refs) ? refs as DraftContextRef[] : [];
+  } catch { return []; }
+}
+let carried: readonly DraftContextRef[] | null = null;
+
+function carry(refs: readonly DraftContextRef[]) {
+  carried = refs;
+  try {
+    if (refs.length) prefs.set(NEW_CHAT_KEY, JSON.stringify(refs));
+    else prefs.remove(NEW_CHAT_KEY);
+  } catch { /* sem disco, a bandeja vale até o app fechar */ }
+}
+
+export const newChatTrayKey = (screen: string) => `${NEW_CHAT_TRAY}${screen}`;
+
+/** Abre a bandeja da tela com as menções que o texto levado para ela tinha; devolve como fechá-la. */
+export function openNewChatTray(key: string): () => void {
+  carried ??= storedMentions();
+  // Identidade nova: as do disco são de outra execução e repetiriam as desta.
+  const refs = carried.map((ref) => ({ ...ref, draftId: `cref-${++nextId}` }));
+  if (refs.length) useContextRefs.setState((s) => ({ drafts: { ...s.drafts, [key]: refs } }));
+  return () => useContextRefs.setState((s) => {
+    const drafts = { ...s.drafts };
+    delete drafts[key];
+    return { drafts };
+  });
+}
+
+/** Como o app reaberto: só o que foi ao disco. */
+export function _forgetCarriedMentionsForTests() { carried = null; }
 
 export function useContextRefsFor(key: string): DraftContextRef[] {
   return useContextRefs((s) => s.drafts[key] ?? EMPTY);
@@ -42,6 +79,7 @@ function set(key: string, next: (refs: DraftContextRef[]) => DraftContextRef[]) 
     else delete drafts[key];
     return { drafts };
   });
+  if (key.startsWith(NEW_CHAT_TRAY)) carry(contextRefsSnapshot(key));
 }
 
 export function addContextRef(key: string, ref: ContextRef) {
@@ -75,21 +113,18 @@ export function holdMentionRefs(key: string, refs: readonly (ContextRef & FromSe
 }
 
 /**
- * A conversa nova passou para `serverId`: o modelo escolhido noutra máquina perde a conta, que só existe lá. Para a máquina
- * de outra pessoa (`guest`) não vai menção às máquinas próprias.
+ * As menções vistas de `serverId`, onde a conversa nasce: a sessão de lá fica só com o nome, e o modelo escolhido noutra
+ * máquina perde a conta, que só existe lá. Para a máquina de outra pessoa (`guest`) não vai menção às próprias.
  */
-export function moveMentionRefs(key: string, serverId: string, guest: boolean) {
-  if (!contextRefsSnapshot(key).some((r) => r.serverId !== undefined && r.serverId !== serverId)) return;
-  set(key, (refs) => refs.flatMap((r) => {
-    if (r.serverId === undefined || r.serverId === serverId) return [r];
+export function refsSeenFrom(refs: readonly DraftContextRef[], serverId: string, guest: boolean): DraftContextRef[] {
+  return refs.flatMap((ref) => {
+    if (ref.serverId === undefined) return [ref];
+    if (ref.serverId === serverId) return [ref.kind === 'session' ? { ...ref, target: ref.name } : ref];
     if (guest) return [];
-    return r.kind === 'model' ? [{ ...r, account: '', accountLabel: '' }] : [r];
-  }));
-}
-
-/** As menções vistas de `serverId`, onde a conversa nasce: a sessão de lá fica só com o nome. */
-export function refsSeenFrom(refs: readonly DraftContextRef[], serverId: string): ContextRef[] {
-  return refs.map((ref) => (ref.kind === 'session' && ref.serverId === serverId ? { ...ref, target: ref.name } : ref));
+    if (ref.kind === 'model') return [{ ...ref, account: '', accountLabel: '' }];
+    // Sem o identificador da máquina, o nome sozinho apontaria para outra sessão.
+    return ref.kind === 'session' && !ref.machine ? [] : [ref];
+  });
 }
 
 /** Mantém na bandeja só as menções de sessão e os modelos cujo token completo continua reconhecido no texto digitado. */
@@ -100,8 +135,8 @@ export function reconcileSessionContextRefs(key: string, text: string) {
   if (next.length !== current.length) set(key, () => next);
 }
 
-export function removeContextRef(key: string, index: number) {
-  set(key, (refs) => refs.filter((_, i) => i !== index));
+export function removeContextRef(key: string, draftId: string) {
+  set(key, (refs) => refs.filter((r) => r.draftId !== draftId));
 }
 
 // Guarda o que a pessoa digitou, sem aparar (aparar a cada tecla comeria o espaço entre palavras no

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ContextRef, ModelRef, QuoteRef } from '@hangar/core';
 import {
-  addContextRef, addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, moveMentionRefs, reconcileSessionContextRefs, removeContextRef, removeSentContextRefs, setContextRefComment,
+  addContextRef, addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, _forgetCarriedMentionsForTests, newChatTrayKey, openNewChatTray, refsSeenFrom, reconcileSessionContextRefs, removeContextRef, removeSentContextRefs, setContextRefComment,
   useContextRefs,
 } from './contextRefs';
 
@@ -19,9 +19,9 @@ describe('contextRefs (app)', () => {
     addContextRef(contextRefsKey('srv', 'outra'), q('c'));
     setContextRefComment(key, refs()[1].draftId, 'muda isto');
     expect(refs().map((r) => [textOf(r), r.comment])).toEqual([['a', ''], ['b', 'muda isto']]);
-    removeContextRef(key, 0);
+    removeContextRef(key, refs()[0].draftId);
     expect(refs().map(textOf)).toEqual(['b']);
-    removeContextRef(key, 0);
+    removeContextRef(key, refs()[0].draftId);
     expect(key in useContextRefs.getState().drafts).toBe(false);
     expect(useContextRefs.getState().drafts[contextRefsKey('srv', 'outra')]).toHaveLength(1);
   });
@@ -46,7 +46,7 @@ describe('contextRefs (app)', () => {
     addContextRef(key, q('a'));
     addContextRef(key, q('b'));
     const b = refs()[1].draftId;
-    removeContextRef(key, 0);
+    removeContextRef(key, refs()[0].draftId);
     setContextRefComment(key, b, 'na b');
     expect(refs().map((r) => [textOf(r), r.comment])).toEqual([['b', 'na b']]);
   });
@@ -65,12 +65,33 @@ describe('contextRefs (app)', () => {
     const model: ModelRef = { kind: 'model', provider: 'claude', model: 'opus', label: 'Opus', account: '/casa', accountLabel: 'Casa', token: 'Opus', comment: '' };
     addModelContextRef(key, { ...model, serverId: 'a' });
     addSessionContextRef(key, { kind: 'session', target: 'pc-a::api', name: 'api', machine: 'pc-a', machineLabel: 'PC A', token: '@api', comment: '', serverId: 'a' });
-    moveMentionRefs(key, 'a', false);
-    expect(refs()[0]).toMatchObject({ account: '/casa' });
-    moveMentionRefs(key, 'b', false);
-    expect(refs()).toMatchObject([{ account: '', accountLabel: '' }, { target: 'pc-a::api' }]);
-    moveMentionRefs(key, 'convite', true);
-    expect(refs()).toEqual([]);
+    expect(refsSeenFrom(refs(), 'b', false)).toMatchObject([{ account: '', accountLabel: '' }, { target: 'pc-a::api' }]);
+    expect(refsSeenFrom(refs(), 'convite', true)).toEqual([]);
+    // De volta à máquina da escolha, nada se perdeu.
+    expect(refsSeenFrom(refs(), 'a', false)).toMatchObject([{ account: '/casa' }, { target: 'api' }]);
+  });
+
+  it('sessão escolhida sem o identificador da máquina só vale na máquina dela', () => {
+    addSessionContextRef(key, { kind: 'session', target: 'api', name: 'api', machine: '', machineLabel: 'PC A', token: '@api', comment: '', serverId: 'a' });
+    expect(refsSeenFrom(refs(), 'a', false)).toMatchObject([{ target: 'api' }]);
+    expect(refsSeenFrom(refs(), 'b', false)).toEqual([]);
+  });
+
+  it('a bandeja da conversa nova volta com o app reaberto, e cada tela aberta tem a sua', () => {
+    const [home, create] = [newChatTrayKey('home'), newChatTrayKey('create')];
+    const tokens = (tray: string) => contextRefsSnapshot(tray).map((r) => ('token' in r ? r.token : r.kind));
+    const closeHome = openNewChatTray(home);
+    addSessionContextRef(home, { kind: 'session', target: 'pc-a::api', name: 'api', machine: 'pc-a', machineLabel: 'PC A', token: '@api', comment: '', serverId: 'a' });
+    closeHome();
+    _forgetCarriedMentionsForTests();
+    openNewChatTray(home);
+    expect(tokens(home)).toEqual(['@api']);
+    const closeCreate = openNewChatTray(create);
+    reconcileSessionContextRefs(create, '');
+    closeCreate();
+    expect(tokens(home)).toEqual(['@api']);
+    openNewChatTray(create);
+    expect(tokens(create)).toEqual([]);
   });
 
   it('modelo com o mesmo nome no texto é um só, e sai quando o nome sai', () => {
