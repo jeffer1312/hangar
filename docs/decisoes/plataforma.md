@@ -626,6 +626,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `POST /api/connect/retry` refaz a subida sem apagar ligação nem certificado. O Python não tem porta
   nem rota do Connect. Cookie de login só autoriza
   `GET`/`HEAD` e, em https, só o `__Host-cp_token`: máquinas do Connect dividem o mesmo site.
+  Aparelho aprovado adiciona outro computador da conta sem a senha do dono: `POST /api/connect/machines/{id}/ticket`
+  dá ao app o bilhete para uma credencial própria lá, e `POST /api/connect/peers/{id}/link` liga os dois
+  computadores com `approved_by` no aparelho, que leva junto a credencial emitida aqui
+  ([motivo](#aparelho-aprovado-adiciona-computador-da-conta-27122026)).
   Evidência em
   [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026)
   e [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026).
@@ -9332,6 +9336,21 @@ saiu depois: [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-101220
 Não testado: renovação, a CA de produção e um nome que dependa só do curinga novo
 `*.hangar.dev.br`. Cargas e logs completos em
 `.superpowers/sdd/2026-11-06-hangar-connect-rust/prova-tunel.md` da árvore principal.
+
+## Aparelho aprovado adiciona computador da conta (27/12/2026)
+
+"Adicionar a este app" respondia 401 a quem estava no servidor pelo Connect, e o nativo mostrava "Token recusado".
+`link_peer` só aceitava a senha do dono por fora do Connect, para um aparelho revogado não deixar credencial para trás.
+O dono pediu a remoção da trava: os computadores são dele, e exigir estar em casa anula o Connect. O aparelho
+aprovado já abre sessão com terminal naquele computador, então a recusa não protegia nada a mais.
+
+- **A cascata substitui a recusa.** A credencial emitida na ligação leva `approved_by` do aparelho e cai com ele.
+- **O botão não punha a máquina no app.** Só ligava um computador ao outro, e a lista dizia "no seu app" para quem o
+  servidor conhecia. Agora o app resgata o bilhete com segredo próprio e guarda a credencial dele; "no seu app" sai só
+  da lista do app.
+- **Limite aceito.** Na outra máquina, a credencial do app fica presa ao computador que pediu o bilhete, porque é ele
+  que o serviço identifica. Tirar o app de um não o tira do outro: ela aparece em "Acessos só deste computador" de lá,
+  com "Tirar acesso", e cai também se o computador que pediu sair da conta.
 
 ## Entrar pelo Connect e convidados pelo Connect (22/11/2026)
 

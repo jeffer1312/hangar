@@ -7,7 +7,7 @@ use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, section_head, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use super::sign_in::{email_code, looks_like_email};
-use hangar_connect_client::AccountEmail;
+use hangar_connect_client::{AccountEmail, ConnectMachine, EntrySecret, MachineEntry};
 use hangar_api::status::{ConnectStage, ConnectStep};
 use gpui_kit::component::progress::Progress;
 
@@ -188,7 +188,7 @@ pub(super) struct LocalDevice {
     device_id: String, name: String, status: LocalStatus, #[serde(default)] last_seen: Option<u64>,
     /// O código que o celular mostra, pronto do servidor; servidor antigo não manda.
     #[serde(default)] install_code: Option<String>,
-    /// Entrou pela conta: aparece em "Celulares com acesso", não aqui.
+    /// Entrou pela conta: aparece em "Celulares com acesso", não aqui; o app que entrou por outro computador fica aqui.
     #[serde(default)] account_device: Option<String>,
     #[serde(default)] created_at: Option<u64>,
     /// O computador a quem esta máquina deu a chave ao adicioná-lo; sem ele, é um app.
@@ -217,9 +217,12 @@ pub(super) fn parse_all_local_devices(value: Value) -> Result<Vec<LocalDevice>, 
 }
 
 /// Só os que não vieram pela conta; recusado só fica guardado para o aparelho ler a recusa. Pendente primeiro.
-fn parse_local_devices(value: Value) -> Result<Vec<LocalDevice>, String> {
+/// `machines`: os computadores da conta. App que entrou por um deles não tem linha em "Celulares com acesso", e
+/// escondido aqui ninguém conseguiria tirar o acesso dele.
+fn parse_local_devices(value: Value, machines: &[&str]) -> Result<Vec<LocalDevice>, String> {
     let mut all: Vec<LocalDevice> = serde_json::from_value(value).map_err(|_| tr("invalid_response"))?;
-    all.retain(|device| device.status != LocalStatus::Denied && device.account_device.is_none());
+    all.retain(|device| device.status != LocalStatus::Denied && device.account_device.as_deref()
+        .is_none_or(|by| device.is_approved_app() && machines.contains(&by)));
     all.sort_by_key(|device| device.status != LocalStatus::Pending);
     Ok(all)
 }
@@ -1073,6 +1076,22 @@ pub(super) async fn request_preview(api: &Api, port: u16) -> Result<Value, Failu
     result
 }
 
+/// O token que a máquina deu a este app e o identificador dela, quando respondeu.
+async fn enter_machine(api: &Api, machine: &AccountMachine, server: &str) -> Result<(MachineEntry, Option<String>), String> {
+    // 401 aqui é a máquina recusando o bilhete, não a senha da conta, que ninguém digitou.
+    let refused = |error: hangar_connect_client::Error| if error.status() == Some(401) { tr_shared("connect_error_refused", &[]) }
+        else { super::sign_in::failure_text(&error, false) };
+    let secret = EntrySecret::new().map_err(refused)?;
+    let name = super::sign_in::device_name();
+    let body = json!({"device_name": name, "verifier": secret.verifier()});
+    let ticket = api.server_send(reqwest::Method::POST, &["connect", "machines", &machine.machine_id, "ticket"], Some(body), 20).await
+        .map_err(|error| if api::route_missing(&error) { tr("connect_computer_server_old").replace("{name}", server) } else { failure_text(&error) })?;
+    let target = ConnectMachine { machine_id: machine.machine_id.clone(), name: machine.name.clone(), host: machine.host.clone(), online: machine.online };
+    let entry = super::sign_in::new_client()?.enter_with_ticket(&target, &name, None, &secret, &ticket, || {}).await.map_err(refused)?;
+    let id = api::route::machine_id_at(&entry.base_url, &entry.token).await;
+    Ok((entry, id))
+}
+
 impl Hangar {
     pub(super) fn connect_send_later(&self) -> impl Fn(ConnectReply) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static {
         let (tx, connection) = (self.tx.clone(), self.connection);
@@ -1180,16 +1199,46 @@ impl Hangar {
         self.runtime.spawn(async move { done(ConnectReply::Links(api.server_read(&["connect", "peers"], &[], 10).await)).await });
     }
 
-    /// Pede a entrada nesta outra máquina pela conta: o cartão de aprovação aparece lá.
+    /// Este app entra na máquina com credencial própria: o servidor conectado só pede o bilhete à conta.
     fn add_account_machine(&mut self, id: String, cx: &mut Context<Self>) {
         if self.connect.linking.is_some() { return; }
         let Some(api) = self.api.clone() else { return };
-        (self.connect.linking, self.connect.link_error, self.connect.remove_error) = (Some(id.clone()), None, None);
+        let Some(list) = self.connect.machines.ok() else { return };
+        let Some(machine) = list.machines.iter().find(|machine| machine.machine_id == id).cloned() else { return };
+        let (server, connection) = (list.this.machine_id.clone(), self.connection);
+        (self.connect.linking, self.connect.link_error, self.connect.remove_error) = (Some(id), None, None);
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let target = machine.clone();
+        self.runtime.spawn(async move { let _ = tx.send(enter_machine(&api, &target, &server).await); });
+        // Fora do canal da conexão: o token sai uma vez só, e trocar de servidor no meio não pode perdê-lo.
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| this.machine_entered(machine, connection, result, cx));
+        }).detach();
+        cx.notify();
+    }
+
+    fn machine_entered(&mut self, machine: AccountMachine, connection: u64, result: Result<(MachineEntry, Option<String>), String>, cx: &mut Context<Self>) {
+        let error = match result {
+            Ok((entry, machine_id)) => { self.keep_entered(super::servers::new_id(), entry, machine_id, cx); None }
+            Err(error) => Some(error),
+        };
+        if self.connection == connection {
+            self.connect.linking = None;
+            // Os dois computadores também se ligam, para as sessões de um falarem com as do outro.
+            if error.is_none() && !machine.added { self.link_account_machine(machine.machine_id); }
+            self.connect.link_error = error;
+        }
+        cx.notify();
+    }
+
+    fn link_account_machine(&mut self, id: String) {
+        let Some(api) = self.api.clone() else { return };
+        self.connect.linking = Some(id.clone());
         let done = self.connect_send_later();
         self.runtime.spawn(async move {
             done(ConnectReply::LinkStarted(api.server_send(reqwest::Method::POST, &["connect", "peers", &id, "link"], None, 15).await)).await
         });
-        cx.notify();
     }
 
     fn load_connect_preview(&self) {
@@ -1472,7 +1521,8 @@ impl Hangar {
                 self.load_connect_devices(cx);
             }
             ConnectReply::LocalDevices(seq, result) => {
-                let result = result.map_err(|error| failure_text(&error)).and_then(parse_local_devices);
+                let machines: Vec<&str> = self.connect.devices.ok().into_iter().flatten().filter(|device| device.is_machine()).map(Device::id).collect();
+                let result = result.map_err(|error| failure_text(&error)).and_then(|value| parse_local_devices(value, &machines));
                 if !self.connect.local.finish(seq, result) { return; }
             }
             ConnectReply::LocalAnswered(result) => {
@@ -1819,7 +1869,8 @@ impl Hangar {
     fn render_account_computer(&self, machine: &AccountMachine, now: f64, cx: &mut Context<Self>) -> AnyElement {
         let id = machine.machine_id.as_str();
         let link = self.connect.links.iter().find(|link| link.machine_id == id);
-        let in_app = machine.added || self.in_app_list(&machine.host) || link.is_some_and(|link| link.stage == "linked");
+        // Só a lista deste app conta: o servidor conhecer a máquina (`added`) não a abre aqui.
+        let in_app = self.in_app_list(&machine.host);
         // Ligar entre PCs da conta não pede aprovação: enquanto o pedido anda, a legenda mostra a espera.
         let adding = self.connect.linking.as_deref() == Some(id)
             || link.is_some_and(|link| matches!(link.stage.as_str(), "requesting" | "waiting_approval"));
@@ -2217,14 +2268,26 @@ mod tests {
             {"device_id": "a1", "name": "Pixel", "status": "approved", "last_seen": 10, "created_at": 1},
             {"device_id": "b2", "name": "iPhone da conta", "status": "approved", "last_seen": null, "created_at": 1, "account_device": "D"},
             {"device_id": "c3", "name": "Recusado", "status": "denied", "last_seen": null, "created_at": 1},
-            {"device_id": "d4", "name": "App antigo", "status": "pending", "last_seen": null, "created_at": 2, "install_code": "123 456"}])).unwrap();
+            {"device_id": "d4", "name": "App antigo", "status": "pending", "last_seen": null, "created_at": 2, "install_code": "123 456"}]), &[]).unwrap();
         let rows: Vec<(&str, LocalStatus, Option<&str>)> = devices.iter()
             .map(|device| (device.device_id.as_str(), device.status, device.install_code.as_deref())).collect();
         assert_eq!(rows, [("d4", LocalStatus::Pending, Some("123 456")), ("a1", LocalStatus::Approved, None)]);
-        assert!(parse_local_devices(json!({"devices": []})).is_err());
+        assert!(parse_local_devices(json!({"devices": []}), &[]).is_err());
         let mut list = Remote::default();
-        list.set(parse_local_devices(json!([{"device_id": "b2", "name": "x", "status": "approved", "created_at": 1, "account_device": "D"}])));
+        list.set(parse_local_devices(json!([{"device_id": "b2", "name": "x", "status": "approved", "created_at": 1, "account_device": "D"}]), &[]));
         assert!(matches!(device_view(&list), DeviceView::Empty), "só aparelhos da conta: a lista desta máquina fica vazia");
+    }
+
+    /// O app que entrou por outro computador da conta aparece, para o dono poder tirá-lo; o celular da conta e a chave
+    /// dada ao próprio computador, não.
+    #[test]
+    fn an_app_that_entered_through_another_computer_is_listed() {
+        let row = |id: &str, by: &str, peer: Option<&str>| json!({"device_id": id, "name": id, "status": "approved", "created_at": 1,
+            "account_device": by, "peer": peer, "peers_checked": true});
+        let rows = || json!([row("desktop", "casa-id", None), row("phone", "phone-id", None), row("casa", "casa-id", Some("casa"))]);
+        let ids = |machines: &[&str]| parse_local_devices(rows(), machines).unwrap().into_iter().map(|d| d.device_id).collect::<Vec<_>>();
+        assert_eq!(ids(&["casa-id"]), ["desktop"]);
+        assert!(ids(&[]).is_empty());
     }
 
     /// A chave que este computador deu a outro ao adicioná-lo é de "Outros computadores"; o resto é app. Pendente vai ao topo.
@@ -2234,7 +2297,7 @@ mod tests {
             {"device_id": "a1", "name": "Pixel", "status": "approved", "last_seen": 10, "created_at": 1},
             {"device_id": "p1", "name": "casa", "status": "approved", "last_seen": null, "created_at": 1, "peer": "casa"},
             {"device_id": "d4", "name": "App antigo", "status": "pending", "last_seen": null, "created_at": 2, "install_code": "123 456"},
-            {"device_id": "b2", "name": "iPhone da conta", "status": "approved", "last_seen": null, "created_at": 1, "account_device": "D"}])).unwrap();
+            {"device_id": "b2", "name": "iPhone da conta", "status": "approved", "last_seen": null, "created_at": 1, "account_device": "D"}]), &[]).unwrap();
         let groups = local_groups(&devices);
         let ids = |rows: &[&super::LocalDevice]| rows.iter().map(|d| d.device_id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&groups.pending), ["d4"]);
@@ -2259,7 +2322,7 @@ mod tests {
             row("old-server", None, Some(1), None),
             row("undated", None, None, Some(1)),
             json!({"device_id": "peer", "name": "f", "status": "approved", "last_seen": null, "created_at": 1, "tracked_since": 1,
-                "peer": "casa", "peers_checked": true})])).unwrap();
+                "peer": "casa", "peers_checked": true})]), &[]).unwrap();
         let groups = local_groups(&devices);
         assert_eq!(unused_for_30_days(&groups.apps, now), ["seen-old", "never-old"], "exatamente 30 dias já conta");
         assert_eq!(unused_for_30_days(&groups.apps, now + 20 * day), ["seen-old", "seen-recent", "never-old", "tracked-late", "never-new"],
@@ -2273,7 +2336,7 @@ mod tests {
         let devices = parse_local_devices(json!([
             {"device_id": "unchecked", "name": "a", "status": "approved", "last_seen": null, "created_at": 1, "tracked_since": 1, "peers_checked": false},
             {"device_id": "old-server", "name": "b", "status": "approved", "last_seen": null, "created_at": 1, "tracked_since": 1},
-            {"device_id": "checked", "name": "c", "status": "approved", "last_seen": null, "created_at": 1, "tracked_since": 1, "peers_checked": true}])).unwrap();
+            {"device_id": "checked", "name": "c", "status": "approved", "last_seen": null, "created_at": 1, "tracked_since": 1, "peers_checked": true}]), &[]).unwrap();
         let groups = local_groups(&devices);
         assert_eq!(groups.apps.len(), 3, "continuam na lista de apps");
         assert_eq!(unused_for_30_days(&groups.apps, 40 * 24 * 60 * 60), ["checked"]);

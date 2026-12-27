@@ -710,18 +710,54 @@ async fn a_machine_key_alone_never_gets_past_the_card() {
     assert_eq!(w.b.store.list()[0].status, Status::Pending);
 }
 
-/// A máquina emite uma credencial sem cartão dela: só quem tem a senha, e de fora do Connect.
+/// O aparelho do dono liga dois computadores pelo Connect; a credencial que nasce disso cai com o acesso dele.
 #[tokio::test]
-async fn only_the_owner_outside_connect_starts_a_link() {
+async fn a_device_links_through_connect_and_its_revocation_takes_the_credential() {
     let w = world().await;
-    let (_, device) = w.a.store.enroll("aparelho").unwrap();
+    w.account.preapproved.store(true, Ordering::Relaxed);
+    let (id, device) = w.a.store.enroll("aparelho").unwrap();
     let link = |addr: SocketAddr| client().post(format!("http://{addr}/api/connect/peers/pc-b/link"));
     assert_eq!(link(w.a.main).send().await.unwrap().status(), 401);
-    assert_eq!(link(w.a.main).bearer_auth(&device).send().await.unwrap().status(), 403);
-    assert_eq!(link(w.a.connect).bearer_auth(&device).send().await.unwrap().status(), 401);
-    assert_eq!(link(w.a.connect).bearer_auth(OWNER).send().await.unwrap().status(), 401);
+    assert_eq!(link(w.a.connect).send().await.unwrap().status(), 401);
+    assert_eq!(link(w.a.connect).bearer_auth(OWNER).send().await.unwrap().status(), 401, "a senha do dono segue recusada no Connect");
     assert_eq!(link_row(&w.a, "pc-b").await, Value::Null);
     assert_eq!(start_link(&w.a, "pc-a").await.status(), 400, "consigo mesma não");
+
+    assert_eq!(link(w.a.connect).bearer_auth(&device).send().await.unwrap().status(), 202);
+    wait_stage(&w.a, "pc-b", "linked").await;
+    let back = peers_of(&w.b)["pc-a"]["token"].as_str().unwrap().to_owned();
+    assert!(w.a.store.verify(back.as_bytes()).is_some());
+    w.a.store.remove(&id).unwrap();
+    assert!(w.a.store.verify(back.as_bytes()).is_none());
+    assert!(w.a.store.enroll_by("tarde demais", Some(&id)).is_err(), "revogado no meio não deixa credencial");
+}
+
+/// O app entra em B com o bilhete que A pediu à conta: a credencial é dele, e a chave de A não sai.
+#[tokio::test]
+async fn a_device_gets_a_ticket_to_enter_another_machine_itself() {
+    let w = world().await;
+    w.account.preapproved.store(true, Ordering::Relaxed);
+    let (_, device) = w.a.store.enroll("aparelho").unwrap();
+    let ask = |id: &str, verifier: &str| client().post(format!("http://{}/api/connect/machines/{id}/ticket", w.a.connect))
+        .body(json!({"device_name": "Hangar desktop", "verifier": verifier}).to_string());
+    let verifier = hash(b"segredo-do-app");
+    assert_eq!(ask("pc-b", &verifier).send().await.unwrap().status(), 401);
+    assert_eq!(ask("pc-a", &verifier).bearer_auth(&device).send().await.unwrap().status(), 400, "consigo mesma não");
+    assert_eq!(ask("pc-b", "curto").bearer_auth(&device).send().await.unwrap().status(), 400);
+
+    let issued = ask("pc-b", &verifier).bearer_auth(&device).send().await.unwrap();
+    assert_eq!(issued.status(), 200);
+    let issued = issued.text().await.unwrap();
+    assert!(!issued.contains(MACHINE_KEY));
+    let issued: Value = serde_json::from_str(&issued).unwrap();
+    let at_b = |path: &str, body: Value| client().post(format!("http://{}{path}", w.b.connect)).header("content-type", "application/json").body(body.to_string());
+    let redeemed = at_b("/api/connect/redeem", json!({"ticket": issued["ticket"], "signature": issued["signature"], "secret": "segredo-do-app"}))
+        .send().await.unwrap();
+    let redeemed: Value = serde_json::from_str(&redeemed.text().await.unwrap()).unwrap();
+    assert_eq!(redeemed["status"], "approved");
+    let polled = at_b("/api/connect/redeem/status", json!({"device_id": redeemed["device_id"], "secret": "segredo-do-app"})).send().await.unwrap();
+    let polled: Value = serde_json::from_str(&polled.text().await.unwrap()).unwrap();
+    assert_eq!(w.b.store.verify(polled["token"].as_str().unwrap().as_bytes()).as_deref(), redeemed["device_id"].as_str());
 }
 
 /// Par salvo pelo Tailscale com outro nome: o caminho do Connect somado já conta como adicionado.

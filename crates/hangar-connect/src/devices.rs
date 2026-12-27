@@ -326,9 +326,7 @@ impl Store {
     pub fn approve(&self, id: &str, by: Option<&str>) -> Result<(), Refusal> {
         self.update(|state, now| {
             // Revogado entre a camada e aqui não aprova: o aprovado nasceria fora da cascata.
-            if by.is_some_and(|by| !state.devices.iter().any(|d| d.id == by && d.status == Status::Approved)) {
-                return Err(Refusal::Credential);
-            }
+            still_approved(state, by)?;
             let device = state.devices.iter_mut().find(|d| d.id == id && d.status != Status::Denied).ok_or(Refusal::Unknown)?;
             if device.status == Status::Pending {
                 device.status = Status::Approved;
@@ -423,11 +421,17 @@ impl Store {
                 (device.last_seen, device.last_seen_saved, device.created_at) = (None, None, now);
                 return Ok((device.id.clone(), token));
             }
-            let id = credentials::id();
-            state.devices.push(Device { id: id.clone(), name: display_name(name), status: Status::Approved, created_at: now,
-                denied_at: None, verifier: None, token_hash: hash, next_token_hash: None, unconfirmed_token_hashes: Vec::new(), last_seen: None,
-                last_seen_saved: None, approved_by: None, approved_at: Some(now), install_id: install_id.map(str::to_owned), account_device: None });
-            Ok((id, token))
+            Ok((push_issued(state, now, name, hash, install_id, None), token))
+        })
+    }
+
+    /// Como [`Store::enroll`], pedido por `by`: a credencial entra na cascata dele e cai junto. `None` é o dono.
+    pub fn enroll_by(&self, name: &str, by: Option<&str>) -> Result<(DeviceId, String), Refusal> {
+        self.update(|state, now| {
+            still_approved(state, by)?;
+            let token = credentials::token();
+            let hash = Some(credentials::hash(token.as_bytes()));
+            Ok((push_issued(state, now, name, hash, None, by), token))
         })
     }
 
@@ -546,6 +550,23 @@ fn mark_last_seen_saved(state: &mut State) {
     for device in &mut state.devices {
         device.last_seen_saved = device.last_seen;
     }
+}
+
+/// Quem perdeu o acesso no meio do pedido não deixa credencial para trás.
+fn still_approved(state: &State, by: Option<&str>) -> Result<(), Refusal> {
+    match by {
+        Some(by) if !state.devices.iter().any(|d| d.id == by && d.status == Status::Approved) => Err(Refusal::Credential),
+        _ => Ok(()),
+    }
+}
+
+/// Credencial emitida por esta máquina, sem bilhete: nasce aprovada.
+fn push_issued(state: &mut State, now: u64, name: &str, token_hash: Option<String>, install_id: Option<&str>, by: Option<&str>) -> DeviceId {
+    let id = credentials::id();
+    state.devices.push(Device { id: id.clone(), name: display_name(name), status: Status::Approved, created_at: now,
+        denied_at: None, verifier: None, token_hash, next_token_hash: None, unconfirmed_token_hashes: Vec::new(), last_seen: None,
+        last_seen_saved: None, approved_by: by.map(str::to_owned), approved_at: Some(now), install_id: install_id.map(str::to_owned), account_device: None });
+    id
 }
 
 /// Os aparelhos ligados à conta e o que eles aprovaram aqui.

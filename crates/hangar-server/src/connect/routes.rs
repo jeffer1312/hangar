@@ -55,6 +55,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/connect/peers", get(peer_links).options(preflight))
         .route("/api/connect/machines", get(account_list).options(preflight))
         .route("/api/connect/machines/{id}", delete(account_machine_remove).options(preflight))
+        .route("/api/connect/machines/{id}/ticket", post(app_ticket).options(preflight))
         .route("/api/connect/peers/{id}/link", post(link_peer).options(preflight))
 }
 
@@ -511,21 +512,31 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
     reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host, "city": own_city}, "machines": rows}))
 }
 
-/// Volta na hora com 202. Só a senha, como `link`: esta máquina emite uma credencial sem cartão dela, e
-/// aparelho que pedisse isso deixaria credencial fora da cascata de quem o aprovou.
+#[derive(Deserialize)]
+struct AppTicketBody { device_name: String, verifier: String }
+
+/// O bilhete para o app que pede entrar em outra máquina da conta com credencial própria, sem abrir a conta nele.
+async fn app_ticket(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    if !valid_label(&id) || id == linked.machine_id {
+        return error(&headers, StatusCode::BAD_REQUEST, "connect_peer_invalid", "máquina inválida");
+    }
+    let body: AppTicketBody = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    if body.device_name.trim().is_empty() || body.verifier.len() != 64 || !body.verifier.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return error(&headers, StatusCode::BAD_REQUEST, "connect_body_invalid", "corpo inválido");
+    }
+    match peers::issue_ticket(&linked, &id, &body.device_name, &body.verifier).await {
+        Ok(issued) => reply(&headers, StatusCode::OK, json!(issued)),
+        Err(failure) => failed(&headers, failure),
+    }
+}
+
+/// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui entra na cascata dele.
 async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
-    if let Some(response) = owner_secret_refusal(&req) {
-        return response;
-    }
-    if let Err(response) = owner_gate(&st, peer, &req).await {
-        return with_cors(&headers, response);
-    }
-    let linked = match st.connect_supervisor.read_linked().await {
-        Ok(Some(linked)) => linked,
-        Ok(None) => return error(&headers, StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"),
-        Err(failure) => return error(&headers, failure.status, failure.code, &failure.msg),
-    };
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let by = req.extensions().get::<DeviceCaller>().map(|device| device.id.clone());
     let server_id = st.current_server_id();
     if server_id.is_empty() {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_no_identity", "esta máquina não tem identificador");
@@ -544,7 +555,7 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         return error(&headers, StatusCode::CONFLICT, "peers_other_address", "essa máquina já está em outro endereço");
     }
     drop(book);
-    let linker = PeerLinker { linked, devices: st.connect_devices.clone(), server_id, links: st.connect_supervisor.peer_links().clone(),
+    let linker = PeerLinker { linked, devices: st.connect_devices.clone(), server_id, links: st.connect_supervisor.peer_links().clone(), by,
         save: Arc::new(move |entry: &Value| store.put_from(entry, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
             ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
         })) };

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::ConnectError;
 use super::config::{valid_host, valid_label};
-use super::devices::{PENDING_TTL, Refusal, Store};
+use super::devices::{DeviceId, PENDING_TTL, Refusal, Store};
 use super::state::{Linked, service_base};
 use super::supervisor::off_thread;
 
@@ -235,8 +235,16 @@ impl Links {
     }
 }
 
-#[derive(Deserialize)]
-struct Issued { url: String, ticket: String, signature: String }
+/// O bilhete da conta para entrar em outra máquina dela.
+#[derive(Deserialize, Serialize)]
+pub struct Issued { url: String, ticket: String, signature: String }
+
+/// Pedido com a chave desta máquina. O segredo de `verifier` fica com quem vai entrar: a credencial que nasce lá é dele.
+pub async fn issue_ticket(linked: &Linked, id: &str, device_name: &str, verifier: &str) -> Result<Issued, ConnectError> {
+    let asked = json!({"device_name": device_name, "verifier": verifier});
+    let endpoint = service_url(linked, &format!("/v1/machines/{id}/devices"))?;
+    fetch(post(&client(LINK_TIMEOUT)?, endpoint, &asked).bearer_auth(&linked.machine_key)).await.map_err(|failure| failure.error(SERVICE))
+}
 
 /// `status` ausente: máquina antiga, que sempre espera o cartão.
 #[derive(Deserialize)]
@@ -264,7 +272,10 @@ fn machine_base(linked: &Linked, machine: &AccountMachine, raw: &str) -> Result<
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn store_failed(_: Refusal) -> ConnectError {
+fn store_failed(refusal: Refusal) -> ConnectError {
+    if matches!(refusal, Refusal::Credential) {
+        return ConnectError::new(StatusCode::FORBIDDEN, "connect_device_refused", "o aparelho que pediu a ligação perdeu o acesso");
+    }
     ConnectError::new(StatusCode::SERVICE_UNAVAILABLE, "connect_store_failed", "os aparelhos do Connect não foram gravados")
 }
 
@@ -275,6 +286,8 @@ pub struct PeerLinker {
     /// O `CP_SERVER_ID` desta máquina: a chave dela no `peers.json` da outra.
     pub server_id: String,
     pub links: Links,
+    /// O aparelho que pediu a ligação: a credencial emitida aqui cai com ele. `None` é o dono.
+    pub by: Option<DeviceId>,
     /// Grava a entrada no `peers.json` desta máquina. Roda fora do executor assíncrono.
     pub save: Arc<dyn Fn(&Value) -> Result<(), ConnectError> + Send + Sync>,
 }
@@ -301,10 +314,7 @@ impl PeerLinker {
             .ok_or_else(|| ConnectError::new(StatusCode::NOT_FOUND, "connect_peer_unknown", "essa máquina não está nesta conta"))?;
         let http = client(LINK_TIMEOUT)?;
         let secret = credentials::token();
-        let asked = json!({"device_name": self.linked.machine_id, "verifier": credentials::hash(secret.as_bytes())});
-        let endpoint = service_url(&self.linked, &format!("/v1/machines/{id}/devices"))?;
-        let issued: Issued = fetch(post(&http, endpoint, &asked).bearer_auth(&self.linked.machine_key)).await
-            .map_err(|failure| failure.error(SERVICE))?;
+        let issued = issue_ticket(&self.linked, id, &self.linked.machine_id, &credentials::hash(secret.as_bytes())).await?;
         let reach = machine_base(&self.linked, machine, &issued.url)?;
         let ticket = json!({"ticket": issued.ticket, "signature": issued.signature, "secret": secret});
         let redeemed: Redeemed = fetch(post(&http, format!("{reach}/api/connect/redeem"), &ticket)).await
@@ -338,8 +348,8 @@ impl PeerLinker {
             return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_same_identity", format!("a outra máquina também se chama '{peer}'")));
         }
         // Sem cartão aqui: a ligação foi pedida pelo dono desta máquina, e o cartão aprovado é o da outra.
-        let (devices, name) = (self.devices.clone(), format!("máquina {id}"));
-        let (device, back) = off_thread(move || devices.enroll(&name).map_err(store_failed)).await?;
+        let (devices, name, by) = (self.devices.clone(), format!("máquina {id}"), self.by.clone());
+        let (device, back) = off_thread(move || devices.enroll_by(&name, by.as_deref()).map_err(store_failed)).await?;
         let entry = json!({"id": peer, "base_url": format!("https://{}", machine.host), "token": token, "connect": true, "connect_return_device": device});
         // Antes de entregar: o token de B só sai uma vez, e o anúncio refaz a entrega que falhar.
         let (save, saved) = (self.save.clone(), entry.clone());
