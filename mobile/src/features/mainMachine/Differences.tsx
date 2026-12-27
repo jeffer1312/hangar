@@ -146,7 +146,9 @@ function DeleteLink({ card, state }: { card: DifferenceCard; state: CardState })
   const option = difference.options.find((one) => one.keep === 'delete');
   if (!option || state === 'sending' || state === 'done') return null;
   const disabled = state === 'leaving';
-  const confirm = () => Alert.alert(m.main_machine_delete_confirm_title({ name: difference.name }), m.main_machine_delete_confirm_body(), [
+  // O programa de um plugin não tem cópia: para voltar, instala-se de novo.
+  const effect = difference.entry.startsWith('claude_plugins/') ? m.main_machine_delete_confirm_plugin() : m.main_machine_delete_confirm_body();
+  const confirm = () => Alert.alert(m.main_machine_delete_confirm_title({ name: difference.name }), effect, [
     { text: m.comum_cancelar(), style: 'cancel' },
     { text: option.text, style: 'destructive', onPress: () => { haptic.selection(); void sendDifferences([{ difference, option }]); } },
   ]);

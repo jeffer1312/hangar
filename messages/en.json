@@ -16683,6 +16683,7 @@
   "main_machine_delete_all": "Delete on all",
   "main_machine_delete_confirm_title": "Delete {name} on all?",
   "main_machine_delete_confirm_body": "It is removed from the main machine and from every machine that receives settings, with a backup copy on each one.",
+  "main_machine_delete_confirm_plugin": "It is uninstalled from the main machine and from every machine that receives settings. Its data is kept, but you have to install it again to use it.",
   "main_machine_bring_back": "Bring it back",
   "main_machine_keep": "Keep",
   "main_machine_version_of": "{machine} version",

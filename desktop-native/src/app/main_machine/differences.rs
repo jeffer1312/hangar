@@ -220,7 +220,10 @@ impl Hangar {
             .disabled(self.main_machine.panel.busy)
             .on_click(cx.listener(move |_, _, window, cx| {
                 let (this, entry) = (cx.entity().downgrade(), entry.clone());
-                confirm_deletion(&name, window, cx, move |cx| { let _ = this.update(cx, |this, cx| this.delete_everywhere(&entry, cx)); });
+                confirm_deletion(&entry, &name, window, cx, {
+                    let entry = entry.clone();
+                    move |cx| { let _ = this.update(cx, |this, cx| this.delete_everywhere(&entry, cx)); }
+                });
             })))
     }
 
@@ -488,9 +491,14 @@ fn confirm_promotion(name: &str, window: &mut Window, cx: &mut App, act: impl Fn
         tr_shared("main_machine_make_main", &[]), ButtonVariant::Primary, move |_, cx| { act(cx); true });
 }
 
+/// O programa de um plugin não tem cópia: para voltar, instala-se de novo.
+fn deletion_effect(entry: &str) -> &'static str {
+    if entry.starts_with("claude_plugins/") { "main_machine_delete_confirm_plugin" } else { "main_machine_delete_confirm_body" }
+}
+
 /// Apagar alcança todas as máquinas, inclusive as que não estão nesta tela.
-fn confirm_deletion(name: &str, window: &mut Window, cx: &mut App, act: impl Fn(&mut App) + 'static) {
-    chrome::confirm_alert(window, cx, tr_shared("main_machine_delete_confirm_title", &[("name", name)]), tr_shared("main_machine_delete_confirm_body", &[]),
+fn confirm_deletion(entry: &str, name: &str, window: &mut Window, cx: &mut App, act: impl Fn(&mut App) + 'static) {
+    chrome::confirm_alert(window, cx, tr_shared("main_machine_delete_confirm_title", &[("name", name)]), tr_shared(deletion_effect(entry), &[]),
         tr_shared("main_machine_delete_all", &[]), ButtonVariant::Danger, move |_, cx| { act(cx); true });
 }
 
