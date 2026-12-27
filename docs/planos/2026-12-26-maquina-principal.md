@@ -346,11 +346,11 @@ Status: ready-for-agent
 - Modify: `docs/decisoes/plataforma.md`, `docs/USAGE.md`, `README.md` (tabela da API), `AGENTS.md` (só se couber no limite)
 - Create: `docs/novidades/<data>-maquina-principal.md`
 
-- [ ] **Step 1: Regra vigente** — em "Regras vigentes" de `plataforma.md`: a principal, a base sem relógio, o que vai sozinho e o que não vai. A
+- [x] **Step 1: Regra vigente** — em "Regras vigentes" de `plataforma.md`: a principal, a base sem relógio, o que vai sozinho e o que não vai. A
   entrada "Configuração compartilhada" dizia "só manual" (25/09/2026): agora isso vale só para os itens pesados. Listar em `## Regras alteradas` do PR.
-- [ ] **Step 2: Novidade e dica** — pela skill `hangar-novidade`, com a animação da ligação.
-- [ ] **Step 3: Guia** — escolher, trocar, separar uma máquina, sincronizar uma skill.
-- [ ] **Step 4: Commit** — `docs(main-machine): record the sync rules`.
+- [x] **Step 2: Novidade e dica** — pela skill `hangar-novidade`, com a animação da ligação.
+- [x] **Step 3: Guia** — escolher, trocar, separar uma máquina, sincronizar uma skill.
+- [x] **Step 4: Commit** — `docs(main-machine): record the sync rules`.
 
 ### Task 9: Uso real e entrega
 
