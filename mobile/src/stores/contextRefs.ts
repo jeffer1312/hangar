@@ -5,7 +5,9 @@ import { citedRefs, clampContextRefComment, type ContextRef, type ModelRef } fro
 // toque em "Citar" da resposta põe aqui, a bandeja do Composer lê e o envio tira o que foi.
 // Cada item ganha um `draftId` ao entrar: editar o comentário troca o objeto, e o envio tira da
 // bandeja pelo id, não pelo objeto que levou.
-export type DraftContextRef = ContextRef & { draftId: string };
+// `serverId`: só na conversa nova, a máquina onde a menção foi escolhida.
+type FromServer = { serverId?: string };
+export type DraftContextRef = ContextRef & FromServer & { draftId: string };
 
 interface ContextRefsState {
   drafts: Record<string, DraftContextRef[]>;
@@ -19,6 +21,9 @@ let nextId = 0;
 export function contextRefsKey(serverId: string | undefined, name: string | undefined): string {
   return `${serverId ?? ''}::${name ?? ''}`;
 }
+
+/** A bandeja da conversa nova: como o texto do campo dela, é uma só e segue para outra máquina. */
+export const NEW_CHAT_REFS = contextRefsKey(undefined, undefined);
 
 export function useContextRefsFor(key: string): DraftContextRef[] {
   return useContextRefs((s) => s.drafts[key] ?? EMPTY);
@@ -44,7 +49,7 @@ export function addContextRef(key: string, ref: ContextRef) {
 }
 
 /** Põe ou atualiza uma menção de sessão na bandeja (deduplicada pelo `target`). */
-export function addSessionContextRef(key: string, ref: Extract<ContextRef, { kind: 'session' }>) {
+export function addSessionContextRef(key: string, ref: Extract<ContextRef, { kind: 'session' }> & FromServer) {
   set(key, (refs) => {
     const idx = refs.findIndex((r) => r.kind === 'session' && r.target === ref.target);
     if (idx >= 0) return refs.map((r, i) => (i === idx ? { ...ref, draftId: r.draftId } : r));
@@ -53,11 +58,41 @@ export function addSessionContextRef(key: string, ref: Extract<ContextRef, { kin
 }
 
 /** Põe ou atualiza um modelo na bandeja (deduplicado pelo nome que ele tem no texto). */
-export function addModelContextRef(key: string, ref: ModelRef) {
+export function addModelContextRef(key: string, ref: ModelRef & FromServer) {
   set(key, (refs) => {
     const held = refs.find((r) => r.kind === 'model' && r.token === ref.token);
     if (held) return refs.map((r) => (r === held ? { ...ref, draftId: r.draftId } : r));
     return [...refs, { ...ref, draftId: `cref-${++nextId}` }];
+  });
+}
+
+/** As menções da primeira mensagem na bandeja de quem está com o texto dela. */
+export function holdMentionRefs(key: string, refs: readonly (ContextRef & FromServer)[]) {
+  for (const ref of refs) {
+    if (ref.kind === 'session') addSessionContextRef(key, ref);
+    else if (ref.kind === 'model') addModelContextRef(key, ref);
+  }
+}
+
+/** A primeira mensagem foi entregue: as menções dela saem da bandeja da sessão. */
+export function dropMentionRefs(key: string, refs: readonly ContextRef[]) {
+  const sent = new Set(refs.flatMap((r) => (r.kind === 'session' || r.kind === 'model' ? [`${r.kind}:${r.token}`] : [])));
+  set(key, (held) => held.filter((r) => (r.kind !== 'session' && r.kind !== 'model') || !sent.has(`${r.kind}:${r.token}`)));
+}
+
+/**
+ * As menções vistas de `serverId`, onde a conversa nasce: a sessão de lá fica só com o nome, e a conta de um modelo só vale
+ * na máquina em que foi escolhida. Sessão de outra máquina sem identificador não tem como ser alcançada, e fica só no texto.
+ */
+export function refsSeenFrom(refs: readonly DraftContextRef[], serverId: string): ContextRef[] {
+  return refs.flatMap(({ draftId: _draftId, serverId: from, ...ref }): ContextRef[] => {
+    if (from === undefined) return [ref];
+    if (ref.kind === 'session') {
+      if (from === serverId) return [{ ...ref, target: ref.name }];
+      return ref.machine ? [ref] : [];
+    }
+    if (ref.kind === 'model' && from !== serverId) return [{ ...ref, account: '', accountLabel: '' }];
+    return [ref];
   });
 }
 

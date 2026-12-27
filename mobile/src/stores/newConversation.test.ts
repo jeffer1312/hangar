@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseImageMessage, type SessionInfo } from '@hangar/core';
+import { parseImageMessage, splitContextRefs, type SessionInfo } from '@hangar/core';
 
 const { memory, calls, failWrites } = vi.hoisted(() => ({
   memory: new Map<string, string>(),
@@ -46,6 +46,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: (uri: string) => ({ fromDisk: uri }), diskFileSize: async () => 4096 }));
 
+import { contextRefsKey, contextRefsSnapshot, useContextRefs, type DraftContextRef } from './contextRefs';
 import { useServers } from './servers';
 import { readDraft, readRecoverableDraft, recoverHeldAudios, writeDraft } from './drafts';
 import { dictationAttachment, savePending, setDictationBusy, usePendingDictations, waitingDictations } from './pendingDictations';
@@ -804,6 +805,48 @@ describe('primeiro input', () => {
     expect(calls.send).toHaveBeenCalledTimes(2);
     expect(calls.send.mock.calls[1]).toEqual([serverA, created.sessionName, 'oi']);
     expect(attempt()?.phase).toBe('sent');
+  });
+
+  describe('menções da primeira mensagem', () => {
+    const text = 'avisa @api e @site e pede ao Opus';
+    const session = (name: string, machine: string, serverId: string): DraftContextRef => ({
+      kind: 'session', draftId: `d-${name}`, serverId, target: `${machine}::${name}`, name, machine, machineLabel: machine, token: `@${name}`, comment: '',
+    });
+    const refs: DraftContextRef[] = [
+      session('api', 'pc-a', 'server-a'), session('site', 'pc-b', 'server-b'),
+      { kind: 'model', draftId: 'd-m', serverId: 'server-b', provider: 'claude', model: 'opus', label: 'Opus', account: '/casa', accountLabel: 'Casa', token: 'Opus', comment: '' },
+    ];
+    const tray = () => contextRefsSnapshot(contextRefsKey('server-a', attempt()!.sessionName!)).map((r) => ('token' in r ? r.token : r.kind));
+    beforeEach(() => useContextRefs.setState({ drafts: {} }));
+
+    it('vão no texto com o alvo visto da máquina onde a conversa nasceu, e não ficam na bandeja dela', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe(text);
+      await sendFirstInput('server-a', created.id);
+      const sent = splitContextRefs(calls.send.mock.calls[0][2])!;
+      expect(sent.typed).toBe(text);
+      expect(sent.refs).toMatchObject([
+        { kind: 'session', target: 'api' }, { kind: 'session', target: 'pc-b::site' },
+        // A conta escolhida noutra máquina não existe aqui.
+        { kind: 'model', model: 'opus', account: '' },
+      ]);
+      expect(tray()).toEqual([]);
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe('');
+    });
+
+    it('com o envio recusado ou o app reaberto, esperam na bandeja da sessão junto do texto', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      calls.send.mockRejectedValueOnce(httpError(404, 'sessão indisponível'));
+      await sendFirstInput('server-a', created.id);
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe(text);
+      expect(tray()).toEqual(['@api', '@site', 'Opus']);
+      _resetNewConversationForTests();
+      useContextRefs.setState({ drafts: {} });
+      restoreAttempt('server-a');
+      expect(tray()).toEqual(['@api', '@site', 'Opus']);
+    });
   });
 
   it('503 com código anterior à escrita é recusa no primeiro envio, igual ao rascunho', async () => {

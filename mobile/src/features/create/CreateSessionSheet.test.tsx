@@ -290,6 +290,7 @@ import { _resetNewConversationForTests } from '../../stores/newConversation';
 import { _resetCarriedForTests } from './useDictatedField';
 import { retainDraftAttachment } from '../../chat/draftAttachments';
 import { useAgentModelsStore } from '../../stores/agentModels';
+import { useContextRefs } from '../../stores/contextRefs';
 import { useSessions } from '../../stores/sessions';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { forgetDictations, savePending, usePendingDictations } from '../../stores/pendingDictations';
@@ -326,7 +327,8 @@ describe('CreateSessionSheet Codex', () => {
       try { await act(async () => root.unmount()); } catch (error) { failures.push(error); }
     }
     mountedRoots.clear();
-    useSessions.setState({ byServerRecord: {} } as never);
+    useSessions.setState({ byServerRecord: {}, rows: [], byServer: [] } as never);
+    useContextRefs.setState({ drafts: {} });
     vi.useRealTimers();
     vi.restoreAllMocks();
     if (failures.length) throw new AggregateError(failures, 'unmount_failed');
@@ -686,6 +688,29 @@ describe('CreateSessionSheet Codex', () => {
     expect(field.value).toBe('/global-skill ');
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['uma sessão', 'avisa @ap', 'api, ', 'avisa @api ', 'target="api"'],
+    ['um modelo', 'pede ao @so', 'Sol, Codex', 'pede ao Sol ', 'model="sol"'],
+  ])('o `@` sem sessão cita %s, e a mensagem que cria a conversa leva a referência', async (_what, typed, row, field, attr) => {
+    calls.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'codex', account: 'work', label: 'Work', credential: 'codex:work', models: [{ id: 'sol', name: 'Sol' }] },
+    ] });
+    useSessions.setState({
+      rows: [{ name: 'api', serverId: server.id, state: 'idle', cwd: '/repo/api' }],
+      byServer: [{ server, sessions: [], loaded: true, error: '' }],
+    } as never);
+    const { container } = await renderSheet(false, false);
+    await act(async () => type(container, typed));
+    await settle();
+    await act(async () => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label')?.startsWith(row))!.click());
+    expect((container.querySelector('textarea[aria-label="nova_conversa_placeholder"]') as HTMLTextAreaElement).value).toBe(field);
+    await send(container, `${field}agora`);
+    expect(calls.send).toHaveBeenCalledTimes(1);
+    const message = calls.send.mock.calls[0][2] as string;
+    expect(message).toContain(attr);
+    expect(message.endsWith(`\n\n${field}agora`)).toBe(true);
   });
 
   it('APK usa modelo, esforço e Bypass salvos no servidor pelo desktop', async () => {

@@ -8,9 +8,11 @@ import { useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { SettingsList } from '../../ui/SettingsList';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../../chat/ComposerField';
-import { replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
+import { contextRefsPlainText, refsForMessage, replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
 import { useNewChatCommands, type NewChatCommandSource } from '../../chat/newChatCommands';
 import { SlashSuggest } from '../../chat/SlashSuggest';
+import { SessionMentionSuggest } from '../../chat/SessionMentionSuggest';
+import { useFieldMentions } from '../../chat/useFieldMentions';
 import { FieldDictations } from '../../chat/FieldDictations';
 import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
@@ -18,8 +20,12 @@ import { Icon } from '../../ui/Icon';
 import { Glass } from '../../ui/Glass';
 import type { HomeScreen } from '../../stores/aparencia';
 import { AttachSheet } from '../../ui/AttachSheet';
+import { ContextRefTray } from '../../ui/ContextRefTray';
 import { usePressScale } from '../../ui/pressScale';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
+import {
+  contextRefsSnapshot, holdMentionRefs, NEW_CHAT_REFS, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor,
+} from '../../stores/contextRefs';
 import { joinDrafts, withoutUpload } from '../../stores/drafts';
 import { clearShared, NEW_CONVERSATION, useSharedIntake } from '../../stores/sharedIntake';
 import { isDemoServer } from '../../net/demo';
@@ -28,7 +34,7 @@ import {
 } from '../attachments/composerAttachments';
 import { superficie } from '../../theme/superficie';
 import {
-  adoptCandidate, attemptAttachments, attemptDictated, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, restoreAttempts, sendFirstInput,
+  adoptCandidate, attemptAttachments, attemptDictated, attemptMentions, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, restoreAttempts, sendFirstInput,
   useNewConversation, type NewConversationInput,
 } from '../../stores/newConversation';
 import { voiceLength, voiceToSend } from '../../stores/voiceRequest';
@@ -245,7 +251,10 @@ export function NewConversation({
       const { spans, dictations } = attemptDictated(saved);
       if (!field.ref.current.text) field.put({ text: saved.text, spans, dictations });
       // A tentativa já o guarda: em disco também aqui, voltaria ao campo depois de enviado pela conversa.
-      if (field.ref.current.text === saved.text) field.forget(field.ref.current);
+      if (field.ref.current.text === saved.text) {
+        field.forget(field.ref.current);
+        holdMentionRefs(NEW_CHAT_REFS, attemptMentions(saved));
+      }
       // A fala guardada volta pelo ditado, não pela tira de anexos.
       const kept = attemptAttachments(saved).filter((a) => !a.voiceId);
       if (kept.length && !slot.attachments.length) updateSlot(slot, { attachments: kept });
@@ -274,6 +283,7 @@ export function NewConversation({
   const open = (name: string) => {
     const href = (`/s/${serverId}/${name}` as never) as never;
     field.forget();
+    removeSentContextRefs(NEW_CHAT_REFS, contextRefsSnapshot(NEW_CHAT_REFS));
     // O erro era da fala que esta mensagem levou.
     dictation.dismissError();
     updateSlot(slot, { attachments: [], generation: slot.generation + 1 });
@@ -320,6 +330,19 @@ export function NewConversation({
     setSelection({ start: next.cursor, end: next.cursor });
   };
 
+  // ── Menções: a lista do `@` da conversa aberta, sem os arquivos, que só se buscam numa sessão ──
+  const refs = useContextRefsFor(NEW_CHAT_REFS);
+  const mentions = useFieldMentions({
+    serverId, refsKey: NEW_CHAT_REFS, text, caret: caretPos, off: !!slashToken,
+    readText: useCallback(() => field.ref.current.text, [field.ref]),
+    replaceText: useCallback((next: string, cursor = next.length) => {
+      setText(next);
+      setSelection({ start: cursor, end: cursor });
+    }, [setText]),
+  });
+  // Pelo texto de agora: na abertura, a tentativa guardada já pôs outro no campo.
+  useEffect(() => { reconcileSessionContextRefs(NEW_CHAT_REFS, field.ref.current.text); }, [text, field.ref]);
+
   const handleSend = async () => {
     if (!body || blocked || busy || !restored || recording || !hasContent || copying > 0 || submitting.current) return;
     markSubmitting(true);
@@ -329,7 +352,7 @@ export function NewConversation({
       const { text, dictated } = field.take();
       await beginAttempt(serverId, {
         body: ticket ? { ...body, prewarm: ticket.id } : body, reserveName: ticket?.name,
-        text, dictated, attachments: [...attachments.map((a) => withoutUpload(a)), ...dictation.attachments],
+        text, dictated, refs: refsForMessage(contextRefsSnapshot(NEW_CHAT_REFS), text), attachments: [...attachments.map((a) => withoutUpload(a)), ...dictation.attachments],
         forward: forward ? { via: server.id, machine: forward.machine } : null,
       });
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
@@ -417,7 +440,7 @@ export function NewConversation({
               <View>
                 <Text style={styles.label}>{m.new_conversation_received_messages()}</Text>
                 {receivedMessages.length ? receivedMessages.map((event) => (
-                  <Text key={event.id} style={styles.pendingText} numberOfLines={3}>{event.text ?? ''}</Text>
+                  <Text key={event.id} style={styles.pendingText} numberOfLines={3}>{contextRefsPlainText(event.text ?? '')}</Text>
                 )) : <Text style={styles.hint}>{m.new_conversation_no_received_messages()}</Text>}
               </View>
             ) : null}
@@ -504,7 +527,11 @@ export function NewConversation({
             disabled={busy || resume.busy} onPress={() => openSheet('resume', resumeAnchor.current)} /></View> : null}
           send={{ label: m.nova_conversa_enviar(), disabled: !canSend, busy: busy || copying > 0, showBusy: true, onPress: () => void handleSend() }} />
       )}>
+        {refs.length ? (
+          <ContextRefTray refs={refs} draftKey={NEW_CHAT_REFS} disabled={busy} onRemoveSessionToken={mentions.removeSessionToken} onRemoveModel={mentions.removeModel} />
+        ) : null}
         <AttachmentStrip attachments={attachments} onRemove={removeAttachment} disabled={busy} />
+        <SessionMentionSuggest {...mentions.list} />
         <SlashSuggest matches={suggestions} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
         {/* Até cinco linhas e rola; com o teclado aberto, só o que cabe acima dele. */}

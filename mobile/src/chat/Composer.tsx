@@ -3,7 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { broadcast, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, isSubagent, modelMentionGroups, modelRefFrom, modelRefSpans, type ModelMention, type RankedSessionMention } from '@hangar/core';
+import { broadcast, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, isSubagent } from '@hangar/core';
 import type { CommandInfo, DictationSegment, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePanelModel, Server } from '@hangar/core';
 import { ComposerActions, ComposerBox, ComposerInput } from './ComposerField';
 import { DraftSaveError, uploadAttachment, uploadGone, type UploadedFields } from '../stores/attachmentUpload';
@@ -17,7 +17,6 @@ import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber,
 import { chatScreen, dictationAttachment, forgetDictations, lastDiscarded, newDictationId, reportPending, usePendingDictations, waitingDictations } from '../stores/pendingDictations';
 import { voiceToSend } from '../stores/voiceRequest';
 import { useServers } from '../stores/servers';
-import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
 import { revealOnSend } from '../features/sessions/revealOnSend';
 import { listedRows } from '../features/bench/listedSessions';
@@ -41,8 +40,8 @@ import { CommandSheet, useSessionCommands } from './CommandSheet';
 import { SessionSettingsButton } from './SessionSettings';
 import { SideQuestionSheet } from './SideQuestionSheet';
 import { SlashSuggest } from './SlashSuggest';
-import { SessionMentionSuggest, useSessionMentionCandidates, type FileMentionState } from './SessionMentionSuggest';
-import { useIdentities } from '../features/pair/identities';
+import { SessionMentionSuggest } from './SessionMentionSuggest';
+import { useFieldMentions } from './useFieldMentions';
 import { QueuePanel } from './QueuePanel';
 import { useReducedMotion } from 'react-native-reanimated';
 import { flightRoute } from './SendFlight';
@@ -59,7 +58,7 @@ import { OwnerAskBox, ownerAskOf } from './OwnerAskBox';
 import { useComposerSend } from './composerSend';
 import { ensureAiConsent, hasAiConsent, subscribeAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
-import { addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
+import { contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 
 interface Props {
@@ -1947,107 +1946,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setSelection({ start: cursor, end: cursor });
   }, [persistText]);
 
-  // ── Menção `@` unificada (sessões vivas + arquivos do projeto) ──
-  const mentionMatch = useMemo(() => (slashToken || editing ? null : mentionQueryAt(text, caretPos)), [slashToken, editing, text, caretPos]);
-  const mentionQuery = mentionMatch?.query ?? null;
-  const allServers = useServers((s) => s.servers);
-  const hostServer = useMemo(() => allServers.find((x) => x.id === serverId) ?? null, [allServers, serverId]);
-  const { identities: mentionIdentities } = useIdentities(mentionQuery !== null ? allServers : []);
-  const { sessions: mentionSessions, offlineMachines: mentionOffline, loading: mentionSessionsLoading } = useSessionMentionCandidates({
-    hostServerId: serverId,
-    identities: mentionIdentities,
-    excludeSessionName: name,
-    allowRemote: !hostServer?.invite,
-    query: mentionQuery,
+  const readText = useCallback(() => textRef.current, []);
+  const mentions = useFieldMentions({
+    serverId, session: name, refsKey, text, caret: caretPos, off: !!slashToken || editing, readText, replaceText,
   });
-  const [fileMentions, setFileMentions] = useState<FileMentionState>({ paths: [], loading: false, error: '' });
-  useEffect(() => {
-    const q = mentionQuery?.trim() ?? '';
-    if (mentionQuery === null || !q || !hostServer) {
-      setFileMentions({ paths: [], loading: false, error: '' });
-      return;
-    }
-    let cancelled = false;
-    setFileMentions((prev) => ({ ...prev, loading: true, error: '' }));
-    const timer = setTimeout(() => {
-      searchFiles(name, q, 'names', hostServer)
-        .then((res) => {
-          if (cancelled) return;
-          const paths = (res.hits ?? []).slice(0, 8).map((h) => h.path);
-          setFileMentions({ paths, loading: false, error: '' });
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setFileMentions({ paths: [], loading: false, error: formataErro(err) ?? '' });
-        });
-    }, 150);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [mentionQuery, hostServer, name]);
-
-  // ── Modelos: escolher um chama um subagente nele ──
-  const agentModels = useAgentModels(hostServer, mentionQuery !== null);
-  const modelGroups = useMemo(() => {
-    const { agents = [], loading = [], failed = [] } = agentModels?.data ?? {};
-    return modelMentionGroups(agents, mentionQuery ?? '', [...loading, ...failed]);
-  }, [agentModels?.data, mentionQuery]);
-  const pickModelMention = useCallback((choice: ModelMention) => {
-    if (!mentionMatch) return;
-    const ref = modelRefFrom(choice, contextRefsSnapshot(refsKey));
-    const current = textRef.current;
-    const after = current.slice(mentionMatch.end);
-    const insert = after.startsWith(' ') ? ref.token : `${ref.token} `;
-    replaceText(`${current.slice(0, mentionMatch.start)}${insert}${after}`, mentionMatch.start + ref.token.length + 1);
-    addModelContextRef(refsKey, ref);
-  }, [mentionMatch, refsKey, replaceText]);
-  const removeModel = useCallback((ref: DraftContextRef) => {
-    let next = textRef.current;
-    // De trás para a frente: tirar um trecho não desloca os de antes.
-    for (const span of modelRefSpans(next, contextRefsSnapshot(refsKey)).reverse()) {
-      if (span.ref.draftId !== ref.draftId) continue;
-      next = next.slice(0, span.start) + next.slice(next[span.end] === ' ' ? span.end + 1 : span.end);
-    }
-    if (next !== textRef.current) replaceText(next);
-  }, [refsKey, replaceText]);
-
-  const pickSessionMention = useCallback((candidate: RankedSessionMention) => {
-    if (!mentionMatch) return;
-    const existing = contextRefsSnapshot(refsKey)
-      .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session')
-      .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
-    const inserted = insertSessionMention(textRef.current, mentionMatch, candidate, existing);
-    if (inserted.limited || !inserted.mention) return;
-    replaceText(inserted.text, inserted.cursor);
-    addSessionContextRef(refsKey, {
-      kind: 'session',
-      target: candidate.target,
-      name: candidate.name,
-      machine: candidate.machine ?? '',
-      machineLabel: inserted.mention.machine_label ?? '',
-      token: inserted.mention.token,
-      comment: '',
-    });
-  }, [mentionMatch, refsKey, replaceText]);
-
-  const pickFileMention = useCallback((path: string) => {
-    if (!mentionMatch) return;
-    const token = path.includes(' ') ? `@"${path}"` : `@${path}`;
-    const current = textRef.current;
-    const after = current.slice(mentionMatch.end);
-    const insert = after.startsWith(' ') ? token : `${token} `;
-    const next = `${current.slice(0, mentionMatch.start)}${insert}${after}`;
-    replaceText(next, mentionMatch.start + insert.length + (after.startsWith(' ') ? 1 : 0));
-  }, [mentionMatch, replaceText]);
-
-  const removeSessionToken = useCallback((token: string) => {
-    if (!token) return;
-    const all = contextRefsSnapshot(refsKey)
-      .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session' && Boolean(r.token))
-      .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
-    const target = all.find((m) => m.token === token)?.target ?? token;
-    const list = all.some((m) => m.target === target) ? all : [...all, { token, target, name: target, machine: null, machine_label: null }];
-    const next = removeSessionMention(textRef.current, list, target).text;
-    if (next !== textRef.current) replaceText(next, next.length);
-  }, [refsKey, replaceText]);
 
   // Toda saída da edição devolve o campo aqui (o store não alcança o campo): o texto que a saída deixou em
   // `queueEditExit` ou, sem ele, o rascunho de antes dela. A reconciliação de menções da bandeja fica suspensa
@@ -2551,7 +2453,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         ) : null}
 
         {refs.length && !editing ? (
-          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} onRemoveSessionToken={removeSessionToken} onRemoveModel={removeModel} />
+          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} onRemoveSessionToken={mentions.removeSessionToken} onRemoveModel={mentions.removeModel} />
         ) : null}
         {/* "Finalizar" leva ao campo depois que o modal sai da tela: focado antes, o iOS ignora. No
             Android o teclado só abre quando a janela do modal já devolveu o foco; antes disso o campo
@@ -2573,18 +2475,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         ) : null}
 
 
-        <SessionMentionSuggest
-          query={mentionQuery}
-          sessions={mentionSessions}
-          loading={mentionSessionsLoading}
-          offlineMachines={mentionOffline}
-          files={fileMentions}
-          models={agentModels}
-          modelGroups={modelGroups}
-          onPickSession={pickSessionMention}
-          onPickFile={pickFileMention}
-          onPickModel={pickModelMention}
-        />
+        <SessionMentionSuggest {...mentions.list} />
         <SlashSuggest matches={suggestions} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
     </ComposerBox>

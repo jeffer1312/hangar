@@ -1,11 +1,12 @@
 import { create } from 'zustand';
 import {
   basename, createSessionForServer, fetchSessionsForServer, getCreationProgress, getHistory, isInputRefusal, placementElsewhereBody,
-  sanitizeSessionName, sendInputForServer, transitionFirstConversation, uniqueSessionName,
+  composeWithContextRefs, sanitizeSessionName, sendInputForServer, transitionFirstConversation, uniqueSessionName,
 } from '@hangar/core';
 import type {
-  ChatEvent, CreateSessionBody, FirstConversationAttempt, FirstConversationEvent, Server, SessionInfo,
+  ChatEvent, ContextRef, CreateSessionBody, FirstConversationAttempt, FirstConversationEvent, Server, SessionInfo,
 } from '@hangar/core';
+import { contextRefsKey, dropMentionRefs, holdMentionRefs, refsSeenFrom, type DraftContextRef } from './contextRefs';
 import { prefs } from './prefs';
 import { useServers } from './servers';
 import {
@@ -42,6 +43,8 @@ export type NewConversationInput = {
   attachments?: DraftAttachment[];
   // Os ditados que estão no texto, com o áudio ainda no aparelho.
   dictated?: Dictations;
+  // As menções (`@`) que estão no texto.
+  refs?: DraftContextRef[];
   // "Abrir na <máquina>" da regra de projeto: o pedido vai a `via` (id do app), que o encaminha à máquina `machine`
   // (o identificador que ela informa). A tentativa, a primeira mensagem e a conversa são da máquina da regra.
   forward?: { via: string; machine: string } | null;
@@ -75,6 +78,19 @@ export function attemptAttachments(attempt: FirstConversationAttempt): DraftAtta
 export const attemptDictated = (attempt: FirstConversationAttempt): Dictations =>
   dictatedSchema.safeParse((attempt as { dictated?: unknown }).dictated).data ?? {};
 
+/** As menções do texto desta tentativa, como a bandeja da conversa nova as guarda. */
+export function attemptMentions(attempt: FirstConversationAttempt): DraftContextRef[] {
+  const { refs } = attempt as { refs?: unknown };
+  return Array.isArray(refs) ? refs as DraftContextRef[] : [];
+}
+const attemptRefs = (attempt: FirstConversationAttempt): ContextRef[] => refsSeenFrom(attemptMentions(attempt), attempt.serverId);
+
+/** O texto digitado com os blocos das menções na frente. */
+function typedMessage(attempt: FirstConversationAttempt): string {
+  const refs = attemptRefs(attempt);
+  return refs.length ? composeWithContextRefs(refs, attempt.text) : attempt.text;
+}
+
 /** Áudios presos a uma criação em curso ou incerta: o texto deles está nela, e não no campo. */
 export const recordingsInCreation = (attempts: Record<string, FirstConversationAttempt>): Set<string> =>
   new Set(Object.values(attempts).flatMap((a) => (a.phase === 'draft' ? [] : (attemptDictated(a).recordings ?? []).map((r) => r.id))));
@@ -99,16 +115,16 @@ function remainingAttachments(attempt: FirstConversationAttempt): DraftAttachmen
   return draft ? all.filter((a) => draft.attachments.some((d) => d.uri === a.uri)) : all;
 }
 
-// A primeira mensagem como ela sai: o texto digitado e, com os anexos já enviados, a citação de todos,
+// A primeira mensagem como ela sai: as menções, o texto digitado e, com os anexos já enviados, a citação de todos,
 // na ordem da escolha e numa linha só, como o composer da conversa.
 export function firstInputMessage(attempt: FirstConversationAttempt): string {
   const inserts: string[] = [];
   for (const attach of remainingAttachments(attempt)) {
     const kept = uploadedCopy(attempt, attach);
-    if (!kept?.uploadedPath) return attempt.text;
+    if (!kept?.uploadedPath) return typedMessage(attempt);
     inserts.push(attachInsert(kept, kept.uploadedPath));
   }
-  return inserts.length ? withAttach(attempt.text.trim(), inserts.join(' ')) : attempt.text;
+  return inserts.length ? withAttach(typedMessage(attempt).trim(), inserts.join(' ')) : typedMessage(attempt);
 }
 
 type State = {
@@ -164,6 +180,15 @@ function settleVoice(attempt: FirstConversationAttempt): void {
   else setDictationBusy(ids, true);
 }
 
+// Com a sessão criada, as menções esperam na bandeja dela, junto do rascunho, até a entrega. Só na mudança de fase: gravar
+// de novo a mesma não devolve a que a pessoa tirou.
+function settleMentions(attempt: FirstConversationAttempt, before: FirstConversationAttempt | undefined): void {
+  if (!attempt.sessionName || (before?.id === attempt.id && before.phase === attempt.phase)) return;
+  const key = contextRefsKey(attempt.serverId, attempt.sessionName);
+  if (attempt.phase === 'sent') dropMentionRefs(key, attemptRefs(attempt));
+  else if (attempt.phase !== 'sending') holdMentionRefs(key, attemptRefs(attempt));
+}
+
 // Grava antes de publicar na memória: o que a tela mostra sempre existe no disco.
 function persist(attempt: FirstConversationAttempt): void {
   prefs.set(KEY(attempt.serverId), JSON.stringify(attempt));
@@ -179,8 +204,10 @@ function persist(attempt: FirstConversationAttempt): void {
       ...(sent ? {} : { ...dictated, ...(kept.length ? { recordings: kept } : {}) }),
     });
   }
+  const before = useNewConversation.getState().attempts[attempt.serverId];
   useNewConversation.setState((s) => ({ attempts: { ...s.attempts, [attempt.serverId]: attempt } }));
   settleVoice(attempt);
+  settleMentions(attempt, before);
 }
 
 // Só aplica o evento se a tentativa gravada ainda é a mesma: resultado antigo nunca pisa na nova.
@@ -288,7 +315,8 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
   const draft: FirstConversationAttempt = Object.assign({
     id, serverId, text: input.text, phase: 'draft' as const, sessionName: null,
     body: input.forward ? placementElsewhereBody(body, input.forward.machine) : body,
-  }, input.attachments?.length ? { attachments: input.attachments } : {}, input.dictated ? { dictated: input.dictated } : {});
+  }, input.attachments?.length ? { attachments: input.attachments } : {}, input.dictated ? { dictated: input.dictated } : {},
+  input.refs?.length ? { refs: input.refs } : {});
   const creating = transitionFirstConversation(draft, { type: 'begin' });
   try { persist(creating); } catch {
     releaseVoice(serverId, input.attachments);
@@ -414,10 +442,11 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
         return;
       }
     }
-    const message = inserts.length ? withAttach(attempt.text.trim(), inserts.join(' ')) : attempt.text;
-    // Com anexo o texto enviado difere do rascunho; a revisão explícita deixa o ACK limpar o campo.
+    const typed = typedMessage(attempt);
+    const message = inserts.length ? withAttach(typed.trim(), inserts.join(' ')) : typed;
+    // Com anexo ou menção o texto enviado difere do rascunho; a revisão explícita deixa o ACK limpar o campo.
     let draftRevision: number | undefined;
-    if (attaches.length) {
+    if (message !== attempt.text) {
       try {
         const current = readDraft(serverId, sessionName);
         if (current && current.text.trim() === attempt.text.trim()) draftRevision = current.revision;
