@@ -317,7 +317,7 @@ pub(super) struct FolderPicker {
     /// Menu enxuto (tela sem sessão, aceite de par): a raiz aberta já é a pasta, e as cópias do repositório vêm sob ele.
     compact: bool,
     /// O que está sendo criado com a pasta (sessão, resposta do par) trava a lista: a pasta não muda no meio.
-    pub(super) locked: bool,
+    locked: bool,
     /// O Enter na busca, com a escolha intacta, segue adiante; fora do diálogo cheio ele só escolhe.
     pub(super) submit_on_enter: bool,
     /// O botão do seletor do sistema: ele lista as pastas deste computador.
@@ -436,6 +436,19 @@ impl FolderPicker {
         cx.notify();
     }
 
+    /// Só no menu compacto: o diálogo cheio não convive com a página que tira pastas.
+    fn pick_lost(&self) -> bool {
+        self.compact && matches!((self.roots.ok(), &self.picked, &self.picked_root), (Some(list), Some(picked), Some(root)) if pick_lost(list, picked, root))
+    }
+
+    /// A trava da criação. Solta, a pasta que saiu da lista no meio dela deixa de ser a escolhida.
+    pub(super) fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
+        if self.locked == locked { return; }
+        self.locked = locked;
+        if !locked && self.pick_lost() { self.load_roots(cx); }
+        cx.notify();
+    }
+
     /// Uma raiz que acabou de entrar por outra tela: a lista relida abre nela.
     pub(super) fn open_added(&mut self, path: String, cx: &mut Context<Self>) {
         self.pending_root = Some(path);
@@ -479,13 +492,12 @@ impl FolderPicker {
         // As raízes podem chegar depois de uma pasta já escolhida (bastão, clique, "Sem projeto"): a escolha fica.
         let matched = self.picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned();
         let (found, first) = (matched.is_some(), self.root.is_none());
-        if self.roots.ok().is_some() && let (Some(picked), Some(root)) = (&self.picked, &self.picked_root) {
-            if let Some(matched) = &matched {
-                if !list.iter().any(|r| r.path == *root) { self.picked_root = Some(matched.path.clone()); }
-            } else if self.compact && !self.locked && pick_lost(&list, picked, root) {
-                self.clear_pick(cx);
-                cx.emit(FolderPickerEvent::PickLost);
-            }
+        if let Some(matched) = &matched {
+            // A escolha feita antes da primeira lista ainda não tem raiz.
+            if self.picked_root.as_ref().is_none_or(|root| !list.iter().any(|r| r.path == *root)) { self.picked_root = Some(matched.path.clone()); }
+        } else if !self.locked && self.pick_lost() {
+            self.clear_pick(cx);
+            cx.emit(FolderPickerEvent::PickLost);
         }
         // Tirada a última, a que estava aberta não continua servindo de raiz.
         if self.roots.ok().is_some_and(Vec::is_empty) && !self.locked {

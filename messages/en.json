@@ -10467,6 +10467,8 @@
   "native_project_folders_found_on": "Found on {maquina}",
   "native_project_folders_missing": "this folder does not exist on this computer",
   "native_project_folders_missing_on": "this folder does not exist on {maquina}",
+  "native_project_folders_unreadable": "no permission to see what is inside",
+  "mobile_project_folders_truncated": "Only the first folders show up here. If yours is missing, close this and type its address.",
   "mobile_project_folders_missing": "no longer exists here",
   "mobile_project_folders_add_named": "Add {nome}",
   "native_project_folders_type_ask": "Know the path?",

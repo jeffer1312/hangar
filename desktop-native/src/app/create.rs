@@ -772,7 +772,7 @@ impl NewSession {
             // O seletor trava junto com a criação: cada mudança da tela passa a trava a ele.
             cx.observe_self(|this, cx| {
                 let locked = this.creating;
-                this.picker.update(cx, |picker, cx| if picker.locked != locked { picker.locked = locked; cx.notify(); });
+                this.picker.update(cx, |picker, cx| picker.set_locked(locked, cx));
             }),
             cx.subscribe(&name, |this: &mut Self, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),

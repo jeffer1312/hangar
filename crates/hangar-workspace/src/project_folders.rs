@@ -28,6 +28,8 @@ pub struct Summary {
     pub repos: usize,
     /// A própria pasta é um projeto.
     pub own: bool,
+    /// O sistema recusou a leitura: as contagens não dizem nada.
+    pub unreadable: bool,
 }
 
 fn visible_folders(dir: &Path) -> Vec<PathBuf> {
@@ -40,7 +42,7 @@ fn lower_name(path: &Path) -> String { path.file_name().map(|n| n.to_string_loss
 pub fn summary(path: PathBuf) -> Summary {
     let inside = visible_folders(&path);
     let repos = inside.iter().filter(|p| p.join(".git").exists()).count();
-    Summary { own: path.join(".git").exists(), folders: inside.len(), repos, path }
+    Summary { own: path.join(".git").exists(), folders: inside.len(), repos, unreadable: path.is_dir() && std::fs::read_dir(&path).is_err(), path }
 }
 
 /// As pastas da home que parecem guardar projetos (`true`) e Documentos (`false`), as mais prováveis na frente.
@@ -85,6 +87,7 @@ pub struct ProjectFolder {
     pub folders: usize,
     pub repos: usize,
     pub own: bool,
+    pub unreadable: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -97,7 +100,7 @@ impl ProjectFolder {
         Self {
             entry: entry.map_or_else(|| path.clone(), str::to_owned),
             name: folder.path.file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-            exists: folder.path.is_dir(), folders: folder.folders, repos: folder.repos, own: folder.own,
+            exists: folder.path.is_dir(), folders: folder.folders, repos: folder.repos, own: folder.own, unreadable: folder.unreadable,
             shown: shown(&folder.path, home), path,
         }
     }
@@ -141,6 +144,22 @@ mod tests {
         assert_eq!(default_roots(home(&["Projetos"]).path()), "");
         assert_eq!(default_roots(home(&["sistemas"]).path()), "~/sistemas");
         assert_eq!(default_roots(home(&["pessoal", "sistemas"]).path()), "~/pessoal,~/sistemas");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_system_refuses_to_read_is_not_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home(&["fechada/site", "aberta"]);
+        let closed = home.path().join("fechada");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // O root lê mesmo sem permissão: ali a pasta conta o que tem.
+        let refused = std::fs::read_dir(&closed).is_err();
+        let read = summary(closed.clone());
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((read.unreadable, read.folders), (refused, usize::from(!refused)));
+        assert!(!summary(home.path().join("aberta")).unreadable);
+        assert!(!summary(home.path().join("sumiu")).unreadable);
     }
 
     #[test]

@@ -75,16 +75,21 @@ pub(crate) fn add_root(st: &AppState, typed: &str) -> Result<String, RootRefusal
 }
 
 /// Tira do `scan_roots` a pasta de `entry`, exista ela ou não; a que já não está na lista não é erro.
-pub(crate) fn remove_root(st: &AppState, entry: &str) -> Result<(), &'static str> {
+/// `shown`: o caminho que a pessoa viu; um atalho que mudou de destino desde então não leva outra pasta junto.
+pub(crate) fn remove_root(st: &AppState, entry: &str, shown: Option<&str>) -> Result<(), &'static str> {
     let env = &st.accounts.env;
-    let path = hangar_workspace::real(&expanded(entry.trim(), env));
+    let entry = entry.trim();
+    let path = shown.map_or_else(|| hangar_workspace::real(&expanded(entry, env)), PathBuf::from);
     let config = crate::config_sync::runtime::RuntimeConfig::from_state(st).map_err(|_| "configuracao")?;
-    config.update_scan_roots(|saved| {
-        let raw = raw_roots(&config, saved, env)?;
-        let kept: Vec<&str> = entries(&raw).filter(|entry| hangar_workspace::real(&expanded(entry, env)) != path).collect();
+    let removed = config.update_scan_roots(|saved| {
+        let raw = raw_roots(&config, saved, env).map_err(Some)?;
+        let kept: Vec<&str> = entries(&raw).filter(|known| *known != entry && hangar_workspace::real(&expanded(known, env)) != path).collect();
+        // Nada saiu, nada se grava: gravar aqui trocaria o padrão do servidor por uma lista fixa.
+        if kept.len() == entries(&raw).count() { return Err(None); }
         // Vazio voltaria ao padrão do servidor; a vírgula guarda a lista sem pasta nenhuma.
         Ok((if kept.is_empty() { ",".to_owned() } else { kept.join(",") }, ()))
-    }).map_err(|_| "gravacao")?
+    }).map_err(|_| "gravacao")?;
+    match removed { Ok(()) | Err(None) => Ok(()), Err(Some(reason)) => Err(reason) }
 }
 
 /// As pastas da lista, inclusive as que sumiram do disco, e as da home que parecem guardar projetos e ainda não estão nela.

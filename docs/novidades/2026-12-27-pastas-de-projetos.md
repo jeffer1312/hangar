@@ -2,7 +2,7 @@
 titulo: As pastas dos seus projetos ganharam página própria
 tipo: melhoria
 onde: todos
-app: 2
+app: 31
 experimente: Abra Configurações, Sessões e projetos, e toque em Pastas de projetos.
 animacao: settings-groups
 ancora: settings-project-folders

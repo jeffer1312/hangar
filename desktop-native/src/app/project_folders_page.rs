@@ -33,7 +33,8 @@ pub(super) enum FoldersReply {
 }
 
 /// O que há dentro de uma pasta: "4 pastas, 3 com git".
-pub(super) fn contents(folders: usize, repos: usize, own: bool) -> String {
+pub(super) fn contents(folders: usize, repos: usize, own: bool, unreadable: bool) -> String {
+    if unreadable { return tr("project_folders_unreadable"); }
     if own { return tr("setup_folders_own"); }
     let count = match folders { 0 => tr("setup_folders_empty"), 1 => tr("setup_folders_one"), n => tr("setup_folders_many").replace("{n}", &n.to_string()) };
     if repos == 0 { count } else { count + &tr("setup_folders_git").replace("{n}", &repos.to_string()) }
@@ -42,7 +43,7 @@ pub(super) fn contents(folders: usize, repos: usize, own: bool) -> String {
 /// A segunda linha do cartão. `place`: a outra máquina, quando a pasta não é deste computador.
 fn detail(folder: &ProjectFolder, place: Option<&str>) -> String {
     let text = match place {
-        _ if folder.exists => contents(folder.folders, folder.repos, folder.own),
+        _ if folder.exists => contents(folder.folders, folder.repos, folder.own, folder.unreadable),
         None => tr("project_folders_missing"),
         Some(place) => tr("project_folders_missing_on").replace("{maquina}", place),
     };
@@ -95,12 +96,13 @@ impl Hangar {
         cx.notify();
     }
 
-    fn remove_project_folder(&mut self, entry: String, cx: &mut Context<Self>) {
+    /// `path`: o caminho mostrado no cartão, para o servidor não tirar outra pasta se um atalho mudou de destino.
+    fn remove_project_folder(&mut self, entry: String, path: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if self.folders_page.busy.is_some() { return; }
         (self.folders_page.busy, self.folders_page.error) = (Some(entry.clone()), None);
         self.send_project_folders(async move {
-            let removed = api.server_send_query(reqwest::Method::DELETE, &["fs", "roots"], &[("entry", &entry)], None, 20).await;
+            let removed = api.server_send_query(reqwest::Method::DELETE, &["fs", "roots"], &[("entry", &entry), ("path", &path)], None, 20).await;
             FoldersReply::Removed(removed.map(drop).map_err(|error| failure(&error)))
         });
         cx.notify();
@@ -176,7 +178,7 @@ impl Hangar {
         let border = if missing { line } else { theme::settings_card_border() };
         let icon = if missing { IconName::TriangleAlert } else if listed { IconName::Folder } else { IconName::FolderPlus };
         let id = SharedString::from(format!("project-folder-{}-{key}", if listed { "remove" } else { "add" }));
-        let owned = key.clone();
+        let (owned, path) = (key.clone(), folder.path.clone());
         let button = Button::new(id.clone()).small().loading(loading).disabled(off);
         let button = if !listed {
             button.outline().icon(IconName::Plus).label(tr("server_root_add")).accessibility_label(format!("{}: {}", tr("server_root_add"), folder.name))
@@ -184,7 +186,7 @@ impl Hangar {
         } else {
             button.map(|el| if missing { el.outline() } else { el.ghost().icon(IconName::Close) })
                 .label(tr("server_remove")).accessibility_label(tr("server_root_remove").replace("{p}", &folder.name))
-                .on_click(cx.listener(move |this, _, _, cx| this.remove_project_folder(owned.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.remove_project_folder(owned.clone(), path.clone(), cx)))
         };
         let card = div().w_full().min_h(px(CARD_HEIGHT)).flex().items_center().gap(px(13.)).px(px(15.)).py(px(9.)).rounded(px(12.))
             .border_1().border_color(border).bg(if missing { fill } else { theme::boxed() })
@@ -269,12 +271,13 @@ mod tests {
     use crate::i18n::tr;
 
     fn folder(exists: bool) -> ProjectFolder {
-        ProjectFolder { entry: "~/x".into(), path: "/h/x".into(), shown: "~/x".into(), name: "x".into(), exists, folders: 4, repos: 3, own: false }
+        ProjectFolder { entry: "~/x".into(), path: "/h/x".into(), shown: "~/x".into(), name: "x".into(), exists, folders: 4, repos: 3, own: false, unreadable: false }
     }
 
     #[test]
     fn a_missing_folder_says_so_instead_of_counting_what_is_inside() {
-        assert!(detail(&folder(true), None).ends_with(&contents(4, 3, false)));
+        assert!(detail(&folder(true), None).ends_with(&contents(4, 3, false, false)));
+        assert!(detail(&ProjectFolder { unreadable: true, folders: 0, ..folder(true) }, None).ends_with(&tr("project_folders_unreadable")));
         assert!(detail(&folder(false), None).ends_with(&tr("project_folders_missing")));
         assert!(detail(&folder(false), Some("notebook")).contains("notebook"));
     }

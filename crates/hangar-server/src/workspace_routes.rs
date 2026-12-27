@@ -302,12 +302,12 @@ async fn add_root(st: &Arc<AppState>, session: &str, tail: &str, method: &Method
     }
 }
 
-/// `DELETE /api/fs/roots?entry=`: a pasta sai do `scan_roots`; no disco nada muda.
+/// `DELETE /api/fs/roots?entry=&path=`: a pasta sai do `scan_roots`; no disco nada muda.
 async fn remove_root(st: &Arc<AppState>, session: &str, tail: &str, method: &Method, query: Option<&str>) -> Response {
     let mut params = match crate::workspace_http::query(tail, method, query) { Ok(params) => params, Err(response) => return response };
-    let entry = params.remove("entry").unwrap_or_default();
+    let (entry, shown) = (params.remove("entry").unwrap_or_default(), params.remove("path"));
     let source = st.clone();
-    match tokio::task::spawn_blocking(move || crate::worktree_context::remove_root(&source, &entry)).await {
+    match tokio::task::spawn_blocking(move || crate::worktree_context::remove_root(&source, &entry, shown.as_deref())).await {
         Ok(Ok(())) => response(json!({"ok":true}), 200),
         Ok(Err(reason)) => refuse(st, session, tail, CONTEXT, reason),
         Err(_) => refuse(st, session, tail, CONTEXT, "gravacao"),

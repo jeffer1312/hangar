@@ -2262,24 +2262,25 @@ export interface ProjectFolder {
   folders: number;
   repos: number;
   own: boolean;   // a própria pasta é um projeto
+  unreadable: boolean;   // sem permissão de leitura: as contagens não dizem nada
 }
 export interface ProjectFolders { listed: ProjectFolder[]; found: ProjectFolder[] }
 
 export function projectFoldersForServer(server: Server, signal?: AbortSignal): Promise<ProjectFolders> {
-  return apiFetchForServer(server, '/api/fs/project-folders', { signal: comTeto(signal, 30_000) });
+  return apiFetchForServer(server, '/api/fs/project-folders', { signal: comTeto(signal, 30_000) }, 30_000);
 }
 
-// Tira a pasta da lista; no disco nada muda.
-export function removeRootForServer(server: Server, entry: string): Promise<{ ok: boolean }> {
-  return apiFetchForServer(server, `/api/fs/roots?entry=${encodeURIComponent(entry)}`, { method: 'DELETE' }, 20_000);
+// Tira a pasta da lista; no disco nada muda. O `path` mostrado vai junto: um atalho que mudou de destino não leva outra pasta.
+export function removeRootForServer(server: Server, { entry, path }: Pick<ProjectFolder, 'entry' | 'path'>): Promise<{ ok: boolean }> {
+  return apiFetchForServer(server, `/api/fs/roots?${new URLSearchParams({ entry, path })}`, { method: 'DELETE' }, 20_000);
 }
 
-export interface FolderList { path: string; entries: { name: string; path: string; is_dir: boolean; is_git?: boolean }[] }
+export interface FolderList { path: string; entries: { name: string; path: string; is_dir: boolean; is_git?: boolean }[]; truncated?: boolean }
 
 /** O que há numa pasta qualquer da home do servidor (`~` é a home), fora da lista de pastas de projetos. */
 export function listFolderForServer(server: Server, path: string, signal?: AbortSignal): Promise<FolderList> {
   const query = new URLSearchParams({ path, max_entries: '500' });
-  return apiFetchForServer(server, `/api/fs/list?${query}`, { signal: comTeto(signal, 15_000) });
+  return apiFetchForServer(server, `/api/fs/list?${query}`, { signal: comTeto(signal, 15_000) }, 15_000);
 }
 
 export interface ArchiveEntry {
@@ -2719,7 +2720,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 30;
+export const NEWS_APP_LEVEL = 31;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

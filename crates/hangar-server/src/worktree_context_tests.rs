@@ -63,6 +63,29 @@ async fn the_first_folder_added_keeps_the_ones_from_the_environment_even_when_go
     assert_eq!(listed.iter().map(|f|(f.name.as_str(),f.exists)).collect::<Vec<_>>(),vec![("roots",true),("gone",false),("chosen",true)]);
 }
 
+#[tokio::test]
+async fn removing_what_is_not_listed_writes_nothing() {
+    let dir=tempfile::tempdir().unwrap(); let home=hangar_workspace::real(dir.path());
+    let st=state(&home,&[]);
+    remove_root(&st,"~/other",None).unwrap();
+    assert!(!home.join(".claude/runtime-config.json").exists());
+    assert_eq!(roots(&st).unwrap(),vec![home.join("roots").to_string_lossy().into_owned()]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_that_moved_since_the_page_was_read_does_not_take_another_folder_with_it() {
+    let dir=tempfile::tempdir().unwrap(); let home=hangar_workspace::real(dir.path());
+    let st=state(&home,&[("CP_SCAN_ROOTS","~/link,~/other".into())]);
+    for name in ["old","other"] {fs::create_dir(home.join(name)).unwrap();}
+    std::os::unix::fs::symlink(home.join("old"),home.join("link")).unwrap();
+    let shown=project_folders(&st).unwrap().listed[0].path.clone();
+    fs::remove_file(home.join("link")).unwrap();
+    std::os::unix::fs::symlink(home.join("other"),home.join("link")).unwrap();
+    remove_root(&st,"~/link",Some(&shown)).unwrap();
+    assert_eq!(roots(&st).unwrap(),vec![home.join("other").to_string_lossy().into_owned()]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_link_and_its_folder_are_one_suggestion_and_none_once_listed() {

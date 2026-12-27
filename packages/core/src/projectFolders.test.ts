@@ -14,10 +14,10 @@ it('lê, navega e tira uma pasta pelo texto gravado, com o caminho escapado', as
   const folders = { listed: [], found: [] };
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(folders));
   expect(await projectFoldersForServer(server)).toEqual(folders);
-  await removeRootForServer(server, '~/a & b');
+  await removeRootForServer(server, { entry: '~/a & b', path: '/h/a & b' });
   await listFolderForServer(server, '~/Área');
   const calls = fetch.mock.calls.map(([url, init]) => ({ url: new URL(String(url)), method: init?.method ?? 'GET' }));
   expect(calls.map(({ url, method }) => `${method} ${url.pathname}`)).toEqual(['GET /api/fs/project-folders', 'DELETE /api/fs/roots', 'GET /api/fs/list']);
-  expect(calls[1].url.searchParams.get('entry')).toBe('~/a & b');
+  expect(Object.fromEntries(calls[1].url.searchParams)).toEqual({ entry: '~/a & b', path: '/h/a & b' });
   expect(calls[2].url.searchParams.get('path')).toBe('~/Área');
 });

@@ -15,6 +15,7 @@ pub(super) struct Folder {
     repos: usize,
     /// A própria pasta é um projeto.
     own: bool,
+    unreadable: bool,
     pub(super) on: bool,
     /// O servidor já a mostra: fica marcada, e tirar é em Configurações › Pastas de projetos.
     listed: bool,
@@ -34,7 +35,7 @@ impl Folders {
 
 fn read_folder(path: PathBuf, on: bool) -> Folder { with_mark((project_folders::summary(path), on)) }
 
-fn with_mark((Summary { path, folders, repos, own }, on): (Summary, bool)) -> Folder { Folder { path, folders, repos, own, on, listed: false } }
+fn with_mark((Summary { path, folders, repos, own, unreadable }, on): (Summary, bool)) -> Folder { Folder { path, folders, repos, own, unreadable, on, listed: false } }
 
 /// As que o servidor já mostra vêm na frente, marcadas e travadas.
 fn with_listed(found: Vec<Folder>, listed: Vec<Folder>) -> Vec<Folder> {
@@ -47,7 +48,7 @@ fn short(path: &Path) -> String {
 }
 
 fn detail(folder: &Folder) -> String {
-    format!("{} · {}", short(&folder.path), contents(folder.folders, folder.repos, folder.own))
+    format!("{} · {}", short(&folder.path), contents(folder.folders, folder.repos, folder.own, folder.unreadable))
 }
 
 fn folder_badge() -> Div {
@@ -217,7 +218,7 @@ mod tests {
 
     #[test]
     fn what_the_server_already_shows_comes_first_and_is_not_repeated() {
-        let folder = |path: &str, on| Folder { path: path.into(), folders: 0, repos: 0, own: false, on, listed: false };
+        let folder = |path: &str, on| Folder { path: path.into(), folders: 0, repos: 0, own: false, unreadable: false, on, listed: false };
         let list = with_listed(vec![folder("/h/a", true), folder("/h/b", false)], vec![folder("/h/b", false)]);
         assert_eq!(list.iter().map(|f| (f.path.to_str().unwrap(), f.on, f.listed)).collect::<Vec<_>>(), vec![("/h/b", true, true), ("/h/a", true, false)]);
     }

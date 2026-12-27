@@ -21,6 +21,7 @@ import { FolderBrowserSheet } from './FolderBrowserSheet';
 
 /** O que há dentro da pasta: "4 pastas, 3 com git". */
 function contents(folder: ProjectFolder): string {
+  if (folder.unreadable) return m.native_project_folders_unreadable();
   if (folder.own) return m.native_setup_folders_own();
   const count = folder.folders === 0 ? m.native_setup_folders_empty()
     : folder.folders === 1 ? m.native_setup_folders_one() : m.native_setup_folders_many({ n: folder.folders });
@@ -93,7 +94,7 @@ function Folders({ server }: { server: Server }) {
     }
   }
   const add = (path: string) => change(path, async () => (await addRootForServer(current.current, path)).path, addRootError);
-  const remove = (entry: string) => change(entry, async () => { await removeRootForServer(current.current, entry); return null; }, failureText);
+  const remove = (folder: ProjectFolder) => change(folder.entry, async () => { await removeRootForServer(current.current, folder); return null; }, failureText);
   const addTyped = () => { const path = typed.trim(); if (path) void add(path); };
 
   if (loadError) return (
@@ -112,7 +113,7 @@ function Folders({ server }: { server: Server }) {
       <Animated.View key={folder.path} layout={reduced ? undefined : LinearTransition.duration(240)}
         entering={fresh && !reduced ? FadeIn.duration(220) : undefined} exiting={reduced ? undefined : FadeOut.duration(180)}>
         <FolderCard folder={folder} listed={listed} busy={busy === key} disabled={busy !== null}
-          onPress={() => void (listed ? remove(key) : add(key))} />
+          onPress={() => void (listed ? remove(folder) : add(key))} />
         {fresh && !reduced ? <Glow color={sky} /> : null}
       </Animated.View>
     );

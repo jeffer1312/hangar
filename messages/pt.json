@@ -10467,6 +10467,8 @@
   "native_project_folders_found_on": "Encontradas em {maquina}",
   "native_project_folders_missing": "esta pasta não existe neste computador",
   "native_project_folders_missing_on": "esta pasta não existe em {maquina}",
+  "native_project_folders_unreadable": "sem permissão para ver o que há dentro",
+  "mobile_project_folders_truncated": "Só as primeiras pastas aparecem aqui. Se faltar a sua, feche e digite o endereço dela.",
   "mobile_project_folders_missing": "não existe mais aqui",
   "mobile_project_folders_add_named": "Adicionar {nome}",
   "native_project_folders_type_ask": "Sabe o caminho?",
