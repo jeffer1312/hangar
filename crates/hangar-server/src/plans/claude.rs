@@ -2,7 +2,7 @@
 //! da sessão: o painel de prévia do plano. Porte de `plano_claude.py`.
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::cell::LazyCell;
@@ -27,7 +27,7 @@ type Candidate = (PathBuf, Option<String>);
 
 #[cfg(test)]
 thread_local! {
-    /// Bytes lidos por `last_event` nesta thread.
+    /// Bytes da conversa lidos nesta thread.
     static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -68,7 +68,7 @@ fn slug(event: &Map<String, Value>) -> Option<String> {
 pub fn discover(transcript: &Path, cwd: &Path) -> Option<NativePlan> {
     let root = plans_root(transcript, cwd);
     let mut file = File::open(transcript).ok()?;
-    // O pedido do usuário zera a procura: de antes do último só vale o slug, e só para a proposta que não traz o seu.
+    // O pedido do usuário encerra as propostas anteriores: de antes do último só vale o slug, e só para a que não traz o seu.
     let end = file.metadata().ok()?.len();
     let start = last_event(&file, end, b"\"user\"", |event| is_prompt(event).then_some(())).ok()?.map_or(0, |(at, ())| at);
     let earlier_slug = LazyCell::new(|| {
@@ -84,20 +84,14 @@ pub fn discover(transcript: &Path, cwd: &Path) -> Option<NativePlan> {
     let mut awaiting: Option<Candidate> = None;
     let mut approved = false;
 
-    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+    for line in BufReader::new(file.take(end - start)).split(b'\n').map_while(Result::ok) {
+        #[cfg(test)]
+        READ.with(|total| total.set(total.get() + line.len() as u64));
         let Ok(Value::Object(event)) = serde_json::from_slice::<Value>(&line) else { continue };
         if event.get("isSidechain") == Some(&Value::Bool(true)) {
             continue;
         }
         last_slug = slug(&event).or(last_slug);
-        if is_prompt(&event) {
-            awaiting = None;
-            last = None;
-            confirmed_slug = None;
-            candidates.clear();
-            exits.clear();
-            approved = false;
-        }
         let Some(blocks) = content(&event).and_then(Value::as_array) else { continue };
         if str_field(&event, "type") == Some("assistant") && let Some(waiting) = &awaiting {
             if let Some(reply) = block_id(&event, Kind::Text) {

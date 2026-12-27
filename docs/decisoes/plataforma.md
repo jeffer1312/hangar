@@ -916,8 +916,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   cresceu. [Medição](#leitura-de-disco-do-servidor-27122026).
 - **Varredura de pastas em segundo plano é uma só para quem pede ao mesmo tempo, e a resposta vale minutos.** Leitura cara
   repartida usa `hangar_core::shared_reading`: data das pastas `projects`, 10 min (só ordena contas); pastas recentes dos
-  fatos do balanceamento, 5 min (a tela de worktrees lê na hora). A busca de repositórios vale 30 min; a que parou no prazo e
-  ainda achou repositório novo se repete em 5. [Medição](#leitura-de-disco-do-servidor-27122026).
+  fatos do balanceamento, 5 min (a tela de worktrees lê na hora). A busca de repositórios vale 30 min; a incompleta que
+  ainda avança (achou repositório, foi mais longe ou veio depois de um clone) se repete em 5. Clone feito pelo Hangar chama
+  `discovery_changed`. [Medição](#leitura-de-disco-do-servidor-27122026).
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
   O Expo não abre esse quadro: baixa o original (`download=1`, token só no cabeçalho) e o mostra sem endereço, pelo
@@ -12020,7 +12021,7 @@ quase parada (amostras de pilha, 420 s e 480 s):
   mudou não é relido. A pasta de sessão aberta vem da lista, sem esperar esses 5 min.
 - **Data das pastas `projects` (11%).** Cerca de 40 mil itens, até uma vez por minuto, só para ordenar as contas.
 - **Busca de repositórios (7% em uso, 80% parada).** Na pasta pessoal ela para no teto de 5 s, e a lista incompleta valia 5 min:
-  recomeçava para sempre sem achar nada. Encurtar o prazo só enquanto ela ainda acha algo mantém a recuperação depois de uma
+  recomeçava para sempre sem achar nada. Encurtar o prazo só enquanto ela avança mantém a recuperação depois de uma
   primeira busca com o disco frio. Repositório criado fora do Hangar pode levar 30 min para aparecer nos fatos; a tela de
   worktrees renova a lista ao abrir.
 - **Prévia do plano.** Lia a conversa inteira no fim de cada turno. O pedido do usuário zera a procura, então basta o último turno;

@@ -849,6 +849,8 @@ pub fn status_of(path: &str, sessions: &[Session], measure: bool, bases: &[Strin
 pub struct Discovery {
     pub repos: Vec<String>,
     pub partial: bool,
+    /// Pastas percorridas.
+    inspected: usize,
 }
 
 struct Cached {
@@ -857,7 +859,9 @@ struct Cached {
     done: Instant,
     generation: u64,
     scan: Discovery,
-    /// Parou no prazo e ainda achou repositório que a anterior não tinha: continuar logo vale a pena.
+    /// O mais longe que uma busca desta lista já foi, em pastas.
+    reach: usize,
+    /// Incompleta (prazo, teto ou pasta ilegível) e ainda avançando sobre a anterior: repetir logo vale a pena.
     unfinished: bool,
 }
 
@@ -951,7 +955,7 @@ fn walk_repositories(locations: &[String], roots: &[String], budget: Duration) -
         .into_iter()
         .collect::<Vec<_>>();
     repos.sort();
-    Discovery { repos, partial: walk.partial.into_inner() }
+    Discovery { repos, partial: walk.partial.into_inner(), inspected: walk.inspected.into_inner() }
 }
 
 fn skipped_artifact(name: &str) -> bool {
@@ -1095,8 +1099,8 @@ fn discovery_key(roots: &[String]) -> (Vec<String>, Vec<String>) {
     (key, locations)
 }
 
-/// Numa pasta pessoal grande toda busca para no prazo: a que não achou nada novo vale como a completa, senão a
-/// varredura se repetiria para sempre.
+/// Numa pasta pessoal grande toda busca para no prazo: a que não avançou sobre a anterior vale como a
+/// completa, senão a varredura se repetiria para sempre.
 fn fresh_for(cached: &Cached, fresh: Duration) -> Duration {
     if cached.unfinished { fresh.min(DISCOVERY_UNFINISHED_FRESH) } else { fresh }
 }
@@ -1134,17 +1138,21 @@ fn rescan(key: &[String], locations: &[String], roots: &[String], asked: Instant
     let mut scan = scan_repositories(locations, roots, DISCOVERY_BUDGET);
     let mut cache = DISCOVERY.lock().unwrap_or_else(|error| error.into_inner());
     // Busca que não chegou ao fim não tira da lista o que a anterior achou.
-    let mut unfinished = scan.partial;
+    let (mut unfinished, mut reach) = (scan.partial, scan.inspected);
     if scan.partial && let Some(old) = cache.get(key) {
         scan.repos.extend(old.scan.repos.iter().cloned());
         scan.repos.sort();
         scan.repos.dedup();
-        unfinished = scan.repos.len() > old.scan.repos.len();
+        // A folga cobre a oscilação de quanto cabe no prazo; depois de um clone, a busca precisa chegar até ele.
+        unfinished = scan.repos.len() > old.scan.repos.len()
+            || scan.inspected > old.reach + old.reach / 10
+            || old.generation != generation;
+        reach = reach.max(old.reach);
     }
     if cache.len() >= 16 {
         cache.clear();
     }
-    cache.insert(key.to_vec(), Cached { at, done: Instant::now(), generation, scan: scan.clone(), unfinished });
+    cache.insert(key.to_vec(), Cached { at, done: Instant::now(), generation, scan: scan.clone(), reach, unfinished });
     scan
 }
 
@@ -1789,7 +1797,7 @@ mod tests {
     }
 
     #[test]
-    fn an_incomplete_search_is_repeated_soon_only_while_it_finds_something() {
+    fn an_incomplete_search_is_repeated_soon_only_while_it_advances() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("projects");
         new_repo(&root.join("a"));
@@ -1808,6 +1816,13 @@ mod tests {
         new_repo(&root.join("b"));
         again();
         assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "achou mais um");
+        again();
+        assert_eq!(valid(), DISCOVERY_FRESH);
+        for folder in 0..20 {
+            std::fs::create_dir(root.join(format!("dados-{folder}"))).unwrap();
+        }
+        again();
+        assert_eq!(valid(), DISCOVERY_UNFINISHED_FRESH, "foi mais longe, mesmo sem repositório novo");
     }
 
     fn t4_isolated(name: &str) -> bool {
