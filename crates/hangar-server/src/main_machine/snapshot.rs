@@ -255,6 +255,7 @@ fn absorb(all: &mut Snapshot, part: Snapshot) {
     all.plain.extend(part.plain);
     all.known.extend(part.known);
     all.fields.extend(part.fields);
+    all.carries.extend(part.carries);
     all.unread.extend(part.unread);
     all.names.extend(part.names);
 }

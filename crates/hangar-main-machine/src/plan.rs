@@ -64,8 +64,6 @@ pub struct Plan {
     seen: Vec<(Entry, u64)>,
     first_done: BTreeSet<String>,
     trusted: Vec<Entry>,
-    /// Os itens em que um hook ou MCP difere, também o que a pessoa deixou assim.
-    carrying: BTreeSet<String>,
 }
 
 const AUTOMATIC: [&str; 5] = ["hangar_prefs", "engines", "api_keys", "hangar_settings", "claude_instructions"];
@@ -76,16 +74,6 @@ fn item(entry: &str) -> &str {
 
 pub fn is_automatic(entry: &str) -> bool {
     AUTOMATIC.contains(&item(entry))
-}
-
-/// O script fora das pastas do Claude: só existe enquanto um hook ou MCP da máquina o usa, e vai junto com ele.
-fn is_script(entry: &str) -> bool {
-    entry.split_once('/').is_some_and(|(_, key)| key.starts_with("ref:"))
-}
-
-/// A entrada leva junto os scripts que usa.
-fn carries_scripts(entry: &str) -> bool {
-    matches!(entry.split_once('/'), Some(("claude_hooks" | "claude_mcp", key)) if !is_script(entry) && !key.starts_with("hooks/"))
 }
 
 fn side<'a>(sides: &'a Sides, entry: &str) -> Option<&'a Side> {
@@ -208,11 +196,6 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
         }
         plan.compare(entry, here, there, state);
     }
-    // Sozinho, o script seria gravado onde ninguém o usa, e a conferência não o acharia.
-    plan.differences.retain(|found| {
-        let one_side = found.here.is_none() || found.main.is_none();
-        !(one_side && is_script(&found.entry) && plan.carrying.contains(item(&found.entry)))
-    });
     plan.first_done = AUTOMATIC.into_iter().filter(|item| !incomplete.contains(item)).map(str::to_owned).collect();
     plan
 }
@@ -229,18 +212,15 @@ impl Plan {
             }
             return;
         }
-        // O destino pode ter gravado a entrada liberada de outro jeito (caminho de programa): não é diferença.
-        if !automatic && base.is_some_and(|agreed| here == Some(agreed.here.as_str()) && there == Some(agreed.main.as_str())) {
-            return;
-        }
-        if carries_scripts(entry) {
-            self.carrying.insert(item(entry).to_owned());
-        }
         let ignored = state.ignored.get(entry).is_some_and(|(a, b)| a.as_deref() == here && b.as_deref() == there);
         if ignored {
             return;
         }
         if !automatic {
+            // O destino pode ter gravado a entrada liberada de outro jeito (caminho de programa): não é diferença.
+            if base.is_some_and(|agreed| here == Some(agreed.here.as_str()) && there == Some(agreed.main.as_str())) {
+                return;
+            }
             let kind = match (here, there) {
                 (Some(_), None) => Kind::OnlyHere,
                 (None, _) => Kind::OnlyMain,
@@ -401,22 +381,6 @@ mod tests {
 
     fn kinds(plan: &Plan) -> Vec<(&str, Kind)> {
         plan.differences.iter().map(|difference| (difference.entry.as_str(), difference.kind)).collect()
-    }
-
-    #[test]
-    fn a_script_of_one_side_shows_only_when_no_hook_brings_it() {
-        const HOOK: &str = "claude_hooks/hooks:Stop";
-        const SCRIPT: &str = "claude_hooks/ref:⟦HOME⟧/bin/gate";
-        let mut main = Machine::main("a", &[]);
-        let mut b = Machine::with(&[(HOOK, "1"), (SCRIPT, "1")]);
-        assert_eq!(kinds(&b.round(&mut main)), [(HOOK, Kind::OnlyHere)], "o hook leva o script");
-        b.state.ignored.insert(HOOK.into(), (Some("1".into()), None));
-        assert_eq!(kinds(&b.round(&mut main)), [], "deixado o hook, o script não tem quem o use");
-        main.set(HOOK, "1");
-        assert_eq!(kinds(&b.round(&mut main)), [(SCRIPT, Kind::OnlyHere)], "o hook é igual e falta o script");
-        main.set(SCRIPT, "2");
-        main.set(HOOK, "2");
-        assert_eq!(kinds(&b.round(&mut main)), [(HOOK, Kind::Changed), (SCRIPT, Kind::Changed)], "há o que escolher");
     }
 
     #[test]

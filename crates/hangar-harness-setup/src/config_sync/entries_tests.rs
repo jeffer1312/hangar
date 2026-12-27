@@ -12,7 +12,7 @@ use super::{
     apply::Apply,
     apply_run::run_entries,
     bundle::{Bundle, Outcome},
-    entries::{Snapshot, can_delete, compare, note_resets, pack, snapshot},
+    entries::{Snapshot, can_delete, compare, hide_carried, note_resets, pack, snapshot},
     export::{Context, OWN_HOOKS, read_json},
     files,
     paths::Roots,
@@ -562,6 +562,56 @@ async fn a_marketplace_asked_by_itself_arrives_even_out_of_the_settings() {
     let outcome = tap(&here, Some(&main), loja, Some(&claude)).await;
     assert!(applied(&outcome), "{outcome:?}");
     assert_eq!(hash_here(&here, loja), hash_here(&main, loja));
+}
+
+#[test]
+fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
+    const HOOK: &str = "claude_hooks/hooks:Stop";
+    const GATE: &str = "claude_hooks/ref:⟦HOME⟧/bin/gate.sh";
+    const WATCH: &str = "claude_hooks/ref:⟦HOME⟧/bin/watch.sh";
+    let machine = |events: &[(&str, &str)], gate: bool| {
+        let machine = Machine::new();
+        std::fs::create_dir_all(machine.path("bin")).unwrap();
+        std::fs::create_dir_all(machine.path(".claude/hooks")).unwrap();
+        machine.write("bin/watch.sh", "echo 1");
+        machine.write(".claude/hooks/aviso.sh", "echo 1");
+        machine.write(".claude/hooks/.oculto.sh", "echo 1");
+        if gate {
+            machine.write("bin/gate.sh", "echo 1");
+        }
+        let hooks: serde_json::Map<String, Value> = events
+            .iter()
+            .map(|(event, script)| {
+                let command = machine.path(script).display().to_string();
+                ((*event).to_owned(), json!([{"hooks": [{"type": "command", "command": command}]}]))
+            })
+            .collect();
+        machine.write(".claude/settings.json", json!({"hooks": hooks}));
+        snapshot(&machine.ctx, &["claude_hooks"])
+    };
+    let shown = |here: &Snapshot, main: &Snapshot, ignored: &[&str], coming: &[&str]| -> Vec<String> {
+        let compared = compare(here, main, &BTreeMap::new());
+        let mut found = plan(&compared.here, &MainView { sides: &compared.main, released: &compared.released }, &State::default()).differences;
+        found.retain(|found| !ignored.contains(&found.entry.as_str()) && !coming.contains(&found.entry.as_str()));
+        let ignored = ignored.iter().map(|entry| ((*entry).to_owned(), (None, None))).collect();
+        hide_carried(&mut found, here, main, &compared, &coming.iter().copied().collect(), &ignored);
+        found.into_iter().map(|found| found.entry).collect()
+    };
+    let gate = ("Stop", "bin/gate.sh");
+    let (with, without) = (machine(&[gate], true), machine(&[], false));
+    assert_eq!(shown(&with, &without, &[], &[]), [HOOK], "o hook leva o script");
+    assert_eq!(shown(&without, &with, &[], &[]), [HOOK], "nos dois sentidos");
+    assert!(shown(&with, &without, &[HOOK], &[]).is_empty(), "deixado o hook, ninguém usaria o script");
+    assert!(shown(&without, &with, &[], &[HOOK]).is_empty(), "o hook já está a caminho");
+    // Outro hook difere, mas não é ele que usa o script que falta.
+    let broken = machine(&[gate], false);
+    let other = machine(&[gate, ("Start", "bin/watch.sh")], true);
+    assert_eq!(shown(&other, &broken, &[], &[]), ["claude_hooks/hooks:Start", GATE]);
+    assert!(!shown(&other, &broken, &[], &[]).iter().any(|entry| entry == WATCH));
+    // O arquivo de `hooks/` já tem linha própria; o oculto não.
+    let own = machine(&[("Stop", ".claude/hooks/aviso.sh"), ("Start", ".claude/hooks/.oculto.sh")], false);
+    let refs: Vec<&String> = own.sides.keys().filter(|entry| entry.contains("/ref:")).collect();
+    assert_eq!(refs, ["claude_hooks/ref:⟦CLAUDE⟧/hooks/.oculto.sh"]);
 }
 
 #[cfg(unix)]

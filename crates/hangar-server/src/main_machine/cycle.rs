@@ -461,8 +461,10 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
             let view = MainView { sides: &compared.main, released: &compared.released };
             let plan = update_state(&st.accounts.env.home, |state| {
                 follow(state, &main, &remote.store_id, &remote.trail, &view);
-                let plan = decide(&compared.here, &view, state);
+                let mut plan = decide(&compared.here, &view, state);
                 plan.record(state);
+                let coming = plan.releases.iter().map(|(entry, ..)| entry.as_str()).collect();
+                entries::hide_carried(&mut plan.differences, &here, &remote.snapshot, &compared, &coming, &state.ignored);
                 plan
             })?;
             let mut unread = remote.snapshot.unread.clone();

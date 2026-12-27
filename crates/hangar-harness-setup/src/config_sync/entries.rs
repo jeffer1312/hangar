@@ -9,7 +9,8 @@ use hangar_config_bundle::{
     source::Context,
 };
 pub use hangar_config_bundle::apply::can_delete;
-use hangar_main_machine::{Entry, Release, Side, Sides, load_state, update_state};
+use hangar_core::path_markers::HEAVY_DIRS;
+use hangar_main_machine::{Difference, Entry, Pair, Release, Side, Sides, load_state, update_state};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -38,6 +39,8 @@ pub struct Snapshot {
     pub known: BTreeSet<Entry>,
     /// Os campos que cada serviço leva: serviço com campo que o outro lado não conhece fica retido.
     pub fields: BTreeMap<Entry, BTreeSet<Entry>>,
+    /// Os scripts que cada hook e cada MCP leva junto.
+    pub carries: BTreeMap<Entry, BTreeSet<Entry>>,
     /// O código do que não deu para ler, por entrada ou item.
     pub unread: BTreeMap<Entry, String>,
     /// O nome que a pessoa deu a cada chave de API: o id não diz nada na tela.
@@ -197,11 +200,50 @@ fn files(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error
     Ok(())
 }
 
-/// O script que fica numa pasta que já tem entrada própria: seria a mesma coisa duas vezes na lista.
-fn has_own_entry(key: &str) -> bool {
+/// O script que uma entrada de arquivos já leva: seria a mesma coisa duas vezes na lista.
+fn has_own_entry(ctx: &Context, key: &str) -> bool {
     let key = key.replace('\\', "/");
-    let inside = key.strip_prefix("ref:⟦CLAUDE⟧/").and_then(|path| path.split_once('/'));
-    inside.is_some_and(|(folder, _)| ["hooks", "skills", "agents", "commands", "output-styles"].contains(&folder))
+    let Some(path) = key.strip_prefix("ref:⟦CLAUDE⟧/").filter(|path| !path.split('/').any(|part| HEAVY_DIRS.contains(&part))) else {
+        return false;
+    };
+    let item = match path.split('/').next() {
+        Some("hooks") => "claude_hooks",
+        Some("skills") => "claude_skills",
+        Some("agents" | "commands" | "output-styles") => "claude_agents",
+        _ => return false,
+    };
+    let inside = |name: &String| path.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    export::members(ctx, item).is_ok_and(|members| members.names().any(inside))
+}
+
+/// Tira das diferenças o script que só um lado tem e que chega junto com quem o usa. Sozinho, ele seria gravado onde
+/// ninguém o usa, e a conferência não o acharia. `coming` são as liberações desta rodada.
+pub fn hide_carried(
+    differences: &mut Vec<Difference>,
+    here: &Snapshot,
+    main: &Snapshot,
+    compared: &Compared,
+    coming: &BTreeSet<&str>,
+    ignored: &BTreeMap<Entry, Pair>,
+) {
+    let listed: BTreeSet<Entry> = differences.iter().map(|found| found.entry.clone()).collect();
+    differences.retain(|found| {
+        let of = match (&found.here, &found.main) {
+            (Some(_), None) => here,
+            (None, Some(_)) => main,
+            _ => return true,
+        };
+        // A pessoa já decidiu sobre o próprio script: é nesta linha que ela volta atrás.
+        if ignored.contains_key(&found.entry) {
+            return true;
+        }
+        let mut users = of.carries.iter().filter(|(_, scripts)| scripts.contains(&found.entry)).map(|(user, _)| user).peekable();
+        let open = |user: &Entry| {
+            compared.here.get(user) != compared.main.get(user)
+                && (listed.contains(user) || coming.contains(user.as_str()) || ignored.contains_key(user))
+        };
+        users.peek().is_none() || !users.all(open)
+    });
 }
 
 /// Os itens que só vão com o toque: valem os hashes do manifesto da cópia manual.
@@ -211,7 +253,10 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         snapshot.unread(entry, "config_sync_unreadable");
     }
     let Some(data) = bundle.items.get(item) else { return Ok(()) };
-    for (key, full) in data["hashes"].as_object().into_iter().flatten().filter(|(key, _)| !has_own_entry(key)) {
+    for (key, full) in data["hashes"].as_object().into_iter().flatten() {
+        if key.starts_with("ref:") && has_own_entry(ctx, key) {
+            continue;
+        }
         let entry = format!("{item}/{key}");
         let Some(full) = full.as_str().filter(|_| !snapshot.unread.contains_key(&entry)) else { continue };
         if let Some(plain) = data["entries"][key]["plain"].as_str().filter(|plain| *plain != full) {
@@ -221,6 +266,18 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
     }
     if item == "claude_plugins" {
         export::without_missing_plugins(ctx, &mut snapshot.sides)?;
+    }
+    if data["refs"].as_object().is_some_and(|refs| !refs.is_empty()) {
+        let users = data["hashes"].as_object().into_iter().flatten().map(|(key, _)| key);
+        for key in users.filter(|key| !key.starts_with("ref:") && !key.starts_with("hooks/")) {
+            let only = Map::from_iter([(item.to_owned(), json!([key]))]);
+            let alone = export::export(ctx, &[item.to_owned()], Some(&only), false)?;
+            let scripts = alone.items.get(item).and_then(|data| data["refs"].as_object()).into_iter().flatten();
+            let scripts: BTreeSet<Entry> = scripts.map(|(marked, _)| format!("{item}/ref:{marked}")).collect();
+            if !scripts.is_empty() {
+                snapshot.carries.insert(format!("{item}/{key}"), scripts);
+            }
+        }
     }
     Ok(())
 }
