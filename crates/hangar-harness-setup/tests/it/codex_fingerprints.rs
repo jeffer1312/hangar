@@ -65,4 +65,10 @@ fn codex_service_fingerprint_detects_same_metadata_edits_and_plugin_selection() 
  let signature=||fingerprints::compute(&env,&account,&repo,&json!({}),false,"skills",false).unwrap();let before=signature();
  std::fs::write(&path,"other").unwrap();std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();assert_ne!(before,signature());
  let before=signature();std::fs::write(account.join("config.toml"),"[plugins.'a@m']\nenabled=true\n").unwrap();assert_ne!(before,signature());
+ let cache=home.join(".claude/skills/a/node_modules/.cache");std::fs::create_dir_all(&cache).unwrap();
+ let before=signature();std::fs::write(cache.join("pack"),"cache").unwrap();assert_eq!(before,signature());
+ // Os comandos são copiados inteiros: a mesma pasta conta para eles.
+ let fragments=||fingerprints::compute(&env,&account,&repo,&json!({}),false,"fragments",false).unwrap();
+ let command=home.join(".claude/commands/venv");std::fs::create_dir_all(&command).unwrap();
+ let before=fragments();std::fs::write(command.join("create.md"),"x").unwrap();assert_ne!(before,fragments());
 }

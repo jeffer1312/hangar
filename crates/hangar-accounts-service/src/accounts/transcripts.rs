@@ -3,7 +3,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsString,
     fs,
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -143,7 +143,7 @@ impl<'a> Merge<'a> {
                 }
                 Err(error) => return Err(at(Some(source), &candidate)(error)),
                 Ok(meta) if meta.is_file() => {
-                    if same_bytes(source, &candidate).map_err(at(Some(source), &candidate))? {
+                    if hangar_core::fs::same_content(source, &candidate).map_err(at(Some(source), &candidate))? {
                         self.count.skipped += 1;
                         return Ok(());
                     }
@@ -250,26 +250,6 @@ fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
         let _ = fs::remove_file(target);
     }
     result
-}
-
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
-    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
-    if a.metadata()?.len() != b.metadata()?.len() {
-        return Ok(false);
-    }
-    let (mut x, mut y) = (Vec::with_capacity(1 << 16), Vec::with_capacity(1 << 16));
-    loop {
-        x.clear();
-        y.clear();
-        (&mut a).take(1 << 16).read_to_end(&mut x)?;
-        (&mut b).take(1 << 16).read_to_end(&mut y)?;
-        if x != y {
-            return Ok(false);
-        }
-        if x.is_empty() {
-            return Ok(true);
-        }
-    }
 }
 
 #[cfg(test)]
