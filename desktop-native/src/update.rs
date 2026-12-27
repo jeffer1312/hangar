@@ -1071,7 +1071,7 @@ impl Updater {
                 // Sem resposta não há o que afirmar sobre a versão: o aviso some.
                 this.active_state = result.ok();
                 this.active_api = running;
-                this.settle_unread();
+                if this.local.is_none() { this.settle_unread(); }
                 cx.notify();
             });
         }).detach();

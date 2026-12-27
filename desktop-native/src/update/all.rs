@@ -285,6 +285,8 @@ pub(super) struct Progress {
     waiting_reads: usize,
     /// Falta ler a API do servidor que libera o app: sem ela a rodada decidiria pela guardada.
     waiting_api: bool,
+    /// Por que a API não foi lida: só vira aviso com tudo lido, se for ela que segura o app.
+    api_failure: Option<String>,
     /// O app desta máquina tem versão nova: conta como algo a fazer mesmo com os servidores em dia.
     app_offer: bool,
     understood: Rc<Cell<bool>>,
@@ -301,7 +303,7 @@ fn plural(kind: &str, n: usize) -> String {
 impl Progress {
     fn new(phase: Phase, rows: Vec<Row>) -> Self {
         Self { phase, rows, preparing: phase == Phase::Review, deferred_app: false, app: None, machines: Vec::new(), aliases: HashMap::new(),
-            reads: HashMap::new(), waiting_reads: 0, waiting_api: false, app_offer: false, understood: Rc::default(), fixes_open: Rc::default(),
+            reads: HashMap::new(), waiting_reads: 0, waiting_api: false, api_failure: None, app_offer: false, understood: Rc::default(), fixes_open: Rc::default(),
             developer: HashMap::new(), all: None, started: std::time::Instant::now() }
     }
 
@@ -777,14 +779,20 @@ impl Updater {
                     running @ Some(_) => { self.set_running_api(running); self.settle_unread(); }
                     None => {
                         crate::log_line("update_all: a API do servidor não foi lida; vale a guardada");
-                        if self.offer.is_some() && !self.plan().app { self.not_read(reason, window, cx); }
+                        progress.update(cx, |p, _| p.api_failure = Some(reason));
                     }
                 }
                 let app_offer = self.plan().app;
                 progress.update(cx, |p, cx| { p.waiting_api = false; p.app_offer = app_offer; cx.notify(); });
             }
         }
-        if progress.read(cx).loaded() && matches!(self.run, Run::Searching) { self.run = Run::Idle; }
+        if progress.read(cx).loaded() {
+            if matches!(self.run, Run::Searching) { self.run = Run::Idle; }
+            if let Some(reason) = progress.update(cx, |p, _| p.api_failure.take())
+                && self.plan().server == ServerStep::Skip && matches!(self.app_wait(), Some(AppWait::Server | AppWait::Unknown)) {
+                self.not_read(reason, window, cx);
+            }
+        }
         cx.notify();
         window.refresh();
         true
