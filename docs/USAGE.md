@@ -785,7 +785,8 @@ O Hangar não atualiza o OpenCode sozinho.
 Com ele instalado, escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o modelo e o esforço. Sem modelo, vale o
 padrão do próprio OpenCode. A lista agrupa os modelos pelo provedor, a busca acha pelos dois, e a estrela põe o modelo em
 **Favoritos**, no topo. Os favoritos ficam no aparelho em que você os marcou. **Grátis** é o modelo que o próprio OpenCode
-oferece sem custo.
+oferece sem custo, e não precisa de chave. Se houver uma chave do próprio OpenCode guardada, ele a usa também no grátis: vencida, ela
+dá erro até você trocá-la ou desconectá-la em **Configurações → Contas**.
 
 Para ligar um provedor, abra **Configurações → Contas**: no computador, **Adicionar conta… → Provedor para o OpenCode**; no
 celular, **+ Provedor do OpenCode**. A lista e as formas de entrar (chave ou login) vêm do OpenCode instalado no servidor. A

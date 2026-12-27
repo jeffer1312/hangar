@@ -164,6 +164,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem processo próprio nem cano. Por isso o vínculo é sempre sem terminal (`locate.rs`), abrir ou fechar o terminal
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
   depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
+  O id da conversa nova é sempre o que o OpenCode escolhe (`create_conversation`, na abertura e na troca de agente), nunca um
+  gerado aqui: com id de outro formato, o servidor dele recusa o modelo grátis como limite esgotado. Ver
+  [O id da conversa é do OpenCode](#o-id-da-conversa-é-do-opencode-27122026).
   O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos, conectar provedor),
   fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
   (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
@@ -1766,7 +1769,8 @@ banco dele.
   (RSS). A TUI sem servidor próprio usa o serviço da máquina, então chat e terminal na mesma conversa já saem de graça:
   mensagem mandada pela API apareceu na TUI e a digitada na TUI chegou pelos eventos.
 - **A linha 1 não serve.** A 1.19.6 não tem o serviço nem estas rotas, e a 2 converte o banco dela na primeira subida.
-- **Ids próprios.** `POST /api/session` e `/prompt` aceitam o id de quem chama, e repetir devolve o original.
+- **Ids próprios.** `POST /api/session` e `/prompt` aceitam o id de quem chama, e repetir devolve o original. O da conversa
+  deixou de ser escolhido pelo Hangar ([motivo](#o-id-da-conversa-é-do-opencode-27122026)); o da mensagem continua.
   `opencode --session <id>` com id que não existe cria uma conversa nova.
 - **O serviço herda quem o subiu.** `opencode service start` nasce no cgroup e com o ambiente de quem chamou: dentro de
   um pane, morreria com ele e agiria como aquela sessão. `service stop` e `start` voltam na mesma porta.
@@ -1804,6 +1808,22 @@ banco dele.
   pergunta não volta em nenhuma conversa. O formulário seguinte a `choose` tem o mesmo `kind` e o campo `provider`: esse fica com a pessoa.
 - **Sem prova:** nada foi rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
   2.6.7; formato diferente cai no cartão de sempre.
+
+## O id da conversa é do OpenCode (27/12/2026)
+
+- **O sintoma:** num computador recém-formatado, sem chave nenhuma, todo modelo grátis respondia "Free usage limit reached" pelo
+  Hangar e funcionava no OpenCode aberto direto.
+- **A causa:** o Hangar criava a conversa com `ses_` e 32 dígitos hexadecimais. O OpenCode manda o id ao servidor dele
+  (`x-opencode-session`), e o servidor devolve 429 `FreeUsageLimitError` para o modelo grátis quando o formato não é o dele.
+- **A medição:** OpenCode 2.6.7 com HOME próprio e sem chave, `opencode/deepseek-v4.1-flash-free`, sete conversas seguidas pela
+  API no mesmo serviço. Id criado pelo OpenCode: 4 de 4 responderam, uma delas com o id de mensagem do Hangar. Id de
+  conversa do Hangar: 3 de 3 com o 429. O mesmo 429 saiu numa sessão aberta pelo Hangar em outra máquina.
+- **O que mudou:** a abertura sobe o serviço e cria a conversa antes de gravar o arquivo da sessão, então serviço que não sobe recusa a
+  abertura com o motivo, em vez de abrir uma sessão com problema. Na troca de agente a conversa nasce antes de parar a origem.
+  Abertura ou troca que falha depois disso deixa uma conversa vazia no OpenCode.
+- **As antigas ficam como estão:** o id não muda depois de criado, então a conversa aberta antes disso continua sem modelo grátis.
+- **Chave vencida é outro erro:** com uma chave do próprio OpenCode guardada, ele a usa também no grátis, e vencida dá 401. Chave de
+  outro provedor não interfere.
 
 ## Provedores do OpenCode em Contas (24/12/2026)
 

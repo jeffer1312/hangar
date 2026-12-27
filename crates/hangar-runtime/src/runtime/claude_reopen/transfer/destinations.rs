@@ -630,9 +630,6 @@ impl RuntimeRegistry {
         // Os modos do OpenCode têm os mesmos nomes e níveis dos do Antigravity.
         let mode = map_to_antigravity_permission(canonical);
         let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
-        let conversation = crate::runtime::opencode_launch::new_conversation();
-        let mirror = crate::runtime::opencode_launch::mirror_path(&env.home, &conversation);
-
         let mut next = current.spec.clone();
         next.provider = AgentProvider::OpenCode;
         next.surface = surface;
@@ -642,10 +639,18 @@ impl RuntimeRegistry {
         next.effort = request.effort.clone();
         next.service_tier = None;
         next.permission_mode = Some(mode);
-        next.conversation = Some(conversation.clone());
         next.subagent_model = None;
         next.customizations = None;
         next.code_mode = false;
+        // Ainda com a origem de pé: sem a conversa, nada foi trocado.
+        let conversation = crate::runtime::opencode_launch::create_conversation(&client, &crate::session_open::opencode::sidecar(&next))
+            .await
+            .map_err(|failure| {
+                tracing::warn!(session = %name, code = %failure.code, "o OpenCode não criou a conversa; nada foi trocado");
+                error("session_transfer_native_unavailable")
+            })?;
+        let mirror = crate::runtime::opencode_launch::mirror_path(&env.home, &conversation);
+        next.conversation = Some(conversation.clone());
 
         let mut record = TransferRecord {
             id: id.clone(),
