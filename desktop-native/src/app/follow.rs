@@ -51,18 +51,23 @@ fn wheel_step(wheel: f32, ms: f32, distance: f32) -> (f32, f32) {
 fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::Range<usize>, new_ids: &[String], heir: impl Fn(&str) -> Option<usize>) {
     let anchor = list.logical_scroll_top();
     let top = -f32::from(list.scroll_px_offset_for_scrollbar().y);
-    let size = list.bounds_for_item(anchor.item_ix).map(|bounds| bounds.size);
+    let id = old_ids.get(anchor.item_ix);
+    // Várias linhas podem virar uma só (o resultado solto entra no grupo da chamada dele): vale a altura de todas.
+    let grown = id.filter(|id| !new_ids.contains(id)).and_then(|id| heir(id))
+        .filter(|at| (range.start..range.start + new_ids.len()).contains(at));
+    let size = grown.and_then(|at| (anchor.item_ix..range.end).take_while(|&ix| old_ids.get(ix).and_then(|id| heir(id)) == Some(at))
+        .map_while(|ix| list.bounds_for_item(ix)).map(|bounds| bounds.size)
+        .reduce(|all, row| gpui_kit::size(all.width, all.height + row.height)));
     list.splice(range.clone(), new_ids.len());
     if !range.contains(&anchor.item_ix) { return; }
     // A linha do topo só mudou de índice dentro do trecho: ancora nela. Pixel não serve, porque linha nunca desenhada
     // vale 0 px antes da troca e a altura real depois.
-    let id = old_ids.get(anchor.item_ix);
     if let Some(moved) = id.and_then(|id| new_ids.iter().position(|new| new == id)) {
         list.scroll_to(ListOffset { item_ix: range.start + moved, offset_in_item: anchor.offset_in_item });
         return;
     }
     // O grupo do topo ganhou o começo dele: cresceu para cima, e a leitura se conta do fim da linha.
-    if let Some(item_ix) = id.and_then(|id| heir(id)).filter(|at| (range.start..range.start + new_ids.len()).contains(at)) {
+    if let Some(item_ix) = grown {
         let grown = ListOffset { item_ix, offset_in_item: anchor.offset_in_item };
         match size { Some(size) => list.scroll_to_grown_item(grown, size), None => list.scroll_to(grown) }
         return;
@@ -572,7 +577,8 @@ mod tests {
         }
         let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let cx = cx.add_empty_window();
-        for (wheel, offset) in [(0., 350.), (-20., 330.)] {
+        // Com duas linhas virando uma, a leitura estava 50 px antes do começo da segunda.
+        for (merged, wheel, offset) in [(false, 0., 350.), (false, -20., 330.), (true, 0., 250.)] {
             let state = ListState::new(4, ListAlignment::Bottom, px(300.));
             state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(50.) });
             let mut draw = |heights: &[f32]| {
@@ -580,11 +586,13 @@ mod tests {
                 cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), move |_, cx| cx.new(|_| Conversation(state, heights)).into_any_element());
             };
             draw(&[100.; 4]);
-            super::splice_keeping_anchor(&state, &ids(&["g-c2", "a", "b", "c"]), 0..1, &ids(&["x", "y", "g-c1"]), |_| Some(2));
+            super::splice_keeping_anchor(&state, &ids(&["g-c2", "a", "b", "c"]), 0..if merged { 2 } else { 1 }, &ids(&["x", "y", "g-c1"]),
+                |id| (id == "g-c2" || merged && id == "a").then_some(2));
             state.scroll_by(px(wheel));
-            draw(&[100., 100., 400., 100., 100., 100.]);
+            draw(if merged { &[100., 100., 400., 100., 100.] } else { &[100., 100., 400., 100., 100., 100.] });
             let top = state.logical_scroll_top();
             assert_eq!((top.item_ix, top.offset_in_item), (2, px(offset)));
+            if merged { continue; }
             // Um salto pedido antes do desenho vai ao começo da linha, não ao lugar guardado.
             super::splice_keeping_anchor(&state, &ids(&["x", "y", "g-c2", "a", "b", "c"]), 0..3, &ids(&["g-c1"]), |_| Some(0));
             state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
