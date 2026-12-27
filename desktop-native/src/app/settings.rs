@@ -51,7 +51,7 @@ pub(super) enum PageScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
-    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced, Bench,
+    Servers, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced, Bench,
 }
 
 impl Page {
@@ -59,7 +59,7 @@ impl Page {
     // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
     const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
@@ -77,7 +77,7 @@ impl Page {
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
-            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
+            Page::Servers => "servers", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
         }
@@ -99,7 +99,7 @@ impl Page {
         match self {
             Page::General | Page::Manual | Page::About | Page::Advanced => SealArea::Graphite,
             Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev | Page::Bench => SealArea::Violet,
-            Page::Memory | Page::Diary | Page::Sync | Page::SharedConfig => SealArea::Teal,
+            Page::Memory | Page::Diary | Page::SharedConfig => SealArea::Teal,
             Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
             Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
             Page::Appearance | Page::ApiKeys | Page::Vault | Page::Notifications => SealArea::Rose,
@@ -115,7 +115,7 @@ impl Page {
             Page::Integrations => Glyph::Asset(crate::GLYPH_INTEGRATIONS), Page::About => Glyph::Asset(crate::HANGAR_MARK),
             Page::General => Glyph::Icon(IconName::Settings), Page::Appearance => Glyph::Icon(IconName::Palette), Page::Sessions => Glyph::Icon(IconName::MessagesSquare),
             Page::Beta => Glyph::Icon(IconName::FlaskConical), Page::Updates => Glyph::Icon(IconName::CircleArrowDown), Page::Manual => Glyph::Icon(IconName::BookOpen),
-            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server), Page::Sync => Glyph::Icon(IconName::RefreshCw),
+            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server),
             Page::Guests => Glyph::Icon(IconName::Users), Page::Connect => Glyph::Icon(IconName::RadioTower), Page::Webhooks => Glyph::Icon(IconName::Webhook),
             Page::Company => Glyph::Icon(IconName::Building2), Page::Devices => Glyph::Icon(IconName::Smartphone), Page::SharedConfig => Glyph::Icon(IconName::Share2),
             Page::Accounts => Glyph::Icon(IconName::UserRound), Page::LimitSwitch => Glyph::Icon(IconName::Repeat), Page::Status => Glyph::Icon(IconName::Activity),
@@ -200,8 +200,6 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Servers, &[("machines_others", None), ("machines_id", Some("machines_id_legend")),
         ("server_term_origins", Some("server_term_origins_help")), ("machines_sign_out_title", None), ("machines_reconnect", None),
         ("machines_search_tailscale", Some("machines_search_tailscale_help"))]),
-    (Page::Sync, &[("sync_config_ativa", Some("sync_config_ganho")), ("sync_config_ativar", Some("sync_config_direta")),
-        ("sync_config_desativar", Some("sync_config_desativar_aviso")), ("sync_config_copiar", None)]),
     (Page::Guests, &[("convidados_adicionar", Some("guests_connect_description")), ("convidados_ve_minhas", None),
         ("guests_legacy_title", Some("guests_legacy_bring"))]),
     (Page::Connect, &[("connect_computers_title", Some("connect_computers_help")), ("connect_phones_title", Some("connect_phones_help")),
@@ -842,7 +840,6 @@ impl Hangar {
         if left(Page::Vault) && let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
         if left(Page::Memory) && let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
         if left(Page::Accounts) { self.accounts_page_left(window, cx); }
-        if left(Page::Sync) { self.sync_page_left(window, cx); }
         if left(Page::Guests) { self.guests_page_left(window, cx); }
         if left(Page::Connect) { self.connect_page_left(window, cx); }
         if left(Page::Shortcuts) { self.shortcuts_page_left(window, cx); }
@@ -1398,7 +1395,6 @@ impl Hangar {
             Page::Harnesses => self.render_harness(cx),
             Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.render_server_page(page, f32::from(window.viewport_size().width), cx),
             Page::Servers => self.render_machines(window.viewport_size().width, cx),
-            Page::Sync => self.render_sync(cx),
             Page::Guests => self.render_guests_page(cx),
             Page::Connect => self.render_connect(cx),
             Page::Webhooks => self.render_webhooks(window, cx),
@@ -2136,9 +2132,6 @@ mod tests {
         assert!(super::Page::sections().any(|page| page == super::Page::Guests), "Convidados fora da navegação");
         let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Guests).expect("Convidados na busca");
         assert!(rows.iter().any(|(row, _)| *row == "convidados_adicionar"));
-        // Saiu de dentro da Sincronização: a busca dela não aponta mais para os convidados.
-        let (_, sync) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Sync).expect("Sincronização na busca");
-        assert!(!sync.iter().any(|(row, _)| row.starts_with("convidados_")));
     }
 
     #[test]

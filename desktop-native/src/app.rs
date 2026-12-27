@@ -189,7 +189,7 @@ pub(crate) use company_inbox::company_invites_icon;
 pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pair_level_popover, request_band as pair_request_band};
 pub(crate) use connect::{email_banner as connect_email_banner, email_code_step as connect_email_code_step,
     email_form_step as connect_email_form_step, email_section as connect_email_section, email_section_ready as connect_email_section_ready};
-pub(crate) use sync::labeled_field;
+pub(crate) use chrome::labeled_field;
 pub(crate) use sign_in::{account_top as sign_in_account_top, default_picks as sign_in_default_picks, enter_button as sign_in_enter_button,
     form_field as sign_in_form_field, form_heading as sign_in_form_heading, machine_subtitle as sign_in_machine_subtitle,
     pick_checkbox as sign_in_pick_checkbox, pick_row as sign_in_pick_row, section_heading as sign_in_section_heading, sign_in_card,
@@ -235,7 +235,6 @@ mod machines_tray;
 mod subagent;
 pub(crate) mod dictation;
 mod dictation_pieces;
-mod sync;
 mod connect;
 mod devices;
 mod guests;
@@ -751,7 +750,7 @@ enum Payload {
     Scheduled(scheduled::Reply),
     Tickets(mission::Reply),
     WorktreeSettings(worktree_settings::WorktreeSettingsReply),
-    Sync(sync::SyncReply),
+    Guests(guests::GuestsReply),
     Connect(connect::ConnectReply),
     // Configuração compartilhada: fala com várias máquinas, cada uma pelo token dela.
     SharedConfig(shared_config::SharedConfigReply),
@@ -1647,7 +1646,6 @@ pub struct Hangar {
     limit_switch: limit_switch::LimitSwitchSettings,
     placement: placement::PlacementSettings,
     auto_hide: auto_hide::AutoHidePage,
-    sync: sync::Sync,
     guests: guests::Guests,
     /// A entrada pela conta do Connect no cartão de conexão: conta, convidado e a liberação deste computador.
     sign_in: sign_in::SignIn,
@@ -2067,7 +2065,7 @@ impl Hangar {
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
-            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
+            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
@@ -2611,7 +2609,6 @@ impl Hangar {
         self.sidebar.reset_server();
         // A lista viva da nova conexão chega pelo stream dela; o cartão da pergunta segue, com a conexão que ele guarda.
         (self.live_terms, self.hangar_open, self.hangar_error) = (Vec::new(), false, None);
-        self.sync = sync::Sync::default();
         self.connect_reset();
         self.devices = devices::Devices::default();
         self.shared = shared_config::SharedConfig::default();
@@ -4236,7 +4233,7 @@ impl Hangar {
                 }
                 self.receive_server_config(reply, window, cx); return;
             }
-            Payload::Sync(reply) => { self.receive_sync(reply, window, cx); return; }
+            Payload::Guests(reply) => { self.receive_guests(reply, window, cx); return; }
             Payload::Connect(reply) => { self.receive_connect(reply, window, cx); return; }
             Payload::SharedConfig(reply) => { self.receive_shared_config(reply, cx); return; }
             Payload::Machines(reply) => { self.receive_machines(reply, window, cx); return; }

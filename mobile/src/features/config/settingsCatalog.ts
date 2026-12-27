@@ -107,7 +107,6 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
   { route: STATUS_ROUTE, page: 'status', scope: 'server', title: m.status_title,
     rows: [m.status_days_title, m.status_machines_title, m.status_sessions_title, m.status_slow_title, m.status_host_title, m.status_outside_title] },
-  { route: '/config/sync', page: 'sync', scope: 'server', title: m.native_settings_page_sync, rows: [] },
   { route: '/config/convidados', page: 'guests', scope: 'server', title: m.convidados_titulo,
     rows: [m.convidados_adicionar, m.guests_legacy_title] },
   { route: '/config/company', page: 'company', scope: 'server', anchor: 'settings-company', title: m.native_settings_page_company,

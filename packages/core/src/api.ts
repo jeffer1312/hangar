@@ -3635,23 +3635,8 @@ export interface SyncSetup {
   user: string | null;
 }
 
-export interface SyncSetupBody {
-  user: string;
-  salt: string;
-  auth_hash: string;
-  enc_blob: { iv: string; data: string };
-}
-
 export function getSyncSetupForServer(server: Server, signal?: AbortSignal): Promise<SyncSetup> {
   return apiFetchForServer(server, '/api/sync/setup', { signal: comTeto(signal, 8000) });
-}
-
-export function setupSyncForServer(server: Server, body?: SyncSetupBody): Promise<SyncSetup> {
-  return apiFetchForServer(server, '/api/sync/setup', { method: 'POST', body: JSON.stringify(body ?? {}) });
-}
-
-export function disableSyncForServer(server: Server): Promise<SyncSetup> {
-  return apiFetchForServer(server, '/api/sync/setup/disable', { method: 'POST' });
 }
 
 export type Me = { role: 'owner' | 'guest'; name: string | null };

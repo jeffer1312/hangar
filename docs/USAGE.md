@@ -1627,45 +1627,24 @@ sem modelo soltando as Tasks e abrindo executor e revisor; o árbitro só acorda
 
 **Bandeja no desktop:** a do próprio app nativo ([App de desktop](#app-de-desktop-nativo)).
 
-## 6. Sincronização entre aparelhos (opcional)
+## 6. Várias máquinas
 
-A sincronização permite cadastrar suas máquinas uma vez e recuperar a lista e os
-tokens de acesso em outros celulares, PCs e notebooks. As conversas continuam nas
-máquinas onde as sessões rodam. O servidor principal pode ser qualquer computador
-com Hangar; escolha um que costume ficar ligado e acessível pelos outros aparelhos.
+**A mesma lista em outro aparelho.** Entre com a conta do Hangar Connect: os computadores dela aparecem para adicionar
+([Conectar o celular](#3-conectar-o-celular)). Sem o Connect, cada aparelho guarda a própria lista.
 
-**Ativar e criar o acesso pela tela:**
+A tela **Sincronização** saiu dos apps. No celular, conta criada nela continua entrando em **Outras formas de entrar ›
+Endereço e token › Entrar com usuário e senha**, com o endereço `https` da máquina. Para desligar esse acesso, rode na
+própria máquina, com o token dela. Se ela escuta só num IP da rede, ponha esse IP no lugar de `127.0.0.1`. De outro aparelho, só
+pelo endereço `https` dela, porque em `http` o token passa aberto pela rede:
 
-1. Abra **Configurações → Sincronização** e selecione a máquina que será a principal.
-   Você precisa já ter acesso a ela pelo token normal do Hangar.
-2. Preencha usuário, senha e confirmação. Clique em **Ativar sincronização**.
-3. O Hangar cria o acesso e salva sua lista atual criptografada nessa máquina.
-   Não é preciso editar arquivos, usar um token de ativação ou reiniciar o servidor.
-4. No celular, abra o app, informe o endereço mostrado
-   na tela e entre com o mesmo usuário e senha. Existe um único cadastro por servidor principal.
-
-A senha não é enviada ao servidor, e a lista de acessos é cifrada no aparelho. Guarde a senha: não há recuperação pelo Hangar.
-
-**Desativar e reativar:**
-
-Na mesma tela, clique em **Desativar sincronização** e confirme. Isso interrompe o
-serviço de sincronização dessa máquina imediatamente, preservando a conta, a lista
-cifrada e as sessões. Os acessos já salvos em cada aparelho continuam disponíveis.
-Ao reativar, o Hangar reutiliza o mesmo cadastro e senha; não cria outra conta.
-
-**Sem sincronização:** cada aparelho mantém sua lista local. A abertura lembra
-o modo conhecido desse endereço e verifica alterações em segundo plano. No primeiro
-acesso, a verificação tem prazo e mostra uma opção de tentar novamente se a conexão
-falhar, em vez de deixar apenas o papel de parede.
-
-Instalações antigas com `CP_SYNC=1` e `CP_SYNC_BOOTSTRAP` continuam compatíveis.
-As escolhas feitas na tela ficam salvas na configuração do Hangar.
+```bash
+curl -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:8765/api/sync/setup/disable
+```
 
 ### Máquina principal: a mesma configuração em todas
 
 Com duas ou mais máquinas no app, o Hangar pergunta, ao abrir, qual delas é a **principal**. Dali em diante, o que você
-mudar em qualquer uma passa pela principal e chega às outras. É outra escolha, separada da máquina da seção acima, que só
-guarda a sua lista de máquinas.
+mudar em qualquer uma passa pela principal e chega às outras.
 
 | Vai sozinho | Só vai quando você manda | Fica em cada máquina |
 |---|---|---|

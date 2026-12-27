@@ -2,7 +2,6 @@
 //! entrar pelo Connect sem o serviço ver a senha. O acesso em cada máquina nasce antes, com o token que este app já tem
 //! dela: sem acesso, a conta não teria o que guardar.
 use super::*;
-use super::sync::{decrypt_json, derive_keys, secure_setup, sync_field};
 use super::create::choice;
 use super::folder_picker::{Root, Scan, crumbs, scan_of};
 use super::device::Remote;
@@ -10,7 +9,7 @@ use super::settings::{settings_alert_banner, settings_box, settings_footer, Page
 use super::servers::{ServerEntry, norm};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::component::switch::Switch;
-use hangar_connect_client::{normalize_name as normalize_user, valid_guest_user};
+use hangar_connect_client::{crypto, normalize_name as normalize_user, valid_guest_user};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -364,6 +363,26 @@ async fn load_accounts(store: &Api) -> Result<Vec<GuestAccount>, Failure> {
     serde_json::from_value(rows).map_err(|_| Failure::local("invalid_response"))
 }
 
+/// Chaves da conta antiga: PBKDF2 da senha → HKDF em dois ramos, `cp-auth` (vai ao hub) e `cp-enc` (fica aqui).
+fn derive_keys(password: &str, salt: &[u8], iterations: u32) -> Option<crypto::Keys> {
+    (iterations > 0).then(|| crypto::derive_keys(password, salt, iterations))
+}
+
+fn decrypt_json<T: serde::de::DeserializeOwned>(key: &[u8; 32], blob: &Value) -> Option<T> {
+    let blob: crypto::Blob = serde_json::from_value(blob.clone()).ok()?;
+    serde_json::from_slice(&crypto::decrypt(key, &blob)?).ok()
+}
+
+/// A senha da conta antiga só sai por HTTPS ou para esta própria máquina.
+fn secure_setup(address: &str) -> bool {
+    url::Url::parse(address).ok().is_some_and(|url| url.scheme() == "https" || match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    })
+}
+
 /// Login de sincronização do dono numa máquina, com a lista das contas antigas: só vive enquanto a página está aberta.
 #[derive(Clone)]
 pub(super) struct LegacySession { hub: Api, cookie: String, owners: Vec<OwnerServer>, guests: Vec<LegacyAdmin> }
@@ -534,7 +553,7 @@ impl Hangar {
         move |reply| {
             let tx = tx.clone();
             Box::pin(async move {
-                let payload = Payload::Sync(super::sync::SyncReply::Guests(reply));
+                let payload = Payload::Guests(reply);
                 let _ = tx.send(Envelope { connection, selection: None, payload }).await;
             })
         }
@@ -1107,8 +1126,8 @@ impl Hangar {
         let editing = form.editing.clone();
         let body = div().flex().flex_col().gap_3()
             // O nome é a chave da conta e do login dela: editar não o troca.
-            .child(sync_field(tr("login_usuario"), &form.user, busy || editing.is_some()))
-            .child(sync_field(tr_shared(if editing.is_some() { "guests_password_keep" } else { "login_senha" }, &[]), &form.password, busy))
+            .child(chrome::input_field(tr("login_usuario"), &form.user, busy || editing.is_some()))
+            .child(chrome::input_field(tr_shared(if editing.is_some() { "guests_password_keep" } else { "login_senha" }, &[]), &form.password, busy))
             .child(servers)
             .child(div().flex().flex_col()
                 .child(toggle("guests-sees-owner", tr_shared("convidados_ve_minhas", &[]), form.sees_owner, |f, on| f.sees_owner = on, cx))
@@ -1134,8 +1153,8 @@ impl Hangar {
             .id(SharedString::from(format!("guests-legacy-error-{n}"))).role(Role::Alert)).collect::<Vec<_>>();
         if let Some(form) = &view.login {
             return page.child(muted(tr_shared("guests_legacy_login_help", &[("servidor", &view.hub.label)])))
-                .child(sync_field(tr("login_usuario"), &form.user, busy))
-                .child(sync_field(tr("login_senha"), &form.password, busy))
+                .child(chrome::input_field(tr("login_usuario"), &form.user, busy))
+                .child(chrome::input_field(tr("login_senha"), &form.password, busy))
                 .children(errors)
                 .child(div().child(Button::new("guests-legacy-login").primary().label(tr_shared(if busy { "login_entrando" } else { "login_entrar" }, &[]))
                     .disabled(busy).loading(busy).on_click(cx.listener(|this, _, window, cx| this.guests_legacy_login(window, cx)))));
@@ -1146,7 +1165,7 @@ impl Hangar {
             let help = tr_shared("guests_legacy_rename_help", &[("antigo", &admin.user), ("novo", &typed)]);
             let (admin, name_input) = (admin.clone(), input.clone());
             return page.child(muted(help))
-                .child(sync_field(tr_shared("guests_legacy_new_name", &[]), input, busy))
+                .child(chrome::input_field(tr_shared("guests_legacy_new_name", &[]), input, busy))
                 .children(errors)
                 .child(div().flex().gap_2()
                     .child(Button::new("guests-legacy-bring-renamed").primary().label(tr_shared(if busy { "convidados_salvando" } else { "guests_legacy_bring" }, &[]))
@@ -1260,7 +1279,7 @@ mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
     use super::{Draft, Failure, GuestAccount, GuestOps, Guests, GuestServer, LegacyAccess, LegacyAdmin, Machine, OwnerServer, Root, STANDARD, decrypt_json,
         derive_keys, legacy_plan, remove_guest, resolve, save_guest, start_at, suggest_user, valid_user, validate};
-    use super::super::sync::encrypt_json;
+    use hangar_connect_client::crypto;
     use base64::Engine as _;
     use crate::i18n::tr_shared;
     use serde_json::{Value, json};
@@ -1283,7 +1302,7 @@ mod tests {
         // Vetor calculado com o `deriveKeys` do web (WebCrypto no Node) pra mesma senha, sal e voltas.
         let keys = derive_keys("senha-teste", b"0123456789abcdef", 1000).unwrap();
         assert_eq!(keys.auth_hash, WEB_AUTH_HASH);
-        let blob = encrypt_json(&keys.enc_key, &json!({"a": 1})).unwrap();
+        let blob = serde_json::to_value(crypto::encrypt(&keys.enc_key, json!({"a": 1}).to_string().as_bytes()).unwrap()).unwrap();
         assert_eq!(decrypt_json::<Value>(&keys.enc_key, &blob).unwrap(), json!({"a": 1}));
         assert_eq!(STANDARD.decode(blob["iv"].as_str().unwrap()).unwrap().len(), 12);
         // Cifrado pelo web com a chave `cp-enc` desta senha.
