@@ -1,18 +1,18 @@
 import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import Animated, { Easing, FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  filterSessionMentions, machineLabel, MODEL_QUERY_MIN, providerName, serverColor, splitMentionSegments, type AgentPending, type AssistantSessionMention,
-  type ModelMention, type ModelMentionGroup, type Provider, type RankedSessionMention, type SessionMentionCandidate,
+  agentGlyph, filterSessionMentions, machineLabel, MODEL_QUERY_MIN, providerName, serverColor, splitMentionSegments, type AgentPending, type AssistantSessionMention,
+  type AggSession, type ServerBucket, type ModelMention, type ModelMentionGroup, type Provider, type RankedSessionMention, type SessionMentionCandidate,
 } from '@hangar/core';
 import { Icon } from '../ui/Icon';
-import { ProviderGlyph } from '../ui/ProviderGlyph';
-import { StateDot } from '../ui/StateDot';
+import { stateColor } from '../ui/StateDot';
 import { haptic } from '../ui/haptics';
 import { usePressScale } from '../ui/pressScale';
 import { ContextRing } from './ContextRing';
 import { InlineText } from './InlineText';
+import { AgentTile, Highlighted, SuggestCard, SuggestHeading, SuggestRow, SuggestTile } from './SuggestCard';
 import { superficie } from '../theme/superficie';
 import type { ServerModels } from '../stores/agentModels';
 import { useServers } from '../stores/servers';
@@ -25,6 +25,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const CHIP_H = 28;
+const NO_ROWS: AggSession[] = [];
+const NO_BUCKETS: ServerBucket[] = [];
 const pillInsetIcon = (h: number, size: number) => Math.max(0, (h - size) / 2);
 
 function machineDotColor(machine: string | null | undefined, label: string | null | undefined, fallback: string): string {
@@ -63,7 +65,8 @@ export function mentionChipLabel(mention: Pick<AssistantSessionMention, 'name' |
 }
 
 /**
- * Coleta as sessões vivas em memória de todas as máquinas próprias, normalizadas relativamente a `hostServerId`.
+ * Coleta as sessões vivas em memória de todas as máquinas próprias, normalizadas relativamente a `hostServerId`; sem ele
+ * (a conversa ainda vai nascer), todo alvo leva a máquina.
  * Quando `allowRemote` é falso (convidado), inclui só a máquina hospedeira.
  */
 export function useSessionMentionCandidates({
@@ -71,17 +74,22 @@ export function useSessionMentionCandidates({
   identities,
   excludeSessionName,
   allowRemote = true,
+  targetServerId,
   query,
 }: {
-  hostServerId: string;
+  hostServerId: string | null;
+  /** Onde a conversa vai nascer: as sessões de lá entram pelo nome enquanto a máquina não se identifica. */
+  targetServerId?: string;
   identities: ReadonlyMap<string, string>;
   excludeSessionName?: string;
   allowRemote?: boolean;
   query: string | null;
 }) {
-  const rows = useSessions((s) => listedRows(s.rows));
-  const byServer = useSessions((s) => s.byServer);
-  const tags = useSessions((s) => s.tags);
+  // Com o `@` fechado nada é assinado: a tela não redesenha a cada mudança de sessão.
+  const open = query !== null;
+  const rows = useSessions((s) => (open ? listedRows(s.rows) : NO_ROWS));
+  const byServer = useSessions((s) => (open ? s.byServer : NO_BUCKETS));
+  const tags = useSessions((s) => (open ? s.tags : undefined));
   const servers = useServers((s) => s.servers);
 
   return useMemo(() => {
@@ -103,19 +111,21 @@ export function useSessionMentionCandidates({
     const candidates: SessionMentionCandidate[] = [];
     for (const r of rows) {
       if (r.state === 'dead' || r.outside) continue;
-      const isHost = r.serverId === hostServerId;
+      const ident = identities.get(r.serverId) ?? null;
+      const isHost = r.serverId === hostServerId || (!ident && r.serverId === targetServerId);
       if (!isHost && !allowRemote) continue;
       if (isHost && excludeSessionName && r.name === excludeSessionName) continue;
       const server = serverById.get(r.serverId);
       if (!server || server.invite || isDemoUrl(`${server.baseUrl}/`)) continue;
-      const ident = identities.get(r.serverId) ?? null;
       if (!isHost && !ident) continue;
       const label = machineLabel(server, tags?.[server.id] ?? null);
       candidates.push({
-        target: isHost ? r.name : `${ident}::${r.name}`,
+        // Sem identificador, o id do app separa as de mesmo nome; o envio troca pelo nome (`refsSeenFrom`).
+        target: r.serverId === hostServerId ? r.name : `${ident ?? r.serverId}::${r.name}`,
         name: r.name,
         machine: ident,
         machineLabel: label,
+        agent: agentGlyph(r),
         serverId: r.serverId,
         state: r.state,
         description: shortDescription(r.cwd, r.description, r.pair_task),
@@ -127,7 +137,7 @@ export function useSessionMentionCandidates({
       offlineMachines,
       loading,
     };
-  }, [rows, byServer, tags, servers, hostServerId, identities, excludeSessionName, allowRemote, query]);
+  }, [rows, byServer, tags, servers, hostServerId, identities, excludeSessionName, allowRemote, targetServerId, query]);
 }
 
 export interface FileMentionState {
@@ -152,26 +162,33 @@ function ModelRow({ choice, onPick }: { choice: ModelMention; onPick?: (choice: 
   const agent = providerName(choice.provider as Provider);
   const account = choice.auto ? m.mention_model_auto() : choice.accountLabel;
   const pct = choice.usedPct === null ? null : Math.round(choice.usedPct);
-  return (
-    <Pressable
-      onPress={() => { haptic.selection(); onPick?.(choice); }}
-      style={({ pressed }) => [styles.fileRow, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-      accessibilityRole="button"
-      accessibilityLabel={[choice.name, agent, account, pct === null ? '' : m.model_ref_used({ pct })].filter(Boolean).join(', ')}
-    >
-      <ProviderGlyph provider={choice.provider} size={20} />
-      <Text style={[styles.modelAgent, { color: theme.tokens.text.primary }]} numberOfLines={1}>{agent}</Text>
-      <Text style={[styles.modelAccount, { color: choice.auto ? theme.tokens.text.muted : theme.tokens.text.secondary }]} numberOfLines={1}>{account}</Text>
-      {pct === null ? null : <>
-        <ContextRing pct={pct} size={14} tint={theme.tokens.accent.base} />
-        <Text style={[styles.modelPct, { color: theme.tokens.text.muted }]}>{`${pct}%`}</Text>
-      </>}
-    </Pressable>
-  );
+  return <SuggestRow tile={<AgentTile agent={choice.provider} />} title={agent} query="" subtitle={account}
+    onPress={() => { haptic.selection(); onPick?.(choice); }}
+    label={[choice.name, agent, account, pct === null ? '' : m.model_ref_used({ pct })].filter(Boolean).join(', ')}
+    trailing={pct === null ? null : <View style={styles.usage}>
+      <ContextRing pct={pct} size={14} tint={theme.tokens.accent.base} />
+      <Text style={[styles.modelPct, { color: theme.tokens.text.muted }]}>{`${pct}%`}</Text>
+    </View>} />;
+}
+
+function SessionRow({ item: c, query, onPick }: { item: RankedSessionMention; query: string; onPick: (candidate: RankedSessionMention) => void }) {
+  const { theme } = useUnistyles();
+  const state = stateLabel(c.state);
+  const color = c.state === 'awaiting_input' || c.state === 'working' ? stateColor(c.state, theme.tokens) : theme.tokens.text.muted;
+  // Com o nome repetido, é a máquina que diz qual sessão é qual.
+  const machine = c.ambiguous && c.machineLabel
+    ? <Text style={[styles.machine, { color: serverColor(c.machine?.trim() || c.machineLabel) }]}>{c.machineLabel}</Text> : c.machineLabel;
+  return <SuggestRow tile={<AgentTile agent={c.agent} stateDot={stateColor(c.state, theme.tokens)} />} title={c.name} query={query}
+    subtitle={<>{machine}{c.machineLabel && c.description ? ' · ' : ''}{c.description}</>}
+    onPress={() => { haptic.selection(); onPick(c); }}
+    label={[c.name, c.machineLabel, state ?? m.mention_state_idle(), c.description].filter(Boolean).join(', ')}
+    trailing={state ? <View style={[styles.statePill, { backgroundColor: `${color}22` }]}>
+      <Text style={[styles.stateText, { color }]} numberOfLines={1}>{state}</Text>
+    </View> : null} />;
 }
 
 /**
- * Popup `@` acima do campo (dentro do fluxo, nunca atrás do teclado).
+ * Lista do `@`, no `popup` da caixa.
  * No Assistente (`files` ausente), mostra só Sessões vivas; nas sessões normais, Modelos (a partir de duas letras),
  * Sessões vivas e Arquivos do projeto.
  */
@@ -199,27 +216,17 @@ export function SessionMentionSuggest({
   onPickModel?: (choice: ModelMention) => void;
 }) {
   const { theme } = useUnistyles();
-  const reduced = useReducedMotion();
   if (query === null) return null;
   const trimmed = query.trim();
   // Quem procura uma sessão ou um arquivo que já apareceu não precisa saber que um agente não respondeu.
   const alone = !sessions.length && !files?.paths.length;
   const note = trimmed.length >= MODEL_QUERY_MIN && (modelGroups.length || alone) ? modelsNote(models) : null;
-  const entering = reduced ? undefined : FadeInDown.duration(160).easing(EASE_OUT);
-  const exiting = reduced ? undefined : FadeOutDown.duration(110).easing(EASE_OUT);
   return (
-    <Animated.View entering={entering} exiting={exiting}>
-      <ScrollView
-        style={[styles.list, { borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme, 0.94) }]}
-        contentContainerStyle={styles.listContent}
-        keyboardShouldPersistTaps="always"
-        nestedScrollEnabled
-        accessibilityLabel={m.mention_sessions_heading()}
-      >
+    <SuggestCard label={m.mention_sessions_heading()}>
         {!trimmed && models?.data ? <Text style={[styles.note, { color: theme.tokens.text.muted }]}>{m.mention_models_hint()}</Text> : null}
         {modelGroups.map((group) => (
           <View key={group.name}>
-            <Text style={[styles.modelTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header" numberOfLines={1}>{group.name}</Text>
+            <SuggestHeading><Highlighted text={group.name} query={trimmed} /></SuggestHeading>
             {group.rows.map((choice) => (
               <ModelRow key={`${choice.provider}:${choice.model}:${choice.account ?? ''}:${choice.auto}`} choice={choice} onPick={onPickModel} />
             ))}
@@ -228,55 +235,10 @@ export function SessionMentionSuggest({
         {note ? <Text style={[styles.note, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">{note}</Text> : null}
         {modelGroups.length && sessions.length ? <View style={[styles.sectionBorder, { borderTopColor: theme.tokens.border.subtle }]} /> : null}
         {/* Com modelos na lista, as outras seções só aparecem com resultado. */}
-        {modelGroups.length && !sessions.length ? null : <Text style={[styles.heading, { color: theme.tokens.text.muted }]} accessibilityRole="header">
-          {m.mention_sessions_heading().toUpperCase()}
-        </Text>}
-        {sessions.length ? sessions.map((c) => {
-          const badgeText = c.machineLabel;
-          const stLabel = stateLabel(c.state);
-          const stColor = c.state === 'awaiting_input' ? theme.tokens.status.waiting
-            : c.state === 'working' ? theme.tokens.status.success
-            : theme.tokens.text.muted;
-          const dotCol = machineDotColor(c.machine, c.machineLabel, theme.tokens.accent.base);
-          return (
-            <Pressable
-              key={`${c.serverId}:${c.target}`}
-              onPress={() => { haptic.selection(); onPickSession(c); }}
-              style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-              accessibilityRole="button"
-              accessibilityLabel={[c.name, badgeText, stLabel ?? m.mention_state_idle(), c.description].filter(Boolean).join(', ')}
-            >
-              <View style={styles.leadingSlot}>
-                <StateDot state={c.state} />
-              </View>
-              <View style={styles.rowBody}>
-                <View style={styles.rowTop}>
-                  <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{c.name}</Text>
-                  {badgeText ? (
-                    c.ambiguous ? (
-                      <View style={[styles.machinePill, { backgroundColor: theme.tokens.fillSubtle, borderColor: theme.tokens.border.subtle }]}>
-                        <View style={[styles.machineDot, { backgroundColor: dotCol }]} />
-                        <Text style={[styles.machineText, { color: theme.tokens.text.primary }]} numberOfLines={1}>
-                          {badgeText}
-                        </Text>
-                      </View>
-                    ) : (
-                      <Text style={[styles.machineInline, { color: theme.tokens.text.muted }]} numberOfLines={1}>
-                        {`· ${badgeText}`}
-                      </Text>
-                    )
-                  ) : null}
-                  {stLabel ? (
-                    <Text style={[styles.stateText, { color: stColor }]} numberOfLines={1}>{stLabel}</Text>
-                  ) : null}
-                </View>
-                {c.description ? (
-                  <Text style={[styles.desc, { color: theme.tokens.text.muted }]} numberOfLines={1}>{c.description}</Text>
-                ) : null}
-              </View>
-            </Pressable>
-          );
-        }) : modelGroups.length ? null : (
+        {modelGroups.length && !sessions.length ? null : <SuggestHeading>{m.mention_sessions_heading()}</SuggestHeading>}
+        {sessions.length ? sessions.map((c) => (
+          <SessionRow key={`${c.serverId}:${c.target}`} item={c} query={trimmed} onPick={onPickSession} />
+        )) : modelGroups.length ? null : (
           <Text style={[styles.note, { color: theme.tokens.text.muted }]}>
             {loading ? m.mention_sessions_loading()
               : trimmed ? m.mention_sessions_no_match({ query: trimmed }) : m.mention_sessions_empty()}
@@ -284,9 +246,7 @@ export function SessionMentionSuggest({
         )}
         {files && (!modelGroups.length || files.paths.length) ? (
           <View style={[styles.sectionBorder, { borderTopColor: theme.tokens.border.subtle }]}>
-            <Text style={[styles.heading, { color: theme.tokens.text.muted }]} accessibilityRole="header">
-              {m.mention_files_heading().toUpperCase()}
-            </Text>
+            <SuggestHeading>{m.mention_files_heading()}</SuggestHeading>
             {files.error ? (
               <Text style={[styles.note, { color: theme.tokens.status.error }]}>{files.error}</Text>
             ) : !trimmed ? (
@@ -298,21 +258,8 @@ export function SessionMentionSuggest({
             ) : files.paths.map((path) => {
               const { dir, file } = splitFilePath(path);
               return (
-                <Pressable
-                  key={path}
-                  onPress={() => { haptic.selection(); onPickFile?.(path); }}
-                  style={({ pressed }) => [styles.fileRow, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`@${path}`}
-                >
-                  <View style={styles.leadingSlot}>
-                    <Icon name="FileText" size={14} color={theme.tokens.text.muted} />
-                  </View>
-                  <Text style={[styles.fileName, { color: theme.tokens.text.primary }]} numberOfLines={1}>{file}</Text>
-                  {dir ? (
-                    <Text style={[styles.fileDir, { color: theme.tokens.text.muted }]} numberOfLines={1}>{dir}</Text>
-                  ) : null}
-                </Pressable>
+                <SuggestRow key={path} tile={<SuggestTile><Icon name="FileText" size={15} color={theme.tokens.text.secondary} /></SuggestTile>}
+                  title={file} query={trimmed} subtitle={dir} label={`@${path}`} onPress={() => { haptic.selection(); onPickFile?.(path); }} />
               );
             })}
           </View>
@@ -324,8 +271,7 @@ export function SessionMentionSuggest({
             </Text>
           </View>
         ) : null}
-      </ScrollView>
-    </Animated.View>
+    </SuggestCard>
   );
 }
 
@@ -580,83 +526,10 @@ export function MentionInlineBody({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  list: {
-    maxHeight: 240,
-    borderWidth: 1,
-    borderRadius: theme.base.radius.lg,
-    marginBottom: theme.base.space[1.5],
-  },
-  listContent: {
-    padding: theme.base.space[1],
-    gap: theme.base.space[0.5],
-  },
-  heading: {
-    fontSize: theme.base.text.xs,
-    fontWeight: theme.base.weight.semibold,
-    letterSpacing: 0.4,
-    paddingHorizontal: theme.base.space[2],
-    paddingTop: theme.base.space[1.5],
-    paddingBottom: theme.base.space[1],
-  },
-  row: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    borderRadius: theme.base.radius.md,
-    paddingHorizontal: theme.base.space[2],
-    paddingVertical: theme.base.space[1.5],
-    gap: theme.base.space[2],
-  },
-  leadingSlot: {
-    width: 18,
-    height: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rowBody: {
-    flex: 1,
-    minWidth: 0,
-    gap: theme.base.space[0.5],
-  },
-  rowTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[1.5],
-  },
-  name: {
-    flexShrink: 1,
-    fontSize: theme.base.text.sm,
-    fontWeight: theme.base.weight.medium,
-  },
-  machinePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[1.5],
-    borderWidth: 1,
-    borderRadius: theme.base.radius.sm,
-    paddingHorizontal: theme.base.space[1.5],
-    paddingVertical: 1,
-    maxWidth: '46%',
-  },
   machineDot: {
     width: 5,
     height: 5,
     borderRadius: theme.base.radius.full,
-  },
-  machineText: {
-    fontSize: theme.base.text.xs,
-    fontWeight: theme.base.weight.medium,
-  },
-  machineInline: {
-    fontSize: theme.base.text.xs,
-    flexShrink: 1,
-  },
-  stateText: {
-    marginLeft: 'auto',
-    fontSize: theme.base.text.xs,
-  },
-  desc: {
-    fontSize: theme.base.text.xs,
   },
   note: {
     fontSize: theme.base.text.xs,
@@ -673,44 +546,26 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.base.space[1],
     paddingTop: theme.base.space[1],
   },
-  fileRow: {
-    minHeight: 44,
+  usage: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: theme.base.radius.md,
-    gap: theme.base.space[2],
-    paddingHorizontal: theme.base.space[2],
+    gap: theme.base.space[1.5],
   },
-  modelTitle: {
-    fontSize: theme.base.text.sm,
-    fontWeight: theme.base.weight.semibold,
-    paddingHorizontal: theme.base.space[2],
-    paddingTop: theme.base.space[1.5],
-    paddingBottom: theme.base.space[1],
-  },
-  // Largura fixa: as contas começam juntas.
-  modelAgent: {
-    width: 88,
-    fontSize: theme.base.text.sm,
+  machine: {
     fontWeight: theme.base.weight.medium,
   },
-  modelAccount: {
-    flex: 1,
-    fontSize: theme.base.text.sm,
+  statePill: {
+    borderRadius: theme.base.radius.full,
+    paddingHorizontal: theme.base.space[2],
+    paddingVertical: theme.base.space[0.5],
+  },
+  stateText: {
+    fontSize: theme.base.text.xs,
+    fontWeight: theme.base.weight.medium,
   },
   modelPct: {
     fontSize: theme.base.text.xs,
     fontVariant: ['tabular-nums'],
-  },
-  fileName: {
-    flexShrink: 0,
-    maxWidth: '55%',
-    fontSize: theme.base.text.sm,
-    fontWeight: theme.base.weight.medium,
-  },
-  fileDir: {
-    flex: 1,
-    fontSize: theme.base.text.xs,
   },
   tray: {
     flexDirection: 'row',

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import Animated, {
   Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSpring, withTiming,
@@ -8,9 +8,12 @@ import { useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { SettingsList } from '../../ui/SettingsList';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../../chat/ComposerField';
-import { replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
+import { contextRefsPlainText, refsForMessage, replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
 import { useNewChatCommands, type NewChatCommandSource } from '../../chat/newChatCommands';
 import { SlashSuggest } from '../../chat/SlashSuggest';
+import { SessionMentionSuggest } from '../../chat/SessionMentionSuggest';
+import { useFieldMentions } from '../../chat/useFieldMentions';
+import { useWriting } from '../../chat/useWriting';
 import { FieldDictations } from '../../chat/FieldDictations';
 import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
@@ -18,8 +21,12 @@ import { Icon } from '../../ui/Icon';
 import { Glass } from '../../ui/Glass';
 import type { HomeScreen } from '../../stores/aparencia';
 import { AttachSheet } from '../../ui/AttachSheet';
+import { ContextRefTray } from '../../ui/ContextRefTray';
 import { usePressScale } from '../../ui/pressScale';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
+import {
+  contextRefsSnapshot, holdMentionRefs, openNewChatTray, reconcileSessionContextRefs, refsSeenFrom, removeSentContextRefs, saveNewChatTray, useContextRefsFor,
+} from '../../stores/contextRefs';
 import { joinDrafts, withoutUpload } from '../../stores/drafts';
 import { clearShared, NEW_CONVERSATION, useSharedIntake } from '../../stores/sharedIntake';
 import { isDemoServer } from '../../net/demo';
@@ -28,7 +35,7 @@ import {
 } from '../attachments/composerAttachments';
 import { superficie } from '../../theme/superficie';
 import {
-  adoptCandidate, attemptAttachments, attemptDictated, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, restoreAttempts, sendFirstInput,
+  adoptCandidate, attemptAttachments, attemptDictated, attemptMentions, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, restoreAttempts, sendFirstInput,
   useNewConversation, type NewConversationInput,
 } from '../../stores/newConversation';
 import { voiceLength, voiceToSend } from '../../stores/voiceRequest';
@@ -130,6 +137,9 @@ export function NewConversation({
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>();
   const field = useDictatedField(server, useCallback((at: number) => setSelection({ start: at, end: at }), []));
   const { text, setText } = field;
+  const refsKey = useId();
+  // Antes dos outros efeitos: a tentativa restaurada põe as menções dela por cima.
+  useLayoutEffect(() => openNewChatTray(refsKey), [refsKey]);
   const providedSlot = useContext(AttachmentSlotContext);
   const ownSlot = useRef<AttachmentSlot | null>(null);
   const slot = providedSlot ?? (ownSlot.current ??= createAttachmentSlot());
@@ -140,6 +150,7 @@ export function NewConversation({
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [writing, setAtField] = useWriting();
   const dictationStyle = useDictationStyleLabel(server);
   const [sheet, setSheet] = useState<'folder' | 'resume' | null>(null);
   const resumeAnchor = useRef<View>(null);
@@ -223,11 +234,7 @@ export function NewConversation({
   const [areaHeight, setAreaHeight] = useState(0);
   const [blockHeight, setBlockHeight] = useState(0);
   const [fieldHeight, setFieldHeight] = useState(0);
-  // Tela baixa (iPhone SE, celular deitado): a faixa do meio cede antes do campo, senão o Enviar sai da área.
-  const middleReserve = Math.min(MIDDLE_RESERVE, Math.max(MIDDLE_MIN_RESERVE, areaHeight * 0.15));
-  const fieldMax = areaHeight && blockHeight && fieldHeight
-    ? Math.max(FIELD_MIN_HEIGHT, Math.min(FIELD_MAX_HEIGHT, areaHeight - middleReserve - (blockHeight - fieldHeight)))
-    : FIELD_MAX_HEIGHT;
+  const [fieldTop, setFieldTop] = useState(0);
   // A marca só entra se couber inteira no vazio acima do título.
   const [markRoom, setMarkRoom] = useState(0);
 
@@ -245,7 +252,10 @@ export function NewConversation({
       const { spans, dictations } = attemptDictated(saved);
       if (!field.ref.current.text) field.put({ text: saved.text, spans, dictations });
       // A tentativa já o guarda: em disco também aqui, voltaria ao campo depois de enviado pela conversa.
-      if (field.ref.current.text === saved.text) field.forget(field.ref.current);
+      if (field.ref.current.text === saved.text) {
+        field.forget(field.ref.current);
+        holdMentionRefs(refsKey, attemptMentions(saved));
+      }
       // A fala guardada volta pelo ditado, não pela tira de anexos.
       const kept = attemptAttachments(saved).filter((a) => !a.voiceId);
       if (kept.length && !slot.attachments.length) updateSlot(slot, { attachments: kept });
@@ -274,6 +284,8 @@ export function NewConversation({
   const open = (name: string) => {
     const href = (`/s/${serverId}/${name}` as never) as never;
     field.forget();
+    removeSentContextRefs(refsKey, contextRefsSnapshot(refsKey));
+    saveNewChatTray(refsKey);
     // O erro era da fala que esta mensagem levou.
     dictation.dismissError();
     updateSlot(slot, { attachments: [], generation: slot.generation + 1 });
@@ -312,13 +324,40 @@ export function NewConversation({
   const slashQuery = commandSource ? slashToken?.query ?? null : null;
   const { commands, error: commandsError, retry: retryCommands } = useNewChatCommands(server, commandSource, slashQuery !== null);
   const suggestions = useMemo(() => slashMatches(commands ?? [], slashQuery), [commands, slashQuery]);
+  const replaceText = useCallback((next: string, cursor = next.length) => {
+    setText(next);
+    setSelection({ start: cursor, end: cursor });
+  }, [setText]);
   // Sem sessão ainda não há para onde enviar: a escolha só vira o texto do campo, e o Enviar cria a conversa com ele.
   const pickSlash = (c: CommandInfo) => {
     if (!slashToken) return;
     const next = replaceSlashToken(text, slashToken, c.name);
-    setText(next.text);
-    setSelection({ start: next.cursor, end: next.cursor });
+    replaceText(next.text, next.cursor);
   };
+
+  // ── Menções: a lista do `@` da conversa aberta, sem os arquivos, que só se buscam numa sessão ──
+  const guest = !!(forward?.at ?? server).invite;
+  const picked = useContextRefsFor(refsKey);
+  // A bandeja guarda a escolha inteira: passar por outra máquina e voltar não perde a conta nem a sessão.
+  const refs = useMemo(() => refsSeenFrom(picked, serverId, guest), [picked, serverId, guest]);
+  const readText = useCallback(() => field.ref.current.text, [field.ref]);
+  const mentions = useFieldMentions({
+    serverId, refsKey, text, caret: caretPos, off: !!slashToken || collapsed, readText, replaceText,
+  });
+  // Pelo texto de agora: na abertura, a tentativa guardada já pôs outro no campo.
+  // Vai ao disco a cada texto, como ele: outra tela aberta pode ter gravado a bandeja dela.
+  useEffect(() => { reconcileSessionContextRefs(refsKey, readText()); saveNewChatTray(refsKey); }, [refsKey, text, picked, readText]);
+
+  // Escondida com a tela inicial recolhida, a caixa não deixa a lista para trás.
+  const suggesting = writing && !collapsed && !dictation.gravando
+    && (mentions.list.query !== null || (slashQuery !== null && (suggestions.length > 0 || !!commandsError)));
+
+  // Tela baixa (iPhone SE, celular deitado): a faixa do meio cede antes do campo, senão o Enviar sai da área.
+  // Com sugestões abertas ela não cede: é onde a lista cabe.
+  const middleReserve = suggesting ? MIDDLE_RESERVE : Math.min(MIDDLE_RESERVE, Math.max(MIDDLE_MIN_RESERVE, areaHeight * 0.15));
+  const fieldMax = areaHeight && blockHeight && fieldHeight
+    ? Math.max(FIELD_MIN_HEIGHT, Math.min(FIELD_MAX_HEIGHT, areaHeight - middleReserve - (blockHeight - fieldHeight)))
+    : FIELD_MAX_HEIGHT;
 
   const handleSend = async () => {
     if (!body || blocked || busy || !restored || recording || !hasContent || copying > 0 || submitting.current) return;
@@ -329,7 +368,7 @@ export function NewConversation({
       const { text, dictated } = field.take();
       await beginAttempt(serverId, {
         body: ticket ? { ...body, prewarm: ticket.id } : body, reserveName: ticket?.name,
-        text, dictated, attachments: [...attachments.map((a) => withoutUpload(a)), ...dictation.attachments],
+        text, dictated, refs: refsForMessage(contextRefsSnapshot(refsKey), text), attachments: [...attachments.map((a) => withoutUpload(a)), ...dictation.attachments],
         forward: forward ? { via: server.id, machine: forward.machine } : null,
       });
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
@@ -417,7 +456,7 @@ export function NewConversation({
               <View>
                 <Text style={styles.label}>{m.new_conversation_received_messages()}</Text>
                 {receivedMessages.length ? receivedMessages.map((event) => (
-                  <Text key={event.id} style={styles.pendingText} numberOfLines={3}>{event.text ?? ''}</Text>
+                  <Text key={event.id} style={styles.pendingText} numberOfLines={3}>{contextRefsPlainText(event.text ?? '')}</Text>
                 )) : <Text style={styles.hint}>{m.new_conversation_no_received_messages()}</Text>}
               </View>
             ) : null}
@@ -495,7 +534,11 @@ export function NewConversation({
       {optionNotice}
       <View ref={folderAnchor} collapsable={false} style={styles.optionPills}>{optionPills}</View>
       {/* Campo em cima, na largura toda; anexo, microfone, chip do provider e Enviar na linha de baixo. */}
-      <ComposerBox focused={focused} footer={(
+      <ComposerBox focused={focused} underBox={theme.base.space[2]} above={fieldTop} popup={!suggesting ? null : <>
+        <SessionMentionSuggest {...mentions.list} />
+        <SlashSuggest matches={suggestions} query={slashQuery ?? ''} onPick={pickSlash}
+          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
+      </>} footer={(
         <ComposerActions attach={{ onPress: () => setAttachMenuOpen(true), disabled: busy || dictation.gravando }}
           mic={{ onPress: () => void dictation.toggle(), disabled: dictation.transcribing || busy, busy: dictation.transcribing,
             recording: dictation.gravando, styleLabel: dictationStyle, onStyle: () => setStyleMenuOpen(true) }}
@@ -504,12 +547,14 @@ export function NewConversation({
             disabled={busy || resume.busy} onPress={() => openSheet('resume', resumeAnchor.current)} /></View> : null}
           send={{ label: m.nova_conversa_enviar(), disabled: !canSend, busy: busy || copying > 0, showBusy: true, onPress: () => void handleSend() }} />
       )}>
+        {refs.length ? (
+          <ContextRefTray refs={refs} draftKey={refsKey} disabled={busy} onRemoveSessionToken={mentions.removeSessionToken} onRemoveModel={mentions.removeModel} />
+        ) : null}
         <AttachmentStrip attachments={attachments} onRemove={removeAttachment} disabled={busy} />
-        <SlashSuggest matches={suggestions} onPick={pickSlash}
-          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
         {/* Até cinco linhas e rola; com o teclado aberto, só o que cabe acima dele. */}
-        <View onLayout={(event) => setFieldHeight(event.nativeEvent.layout.height)}>
-        <ComposerInput ref={input} value={text} onChangeText={setText} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        <View onLayout={({ nativeEvent: { layout } }) => { setFieldHeight(layout.height); setFieldTop(layout.y); }}>
+        <ComposerInput ref={input} value={text} onChangeText={(value) => { setAtField(true); setText(value); }}
+          onFocus={() => { setFocused(true); setAtField(true); }} onBlur={() => { setFocused(false); setAtField(false); }}
           selection={selection}
           onSelectionChange={(e) => { setSelection(undefined); setCaret(e.nativeEvent.selection); }}
           maxHeight={fieldMax} marks={field.marks}
