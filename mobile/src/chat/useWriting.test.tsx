@@ -7,7 +7,8 @@ import { useWriting } from './useFieldMentions';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it('as sugestões saem com o teclado e voltam com ele no mesmo campo; perder o foco não as fecha', () => {
+it('as sugestões saem com o teclado e voltam com ele no mesmo campo; perder o foco as fecha depois do clique na linha', () => {
+  vi.useFakeTimers();
   const listeners: Record<string, () => void> = {};
   vi.spyOn(Keyboard, 'addListener').mockImplementation(((event: string, run: () => void) => {
     listeners[event] = run;
@@ -26,8 +27,13 @@ it('as sugestões saem com o teclado e voltam com ele no mesmo campo; perder o f
   expect(state[0]).toBe(true);
   act(() => state[1](false));
   expect(state[0]).toBe(true);
-  act(() => listeners.keyboardDidShow());
+  act(() => state[1](true));
+  act(() => vi.runAllTimers());
+  expect(state[0]).toBe(true);
+  act(() => state[1](false));
+  act(() => vi.runAllTimers());
   expect(state[0]).toBe(false);
   act(() => root.unmount());
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
