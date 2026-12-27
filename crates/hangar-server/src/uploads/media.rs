@@ -337,15 +337,22 @@ async fn compactable(path: &Path) -> bool {
 /// Uma por vez: também garante que a pasta de trabalho tem um dono só.
 static COMPACTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const COMPACT_TIMEOUT_S: u64 = 2 * 60 * 60;
+/// O que sobra livre para as sessões depois de um vídeo grande.
+pub(super) const DISK_MARGIN_MIB: u64 = 1024;
 
-/// As faixas de som que o `ffmpeg` sabe ler, das linhas `índice,codec` do `ffprobe`. O iPhone grava o Áudio Espacial numa
-/// segunda faixa sem codec conhecido, com o mesmo som da primeira, e pedi-la faria a compactação inteira falhar.
-fn readable_audio(listing: &str) -> Vec<String> {
-    listing.lines()
-        .filter_map(|line| line.trim().split_once(','))
-        .filter(|(_, codec)| !matches!(codec.trim_matches(','), "" | "unknown" | "none"))
-        .flat_map(|(index, _)| ["-map".to_owned(), format!("0:{index}")])
-        .collect()
+/// As faixas de som a levar, das linhas `índice,codec,etiqueta` do `ffprobe`. A do Áudio Espacial do iPhone (`apac`) fica:
+/// o `ffmpeg` não a lê, e o som dela é o da faixa comum ao lado. Outra faixa ilegível é som que se perderia: `None`.
+fn audio_to_keep(listing: &str) -> Option<Vec<String>> {
+    let (mut maps, mut spatial) = (Vec::new(), false);
+    for line in listing.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let fields: Vec<&str> = line.split(',').collect();
+        match fields[..] {
+            [_, _, "apac", ..] => spatial = true,
+            [_, "" | "unknown" | "none", ..] | [_] | [] => return None,
+            [index, ..] => maps.extend(["-map".to_owned(), format!("0:{index}")]),
+        }
+    }
+    (!spatial || !maps.is_empty()).then_some(maps)
 }
 
 /// `size`: passar do original já perdeu, e o `ffmpeg` para ali.
@@ -377,18 +384,20 @@ async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &s
     let src = store.resolve(project, session, name).map_err(|_| "upload_compact_unreadable")?;
     let src = src.to_string_lossy().into_owned();
     // O resultado existe duas vezes por um instante: na pasta de trabalho e no cofre.
-    if hangar_terminal_launch::free_mib(scratch).is_some_and(|free| free < (size >> 20) * 2 + 1024) { return Err("upload_compact_no_space") }
+    if hangar_terminal_launch::free_mib(scratch).is_some_and(|free| free < (size >> 20) * 2 + DISK_MARGIN_MIB) { return Err("upload_compact_no_space") }
     let before = picture_end_of(&src).await;
     if before == 0.0 { return Err("upload_compact_no_duration") }
     let dest = scratch.join(format!("compact.{}", extension(name)));
     let dest_text = dest.to_string_lossy().into_owned();
-    let listing = probe(&["-select_streams", "a", "-show_entries", "stream=index,codec_name"], "csv=p=0", &src).await
+    let listing = probe(&["-select_streams", "a", "-show_entries", "stream=index,codec_name,codec_tag_string"], "csv=p=0", &src).await
         .ok_or("upload_compact_unreadable")?;
-    run("ffmpeg", &compact_args(&src, &dest_text, readable_audio(&listing), size), COMPACT_TIMEOUT_S).await.ok_or("upload_compact_failed")?;
+    let audio = audio_to_keep(&listing).ok_or("upload_compact_audio_unreadable")?;
+    run("ffmpeg", &compact_args(&src, &dest_text, audio, size), COMPACT_TIMEOUT_S).await.ok_or("upload_compact_failed")?;
     let compacted = tokio::fs::metadata(&dest).await.map_err(|_| "upload_compact_failed")?.len();
     // O corte do `-fs` para um pouco antes do tamanho pedido.
     if compacted >= size / 10 * 9 { return Ok(()) }
-    if (before - picture_end_of(&dest_text).await).abs() > 2.0 { return Err("upload_compact_truncated") }
+    let after = picture_end_of(&dest_text).await;
+    if after == 0.0 || (before - after).abs() > 2.0 { return Err("upload_compact_truncated") }
     let stream = file_stream(&dest).await.map_err(|_| "upload_compact_failed")?;
     store.replace(project, session, name, &source, stream).await.map_err(|_| "upload_compact_replace")
 }
@@ -466,9 +475,12 @@ mod tests {
         }
     }
     #[test]
-    fn compaction_skips_only_the_audio_ffmpeg_cannot_read() {
-        assert_eq!(readable_audio("1,aac\n2,unknown\n3,pcm_s16le\n4\n"), ["-map", "0:1", "-map", "0:3"]);
-        assert!(readable_audio("").is_empty());
+    fn compaction_drops_only_the_spatial_twin_of_a_readable_track() {
+        let maps = |listing| audio_to_keep(listing).map(|maps| maps.join(" "));
+        assert_eq!(maps("1,aac,mp4a\n2,unknown,apac\n3,pcm_s16le,sowt\n").as_deref(), Some("-map 0:1 -map 0:3"));
+        assert_eq!(maps("").as_deref(), Some(""), "vídeo sem som");
+        assert_eq!(maps("1,aac,mp4a\n2,unknown,zzzz\n"), None);
+        assert_eq!(maps("1,unknown,apac\n"), None);
     }
     #[test]
     fn frames_cover_entire_video_and_unknown_duration_uses_start() {

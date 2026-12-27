@@ -162,7 +162,6 @@ fn absolute_lexical(path: &Path) -> io::Result<PathBuf> {
     Ok(result)
 }
 
-/// O teto do arquivo pelo nome dele.
 pub fn max_bytes(filename: &str) -> u64 {
     if super::media::is_video(Path::new(filename)) { MAX_VIDEO_BYTES } else { MAX_UPLOAD_BYTES }
 }

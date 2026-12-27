@@ -2007,6 +2007,7 @@
   "erro_cwd_inexistente": "a pasta {cwd} não existe",
   "erro_arquivo_grande": "arquivo maior que 100 MiB",
   "erro_video_grande": "vídeo maior que 4 GiB",
+  "erro_disco_sem_espaco": "o computador está sem espaço em disco para receber este vídeo",
   "erro_upload_inexistente": "o áudio não está mais na pasta da sessão",
   "erro_arquivo_caminho_convidado": "quem acompanha como convidado só transcreve áudio da pasta desta sessão",
   "erro_sem_plano_ativo": "sem plano ativo",

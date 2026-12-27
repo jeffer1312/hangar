@@ -1048,13 +1048,19 @@ async fn guest_edge_rules(State(st): State<Arc<AppState>>, req: Request, next: a
     body_cap_and_access_line(&st, req, next, crate::http_body_limit::MAX_BYTES).await
 }
 
+fn capped(req: Request, cap: usize) -> Request {
+    let mut req = req.map(|body| Body::new(http_body_util::Limited::new(body, cap)));
+    req.extensions_mut().insert(crate::uploads::http::AppliedCap(cap as u64));
+    req
+}
+
 async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next, cap: usize) -> Response {
     if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() {
         return declared_too_large(req, cap);
     }
     let (method, path, correlation) = (req.method().clone(), req.uri().path().to_owned(), diag_req(&req));
     // Corpo em partes acima do teto: o leitor recebe o erro de limite, que vira 413.
-    let req = req.map(|body| Body::new(http_body_util::Limited::new(body, cap)));
+    let req = capped(req, cap);
     let started = Instant::now();
     let response = next.run(req).await;
     access_line(st, &method, &path, &correlation, response, started.elapsed()).await
@@ -1074,12 +1080,16 @@ fn declared_too_large(req: Request, cap: usize) -> Response {
         hangar_core::http::too_large(req.headers())
     };
     crate::http_cors::apply(req.headers(), &mut response);
-    let mut body = req.into_body();
+    drain(req.into_body());
+    response
+}
+
+/// Lê e descarta por um tempo curto o corpo de um pedido recusado, para a resposta chegar.
+pub(crate) fn drain(mut body: Body) {
     tokio::spawn(tokio::time::timeout(Duration::from_secs(2), async move {
         use http_body_util::BodyExt;
         while let Some(Ok(_)) = body.frame().await {}
     }));
-    response
 }
 
 /// A linha `api.servidor` de todo pedido: só 5xx ou 1 s até os cabeçalhos. O diário da tela fica de
@@ -1929,7 +1939,7 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         let req = if uploads && !matches!(&caller, Some(Caller::Owner)) {
             let cap = crate::http_body_limit::MAX_BYTES;
             if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() { return declared_too_large(req, cap); }
-            req.map(|body| Body::new(http_body_util::Limited::new(body, cap)))
+            capped(req, cap)
         } else { req };
         let upload_epoch = crate::telemetry_hooks::upload_epoch(&st, &req, caller.as_ref());
         let headers = req.headers().clone();

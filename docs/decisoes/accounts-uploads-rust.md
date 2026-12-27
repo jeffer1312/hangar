@@ -253,6 +253,9 @@ O dono anexou pelo iPhone uma gravação de tela de 1 GB e levou `413: arquivo m
 - **Na dúvida fica o original:** erro de decodificação, imagem com duração diferente ou ilegível, ganho menor que 10%, arquivo
   editado no meio, pouco espaço em disco (conferido só no Linux) ou `ffmpeg` ausente. A falha vai ao diário
   (`rust.uploads_failed`, `upload_compact_*`).
+- **Espaço em disco.** Vídeo que deixaria menos de 1 GiB livre é recusado antes de gravar (`erro_disco_sem_espaco`, só no Linux).
+- **Som.** Vão todas as faixas, menos a do Áudio Espacial do iPhone (`apac`), que o `ffmpeg` não lê e repete a faixa comum. Outra
+  faixa ilegível mantém o original.
 - **Nada de cópia na pasta temporária.** O `extract` copiava o vídeo para o `/tmp`, que em várias máquinas fica na RAM:
   com 4 GiB acabaria com ela. Agora o `ffmpeg` lê do cofre, e a compactação trabalha em `~/.hangar/uploads-compact`,
   esvaziada na compactação seguinte. O temporário de um envio cortado pela queda do servidor sai com a poda.

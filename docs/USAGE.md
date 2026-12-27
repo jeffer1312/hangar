@@ -378,7 +378,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
 ### Enviar
 - **Texto:** digite e envie. **Multi-linha** funciona (Shift+Enter / colar — vai por bracketed paste).
 - **Imagem / arquivo:** 📎 no campo de mensagem (upload) — ou cole no terminal do Claude que o app mostra o thumbnail.
-  Até 100 MiB por arquivo; vídeo enviado pelo celular, até 4 GiB, e o computador compacta o que passar de 100 MiB.
+  Até 100 MiB por arquivo; vídeo enviado pelo celular, até 4 GiB, e o computador compacta os `mp4`, `mov` e `m4v` acima de 100 MiB quando dá.
 - **Áudio (transcrição):** o botão de microfone grava (toque grava, outro toque para); ou anexe
   um arquivo de áudio. O texto aparece ao final, sem transcrição em tempo real. **Enviar encerra
   a gravação**, espera a transcrição e a organização do texto e envia uma mensagem com o texto

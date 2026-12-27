@@ -1401,15 +1401,16 @@ async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
 }
 
 async fn upload(st: &Arc<AppState>, query: std::collections::HashMap<String, String>, req: Request) -> Response {
-    use crate::uploads::http::{publish, retention, storage_error, upload_body, upload_name};
+    use crate::uploads::http::{applied_cap, publish, retention, storage_error, upload_body, upload_name};
     let filename = upload_name(&req, &query);
     let store = match super::uploads(st) {
         Ok(store) => store,
         Err(error) => return storage_error(error, false),
     };
     let retention = retention(st).await;
+    let cap = applied_cap(&req);
     let (length, stream) = upload_body(req);
-    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, length, stream).await {
+    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, cap, length, stream).await {
         Ok(path) => {
             let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             hangar_core::http::json_response(StatusCode::OK, json!({"file": file}))

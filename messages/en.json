@@ -2007,6 +2007,7 @@
   "erro_cwd_inexistente": "the folder {cwd} does not exist",
   "erro_arquivo_grande": "file larger than 100 MiB",
   "erro_video_grande": "video larger than 4 GiB",
+  "erro_disco_sem_espaco": "the computer is out of disk space for this video",
   "erro_upload_inexistente": "the audio is no longer in the session folder",
   "erro_arquivo_caminho_convidado": "guests can only transcribe audio from this session's folder",
   "erro_sem_plano_ativo": "no active plan",
