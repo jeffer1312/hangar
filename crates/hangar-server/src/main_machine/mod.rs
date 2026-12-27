@@ -12,7 +12,7 @@ use std::{
 };
 
 use hangar_core::ids::{random_hex, sha256_hex};
-use hangar_main_machine::{Choice, Difference, Entry, Kind, Release, Role, is_automatic, load_choice, load_state, receive_choice, rename, update_state};
+use hangar_main_machine::{Choice, Difference, Entry, Release, Role, is_automatic, load_choice, load_state, receive_choice, rename, update_state};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 
@@ -20,23 +20,13 @@ use crate::{config_sync::entries::Snapshot, routes::AppState};
 
 const STEPS: [&str; 3] = ["settings", "keys", "rules"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Step {
     Waiting,
     Sending,
     Done,
     Failed,
-}
-
-impl Step {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Waiting => "waiting",
-            Self::Sending => "sending",
-            Self::Done => "done",
-            Self::Failed => "failed",
-        }
-    }
 }
 
 type Steps = BTreeMap<&'static str, Step>;
@@ -296,17 +286,6 @@ fn publish(st: &Arc<AppState>) -> io::Result<Published> {
     })
 }
 
-fn kind_name(kind: Kind) -> &'static str {
-    match kind {
-        Kind::OnlyHere => "only_here",
-        Kind::OnlyMain => "only_main",
-        Kind::Changed => "changed",
-        Kind::GoneHere => "gone_here",
-        Kind::GoneMain => "gone_main",
-    }
-}
-
-/// O estado como as telas o mostram.
 fn view(st: &Arc<AppState>) -> io::Result<Value> {
     let home = &st.accounts.env.home;
     let standing = standing(st)?;
@@ -354,17 +333,13 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     }).collect();
     let steps: Map<String, Value> = STEPS
         .into_iter()
-        .map(|step| (step.to_owned(), json!(live.steps.get(step).copied().unwrap_or(Step::Waiting).name())))
+        .map(|step| (step.to_owned(), json!(live.steps.get(step).copied().unwrap_or(Step::Waiting))))
         .collect();
     Ok(json!({
         "machine": standing.as_ref().map_or_else(|| st.current_server_id(), |standing| standing.id.clone()),
         "choice": choice,
         "main_known": known,
-        "role": role.map(|role| match role {
-            Role::Main => "main",
-            Role::Follower => "follower",
-            Role::Apart => "apart",
-        }),
+        "role": role,
         "steps": steps,
         "synced_at": synced_at,
         "error": live.error,

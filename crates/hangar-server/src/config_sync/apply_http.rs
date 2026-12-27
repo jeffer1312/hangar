@@ -220,22 +220,11 @@ fn prepare(
         chrono::Local::now().format("%Y%m%d-%H%M%S"),
         crate::mods::state::random_hex(3)
     );
-    let backups = std::path::Path::new(&context.roots.home)
-        .join(".hangar/config-sync/backups")
-        .join(stamp);
-    Apply {
-        context,
-        bundle,
-        backups,
-        programs: programs(&state.accounts.env),
-        report: Default::default(),
-        expected: None,
-        outcomes: Default::default(),
-        services: super::apply::Services {
-            accounts: state.accounts.clone(),
-            runtime_config: super::runtime::RuntimeConfig::from_state(state),
-        },
-    }
+    let services = super::apply::Services {
+        accounts: state.accounts.clone(),
+        runtime_config: super::runtime::RuntimeConfig::from_state(state),
+    };
+    Apply::with_services(context, bundle, &stamp, programs(&state.accounts.env), services)
 }
 
 async fn work(

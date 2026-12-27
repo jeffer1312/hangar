@@ -190,15 +190,14 @@ impl hangar_config_bundle::Services for Services {
         use super::runtime_values::{ValueGuard, Values};
         use hangar_core::orq_codec::codec;
         let item = "hangar_prefs";
+        let runtime = runtime_of(apply)?;
         if apply.expected.is_some() {
-            let runtime = runtime_of(apply)?;
             return apply_entries::preferences(apply, &runtime);
         }
         let incoming = ValueGuard(portable::uncanon_prefs(
             &apply.bundle.items[item]["prefs"],
             &apply.context.roots,
         ));
-        let runtime = runtime_of(apply)?;
         let path = runtime.path.clone();
         let current = Values(runtime.read());
         let pending: Vec<_> = incoming

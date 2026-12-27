@@ -19,6 +19,7 @@ use crate::{
         bundle::ITEMS,
         entries::{self, Folder, Snapshot},
         http::full_context,
+        rules,
         source::{Context, read_json},
     },
     routes::AppState,
@@ -83,7 +84,7 @@ impl Signature {
                 ]
             }
             "claude_instructions" => {
-                let mut paths = vec![hangar.join("config-sync/link-copies.json")];
+                let mut paths = vec![rules::copies_file(home)];
                 paths.extend(children(claude).into_iter().filter(|path| path.extension().is_some_and(|extension| extension == "md")));
                 tree(&claude.join("rules"), &mut paths, &mut HashSet::new());
                 paths

@@ -188,7 +188,7 @@ impl LinkCopy {
     }
 }
 
-fn copies_file(home: &Path) -> PathBuf {
+pub fn copies_file(home: &Path) -> PathBuf {
     home.join(".hangar/config-sync/link-copies.json")
 }
 fn copies(home: &Path) -> BTreeMap<String, LinkCopy> {

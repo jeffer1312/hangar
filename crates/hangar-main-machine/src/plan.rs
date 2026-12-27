@@ -23,7 +23,8 @@ pub struct MainView<'a> {
     pub released: &'a BTreeMap<Entry, Release>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     OnlyHere,
     OnlyMain,
@@ -284,6 +285,14 @@ mod tests {
 
     const RULE: &str = "claude_instructions/AGENTS.md";
     const SKILL: &str = "claude_skills/x";
+
+    #[test]
+    fn the_apps_read_these_names() {
+        use crate::Role;
+        let kinds = [Kind::OnlyHere, Kind::OnlyMain, Kind::Changed, Kind::GoneHere, Kind::GoneMain];
+        assert_eq!(serde_json::to_value(kinds).unwrap(), serde_json::json!(["only_here", "only_main", "changed", "gone_here", "gone_main"]));
+        assert_eq!(serde_json::to_value([Role::Main, Role::Follower, Role::Apart]).unwrap(), serde_json::json!(["main", "follower", "apart"]));
+    }
 
     /// Uma máquina de mentira: o valor é o próprio hash.
     #[derive(Default)]

@@ -86,11 +86,16 @@ pub struct State {
 
 impl State {
     pub fn agree(&mut self, entry: &str, here: String, main: String) {
-        self.held.remove(entry);
-        self.ignored.remove(entry);
-        self.rewound.remove(entry);
-        self.first.remove(entry);
+        self.forget(entry);
         self.base.insert(entry.to_owned(), Agreed { here, main });
+    }
+
+    /// Depois de gravar: sem a entrada num dos lados, não há acerto a guardar.
+    pub fn settle(&mut self, entry: &str, hashes: Pair) {
+        match hashes {
+            (Some(here), Some(main)) => self.agree(entry, here, main),
+            _ => self.forget(entry),
+        }
     }
 
     pub fn forget(&mut self, entry: &str) {
@@ -197,6 +202,20 @@ mod tests {
         let last = state.trail.last().cloned();
         state.release("engines/x", None);
         assert_ne!(state.trail.last().cloned(), last, "a liberação também é um passo");
+    }
+
+    #[test]
+    fn what_is_missing_on_one_side_is_forgotten_and_not_agreed() {
+        let mut state = State::default();
+        state.held.insert("engines/x".into());
+        state.settle("engines/x", (Some("a".into()), Some("b".into())));
+        assert_eq!(state.base["engines/x"], Agreed { here: "a".into(), main: "b".into() });
+        assert!(state.held.is_empty());
+        for hashes in [(None, Some("b".into())), (Some("a".into()), None), (None, None)] {
+            state.agree("engines/x", "a".into(), "b".into());
+            state.settle("engines/x", hashes);
+            assert!(state.base.is_empty());
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Standing, blocking,
-    cycle::{self, FAILED, FRAGILE, OFFLINE, Remote, SOON, Stop},
+    cycle::{self, CHANGED, FAILED, FRAGILE, MISSING, OFFLINE, Remote, SOON, Stop},
     lock, now_ms,
     routes::{HEAVY, NOT_MAIN, OLDER},
     snapshot, unavailable,
@@ -25,9 +25,6 @@ use crate::{
     routes::AppState,
 };
 
-/// A entrada mudou depois que a pessoa a viu, ou depois de liberada.
-const CHANGED: &str = "config_sync_item_changed";
-const MISSING: &str = "config_sync_entry_missing";
 /// O hook ou o MCP usa um script que aqui é outro.
 const SCRIPT: &str = "config_sync_script_differs";
 const UNSUPPORTED: &str = "config_sync_entry_unsupported";
@@ -376,10 +373,7 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, kee
     let (name, done) = (entry.to_owned(), receipt.clone());
     let recorded = blocking(st, move |st| {
         update_state(&st.accounts.env.home, |state| {
-            match (done.received, done.stored) {
-                (Some(here), Some(main)) => state.agree(&name, here, main),
-                _ => state.forget(&name),
-            }
+            state.settle(&name, (done.received, done.stored));
             state.applied.insert(name, done.number);
         })
     });
@@ -563,10 +557,7 @@ pub(super) async fn apply_released(
         let recorded = blocking(st, move |st| {
             update_state(&st.accounts.env.home, |state| {
                 if let Some(Written { hashes, backup }) = written {
-                    match hashes {
-                        (Some(here), Some(main)) => state.agree(&name, here, main),
-                        _ => state.forget(&name),
-                    }
+                    state.settle(&name, hashes);
                     if let Some(backup) = backup.filter(|_| unseen) {
                         state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup, reason });
                     }
@@ -627,7 +618,7 @@ fn released_content(entry: &str, bundle: &Bundle, remote: &Remote) -> bool {
 ///
 /// `plain`: o hash sem a permissão de execução, que o Windows não enxerga; com ela, o mesmo conteúdo teria duas versões.
 pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, plain: &BTreeMap<Entry, String>) {
-    row.insert("kind".into(), json!(super::kind_name(found.kind)));
+    row.insert("kind".into(), json!(found.kind));
     row.insert("can_delete".into(), json!(can_delete(&found.entry)));
     let version = found.here.as_ref().map(|hash| plain.get(&found.entry).unwrap_or(hash).chars().take(12).collect::<String>());
     row.insert("version".into(), json!(version));

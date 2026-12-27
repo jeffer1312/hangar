@@ -35,6 +35,15 @@ impl<S: Services> Apply<S> {
         programs: BTreeMap<String, String>,
     ) -> Self {
         let services = S::new(&context);
+        Self::with_services(context, bundle, stamp, programs, services)
+    }
+    pub fn with_services(
+        context: Context,
+        bundle: Bundle,
+        stamp: &str,
+        programs: BTreeMap<String, String>,
+        services: S,
+    ) -> Self {
         let backups = Path::new(&context.roots.home)
             .join(".hangar/config-sync/backups")
             .join(stamp);
@@ -55,6 +64,13 @@ impl<S: Services> Apply<S> {
             None => Some(Outcome::refused("config_sync_unexpected_entry")),
             Some(expected) if current.contains(&expected.as_deref()) => None,
             Some(_) => Some(Outcome::Stale),
+        }
+    }
+    /// `verdict` da entrada de arquivos, que vale com ou sem a permissão de execução.
+    pub fn verdict_of(&self, entry: &str, now: Option<&Fingerprint>) -> Option<Outcome> {
+        match now {
+            Some(print) => self.verdict(entry, &[Some(print.full.as_str()), Some(print.plain.as_str())]),
+            None => self.verdict(entry, &[None]),
         }
     }
     pub fn settle(&mut self, entry: &str, outcome: Outcome) {
@@ -132,17 +148,13 @@ impl<S: Services> Apply<S> {
             let full = format!("{item}/{name}");
             let rels = entry["files"]
                 .as_array()
-                .and_then(|files| files.iter().map(Value::as_str).collect::<Option<Vec<_>>>());
+                .and_then(|files| files.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                .filter(|rels| !rels.iter().any(|rel| escapes(rel)));
             let (Some((folder, base)), Some(rels)) = (folder_entry(item, name), rels) else {
                 self.warn(item, "config_sync_invalid_entry", json!({"entry":name}));
                 self.settle(&full, Outcome::refused("config_sync_invalid_entry"));
                 continue;
             };
-            if rels.iter().any(|r| escapes(r)) {
-                self.warn(item, "config_sync_invalid_entry", json!({"entry":name}));
-                self.settle(&full, Outcome::refused("config_sync_invalid_entry"));
-                continue;
-            }
             if folder == "skills" && skills.contains(base) {
                 self.warn(item, "config_sync_hangar_skill_kept", json!({"entry":name}));
                 self.settle(&full, Outcome::refused("config_sync_hangar_skill_kept"));
@@ -243,10 +255,7 @@ impl<S: Services> Apply<S> {
         }
         let (before, refused) = match S::fingerprint(&self.context, item, name) {
             Ok(before) => {
-                let refused = match &before {
-                    Some(print) => self.verdict(full, &[Some(print.full.as_str()), Some(print.plain.as_str())]),
-                    None => self.verdict(full, &[None]),
-                };
+                let refused = self.verdict_of(full, before.as_ref());
                 (before, refused)
             }
             Err(error) => (None, Some(Outcome::refused(error.code))),

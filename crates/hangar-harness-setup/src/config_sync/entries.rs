@@ -90,7 +90,7 @@ fn preferences(ctx: &Context, snapshot: &mut Snapshot) -> Result<(), Error> {
     snapshot.known.extend(portable::known_prefs().map(|key| format!("{PREFS}/{key}")));
     // Antes das preferências: a migração do cadastro pode regravá-las.
     let bindings = bindings(ctx);
-    let current = read_preferences(ctx)?;
+    let current = read_file(&ctx.preferences)?;
     let resets = resets(ctx)?;
     // Quem grava por fora de `POST /api/config` não limpa o registro: velho, ele mandaria o padrão se o arquivo fosse recriado.
     let chosen: Map<String, Value> = resets
@@ -330,9 +330,6 @@ pub(super) fn binding_of<'a>(service: &portable::Service, bindings: &'a Map<Stri
 }
 pub(super) fn resets(ctx: &Context) -> Result<BTreeSet<Entry>, Error> {
     load_state(Path::new(&ctx.roots.home)).map(|state| state.resets).map_err(Into::into)
-}
-fn read_preferences(ctx: &Context) -> Result<Map<String, Value>, Error> {
-    read_file(&ctx.preferences)
 }
 fn read_file(path: &Path) -> Result<Map<String, Value>, Error> {
     runtime::read_file(path)

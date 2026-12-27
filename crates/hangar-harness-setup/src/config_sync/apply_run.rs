@@ -1,5 +1,5 @@
 //! Ordem dos itens e execução dos CLIs; o pós-aplicar recebe o relatório parcial inteiro.
-use super::{apply::Apply,bundle::{Bundle,Error,Expected,ITEMS,Outcome},command,entries::can_delete,export,paths};
+use super::{apply::Apply,bundle::{Bundle,Error,Expected,Fingerprint,ITEMS,Outcome},command,entries::can_delete,export,paths};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},path::Path,time::Duration};
 
@@ -49,7 +49,7 @@ pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error>
         let now=tokio::task::spawn_blocking(move||hashes(&context,&name)).await.map_err(|_|failed(&item))??;
         let plain=apply.context.exec_unknown||apply.bundle.items[&item]["exec_unknown"]==true;
         let sent=prints(&apply.bundle,&item);
-        let pick=|of:&BTreeMap<String,Print>,entry:&str|of.get(entry).map(|print|if plain {print.plain.clone()} else {print.full.clone()});
+        let pick=|of:&BTreeMap<String,Fingerprint>,entry:&str|of.get(entry).map(|print|print.pick(plain).to_owned());
         for entry in missing {
             let outcome=match pick(&sent,&entry) {
                 None=>Outcome::refused("config_sync_entry_missing"),
@@ -70,16 +70,15 @@ pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error>
 fn item_of(entry:&str)->&str {entry.split_once('/').map_or("",|(item,_)|item)}
 fn failed(item:&str)->Error {Error::new("config_sync_failed","falha ao aplicar a configuração",json!({"item":item}))}
 
-struct Print {full:String,plain:String}
-fn prints(bundle:&Bundle,item:&str)->BTreeMap<String,Print> {
+fn prints(bundle:&Bundle,item:&str)->BTreeMap<String,Fingerprint> {
     let Some(data)=bundle.items.get(item) else {return BTreeMap::new()};
     data["hashes"].as_object().into_iter().flatten().filter_map(|(key,full)| {
         let full=full.as_str()?;
         let plain=data["entries"][key]["plain"].as_str().unwrap_or(full);
-        Some((format!("{item}/{key}"),Print {full:full.to_owned(),plain:plain.to_owned()}))
+        Some((format!("{item}/{key}"),Fingerprint {full:full.to_owned(),plain:plain.to_owned()}))
     }).collect()
 }
-fn hashes(context:&export::Context,item:&str)->Result<BTreeMap<String,Print>,Error> {
+fn hashes(context:&export::Context,item:&str)->Result<BTreeMap<String,Fingerprint>,Error> {
     let bundle=export::export(context,&[item.to_owned()],None,false)?;
     let mut found=prints(&bundle,item);
     if item=="claude_plugins" {export::without_missing_plugins(context,&mut found)?;}
@@ -87,17 +86,14 @@ fn hashes(context:&export::Context,item:&str)->Result<BTreeMap<String,Print>,Err
 }
 /// O item entra inteiro ou não entra: o motor dele não separa as entradas. A conferência é logo antes da gravação, sem
 /// a trava dos arquivos, porque só chega aqui o que a pessoa mandou com o toque.
-fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap<String,Print>,Error>) {
+fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap<String,Fingerprint>,Error>) {
     let refused:Vec<Option<Outcome>>=match &now {
         Err(error)=>vec![Some(Outcome::refused(error.code));entries.len()],
         Ok(now)=>entries.iter().map(|entry| {
             if !can_delete(entry)&&apply.bundle.removed.get(item).is_some_and(|keys|keys.contains(&entry[item.len()+1..])) {
                 return Some(Outcome::refused("config_sync_entry_unsupported"));
             }
-            match now.get(*entry) {
-                Some(print)=>apply.verdict(entry,&[Some(print.full.as_str()),Some(print.plain.as_str())]),
-                None=>apply.verdict(entry,&[None]),
-            }
+            apply.verdict_of(entry,now.get(*entry))
         }).collect(),
     };
     // O script do hook e a origem do plugin vêm junto com quem os usa, sem serem pedidos.
@@ -148,7 +144,7 @@ pub async fn run_items(mut context:Apply,requested:&[String])->Result<Apply,Erro
         let name=(*item).to_owned();
         let (mut next,mut result)=tokio::task::spawn_blocking(move || {
             let result=context.apply_item(&name);(context,result)
-        }).await.map_err(|_|Error::new("config_sync_failed","falha ao aplicar a configuração",json!({"item":item})))?;
+        }).await.map_err(|_|failed(item))?;
         if result.is_ok() {
             if *item=="claude_plugins" {
                 let env=next.services.accounts.env.clone();

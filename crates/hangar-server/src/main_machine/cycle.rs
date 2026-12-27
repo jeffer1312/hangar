@@ -52,12 +52,14 @@ const UNREACHABLE: &str = "main_machine_main_unreachable";
 /// No endereço da principal atende uma máquina com outro nome: o escolhido não é mais de ninguém.
 pub(super) const UNKNOWN: &str = "main_machine_main_unknown";
 pub(super) const FAILED: &str = "main_machine_failed";
-const MISSING: &str = "config_sync_entry_missing";
+pub(super) const MISSING: &str = "config_sync_entry_missing";
+/// A entrada mudou depois que a pessoa a viu, ou depois de liberada.
+pub(super) const CHANGED: &str = "config_sync_item_changed";
 
 /// A máquina mais antiga apagaria delas o campo que não conhece.
 pub(super) const FRAGILE: [&str; 2] = ["hangar_prefs/worktrees", "hangar_prefs/placement"];
 /// Recusas que passam sozinhas: a mesma entrada se tenta de novo na próxima volta.
-const PASSING: [&str; 4] = [MISSING, "config_sync_item_failed", "config_sync_item_changed", "config_sync_link_target_missing"];
+const PASSING: [&str; 4] = [MISSING, "config_sync_item_failed", CHANGED, "config_sync_link_target_missing"];
 
 /// A resposta de `GET /api/main-machine/entries`.
 #[derive(Deserialize)]
@@ -488,13 +490,12 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     let mut queue: VecDeque<(Way, Vec<Entry>)> =
         lots(take).into_iter().map(|lot| (Way::Take, lot)).chain(lots(send).into_iter().map(|lot| (Way::Send, lot))).collect();
 
-    let before = shown(st, main);
     let mut live = Live {
         main: main.clone(),
-        differences: plan.differences.clone(),
+        differences: plan.differences,
         names,
         plain,
-        synced_at: before.synced_at,
+        synced_at: shown(st, main).synced_at,
         ..Live::default()
     };
     let mut stale: Vec<Entry> = Vec::new();
@@ -545,10 +546,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
                     if let Some(reason) = conflict {
                         state.conflicts.insert(entry.clone(), Conflict { at: now_ms(), backup: backup.clone(), reason });
                     }
-                    match hashes {
-                        (Some(here), Some(main)) => state.agree(&entry, here, main),
-                        _ => state.forget(&entry),
-                    }
+                    state.settle(&entry, hashes);
                 }
             })
         });
@@ -585,11 +583,13 @@ pub(super) fn shown(st: &AppState, main: &str) -> Live {
 
 /// Uma linha no log por entrada e causa; a que se resolveu volta a aparecer se falhar de novo.
 fn report(memory: &mut Memory, failures: &BTreeMap<Entry, String>) {
-    let now: BTreeSet<String> = failures.iter().map(|(entry, cause)| format!("{entry} {cause}")).collect();
+    let mut now = BTreeSet::new();
     for (entry, cause) in failures {
-        if !memory.reported.contains(&format!("{entry} {cause}")) {
+        let line = format!("{entry} {cause}");
+        if !memory.reported.contains(&line) {
             tracing::warn!(code = "main_machine_sync_failed", entry, cause, "máquina principal: uma entrada não foi sincronizada");
         }
+        now.insert(line);
     }
     memory.reported = now;
 }

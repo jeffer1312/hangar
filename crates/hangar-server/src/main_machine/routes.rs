@@ -143,17 +143,12 @@ pub async fn handle(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 
 async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Response> {
     let path = request.uri().path().to_owned();
+    let query = request.uri().query().map(str::to_owned);
     match path.as_str() {
-        ENTRIES => {
-            let query = request.uri().query().map(str::to_owned);
-            entries(st, query.as_deref()).await
-        }
+        ENTRIES => entries(st, query.as_deref()).await,
         DEPOSIT => deposit(st, request).await,
         HEAVY if request.method() == Method::POST => heavy(st, request).await,
-        HEAVY => {
-            let query = request.uri().query().map(str::to_owned);
-            job(st, query.as_deref()).await
-        }
+        HEAVY => job(st, query.as_deref()).await,
         SYNC => {
             let tapped: Tapped = body(request).await?;
             if tapped.entries.is_empty() || !tapped.entries.iter().all(|tapped| snapshot::travels(&tapped.entry)) {
