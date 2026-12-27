@@ -857,7 +857,15 @@ type NewChatSnapshot = (u64, String, Vec<u64>);
 
 #[derive(Clone)]
 /// `sent`: quanto já saiu do envio em curso (enviado, total).
-struct Attachment { id: u64, name: String, bytes: Arc<Vec<u8>>, image: Option<Arc<Image>>, state: AttachState, upload: Option<Background>, sent: Option<(u64, u64)> }
+struct Attachment { id: u64, name: String, bytes: Arc<Vec<u8>>, image: Option<Arc<Image>>, state: AttachState, upload: Option<Background>, sent: Option<(u64, u64)>,
+    /// A fala que não virou texto: vai com o pedido de transcrevê-la, e volta à linha dela se a mensagem não sair.
+    voice: Option<dictation::Clip> }
+
+/// O caminho do anexo na mensagem; o da fala leva o pedido junto, que a bolha não mostra.
+fn sent_upload(mut uploaded: Uploaded, voice: Option<Option<f64>>) -> Uploaded {
+    if let Some(seconds) = voice { uploaded.path = format!("{} {}", uploaded.path, dictation::voice_request(seconds)); }
+    uploaded
+}
 
 /// O progresso do envio do anexo `id` para a tela, sem esperar vaga na fila: o próximo aviso cobre o que se perder.
 fn upload_reporter(tx: async_channel::Sender<Envelope>, connection: u64, key: SessionKey, id: u64) -> impl FnMut(u64, u64) + Send + 'static {
@@ -2708,6 +2716,7 @@ impl Hangar {
         self.part_arrived.clear();
         let key = self.session_server().and_then(|server| SessionKey::for_open_chat(&server, &session));
         let cache_key = self.session_server().and_then(|server| session_cache::SessionCacheKey::of(&server, &session));
+        if let Some(key) = &key { self.adopt_renamed_field(key); }
         // Libera miniaturas e imagens em tela cheia das sessões anteriores, mantendo a sessão atual fluida.
         self.prune_session_media(key.as_ref(), window, cx);
         let draft = key.as_ref().and_then(|key| self.drafts.get(key).cloned()).unwrap_or_default();
@@ -4440,6 +4449,7 @@ impl Hangar {
     pub(super) fn move_field_state(&mut self, from: &SessionKey, to: &SessionKey) {
         let mut moved_uploads = false;
         self.dictation.move_sent(from, to);
+        self.dictation.move_voices(from, to);
         if !self.drafts.contains_key(to) {
             if let Some(draft) = self.drafts.remove(from) { self.drafts.insert(to.clone(), draft); }
             self.dictation.move_clips(from, to);
@@ -4460,6 +4470,14 @@ impl Hangar {
         if moved_uploads || self.delivery.pending(from) || self.delivery.has_awaiting_echo(from) {
             self.delivery.rekey(from, to);
         }
+    }
+
+    /// O campo da mesma conversa com o nome de antes: renomeada, o rascunho e os áudios dela vêm para o nome de agora.
+    pub(super) fn adopt_renamed_field(&mut self, to: &SessionKey) {
+        let alive: HashSet<&str> = self.sessions_of(&to.server).iter().filter(|s| s.jsonl.as_deref() == Some(to.jsonl.as_str())).map(|s| s.name.as_str()).collect();
+        let old: HashSet<SessionKey> = self.drafts.keys().chain(self.attachments.keys()).chain(self.dictation.field_keys())
+            .filter(|key| key.server == to.server && key.jsonl == to.jsonl && key.name != to.name && !alive.contains(key.name.as_str())).cloned().collect();
+        for from in old { self.move_field_state(&from, to); }
     }
 
     /// Sincroniza alças de foco das abas/linhas da lista ativa com `self.sessions`.
@@ -4533,6 +4551,7 @@ impl Hangar {
         if let Some(drawer) = self.footer_drawer.remove(&from) { self.footer_drawer.insert(to.clone(), drawer); }
         self.drafts.remove(&from);
         self.dictation.move_clips(&from, &to);
+        self.dictation.move_voices(&from, &to);
         self.dictation.move_sent(&from, &to);
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
@@ -5507,6 +5526,7 @@ impl Hangar {
             list.retain(|a| {
                 let keep = !matches!(&a.state, AttachState::Uploaded(up) if text.contains(&up.path));
                 if !keep { gone.extend(a.image.clone()); }
+                if let Some(voice) = a.voice.as_ref().filter(|_| !keep) { voice.forget(); }
                 keep
             });
             if list.is_empty() { self.attachments.remove(key); }
@@ -5593,7 +5613,8 @@ impl Hangar {
 
     /// Conversa escolhida, texto e anexos da tela sem sessão: o reenvio só sai com tudo igual ao do Enviar.
     fn new_chat_snapshot(&self, cx: &App) -> NewChatSnapshot {
-        let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter().map(|a| a.id).collect()).unwrap_or_default();
+        // As falas à espera entram na lista só no Enviar.
+        let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter().filter(|a| a.voice.is_none()).map(|a| a.id).collect()).unwrap_or_default();
         (self.selection, self.composer.read(cx).value().to_string(), attached)
     }
 
@@ -5615,8 +5636,9 @@ impl Hangar {
         if self.selected.is_none() && self.reopen.is_some() { self.send_reopen(window, cx); return; }
         if self.selected.is_none() {
             let text = self.composer.read(cx).value().to_string();
+            self.attach_voices(&create::new_chat_key());
             let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter()
-                .map(|a| (a.name.clone(), a.bytes.clone(), a.image.is_some() || composer::image_format(&a.name).is_some())).collect::<Vec<_>>())
+                .map(|a| (a.name.clone(), a.bytes.clone(), a.image.is_some() || composer::image_format(&a.name).is_some(), a.voice.as_ref().map(dictation::Clip::seconds))).collect::<Vec<_>>())
                 .unwrap_or_default();
             if text.trim().is_empty() && attached.is_empty() { return; }
             if let Some(view) = self.new_chat.clone() {
@@ -5642,6 +5664,7 @@ impl Hangar {
         if !self.can_send() { return; }
         let Some(key) = self.selected_key() else { return; };
         let text = self.composer.read(cx).value().to_string();
+        if !self.sends_alone(&text, cx) { self.attach_voices(&key); }
         let attached = self.attachments.get(&key).is_some_and(|list| !list.is_empty());
         // Comando digitado (`/compact`, `/btw …`) vai sozinho: blocos na frente o desfariam, e a bandeja fica para a
         // próxima mensagem.
@@ -5873,7 +5896,8 @@ impl Hangar {
         let Some(batch) = self.uploading.remove(&key) else { return; };
         let uploads: Option<Vec<_>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|attachment| match &attachment.state {
-                AttachState::Uploaded(up) => Some((attachment.image.is_some() || composer::image_format(&attachment.name).is_some(), up.clone())),
+                AttachState::Uploaded(up) => Some((attachment.image.is_some() || composer::image_format(&attachment.name).is_some(),
+                    sent_upload(up.clone(), attachment.voice.as_ref().map(dictation::Clip::seconds)))),
                 _ => None,
             }).collect());
         let current = self.selected_key().as_ref() == Some(&key);
@@ -5904,7 +5928,7 @@ impl Hangar {
         let bytes = Arc::new(bytes);
         let upload = self.background_upload(key, self.attach_seq, &name, &bytes);
         let state = if upload.is_some() { AttachState::Uploading } else { AttachState::Waiting };
-        let attachment = Attachment { id: self.attach_seq, name, bytes, image, state, upload, sent: None };
+        let attachment = Attachment { id: self.attach_seq, name, bytes, image, state, upload, sent: None, voice: None };
         self.attachments.entry(key.clone()).or_default().push(attachment);
         Ok(())
     }
@@ -6031,6 +6055,7 @@ impl Hangar {
             if let Some(gone) = gone {
                 if let Some(upload) = gone.upload { upload.task.abort(); }
                 if let Some(image) = gone.image { release_image(image, window, cx); }
+                if let Some(voice) = gone.voice { self.discard_voice(key, voice, cx); }
             }
         }
         cx.notify();
@@ -8516,7 +8541,8 @@ impl Hangar {
         let attached = key.as_ref().is_some_and(|key| self.attachments.get(key).is_some_and(|list| !list.is_empty()));
         let referenced = key.as_ref().is_some_and(|key| self.has_context_refs(key));
         let dictated = self.dictation_here(cx) && (self.dictation.recording() || self.dictation.processing());
-        let has_input = !composer_empty || attached || referenced || dictated;
+        let spoken = !reopen && key.as_ref().is_some_and(|key| self.dictation.sendable(key));
+        let has_input = !composer_empty || attached || referenced || dictated || spoken;
         // Pasta ou conta trocada com o `/` aberto: busca a origem nova, e a guardada fica na tela até a resposta.
         if new_chat && self.slash_open && self.commands_key(cx).is_some_and(|key| self.new_chat_commands_seen.as_deref() != Some(key.as_str())) {
             self.ensure_commands(true, cx);
@@ -8903,7 +8929,7 @@ impl Hangar {
         else if self.close_popups() {}
         else if self.side_menu_escape(cx) {}
         else if self.close_clip_ask(cx) {}
-        else if self.escape_dictation() {}
+        else if self.escape_dictation(cx) {}
         else if self.owner_ask_armed_reply(cx).is_some() { self.owner_ask_armed = None; }
         else if self.can_interrupt() {
             if appearance::get().skip_chat_confirmations { self.interrupt(window, cx); }
@@ -13201,7 +13227,7 @@ impl Render for Hangar {
                     cx.stop_propagation();
                     return;
                 }
-                if this.escape_dictation() { cx.stop_propagation(); cx.notify(); return; }
+                if this.escape_dictation(cx) { cx.stop_propagation(); cx.notify(); return; }
                 // Foco na resposta digitada, na raiz (clique numa opção ou no vazio devolve o foco a ela) ou em lugar nenhum:
                 // o Esc cancela a pergunta como no campo. Outros campos (renomear, endereço) têm o Esc deles.
                 let in_ask = window.focused(cx).is_none_or(|focus| focus == this.root_focus

@@ -25,8 +25,8 @@ use super::folder_picker::{EnterAction, FolderPicker, FolderPickerEvent, PickerR
 use serde::Deserialize;
 use std::{future::Future, pin::Pin, rc::Rc};
 
-/// Anexo da primeira mensagem: nome, bytes e se vai como imagem. Sobe depois que a sessão nasce, que é quem tem pasta.
-pub(super) type FirstFile = (String, Arc<Vec<u8>>, bool);
+/// Anexo da primeira mensagem: nome, bytes, se vai como imagem e, sendo a fala que não virou texto, a duração dela. Sobe depois que a sessão nasce, que é quem tem pasta.
+pub(super) type FirstFile = (String, Arc<Vec<u8>>, bool, Option<Option<f64>>);
 
 /// O Enviar da tela sem sessão. `text` fica como digitado, que é o que volta ao campo na falha; `ids` diz de que máquina
 /// as menções são vistas depois que a conversa nasce.
@@ -1892,11 +1892,11 @@ impl NewSession {
                     let mut uploads = Vec::new();
                     let mut failed = None;
                     let mut gaps = Vec::new();
-                    for (file, bytes, image) in files {
+                    for (file, bytes, image, voice) in files {
                         match born.upload(&opened.session.name, &file, composer::mime_for(&file), bytes.to_vec()).await {
                             Ok(up) => {
                                 if let Some(gap) = up.note { gaps.push(format!("{file}: {}", gap.shown())); }
-                                uploads.push((image, up));
+                                uploads.push((image, super::sent_upload(up, voice)));
                             }
                             // O aviso diz qual arquivo segurou a mensagem; ela não saiu, então a falha é certa.
                             Err(error) => { failed = Some(Failure::local(format!("{file}: {}", Hangar::failure(&error)))); break; }
@@ -4378,7 +4378,10 @@ impl Hangar {
             }
         }
         if first.is_some() && unkeyed.is_none() && let Some(list) = self.attachments.remove(&new_chat_key()) {
-            for image in list.into_iter().filter_map(|a| a.image) { release_image(image, window, cx); }
+            for attachment in list {
+                if let Some(voice) = &attachment.voice { voice.forget(); }
+                if let Some(image) = attachment.image { release_image(image, window, cx); }
+            }
         }
         let home = if compact { self.new_chat.take() } else {
             self.new_session = None;
@@ -4396,8 +4399,8 @@ impl Hangar {
             }
             window.push_notification(Notification::warning(tr("first_message_not_sent").replace("{erro}", &error)).autohide(false), cx);
         }
-        self.dictation.forget_sent(&new_chat_key());
         let sent =first.as_ref().is_some_and(|(.., result)| result.is_ok());
+        self.dictation.forget_sent(&new_chat_key(), sent);
         match opening.filter(|_| current) {
             // O envio que falhou volta ao campo pelo rascunho, com o aviso da entrega; a bolha não fica.
             Some(opening) => if sent {

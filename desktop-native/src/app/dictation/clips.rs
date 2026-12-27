@@ -8,31 +8,53 @@ use std::ops::Range;
 #[cfg(debug_assertions)]
 mod demo;
 
-/// Um ditado que virou texto.
+/// Um ditado que virou texto; sem resultado, a fala que ainda espera (`voices`).
 #[derive(Clone)]
-pub(super) struct Clip {
+pub(in crate::app) struct Clip {
     pub(super) id: u64,
     number: usize,
     /// `None` em arquivo anexado: só o player sabe, depois de abrir.
     seconds: Option<f64>,
-    audio: Arc<Mutex<Vec<u8>>>,
+    pub(super) audio: Arc<Mutex<Vec<u8>>>,
     file_name: Option<String>,
     pub(super) server_path: Option<String>,
     /// A subida do áudio inteiro que pode terminar depois do texto.
     pub(super) upload: Option<u64>,
     target: Option<DictationTarget>,
-    snapshot: Option<api::DictationOptions>,
+    pub(super) snapshot: Option<api::DictationOptions>,
     pub(super) result: Value,
     pub(super) versions: HashMap<String, Value>,
     /// O texto é o cru, e o organizado ainda vem.
     organizing: bool,
+    /// O arquivo no disco deste computador.
+    pub(super) kept: Option<Kept>,
+    pub(super) style: Option<&'static str>,
+    /// A transcrição não achou fala.
+    pub(super) silent: bool,
 }
 
 impl Clip {
+    /// Fala de uma execução anterior do app.
+    pub(super) fn found(id: u64, seconds: f64, audio: Vec<u8>, kept: Kept, silent: bool) -> Self {
+        Self { id, number: 0, seconds: Some(seconds), audio: Arc::new(Mutex::new(audio)), file_name: None, server_path: None, upload: None, target: None,
+            snapshot: None, result: Value::Null, versions: HashMap::new(), organizing: false, kept: Some(kept), style: None, silent }
+    }
+
+    pub(in crate::app) fn bytes(&self) -> Vec<u8> { self.audio.lock().unwrap().clone() }
+    pub(in crate::app) fn seconds(&self) -> Option<f64> { self.seconds }
+
+    pub(super) fn numbered(self, number: usize) -> Self { Self { number, ..self } }
+
+    /// A mensagem chegou ou a pessoa apagou: o arquivo sai do disco.
+    pub(in crate::app) fn forget(&self) { if let Some(kept) = &self.kept { kept.delete(); } }
+
+    /// O texto que já está no campo, guardado com o áudio.
+    fn keep_text(&self, value: &Value) { if let Some(kept) = &self.kept { kept.set(|record| record.text = Some(value.clone())); } }
+
     fn text(&self) -> &str { spoken_text(&self.result) }
     fn applied(&self) -> &str { self.result.get("estilo_aplicado").and_then(Value::as_str).unwrap_or("cru") }
     fn versioned(&self) -> bool { self.file_name.is_none() && self.snapshot.as_ref().is_some_and(|options| options.mode != "none") }
-    fn player(&self) -> String { format!("dictation:{}", self.id) }
+    pub(super) fn player(&self) -> String { format!("dictation:{}", self.id) }
 
     /// O áudio nos anexos da sessão. Pelo nome só enquanto o transcript é o do destino, como em `dictation_saved_file`;
     /// depois de `/clear`, pelo caminho inteiro, que o disco desta máquina abre (`release_audio`).
@@ -95,17 +117,27 @@ impl ClipDraft {
     fn many(&self) -> bool { self.clips.len() > 1 }
 
     /// O campo mudou por fora do ditado. A mudança encerra o "Desfazer".
-    fn follow(&mut self, text: &str) -> bool {
+    pub(super) fn follow(&mut self, text: &str) -> bool {
         let changed = self.field.edit(text);
-        if changed { self.undo = None; }
+        if changed { self.end_undo(); }
         changed
     }
+
+    /// O "Desfazer" acabou: o áudio que só ele guardava sai do disco.
+    fn end_undo(&mut self) {
+        let Some(undo) = self.undo.take() else { return };
+        for clip in undo.clips.iter().filter(|clip| self.clip(clip.id).is_none()) { clip.forget(); }
+    }
+
+    /// A mensagem chegou: nenhum áudio dela volta.
+    fn forget(&self) { for clip in self.clips.iter().chain(self.undo.iter().flat_map(|undo| &undo.clips)) { clip.forget(); } }
 
     fn add(&mut self, clip: Clip, at: Range<usize>) -> Splice {
         self.numbered += 1;
         let clip = Clip { number: self.numbered, ..clip };
         let splice = self.field.insert(clip.id, at, clip.text());
-        (self.undo, self.asking, self.heard) = (None, None, None);
+        self.end_undo();
+        (self.asking, self.heard) = (None, None);
         self.clips.push(clip);
         splice
     }
@@ -129,17 +161,21 @@ impl ClipDraft {
         let before = clip.text().to_owned();
         clip.remember_versions(&value);
         clip.result = value;
+        let clip = clip.clone();
+        clip.keep_text(&clip.result);
         // O organizado chega sozinho: não pode levar o "Desfazer" de outro áudio. Ele só sai se lá este trecho era outro.
-        self.undo = self.undo.take().filter(|undo| undo.field.segment(id).is_some_and(|segment| undo.field.text[segment.range.clone()] == before)).map(|mut undo| {
-            undo.field.replace(id, clip.text());
-            if let Some(kept) = undo.clips.iter_mut().find(|kept| kept.id == id) { *kept = clip.clone(); }
-            undo
-        });
+        match &mut self.undo {
+            Some(undo) if undo.field.segment(id).is_some_and(|segment| undo.field.text[segment.range.clone()] == before) => {
+                undo.field.replace(id, clip.text());
+                if let Some(kept) = undo.clips.iter_mut().find(|kept| kept.id == id) { *kept = clip.clone(); }
+            }
+            _ => self.end_undo(),
+        }
         Ok(self.field.replace(id, clip.text()))
     }
 
     /// Tira o áudio e, com `text`, o que veio da fala dele no campo.
-    fn drop_clip(&mut self, id: u64, text: bool) -> Option<Splice> {
+    pub(super) fn drop_clip(&mut self, id: u64, text: bool) -> Option<Splice> {
         let number = self.clip(id)?.number.to_string();
         let label = match (text, self.many()) {
             (true, true) => tr_shared("dictation_removed_both_n", &[("n", &number)]),
@@ -147,6 +183,7 @@ impl ClipDraft {
             (false, true) => tr_shared("dictation_removed_audio_n", &[("n", &number)]),
             (false, false) => tr_shared("dictation_removed_audio", &[]),
         };
+        self.end_undo();
         self.undo = Some(Undo { field: self.field.clone(), clips: self.clips.clone(), label });
         (self.asking, self.stopped_at) = (None, None);
         self.clips.retain(|clip| clip.id != id);
@@ -191,12 +228,25 @@ impl Dictation {
     /// O ditado em curso virou texto: vai para os áudios do rascunho `key`, no lugar `at` do texto `text`. Sem chave
     /// (o campo não guarda rascunho agora) o texto entra e o áudio não fica. `organizing`: é o cru, e o organizado ainda vem.
     pub(super) fn keep_clip(&mut self, key: Option<SessionKey>, text: &str, at: Range<usize>, value: Value, organizing: bool) -> Splice {
+        let clip = self.new_clip();
+        self.place_clip(clip, key, text, at, value, organizing)
+    }
+
+    /// O áudio do ditado em curso, com o que é preciso para o transcrever de novo.
+    pub(super) fn new_clip(&mut self) -> Clip {
         let audio = std::mem::take(&mut self.audio);
         let file_name = self.file_name.take();
         let pcm = audio.lock().unwrap().len().saturating_sub(44);
-        let mut clip = Clip { id: self.seq, number: 0, seconds: (file_name.is_none() && pcm > 0).then(|| pcm as f64 / pcm_limit(1) as f64), audio, file_name,
+        Clip { id: self.seq, number: 0, seconds: (file_name.is_none() && pcm > 0).then(|| pcm as f64 / pcm_limit(1) as f64), audio, file_name,
             server_path: self.server_path.take(), upload: self.upload.take().map(|upload| upload.id), target: self.target.clone(),
-            snapshot: self.snapshot.clone(), result: Value::Null, versions: HashMap::new(), organizing };
+            snapshot: self.snapshot.clone(), result: Value::Null, versions: HashMap::new(), organizing: false,
+            kept: self.kept.take(), style: self.snapshot_style, silent: false }
+    }
+
+    pub(super) fn place_clip(&mut self, mut clip: Clip, key: Option<SessionKey>, text: &str, at: Range<usize>, value: Value, organizing: bool) -> Splice {
+        clip.organizing = organizing;
+        // Sem rascunho para o áudio (mensagem da fila em edição), ele fica só nos anexos da sessão.
+        if key.is_some() { clip.keep_text(&value); } else { clip.forget(); }
         clip.remember_versions(&value);
         clip.result = value;
         let stopped_at = self.stopped_at.take();
@@ -219,6 +269,7 @@ impl Dictation {
             clip.organizing = false;
             clip.remember_versions(value);
             if let Some(raw) = clip.versions.get("cru").cloned() { clip.result = raw; }
+            clip.keep_text(value);
         }
         self.clips.iter().find(|(_, draft)| draft.clip(id).is_some()).map(|(key, _)| key.clone())
     }
@@ -254,6 +305,7 @@ impl Dictation {
         let mut all = ClipDraft::default();
         all.field.place(text, 0);
         for (mut part, at) in parts {
+            part.end_undo();
             match at { Some(at) => part.field.place(text, at), None => { part.follow(text); } }
             let before = all.numbered;
             all.clips.extend(part.clips.into_iter().map(|clip| Clip { number: clip.number + before, ..clip }));
@@ -272,7 +324,7 @@ impl Dictation {
     /// Entregue: os áudios do texto `field` não voltam mais; os de outro, ainda esperando a vez, ficam.
     pub(in crate::app) fn settle_clips(&mut self, key: &SessionKey, field: &str) {
         let Some(sent) = self.sent.get_mut(key) else { return };
-        if let Some(index) = sent.iter().position(|draft| draft.field.text == field) { sent.remove(index); }
+        if let Some(index) = sent.iter().position(|draft| draft.field.text == field) { sent.remove(index).forget(); }
         if sent.is_empty() { self.sent.remove(key); }
     }
 
@@ -300,11 +352,17 @@ impl Dictation {
         self.join_drafts(to, text, parts);
     }
 
-    /// A conversa nova nasceu: os áudios que saíram com a primeira mensagem não voltam mais para a tela sem sessão.
-    pub(in crate::app) fn forget_sent(&mut self, key: &SessionKey) { self.sent.remove(key); }
+    /// A conversa nova nasceu: os áudios que saíram com a primeira mensagem não voltam mais para a tela sem sessão. A que não
+    /// chegou e não teve campo para onde voltar deixa a fala à espera.
+    pub(in crate::app) fn forget_sent(&mut self, key: &SessionKey, delivered: bool) {
+        for draft in self.sent.remove(key).unwrap_or_default() {
+            if delivered { draft.forget(); continue; }
+            for clip in draft.clips { self.hold(key.clone(), Clip { result: Value::Null, ..clip }); }
+        }
+    }
 
     /// O texto de `key` foi entregue por fora do campo dele: os áudios acabam junto. Os de outros envios em voo ficam.
-    pub(in crate::app) fn drop_clips(&mut self, key: &SessionKey) { self.clips.remove(key); }
+    pub(in crate::app) fn drop_clips(&mut self, key: &SessionKey) { if let Some(draft) = self.clips.remove(key) { draft.forget(); } }
 
     /// Todos os guardados, inclusive os que um "Desfazer" ou um envio que falhou ainda devolvem.
     pub(super) fn every_clip(&mut self) -> impl Iterator<Item = &mut Clip> {
@@ -324,7 +382,7 @@ impl Hangar {
 
     /// Uma gravação nova começou: o aviso da anterior, a confirmação e o "Desfazer" saem.
     pub(super) fn start_clip(&mut self) {
-        if let Some(draft) = self.clip_draft() { (draft.stopped_at, draft.asking, draft.undo) = (None, None, None); }
+        if let Some(draft) = self.clip_draft() { draft.end_undo(); (draft.stopped_at, draft.asking) = (None, None); }
     }
 
     fn clip_draft(&mut self) -> Option<&mut ClipDraft> {
@@ -369,9 +427,13 @@ impl Hangar {
     }
 
     fn play_clip(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(draft) = self.clip_draft() else { return };
-        let Some(clip) = draft.clip(id).cloned() else { return };
-        draft.heard = Some(id);
+        let voice = self.dictation.voice(id).cloned();
+        let Some(clip) = voice.or_else(|| {
+            let draft = self.clip_draft()?;
+            let clip = draft.clip(id).cloned()?;
+            draft.heard = Some(id);
+            Some(clip)
+        }) else { return };
         let player = clip.player();
         // Já aberto no player: o clique só alterna, sem copiar o áudio de novo.
         if self.audio_state(&player).duration.is_some() { return self.toggle_audio(player, "", async { Ok(Vec::new()) }, cx); }
@@ -495,7 +557,7 @@ impl Hangar {
     }
 
     /// O texto do rascunho `key`: o do campo (`here`) ou o guardado.
-    fn dictated_draft(&mut self, key: &SessionKey, here: bool, cx: &App) -> String {
+    pub(super) fn dictated_draft(&mut self, key: &SessionKey, here: bool, cx: &App) -> String {
         if here { return self.composer.read(cx).value().to_string(); }
         self.draft_under_edit(key).cloned().or_else(|| self.drafts.get(key).cloned()).unwrap_or_default()
     }
@@ -571,14 +633,17 @@ impl Hangar {
         let many = draft.many();
         let row = (!draft.clips.is_empty()).then(|| div().flex().items_center().gap(px(6.)).h(px(36.))
             .child(div().id("dictation-clips").role(Role::Group).flex_1().min_w_0().flex().items_center().gap(px(6.)).overflow_x_scroll()
-                .children(draft.clips.iter().map(|clip| self.render_clip(clip, many, cx))))
+                .children(draft.clips.iter().map(|clip| {
+                    let id = clip.id;
+                    self.render_clip(clip, many, cx.listener(move |this, _, _, cx| this.ask_clip(Some(id), cx)), cx)
+                }).collect::<Vec<_>>()))
             .children(draft.versioned().map(|clip| self.render_versions(clip, many, busy, cx))));
         let failed = draft.clips.iter().find_map(|clip| self.audio_state(&clip.player()).error)
             .map(|error| div().text_sm().text_color(theme::danger_text()).child(tr("audio_failed").replace("{error}", &error)));
         (notice.is_some() || row.is_some()).then(|| div().flex().flex_col().gap(px(8.)).children(notice).children(row).children(failed).into_any_element())
     }
 
-    fn render_clip(&self, clip: &Clip, many: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_clip(&self, clip: &Clip, many: bool, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &mut Context<Self>) -> AnyElement {
         let id = clip.id;
         let state = self.audio_state(&clip.player());
         let playable = !clip.audio.lock().unwrap().is_empty() || clip.saved(self.selected_key().as_ref()).is_some();
@@ -593,9 +658,9 @@ impl Hangar {
                 .when(many, |el| el.child(div().text_color(theme::faint()).child(clip.number.to_string())))
                 .when_some(clip.seconds.or(state.duration), |el, seconds| el.child(crate::audio::clock(seconds))))
             .on_click(cx.listener(move |this, _, _, cx| this.play_clip(id, cx)));
-        let remove = clear_button(SharedString::from(format!("dictation-remove-{id}")), cx).h_full().pl(px(4.)).pr(px(10.)).rounded_full()
-            .accessibility_label(remove_title(clip, many)).child(chrome::small_icon(IconName::Close, 13., theme::muted()))
-            .on_click(cx.listener(move |this, _, _, cx| this.ask_clip(Some(id), cx)));
+        let locked = self.dictation.retrying == Some(id);
+        let remove = clear_button(SharedString::from(format!("dictation-remove-{id}")), cx).disabled(locked).on_click(remove).h_full().pl(px(4.)).pr(px(10.)).rounded_full()
+            .accessibility_label(remove_title(clip, many)).child(chrome::small_icon(IconName::Close, 13., theme::muted()));
         // O recorte da GPUI é retangular: o andamento é o próprio fundo da pílula, partido em duas cores onde o áudio está.
         div().id(SharedString::from(format!("dictation-clip-{id}"))).flex_shrink_0().h(px(34.)).flex().items_center().rounded_full().border_1()
             .map(|el| if state.playing {
@@ -652,7 +717,7 @@ fn remove_title(clip: &Clip, many: bool) -> String {
     if many { tr_shared("dictation_remove_audio_n", &[("n", &clip.number.to_string())]) } else { tr_shared("dictation_remove_audio", &[]) }
 }
 
-fn clear_button(id: impl Into<ElementId>, cx: &App) -> Button {
+pub(super) fn clear_button(id: impl Into<ElementId>, cx: &App) -> Button {
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover())).p_0()
 }
 
@@ -667,7 +732,7 @@ pub(super) fn action(id: &'static str, fill: Hsla, ink: Hsla, icon: Option<IconN
 }
 
 /// Aviso com um botão, acima da linha dos áudios.
-fn note(text: String, button: Button) -> Div {
+pub(super) fn note(text: String, button: Button) -> Div {
     div().flex().items_center().justify_between().gap(px(10.)).rounded(px(12.)).bg(theme::hover()).py(px(8.)).pl(px(12.)).pr(px(8.))
         .text_size(px(14.)).line_height(px(20.)).text_color(theme::body_text())
         .child(div().id("dictation-note").role(Role::Status).min_w_0().child(text)).child(button)

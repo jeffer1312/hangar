@@ -23,7 +23,7 @@ Telas disponíveis:
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
-  dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer e parada no limite (sidebar_fixture.py)
+  dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer, parada no limite e áudio guardado (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
 
 Opções:
@@ -667,7 +667,7 @@ run_dictation() {
     local fixture_args=() specs=() pair
     [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
     for pair in recording:dictation-limit last-minute:dictation-limit-more limit-menu:popup-menu audios:dictation-clips \
-        remove:dictation-remove-ask undo:dictation-undo limit-stopped:dictation-continue; do
+        remove:dictation-remove-ask undo:dictation-undo limit-stopped:dictation-continue kept:dictation-voices; do
         specs+=("${pair%%:*}|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-ditado' HANGAR_DICTATION_DEMO=${pair%%:*}|1500|${pair#*:}")
     done
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
