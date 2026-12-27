@@ -1039,21 +1039,22 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
 /// `/api/*` já davam (`share::gate::preflight`): recusa rede privada e aceita qualquer método pedido.
 async fn edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
     if let Some(response) = crate::share::gate::preflight(&req) { return response; }
-    body_cap_and_access_line(&st, req, next).await
+    let cap = crate::uploads::http::body_cap(&req);
+    body_cap_and_access_line(&st, req, next, cap).await
 }
 
-/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); o teto e a linha são os mesmos.
+/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); a linha é a mesma, e o teto é sempre o comum.
 async fn guest_edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
-    body_cap_and_access_line(&st, req, next).await
+    body_cap_and_access_line(&st, req, next, crate::http_body_limit::MAX_BYTES).await
 }
 
-async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next) -> Response {
-    if crate::http_body_limit::precheck(req.headers()).is_some() {
-        return declared_too_large(req);
+async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next, cap: usize) -> Response {
+    if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() {
+        return declared_too_large(req, cap);
     }
     let (method, path, correlation) = (req.method().clone(), req.uri().path().to_owned(), diag_req(&req));
     // Corpo em partes acima do teto: o leitor recebe o erro de limite, que vira 413.
-    let req = req.map(|body| Body::new(http_body_util::Limited::new(body, crate::http_body_limit::MAX_BYTES)));
+    let req = req.map(|body| Body::new(http_body_util::Limited::new(body, cap)));
     let started = Instant::now();
     let response = next.run(req).await;
     access_line(st, &method, &path, &correlation, response, started.elapsed()).await
@@ -1062,12 +1063,14 @@ async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middl
 /// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo, o do Assistente também, e
 /// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por um tempo
 /// curto: fechar com dados ainda chegando vira RST, e o cliente perde a resposta.
-fn declared_too_large(req: Request) -> Response {
+fn declared_too_large(req: Request, cap: usize) -> Response {
     let path = req.uri().path();
     let file = *req.method() == Method::POST
         && (crate::uploads::http::tail(path).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"))
             || matches!(path, "/api/assistant/uploads" | "/api/assistant/uploads/"));
-    let mut response = if file {
+    let mut response = if cap > crate::http_body_limit::MAX_BYTES {
+        crate::uploads::http::failure(413, "erro_video_grande", "vídeo maior que 4 GiB")
+    } else if file {
         crate::uploads::http::failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
     } else {
         hangar_core::http::too_large(req.headers())

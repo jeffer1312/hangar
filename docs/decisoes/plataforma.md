@@ -931,6 +931,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   em memória; 404 faz o cliente seguir só com o vídeo; o teto do cliente conta só o tempo sem resposta.
   Sem o parâmetro a resposta é a de sempre. Motivo em
   [plataforma.md](#vídeo-do-celular-upload-responde-ao-gravar-quadros-e-fala-por-pedido-que-espera-17112026).
+- **Só vídeo anexado a uma sessão passa dos 100 MiB (até 4 GiB), e o servidor o compacta depois, no mesmo caminho.**
+  Vídeo nunca é copiado para a pasta temporária, que pode ficar na RAM. Motivo em
+  [accounts-uploads-rust.md](accounts-uploads-rust.md#vídeo-grande-aceito-e-compactado-no-servidor-27122026).
 - **Busca, Perguntar e Arquivo são do Rust, com um índice de todos os agentes e contas.** A passada
   é por evento de arquivo; palavra inteira vem antes de pedaço (`whole`); o id do trecho é o do
   histórico. Evidência em

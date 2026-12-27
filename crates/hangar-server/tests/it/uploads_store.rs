@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use futures_util::stream;
-use hangar_server::uploads::store::{MAX_UPLOAD_BYTES, UploadStore, project_key, slug};
+use hangar_server::uploads::store::{MAX_UPLOAD_BYTES, MAX_VIDEO_BYTES, UploadStore, project_key, slug};
 use std::{
     fs, io,
     path::Path,
@@ -40,6 +40,42 @@ async fn interrupted_stream_preserves_previous_file_and_leaves_no_partial() {
         ["previous.bin"],
         "nenhum arquivo parcial pode sobreviver"
     );
+}
+
+#[tokio::test]
+async fn only_videos_pass_the_common_cap() {
+    let fixture = tempfile::tempdir().unwrap();
+    let store = UploadStore::new(fixture.path()).unwrap();
+    for (name, length, accepted) in [
+        ("IMG_1.MOV", MAX_UPLOAD_BYTES + 1, true),
+        ("IMG_1.MOV", MAX_VIDEO_BYTES + 1, false),
+        ("pacote.zip", MAX_UPLOAD_BYTES + 1, false),
+    ] {
+        let input = stream::iter([Ok(Bytes::from_static(b"x"))]);
+        let saved = store.publish("project", "session", name, Some(length), input).await;
+        match saved {
+            Ok(_) => assert!(accepted, "{name} com {length} devia ser recusado"),
+            Err(error) => {
+                assert!(!accepted, "{name} com {length}: {error}");
+                assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn replace_swaps_the_content_at_the_same_path_and_never_revives_a_removed_file() {
+    let fixture = tempfile::tempdir().unwrap();
+    let store = UploadStore::new(fixture.path()).unwrap();
+    let block = |bytes: &'static [u8]| stream::iter([Ok::<_, io::Error>(Bytes::from_static(bytes))]);
+    let path = store.publish("project", "session", "v.mp4", None, block(b"original")).await.unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    store.replace("project", "session", name, block(b"menor")).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"menor");
+    fs::remove_file(&path).unwrap();
+    let error = store.replace("project", "session", name, block(b"menor")).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 0, "sobrou temporário");
 }
 
 #[tokio::test]

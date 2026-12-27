@@ -16,6 +16,8 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
+/// Gravação do celular passa fácil do teto comum; quem entra acima dele é compactado depois (`media::compact`).
+pub const MAX_VIDEO_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const TEMP_PREFIX: &str = ".upload-";
 
 #[derive(Debug, Serialize)]
@@ -158,6 +160,11 @@ fn absolute_lexical(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(result)
+}
+
+/// O teto do arquivo pelo nome dele.
+pub fn max_bytes(filename: &str) -> u64 {
+    if super::media::is_video(Path::new(filename)) { MAX_VIDEO_BYTES } else { MAX_UPLOAD_BYTES }
 }
 
 fn component(name: &str) -> io::Result<()> {
@@ -785,9 +792,47 @@ impl UploadStore {
         self.publish_named(project, session, filename, None, stream, Some(filename)).await
     }
 
-    async fn publish_named<S>(&self, project: &str, session: &str, filename: &str, length: Option<u64>, stream: S, named: Option<&str>) -> io::Result<PathBuf>
+    /// Troca o conteúdo de um anexo que já existe, sem mudar o caminho que a conversa cita. Quem está lendo o
+    /// arquivo termina de ler o antigo.
+    pub async fn replace<S>(&self, project: &str, session: &str, filename: &str, stream: S) -> io::Result<()>
     where S: Stream<Item = io::Result<Bytes>> {
-        if length.is_some_and(|n| n > MAX_UPLOAD_BYTES) {
+        upload_filename(filename)?;
+        let mut partial = self.receive(project, session, filename, None, stream).await?;
+        // Anexo podado no meio não volta.
+        drop(partial.directory.open_file(filename, false)?);
+        partial.directory.verify()?;
+        if !partial.directory.owns_temporary(&partial.name, &partial.identity) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let from = std::ffi::CString::new(partial.name.as_str())?;
+            let to = std::ffi::CString::new(filename)?;
+            let folder = partial.directory.handle.as_raw_fd();
+            // SAFETY: os dois nomes são CString vivas e o descritor da pasta é do `partial`.
+            if unsafe { libc::renameat(folder, from.as_ptr(), folder, to.as_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Já não há temporário para a limpeza do `Drop` procurar.
+            partial.file.take();
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            // O Windows não renomeia arquivo aberto sem partilha de exclusão, e sem o handle o `Drop` não limpa.
+            partial.file.take();
+            let temporary = partial.directory.path.join(&partial.name);
+            fs::rename(&temporary, partial.directory.path.join(filename)).inspect_err(|_| {
+                let _ = fs::remove_file(&temporary);
+            })
+        }
+    }
+
+    async fn receive<S>(&self, project: &str, session: &str, filename: &str, length: Option<u64>, stream: S) -> io::Result<PartialUpload>
+    where S: Stream<Item = io::Result<Bytes>> {
+        let max = max_bytes(filename);
+        if length.is_some_and(|n| n > max) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         let directory = self.session(project, session, true)?;
@@ -809,7 +854,7 @@ impl UploadStore {
             size = size
                 .checked_add(block.len() as u64)
                 .ok_or(io::ErrorKind::FileTooLarge)?;
-            if size > MAX_UPLOAD_BYTES {
+            if size > max {
                 return Err(io::ErrorKind::FileTooLarge.into());
             }
             // Blocos pequenos limitam a escrita e dão oportunidade ao cancelamento.
@@ -826,6 +871,12 @@ impl UploadStore {
         tokio::task::spawn_blocking(move || file.sync_all())
             .await
             .map_err(io::Error::other)??;
+        Ok(partial)
+    }
+
+    async fn publish_named<S>(&self, project: &str, session: &str, filename: &str, length: Option<u64>, stream: S, named: Option<&str>) -> io::Result<PathBuf>
+    where S: Stream<Item = io::Result<Bytes>> {
+        let partial = self.receive(project, session, filename, length, stream).await?;
         let ext = extension(filename);
         let timestamp = (self.naming.now)().floor() as i64;
         for _ in 0..128 {

@@ -171,7 +171,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_trecho_nao_encontrado", "erro_troca", "erro_troca_conta", "erro_troca_conta_parada", "erro_troca_modo",
     "erro_tts_audio_indisponivel", "erro_tts_audio_invalido", "erro_tts_limite", "erro_tts_sem_cache",
     "erro_tts_sem_texto", "erro_tts_teto", "erro_ultrafast_conferencia", "erro_ultrafast_indisponivel",
-    "erro_upload_inexistente", "erro_upload_interrompido", "erro_usuario_em_uso", "erro_workflow_inexistente",
+    "erro_upload_inexistente", "erro_upload_interrompido", "erro_usuario_em_uso", "erro_video_grande", "erro_workflow_inexistente",
     "erro_x", "other_terminal_starting",
     "erro_retomada_convidado_mover", "launch_cwd_missing", "launch_cwd_not_dir", "session_cwd_unreadable",
     "erro_compartilhar_indisponivel", "erro_org_accept_maquina_remota", "erro_org_agente_so_view",

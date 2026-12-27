@@ -1,5 +1,5 @@
 //! Derivados best-effort, publicados pelo mesmo cofre; transcrição usa o provedor existente.
-use super::store::UploadStore;
+use super::store::{MAX_UPLOAD_BYTES, UploadStore};
 use bytes::Bytes;
 use futures_util::stream;
 use std::{
@@ -132,6 +132,16 @@ async fn run(program: &str, args: &[String], timeout: u64) -> Option<Vec<u8>> {
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|s| s.to_string()).collect()
 }
+async fn file_stream(source: &Path) -> io::Result<impl futures_util::Stream<Item = io::Result<Bytes>> + use<>> {
+    let file = tokio::fs::File::open(source).await?;
+    Ok(stream::try_unfold(file, |mut file| async move {
+        let mut chunk = vec![0; 64 * 1024];
+        let n = file.read(&mut chunk).await?;
+        chunk.truncate(n);
+        Ok::<_, io::Error>((n > 0).then(|| (Bytes::from(chunk), file)))
+    }))
+}
+
 async fn publish(
     store: &UploadStore,
     project: &str,
@@ -139,17 +149,32 @@ async fn publish(
     source: &Path,
     name: &str,
 ) -> Option<PathBuf> {
-    let file = tokio::fs::File::open(source).await.ok()?;
-    let stream = stream::try_unfold(file, |mut file| async move {
-        let mut chunk = vec![0; 64 * 1024];
-        let n = file.read(&mut chunk).await?;
-        chunk.truncate(n);
-        Ok::<_, io::Error>((n > 0).then(|| (Bytes::from(chunk), file)))
-    });
     store
-        .publish_derivative(project, session, name, stream)
+        .publish_derivative(project, session, name, file_stream(source).await.ok()?)
         .await
         .ok()
+}
+
+async fn duration_of(src: &str) -> f64 {
+    let probe = run(
+        "ffprobe",
+        &args(&[
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            src,
+        ]),
+        30,
+    )
+    .await;
+    probe
+        .and_then(|v| String::from_utf8(v).ok())
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0)
 }
 
 pub async fn extract(
@@ -174,42 +199,12 @@ pub async fn extract(
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return (vec![], None);
     };
-    let Ok((_, retained)) = store.open(project, session, name) else {
+    // Lido direto do cofre: a pasta temporária pode ficar na RAM, e o vídeo tem até 4 GiB.
+    let Ok((src, _)) = store.open(project, session, name) else {
         return (vec![], None);
     };
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    let src = scratch.join(format!("source.{ext}"));
-    let Ok(mut output) = tokio::fs::File::create(&src).await else {
-        return (vec![], None);
-    };
-    if tokio::io::copy(&mut tokio::fs::File::from_std(retained), &mut output)
-        .await
-        .is_err()
-    {
-        return (vec![], None);
-    };
-    drop(output);
     let src = src.to_string_lossy().into_owned();
-    let probe = run(
-        "ffprobe",
-        &args(&[
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            &src,
-        ]),
-        30,
-    )
-    .await;
-    let duration = probe
-        .and_then(|v| String::from_utf8(v).ok())
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(0.0);
-    let marks = frame_positions(duration);
+    let marks = frame_positions(duration_of(&src).await);
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let mut frames = vec![];
     for (i, time) in marks.into_iter().enumerate() {
@@ -313,6 +308,60 @@ pub async fn process(st: &crate::routes::AppState, store: &UploadStore, project:
         None => String::new(),
     };
     Media { frames, transcript }
+}
+
+/// Como o [`process`], e deixa a compactação do vídeo grande rodando depois: a mensagem não espera por ela.
+pub async fn process_then_compact(st: &Arc<crate::routes::AppState>, store: &UploadStore, project: &str, session: &str, path: &Path) -> Media {
+    let media = process(st, store, project, session, path).await;
+    let (st, store, project, session, path) = (st.clone(), store.clone(), project.to_owned(), session.to_owned(), path.to_owned());
+    tokio::spawn(async move {
+        if let Err(cause) = compact(&st.hangar_dir.join("uploads-compact"), &store, &project, &session, &path).await {
+            st.diag.report("rust.uploads_failed", "", cause, "o vídeo grande não pôde ser compactado; ficou o original");
+        }
+    });
+    media
+}
+
+/// Uma por vez: também garante que a pasta de trabalho tem um dono só.
+static COMPACTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+const COMPACT_TIMEOUT_S: u64 = 2 * 60 * 60;
+
+fn compact_args(src: &str, dest: &str) -> Vec<String> {
+    args(&[
+        // Duas threads: roda em segundo plano, numa máquina que está trabalhando.
+        "-nostdin", "-y", "-threads", "2", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-threads", "2",
+        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", dest,
+    ])
+}
+
+/// Vídeo acima do teto comum vira 1080p a 30 quadros, no mesmo caminho. Na dúvida (duração diferente, resultado
+/// maior), fica o original. `Err` traz a causa para o diário.
+pub async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &str, path: &Path) -> Result<(), &'static str> {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return Ok(()) };
+    // O H.264 só cabe nestes recipientes sem trocar a extensão, que faz parte do caminho já citado.
+    if !["mp4", "mov", "m4v"].contains(&ext.as_str()) { return Ok(()) }
+    let size = tokio::fs::metadata(path).await.map_err(|_| "upload_compact_unreadable")?.len();
+    if size <= MAX_UPLOAD_BYTES { return Ok(()) }
+    let _turn = COMPACTING.acquire().await.map_err(|_| "upload_compact_failed")?;
+    // Sobra de um servidor encerrado no meio.
+    match crate::accounts::storage::remove_tree(scratch) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err("upload_compact_scratch"),
+        _ => {}
+    }
+    let _owned = crate::accounts::storage::NewDirectory::create(scratch).map_err(|_| "upload_compact_scratch")?;
+    let (src, _) = store.open(project, session, name).map_err(|_| "upload_compact_unreadable")?;
+    let src = src.to_string_lossy().into_owned();
+    let dest = scratch.join(format!("compact.{ext}"));
+    let dest_text = dest.to_string_lossy().into_owned();
+    run("ffmpeg", &compact_args(&src, &dest_text), COMPACT_TIMEOUT_S).await.ok_or("upload_compact_failed")?;
+    let (before, after) = (duration_of(&src).await, duration_of(&dest_text).await);
+    if before == 0.0 || (before - after).abs() > 2.0 { return Err("upload_compact_truncated") }
+    if tokio::fs::metadata(&dest).await.map_err(|_| "upload_compact_failed")?.len() >= size { return Ok(()) }
+    let stream = file_stream(&dest).await.map_err(|_| "upload_compact_failed")?;
+    store.replace(project, session, name, stream).await.map_err(|_| "upload_compact_replace")
 }
 
 /// O áudio do vídeo, no perfil de vídeo; falha vira texto vazio e o anexo segue.
