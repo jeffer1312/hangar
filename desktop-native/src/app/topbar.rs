@@ -301,8 +301,9 @@ impl Hangar {
                     // ele, invadem o vazio do chat sem empurrar a busca.
                     Some(side) if side > 0. => el.child(div().flex_1().min_w_0().flex().child(div().flex_1()).child(search.min_w(px(140.))).child(div().flex_1()))
                         .child(if cleaning { controls.flex_shrink_0().min_w(px(side)) } else { controls.flex_shrink_0().w(px(side)) }),
+                    // Sem `min_w_0`: mais estreitos que os botões, os controles avançavam por cima da busca.
                     _ => el.child(div().flex_1()).child(search.min_w(px(140.)))
-                        .child(if cleaning { controls.flex_shrink_0() } else { controls.flex_1().min_w_0() }),
+                        .child(if cleaning { controls.flex_shrink_0() } else { controls.flex_1() }),
                 }
             })
             .when(cfg!(target_os = "windows"), |el| el.child(window_buttons(window, floating)));

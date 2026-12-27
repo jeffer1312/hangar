@@ -7,7 +7,8 @@ use super::codes::{self, Fix};
 use super::failure::{AgentPhase, Failure, FailureAction, Outbox};
 use super::repo;
 use super::report::{self, Outcome, Payload};
-use super::flow::{self, PasswordMode, PasswordProblem, PhoneOutcome, Primary, Question, Runs, Screen, View};
+use super::flow::{self, PasswordMode, PasswordProblem, PhoneOutcome, Primary, Question, Runs, Screen, StepOutcome, View};
+use super::folders_step::Folders;
 use super::local::{self, LocalInstall};
 use super::marks::{End, ItemRow, Progress};
 use super::phone::{self, Qr};
@@ -160,7 +161,7 @@ enum AfterPassword { InstallGit, RefreshPackages }
 enum Watch { Grew, Quiet(u32, String, bool), Stop }
 
 pub(crate) struct SetupWizard {
-    hangar: WeakEntity<Hangar>,
+    pub(super) hangar: WeakEntity<Hangar>,
     runtime: tokio::runtime::Handle,
     /// Lido ao abrir: depois de uma troca o Linux responde "<caminho> (deleted)" (`update.rs`).
     exe: Option<PathBuf>,
@@ -252,6 +253,11 @@ pub(crate) struct SetupWizard {
     pub(super) install_since: Option<SystemTime>,
     pub(super) link: AccountLink,
     pub(super) phone: Option<PhoneOutcome>,
+    account: Option<StepOutcome>,
+    /// Uma conta já entrou: relido a cada quadro da etapa (`sync_account`).
+    pub(super) account_ready: bool,
+    pub(super) folders: Option<StepOutcome>,
+    pub(super) folder: Folders,
     pub(super) qr: Qr,
     /// Conta as execuções para o QR: a resposta de um pedido feito antes do `clear_run` não entra na tela.
     qr_gen: u64,
@@ -584,7 +590,7 @@ impl SetupWizard {
             fix_mouse_wheel: false, vault: Vault::default(), waiting: Vec::new(), prompt: None, after_password: None,
             opened_link: None, app_copy: None, connection: None, connect_later: false, resumed_ended: false, viewing: Screen::Choices(Question::Agents), details_open: false, report_open: false, slide: 0,
             slide_at: super::screens::clock(), sliding: false, ring: super::screens::Tween::default(), celebration: super::screens::Celebration::default(),
-            install_since: None, link, phone: None,
+            install_since: None, link, phone: None, account: None, account_ready: false, folders: None, folder: Folders::default(),
             qr: Qr::Idle, qr_gen: 0, tailscale_running: false, tailscale_checking: false, ticks: 0,
             last_news: None, stall_shown: false, stopping: None, elevated: None, restart_after_elevated: false, elevated_busy: false, resume_choice: false,
             launched_here: false, poll_gen: 0, https_ack: false,
@@ -724,7 +730,8 @@ impl SetupWizard {
     pub(super) fn view(&self) -> View<'_> {
         View { started: self.started, precheck_blocked: self.precheck.as_deref().is_some_and(precheck::blocked), access: self.access,
             agents: &self.agents, runs: &self.runs, failed_at: self.failure.as_ref().map(|f| f.screen), connect_ready: self.link.ready(),
-            connect_deferred: self.link.deferred, phone: self.phone }
+            connect_deferred: self.link.deferred, phone: self.phone, account: self.account, account_ready: self.account_ready,
+            folders: self.folders, folders_ready: self.folder.ready() }
     }
 
     fn frontier_now(&self) -> Screen { flow::frontier(flow::steps(self.access), &self.view()) }
@@ -1139,6 +1146,8 @@ impl SetupWizard {
         (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
         self.qr_gen += 1;
         (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
+        // A execução nova pode subir outro servidor: as contas e as pastas são relidas dele.
+        (self.account, self.folders, self.folder) = (None, None, Folders::default());
         self.link.invalidate_local_devices();
         (self.link.machine_pending, self.link.requests, self.link.local_devices) = (false, None, None);
         self.restart_after_elevated = false;
@@ -1373,6 +1382,14 @@ impl SetupWizard {
         if hidden_while_connected || resumed_over_saved { self.connect_later = true; return; }
         self.connection = Some(Ok(address.clone()));
         let _ = self.hangar.update(cx, |hangar, cx| hangar.setup_connect(address, token, window, cx));
+    }
+
+    /// "Conectar a este computador" na etapa da conta: a pessoa escolheu trocar o servidor do app.
+    pub(super) fn connect_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.connect_later, self.resumed_ended) = (false, false);
+        self.connect_local(window, cx);
+        self.want_account(cx);
+        cx.notify();
     }
 
     /// O elevado do Windows segue vivo depois do "Parar": um script novo bateria na trava que ele segura.
@@ -1783,7 +1800,7 @@ impl SetupWizard {
 
     fn follow(&mut self, before: Screen, cx: &mut Context<Self>) {
         let next = flow::follow(self.viewing, before, self.frontier_now());
-        if next != self.viewing { self.go(next, cx); } else { self.want_qr(cx); self.want_connect(false, cx); self.want_slides(cx); }
+        if next != self.viewing { self.go(next, cx); } else { self.want_qr(cx); self.want_connect(false, cx); self.want_slides(cx); self.want_account(cx); self.want_folders(cx); }
     }
 
     pub(super) fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
@@ -1793,6 +1810,8 @@ impl SetupWizard {
         self.want_qr(cx);
         self.want_connect(true, cx);
         self.want_slides(cx);
+        self.want_account(cx);
+        self.want_folders(cx);
         cx.notify();
     }
 
@@ -1805,7 +1824,7 @@ impl SetupWizard {
     }
 
     /// O servidor desta instalação, pela senha do `.env`, lido só na primeira chamada; sem ela, a frase de onde ela deveria estar.
-    fn local_api(&mut self) -> Result<Api, String> {
+    pub(super) fn local_api(&mut self) -> Result<Api, String> {
         if let Some(api) = &self.link.api { return Ok(api.clone()); }
         let install = local::read_install(&self.dest);
         let api = install.token.as_ref().and_then(|token| crate::api::Api::new(&local::address(install.port), token).ok())
@@ -1813,6 +1832,9 @@ impl SetupWizard {
         self.link.api = Some(api.clone());
         Ok(api)
     }
+
+    /// O endereço dele, depois da primeira leitura.
+    pub(super) fn local_server(&self) -> Option<String> { self.link.api.as_ref().map(|api| servers::norm(&api.identity())) }
 
     /// A senha do servidor faltando no `.env`: a frase diz onde ela deveria estar.
     fn connection_missing(&self) -> String {
@@ -1852,7 +1874,7 @@ impl SetupWizard {
     }
 
     /// Roda no tokio do app (o `reqwest` precisa dele) e entrega a resposta de volta na janela.
-    fn on_runtime<R: Send + 'static>(&self, task: impl Future<Output = R> + Send + 'static, cx: &mut Context<Self>,
+    pub(super) fn on_runtime<R: Send + 'static>(&self, task: impl Future<Output = R> + Send + 'static, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move { let _ = tx.send(task.await); });
@@ -2203,7 +2225,10 @@ impl SetupWizard {
         match flow::primary(self.viewing, self.started && self.failure.is_none()) {
             Primary::Start if self.failure.is_some() => self.retry(window, cx),
             Primary::Start => self.start(window, cx),
+            // Segue sozinha depois de gravar.
+            Primary::Continue if self.viewing == Screen::Folders => self.save_folders(cx),
             Primary::Continue => {
+                if self.viewing == Screen::Account { self.account = Some(StepOutcome::Done); }
                 // Depois de começar, as perguntas só mostram as escolhas: Continuar volta ao andamento.
                 let target = match self.viewing {
                     Screen::Choices(_) if self.started && self.failure.is_none() => self.frontier_now(),
@@ -2220,6 +2245,16 @@ impl SetupWizard {
     /// sozinho quando ela aceitar.
     pub(super) fn https_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.runs.end().is_some() { self.send_before_leaving(cx); self.retry(window, cx); } else { self.https_ack = true; cx.notify(); }
+    }
+
+    /// "Fazer depois" em Sua conta e Suas pastas.
+    pub(super) fn skip_step(&mut self, cx: &mut Context<Self>) {
+        match self.viewing {
+            Screen::Account => self.account = Some(StepOutcome::Skipped),
+            Screen::Folders => self.folders = Some(StepOutcome::Skipped),
+            _ => return,
+        }
+        self.go(flow::next(flow::screens(self.access), self.viewing), cx);
     }
 
     pub(super) fn finish_phone(&mut self, outcome: PhoneOutcome, cx: &mut Context<Self>) {

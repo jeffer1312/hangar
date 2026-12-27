@@ -223,6 +223,13 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Entrar já pedindo o código: com a conta conhecida não há nome a escolher.
+    pub(super) fn start_codex_login(&mut self, account: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let known = account.is_some();
+        self.start_codex(account, false, window, cx);
+        if known { self.codex_start(cx); }
+    }
+
     /// Lê a tentativa agora e a cada segundo enquanto ela espera a confirmação no navegador.
     fn codex_poll(&mut self, cx: &mut Context<Self>) {
         let Some((turn, api)) = self.codex_turn() else { return };
@@ -441,6 +448,12 @@ impl Hangar {
                 let status = attempt.as_ref().map(|a| a.status.clone());
                 flow.attempt = attempt;
                 match status.as_deref() {
+                    // No assistente nada se pergunta depois do login: importar e herdar seguem em Contas.
+                    Some("completed") if self.first_login_here() => {
+                        let id = self.accounts.codex.as_ref().and_then(|f| f.account.clone());
+                        self.mark_signed_in(|c| c.kind == "codex" && c.codex_account == id, None, None);
+                        self.codex_close(window, cx);
+                    }
                     Some("completed") => self.codex_after_login(cx),
                     Some("waiting") if started => self.codex_poll(cx),
                     _ => {}

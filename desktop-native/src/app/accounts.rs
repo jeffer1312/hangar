@@ -10,6 +10,7 @@ mod agy_terms;
 mod antigravity;
 mod cliproxy;
 mod codex;
+mod first_login;
 mod keys;
 mod opencode;
 mod proxy_update;
@@ -24,6 +25,7 @@ pub(crate) use agy_terms::{TermsAction as AgyTermsAction, TermsStage as AgyTerms
 use antigravity::{AgyFlow, AgyReply};
 use cliproxy::{CliproxyReply, CliproxyWizard};
 use codex::{CodexFlow, CodexReply, ResetOffer, ResetTry};
+pub(super) use first_login::{FirstLogin, signs_in_here};
 use keys::{CookieForm, EngineForm, KeysReply};
 pub(super) use keys::ModelChoice;
 use opencode::{OpenCodeAccounts, OpenCodeReply};

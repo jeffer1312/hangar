@@ -9,6 +9,8 @@ use crate::i18n::tr_shared;
 
 /// Tentativa de login numa conta; enquanto existe, a página mostra os passos no lugar da lista, como no web.
 pub(super) struct SignIn {
+    /// A linha em `/api/credenciais`.
+    id: String,
     /// Nome no disco: é ele que vai para as rotas, nunca o apelido.
     label: String,
     name: String,
@@ -332,7 +334,7 @@ impl Hangar {
         self.accounts.outcome = None;
         self.accounts.login_attempt += 1;
         let attempt = self.accounts.login_attempt;
-        self.accounts.sign_in = Some(SignIn { label: label.clone(), name, email, attempt, open: false, starting: false, sending: false, stopping: false,
+        self.accounts.sign_in = Some(SignIn { id, label: label.clone(), name, email, attempt, open: false, starting: false, sending: false, stopping: false,
             failed: false, url: None, copied: false, step_failed: false, error: None, done: None, code, has_code: false, poll: None,
             _subscription: subscription, choosing: Some(Choosing::Loading), target: None, browser: None, view: None, view_focus: cx.focus_handle(), manual: false, server_machine: None });
         let Some(api) = self.api.clone() else { return };
@@ -546,8 +548,16 @@ impl Hangar {
 
     fn finish_login(&mut self, email: Option<String>, plan: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_login_view(window, cx);
+        let first_login = self.first_login_here();
         let Some(s) = self.accounts.sign_in.as_mut() else { return };
         if let Some(poll) = s.poll.take() { poll.abort(); }
+        if first_login {
+            let id = s.id.clone();
+            self.accounts.sign_in = None;
+            self.mark_signed_in(|c| c.id == id, email, plan);
+            self.load_accounts(true, cx);
+            return;
+        }
         (s.open, s.sending, s.failed, s.error, s.step_failed, s.done) = (false, false, false, None, false, Some((email, plan)));
         // A cota nova só vem com a leitura forçada; a falha dela aparece na tela de conectada.
         self.accounts.notice = None;
@@ -666,7 +676,7 @@ impl Hangar {
     pub(super) fn receive_action(&mut self, reply: ActionReply, window: &mut Window, cx: &mut Context<Self>) {
         match reply {
             ActionReply::Targets(attempt, result) => {
-                let Some(s) = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.choosing.is_some()) else { return };
+                if !self.accounts.sign_in.as_ref().is_some_and(|s| s.attempt == attempt && s.choosing.is_some()) { return; }
                 let targets = result.as_ref().ok().and_then(|reply| reply["targets"].as_array().cloned()).unwrap_or_default();
                 let machines: Vec<LoginMachine> = result.as_ref().ok().and_then(|reply| reply["machines"].as_array())
                     .map(|rows| rows.iter().filter_map(|row| Some(LoginMachine {
@@ -679,6 +689,13 @@ impl Hangar {
                     self.choose_target(None, window, cx);
                     return;
                 }
+                // Quem está instalando não escolhe navegador quando só um serve: o login abre nele.
+                if self.first_login_here() && let Some(target) = machines.first().and_then(|m| super::first_login::only_browser(&m.id, &targets)) {
+                    if let Some(s) = self.accounts.sign_in.as_mut() { s.server_machine = machines.first().map(|machine| machine.id.clone()); }
+                    self.choose_target(Some(target), window, cx);
+                    return;
+                }
+                let Some(s) = self.accounts.sign_in.as_mut() else { return };
                 let last = result.ok().map(|reply| reply["last"].clone()).filter(|last| !last.is_null());
                 s.server_machine = machines.first().map(|machine| machine.id.clone());
                 s.choosing = Some(Choosing::Ready { machines, targets, last, machine: None });

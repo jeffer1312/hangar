@@ -130,6 +130,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Desktop nativo
 
+- **Sem Hangar no computador e sem conexão salva, o app abre em "Boas-vindas ao Hangar"**, em tela cheia, com **Instalar neste computador** em destaque e
+  **Já uso o Hangar**; endereço e token ficam num link embaixo. Um Hangar achado no computador continua indo ao cartão "já está neste computador".
+- **O assistente só termina depois de passar por "Sua conta" e "Suas pastas".** As duas têm **Fazer depois**, que não segura as etapas seguintes. O
+  login é o mesmo painel de Contas (`accounts/first_login.rs`), sem tela própria. O que ficou para depois aparece na nova conversa, no cartão "Falta pouco
+  para a primeira conversa". [Motivo](#primeira-abertura-conta-e-pastas-no-assistente-27122026).
 - **O nativo é o único app de desktop do instalador**, que o baixa da release `native-latest` no pacote da máquina
   (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o app do celular. O Electron não é mais instalado: os
   passos `2026-10-02-electron-removido-*` o tiram de quem ainda o tem, menos no macOS. O nativo atende o
@@ -3121,3 +3126,17 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   pessoa. As respostas prontas seguem sem conta, sem rede e sem aceite. A política de privacidade nomeia os serviços: trocou o provedor, muda o texto no
   mesmo trabalho.
 - **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.
+
+## Primeira abertura: conta e pastas no assistente (27/12/2026)
+
+- **Caso.** O dono instalou o app do zero num CachyOS e gravou a tela. A primeira coisa que viu foi o login do Connect; o instalador estava atrás de
+  "Outras formas de entrar". Depois de instalar, a conta do Claude só entrava em Configurações › Contas e as pastas só em Avançado, sem nada que levasse
+  até lá: a nova conversa dizia "Nenhuma pasta configurada neste servidor" e parava ali.
+- **Escolha.** Perguntar por onde começar antes de pedir login, e pôr conta e pastas dentro do assistente, na ordem em que a pessoa precisa delas.
+- **Pastas.** A varredura é do app, na pasta pessoal deste computador: um nível, mais as pastas de projeto dentro de Documentos. Vêm marcadas as que têm
+  repositório git dentro ou nome de projeto. No macOS, Documentos, Mesa e Downloads ficam fora, porque só listar já abre um pedido de permissão. O padrão do
+  servidor (`CP_SCAN_ROOTS`) não mudou.
+- **Navegador do login.** No assistente ele é escolhido sozinho quando a máquina oferece o padrão ou um só; em Contas a pergunta continua.
+- **Nome da máquina.** O nome automático era o primeiro pedaço do endereço, e `127.0.0.1` virava "127". Agora é o nome do computador no loopback e o IP
+  inteiro nos outros; "127" e "192" já gravados se consertam ao ler o arquivo.
+- **Sem prova ainda.** A tela aberta num computador de verdade, com o login de cada assistente: a compilação é do CI, e a folha da galeria não foi feita.

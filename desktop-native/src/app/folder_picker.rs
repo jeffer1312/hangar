@@ -146,7 +146,7 @@ fn mkdir_failure(failure: &Failure) -> String {
 }
 
 /// A recusa do "+" em frase; 405 é o servidor de antes da rota.
-fn add_root_failure(failure: &Failure) -> String {
+pub(super) fn add_root_failure(failure: &Failure) -> String {
     match failure.status {
         Some(409) => tr("create_add_root_exists"),
         Some(404) => tr("create_add_root_missing"),
@@ -396,6 +396,12 @@ impl FolderPicker {
         self.root_scans.clear();
         self.scan.reset();
         cx.notify();
+    }
+
+    /// Uma raiz que acabou de entrar por outra tela: a lista relida abre nela.
+    pub(super) fn open_added(&mut self, path: String, cx: &mut Context<Self>) {
+        self.pending_root = Some(path);
+        self.load_roots(cx);
     }
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
@@ -706,6 +712,21 @@ impl FolderPicker {
             let _ = this.update_in(cx, |this, window, cx| { done(this, chosen, window, cx); cx.notify(); });
         }).detach();
     }
+
+    /// Sem raiz nenhuma: a pasta do seletor do sistema entra no servidor e já vira a da conversa.
+    pub(super) fn add_from_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.system_folder(window, cx, |this, chosen, window, cx| match chosen {
+            Ok(Some(path)) => {
+                this.new_root.input.update(cx, |input, cx| input.set_value(path, window, cx));
+                this.add_root(cx);
+            }
+            Ok(None) => {}
+            Err(error) => this.choose_error = Some(error),
+        });
+    }
+
+    /// Por que a última pasta não entrou.
+    pub(super) fn refused(&self) -> Option<String> { self.choose_error.clone() }
 
     /// "Pasta do computador": o seletor do sistema. A pasta é desta máquina; com o backend em outra, o erro vem na criação.
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

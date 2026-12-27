@@ -382,6 +382,8 @@ impl Hangar {
                         self.accounts.terms_after_login = default;
                         self.accounts.outcome = Some((tr("accounts_agy_connected").replace("{name}", &name), false));
                         self.load_accounts(true, cx);
+                        // Com Contas fechada a lista do agy não vem junto, e é ela que diz que a conta entrou.
+                        if self.settings != Some(Page::Accounts) { self.load_agy_accounts(cx); }
                         self.recheck_new_chat_agy(true, cx);
                         // Concluído com Contas fechada: o resultado fica, o foco de onde a pessoa está também.
                         if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
@@ -431,6 +433,12 @@ impl Hangar {
         }
     }
 
+    /// O agy falta nesta máquina: leva à linha dele em Agentes, onde está o Instalar. No assistente a página ficaria por baixo.
+    fn agy_install_button(&self, cx: &mut Context<Self>) -> Option<Div> {
+        (!self.first_login_here()).then(|| div().flex().child(Button::new("accounts-agy-install").outline().small().icon(IconName::Download)
+            .label(tr("accounts_agy_install")).on_click(cx.listener(|this, _, window, cx| this.open_agent_page("antigravity", window, cx)))))
+    }
+
     /// O painel no lugar da lista: "Qual conta", depois o link e o código, como no mock aprovado.
     pub(super) fn render_agy(&self, cx: &mut Context<Self>) -> Option<Div> {
         let f = self.accounts.antigravity.as_ref()?;
@@ -450,6 +458,7 @@ impl Hangar {
                 .when(!tail.trim().is_empty(), |el| el.child(div().p(px(10.)).rounded(px(8.)).border_1().border_color(theme::border())
                     .bg(theme::inset()).font_family(theme::MONO).text_size(px(11.5)).text_color(theme::muted()).whitespace_normal().child(tail.clone())))
                 .children(f.error.clone().map(|e| line(e, theme::danger_text())))
+                .children(self.agy_install_button(cx).filter(|_| f.error.as_deref() == Some(tr("accounts_agy_missing").as_str())))
                 .child(footer()
                     .child(Button::new("accounts-agy-back").outline().small().label(tr("settings_back"))
                         .on_click(cx.listener(|this, _, window, cx| this.agy_close(window, cx))))
@@ -507,6 +516,7 @@ impl Hangar {
         let default = list.and_then(|l| l.accounts.iter().find(|a| a.default));
         let extras: Vec<AgyAccount> = list.map(|l| l.accounts.iter().filter(|a| !a.default).cloned().collect()).unwrap_or_default();
         let missing = list.is_some_and(|l| !l.installed);
+        let absent = f.error.as_deref() == Some(tr("accounts_agy_missing").as_str());
         let locked = f.busy || f.creating || missing;
         let dot = |on: bool| div().size(px(8.)).flex_shrink_0().rounded_full().bg(if on { theme::success() } else { theme::faint() });
         let choice = |content: Div| div().px(px(12.)).py(px(10.)).rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::inset())
@@ -542,8 +552,9 @@ impl Hangar {
                 .child(default_row)
                 .children(extra_rows))
             .child(create)
-            .when(missing, |el| el.child(line(tr("accounts_agy_missing"), theme::warning_text())))
-            .children(f.error.clone().map(|e| line(e, theme::danger_text())))
+            .when(missing, |el| el.child(line(tr("accounts_agy_missing"), theme::warning_text())).children(self.agy_install_button(cx)))
+            .children(f.error.clone().filter(|_| !missing).map(|e| line(e, theme::danger_text())))
+            .children(self.agy_install_button(cx).filter(|_| absent && !missing))
             .child(footer().child(cancel))
             .child(terms))
     }

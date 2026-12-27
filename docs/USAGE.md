@@ -123,7 +123,8 @@ Algo não abriu? `hangar-doctor` diz o que falta e como consertar.
 
 ### O assistente de instalação
 
-O assistente do app de desktop roda o mesmo instalador, sem terminal, em cinco etapas:
+O app de desktop, aberto num computador sem o Hangar, pergunta por onde começar: **Instalar neste computador** ou
+**Já uso o Hangar**. A instalação roda o mesmo instalador, sem terminal, nestas etapas:
 
 1. **Escolhas**, uma pergunta por vez: quais assistentes de código usar (cada cartão diz se ele
    já está no computador ou se a gente instala), como usar fora de casa (**Hangar Connect**, o padrão, ou
@@ -135,15 +136,19 @@ O assistente do app de desktop roda o mesmo instalador, sem terminal, em cinco e
    mostra os detalhes. Se uma etapa passa de alguns minutos sem novidade, a tela avisa e oferece
    **Esperar mais**, **Parar** e, quando a etapa é a Tailscale ou um assistente de código,
    **Pular por agora**. **Parar** encerra a instalação e devolve as escolhas.
-3. **Acesso de fora**: com o Connect, você cria a conta ou entra numa que já tem (qualquer e-mail
+3. **Sua conta**: o botão **Entrar** de cada assistente escolhido abre o login no navegador. Uma conta basta para seguir;
+   as outras ficam para **Configurações › Contas**. **Fazer depois** pula a etapa.
+4. **Suas pastas**: as pastas de projeto achadas na sua pasta pessoal já vêm marcadas, e **Escolher outra pasta…** abre o
+   seletor do computador. A nova conversa abre na primeira marcada.
+5. **Acesso de fora**, quando não é só no Wi-Fi: com o Connect, você cria a conta ou entra numa que já tem (qualquer e-mail
    serve) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
    uma pendência com o atalho para **Configurações › Máquinas e acesso › Connect**. Com a
    Tailscale, qualquer conta dela serve (Google, Microsoft, GitHub); se o HTTPS do tailnet estiver
    desligado, o link para ligar aparece na tela, com **Abrir o link** e **Já fiz**, e
    **Usar o Connect no lugar** resolve sem rodar a Tailscale de novo.
-4. **Celular**: com o Connect, o celular entra pela conta e você aprova o pedido de acesso no
+6. **Celular**: com o Connect, o celular entra pela conta e você aprova o pedido de acesso no
    computador; o QR fica para quando o celular está no mesmo Wi-Fi.
-5. **Tudo pronto**, com os próximos passos e o que ficou pendente, uma linha cada.
+7. **Tudo pronto**, com os próximos passos e o que ficou pendente, uma linha cada.
 
 Pode fechar o app quando quiser: ao reabrir, ele oferece **Continuar acompanhando** a instalação
 que ainda roda ou **Parar e recomeçar** com as escolhas livres. Erro vem com a explicação em
@@ -883,7 +888,7 @@ navegador por baixo). O instalador já o baixa; para baixar à mão, use a
 - **Sem assinatura digital.** No Windows o SmartScreen avisa na primeira vez: **Mais informações →
   Executar assim mesmo**. No macOS, clique com o botão direito → **Abrir** na primeira vez.
 - **Instala o servidor se faltar (Linux e Windows).** Aberto numa máquina onde não acha o Hangar,
-  o app oferece um assistente que instala o servidor em poucas telas, sem terminal; se achar, só
+  o app abre perguntando se é para instalar ali ou entrar numa conta que você já usa; se achar, só
   conecta. Ver [O assistente de instalação](#o-assistente-de-instalação).
 - **Atualiza sozinho.** Quando há versão nova do app, a barra de cima oferece **Atualizar**: ele
   baixa, confere o sha256 da release e reinicia; se a versão nova não abrir, a anterior volta.

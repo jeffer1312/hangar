@@ -3083,7 +3083,8 @@ impl NewSession {
             (self.provider == "antigravity" && !self.agy.loading && self.agy.ok().is_some() && !self.agy_ready()).then(|| self.agy_needs_login()),
             failed(&self.models).map(|e| format!("{}: {e}", tr("create_models_failed"))),
             failed(&self.checkout).map(|e| tr("create_checkout_failed").replace("{reason}", e)),
-            (self.picker.read(cx).roots_empty() && !self.pair).then(|| tr("new_chat_no_roots")),
+            // Na tela sem sessão quem fala da pasta que falta é o cartão "Falta pouco".
+            (self.picker.read(cx).roots_empty() && !self.pair && !self.compact).then(|| tr("new_chat_no_roots")),
             (claude && !self.configs.loading && self.configs.ok().is_some_and(Vec::is_empty)).then(|| tr("new_chat_no_accounts")),
             (self.provider_ready() == Some(false)).then(|| tr("create_provider_missing").replace("{p}", self.provider)),
         ].into_iter().flatten().next().map(|text| (text, true))
@@ -3795,9 +3796,66 @@ impl NewSession {
     }
 }
 
+/// O que falta para a primeira conversa: a conta do assistente escolhido e a pasta.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FirstSteps { account: bool, folder: bool }
+
 impl Hangar {
+    fn first_steps(&self, view: &NewSession, cx: &App) -> FirstSteps {
+        // As contas lidas são as do servidor ligado; noutra máquina, ou com um motor no lugar da conta, não valem.
+        let here = self.api.as_ref().is_some_and(|api| api.identity_str() == view.link.api.identity_str());
+        let account = here && view.engine.is_empty() && matches!(view.provider, "claude" | "codex")
+            && self.first_login(view.provider) == super::accounts::FirstLogin::SignedOut;
+        FirstSteps { account, folder: view.picker.read(cx).roots_empty() && !view.no_project() }
+    }
+
+    /// "Falta pouco para a primeira conversa": só o que falta, cada item com o botão que resolve.
+    fn render_first_steps(&self, view: &Entity<NewSession>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let steps = self.first_steps(view.read(cx), cx);
+        if steps == FirstSteps::default() { return None; }
+        let provider = view.read(cx).provider;
+        let row = |badge: AnyElement, title: String, hint: String, action: Button| div().flex().flex_wrap().items_center().gap(px(12.)).child(badge)
+            .child(div().flex_1().min_w(px(180.)).flex().flex_col().gap(px(1.))
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).whitespace_normal().child(title))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(hint)))
+            .child(action.small());
+        let badge = |color: Hsla| div().size(px(35.)).flex_shrink_0().rounded(px(9.)).bg(color).flex().items_center().justify_center();
+        let account = steps.account.then(|| {
+            let (color, _) = theme::provider(provider);
+            let (title, name) = if provider == "codex" { ("new_chat_first_account_codex", "codex") } else { ("new_chat_first_account_claude", "claude") };
+            row(badge(color.opacity(0.22)).children(chrome::provider_logo(name, 18., color)).into_any_element(), tr(title), tr("new_chat_first_account_hint"),
+                Button::new("new-chat-first-account").primary().label(tr("setup_account_enter")).on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_settings(super::settings::Page::Accounts, window, cx);
+                    this.first_login_start(provider, window, cx);
+                })))
+        });
+        let folder = steps.folder.then(|| {
+            let (target, here) = (view.clone(), view.read(cx).link.api.is_loopback());
+            let active = self.api.as_ref().is_some_and(|api| api.identity_str() == view.read(cx).link.api.identity_str());
+            row(badge(theme::raised()).child(chrome::small_icon(IconName::Folder, 18., theme::text())).into_any_element(), tr("new_chat_first_folder"),
+                tr("new_chat_first_folder_hint"),
+                Button::new("new-chat-first-folder").outline().label(tr("new_chat_first_folder_pick")).on_click(cx.listener(move |this, _, window, cx| {
+                    // O seletor do sistema só enxerga este computador; no servidor ligado a pasta entra pela página dele, e nos outros
+                    // resta digitar o caminho.
+                    if !here && active { return this.open_settings(super::settings::Page::Advanced, window, cx); }
+                    if !here { return target.update(cx, |view, cx| view.toggle_menu(Menu::Folder, window, cx)); }
+                    let picker = target.read(cx).picker.clone();
+                    picker.update(cx, |picker, cx| picker.add_from_system(window, cx));
+                })))
+        });
+        let refused = view.read(cx).picker.read(cx).refused().map(|why| div().id("new-chat-first-error").role(Role::Alert).text_size(px(12.5))
+            .text_color(theme::danger_text()).whitespace_normal().child(why));
+        Some(div().id("new-chat-first-steps").w_full().flex().flex_col().gap(px(11.)).px(px(16.)).py(px(14.)).rounded(px(13.))
+            .border_1().border_color(theme::border()).bg(theme::boxed())
+            .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(tr("new_chat_first_title")))
+            .children(account).children(folder).children(refused).into_any_element())
+    }
+
     /// O aviso do que segura o Enviar, com os botões que resolvem.
     pub(super) fn render_new_chat_block(&mut self, id: &'static str, view: &Entity<NewSession>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Falha, branch presa e aviso de outra ação vêm antes: o cartão só ocupa o lugar vazio ou o da pasta por escolher.
+        if !self.action_feedback.contains_key(&new_chat_key()) && matches!(view.read(cx).block(cx), None | Some(Block::Folder))
+            && let Some(card) = self.render_first_steps(view, cx) { return Some(card); }
         // A branch presa traz a saída nos botões: o aviso de outra ação não a cobre.
         let block = match (view.read(cx).block(cx), self.action_feedback.get(&new_chat_key()).cloned()) {
             (Some(block @ Block::Branch { .. }), _) => block,
@@ -4302,6 +4360,16 @@ impl Hangar {
     pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
         for view in self.new_session_views() {
             view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
+        }
+    }
+
+    /// Uma pasta que acabou de entrar no servidor ligado: a nova conversa abre nela.
+    pub(super) fn open_new_root(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(server) = self.api.as_ref().map(|api| super::servers::norm(api.identity_str())) else { return };
+        for view in self.new_session_views() {
+            view.update(cx, |view, cx| if super::servers::norm(view.link.api.identity_str()) == server {
+                view.picker.update(cx, |picker, cx| picker.open_added(path.clone(), cx));
+            });
         }
     }
 
