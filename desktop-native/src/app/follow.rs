@@ -302,7 +302,8 @@ impl Hangar {
             self.pin_to_end();
             self.follow.kick = true;
         }
-        self.follow.rising |= top < previous;
+        // Parado em zero, o gesto só pode ser para cima.
+        self.follow.rising |= top < previous || top <= 0.;
         self.redraw(Area::Conversation, cx);
     }
 
@@ -584,6 +585,11 @@ mod tests {
             draw(&[100., 100., 400., 100., 100., 100.]);
             let top = state.logical_scroll_top();
             assert_eq!((top.item_ix, top.offset_in_item), (2, px(offset)));
+            // Um salto pedido antes do desenho vai ao começo da linha, não ao lugar guardado.
+            super::splice_keeping_anchor(&state, &ids(&["x", "y", "g-c2", "a", "b", "c"]), 0..3, &ids(&["g-c1"]), |_| Some(0));
+            state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+            draw(&[500., 100., 100., 100.]);
+            assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
         }
     }
 

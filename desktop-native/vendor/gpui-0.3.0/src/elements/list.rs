@@ -666,6 +666,12 @@ impl ListState {
             state.follow_state.stop_following();
         }
 
+        // An explicit destination is not the reading place that `scroll_to_grown_item` was holding.
+        if let Some(anchor) = state.scroll_anchor.as_mut()
+            && matches!(anchor.pending, Some(PendingScroll::FromEnd(_)))
+        {
+            anchor.pending = None;
+        }
         state.set_scroll_anchor(Some(scroll_top));
     }
 
