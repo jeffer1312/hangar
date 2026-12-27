@@ -1,5 +1,5 @@
 use crate::{
-    Services,
+    ErasedFromAccounts, Services, TakenFromAccount,
     apply::{placement_hash, worktrees_hash},
     bundle::{Blob, Bundle, Error, Fingerprint, Outcome},
     files,
@@ -48,7 +48,13 @@ impl Services for UnusedServices {
     fn fingerprint(_: &Context, _: &str, _: &str) -> Result<Option<Fingerprint>, Error> {
         panic!("impresso inesperado")
     }
-    async fn edit_codex(&self, _: &Context, _: &Path, _: &Value) -> Result<Vec<String>, Error> {
+    fn erase_from_accounts(&self, _: &Context, _: &str, _: &[(Vec<String>, Value)], _: &BTreeSet<String>) -> ErasedFromAccounts {
+        panic!("serviço de contas inesperado")
+    }
+    fn give_back_to_accounts(&self, _: &Context, _: &str, _: &[TakenFromAccount]) {
+        panic!("serviço de contas inesperado")
+    }
+    async fn edit_codex(&self, _: &Context, _: &Path, _: &Value, _: bool) -> Result<Vec<String>, Error> {
         panic!("serviço Codex inesperado")
     }
 }
@@ -218,6 +224,57 @@ fn unchanged_bytes_still_tighten_private_permissions() {
     assert!(changed);
     assert_eq!(files::mode(&path).unwrap(), 0o600);
     assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+}
+
+#[test]
+fn a_folder_that_cannot_be_given_back_stays_whole_on_both_sides() {
+    let home = tempfile::tempdir().unwrap();
+    let (at, from) = (home.path().join("skill"), home.path().join("antes"));
+    let backups = home.path().join("backups");
+    for (path, text) in [(at.join("SKILL.md"), "do lote"), (at.join(".git/HEAD"), "ref: main"), (from.join("SKILL.md"), "de antes")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    // O lugar no backup já está ocupado: o segundo movimento falha, com o repositório já fora da pasta.
+    let taken = files::backup_path(&at, &roots(home.path()), &backups).unwrap();
+    std::fs::create_dir_all(taken.join("ocupado")).unwrap();
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    assert!(files::put_back(&at, &from, &roots(home.path()), &backups).is_err());
+    assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("do lote".to_owned(), "ref: main".to_owned()));
+    assert_eq!((read(from.join("SKILL.md")), from.join(".git").exists()), ("de antes".to_owned(), false));
+    std::fs::remove_dir_all(&taken).unwrap();
+    // O que ia voltar some depois de o do lote sair: o do lote volta para o lugar.
+    let gone = from.clone();
+    let vanish = move || std::fs::remove_file(gone.join("SKILL.md")).and_then(|()| std::fs::remove_dir(gone)).unwrap();
+    std::fs::remove_dir_all(at.join(".git")).unwrap();
+    assert!(files::with_publication_race(&at, vanish, || files::put_back(&at, &from, &roots(home.path()), &backups)).is_err());
+    assert_eq!(read(at.join("SKILL.md")), "do lote");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_returns_from_another_disk_is_copied_whole_before_the_current_one_leaves() {
+    let home = tempfile::tempdir().unwrap();
+    let disk = home.path().join("disco");
+    let (at, from, backups) = (home.path().join("skills/x"), disk.join("x"), home.path().join("backups"));
+    for (path, text) in [(at.join("SKILL.md"), "do lote"), (at.join(".git/HEAD"), "ref: main"), (from.join("SKILL.md"), "de antes")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    let back = || files::with_other_disk(&disk, || files::put_back(&at, &from, &roots(home.path()), &backups));
+    // Um soquete não se copia: a cópia para no meio.
+    let stuck = from.join("z");
+    drop(std::os::unix::net::UnixListener::bind(&stuck).unwrap());
+    assert!(back().is_err());
+    assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("do lote".to_owned(), "ref: main".to_owned()));
+    assert!(!backups.exists(), "o que está no lugar nem saiu");
+    std::fs::remove_file(&stuck).unwrap();
+    back().unwrap();
+    assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("de antes".to_owned(), "ref: main".to_owned()));
+    assert_eq!(read(from.join(".git/HEAD")), "ref: main", "o repositório passa pelo backup, onde a retomada o acha");
+    let left: Vec<_> = std::fs::read_dir(at.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, ["x"], "nada sobra ao lado");
 }
 
 #[test]

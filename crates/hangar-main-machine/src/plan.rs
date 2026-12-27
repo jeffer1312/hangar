@@ -98,7 +98,10 @@ fn known(side: Option<&Side>) -> Result<Option<&str>, ()> {
 /// Acerta o estado com quem é a principal agora, antes de `plan`. `trail` são as marcas dela, da mais velha à de agora.
 /// Quem diz se é a mesma é o `store`: o nome dela pode mudar.
 pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], view: &MainView) {
-    let existing = || view.released.iter().map(|(entry, release)| (entry.clone(), release.number)).collect();
+    let existing = |all: bool| {
+        let released = view.released.iter().filter(|(_, release)| all || release.batch.is_none());
+        released.map(|(entry, release)| (entry.clone(), release.number)).collect()
+    };
     state.main = main.to_owned();
     if state.main_store != store {
         // Onde a nova principal já tem o valor acertado, a base fica: sem ela, uma edição ainda não enviada perderia.
@@ -118,14 +121,18 @@ pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], view
         state.rewound.clear();
         state.first.clear();
         state.blocked.clear();
-        state.applied = existing();
+        state.end_batches();
+        // A pessoa decidiu o lote por todas, também por quem chega depois.
+        state.applied = existing(false);
+        let batches = view.released.iter().filter(|(_, release)| release.batch.is_some());
+        state.offered = batches.map(|(entry, release)| (entry.clone(), release.number)).collect();
         state.synced_at = 0;
         state.main_store = store.to_owned();
     } else if !state.main_mark.is_empty() && !trail.contains(&state.main_mark) {
         // Voltou de um backup, ou andou mais que a trilha: o que ela tem pode ser velho.
         state.rewound.extend(AUTOMATIC.map(str::to_owned));
         state.blocked.clear();
-        state.applied = existing();
+        state.applied = existing(true);
     }
     state.main_mark = trail.last().cloned().unwrap_or_default();
     suspect_entries(state, view);
@@ -152,6 +159,11 @@ fn suspect_entries(state: &mut State, view: &MainView) {
             .collect();
         state.rewound.extend(entries);
     }
+}
+
+/// A versão daqui é uma das que a pessoa mandou apagar, ou era a mesma da principal, gravada aqui de outro jeito.
+fn seen_by_the_person(release: &Release, here: Option<&str>, base: Option<&Agreed>) -> bool {
+    here.is_none_or(|here| release.seen.contains(here) || base.is_some_and(|agreed| agreed.here == here && release.seen.contains(&agreed.main)))
 }
 
 pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
@@ -184,10 +196,20 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
         };
         if let Some(release) = release.filter(|release| release.hash.as_deref() == there) {
             let kept = state.ignored.get(entry).is_some_and(|pair| pair.0.as_deref() == here);
-            if here == there || kept || (release.missing && here.is_some()) {
+            let copy = release.missing || release.hash.is_some() && state.offered.get(entry) == Some(&release.number);
+            let spared = release.batch.is_some() && release.hash.is_none() && !seen_by_the_person(release, here, state.base.get(entry));
+            if here == there || kept || copy && here.is_some() || spared {
                 plan.seen.push((entry.to_owned(), release.number));
                 // Fora da ordem de apagar, o retido não se compara.
                 if retained && here.is_some() {
+                    continue;
+                }
+                // Sem isto, o que só esta máquina tem de outro jeito iria sozinho à principal.
+                if spared && is_automatic(entry) && !state.base.contains_key(entry) {
+                    plan.held.push(entry.to_owned());
+                    if !state.ignored.get(entry).is_some_and(|(a, b)| a.as_deref() == here && b.as_deref() == there) {
+                        plan.differ(entry, Kind::OnlyHere, here, there);
+                    }
                     continue;
                 }
             } else {
@@ -229,7 +251,7 @@ impl Plan {
         let base = state.base.get(entry);
         if here == there {
             match here {
-                Some(hash) if automatic => self.settled.push((entry.to_owned(), hash.to_owned())),
+                Some(hash) => self.settled.push((entry.to_owned(), hash.to_owned())),
                 None if base.is_some() || state.rewound.contains(entry) => self.forgotten.push(entry.to_owned()),
                 _ => {}
             }
@@ -245,7 +267,9 @@ impl Plan {
                 return;
             }
             let kind = match (here, there) {
+                (Some(_), None) if base.is_some() => Kind::GoneMain,
                 (Some(_), None) => Kind::OnlyHere,
+                (None, _) if base.is_some() => Kind::GoneHere,
                 (None, _) => Kind::OnlyMain,
                 _ => Kind::Changed,
             };
@@ -777,6 +801,99 @@ mod tests {
         let mut late = Machine::with(&[(SKILL, "dela")]);
         assert_eq!(kinds(&late.round(&mut main)), [(SKILL, Kind::OnlyHere)]);
         assert_eq!(late.get(SKILL), Some("dela"));
+    }
+
+    impl Machine {
+        /// Uma ordem de lote: sem `hash`, apagar o que a pessoa viu em `seen`.
+        fn order(&mut self, entry: &str, hash: Option<&str>, seen: &[&str]) {
+            self.state.release(entry, hash.map(str::to_owned), false);
+            let release = self.state.released.get_mut(entry).unwrap();
+            release.batch = Some("lote".into());
+            release.seen = seen.iter().map(|hash| (*hash).to_owned()).collect();
+        }
+    }
+
+    #[test]
+    fn a_batch_erases_only_the_version_the_person_saw_also_in_who_arrives_later() {
+        for (entry, item) in [(SKILL, "claude_skills"), ("engines/x", "engines")] {
+            for known in [false, true] {
+                let mut main = Machine::main("a", &[]);
+                let (mut same, mut other) = (Machine::default(), Machine::default());
+                if known {
+                    same.round(&mut main);
+                    other.round(&mut main);
+                }
+                same.set(entry, "vista");
+                other.set(entry, "outra");
+                same.state.held.insert(entry.into());
+                other.state.held.insert(entry.into());
+                main.order(entry, None, &["vista"]);
+                assert_eq!(same.round(&mut main).releases.len(), 1, "{item}, já seguia: {known}");
+                assert_eq!(same.get(entry), None);
+                for _ in 0..2 {
+                    let plan = other.round(&mut main);
+                    assert!(plan.releases.is_empty() && plan.send.is_empty(), "{item}, já seguia: {known}");
+                    assert_eq!(kinds(&plan), [(entry, Kind::OnlyHere)]);
+                    assert_eq!(other.get(entry), Some("outra"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_setting_created_after_the_batch_erased_another_version_is_not_sent_by_itself() {
+        let mut main = Machine::main("a", &[]);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        main.order("engines/x", None, &["vista"]);
+        b.set("engines/x", "nova");
+        for _ in 0..2 {
+            assert_eq!(kinds(&b.round(&mut main)), [("engines/x", Kind::OnlyHere)]);
+        }
+        assert_eq!(main.get("engines/x"), None);
+    }
+
+    #[test]
+    fn the_first_contact_takes_what_a_batch_released_and_is_missing_here() {
+        let mut main = Machine::main("a", &[(SKILL, "1"), ("claude_skills/y", "1")]);
+        main.order(SKILL, Some("1"), &[]);
+        main.state.release("claude_skills/y", Some("1".into()), false);
+        let (mut without, mut with) = (Machine::default(), Machine::with(&[(SKILL, "dela")]));
+        assert_eq!(kinds(&without.round(&mut main)), [("claude_skills/y", Kind::OnlyMain)], "sem lote, só espera o toque");
+        assert_eq!(without.get(SKILL), Some("1"));
+        for _ in 0..2 {
+            let plan = with.round(&mut main);
+            assert!(plan.releases.is_empty());
+            assert_eq!(kinds(&plan)[0], (SKILL, Kind::Changed));
+            assert_eq!(with.get(SKILL), Some("dela"));
+        }
+        main.order(SKILL, Some("1"), &[]);
+        with.round(&mut main);
+        assert_eq!(with.get(SKILL), Some("1"), "a ordem dada depois do primeiro contato troca");
+    }
+
+    #[test]
+    fn what_was_once_equal_and_waits_the_touch_tells_erased_from_never_seen() {
+        let mut main = Machine::main("a", &[(SKILL, "1"), ("claude_skills/y", "1")]);
+        let mut b = Machine::with(&[(SKILL, "1"), ("claude_skills/y", "1"), ("claude_skills/z", "1")]);
+        main.set("claude_skills/w", "1");
+        b.round(&mut main);
+        b.drop(SKILL);
+        main.drop("claude_skills/y");
+        let expected = [("claude_skills/w", Kind::OnlyMain), (SKILL, Kind::GoneHere), ("claude_skills/y", Kind::GoneMain), ("claude_skills/z", Kind::OnlyHere)];
+        assert_eq!(kinds(&b.round(&mut main)), expected);
+    }
+
+    #[test]
+    fn what_could_not_be_undone_waits_for_the_person() {
+        let mut main = Machine::main("a", &[(RULE, "1")]);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        b.set(RULE, "da pessoa");
+        b.state.doubt(RULE);
+        main.set(RULE, "de antes");
+        assert_eq!(kinds(&b.round(&mut main)), [(RULE, Kind::Changed)]);
+        assert_eq!(b.get(RULE), Some("da pessoa"));
     }
 
     #[test]

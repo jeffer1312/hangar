@@ -41,6 +41,12 @@ pub struct Bundle {
     pub removed: BTreeMap<String, BTreeSet<String>>,
     /// `item` ou `item/chave` que existe e não deu para ler; fica nesta máquina.
     pub unread: BTreeSet<String>,
+    /// Desfazer: tira também o que ninguém pode mandar apagar, e troca em vez de juntar. Nunca vem num pacote.
+    pub restoring: bool,
+    /// Desfazer: o plugin ou a loja já existia antes, e só sai dos ajustes.
+    pub installed: bool,
+    /// Desfazer: as contas que já tinham o valor antes ficam com ele.
+    pub spared: BTreeSet<String>,
 }
 
 /// O hash esperado de cada `item/chave` no destino; `None` = não existe lá.

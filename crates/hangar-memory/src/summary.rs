@@ -74,7 +74,15 @@ struct Event {
     id: String,
     #[serde(skip)]
     source: String,
+    /// Horário na conversa, para medir a atividade da revisão durável.
+    #[serde(skip)]
+    ts: Option<f64>,
 }
+
+/// Começo de um lote ainda não resumido, para a próxima leitura continuar dele. Só vive na memória do
+/// processo: tem o texto da conversa.
+#[derive(Clone, Default)]
+pub struct Kept(Vec<Event>);
 
 #[derive(Deserialize, Serialize)]
 struct Evidence {
@@ -223,9 +231,6 @@ pub struct Capture {
     events: Vec<Event>,
     bytes: usize,
     more: bool,
-    /// Horário do primeiro e do último evento do lote, para medir a atividade da revisão durável.
-    first_ts: Option<f64>,
-    last_ts: Option<f64>,
 }
 impl Capture {
     /// A chave lógica sobrevive a renomeações e transferências. Um fork recebe chave própria.
@@ -261,8 +266,6 @@ impl Capture {
             events: Vec::new(),
             bytes: 0,
             more: false,
-            first_ts: None,
-            last_ts: None,
         };
         if let Some((note, last)) = Self::read_current(store, &capture.id)? {
             capture.cursor = Some(last.into());
@@ -310,6 +313,38 @@ impl Capture {
         self.cursor.is_some()
     }
 
+    /// Impressão da chave lógica da sessão.
+    pub fn key(&self) -> &str {
+        &self.key_hash
+    }
+
+    /// A última posição resumida, enquanto ainda é procurada.
+    pub fn cursor(&self) -> Option<&str> {
+        self.cursor.as_ref().map(|cursor| cursor.original.as_str())
+    }
+
+    /// Eventos no lote.
+    pub fn count(&self) -> usize {
+        self.events.len()
+    }
+
+    /// A posição que o lote deixa resumida quando é gravado.
+    pub fn last(&self) -> Option<&str> {
+        self.events.last().map(|event| event.id.as_str())
+    }
+
+    /// Os `count` primeiros eventos do lote.
+    pub fn keep(&self, count: usize) -> Kept {
+        Kept(self.events.iter().take(count).cloned().collect())
+    }
+
+    /// Continua um lote cuja leitura parou depois da posição já resumida.
+    pub fn restore(&mut self, kept: Kept) {
+        self.cursor = None;
+        self.bytes = kept.0.iter().map(|event| event.text.len()).sum();
+        self.events = kept.0;
+    }
+
     /// Mantém apenas o próximo lote em memória, mesmo ao reler um transcript longo.
     pub fn observe(&mut self, id: &str, role: Role, text: &str) {
         let source = id;
@@ -348,6 +383,7 @@ impl Capture {
                 text: part.to_owned(),
                 id: event_id,
                 source: format!("{source}#{start}"),
+                ts: None,
             });
         }
     }
@@ -356,11 +392,8 @@ impl Capture {
     pub fn observe_at(&mut self, id: &str, role: Role, text: &str, ts: f64) {
         let before = self.events.len();
         self.observe(id, role, text);
-        if self.events.len() > before && ts.is_finite() {
-            if self.first_ts.is_none() {
-                self.first_ts = Some(ts);
-            }
-            self.last_ts = Some(ts);
+        for event in &mut self.events[before..] {
+            event.ts = Some(ts).filter(|ts| ts.is_finite());
         }
     }
 

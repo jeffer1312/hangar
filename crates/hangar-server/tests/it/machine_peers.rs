@@ -328,8 +328,7 @@ async fn owner_routes_keep_failed_attempts_and_block_correct_token() {
 
 async fn child_identity(home: &std::path::Path, inherited: Option<&str>) -> Value {
     use std::process::{Command,Stdio};
-    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address=listener.local_addr().unwrap();drop(listener);
+    let address=crate::connect_port::free_port();
     let mut command=Command::new(env!("CARGO_BIN_EXE_hangar-server"));
     command.env_clear().env("HOME",home).env("USERPROFILE",home).env("PATH",home)
         .env("HANGAR_SERVER_ID","before").env("HANGAR_SERVER_LISTEN",address.to_string())

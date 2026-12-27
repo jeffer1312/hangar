@@ -206,7 +206,7 @@ export default function Layout() {
 
   // A máquina principal vem antes das novidades e das perguntas. Máquina que entra depois recebe a escolha, ou abre a pergunta.
   const ownMachines = ownUpdatableServers(servers).map((s) => s.id).join('|');
-  const choosingMain = useMainMachine((s) => s.asking);
+  const choosingMain = useMainMachine((s) => s.asking || s.deciding !== null);
   const mainChecked = useMainMachine((s) => s.checked);
   const mainMachine = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {

@@ -1,6 +1,6 @@
 //! O que só anda com o toque: o pedido da pessoa vira uma ordem à principal, que grava a entrada como ela escolheu e a
 //! libera; cada máquina aplica a liberação uma vez.
-use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::Duration};
 
 use hangar_main_machine::{Conflict, Difference, Entry, Pair, Reason, Release, ReleaseAction, Role, Side, load_state, update_state};
 use reqwest::Method;
@@ -8,15 +8,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Standing, blocking,
+    Live, Standing, blocking,
     cycle::{self, CHANGED, FAILED, FRAGILE, MISSING, OFFLINE, Remote, SOON, Stop},
     lock, now_ms,
     routes::{COPY_ORDER, HEAVY, NOT_MAIN, OLDER},
     snapshot, unavailable,
+    undo::{self, UNDONE},
 };
 use crate::{
     config_sync::{
-        apply_http::{BUSY, apply_entries},
+        apply_http::{BUSY, apply_entries_at, stamp},
         bundle::{Bundle, Expected, Outcome, reason},
         entries::{self, Compared, can_delete},
         http::full_context,
@@ -31,7 +32,7 @@ const UNSUPPORTED: &str = "config_sync_entry_unsupported";
 const NO_DIFFERENCE: &str = "main_machine_no_difference";
 pub(super) const JOB_UNKNOWN: &str = "main_machine_job_unknown";
 /// Uma instalação de plugin em andamento leva minutos, e a ordem espera a vez dela.
-const PATIENCE: Duration = Duration::from_secs(10 * 60);
+pub(super) const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// Quanto o hook espera os scripts do mesmo toque; sem eles, a principal o recusa se o script de lá for outro.
 const ARRIVAL: Duration = Duration::from_secs(60);
 /// Quanto a principal segura a pergunta sobre uma ordem em andamento; menos que o prazo de quem pergunta.
@@ -60,6 +61,22 @@ pub(super) struct Wanted {
     pub missing: bool,
 }
 
+/// A versão de um lado que a tela mostrava quando a pessoa decidiu; `Some(None)`: ele não tinha a entrada. `None`: não disse.
+type Shown = Option<Option<String>>;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Seen {
+    pub here: Shown,
+    pub main: Shown,
+}
+
+/// A confirmação de que um pedido saiu e, ao apagar, as versões que a pessoa viu.
+#[derive(Clone, Debug)]
+pub(super) struct Origin {
+    pub batch: String,
+    pub seen: BTreeSet<String>,
+}
+
 /// O que a principal fez com a ordem: o número da liberação e os hashes do que gravou e do que recebeu.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct Receipt {
@@ -72,9 +89,9 @@ pub(super) struct Receipt {
 
 #[derive(Clone, Debug)]
 pub(super) struct Failure {
-    code: String,
+    pub code: String,
     /// O motivo que o programa deu, já sem credencial.
-    detail: Option<String>,
+    pub detail: Option<String>,
 }
 
 impl From<&str> for Failure {
@@ -92,7 +109,7 @@ impl From<Stop> for Failure {
     }
 }
 
-fn local(error: io::Error) -> Failure {
+pub(super) fn local(error: io::Error) -> Failure {
     cycle::local(error).into()
 }
 
@@ -135,9 +152,20 @@ fn turn(st: &AppState, entry: &str, id: &str, phase: Phase) {
     st.main_machine.touch();
 }
 
-/// O andamento como as telas o mostram.
-pub(super) fn rows(st: &AppState) -> Vec<Value> {
-    let taps = lock(&st.main_machine.taps);
+/// O andamento como as telas o mostram. `pending`: as liberações que ainda não chegaram à vez delas.
+pub(super) fn rows(st: &AppState, pending: &[(Entry, ReleaseAction, u64)]) -> Vec<Value> {
+    let mut taps = lock(&st.main_machine.taps).clone();
+    for (entry, action, number) in pending {
+        // O toque daqui responde pelo id dele, também quando falhou; o fim de uma ordem anterior dá lugar à nova.
+        let kept = taps.get(entry).is_some_and(|tap| match tap.phase {
+            Phase::Sending | Phase::Released(_) => true,
+            Phase::Failed(_) => !tap.id.starts_with(ELSEWHERE),
+            Phase::Done(_) => false,
+        });
+        if !kept {
+            taps.insert(entry.clone(), elsewhere(*action, *number));
+        }
+    }
     let rows = taps.iter().map(|(entry, tap)| {
         let mut row = progress(&tap.phase);
         row["id"] = json!(tap.id);
@@ -175,7 +203,7 @@ pub(super) fn readable(entry: &str) -> Option<&str> {
 }
 
 /// A entrada pode ser o script de um hook ou de um MCP: vai antes de tudo, ou eles seriam recusados por um que ainda está a caminho.
-fn brings(entry: &str) -> bool {
+pub(super) fn brings(entry: &str) -> bool {
     match entry.split_once('/') {
         Some(("claude_skills" | "claude_agents", _)) => true,
         Some(("claude_hooks" | "claude_mcp", key)) => key.starts_with("ref:") || key.starts_with("hooks/"),
@@ -212,25 +240,47 @@ async fn arrived(st: &Arc<AppState>, id: &str) {
     let _ = tokio::time::timeout(ARRIVAL, applied).await;
 }
 
+/// Depois de desfazer, os toques nestas entradas já não dizem nada, e o que faltava aplicar não vem mais. Só a ordem que
+/// ainda está indo à principal espera a resposta dela.
+pub(super) fn forget(st: &AppState, entries: &[Entry]) {
+    lock(&st.main_machine.taps).retain(|entry, tap| matches!(tap.phase, Phase::Sending) || !entries.contains(entry));
+    lock(&st.main_machine.live).pending.retain(|(entry, ..)| !entries.contains(entry));
+}
+
 /// Começa os toques e devolve o id deles na hora; o andamento sai no estado.
-pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, Wanted>) -> String {
+pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, (Wanted, Seen)>, batch: Option<String>) -> String {
     let id = hangar_core::ids::random_hex(8);
-    for (entry, Wanted { keep, .. }) in &wanted {
+    for (entry, (Wanted { keep, .. }, _)) in &wanted {
         begin(st, entry, id.clone(), *keep, Phase::Sending);
     }
     let (st, answer) = (st.clone(), id.clone());
     tokio::spawn(async move {
         // Em ordem de nome: a chave de API chega antes do serviço que aponta para ela.
-        let mut wanted: Vec<(Entry, Wanted)> = wanted.into_iter().collect();
+        let mut wanted: Vec<(Entry, (Wanted, Seen))> = wanted.into_iter().collect();
         wanted.sort_by_key(|(entry, _)| !brings(entry));
-        for (entry, wanted) in wanted {
+        // A chave do mesmo pedido pode trocar o segredo do serviço antes da vez dele: a versão vista é a de antes dela.
+        let mut early = BTreeMap::new();
+        for (entry, (_, seen)) in &mut wanted {
+            if entry.starts_with("hangar_prefs/service:") {
+                let Seen { here, main } = std::mem::take(seen);
+                let same = unchanged(&st, entry, here).await;
+                early.insert(entry.clone(), same.and_then(|()| main_unchanged(&st, &standing, entry, &main)));
+            }
+        }
+        for (entry, (wanted, seen)) in wanted {
             if wanted.keep == Keep::Here && leans(&entry) {
                 arrived(&st, &id).await;
             }
-            let taken = if standing.role == Role::Main {
-                own(&st, &entry, wanted).await.map(Phase::Done)
+            let same = match early.remove(&entry) {
+                Some(checked) => checked,
+                None => unchanged(&st, &entry, seen.here.clone()).await,
+            };
+            let taken = if let Err(failure) = same {
+                Err(failure)
+            } else if standing.role == Role::Main {
+                own(&st, &entry, wanted, batch.clone()).await.map(Phase::Done)
             } else {
-                ask(&st, &standing, &id, &entry, wanted).await
+                ask(&st, &standing, &id, &entry, wanted, seen, batch.clone()).await
             };
             turn(&st, &entry, &id, taken.unwrap_or_else(Phase::Failed));
         }
@@ -240,8 +290,36 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
     answer
 }
 
+/// Ninguém decidiu sobre outra versão além da que a tela mostrou.
+async fn unchanged(st: &Arc<AppState>, entry: &str, shown: Shown) -> Result<(), Failure> {
+    let Some(shown) = shown else { return Ok(()) };
+    let name = entry.to_owned();
+    let now = blocking(st, move |st| {
+        let now = snapshot::fresh(st);
+        Ok(match now.sides.get(&name) {
+            Some(Side::Present(hash)) => Ok(Some(version(&name, hash, &now.plain))),
+            Some(Side::Retained) => Ok(None),
+            None if !now.unread.contains_key(name.split('/').next().unwrap_or("")) => Ok(None),
+            Some(Side::Unread) | None => Err(Failure::from("config_sync_unreadable")),
+        })
+    });
+    if now.await.map_err(local)?? == shown { Ok(()) } else { Err(CHANGED.into()) }
+}
+
+/// O mesmo, do que a última comparação viu na principal. A diferença que já acabou fica com quem faz a ordem.
+fn main_unchanged(st: &AppState, standing: &Standing, entry: &str, shown: &Shown) -> Result<(), Failure> {
+    let live = cycle::shown(st, &standing.choice.main);
+    let found = live.differences.iter().find(|found| found.entry == entry);
+    if found.is_none_or(|found| is_shown(entry, found.main.as_ref(), &live.main_plain, shown)) { Ok(()) } else { Err(CHANGED.into()) }
+}
+
+/// `hash` é da versão que a tela mostrou, ou o pedido não disse qual era.
+fn is_shown(entry: &str, hash: Option<&String>, plain: &BTreeMap<Entry, String>, shown: &Shown) -> bool {
+    shown.as_ref().is_none_or(|shown| hash.map(|hash| version(entry, hash, plain)) == *shown)
+}
+
 /// O toque dado na própria principal: a versão que vale é a dela.
-async fn own(st: &Arc<AppState>, entry: &str, Wanted { keep, missing }: Wanted) -> Result<Receipt, Failure> {
+async fn own(st: &Arc<AppState>, entry: &str, Wanted { keep, missing }: Wanted, batch: Option<String>) -> Result<Receipt, Failure> {
     let name = entry.to_owned();
     let now = blocking(st, move |st| Ok(snapshot::fresh(st).sides.get(&name).cloned())).await.map_err(local)?;
     let expected = match now {
@@ -250,7 +328,8 @@ async fn own(st: &Arc<AppState>, entry: &str, Wanted { keep, missing }: Wanted) 
         Some(Side::Retained | Side::Unread) => return Err("config_sync_unreadable".into()),
     };
     let keep = if keep == Keep::Delete { keep } else { Keep::Main };
-    order(st, entry, Wanted { keep, missing }, expected, None).await
+    let origin = batch.map(|batch| Origin { batch, seen: expected.iter().cloned().collect() });
+    order(st, entry, Wanted { keep, missing }, expected, None, origin).await
 }
 
 /// Nesta máquina, a principal: grava a entrada como foi pedida, se ela ainda for `expected`, e a libera para todas.
@@ -260,17 +339,37 @@ pub(super) async fn order(
     Wanted { keep, missing }: Wanted,
     expected: Option<String>,
     bundle: Option<Bundle>,
+    origin: Option<Origin>,
 ) -> Result<Receipt, Failure> {
     let _turn = st.main_machine.ordering.lock().await;
+    let batch = origin.as_ref().map(|origin| origin.batch.as_str());
+    if let Some(batch) = batch {
+        // Também quando nada muda aqui: é pelo lote da principal que se desfaz o das outras.
+        let (batch, name) = (batch.to_owned(), [entry.to_owned()]);
+        let open = blocking(st, move |st| {
+            let state = load_state(&st.accounts.env.home)?;
+            undo::noted(st, &state, &state.store_id, &batch, &name)
+        });
+        if !open.await.map_err(local)? {
+            return Err(UNDONE.into());
+        }
+    }
+    // Quem segue não pode ver a entrada já gravada e ainda sem a liberação: contaria como acerto de antes do lote. A
+    // instalação de plugin leva minutos, e ele só aparece no fim dela.
+    let _quiet = match batch {
+        Some(_) if !entry.starts_with("claude_plugins/") => Some(st.main_machine.settling.lock().await),
+        _ => None,
+    };
+    let shown = expected.clone();
     let (stored, received) = match (keep, bundle) {
-        (Keep::Here, Some(bundle)) => put(st, entry, bundle, expected).await?.hashes,
+        (Keep::Here, Some(bundle)) => put(st, entry, bundle, expected, batch).await?.hashes,
         (Keep::Here, None) => return Err(FAILED.into()),
         (Keep::Main, _) if expected.is_none() => return Err(CHANGED.into()),
         (Keep::Main, _) => (expected.clone(), expected),
         (Keep::Delete, _) if !can_delete(entry) => return Err(UNSUPPORTED.into()),
         (Keep::Delete, _) => {
             if expected.is_some() {
-                put(st, entry, erasing(entry), expected).await?;
+                put(st, entry, erasing(entry), expected, batch).await?;
             }
             (None, None)
         }
@@ -293,9 +392,17 @@ pub(super) async fn order(
             return Ok(Err(CHANGED));
         }
         let release = |state: &mut hangar_main_machine::State| {
+            // Duas ordens do mesmo lote para apagar a mesma entrada: vale o que a pessoa viu nas duas.
+            let before = state.released.remove(&name).filter(|before| origin.as_ref().is_some_and(|origin| before.batch.as_ref() == Some(&origin.batch)));
             let number = state.release(&name, full, missing);
             if let Some(release) = state.released.get_mut(&name) {
                 release.from = from;
+                if let Some(Origin { batch, seen }) = origin {
+                    release.batch = Some(batch);
+                    if release.hash.is_none() {
+                        release.seen = seen.into_iter().chain(shown).chain(before.into_iter().flat_map(|before| before.seen)).collect();
+                    }
+                }
             }
             number
         };
@@ -306,7 +413,7 @@ pub(super) async fn order(
     Ok(Receipt { number, stored, received })
 }
 
-fn erasing(entry: &str) -> Bundle {
+pub(super) fn erasing(entry: &str) -> Bundle {
     let mut bundle = Bundle::default();
     bundle.remove(entry);
     bundle
@@ -320,10 +427,22 @@ struct Written {
     backup: Option<String>,
 }
 
-/// Grava uma entrada nesta máquina, com backup.
-async fn put(st: &Arc<AppState>, entry: &str, bundle: Bundle, expected: Option<String>) -> Result<Written, Failure> {
+/// Grava uma entrada nesta máquina, com backup. Num lote, o que havia antes fica no diário dele.
+async fn put(st: &Arc<AppState>, entry: &str, bundle: Bundle, expected: Option<String>, batch: Option<&str>) -> Result<Written, Failure> {
+    let stamp = stamp();
+    let Some(batch) = batch else { return write(st, entry, bundle, expected, &stamp).await };
+    let (held, bundle) = undo::hold(st, batch, entry, bundle, expected.clone(), &stamp).await?;
+    let written = write(st, entry, bundle, expected, &stamp).await;
+    match &written {
+        Ok(written) => undo::left(st, held, entry, written.hashes.0.clone()).await?,
+        Err(failure) => undo::dropped(st, held, entry, &failure.code).await,
+    }
+    written
+}
+
+async fn write(st: &Arc<AppState>, entry: &str, bundle: Bundle, expected: Option<String>, stamp: &str) -> Result<Written, Failure> {
     let asked: Expected = [(entry.to_owned(), expected)].into();
-    let applied = apply_entries(st.clone(), bundle, asked, PATIENCE).await;
+    let applied = apply_entries_at(st.clone(), bundle, asked, PATIENCE, stamp).await;
     // Também na falha: parte pode ter sido gravada antes dela.
     st.main_machine.remeasure();
     let (mut outcomes, backup) = applied.map_err(|error| Failure::from(error.code))?;
@@ -345,13 +464,28 @@ pub(super) struct Order {
     pub keep: Keep,
     #[serde(default)]
     pub expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub seen: BTreeSet<String>,
 }
 
 /// Numa que segue: manda a ordem à principal e espera ela terminar.
-async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wanted: Wanted) -> Result<Phase, Failure> {
+async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wanted: Wanted, seen: Seen, batch: Option<String>) -> Result<Phase, Failure> {
     let Wanted { keep, missing } = wanted;
     let main = &standing.choice.main;
-    let shown = cycle::shown(st, main).differences.into_iter().find(|found| found.entry == entry).ok_or(NO_DIFFERENCE)?;
+    let live = cycle::shown(st, main);
+    let shown = live.differences.into_iter().find(|found| found.entry == entry).ok_or(NO_DIFFERENCE)?;
+    // A ordem leva o que a pessoa viu, e não o que uma comparação de depois dela encontrou.
+    if !is_shown(entry, shown.main.as_ref(), &live.main_plain, &seen.main)
+        || keep == Keep::Delete && !is_shown(entry, shown.here.as_ref(), &live.plain, &seen.here)
+    {
+        return Err(CHANGED.into());
+    }
+    // Ela gravaria sem guardar o que havia antes.
+    if batch.is_some() && !live.undoes {
+        return Err(cycle::OUTDATED.into());
+    }
     match keep {
         // O outro lado ganhou uma versão própria depois da leitura da tela.
         _ if missing && shown.here.is_some() && shown.main.is_some() => return Err(CHANGED.into()),
@@ -360,6 +494,11 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wan
         Keep::Delete if !can_delete(entry) => return Err(UNSUPPORTED.into()),
         _ => {}
     }
+    let seen = if keep == Keep::Delete && batch.is_some() {
+        shown.here.iter().chain(live.plain.get(entry)).chain(&shown.main).cloned().collect()
+    } else {
+        BTreeSet::new()
+    };
     let order = Order {
         machine: standing.id.clone(),
         version: st.main_machine.version.clone(),
@@ -367,13 +506,21 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wan
         entry: entry.to_owned(),
         keep,
         expected: shown.main,
+        batch: batch.clone(),
+        seen,
     };
     let body = blocking(st, move |st| {
         // O toque de agora vale mais que o "Deixar como está" de antes.
-        let store = update_state(&st.accounts.env.home, |state| {
+        let store = update_state(&st.accounts.env.home, |state| -> io::Result<Option<String>> {
+            if let Some(batch) = &order.batch
+                && !undo::noted(st, state, &state.main_store, batch, std::slice::from_ref(&order.entry))?
+            {
+                return Ok(None);
+            }
             state.ignored.remove(&order.entry);
-            state.main_store.clone()
-        })?;
+            Ok(Some(state.main_store.clone()))
+        })??;
+        let Some(store) = store else { return Ok(Err(UNDONE.into())) };
         let mut body = serde_json::to_vec(&order)?;
         body.push(b'\n');
         if order.keep == Keep::Here {
@@ -399,7 +546,8 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wan
     let recorded = blocking(st, move |st| {
         update_state(&st.accounts.env.home, |state| {
             // A escolha pode ter mudado durante a ordem: o acerto e o número são da principal que a cumpriu.
-            if state.main_store == store {
+            // O lote desfeito enquanto isso já devolveu o acerto de antes.
+            if state.main_store == store && !batch.is_some_and(|batch| state.closed(&batch)) {
                 state.settle(&name, (done.received, done.stored));
                 state.applied.insert(name, done.number);
             }
@@ -442,7 +590,8 @@ async fn follow_order(st: &Arc<AppState>, standing: &Standing, id: &str, entry: 
 
 /// Na principal: aceita a ordem e a cumpre depois de responder. Instalar um plugin leva minutos.
 pub(super) fn accept(st: &Arc<AppState>, order: Order, missing: bool, bundle: Option<Bundle>) {
-    let Order { version, id, entry, keep, expected, .. } = order;
+    let Order { version, id, entry, keep, expected, batch, seen, .. } = order;
+    let origin = batch.map(|batch| Origin { batch, seen });
     // O pedido repetido pela rede é o mesmo.
     if lock(&st.main_machine.taps).get(&entry).is_some_and(|tap| tap.id == id) {
         return;
@@ -451,7 +600,7 @@ pub(super) fn accept(st: &Arc<AppState>, order: Order, missing: bool, bundle: Op
     let st = st.clone();
     tokio::spawn(async move {
         let cut = keep == Keep::Here && FRAGILE.contains(&entry.as_str()) && snapshot::older(&version, &st.main_machine.version);
-        let taken = if cut { Err(OLDER.into()) } else { self::order(&st, &entry, Wanted { keep, missing }, expected, bundle).await };
+        let taken = if cut { Err(OLDER.into()) } else { self::order(&st, &entry, Wanted { keep, missing }, expected, bundle, origin).await };
         turn(&st, &entry, &id, taken.map_or_else(Phase::Failed, Phase::Done));
     });
 }
@@ -476,22 +625,34 @@ pub(super) async fn state_of(st: &Arc<AppState>, id: &str, entry: &str) -> Optio
     Some(reply)
 }
 
-/// "Deixar como está": a diferença some enquanto os dois lados continuarem como estão.
-pub(super) fn ignore(st: &Arc<AppState>, entries: &[Entry]) -> io::Result<()> {
+/// "Deixar como está": a diferença some enquanto os dois lados continuarem como estão. `false`: o lote já foi desfeito.
+pub(super) fn ignore(st: &Arc<AppState>, entries: &[Entry], batch: Option<&str>) -> io::Result<bool> {
     let listed = |entry: &Entry| entries.contains(entry);
     let pairs: Vec<_> = {
         let live = lock(&st.main_machine.live);
         live.differences.iter().filter(|found| listed(&found.entry)).cloned().collect()
     };
-    update_state(&st.accounts.env.home, |state| {
+    let open = update_state(&st.accounts.env.home, |state| -> io::Result<bool> {
+        if let Some(batch) = batch
+            && !pairs.is_empty()
+        {
+            let names: Vec<Entry> = pairs.iter().map(|found| found.entry.clone()).collect();
+            if !undo::noted(st, state, &state.main_store, batch, &names)? {
+                return Ok(false);
+            }
+        }
         for found in pairs {
             state.ignored.insert(found.entry, (found.here, found.main));
         }
-    })?;
+        Ok(true)
+    })??;
+    if !open {
+        return Ok(false);
+    }
     lock(&st.main_machine.live).differences.retain(|found| !listed(&found.entry));
     // A rodada em andamento ainda pode mostrar a lista de antes.
     st.main_machine.wake();
-    Ok(())
+    Ok(true)
 }
 
 /// Os toques que esperavam esta rodada e não têm mais nada a aplicar nela.
@@ -541,13 +702,15 @@ pub(super) async fn apply_released(
         if !cycle::still(st, standing).await {
             return Ok(true);
         }
+        let batch = remote.released.get(entry).and_then(|release| release.batch.as_deref());
         let id = tapped(st, entry, *action, *number);
+        lock(&st.main_machine.live).pending.retain(|(pending, ..)| pending != entry);
         let expected = cycle::hash_of(&compared.here, entry);
         let before = expected.clone();
         let taken = match action {
-            ReleaseAction::Delete => put(st, entry, erasing(entry), expected).await,
+            ReleaseAction::Delete => put(st, entry, erasing(entry), expected, batch).await,
             ReleaseAction::Take => match cycle::bundle_of(st, &standing.choice.main, std::slice::from_ref(entry), true).await {
-                Ok(bundle) if released_content(entry, &bundle, remote) => put(st, entry, bundle, expected).await,
+                Ok(bundle) if released_content(entry, &bundle, remote) => put(st, entry, bundle, expected, batch).await,
                 Ok(_) => Err(CHANGED.into()),
                 Err(Stop::Round(cause)) => return Err(cause),
                 Err(stop) => Err(stop.into()),
@@ -621,6 +784,11 @@ pub(super) async fn apply_released(
 /// O começo do id de um toque dado em outra máquina.
 const ELSEWHERE: &str = "release-";
 
+fn elsewhere(action: ReleaseAction, number: u64) -> Tap {
+    let keep = if action == ReleaseAction::Take { Keep::Main } else { Keep::Delete };
+    Tap { id: format!("{ELSEWHERE}{number}"), keep, phase: Phase::Released(number) }
+}
+
 /// O toque desta máquina que esperava a liberação, ou um novo quando o toque foi em outra.
 fn tapped(st: &AppState, entry: &str, action: ReleaseAction, number: u64) -> String {
     let waiting = lock(&st.main_machine.taps)
@@ -628,9 +796,8 @@ fn tapped(st: &AppState, entry: &str, action: ReleaseAction, number: u64) -> Str
         .filter(|tap| matches!(tap.phase, Phase::Released(_) | Phase::Sending))
         .map(|tap| tap.id.clone());
     waiting.unwrap_or_else(|| {
-        let id = format!("{ELSEWHERE}{number}");
-        let keep = if action == ReleaseAction::Take { Keep::Main } else { Keep::Delete };
-        begin(st, entry, id.clone(), keep, Phase::Released(number));
+        let Tap { id, keep, phase } = elsewhere(action, number);
+        begin(st, entry, id.clone(), keep, phase);
         id
     })
 }
@@ -642,14 +809,19 @@ fn released_content(entry: &str, bundle: &Bundle, remote: &Remote) -> bool {
     matches!(remote.snapshot.sides.get(entry), Some(Side::Present(hash)) if sent == Some(hash.as_str()))
 }
 
+/// A versão como a tela a recebe. `plain`: o hash sem a permissão de execução, que o Windows não enxerga; com ela, o mesmo
+/// conteúdo teria duas versões.
+fn version(entry: &str, hash: &str, plain: &BTreeMap<Entry, String>) -> String {
+    plain.get(entry).map_or(hash, String::as_str).chars().take(12).collect()
+}
+
 /// O que cada diferença diz às telas além da entrada.
-///
-/// `plain`: o hash sem a permissão de execução, que o Windows não enxerga; com ela, o mesmo conteúdo teria duas versões.
-pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, plain: &BTreeMap<Entry, String>) {
+pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, live: &Live) {
     row.insert("kind".into(), json!(found.kind));
     row.insert("can_delete".into(), json!(can_delete(&found.entry)));
-    let version = found.here.as_ref().map(|hash| plain.get(&found.entry).unwrap_or(hash).chars().take(12).collect::<String>());
-    row.insert("version".into(), json!(version));
+    for (name, hash, plain) in [("version", &found.here, &live.plain), ("main_version", &found.main, &live.main_plain)] {
+        row.insert(name.into(), json!(hash.as_ref().map(|hash| version(&found.entry, hash, plain))));
+    }
     if let Some(name) = readable(&found.entry) {
         row.entry("name").or_insert_with(|| json!(name));
     }

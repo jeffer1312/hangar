@@ -8,7 +8,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hangar_main_machine::{
-    Conflict, Entry, MainView, Pair, Reason, Release, Role, Side, Sides, follow, is_automatic, load_state, plan as decide, update_state,
+    Conflict, Entry, MainView, Pair, Plan, Reason, Release, Role, Side, Sides, follow, is_automatic, load_state, plan as decide, update_state,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::{
     Live, Standing, announceable, blocking, differences, learn, lock, now_ms, publish,
     routes::{APART, DEPOSIT, ENTRIES, NOT_MAIN, OLDER, PATH, UNAVAILABLE, WAKE},
-    snapshot, steps, unavailable,
+    snapshot, steps, unavailable, undo,
 };
 use crate::{
     config_sync::{
@@ -45,7 +45,7 @@ const REMEMBER_MS: i64 = 10 * 60 * 1000;
 
 const NO_IDENTIFIER: &str = "main_machine_no_identifier";
 const NOT_LINKED: &str = "main_machine_not_linked";
-const OUTDATED: &str = "main_machine_outdated";
+pub(super) const OUTDATED: &str = "main_machine_outdated";
 const TOKEN_REFUSED: &str = "main_machine_token_refused";
 pub(super) const OFFLINE: &str = "main_machine_main_offline";
 const UNREACHABLE: &str = "main_machine_main_unreachable";
@@ -63,7 +63,7 @@ pub(super) const FRAGILE: [&str; 4] =
 const PASSING: [&str; 4] = [MISSING, "config_sync_item_failed", CHANGED, "config_sync_link_target_missing"];
 
 /// A resposta de `GET /api/main-machine/entries`.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Remote {
     store_id: String,
     /// As marcas dos passos dela, da mais velha à de agora.
@@ -72,6 +72,24 @@ pub(super) struct Remote {
     version: String,
     pub(super) snapshot: Snapshot,
     pub(super) released: BTreeMap<Entry, Release>,
+    /// Ela sabe desfazer; uma anterior não diz nada.
+    #[serde(default)]
+    undo: bool,
+    /// Os lotes que ela já desfez.
+    #[serde(default)]
+    undone: Vec<String>,
+    /// Quantas vezes a pessoa pediu cada um deles de novo.
+    #[serde(default)]
+    asked: BTreeMap<String, u64>,
+}
+
+impl Remote {
+    /// A resposta guardada pode ser de antes de a principal desfazer: a liberação de um lote desfeito não vale.
+    fn without_undone(mut self, undone: Vec<String>) -> Self {
+        self.released.retain(|_, release| !release.batch.as_ref().is_some_and(|batch| undone.contains(batch)));
+        self.undone = undone;
+        self
+    }
 }
 
 /// O que uma rodada deixa para a seguinte. Vale para uma principal e um nome desta máquina.
@@ -182,6 +200,19 @@ pub async fn sync(st: &Arc<AppState>) -> bool {
         *memory = Memory { main: standing.choice.main.clone(), id: standing.id.clone(), ..Memory::default() };
     }
     if standing.role == Role::Main {
+        // Antes de publicar: enquanto ela devolve o dela, quem pergunta ouve que está ocupada.
+        match undo::run(st).await {
+            Ok(true) => {}
+            Ok(false) => return true,
+            Err(error) => {
+                unavailable(&error);
+                return false;
+            }
+        }
+        match blocking(st, |st| Ok(load_state(&st.accounts.env.home)?.store_id)).await {
+            Ok(store) => undo::tidy(st, store).await,
+            Err(error) => unavailable(&error),
+        }
         lead(st, &standing, &mut memory).await;
         return false;
     }
@@ -197,7 +228,9 @@ pub async fn sync(st: &Arc<AppState>) -> bool {
 /// A principal: publica o que tem e acorda as que seguem quando isso ou a escolha muda.
 async fn lead(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) {
     let published = match blocking(st, publish).await {
-        Ok(published) => published,
+        Ok(Some(published)) => published,
+        // Um pedido para desfazer chegou agora: a próxima rodada publica.
+        Ok(None) => return,
         Err(error) => return unavailable(&error),
     };
     let unread = published.snapshot.unread;
@@ -295,7 +328,7 @@ fn another_machine(error: &PeerError, main: &str) -> bool {
 async fn fetch(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory, reached: bool) -> Result<Arc<Remote>, &'static str> {
     let main = &standing.choice.main;
     let revision = memory.remote.as_ref().map_or("", |remote| remote.revision.as_str());
-    let path = format!("{ENTRIES}?machine={}&revision={}", encoded(&standing.id), encoded(revision));
+    let path = format!("{ENTRIES}?undo=1&machine={}&revision={}", encoded(&standing.id), encoded(revision));
     let mut reply = st.peers.call(main, Method::GET, &path, None).await;
     if let Err(error) = &reply {
         heard(st, error).await;
@@ -319,9 +352,19 @@ async fn fetch(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory, rea
     if reply["same"] == true
         && let Some(remote) = &memory.remote
     {
-        return Ok(remote.clone());
+        let undone = serde_json::from_value::<Vec<String>>(reply["undone"].clone()).unwrap_or_default();
+        // A atualização dela não muda a revisão.
+        let undo = reply["undo"] == true;
+        if undone == remote.undone && undo == remote.undo {
+            return Ok(remote.clone());
+        }
+        let remote = Arc::new(Remote { undo, ..Remote::clone(remote).without_undone(undone) });
+        memory.remote = Some(remote.clone());
+        return Ok(remote);
     }
-    let remote = Arc::new(serde_json::from_value::<Remote>(reply).map_err(|_| FAILED)?);
+    let mut remote = serde_json::from_value::<Remote>(reply).map_err(|_| FAILED)?;
+    let undone = std::mem::take(&mut remote.undone);
+    let remote = Arc::new(remote.without_undone(undone));
     memory.remote = Some(remote.clone());
     Ok(remote)
 }
@@ -437,11 +480,21 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     if !st.peers.addressable().await.contains(main) {
         return Err(NOT_LINKED);
     }
-    let state = blocking(st, |st| load_state(&st.accounts.env.home)).await.map_err(local)?;
-    let remote = fetch(st, standing, memory, state.main == *main).await?;
+    let known = blocking(st, |st| load_state(&st.accounts.env.home)).await.map_err(local)?.main;
+    // O que um reinício deixou no meio, e o que a principal desfez: antes de comparar, para a diferença voltar como era.
+    if !undo::run(st).await.map_err(local)? {
+        return Ok(true);
+    }
+    let remote = fetch(st, standing, memory, known == *main).await?;
     if !still(st, standing).await {
         return Ok(true);
     }
+    undo::learn(st, &remote.store_id, &remote.undone, &remote.asked).await.map_err(local)?;
+    if !undo::run(st).await.map_err(local)? {
+        return Ok(true);
+    }
+    undo::tidy(st, remote.store_id.clone()).await;
+    let state = blocking(st, |st| load_state(&st.accounts.env.home)).await.map_err(local)?;
     let (mut here, changes) = blocking(st, |st| Ok(snapshot::read_counted(st))).await.map_err(local)?;
     let at = (remote.revision.clone(), changes);
     if memory.refused_at != at {
@@ -453,20 +506,30 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     }
     let mut names = remote.snapshot.names.clone();
     names.extend(here.names.clone());
+    let mut about = remote.snapshot.about.clone();
+    about.extend(here.about.clone());
     let plain = here.plain.clone();
     let (compared, plan, unread) = {
         let (main, remote) = (main.clone(), remote.clone());
         let decided = blocking(st, move |st| {
             let compared = entries::compare(&here, &remote.snapshot, &remote.released);
             let view = MainView { sides: &compared.main, released: &compared.released };
-            let plan = update_state(&st.accounts.env.home, |state| {
+            let plan = update_state(&st.accounts.env.home, |state| -> io::Result<Plan> {
                 follow(state, &main, &remote.store_id, &remote.trail, &view);
+                // Antes de decidir: a máquina que já tem a versão liberada também precisa voltar ao que era.
+                for (entry, release) in &compared.released {
+                    if let Some(batch) = &release.batch
+                        && release.number > state.applied.get(entry).copied().unwrap_or(0)
+                    {
+                        undo::noted(st, state, &state.main_store, batch, std::slice::from_ref(entry))?;
+                    }
+                }
                 let mut plan = decide(&compared.here, &view, state);
                 plan.record(state);
                 let coming = plan.releases.iter().map(|(entry, ..)| entry.as_str()).collect();
                 entries::hide_carried(&mut plan.differences, &here, &remote.snapshot, &compared, &coming, &state.ignored);
-                plan
-            })?;
+                Ok(plan)
+            })??;
             let mut unread = remote.snapshot.unread.clone();
             unread.extend(here.unread);
             Ok((compared, plan, unread))
@@ -495,9 +558,14 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
 
     let mut live = Live {
         main: main.clone(),
+        compared: true,
         differences: plan.differences,
+        pending: plan.releases.clone(),
         names,
+        about,
         plain,
+        main_plain: remote.snapshot.plain.clone(),
+        undoes: remote.undo,
         synced_at: shown(st, main).synced_at,
         ..Live::default()
     };
@@ -650,6 +718,20 @@ mod tests {
             assert!(encoded(&Value::Object(keys).to_string()).len() < MAX_KEYS + 200);
         }
         assert!(lots.len() > 2);
+    }
+
+    #[test]
+    fn a_kept_answer_does_not_apply_what_was_undone_since() {
+        let release = |batch: Value| json!({"hash": "h", "number": 1, "batch": batch});
+        let kept = json!({
+            "store_id": "a", "trail": [], "revision": "r", "version": "", "snapshot": {},
+            "released": {"claude_skills/x": release(json!("l1")), "claude_skills/y": release(json!("l2")), "claude_skills/z": release(Value::Null)},
+        });
+        let kept: Remote = serde_json::from_value(kept).unwrap();
+        assert!(kept.undone.is_empty(), "uma principal anterior não diz o que desfez");
+        let now = kept.without_undone(vec!["l1".to_owned()]);
+        assert_eq!(now.released.keys().collect::<Vec<_>>(), ["claude_skills/y", "claude_skills/z"]);
+        assert_eq!(now.undone, ["l1"]);
     }
 
     #[test]

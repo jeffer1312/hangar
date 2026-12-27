@@ -9,6 +9,8 @@ pub type Entry = String;
 /// Os hashes daqui e da principal; `None` é o lado que não tem a entrada.
 pub type Pair = (Option<String>, Option<String>);
 
+/// Quantos lotes desfeitos a principal ainda anuncia a quem estava desligado.
+const UNDONE: usize = 50;
 /// Quantos passos da principal a trilha alcança. Quem ficou mais tempo que isso sem falar com ela confere as diferenças.
 const TRAIL: usize = 1000;
 
@@ -30,6 +32,12 @@ pub struct Release {
     /// Em `missing`, o hash de quem mandou: a principal pode gravar o mesmo conteúdo de outro jeito.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// A confirmação de que ela saiu: desfazer o lote a tira.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
+    /// Ao apagar por um lote, as versões que a pessoa viu: a máquina que tem outra fica com a dela.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub seen: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +63,20 @@ pub enum Reason {
     Delete,
 }
 
+/// O que o estado guardava de uma entrada antes de um lote mexer nela.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settlement {
+    /// A principal com que era o acerto; com outra, ele não volta.
+    store: String,
+    base: Option<Agreed>,
+    held: bool,
+    first: bool,
+    rewound: bool,
+    ignored: Option<Pair>,
+    conflict: Option<Conflict>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -73,6 +95,14 @@ pub struct State {
     pub first: BTreeSet<Entry>,
     pub ignored: BTreeMap<Entry, Pair>,
     pub applied: BTreeMap<Entry, u64>,
+    /// Liberações de lote que já existiam no primeiro contato com esta principal: só levam o que falta aqui.
+    pub offered: BTreeMap<Entry, u64>,
+    /// Lotes sendo desfeitos nesta máquina: um reinício no meio continua.
+    pub undoing: BTreeSet<String>,
+    /// Lotes já desfeitos, do mais velho ao mais novo. Na principal, são os que ela anuncia.
+    pub undone: Vec<String>,
+    /// Quantas vezes a pessoa pediu de novo um lote já desfeito. Fora da principal, até que pedido esta máquina atendeu.
+    pub asked: BTreeMap<String, u64>,
     /// Liberações recusadas por um script diferente, com o hash que a entrada tinha aqui: voltam a valer quando um script chega.
     pub blocked: BTreeMap<Entry, Option<String>>,
     pub conflicts: BTreeMap<Entry, Conflict>,
@@ -112,6 +142,94 @@ impl State {
         self.first.remove(entry);
     }
 
+    pub fn settlement(&self, entry: &str) -> Settlement {
+        Settlement {
+            store: self.main_store.clone(),
+            base: self.base.get(entry).cloned(),
+            held: self.held.contains(entry),
+            first: self.first.contains(entry),
+            rewound: self.rewound.contains(entry),
+            ignored: self.ignored.get(entry).cloned(),
+            conflict: self.conflicts.get(entry).cloned(),
+        }
+    }
+
+    /// A entrada voltou a ser o que era antes do lote: o acerto dela também.
+    pub fn restore(&mut self, entry: &str, before: &Settlement) {
+        self.blocked.remove(entry);
+        // O aviso é do que o lote trocou; o que a pessoa já dispensou não volta.
+        match &before.conflict {
+            None => drop(self.conflicts.remove(entry)),
+            Some(old) => {
+                if let Some(shown) = self.conflicts.get_mut(entry) {
+                    *shown = old.clone();
+                }
+            }
+        }
+        if self.main_store != before.store {
+            return;
+        }
+        self.forget(entry);
+        let name = || entry.to_owned();
+        self.base.extend(before.base.clone().map(|agreed| (name(), agreed)));
+        self.ignored.extend(before.ignored.clone().map(|pair| (name(), pair)));
+        for (was, marks) in [(before.held, &mut self.held), (before.first, &mut self.first), (before.rewound, &mut self.rewound)] {
+            if was {
+                marks.insert(name());
+            }
+        }
+    }
+
+    /// A entrada não pôde voltar: o que é automático passa a esperar a pessoa, para a principal não trocar o que ficou aqui.
+    pub fn doubt(&mut self, entry: &str) {
+        self.blocked.remove(entry);
+        if !crate::plan::is_automatic(entry) {
+            return;
+        }
+        self.rewound.insert(entry.to_owned());
+        if !self.base.contains_key(entry) {
+            self.held.insert(entry.to_owned());
+        }
+    }
+
+    /// O lote está sendo desfeito ou já foi: nada dele se aplica mais.
+    pub fn closed(&self, batch: &str) -> bool {
+        self.undoing.contains(batch) || self.undone.iter().any(|undone| undone == batch)
+    }
+
+    /// Na mesma gravação: as liberações do lote saem e ele passa a constar como desfeito.
+    pub fn finish_undo(&mut self, batch: &str) {
+        self.released.retain(|_, release| release.batch.as_deref() != Some(batch));
+        self.undoing.remove(batch);
+        if !self.undone.iter().any(|undone| undone == batch) {
+            self.undone.push(batch.to_owned());
+        }
+        let old = self.undone.len().saturating_sub(UNDONE);
+        self.undone.drain(..old);
+        self.asked.retain(|batch, _| self.undone.contains(batch) || self.undoing.contains(batch));
+        self.step();
+    }
+
+    /// O lote volta a ser desfeito, para tentar de novo o que não voltou.
+    pub fn reopen(&mut self, batch: &str) {
+        self.undone.retain(|undone| undone != batch);
+        self.undoing.insert(batch.to_owned());
+    }
+
+    /// Na principal: a pessoa pediu de novo, e as outras máquinas também tentam o que não voltou nelas.
+    pub fn ask_again(&mut self, batch: &str) {
+        *self.asked.entry(batch.to_owned()).or_default() += 1;
+        self.step();
+    }
+
+    /// Os lotes são de uma principal: com outra, nenhum continua.
+    pub fn end_batches(&mut self) {
+        self.offered.clear();
+        self.undoing.clear();
+        self.undone.clear();
+        self.asked.clear();
+    }
+
     /// Esquece o acerto com a principal: se um dia voltar a segui-la, é uma primeira vez.
     pub fn leave_main(&mut self) {
         self.main.clear();
@@ -124,6 +242,7 @@ impl State {
         self.applied.clear();
         self.first.clear();
         self.blocked.clear();
+        self.end_batches();
         self.synced_at = 0;
     }
 
@@ -139,6 +258,7 @@ impl State {
         if self.store_id.is_empty() {
             self.store_id = fresh_id();
         }
+        self.end_batches();
         self.released.clear();
         self.step();
     }
@@ -153,7 +273,7 @@ impl State {
 
     pub fn release(&mut self, entry: &str, hash: Option<String>, missing: bool) -> u64 {
         self.step();
-        self.released.insert(entry.to_owned(), Release { hash, number: self.counter, missing, from: None });
+        self.released.insert(entry.to_owned(), Release { hash, number: self.counter, missing, from: None, batch: None, seen: BTreeSet::new() });
         self.counter
     }
 }
@@ -222,6 +342,50 @@ mod tests {
             state.settle("engines/x", hashes);
             assert!(state.base.is_empty());
         }
+    }
+
+    #[test]
+    fn a_batch_gives_back_the_agreement_it_found() {
+        const RULE: &str = "claude_instructions/AGENTS.md";
+        let mut state = State { main_store: "a".into(), ..State::default() };
+        state.held.insert(RULE.into());
+        state.ignored.insert(RULE.into(), (Some("1".into()), None));
+        let before = state.settlement(RULE);
+        let start = state.clone();
+        state.agree(RULE, "2".into(), "2".into());
+        state.conflicts.insert(RULE.into(), Conflict { at: 1, backup: String::new(), reason: Reason::Release });
+        state.restore(RULE, &before);
+        assert_eq!(state, start);
+        state.agree(RULE, "2".into(), "2".into());
+        state.main_store = "b".into();
+        state.restore(RULE, &before);
+        assert!(state.base.contains_key(RULE), "o acerto com outra principal não é o de antes do lote");
+    }
+
+    #[test]
+    fn an_undone_batch_loses_its_releases_and_moves_the_counter_in_one_step() {
+        let mut state = State::default();
+        for (entry, batch) in [("engines/x", Some("lote")), ("engines/y", Some("outro")), ("engines/z", None)] {
+            state.release(entry, None, false);
+            state.released.get_mut(entry).unwrap().batch = batch.map(str::to_owned);
+        }
+        state.undoing.insert("lote".into());
+        assert!(state.closed("lote") && !state.closed("outro"));
+        let counter = state.counter;
+        state.finish_undo("lote");
+        assert_eq!(state.released.keys().collect::<Vec<_>>(), ["engines/y", "engines/z"]);
+        assert!(state.closed("lote") && state.undoing.is_empty() && state.counter == counter + 1);
+        state.ask_again("lote");
+        state.reopen("lote");
+        assert!(state.closed("lote") && state.undone.is_empty(), "sendo desfeito de novo");
+        state.finish_undo("outro");
+        state.finish_undo("lote");
+        assert_eq!((state.asked["lote"], state.undone.clone()), (1, vec!["outro".to_owned(), "lote".to_owned()]));
+        for n in 0..UNDONE {
+            state.finish_undo(&format!("l{n}"));
+        }
+        assert_eq!((state.undone.len(), state.closed("lote")), (UNDONE, false), "a lista não cresce para sempre");
+        assert!(state.asked.is_empty());
     }
 
     #[test]

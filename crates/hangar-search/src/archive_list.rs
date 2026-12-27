@@ -572,20 +572,29 @@ pub(crate) fn antigravity_workspaces(history: &Path) -> std::io::Result<HashMap<
 }
 
 /// O cabeçalho de uma conversa não muda depois de escrito, e a lista de worktrees relia o de cada
-/// rollout a cada pedido.
+/// uma a cada pedido.
 /// Vale enquanto data e tamanho do arquivo não mudam: a maioria dos rollouts é de conversas paradas.
 static HEADER_CWD: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, ((SystemTime, u64), String)>>> =
     std::sync::LazyLock::new(Default::default);
 const HEADER_CWD_LIMIT: usize = 8192;
 
 fn worktree_cwd(path: &Path) -> Option<String> {
+    header_cwd(path, read_worktree_cwd)
+}
+
+/// A pasta de uma conversa do Claude: a primeira que aparece no começo dela.
+fn claude_cwd(path: &Path) -> Option<String> {
+    header_cwd(path, |path| read_head_until(path, |st| st.cwd.is_some()).cwd)
+}
+
+fn header_cwd(path: &Path, read: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
     let stamp = std::fs::metadata(path).ok().and_then(|md| Some((md.modified().ok()?, md.len())));
     let mut headers = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((at, cwd)) = headers.get(path) && Some(*at) == stamp {
         return Some(cwd.clone());
     }
     drop(headers);
-    let cwd = read_worktree_cwd(path)?;
+    let cwd = read(path)?;
     headers = HEADER_CWD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if headers.len() >= HEADER_CWD_LIMIT {
         headers.retain(|path, _| path.exists());
@@ -766,7 +775,7 @@ pub fn worktree_activities(m: &Machine, bases: &[PathBuf], now: f64) -> Vec<(Str
             }).collect::<Vec<_>>();
             files.sort_by(|a, b| b.0.total_cmp(&a.0));
             if let Some((mtime, path)) = files.first() {
-                merge(project.file_name().to_string_lossy().into_owned(), read_head(path).cwd, *mtime);
+                merge(project.file_name().to_string_lossy().into_owned(), claude_cwd(path), *mtime);
             }
         }
     }
@@ -789,6 +798,10 @@ pub fn worktree_activities(m: &Machine, bases: &[PathBuf], now: f64) -> Vec<(Str
 
 /// `_head_info`: as primeiras linhas pelo mesmo leitor do índice, até achar prévia e cwd.
 pub(crate) fn read_head(path: &Path) -> crate::FileState {
+    read_head_until(path, |st| st.head_done)
+}
+
+fn read_head_until(path: &Path, done: impl Fn(&crate::FileState) -> bool) -> crate::FileState {
     let mut st = crate::FileState::default();
     let Ok(file) = std::fs::File::open(path) else { return st };
     let prefixes = crate::internal_prefixes();
@@ -798,7 +811,7 @@ pub(crate) fn read_head(path: &Path) -> crate::FileState {
         line.clear();
         if !matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) { break; }
         crate::absorb_line(&mut st, &line, &prefixes);
-        if st.head_done { break; }
+        if done(&st) { break; }
     }
     st
 }
@@ -983,6 +996,22 @@ mod tests {
         assert_eq!(worktree_cwd(&empty), None);
         std::fs::write(&empty, meta("/projeto/c")).unwrap();
         assert_eq!(worktree_cwd(&empty).as_deref(), Some("/projeto/c"));
+    }
+
+    #[test]
+    fn the_folder_of_a_claude_conversation_is_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversa.jsonl");
+        let lines = |cwd: &str| format!("{}\n{}\n", json!({"type":"summary","summary":"resumo"}),
+            json!({"type":"user","cwd":cwd,"message":{"role":"user","content":"oi"}}));
+        std::fs::write(&path, lines("/projeto/a")).unwrap();
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(claude_cwd(&path).as_deref(), Some("/projeto/a"));
+        std::fs::write(&path, lines("/projeto/b")).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(written).unwrap();
+        assert_eq!(claude_cwd(&path).as_deref(), Some("/projeto/a"), "mesmo tamanho e data não relê");
+        std::fs::write(&path, lines("/projeto/outro")).unwrap();
+        assert_eq!(claude_cwd(&path).as_deref(), Some("/projeto/outro"));
     }
 
     #[test]

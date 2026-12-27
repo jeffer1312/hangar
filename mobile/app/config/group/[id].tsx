@@ -4,7 +4,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { mainMachineEqualText } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Screen } from '../../../src/ui/Screen';
 import { haptic } from '../../../src/ui/haptics';
@@ -138,7 +137,7 @@ export default function ConfigGroupScreen() {
                       : entry.route === WHATSAPP_ROUTE && !whatsappSeen
                         ? m.native_settings_nav_new()
                         : entry.page === 'servers' && unequal
-                          ? mainMachineEqualText(false)
+                          ? m.main_machine_decide_pending()
                           : undefined
                   }
                   isFirst={index === 0}

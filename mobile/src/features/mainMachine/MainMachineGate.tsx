@@ -8,7 +8,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  currentMainChoice, joinList, mainMachineDoneText, mainMachineGate, mainMachineLinkText, mainMachineProgress, MAIN_MACHINE_STEPS,
+  currentMainChoice, joinList, mainMachineDifferences, mainMachineDoneText, mainMachineGate, mainMachineLinkText, mainMachineProgress, MAIN_MACHINE_STEPS,
   type GateMachine, type MachineProgress, type MainMachineProgress, type MainMachineStep, type MainMachineStepState,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -130,6 +130,15 @@ function Question() {
     const finish = () => { closeMainMachine(); void settle(); then?.(); };
     if (still) { finish(); return; }
     lift.value = withTiming(1, { duration: 450, easing: SHEET }, () => { scheduleOnRN(finish); });
+  };
+  // Com diferença, a tela de decidir continua desta, no mesmo fundo.
+  const next = () => {
+    haptic.selection();
+    if (leaving.current) return;
+    if (phase !== 'done' || !mainMachineDifferences(servers, reads).length) { leave(); return; }
+    leaving.current = true;
+    closeMainMachine(true);
+    void settle();
   };
   const slide = useAnimatedStyle(() => ({ transform: [{ translateY: lift.value * height }] }));
   useEffect(() => {
@@ -265,7 +274,7 @@ function Question() {
         <View style={styles.actions}>
           {phase === 'done' && trouble.length ? <GhostButton label={m.main_machine_retry()} onPress={() => { void link(); }} /> : null}
           {phase === 'choose' && refusals > 1 ? <GhostButton label={m.main_machine_continue()} onPress={() => { haptic.selection(); skipMainMachine(); leave(); }} /> : null}
-          {phase === 'done' || late ? <MainButton label={m.main_machine_continue()} look="plain" onPress={() => { haptic.selection(); leave(); }} />
+          {phase === 'done' || late ? <MainButton label={m.main_machine_continue()} look="plain" onPress={next} />
             : phase === 'linking' ? <MainButton label={m.main_machine_syncing()} look="busy" />
               : main ? <MainButton label={error ? m.main_machine_retry() : mainMachineLinkText(gate.machines.find((one) => one.server === main)?.name ?? '', receivers.length)}
                 look="accent" onPress={() => { void link(); }} />
@@ -282,8 +291,9 @@ function Fade({ still, children }: { still: boolean; children: ReactNode }) {
   return <Animated.View entering={still ? undefined : FadeIn.duration(220).delay(150)} exiting={still ? undefined : FadeOut.duration(200)}>{children}</Animated.View>;
 }
 
-function Glow({ clock, color }: { clock: ReturnType<typeof useClock>; color: string }) {
-  const still = useReducedMotion();
+/** `steady`: já nasce aceso, para trocar de tela sem piscar. */
+export function Glow({ clock, color, steady = false }: { clock: ReturnType<typeof useClock>; color: string; steady?: boolean }) {
+  const still = useReducedMotion() || steady;
   const light = useSharedValue(still ? 1 : 0);
   useEffect(() => { light.value = still ? 1 : withDelay(350, withTiming(1, { duration: 900, easing: OUT })); }, [light, still]);
   const anim = useAnimatedStyle(() => ({ opacity: light.value * (0.8 + 0.2 * Math.sin(clock.value * 1.7)) }));

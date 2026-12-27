@@ -1907,8 +1907,7 @@ impl Hangar {
         let open_line = self.machines.peer_open.clone()
             .and_then(|key| self.machine_lines().into_iter().find(|l| !l.this && l.open_key() == key));
         let open_ids = open_line.as_ref().map(|l| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>());
-        let pane_w = list_w.map_or(usable, |w| usable - w - 24.) - 46.;
-        let differences = self.render_main_machine_panel(open_ids.as_deref(), pane_w, cx);
+        let differences = self.render_main_machine_panel(open_ids.as_deref(), cx);
         let detail = if open_line.is_some() { self.render_peer_detail(cx) } else { self.render_machine_detail(cx) };
         let this_note = self.main_machine_note(&self.this_machine_ids());
         let this_selected = open_line.is_none();

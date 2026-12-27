@@ -8,7 +8,7 @@ use hangar_config_bundle::{
     apply::{placement_hash, worktrees_hash},
     source::Context,
 };
-pub use hangar_config_bundle::apply::can_delete;
+pub use hangar_config_bundle::apply::{can_delete, landing, mirrored, place, put_back};
 use hangar_core::path_markers::HEAVY_DIRS;
 use hangar_main_machine::{Difference, Entry, Pair, Release, Side, Sides, load_state, update_state};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     bundle::{Bundle, Error, hash},
-    export,
+    describe, export,
     portable::{self, Portable, SERVICES},
     runtime,
 };
@@ -45,6 +45,8 @@ pub struct Snapshot {
     pub unread: BTreeMap<Entry, String>,
     /// O nome que a pessoa deu a cada chave de API: o id não diz nada na tela.
     pub names: BTreeMap<Entry, String>,
+    /// O que cada entrada faz, quando ela diz.
+    pub about: BTreeMap<Entry, String>,
     pub exec_unknown: bool,
 }
 
@@ -184,6 +186,9 @@ impl<'a> Folder<'a> {
                 if print.plain != print.full {
                     snapshot.plain.insert(entry.clone(), print.plain);
                 }
+                if let Some(about) = self.members.about(name) {
+                    snapshot.about.insert(entry.clone(), about);
+                }
                 snapshot.present(entry, print.full);
             }
             Ok(None) => {}
@@ -262,6 +267,9 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         if let Some(plain) = data["entries"][key]["plain"].as_str().filter(|plain| *plain != full) {
             snapshot.plain.insert(entry.clone(), plain.to_owned());
         }
+        if let Some(about) = data["descriptions"][key].as_str().and_then(describe::about) {
+            snapshot.about.insert(entry.clone(), about);
+        }
         snapshot.present(entry, full.to_owned());
     }
     if item == "claude_plugins" {
@@ -272,8 +280,14 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         for key in users.filter(|key| !key.starts_with("ref:") && !key.starts_with("hooks/")) {
             let only = Map::from_iter([(item.to_owned(), json!([key]))]);
             let alone = export::export(ctx, &[item.to_owned()], Some(&only), false)?;
-            let scripts = alone.items.get(item).and_then(|data| data["refs"].as_object()).into_iter().flatten();
+            let Some(alone) = alone.items.get(item) else { continue };
+            let scripts = alone["refs"].as_object().into_iter().flatten();
             let scripts: BTreeSet<Entry> = scripts.map(|(marked, _)| format!("{item}/ref:{marked}")).collect();
+            // O hook e o MCP não se descrevem: vale o que o script deles diz.
+            let told = alone["descriptions"].as_object().into_iter().flatten().filter(|(of, _)| of.starts_with("ref:"));
+            if let Some(about) = told.filter_map(|(_, text)| describe::about(text.as_str()?)).next() {
+                snapshot.about.entry(format!("{item}/{key}")).or_insert(about);
+            }
             if !scripts.is_empty() {
                 snapshot.carries.insert(format!("{item}/{key}"), scripts);
             }
@@ -314,6 +328,11 @@ pub fn compare(here: &Snapshot, main: &Snapshot, released: &BTreeMap<Entry, Rele
             if release.hash.is_some() && release.hash.as_ref() == main.hash(entry, false) {
                 release.hash = main.hash(entry, plain).cloned();
             }
+            // Quem mandou apagar pode ter o mesmo conteúdo com outra permissão de execução.
+            let forms = [here.hash(entry, false), here.hash(entry, true)];
+            if forms.iter().flatten().any(|hash| release.seen.contains(*hash)) {
+                release.seen.extend(forms.into_iter().flatten().cloned());
+            }
             (entry.clone(), release)
         })
         .collect();
@@ -345,6 +364,20 @@ pub fn request<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> (Vec<String>
 pub fn pack(ctx: &Context, entries: &BTreeSet<Entry>) -> Result<Bundle, Error> {
     let (items, keys) = request(entries);
     export::export(ctx, &items, Some(&keys), true)
+}
+
+/// O pacote de uma entrada só, para esta máquina guardar e devolver depois. O teto é o de abrir, e não o da rede.
+pub fn keep(ctx: &Context, entry: &str) -> Result<Bundle, Error> {
+    let entries = [entry.to_owned()];
+    let (items, keys) = request(&entries);
+    let bundle = export::export(ctx, &items, Some(&keys), false)?;
+    if !bundle.unread.is_empty() {
+        return Err(Error::new("config_sync_unreadable", "entrada ilegível", json!({"entry":entry})));
+    }
+    if bundle.files.values().map(|blob| blob.data.len() as u64).sum::<u64>() > super::bundle::MAX_UNPACKED {
+        return Err(Error::new("config_sync_bundle_too_big", "entrada maior que o teto", json!({"entry":entry})));
+    }
+    Ok(bundle)
 }
 
 /// Na primeira comparação com uma principal, antes dela: a chave que as duas têm passa a usar o id de lá. `bundle` traz

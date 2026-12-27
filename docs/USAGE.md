@@ -785,7 +785,8 @@ O Hangar não atualiza o OpenCode sozinho.
 Com ele instalado, escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o modelo e o esforço. Sem modelo, vale o
 padrão do próprio OpenCode. A lista agrupa os modelos pelo provedor, a busca acha pelos dois, e a estrela põe o modelo em
 **Favoritos**, no topo. Os favoritos ficam no aparelho em que você os marcou. **Grátis** é o modelo que o próprio OpenCode
-oferece sem custo.
+oferece sem custo, e não precisa de chave. Se houver uma chave do próprio OpenCode guardada, ele a usa também no grátis: vencida, ela
+dá erro até você trocá-la ou desconectá-la em **Configurações → Contas**.
 
 Para ligar um provedor, abra **Configurações → Contas**: no computador, **Adicionar conta… → Provedor para o OpenCode**; no
 celular, **+ Provedor do OpenCode**. A lista e as formas de entrar (chave ou login) vêm do OpenCode instalado no servidor. A
@@ -1662,27 +1663,34 @@ Hangar guarda uma cópia do que foi trocado.
 **Deixar uma separada.** Em **Configurações → Máquinas**, abra a máquina e desligue **Receber ajustes da principal**. Ela não
 recebe nem manda nada. Ligando de novo, vale o que está na principal.
 
-**Deixar todas iguais.** Skills, plugins e o resto da coluna do meio esperam você. Quando falta algo em alguma máquina, aparece
-**Falta igualar** em Configurações. Abra **Máquinas**:
+**Decidir o que é diferente.** Skills, plugins e o resto da coluna do meio esperam você. Depois de ligar as máquinas, se elas não
+forem iguais, o Hangar mostra um cartão para cada tipo de coisa e pergunta o que fazer. Nada é copiado antes de você confirmar:
 
-- **Deixar todas iguais** copia o que falta para todas, inclusive a que estiver desligada, que recebe quando ligar. Só vai o que
-  falta: nada é apagado nem trocado.
-- Quer ver antes? Toque em um tipo (Skills, Plugins, Chaves de API…) e desmarque o que não deve ir.
-- **Deixar como está** tira o aviso até alguma dessas coisas mudar.
-- **Para você escolher** junta o que existe em mais de uma máquina e não é igual, ou foi apagado em uma. Nada muda ali até você escolher qual vale, item por
-  item ou tudo como está na principal. A versão trocada fica guardada em uma cópia.
+- **O que a principal não tem:** **Deixar só lá** (já vem marcado), **Trazer para todas** ou **Apagar de lá**.
+- **O que só a principal tem:** **Mandar para as outras** (já vem marcado) ou **Não mandar**. O que foi apagado em outra máquina
+  já vem em **Não mandar**.
+- **O que existe em mais de uma e não é igual:** usar a da principal (já vem marcado), **Usar a de lá** ou **Cada uma com a sua**.
 
-O mesmo vale para plugin, agente, hook e servidor MCP. Se não der certo em alguma máquina, o motivo aparece ali e nada é
-tentado de novo até você tocar.
+**Ver quais** abre a lista, com o que cada coisa faz, e ali dá para escolher item por item. Em seguida, **Vai acontecer isto** resume
+tudo antes de fazer. Máquina desligada recebe quando ligar.
+
+**Desfazer.** No fim, e depois em **Configurações → Máquinas**, **Desfazer** devolve todas as máquinas ao que eram antes daquela
+mudança, também a que estiver desligada, quando ligar. O que você tiver mudado depois não é tocado, e aparece na lista do que não
+voltou. Um plugin apagado é instalado de novo, e pode vir em versão mais nova. O Hangar guarda as cinco últimas mudanças por sete
+dias. Se uma máquina ficar desligada enquanto você desfaz mais de 50 mudanças, ela não desfaz as mais antigas. Só funciona com todas
+as máquinas atualizadas.
+
+**Decidir depois** fecha a tela sem mudar nada. O aviso **Falta decidir** continua em Configurações, e **Ver e decidir**, em
+**Máquinas**, abre de novo. O que você mandou deixar como está só volta a aparecer se mudar.
+
+Se não der certo em alguma máquina, o motivo aparece ali e nada é tentado de novo até você tocar.
 
 **Quando a mesma coisa muda em duas máquinas ao mesmo tempo**, vale a versão da principal. Um aviso em **Máquinas** diz o que foi
 trocado e em que pasta ficou a outra versão. Copie de lá o que quiser de volta e toque em **Entendi**.
 
-**Apagar.** Apagar em uma máquina não apaga nas outras. Se você apagar uma regra, uma chave ou um ajuste, o aviso oferece
-**Trazer de volta** (se sumiu da principal, **Manter**) ou **Apagar em todas**. Uma skill, um plugin, um agente, um comando, um
-hook ou uma variável de ambiente que está em umas e falta em outras também tem **Apagar em todas**, no **⋯** ao
-lado do nome. O Hangar pede confirmação, e cada máquina guarda uma cópia do que tirou. O plugin é desinstalado: os dados dele
-ficam, mas para voltar a usar é preciso instalar de novo. **Deixar todas iguais** nunca apaga.
+**Apagar.** Apagar em uma máquina não apaga nas outras: a diferença volta a aparecer para você decidir. **Apagar de lá** tira das
+outras máquinas o que a principal não tem, também das contas que copiam a configuração dela, e cada máquina guarda uma cópia do que
+tirou. O plugin é desinstalado e os dados dele ficam. O que não dá para apagar por aqui fica só lá, e o cartão diz quantos são.
 
 **Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
 desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.
