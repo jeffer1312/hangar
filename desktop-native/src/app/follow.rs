@@ -47,16 +47,19 @@ fn wheel_step(wheel: f32, ms: f32, distance: f32) -> (f32, f32) {
 }
 
 /// Se a âncora da lista está no trecho trocado, o gpui a zera no começo do trecho e a tela pularia para lá.
-/// `heir` diz qual linha nova tem o conteúdo de uma que trocou de id.
-fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::Range<usize>, new_ids: &[String], heir: impl Fn(&str) -> Option<usize>) {
+/// `heir` diz qual linha nova tem o conteúdo de uma que trocou de id, e se ela era só um resultado solto.
+fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::Range<usize>, new_ids: &[String], heir: impl Fn(&str) -> Option<(usize, bool)>) {
     let anchor = list.logical_scroll_top();
     let top = -f32::from(list.scroll_px_offset_for_scrollbar().y);
     let id = old_ids.get(anchor.item_ix);
-    // Várias linhas podem virar uma só (o resultado solto entra no grupo da chamada dele): vale a altura de todas.
-    let grown = id.filter(|id| !new_ids.contains(id)).and_then(|id| heir(id))
+    let grown = id.filter(|id| !new_ids.contains(id)).and_then(|id| heir(id)).map(|(at, _)| at)
         .filter(|at| (range.start..range.start + new_ids.len()).contains(at));
-    let size = grown.and_then(|at| (anchor.item_ix..range.end).take_while(|&ix| old_ids.get(ix).and_then(|id| heir(id)) == Some(at))
-        .map_while(|ix| list.bounds_for_item(ix)).map(|bounds| bounds.size)
+    // Várias linhas podem virar uma só: conta a altura do que continua abaixo da leitura. O resultado solto que vinha
+    // depois sobe para a chamada dele e sai da conta.
+    let size = grown.and_then(|at| (anchor.item_ix..range.end)
+        .map_while(|ix| old_ids.get(ix).and_then(|id| heir(id)).filter(|(row, _)| *row == at).map(|(_, loose)| (ix, loose)))
+        .filter(|&(ix, loose)| ix == anchor.item_ix || !loose)
+        .map_while(|(ix, _)| list.bounds_for_item(ix)).map(|bounds| bounds.size)
         .reduce(|all, row| gpui_kit::size(all.width, all.height + row.height)));
     list.splice(range.clone(), new_ids.len());
     if !range.contains(&anchor.item_ix) { return; }
@@ -79,11 +82,11 @@ fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::
 
 /// A linha que hoje tem o conteúdo da linha `id`. O id do grupo é o da primeira chamada, e a página anterior pode trazer
 /// uma mais antiga.
-fn heir_row(items: &[Item], events: &[ChatEvent], id: &str) -> Option<usize> {
-    if id.starts_with("tasks-") { return items.iter().position(|item| matches!(item, Item::Tasks { .. })); }
+fn heir_row(items: &[Item], events: &[ChatEvent], id: &str) -> Option<(usize, bool)> {
+    if id.starts_with("tasks-") { return items.iter().position(|item| matches!(item, Item::Tasks { .. })).map(|at| (at, false)); }
     let event = id.strip_prefix("g-").or_else(|| id.strip_prefix("a-")).unwrap_or(id);
     let ix = events.iter().position(|ev| ev.id == event)?;
-    items.iter().position(|item| super::find::covers(item, ix))
+    items.iter().position(|item| super::find::covers(item, ix)).map(|at| (at, events[ix].kind == "tool_result"))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -552,7 +555,7 @@ mod tests {
         let events: Vec<ChatEvent> = ["pedido", "c1", "c2", "fala"].iter().map(|id| ChatEvent { id: (*id).into(), ..Default::default() }).collect();
         let items = [Item::Event(0), Item::Group { id: "g-c1".into(), tools: vec![Tool { call: 1, result: None }, Tool { call: 2, result: None }] }, Item::Event(3)];
         let old = ids(&["g-c2", "fala"]);
-        let anchored = |new: &[&str], heir: &dyn Fn(&str) -> Option<usize>| {
+        let anchored = |new: &[&str], heir: &dyn Fn(&str) -> Option<(usize, bool)>| {
             let list = ListState::new(old.len(), ListAlignment::Bottom, px(300.));
             list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(12.) });
             super::splice_keeping_anchor(&list, &old, 0..1, &ids(new), heir);
@@ -577,8 +580,9 @@ mod tests {
         }
         let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let cx = cx.add_empty_window();
-        // Com duas linhas virando uma, a leitura estava 50 px antes do começo da segunda.
-        for (merged, wheel, offset) in [(false, 0., 350.), (false, -20., 330.), (true, 0., 250.)] {
+        // Duas linhas virando uma: o resultado solto antes do grupo, e depois dele.
+        let (loose_first, loose_last) = ([("r1", true), ("g-c2", false)], [("g-c2", false), ("r1", true)]);
+        for (merged, wheel, offset) in [(None, 0., 350.), (None, -20., 330.), (Some(loose_first), 0., 250.), (Some(loose_last), 0., 350.)] {
             let state = ListState::new(4, ListAlignment::Bottom, px(300.));
             state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(50.) });
             let mut draw = |heights: &[f32]| {
@@ -586,15 +590,16 @@ mod tests {
                 cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), move |_, cx| cx.new(|_| Conversation(state, heights)).into_any_element());
             };
             draw(&[100.; 4]);
-            super::splice_keeping_anchor(&state, &ids(&["g-c2", "a", "b", "c"]), 0..if merged { 2 } else { 1 }, &ids(&["x", "y", "g-c1"]),
-                |id| (id == "g-c2" || merged && id == "a").then_some(2));
+            let old = merged.map_or(ids(&["g-c2", "a", "b", "c"]), |rows| ids(&[rows[0].0, rows[1].0, "b", "c"]));
+            super::splice_keeping_anchor(&state, &old, 0..merged.map_or(1, |rows| rows.len()), &ids(&["x", "y", "g-c1"]),
+                |id| merged.map_or(vec![("g-c2", false)], |rows| rows.to_vec()).iter().find(|row| row.0 == id).map(|row| (2, row.1)));
             state.scroll_by(px(wheel));
-            draw(if merged { &[100., 100., 400., 100., 100.] } else { &[100., 100., 400., 100., 100., 100.] });
+            draw(if merged.is_some() { &[100., 100., 400., 100., 100.] } else { &[100., 100., 400., 100., 100., 100.] });
             let top = state.logical_scroll_top();
             assert_eq!((top.item_ix, top.offset_in_item), (2, px(offset)));
-            if merged { continue; }
+            if merged.is_some() { continue; }
             // Um salto pedido antes do desenho vai ao começo da linha, não ao lugar guardado.
-            super::splice_keeping_anchor(&state, &ids(&["x", "y", "g-c2", "a", "b", "c"]), 0..3, &ids(&["g-c1"]), |_| Some(0));
+            super::splice_keeping_anchor(&state, &ids(&["x", "y", "g-c2", "a", "b", "c"]), 0..3, &ids(&["g-c1"]), |_| Some((0, false)));
             state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
             draw(&[500., 100., 100., 100.]);
             assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
