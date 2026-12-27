@@ -52,6 +52,14 @@ pub(super) enum Keep {
     Delete,
 }
 
+/// O que a pessoa pediu para uma entrada.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Wanted {
+    pub keep: Keep,
+    /// Só copiar para quem não tem: outra versão que apareça no caminho fica como está.
+    pub missing: bool,
+}
+
 /// O que a principal fez com a ordem: o número da liberação e os hashes do que gravou e do que recebeu.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct Receipt {
@@ -205,24 +213,24 @@ async fn arrived(st: &Arc<AppState>, id: &str) {
 }
 
 /// Começa os toques e devolve o id deles na hora; o andamento sai no estado.
-pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, Keep>) -> String {
+pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, Wanted>) -> String {
     let id = hangar_core::ids::random_hex(8);
-    for (entry, keep) in &wanted {
+    for (entry, Wanted { keep, .. }) in &wanted {
         begin(st, entry, id.clone(), *keep, Phase::Sending);
     }
     let (st, answer) = (st.clone(), id.clone());
     tokio::spawn(async move {
         // Em ordem de nome: a chave de API chega antes do serviço que aponta para ela.
-        let mut wanted: Vec<(Entry, Keep)> = wanted.into_iter().collect();
+        let mut wanted: Vec<(Entry, Wanted)> = wanted.into_iter().collect();
         wanted.sort_by_key(|(entry, _)| !brings(entry));
-        for (entry, keep) in wanted {
-            if keep == Keep::Here && leans(&entry) {
+        for (entry, wanted) in wanted {
+            if wanted.keep == Keep::Here && leans(&entry) {
                 arrived(&st, &id).await;
             }
             let taken = if standing.role == Role::Main {
-                own(&st, &entry, keep).await.map(Phase::Done)
+                own(&st, &entry, wanted).await.map(Phase::Done)
             } else {
-                ask(&st, &standing, &id, &entry, keep).await
+                ask(&st, &standing, &id, &entry, wanted).await
             };
             turn(&st, &entry, &id, taken.unwrap_or_else(Phase::Failed));
         }
@@ -233,23 +241,23 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
 }
 
 /// O toque dado na própria principal: a versão que vale é a dela.
-async fn own(st: &Arc<AppState>, entry: &str, keep: Keep) -> Result<Receipt, Failure> {
-    let wanted = entry.to_owned();
-    let now = blocking(st, move |st| Ok(snapshot::fresh(st).sides.get(&wanted).cloned())).await.map_err(local)?;
+async fn own(st: &Arc<AppState>, entry: &str, Wanted { keep, missing }: Wanted) -> Result<Receipt, Failure> {
+    let name = entry.to_owned();
+    let now = blocking(st, move |st| Ok(snapshot::fresh(st).sides.get(&name).cloned())).await.map_err(local)?;
     let expected = match now {
         Some(Side::Present(hash)) => Some(hash),
         None => None,
         Some(Side::Retained | Side::Unread) => return Err("config_sync_unreadable".into()),
     };
     let keep = if keep == Keep::Delete { keep } else { Keep::Main };
-    order(st, entry, keep, expected, None).await
+    order(st, entry, Wanted { keep, missing }, expected, None).await
 }
 
 /// Nesta máquina, a principal: grava a entrada como foi pedida, se ela ainda for `expected`, e a libera para todas.
 pub(super) async fn order(
     st: &Arc<AppState>,
     entry: &str,
-    keep: Keep,
+    Wanted { keep, missing }: Wanted,
     expected: Option<String>,
     bundle: Option<Bundle>,
 ) -> Result<Receipt, Failure> {
@@ -284,7 +292,7 @@ pub(super) async fn order(
         if full != wanted && (wanted.is_none() || now.plain.get(&name) != wanted.as_ref()) {
             return Ok(Err(CHANGED));
         }
-        update_state(&st.accounts.env.home, |state| state.release(&name, full)).map(Ok)
+        update_state(&st.accounts.env.home, |state| state.release(&name, full, missing)).map(Ok)
     });
     let number = released.await.map_err(local)??;
     st.main_machine.wake();
@@ -329,14 +337,19 @@ pub(super) struct Order {
     pub entry: Entry,
     pub keep: Keep,
     #[serde(default)]
+    pub missing: bool,
+    #[serde(default)]
     pub expected: Option<String>,
 }
 
 /// Numa que segue: manda a ordem à principal e espera ela terminar.
-async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, keep: Keep) -> Result<Phase, Failure> {
+async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wanted: Wanted) -> Result<Phase, Failure> {
+    let Wanted { keep, missing } = wanted;
     let main = &standing.choice.main;
     let shown = cycle::shown(st, main).differences.into_iter().find(|found| found.entry == entry).ok_or(NO_DIFFERENCE)?;
     match keep {
+        // O outro lado ganhou uma versão própria depois da leitura da tela.
+        _ if missing && shown.here.is_some() && shown.main.is_some() => return Err(CHANGED.into()),
         Keep::Here if shown.here.is_none() => return Err(NO_DIFFERENCE.into()),
         Keep::Main if shown.main.is_none() => return Err(NO_DIFFERENCE.into()),
         Keep::Delete if !can_delete(entry) => return Err(UNSUPPORTED.into()),
@@ -348,10 +361,11 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, kee
         id: id.to_owned(),
         entry: entry.to_owned(),
         keep,
+        missing,
         expected: shown.main,
     };
     let body = blocking(st, move |st| {
-        // O toque de agora vale mais que o "Deixar assim" de antes.
+        // O toque de agora vale mais que o "Deixar como está" de antes.
         let store = update_state(&st.accounts.env.home, |state| {
             state.ignored.remove(&order.entry);
             state.main_store.clone()
@@ -423,7 +437,7 @@ async fn follow_order(st: &Arc<AppState>, standing: &Standing, id: &str, entry: 
 
 /// Na principal: aceita a ordem e a cumpre depois de responder. Instalar um plugin leva minutos.
 pub(super) fn accept(st: &Arc<AppState>, order: Order, bundle: Option<Bundle>) {
-    let Order { version, id, entry, keep, expected, .. } = order;
+    let Order { version, id, entry, keep, missing, expected, .. } = order;
     // O pedido repetido pela rede é o mesmo.
     if lock(&st.main_machine.taps).get(&entry).is_some_and(|tap| tap.id == id) {
         return;
@@ -432,7 +446,7 @@ pub(super) fn accept(st: &Arc<AppState>, order: Order, bundle: Option<Bundle>) {
     let st = st.clone();
     tokio::spawn(async move {
         let cut = keep == Keep::Here && FRAGILE.contains(&entry.as_str()) && snapshot::older(&version, &st.main_machine.version);
-        let taken = if cut { Err(OLDER.into()) } else { self::order(&st, &entry, keep, expected, bundle).await };
+        let taken = if cut { Err(OLDER.into()) } else { self::order(&st, &entry, Wanted { keep, missing }, expected, bundle).await };
         turn(&st, &entry, &id, taken.map_or_else(Phase::Failed, Phase::Done));
     });
 }
@@ -457,7 +471,7 @@ pub(super) async fn state_of(st: &Arc<AppState>, id: &str, entry: &str) -> Optio
     Some(reply)
 }
 
-/// "Deixar assim": a diferença some enquanto os dois lados continuarem como estão.
+/// "Deixar como está": a diferença some enquanto os dois lados continuarem como estão.
 pub(super) fn ignore(st: &Arc<AppState>, entries: &[Entry]) -> io::Result<()> {
     let listed = |entry: &Entry| entries.contains(entry);
     let pairs: Vec<_> = {

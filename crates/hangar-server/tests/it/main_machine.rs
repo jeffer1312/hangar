@@ -156,6 +156,26 @@ impl Machine {
         view["syncs"].as_array().unwrap().iter().find(|row| row["entry"] == entry).unwrap()["state"].clone()
     }
 
+    /// Copia a versão daqui só para quem não tem a entrada, e espera o fim.
+    async fn copy_missing(&self, entry: &str) {
+        let mut changes = self.st.main_machine.changes();
+        let body = json!({"entries": [{"entry": entry, "keep": "here", "missing": true}]});
+        assert_eq!(self.ask(Method::POST, SYNC, Some(body)).await.0, 200);
+        let finished = async {
+            loop {
+                changes.borrow_and_update();
+                let view = self.view().await;
+                let row = view["syncs"].as_array().unwrap().iter().find(|row| row["entry"] == entry).unwrap();
+                if row["state"] != "sending" {
+                    assert_eq!(row["state"], "done", "{row}");
+                    return;
+                }
+                changes.changed().await.unwrap();
+            }
+        };
+        tokio::time::timeout(LIMIT, finished).await.expect("a cópia não terminou");
+    }
+
     /// Várias num toque só; as linhas saem em ordem de nome.
     async fn tap_all(&self, picks: &[(&str, &str)]) -> Vec<Value> {
         let mut changes = self.st.main_machine.changes();
@@ -717,6 +737,24 @@ async fn a_skill_of_one_machine_goes_to_the_others_only_with_a_tap() {
     for machine in [&b, &c] {
         assert_eq!(difference(&machine.view().await, SKILL), None);
     }
+}
+
+#[tokio::test]
+async fn copying_what_is_missing_keeps_the_version_of_a_machine_that_was_off() {
+    let (a, b, c) = three().await;
+    b.teach("de b");
+    c.teach("de c");
+    for machine in [&b, &c] {
+        machine.round().await;
+    }
+    c.knows(&[("a", closed().await)]);
+    b.copy_missing(SKILL).await;
+    c.knows(&[("a", a.address)]);
+    c.round().await;
+    assert_eq!((a.skill().as_deref(), c.skill().as_deref()), (Some("de b"), Some("de c")));
+    let view = c.view().await;
+    assert_eq!(difference(&view, SKILL).unwrap()["kind"], "changed", "a pessoa escolhe depois");
+    assert_eq!(view["conflicts"], json!([]));
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use super::{
     Standing, blocking,
     cycle::FRAGILE,
-    differences::{self, JOB_UNKNOWN, Keep, Order},
+    differences::{self, JOB_UNKNOWN, Keep, Order, Wanted},
     now_ms, publish, settle_choice, snapshot, unavailable, view,
 };
 use crate::{
@@ -100,6 +100,8 @@ struct Tapped {
 struct TappedEntry {
     entry: Entry,
     keep: Keep,
+    #[serde(default)]
+    missing: bool,
 }
 
 #[derive(Deserialize)]
@@ -155,7 +157,8 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
                 return Err(invalid());
             }
             let standing = taking_part(st).await?;
-            let wanted: BTreeMap<Entry, Keep> = tapped.entries.into_iter().map(|tapped| (tapped.entry, tapped.keep)).collect();
+            let wanted: BTreeMap<Entry, Wanted> =
+                tapped.entries.into_iter().map(|TappedEntry { entry, keep, missing }| (entry, Wanted { keep, missing })).collect();
             Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted)})))
         }
         IGNORE => {

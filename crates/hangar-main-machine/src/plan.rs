@@ -181,7 +181,7 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
         };
         if let Some(release) = release.filter(|release| release.hash.as_deref() == there) {
             let kept = state.ignored.get(entry).is_some_and(|pair| pair.0.as_deref() == here);
-            if here == there || kept {
+            if here == there || kept || (release.missing && here.is_some()) {
                 plan.seen.push((entry.to_owned(), release.number));
                 // Fora da ordem de apagar, o retido não se compara.
                 if retained && here.is_some() {
@@ -244,7 +244,8 @@ impl Plan {
             }
             (None, None, _) if rewound => self.differ(entry, Kind::OnlyMain, here, there),
             (None, None, _) => self.take.push(entry.to_owned()),
-            (None, Some(_), Some(_)) if rewound => self.differ(entry, Kind::Changed, here, there),
+            // Esperava o toque quando a principal ganhou outra versão: a pessoa escolhe, e nada daqui se troca sozinho.
+            (None, Some(_), Some(_)) if rewound || state.held.contains(entry) => self.differ(entry, Kind::Changed, here, there),
             (None, Some(_), Some(_)) => {
                 if state.first.contains(entry) || !state.first_done.contains(item(entry)) {
                     self.first.push(entry.to_owned());
@@ -553,7 +554,7 @@ mod tests {
         let mut b = Machine::default();
         b.round(&mut main);
         b.set("engines/meu", "1");
-        main.state.release(SKILL, Some("1".into()));
+        main.state.release(SKILL, Some("1".into()), false);
         let plan = b.round_with(&mut main, "outro nome");
         assert_eq!((b.state.main.as_str(), plan.send.as_slice()), ("outro nome", ["engines/meu".to_owned()].as_slice()));
         assert_eq!(b.get(SKILL), Some("1"), "a liberação ainda não aplicada não se perde");
@@ -640,15 +641,39 @@ mod tests {
         let mut main = Machine::main("a", &[(SKILL, "1")]);
         let mut b = Machine::default();
         assert_eq!(kinds(&b.round(&mut main)), [(SKILL, Kind::OnlyMain)]);
-        main.state.release(SKILL, Some("1".into()));
+        main.state.release(SKILL, Some("1".into()), false);
         assert_eq!(b.round(&mut main).releases.len(), 1);
         assert_eq!(b.get(SKILL), Some("1"));
         b.set(SKILL, "editada");
         let plan = b.round(&mut main);
         assert_eq!((plan.releases.len(), kinds(&plan)), (0, vec![(SKILL, Kind::Changed)]));
-        main.state.release(SKILL, Some("1".into()));
+        main.state.release(SKILL, Some("1".into()), false);
         main.set(SKILL, "2");
         assert!(b.round(&mut main).releases.is_empty(), "o que está lá não é o liberado");
+    }
+
+    #[test]
+    fn copying_what_is_missing_never_replaces_another_version() {
+        const KEY: &str = "api_keys/k1";
+        for entry in [SKILL, KEY] {
+            let mut main = Machine::main("a", &[]);
+            let (mut without, mut with) = (Machine::default(), Machine::with(&[(entry, "dela")]));
+            without.round(&mut main);
+            assert_eq!(kinds(&with.round(&mut main)), [(entry, Kind::OnlyHere)]);
+            main.set(entry, "1");
+            main.state.release(entry, Some("1".into()), true);
+            without.round(&mut main);
+            assert_eq!(without.get(entry), Some("1"));
+            for _ in 0..2 {
+                let plan = with.round(&mut main);
+                assert!(plan.releases.is_empty() && plan.conflicts.is_empty());
+                assert_eq!(kinds(&plan), [(entry, Kind::Changed)], "vira uma escolha");
+                assert_eq!(with.get(entry), Some("dela"));
+            }
+            main.state.release(entry, Some("1".into()), false);
+            with.round(&mut main);
+            assert_eq!(with.get(entry), Some("1"), "a versão escolhida pela pessoa vale para todas");
+        }
     }
 
     #[test]
@@ -656,7 +681,7 @@ mod tests {
         let mut main = Machine::main("a", &[]);
         let mut b = Machine::with(&[(SKILL, "1")]);
         b.round(&mut main);
-        main.state.release(SKILL, None);
+        main.state.release(SKILL, None, false);
         assert_eq!(b.round(&mut main).releases[0].1, ReleaseAction::Delete);
         assert_eq!(b.get(SKILL), None);
         let mut late = Machine::with(&[(SKILL, "dela")]);
@@ -673,7 +698,7 @@ mod tests {
         c.round(&mut main);
         main.sides.insert(SERVICE.into(), Side::Retained);
         assert!(b.round(&mut main).releases.is_empty(), "sem a ordem, as outras continuam como estão");
-        main.state.release(SERVICE, None);
+        main.state.release(SERVICE, None, false);
         assert_eq!(b.round(&mut main).releases[0].1, ReleaseAction::Delete);
         assert_eq!(b.get(SERVICE), None);
         c.state.ignored.insert(SERVICE.into(), (Some("1".into()), None));
@@ -687,7 +712,7 @@ mod tests {
         let mut a = Machine::main("a", &[(SKILL, "1")]);
         let mut c = Machine::default();
         c.round(&mut a);
-        a.state.release(SKILL, Some("1".into()));
+        a.state.release(SKILL, Some("1".into()), false);
         c.round(&mut a);
         let mut b = Machine::main("b", &[(SKILL, "1")]);
         c.round(&mut b);
@@ -704,10 +729,10 @@ mod tests {
         b.state.ignored.insert(SKILL.into(), (Some("minha".into()), Some("1".into())));
         assert!(b.round(&mut main).differences.is_empty());
         main.set(SKILL, "2");
-        main.state.release(SKILL, Some("2".into()));
+        main.state.release(SKILL, Some("2".into()), false);
         assert!(b.round(&mut main).releases.is_empty());
         assert_eq!(b.get(SKILL), Some("minha"));
-        main.state.release(SKILL, Some("2".into()));
+        main.state.release(SKILL, Some("2".into()), false);
         b.set(SKILL, "mexida");
         assert_eq!(b.round(&mut main).releases.len(), 1);
     }

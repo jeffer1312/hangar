@@ -24,6 +24,9 @@ pub struct Agreed {
 pub struct Release {
     pub hash: Option<String>,
     pub number: u64,
+    /// Só para quem não tem a entrada: a máquina que tem outra versão fica com a dela.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,9 +148,9 @@ impl State {
         }
     }
 
-    pub fn release(&mut self, entry: &str, hash: Option<String>) -> u64 {
+    pub fn release(&mut self, entry: &str, hash: Option<String>, missing: bool) -> u64 {
         self.step();
-        self.released.insert(entry.to_owned(), Release { hash, number: self.counter });
+        self.released.insert(entry.to_owned(), Release { hash, number: self.counter, missing });
         self.counter
     }
 }
@@ -200,7 +203,7 @@ mod tests {
         // Quatro bytes por marca: uma repetição em mil é possível e inofensiva, muitas seriam uma fonte quebrada.
         assert!(marks.len() > TRAIL - 3);
         let last = state.trail.last().cloned();
-        state.release("engines/x", None);
+        state.release("engines/x", None, false);
         assert_ne!(state.trail.last().cloned(), last, "a liberação também é um passo");
     }
 
