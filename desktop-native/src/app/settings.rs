@@ -275,7 +275,6 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("computer_control_step_program", None), ("computer_control_dir", None), ("computer_control_target", Some("computer_control_target_hint")),
         ("computer_control_step_jev", Some("computer_control_jev_status")), ("computer_control_llm", Some("computer_control_llm_hint"))]),
     (Page::Advanced, &[("server_automations", Some("server_automations_help")), ("server_thinking", Some("server_thinking_help")),
-        ("server_translate_thinking", Some("server_translate_thinking_help")),
         ("server_compact_limit", Some("server_compact_limit_help")),
         ("server_idle_compaction", Some("server_idle_compaction_help")), ("server_idle_compaction_min", Some("server_idle_compaction_min_help")),
         ("server_editor", Some("server_editor_help")),

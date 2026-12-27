@@ -105,7 +105,7 @@ inclusive o que depois se mostra errado: cancele cedo o que saiu por engano.
   aparelho e as correções juntas num build só. Nunca dispare com a revisão do diff ainda rodando.
 - Saldo do mês: `(cd mobile && eas account:usage jeffer1312 --non-interactive)`.
 
-CLI: `eas-cli` 23.2.0 (o `eas.json` exige `>= 12.0.0`). Rode sempre em subshell dentro de
+CLI: `eas-cli` 28.5.0 (o `eas.json` exige `>= 12.0.0`; na 23.2.0 o login da Apple para em "iTunes service key is empty"). Sem instalação global, troque `eas` por `npx eas-cli@28.5.0` nos comandos abaixo. Rode sempre em subshell dentro de
 `mobile/`, nunca na raiz: na raiz o CLI não acha o projeto e pode deixar um `app.json` vazio.
 O EAS empacota a árvore de trabalho, incluindo alterações em arquivos rastreados ainda
 não commitadas. Gere da revisão conferida e registre também o diff: o `gitCommitHash` do
@@ -132,7 +132,8 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
   ([motivo](../docs/decisoes/frontend.md#push-no-iphone-só-no-build-da-app-store-25122026)).
 
 - **Compartilhar no iOS**: a extensão `com.hangar.mobile.expo-sharing-extension` tem App ID e perfil próprios, e os dois App IDs usam o App Group
-  `group.com.hangar.mobile`. Registre no portal da Apple antes do primeiro build com `--non-interactive`, que não liga capacidade.
+  `group.com.hangar.mobile`, já registrados. O Expo cria e liga os dois sozinho, mas só com o login de um Apple ID da equipe; com a chave da App Store Connect ele
+  pula essa parte. Para refazer sem gerar build: `(cd mobile && HANGAR_IOS_PUSH=1 HANGAR_IOS_SHARE=1 npx eas-cli@28.5.0 credentials:configure-build --platform ios --profile production)`.
   Para só conferir que a extensão compila, rode o **iOS dev build** em Debug com `share` ligado
   ([motivo](../docs/decisoes/frontend.md#compartilhar-para-o-hangar-26122026)).
 

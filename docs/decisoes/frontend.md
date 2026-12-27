@@ -492,7 +492,26 @@ ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em 
 
 **O que ficou, por dúvida:** as rotas de plano (`plan`, `plans`, `plan-pin`, `plan-step`, `plan-archive`), que o app do
 celular anterior a 02/10/2026 (`97842b553`) chama. Aparelho com OTA não chama: o `expo-updates` só entrou em 17/10/2026, já
-sem o painel. Resta o binário gerado antes disso, que não recebe OTA; falta saber se alguém ainda tem um instalado. Ficaram também `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
+sem o painel. Resta o binário gerado antes disso, que não recebe OTA; falta saber se alguém ainda tem um instalado. Ficou também `tool-progress`, em que o Computer Use grava.
+
+## Duas opções que não mudavam nada saíram (26/12/2026)
+
+O dono mandou apagar as duas, em vez de fazê-las funcionar.
+
+**Traduzir o raciocínio para português.** A opção do Avançado só mudava a rota `POST /api/pensamento/pt`, que nenhum app
+chamava desde a saída da web. Saíram a opção, a rota, a tradução (`hangar-speech/src/thought.rs`) e a linha só leitura
+"Tradução do raciocínio disponível". O raciocínio aparece como o agente escreveu.
+
+- **App já instalado com servidor novo:** `traduzir_pensamento` mandado em `/api/config` é ignorado sem erro, como toda
+  chave que o servidor não conhece; o campo não volta na resposta, e o app mostra a linha desligada.
+- **App novo com servidor antigo:** ele ainda manda `somente_leitura.traducao_pensamento`, que os dois apps escondem
+  (`READ_HIDDEN`), senão a linha apareceria com o nome cru.
+
+**Vista "Conversas" do celular.** A opção "Organizar sessões" da Aparência só valia na gaveta antiga, a variante `drawer` do
+`SessionList`, que nenhuma tela montava desde a gaveta nova (`DrawerMenu`). Saíram a opção, a variante, o
+`ConversationList` e o `mergeConversations` do core; o `SessionList` é só a lista da tela inicial. O modo Conversas do PC é
+outra peça e continua. O app deixou de mandar `list_organize` na telemetria, e o servidor e o painel continuam aceitando,
+porque versão antiga manda.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
@@ -3045,12 +3064,17 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **O Android mente em três pontos.** Arquivo `text/*` (csv, md) vem marcado como texto; a cópia que falhou vem com endereço de arquivo que não
   existe; e o tamanho desconhecido vem zero, o que daria ao envio o prazo mínimo. A leitura confere o endereço, a existência e o tamanho no disco.
 - **Recentes do Android.** A tela recriada recebe de novo o pedido que a abriu, e "Enviar para" voltaria com um arquivo já entregue. O
-  `plugins/withoutStaleShare.js` descarta esse pedido antes de o `expo-sharing` ler.
+  `plugins/withShareIntents.js` descarta esse pedido antes de o `expo-sharing` ler.
 - **HEIC vira JPEG** (`expo-image-manipulator`), como a galeria do próprio app já fazia. Se a conversão falhar, vai a foto original.
 - **`native-9` mantido.** Os dois módulos nativos são carregados só quando chega um compartilhamento, o que não acontece no binário
   antigo. Subir o runtime cortaria a OTA de quem já tem o app.
-- **Limite conhecido.** No Android, arquivo `.txt` compartilhado como `text/plain` chega sem o caminho, e a tela diz que não conseguiu ler.
-- **Sem prova ainda.** Em aparelho: tudo, nos dois sistemas.
+- **Arquivo `.txt` no Android.** O `expo-sharing` só procura texto num pedido `text/plain`, e o arquivo se perdia: no emulador, a nota
+  compartilhada pelo app Arquivos dava "não deu para ler". O mesmo plugin troca o tipo do pedido quando ele traz arquivo e nenhum texto, e o
+  arquivo passa a ser lido como os outros. Com texto e arquivo juntos em `text/plain`, vale o texto;
+  texto formatado, que a biblioteca não lê, conta como nenhum.
+- **Prova.** Android, em 26/12/2026, num emulador com o app em modo de produção e um servidor de demonstração: foto pelo Google Fotos; PDF, vídeo,
+  duas fotos e `.txt` pelo app Arquivos; link e texto. Com o app fechado e aberto, na conversa que já existe e na nova, e sem repetir pelos
+  Recentes. Foto, PDF e `.txt` chegaram iguais ao servidor. No iPhone, só a compilação com a extensão: nada foi testado em aparelho.
 
 ## Demonstração e instalação para quem só tem o celular (26/12/2026)
 
