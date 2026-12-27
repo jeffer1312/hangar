@@ -6,9 +6,20 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
+use hangar_core::fs::atomic_write;
+use hangar_core::ids::sha256_hex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::capped::Capped;
+use super::facts::note;
+
+/// Pasta em `~/.hangar` com a posição de cada conversa (`<session_key>.json`); a poda dos sidecars tira as encerradas.
+pub const FOLDER: &str = "plugin-scans";
+/// Do formato gravado e do que conta como servidor de plugin: mudou um dos dois, a conversa é relida do começo.
+const VERSION: u32 = 1;
+/// Quanto a conversa cresce entre duas gravações, e com isso o que se relê dela depois de um reinício.
+const SAVE_STEP: u64 = 1 << 20;
 
 const MARK: &[u8] = b"\"mcp_instructions_delta\"";
 const PREFIX: &str = "Tools registered by the ";
@@ -16,7 +27,7 @@ const SUFFIX: &str = " plugin through $.tool.register.";
 
 /// Bytes do fim do trecho já lido conferidos antes de continuar: o mesmo arquivo reescrito no lugar (mesmo inode)
 /// não muda a identidade.
-const TAIL: usize = 256;
+const TAIL: usize = 4096;
 
 #[cfg(unix)]
 pub(crate) type Identity = (u64, u64);
@@ -37,16 +48,72 @@ pub(crate) fn identity(metadata: &Metadata) -> Identity {
     }
 }
 
+/// O que da identidade vale depois de religar a máquina: no btrfs o número do volume muda a cada montagem.
+fn durable(identity: &Identity) -> String {
+    #[cfg(unix)]
+    {
+        identity.1.to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        identity.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|at| at.as_nanos().to_string()).unwrap_or_default()
+    }
+}
+
+/// Os `size` bytes que terminam em `offset`.
+fn bytes_before(file: &mut File, offset: u64, size: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; size];
+    file.seek(SeekFrom::Start(offset.checked_sub(size as u64)?)).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// `saved`: até onde a posição já está no disco.
 #[derive(Clone, Default)]
-struct Scan { offset: u64, identity: Identity, tail: Vec<u8>, servers: Vec<String> }
+struct Scan { offset: u64, identity: Identity, tail: Vec<u8>, servers: Vec<String>, saved: u64 }
+
+/// O `Scan` no disco; do trecho final vai só o SHA-256, para não copiar texto da conversa.
+#[derive(Deserialize, Serialize)]
+struct Saved { version: u32, path: PathBuf, file: String, offset: u64, proof: String, servers: Vec<String> }
+
+fn record(folder: &Path, path: &Path) -> PathBuf {
+    folder.join(format!("{}.json", hangar_transcript::location::session_key(&path.to_string_lossy())))
+}
 
 impl Scan {
     /// O arquivo ainda é o que foi lido até `offset`: mesma identidade, não encolheu e termina nos mesmos bytes.
     fn continues(&self, file: &mut File, len: u64, identity: &Identity) -> bool {
-        if self.offset > len || self.identity != *identity { return false; }
-        let mut tail = vec![0; self.tail.len()];
-        file.seek(SeekFrom::Start(self.offset - tail.len() as u64)).is_ok()
-            && file.read_exact(&mut tail).is_ok() && tail == self.tail
+        self.offset <= len && self.identity == *identity
+            && bytes_before(file, self.offset, self.tail.len()).is_some_and(|tail| tail == self.tail)
+    }
+
+    /// A leitura de antes do reinício, se o arquivo só cresceu desde ela. Registro ausente, torto ou de outra versão
+    /// vale como nenhum.
+    fn restore(folder: &Path, path: &Path, file: &mut File, len: u64, identity: &Identity) -> Option<Self> {
+        let raw = match std::fs::read(record(folder, path)) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                note("rust.list_plugin_scan", "", format!("unreadable:{:?}", error.kind()), "posição da leitura dos plugins ilegível; a conversa é relida");
+                return None;
+            }
+        };
+        let saved: Saved = serde_json::from_slice(&raw).ok()?;
+        if saved.version != VERSION || saved.path != path || saved.file != durable(identity) || saved.offset > len { return None; }
+        let tail = bytes_before(file, saved.offset, saved.offset.min(TAIL as u64) as usize)?;
+        (sha256_hex(&tail) == saved.proof).then(|| Self { offset: saved.offset, identity: *identity, tail, servers: saved.servers, saved: saved.offset })
+    }
+
+    fn save(&mut self, folder: &Path, path: &Path) {
+        // Gravação que falhou espera o próximo passo: insistir seria uma tentativa por tique da lista.
+        self.saved = self.offset;
+        let saved = Saved { version: VERSION, path: path.to_path_buf(), file: durable(&self.identity), offset: self.offset,
+            proof: sha256_hex(&self.tail), servers: self.servers.clone() };
+        let written = serde_json::to_vec(&saved).map_err(std::io::Error::from)
+            .and_then(|raw| std::fs::create_dir_all(folder).and_then(|()| atomic_write(&record(folder, path), &raw)));
+        if let Err(error) = written {
+            note("rust.list_plugin_scan", "", format!("unsaved:{:?}", error.kind()), "posição da leitura dos plugins não gravada; um reinício relê a conversa");
+        }
     }
 
     fn remember(&mut self, line: &[u8]) {
@@ -60,7 +127,8 @@ impl Scan {
     }
 }
 
-static SCANS: LazyLock<Mutex<Capped<PathBuf, Scan>>> = LazyLock::new(Default::default);
+type Scans = Mutex<Capped<PathBuf, Scan>>;
+static SCANS: LazyLock<Scans> = LazyLock::new(Default::default);
 
 /// O nome como o Claude Code o põe em `mcp__<nome>__<ferramenta>`.
 fn tool_name_server(name: &str) -> String {
@@ -91,15 +159,17 @@ fn apply_delta(servers: &mut Vec<String>, attachment: &Map<String, Value>) {
     }
 }
 
-/// Só as linhas inteiras novas: a última, ainda sendo escrita, fica para a próxima leitura.
-fn read_from(mut file: File, scan: &mut Scan) -> std::io::Result<()> {
+/// Só as linhas inteiras novas: a última, ainda sendo escrita, fica para a próxima leitura. Devolve os bytes lidos.
+fn read_from(mut file: File, scan: &mut Scan) -> std::io::Result<u64> {
     file.seek(SeekFrom::Start(scan.offset))?;
     let mut reader = BufReader::with_capacity(1 << 16, file);
     let mut line = Vec::new();
+    let mut total = 0;
     loop {
         line.clear();
         let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 || line.last() != Some(&b'\n') { return Ok(()); }
+        total += read as u64;
+        if read == 0 || line.last() != Some(&b'\n') { return Ok(total); }
         scan.offset += read as u64;
         scan.remember(&line);
         if memchr::memmem::find(&line, MARK).is_none() { continue; }
@@ -112,26 +182,36 @@ fn read_from(mut file: File, scan: &mut Scan) -> std::io::Result<()> {
     }
 }
 
-/// Os servidores de plugin do transcript. A primeira leitura percorre o arquivo inteiro; as seguintes,
-/// só o que ele ganhou. Arquivo trocado (outra identidade, menor ou com outro fim no trecho lido) é relido do começo.
-pub fn plugin_tool_servers(path: &Path) -> Vec<String> {
-    let Ok(mut file) = File::open(path) else { return Vec::new() };
-    let Ok(metadata) = file.metadata() else { return Vec::new() };
+/// Os servidores de plugin do transcript. A primeira leitura percorre o arquivo inteiro; as seguintes, também depois
+/// de um reinício, só o que ele ganhou. Arquivo trocado (outra identidade, menor ou com outro fim no trecho lido) é
+/// relido do começo.
+pub fn plugin_tool_servers(home: &Path, path: &Path) -> Vec<String> {
+    scan_transcript(&SCANS, &home.join(".hangar").join(FOLDER), path).0
+}
+
+/// Os servidores e quantos bytes de linhas foram lidos para chegar a eles.
+fn scan_transcript(scans: &Scans, folder: &Path, path: &Path) -> (Vec<String>, u64) {
+    let Ok(mut file) = File::open(path) else { return Default::default() };
+    let Ok(metadata) = file.metadata() else { return Default::default() };
     let (len, id) = (metadata.len(), identity(&metadata));
-    let cached = SCANS.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
+    let cached = scans.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
         .filter(|s| s.continues(&mut file, len, &id));
-    let restarted = cached.is_none();
-    let mut scan = cached.unwrap_or_else(|| Scan { identity: id, ..Scan::default() });
-    if scan.offset < len {
+    let known = cached.is_some();
+    let mut scan = cached.or_else(|| Scan::restore(folder, path, &mut file, len, &id))
+        .unwrap_or_else(|| Scan { identity: id, ..Scan::default() });
+    let mut read = 0;
+    if !known || scan.offset < len {
         // Fora do cadeado: a primeira leitura de um transcript grande não segura as outras linhas. Leitura que
         // falhou no meio aplicou parte dos anexos: vale o que o cache tem, se ainda for deste arquivo.
-        if read_from(file, &mut scan).is_err() {
-            if restarted { return Vec::new(); }
-            return SCANS.lock().unwrap_or_else(|e| e.into_inner()).get(path).map(|s| s.servers.clone()).unwrap_or_default();
-        }
-        SCANS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), scan.clone());
+        read = match read_from(file, &mut scan) {
+            Ok(read) => read,
+            Err(_) if !known => return Default::default(),
+            Err(_) => return (scans.lock().unwrap_or_else(|e| e.into_inner()).get(path).map(|s| s.servers.clone()).unwrap_or_default(), 0),
+        };
+        if scan.offset - scan.saved >= SAVE_STEP { scan.save(folder, path); }
+        scans.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), scan.clone());
     }
-    scan.servers
+    (scan.servers, read)
 }
 
 #[cfg(test)]
@@ -193,8 +273,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
         std::fs::write(&path, format!("{}\n", json!({"type": "user", "message": {"content": "oi"}}))).unwrap();
-        assert!(plugin_tool_servers(&path).is_empty());
-        assert!(plugin_tool_servers(&dir.path().join("ausente.jsonl")).is_empty());
+        assert!(plugin_tool_servers(dir.path(), &path).is_empty());
+        assert!(plugin_tool_servers(dir.path(), &dir.path().join("ausente.jsonl")).is_empty());
     }
 
     #[test]
@@ -206,16 +286,16 @@ mod tests {
         // Linha ainda sem o fim: o Claude Code está escrevendo e ela não conta.
         write!(file, "{}", delta(&[("pmedico", PLUGIN)], &[])).unwrap();
         file.flush().unwrap();
-        assert!(plugin_tool_servers(&path).is_empty());
+        assert!(plugin_tool_servers(dir.path(), &path).is_empty());
         writeln!(file).unwrap();
         file.flush().unwrap();
-        assert_eq!(plugin_tool_servers(&path), vec!["pmedico".to_owned()]);
+        assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["pmedico".to_owned()]);
         writeln!(file, "{}", delta(&[], &["pmedico"])).unwrap();
         file.flush().unwrap();
-        assert!(plugin_tool_servers(&path).is_empty());
+        assert!(plugin_tool_servers(dir.path(), &path).is_empty());
         // Arquivo trocado por um menor: relido do começo.
         std::fs::write(&path, format!("{}\n", delta(&[("kit", "Tools registered by the kit plugin through $.tool.register.")], &[]))).unwrap();
-        assert_eq!(plugin_tool_servers(&path), vec!["kit".to_owned()]);
+        assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["kit".to_owned()]);
     }
 
     #[test]
@@ -224,17 +304,108 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         let kit = |name: &str| delta(&[(name, &format!("Tools registered by the {name} plugin through $.tool.register."))], &[]);
         std::fs::write(&path, format!("{}\n", kit("aaa"))).unwrap();
-        assert_eq!(plugin_tool_servers(&path), vec!["aaa".to_owned()]);
+        assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["aaa".to_owned()]);
         // Outro arquivo, por rename, do mesmo tamanho: sem o delta que removia "aaa", ele não pode sobrar.
         let other = dir.path().join("novo.jsonl");
         std::fs::write(&other, format!("{}\n", kit("bbb"))).unwrap();
         std::fs::rename(&other, &path).unwrap();
-        assert_eq!(plugin_tool_servers(&path), vec!["bbb".to_owned()]);
+        assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["bbb".to_owned()]);
         // Reescrito no lugar (mesmo inode), maior: também relido do começo.
         std::fs::write(&path, format!("{}\n{}\n", kit("ccc"), kit("ddd"))).unwrap();
-        assert_eq!(plugin_tool_servers(&path), vec!["ccc".to_owned(), "ddd".to_owned()]);
+        assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["ccc".to_owned(), "ddd".to_owned()]);
         // Reescrito no lugar com o mesmo tamanho exato.
         std::fs::write(&path, format!("{}\n{}\n", kit("eee"), kit("fff"))).unwrap();
-        assert_eq!(plugin_tool_servers(&path), vec!["eee".to_owned(), "fff".to_owned()]);
+        assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["eee".to_owned(), "fff".to_owned()]);
+    }
+
+    /// Linha que sozinha faz a conversa passar do passo de gravação.
+    fn padding() -> String { json!({"type": "user", "message": {"content": "x".repeat(SAVE_STEP as usize)}}).to_string() }
+
+    fn plugin(name: &str) -> String {
+        delta(&[(name, &format!("Tools registered by the {name} plugin through $.tool.register."))], &[])
+    }
+
+    fn append(path: &Path, line: &str) -> u64 {
+        writeln!(std::fs::OpenOptions::new().append(true).open(path).unwrap(), "{line}").unwrap();
+        line.len() as u64 + 1
+    }
+
+    /// A leitura de um servidor recém-iniciado: só o disco lembra das anteriores.
+    fn after_restart(folder: &Path, path: &Path) -> (Vec<String>, u64) { scan_transcript(&Scans::default(), folder, path) }
+
+    #[test]
+    fn after_a_restart_only_what_the_conversation_gained_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, folder) = (dir.path().join("s.jsonl"), dir.path().join(FOLDER));
+        std::fs::write(&path, format!("{}\n{}\n", plugin("aaa"), padding())).unwrap();
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(after_restart(&folder, &path), (vec!["aaa".to_owned()], len));
+        assert_eq!(after_restart(&folder, &path), (vec!["aaa".to_owned()], 0));
+        let gained = append(&path, &plugin("bbb"));
+        assert_eq!(after_restart(&folder, &path), (vec!["aaa".to_owned(), "bbb".to_owned()], gained));
+    }
+
+    #[test]
+    fn after_a_restart_a_replaced_or_shorter_file_is_read_from_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, folder) = (dir.path().join("s.jsonl"), dir.path().join(FOLDER));
+        let saved = format!("{}\n{}\n", plugin("aaa"), padding());
+        let rewritten = format!("{}\n{}\n{}\n", padding(), plugin("ccc"), padding());
+        let shorter = format!("{}\n", plugin("ddd"));
+        std::fs::write(&path, &saved).unwrap();
+        after_restart(&folder, &path);
+        // Outro arquivo no mesmo caminho, com o mesmo tamanho e o mesmo fim: só a identidade difere. No NTFS o
+        // arquivo renomeado pode herdar a data de criação do substituído, e aí só o trecho final distingue.
+        #[cfg(unix)]
+        {
+            let renamed = format!("{}\n{}\n", plugin("bbb"), padding());
+            let other = dir.path().join("novo.jsonl");
+            std::fs::write(&other, &renamed).unwrap();
+            std::fs::rename(&other, &path).unwrap();
+            assert_eq!(after_restart(&folder, &path), (vec!["bbb".to_owned()], renamed.len() as u64));
+        }
+        // Reescrito no lugar: a identidade é a mesma e o trecho final difere.
+        std::fs::write(&path, &rewritten).unwrap();
+        assert_eq!(after_restart(&folder, &path), (vec!["ccc".to_owned()], rewritten.len() as u64));
+        std::fs::write(&path, &shorter).unwrap();
+        assert_eq!(after_restart(&folder, &path), (vec!["ddd".to_owned()], shorter.len() as u64));
+    }
+
+    #[test]
+    fn a_missing_broken_or_other_version_record_is_read_from_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, folder) = (dir.path().join("s.jsonl"), dir.path().join(FOLDER));
+        std::fs::write(&path, format!("{}\n{}\n", plugin("aaa"), padding())).unwrap();
+        let whole = (vec!["aaa".to_owned()], std::fs::metadata(&path).unwrap().len());
+        after_restart(&folder, &path);
+        let saved = record(&folder, &path);
+        let mut other: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+        other["version"] = json!(VERSION + 1);
+        for broken in [other.to_string(), "{".to_owned(), String::new()] {
+            std::fs::write(&saved, broken).unwrap();
+            assert_eq!(after_restart(&folder, &path), whole);
+            assert_eq!(after_restart(&folder, &path), (whole.0.clone(), 0), "a releitura regrava o registro");
+        }
+        std::fs::remove_file(&saved).unwrap();
+        assert_eq!(after_restart(&folder, &path), whole);
+    }
+
+    #[test]
+    fn the_position_is_saved_once_per_step_and_not_per_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, folder) = (dir.path().join("s.jsonl"), dir.path().join(FOLDER));
+        let scans = Scans::default();
+        std::fs::write(&path, format!("{}\n", plugin("aaa"))).unwrap();
+        scan_transcript(&scans, &folder, &path);
+        assert!(!record(&folder, &path).exists(), "conversa menor que o passo é barata de reler");
+        append(&path, &padding());
+        scan_transcript(&scans, &folder, &path);
+        let saved = std::fs::read(record(&folder, &path)).unwrap();
+        append(&path, &plugin("bbb"));
+        assert_eq!(scan_transcript(&scans, &folder, &path).0, vec!["aaa".to_owned(), "bbb".to_owned()]);
+        assert_eq!(std::fs::read(record(&folder, &path)).unwrap(), saved);
+        append(&path, &padding());
+        scan_transcript(&scans, &folder, &path);
+        assert_ne!(std::fs::read(record(&folder, &path)).unwrap(), saved);
     }
 }

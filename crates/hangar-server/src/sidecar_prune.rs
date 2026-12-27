@@ -134,7 +134,7 @@ fn sweep(discovered: Result<Discovered, ListError>, recorded: io::Result<Recorde
         merge(&mut report, hangar_sidecar_prune::prune_conversations(&base, recall::MARKERS, stems, now));
     }
     if let Some(stems) = live.stems.as_ref().filter(|s| !s.is_empty()) {
-        for folder in hangar_agent_hooks::SENT_FOLDERS {
+        for folder in hangar_agent_hooks::SENT_FOLDERS.into_iter().chain([crate::list::plugin_tools::FOLDER]) {
             merge(&mut report, hangar_sidecar_prune::prune_conversations(&home.join(".hangar"), folder, stems, now));
         }
     }
@@ -270,7 +270,7 @@ mod tests {
         let base = home.join(".claude");
         let mut kept = Vec::new();
         let mut gone = Vec::new();
-        for folder in hangar_agent_hooks::SENT_FOLDERS {
+        for folder in hangar_agent_hooks::SENT_FOLDERS.into_iter().chain([crate::list::plugin_tools::FOLDER]) {
             gone.push(old_file(&home.join(".hangar").join(folder), "encerrada.json"));
             kept.push(old_file(&home.join(".hangar").join(folder), "viva.json"));
         }
