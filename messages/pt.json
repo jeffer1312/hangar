@@ -16674,6 +16674,8 @@
   "main_machine_differences_many": "{count} diferenças",
   "main_machine_all_equal": "Tudo igual",
   "main_machine_make_main": "Tornar principal",
+  "main_machine_make_main_confirm_title": "Tornar {machine} a principal?",
+  "main_machine_make_main_confirm_body": "Os ajustes, chaves e regras dela passam a valer nas outras. Onde houver diferença, fica o desta máquina.",
   "main_machine_receive_toggle": "Receber ajustes da principal",
   "main_machine_receive_toggle_hint": "Desligado, esta máquina fica separada: não recebe nem manda nada.",
   "main_machine_new_claude_instructions": "Uma regra pessoal nova em {machine}",

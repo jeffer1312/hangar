@@ -292,10 +292,12 @@ fn gate_machine(machine: Machine) -> GateMachine {
     GateMachine { server: machine.entry.id.clone(), name: machine.entry.label.clone(), status, text: line, separable: !machine.id.is_empty() }
 }
 
-/// A pergunta obrigatória: só com todas já lidas, para não perguntar o que uma delas ia responder.
+/// A pergunta obrigatória: só com todas já lidas, para não perguntar o que uma delas ia responder. A desligada sem identificador não
+/// conta: pode ser outro endereço de uma que respondeu.
 pub(crate) fn gate(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choice>) -> Gate {
     let machines: Vec<GateMachine> = machines_of(servers, reads).into_iter().map(gate_machine).collect();
-    let ask = machines.len() > 1 && machines.iter().all(|machine| machine.status != Status::Reading)
+    let ask = machines.iter().filter(|machine| machine.status != Status::Offline || machine.separable).count() > 1
+        && machines.iter().all(|machine| machine.status != Status::Reading)
         && machines.iter().any(GateMachine::choosable) && current_choice(servers, reads, remembered).is_none();
     Gate { ask, machines }
 }
@@ -433,7 +435,11 @@ fn choice_body(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choic
     let known = machines.iter().filter_map(|machine| Some(machine.view?.choice.as_ref()?.stamp)).chain(remembered.map(|choice| choice.stamp)).max().unwrap_or(0).max(0);
     let ids: Vec<&str> = machines.iter().filter(|machine| !machine.id.is_empty() && machine.id != target.id && apart.contains(&machine.entry.id))
         .map(|machine| machine.id).collect();
-    Ok(json!({"main": target.id, "apart": ids, "known": known}))
+    // A separada desativada aqui, ou que só outro aparelho conhece, continua separada.
+    let unseen = current_choice(servers, reads, remembered).into_iter().flat_map(|choice| choice.apart.iter().map(String::as_str))
+        .filter(|id| *id != target.id && !machines.iter().any(|machine| machine.id == *id));
+    let apart: Vec<&str> = ids.into_iter().chain(unseen).collect();
+    Ok(json!({"main": target.id, "apart": apart, "known": known}))
 }
 
 /// Grava a escolha na principal e, com o mesmo carimbo, em toda outra que responde; liga à principal as que recebem.
@@ -1004,6 +1010,16 @@ mod tests {
             assert_eq!(json!(current_choice(&servers, &reads, remembered.as_ref()).map(|choice| &choice.main)), case["main"], "{}", case["name"]);
             let kept = if case["main"].is_null() { &case["remembered"]["main"] } else { &case["main"] };
             assert_eq!(json!(choice_to_remember(&servers, &reads, remembered.as_ref()).map(|choice| choice.main)), *kept, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_new_choice_keeps_apart_who_this_app_does_not_see_as_in_core() {
+        for case in list(&fixtures()["choices"]) {
+            let (servers, reads) = setup(&case["machines"]);
+            let remembered: Option<Choice> = serde_json::from_value(case["remembered"].clone()).unwrap();
+            let apart: Vec<String> = list(&case["apart"]).iter().map(word).collect();
+            assert_eq!(choice_body(&servers, &reads, remembered.as_ref(), &word(&case["main"]), &apart), Ok(case["body"].clone()), "{}", case["name"]);
         }
     }
 

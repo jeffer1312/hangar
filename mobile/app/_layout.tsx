@@ -26,7 +26,7 @@ import { reportPushError } from '../src/features/push/reportPushError';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import { autoReportUnanswered, ownUpdatableServers, registrarDiag, telemetryUnanswered } from '@hangar/core';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
-import { askMainMachine, useMainMachine } from '../src/features/mainMachine/store';
+import { askMainMachine, retryMainMachine, useMainMachine } from '../src/features/mainMachine/store';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 import { trackStateSince } from '../src/features/sessions/rowParts';
@@ -207,6 +207,7 @@ export default function Layout() {
   // A máquina principal vem antes das novidades e das perguntas. Máquina que entra depois recebe a escolha, ou abre a pergunta.
   const ownMachines = ownUpdatableServers(servers).map((s) => s.id).join('|');
   const choosingMain = useMainMachine((s) => s.asking);
+  const mainChecked = useMainMachine((s) => s.checked);
   const mainMachine = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
     if (!ready || withoutServer || !startupDeferredReady) return;
@@ -227,7 +228,9 @@ export default function Layout() {
     checkAfterMain();
     const tracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
     const subscription = AppState.addEventListener('change', (state) => {
-      if (tracker.onChange(state).returnedFromBackground) checkAfterMain();
+      if (!tracker.onChange(state).returnedFromBackground) return;
+      mainMachine.current = retryMainMachine();
+      checkAfterMain();
     });
     return () => { alive = false; subscription.remove(); };
   }, [ready, withoutServer, startupDeferredReady]);
@@ -299,8 +302,8 @@ export default function Layout() {
     <KeyboardProvider>
       <TabletTextScaleSync />
       <GestureHandlerRootView style={{ flex: 1 }}>
-        {/* Com a pergunta por cima, o leitor de tela não entra no que ela cobre. */}
-        <View style={{ flex: 1 }} accessibilityElementsHidden={choosingMain} importantForAccessibility={choosingMain ? 'no-hide-descendants' : 'auto'}>
+        {/* Com a pergunta por cima, o leitor de tela não entra no que ela cobre. `collapsable`: sem view própria sempre, as telas trocariam de pai ao abrir a pergunta. */}
+        <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={choosingMain} importantForAccessibility={choosingMain ? 'no-hide-descendants' : 'auto'}>
         <TabletShell active={tablet && !withoutServer} selected={selected}>
         <ThemeProvider value={windowTheme}>
         <Stack screenOptions={{ headerShown: false }}>
@@ -355,7 +358,7 @@ export default function Layout() {
         {overlaysReady ? (
           <OverlayBoundary>
             <Suspense fallback={null}>
-              <DeferredOverlays tourEnabled={!withoutServer && !choosingMain} />
+              <DeferredOverlays tourEnabled={!withoutServer && mainChecked && !choosingMain} />
             </Suspense>
           </OverlayBoundary>
         ) : null}

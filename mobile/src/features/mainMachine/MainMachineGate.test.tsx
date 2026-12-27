@@ -5,13 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const h = vi.hoisted(() => ({ back: [] as (() => boolean)[], push: vi.fn() }));
+const h = vi.hoisted(() => ({ back: [] as (() => boolean)[], push: vi.fn(), said: [] as string[], height: 844 }));
+vi.mock('react-native-reanimated', async (original) => (await import('./motion.nativeSetup')).withMotion(await original<object>()));
 vi.mock('react-native', async (original) => ({
   ...await original<typeof import('react-native')>(),
   BackHandler: { addEventListener: (_event: string, run: () => boolean) => {
     h.back.push(run);
     return { remove: () => { h.back.splice(h.back.indexOf(run), 1); } };
   } },
+  AccessibilityInfo: { announceForAccessibility: (text: string) => { h.said.push(text); } },
+  useWindowDimensions: () => ({ width: 390, height: h.height, scale: 3, fontScale: 1 }),
 }));
 vi.mock('expo-router', () => ({ router: { push: h.push } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
@@ -29,8 +32,9 @@ import { prefs } from '../../stores/prefs';
 import { useServers } from '../../stores/servers';
 import { fakeNetwork, fakeServer, STEPS_WAITING, type FakeMachine } from './fakeMachines.nativeSetup';
 import { MainMachineGate } from './MainMachineGate';
+import { moving } from './motion.nativeSetup';
 import { stagePlaces } from './Stage';
-import { askMainMachine, nextPace, startPace, STEP_MS, _resetMainMachineForTests } from './store';
+import { askMainMachine, nextPace, retryMainMachine, startPace, STEP_MS, useMainMachine, _resetMainMachineForTests } from './store';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -58,16 +62,20 @@ beforeEach(() => {
   _resetMainMachineForTests();
   h.back = [];
   h.push.mockClear();
+  h.said = [];
+  h.height = 844;
   asked = false;
   container = document.createElement('div');
   root = createRoot(container);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  moving.on = false;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
+const known = (id: string) => fakeServer(id, { lan: { url: '', id } });
 const blank = (): FakeMachine => ({ choice: null });
 
 describe('a pergunta obrigatória', () => {
@@ -132,6 +140,76 @@ describe('a pergunta obrigatória', () => {
     expect(asked).toBe(true);
   });
 
+  it('com movimento, a saída anima e só então solta as perguntas seguintes', async () => {
+    moving.on = true;
+    const machines = { casa: blank(), mesa: blank() };
+    fakeNetwork(machines);
+    await start();
+    machines.casa.choice = { main: 'casa', apart: [], stamp: 10, origin: 'casa' };
+    await tick(5_000);
+    expect(asked).toBe(false);
+    await tick(1_000);
+    expect(container.textContent).toBe('');
+    expect(asked).toBe(true);
+  });
+
+  it('a máquina que demora não segura a pergunta, e o tour espera a conferência', async () => {
+    fakeNetwork({ casa: blank(), mesa: { ...blank(), hang: true } });
+    await start([known('casa'), known('mesa')]);
+    await tick(2_000);
+    expect(container.textContent).toBe('');
+    expect(useMainMachine.getState().checked).toBe(false);
+    await tick(1_500);
+    expect(container.textContent).toContain(m.main_machine_choose_title());
+  });
+
+  it('todas fora do ar: sai da frente e volta quando alguma pode ser escolhida', async () => {
+    const machines: Record<string, FakeMachine> = { casa: blank(), mesa: blank() };
+    fakeNetwork(machines);
+    await start([known('casa'), known('mesa')]);
+    delete machines.casa;
+    delete machines.mesa;
+    await tick(6_000);
+    expect(container.textContent).toBe('');
+    expect(asked).toBe(true);
+    machines.casa = blank();
+    await tick(20_000);
+    expect(container.textContent).toContain(m.main_machine_choose_title());
+  });
+
+  it('aberto sem rede, o app fica livre, e a volta do fundo pergunta', async () => {
+    const machines: Record<string, FakeMachine> = {};
+    fakeNetwork(machines);
+    await start([known('casa'), known('mesa')]);
+    expect(container.textContent).toBe('');
+    expect(asked).toBe(true);
+    machines.casa = blank();
+    machines.mesa = blank();
+    await act(async () => { void retryMainMachine(); await vi.advanceTimersByTimeAsync(0); });
+    expect(container.textContent).toContain(m.main_machine_choose_title());
+  });
+
+  it('na tela baixa o palco some, e só o botão fica fora da rolagem', async () => {
+    const times = () => container.textContent!.split('zelo').length - 1;
+    fakeNetwork({ casa: blank(), zelo: blank() });
+    await start([fakeServer('casa'), fakeServer('zelo')]);
+    expect(times()).toBe(2);
+    h.height = 380;
+    await act(async () => root.render(<MainMachineGate key="low" />));
+    expect(times()).toBe(1);
+    const row = button('zelo')!;
+    let shared: Element = container.querySelector('[role="header"]')!;
+    while (!shared.contains(row)) shared = shared.parentElement!;
+    expect(shared.contains(button(m.main_machine_pick())!)).toBe(false);
+  });
+
+  it('o leitor de tela diz o estado de cada máquina junto do nome', async () => {
+    fakeNetwork({ casa: blank(), mesa: { ...blank(), deny: true } });
+    await start();
+    expect(button('casa')?.getAttribute('aria-valuetext')).toBe(m.main_machine_on());
+    expect(button('mesa')?.getAttribute('aria-valuetext')).toBe(m.main_machine_refused());
+  });
+
   it('escolhe a principal, separa uma e volta atrás tocando na principal', async () => {
     fakeNetwork({ casa: blank(), mesa: blank(), sala: blank() });
     await start([fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')]);
@@ -160,15 +238,51 @@ describe('ligar', () => {
     await tick(100);
     expect(container.textContent).toContain(m.main_machine_save_failed({ machines: 'casa' }));
     expect(container.textContent).toContain(m.main_machine_err_unavailable());
+    expect(h.said.at(-1)).toContain(m.main_machine_err_unavailable());
+    expect(button(m.main_machine_continue())).toBeUndefined();
     delete machines.casa.refuse;
     await click(m.main_machine_retry());
     expect(container.textContent).toContain(m.main_machine_linking_title());
     await tick(8_000);
     expect(container.textContent).toContain(m.main_machine_done_title());
+    expect(h.said).toContain(`${m.main_machine_step_keys()}. ${m.main_machine_sent()}`);
     expect(asked).toBe(false);
     await click(m.main_machine_continue());
     expect(container.textContent).toBe('');
     expect(asked).toBe(true);
+  });
+
+  it('falhou de novo: dá para continuar sem escolha, e a pergunta volta na próxima abertura', async () => {
+    fakeNetwork({ casa: { ...blank(), refuse: 'main_machine_unavailable' }, mesa: blank() });
+    await start();
+    await click('casa');
+    await click(mainMachineLinkText('casa', 1));
+    await tick(100);
+    await click(m.main_machine_retry());
+    await tick(100);
+    await click(m.main_machine_continue());
+    expect(container.textContent).toBe('');
+    expect(asked).toBe(true);
+    await act(async () => { await retryMainMachine(); });
+    await tick(20_000);
+    expect(container.textContent).toBe('');
+    _resetMainMachineForTests();
+    await start();
+    expect(container.textContent).toContain(m.main_machine_choose_title());
+  });
+
+  it('demorou e não gravou: nunca oferece continuar no lugar de tentar de novo', async () => {
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    fakeNetwork({ casa: { ...blank(), hold, refuse: 'main_machine_unavailable' }, mesa: blank() });
+    await start();
+    await click('casa');
+    await click(mainMachineLinkText('casa', 1));
+    await tick(21_000);
+    expect(button(m.main_machine_continue())).toBeUndefined();
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(button(m.main_machine_retry())).toBeDefined();
+    expect(button(m.main_machine_continue())).toBeUndefined();
   });
 
   it('demora: passados 20 s a pessoa pode continuar', async () => {

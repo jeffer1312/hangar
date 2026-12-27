@@ -307,10 +307,11 @@ function gateMachine({ server, id, read, view }: Machine): GateMachine {
   };
 }
 
-/** A pergunta obrigatória: só com todas já lidas, para não perguntar o que uma delas ia responder. */
+/** A pergunta obrigatória: só com todas já lidas, para não perguntar o que uma delas ia responder. A desligada sem identificador não
+ *  conta: pode ser outro endereço de uma que respondeu. */
 export function mainMachineGate(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null): MainMachineGate {
   const machines = machinesOf(servers, reads).map(gateMachine);
-  const ask = machines.length > 1 && machines.every((machine) => machine.status !== 'reading')
+  const ask = machines.filter((machine) => machine.status !== 'offline' || machine.separable).length > 1 && machines.every((machine) => machine.status !== 'reading')
     && machines.some((machine) => machine.choosable) && !currentMainChoice(servers, reads, remembered);
   return { ask, machines };
 }
@@ -388,8 +389,10 @@ export async function chooseMain(servers: readonly Server[], reads: MainMachineR
   if (!target?.view?.machine) return { choice: null, reads, failed: target ? [failureOf(target.server, gateMachine(target).text)] : [] };
   const known = Math.max(0, remembered?.stamp ?? 0, ...machines.map((machine) => machine.view?.choice?.stamp ?? 0));
   const ids = machines.filter((machine) => machine.id && machine !== target && apart.includes(machine.server.id)).map((machine) => machine.id);
+  // A separada desativada aqui, ou que só outro aparelho conhece, continua separada.
+  const unseen = (currentMainChoice(servers, reads, remembered)?.apart ?? []).filter((id) => id !== target.id && !machines.some((machine) => machine.id === id));
   let view: MainMachineView;
-  try { view = await call(target.server, '', send('PUT', { main: target.id, apart: ids, known })); }
+  try { view = await call(target.server, '', send('PUT', { main: target.id, apart: [...ids, ...unseen], known })); }
   catch (error) { return { choice: null, reads, failed: [failureOf(target.server, reasonOf(error))] }; }
   if (!view.choice) return { choice: null, reads, failed: [failureOf(target.server, invalidReply().message)] };
   return deliver(servers, { ...reads, [target.server.id]: { state: 'ok', view } }, view.choice);

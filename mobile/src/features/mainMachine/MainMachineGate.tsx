@@ -19,13 +19,15 @@ import { haptic } from '../../ui/haptics';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
-import { closeMainMachine, nextPace, saveChoice, settle, startPace, useMainMachine, useMainMachineFollow, type Pace } from './store';
+import { closeMainMachine, nextPace, retryMainMachine, saveChoice, settle, skipMainMachine, startPace, useMainMachine, useMainMachineFollow, type Pace } from './store';
 import { OUT, Reveal, Stage, STAGE_HEIGHT, useAccentRamp, useClock, type StageMachine, type StagePhase } from './Stage';
 
 const SHEET = Easing.bezierFn(0.32, 0.72, 0, 1);
 // Enquanto espera a pessoa: outra tela dela pode ter escolhido.
 const WAIT_READ_MS = 5_000;
 const SEND_READ_MS = 700;
+/** Sem a pergunta na tela, à espera de alguma poder ser escolhida. */
+const RETURN_READ_MS = 15_000;
 /** Depois disso a pessoa segue, e o resto continua sozinho nas máquinas. */
 const SLOW_MS = 20_000;
 /** A principal vai ao centro e as linhas se desenham antes do primeiro ícone partir. */
@@ -47,10 +49,22 @@ export function useMachineIcons(ids: readonly string[]): Record<string, IconName
   })), [ids, icons]);
 }
 
-/** A pergunta obrigatória, por cima de tudo: nem o voltar nem o gesto a fecham. */
+/** A pergunta obrigatória, por cima de tudo: nem o voltar nem o gesto a fecham, só a escolha ou a falta de quem escolher. */
 export function MainMachineGate() {
   const asking = useMainMachine((s) => s.asking);
-  return asking ? <Question /> : null;
+  const pending = useMainMachine((s) => s.pending);
+  return asking ? <Question /> : pending ? <Waiting /> : null;
+}
+
+/** Ninguém podia ser escolhido: o app segue livre, e a pergunta volta com a primeira que puder. */
+function Waiting() {
+  const away = useContext(WorkingMarkPaused);
+  const servers = useServers((s) => s.servers);
+  const reads = useMainMachine((s) => s.reads);
+  const choosable = useMemo(() => mainMachineGate(servers, reads, null).machines.some((machine) => machine.choosable), [servers, reads]);
+  useMainMachineFollow(!away && !choosable, RETURN_READ_MS);
+  useEffect(() => { if (choosable) void retryMainMachine(); }, [choosable]);
+  return null;
 }
 
 /** O passo a passo da tela sobre o andamento de verdade. */
@@ -92,6 +106,7 @@ function Question() {
   const [start, setStart] = useState<number | null>(null);
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
+  const [refusals, setRefusals] = useState(0);
   useMainMachineFollow(!away && phase !== 'done', phase === 'linking' ? SEND_READ_MS : WAIT_READ_MS, phase === 'linking');
 
   const gate = useMemo(() => mainMachineGate(servers, reads, remembered), [servers, reads, remembered]);
@@ -122,7 +137,7 @@ function Question() {
     return () => back.remove();
   }, []);
 
-  // Escolhida em outro aparelho, ou sem ninguém para escolher: a pergunta perde o sentido.
+  // Escolhida em outro aparelho, ou sem ninguém para escolher: sai da frente. Sem escolha, a pergunta volta quando alguma puder ser a principal.
   const pointless = !!choice || gate.machines.length < 2 || !gate.machines.some((machine) => machine.choosable);
   useEffect(() => { if (phase === 'choose' && pointless) leave(); }, [phase, pointless]);
 
@@ -160,6 +175,8 @@ function Question() {
     if (leaving.current) return;
     if (result.saved) { setSaved(true); return; }
     haptic.error();
+    setSlow(false);
+    setRefusals((n) => n + 1);
     // Na segunda tentativa a escolha já vale: volta ao resultado dela, com as linhas dele, e não à pergunta.
     if (again) setPhase('done'); else { setPhase('choose'); setStart(null); }
     const names = result.failed.map((one) => one.name);
@@ -186,23 +203,44 @@ function Question() {
   const bottom = Math.max(insets.bottom, theme.base.space[4]);
   // Letra grande e tela baixa: o palco cede lugar à lista; o botão nunca sai da tela.
   const text = Math.max(1, fontScale);
-  const taken = top + 104 * text + 80 + 18 * text + bottom + Math.min(gate.machines.length, 4) * ROW * text;
-  const scale = Math.min(1, Math.max(0.5, (height - taken) / STAGE_HEIGHT));
+  const room = (rows: number) => (height - top - 104 * text - 80 - 18 * text - bottom - Math.min(gate.machines.length, rows) * ROW * text) / STAGE_HEIGHT;
+  const scale = Math.min(1, Math.max(0.5, room(4)));
+  // Sem lugar nem para ele pela metade com duas máquinas à vista: some, e só o botão fica fora da rolagem.
+  const roomy = room(2) >= 0.5;
+  const scroll = useRef<ScrollView>(null);
+  useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [phase]);
+  // Só depois de a principal ter gravado: antes disso, continuar fecharia a pergunta sem escolha.
+  const late = phase === 'linking' && slow && !!choice;
 
   const [title, body] = phase === 'done'
     ? trouble.length ? [m.main_machine_partial_title(), m.main_machine_partial_body()] : [m.main_machine_done_title(), mainMachineDoneText(progress)]
-    : phase === 'linking' ? [m.main_machine_linking_title(), slow ? m.main_machine_slow_body() : m.main_machine_linking_body()]
+    : phase === 'linking' ? [m.main_machine_linking_title(), late ? m.main_machine_slow_body() : m.main_machine_linking_body()]
       : main ? [m.main_machine_receive_title(), m.main_machine_receive_body()] : [m.main_machine_choose_title(), m.main_machine_choose_body()];
   useEffect(() => { AccessibilityInfo.announceForAccessibility(`${title}. ${body}`); }, [title, body]);
+  const told = useRef(pace.steps);
+  useEffect(() => {
+    const before = told.current;
+    told.current = pace.steps;
+    for (const step of MAIN_MACHINE_STEPS) {
+      const state = pace.steps[step];
+      if (state !== before[step] && (state === 'done' || state === 'failed')) AccessibilityInfo.announceForAccessibility(`${STEPS[step].title()}. ${stepText(step, state)}`);
+    }
+  }, [pace.steps]);
+  // Por último: o aviso novo cala o anterior, e o erro é o que não pode faltar.
+  useEffect(() => { if (error) AccessibilityInfo.announceForAccessibility(error); }, [error]);
+
+  const problem = error ? <Text accessibilityRole="alert" onLayout={roomy ? undefined : () => scroll.current?.scrollToEnd()} style={[styles.error, { color: theme.tokens.status.error }]}>{error}</Text> : null;
+  const hint = <Text style={[styles.hint, { color: c.faint }]}>{m.main_machine_later_hint()}</Text>;
 
   return <Animated.View accessibilityViewIsModal style={[StyleSheet.absoluteFill, { backgroundColor: theme.tokens.bg.base }, slide]}>
     <Glow clock={clock} color={theme.tokens.accent.base} />
     <View style={[styles.column, { width: column, paddingTop: top }]}>
-      <View style={{ height: STAGE_HEIGHT * scale }}>
+      <ScrollView ref={scroll} style={styles.flex} contentContainerStyle={styles.scroll} alwaysBounceVertical={false}>
+      {roomy ? <View style={{ height: STAGE_HEIGHT * scale }}>
         <View style={[styles.stage, { left: (column - column / scale) / 2, transform: [{ scale }] }]}>
           <Stage machines={machines} picked={!!main} phase={phase} beats={beats} width={column / scale} clock={clock} />
         </View>
-      </View>
+      </View> : null}
       <View style={styles.text}>
         <Animated.View key={title} entering={still ? undefined : FadeInDown.duration(350).easing(OUT).withInitialValues({ transform: [{ translateY: 8 }] })}
           exiting={still ? undefined : FadeOut.duration(200)}>
@@ -210,7 +248,7 @@ function Question() {
           <Text style={[styles.body, { color: c.muted }]}>{body}</Text>
         </Animated.View>
       </View>
-      <ScrollView style={styles.flex} contentContainerStyle={styles.list} alwaysBounceVertical={false}>
+      <View style={styles.list}>
         {phase === 'choose' ? <Fade still={still}>
           {gate.machines.map((machine, index) => <ChoiceRow key={machine.server} machine={machine} icon={icons[machine.server] ?? 'Monitor'} lead={opened.current ? 0 : 1250 + index * 60}
             mode={!main ? 'pick' : machine.server === main ? 'main' : 'check'} checked={!apart.includes(machine.server)} onPress={() => tapRow(machine)} />)}
@@ -219,18 +257,21 @@ function Question() {
           {phase === 'done' ? trouble.map((machine) => <Trouble key={machine.server} machine={machine}
             onLink={() => leave(() => router.push({ pathname: '/config/maquina', params: { id: machine.server, view: 'peers' } } as never))} />) : null}
         </Fade>}
+        {roomy ? null : <>{problem}{hint}</>}
+      </View>
       </ScrollView>
       <View style={[styles.foot, { paddingBottom: bottom }]}>
-        {error ? <Text accessibilityRole="alert" style={[styles.error, { color: theme.tokens.status.error }]}>{error}</Text> : null}
+        {roomy ? problem : null}
         <View style={styles.actions}>
           {phase === 'done' && trouble.length ? <GhostButton label={m.main_machine_retry()} onPress={() => { void link(); }} /> : null}
-          {phase === 'done' || slow ? <MainButton label={m.main_machine_continue()} look="plain" onPress={() => { haptic.selection(); leave(); }} />
+          {phase === 'choose' && refusals > 1 ? <GhostButton label={m.main_machine_continue()} onPress={() => { haptic.selection(); skipMainMachine(); leave(); }} /> : null}
+          {phase === 'done' || late ? <MainButton label={m.main_machine_continue()} look="plain" onPress={() => { haptic.selection(); leave(); }} />
             : phase === 'linking' ? <MainButton label={m.main_machine_syncing()} look="busy" />
               : main ? <MainButton label={error ? m.main_machine_retry() : mainMachineLinkText(gate.machines.find((one) => one.server === main)?.name ?? '', receivers.length)}
                 look="accent" onPress={() => { void link(); }} />
                 : <MainButton label={m.main_machine_pick()} look="off" />}
         </View>
-        <Text style={[styles.hint, { color: c.faint }]}>{m.main_machine_later_hint()}</Text>
+        {roomy ? hint : null}
       </View>
     </View>
   </Animated.View>;
@@ -263,7 +304,7 @@ function ChoiceRow({ machine, icon, lead, mode, checked, onPress }: {
   const disabled = mode === 'pick' ? !machine.choosable : mode === 'check' && !machine.separable;
   const accent = theme.tokens.accent.base;
   return <Animated.View entering={still ? undefined : FadeInDown.duration(450).delay(lead).easing(OUT).withInitialValues({ transform: [{ translateY: 12 }] })}>
-    <Pressable accessibilityRole={mode === 'check' ? 'checkbox' : 'radio'} accessibilityLabel={machine.name} accessibilityHint={text}
+    <Pressable accessibilityRole={mode === 'check' ? 'checkbox' : 'radio'} accessibilityLabel={machine.name} accessibilityValue={{ text: main ? `${m.main_machine_badge()}. ${text}` : text }}
       accessibilityState={{ checked: main || (mode === 'check' && checked), disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed }) => [styles.row, { borderColor: c.border, backgroundColor: pressed ? c.hover : theme.tokens.fillSubtle,
         opacity: mode === 'pick' && disabled ? 0.5 : mode === 'check' && !checked ? 0.6 : 1 }]}>
@@ -281,13 +322,16 @@ function ChoiceRow({ machine, icon, lead, mode, checked, onPress }: {
   </Animated.View>;
 }
 
+const stepText = (step: MainMachineStep, state: MainMachineStepState): string => (state === 'sending' ? m.main_machine_sending() : state === 'done' ? m.main_machine_sent()
+  : state === 'failed' ? m.main_machine_step_failed() : STEPS[step].hint());
+
 function StepRow({ step, index, state }: { step: MainMachineStep; index: number; state: MainMachineStepState }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const still = useReducedMotion();
-  const { icon, title, hint } = STEPS[step];
+  const { icon, title } = STEPS[step];
   const { success, warning } = theme.tokens.status;
-  const text = state === 'sending' ? m.main_machine_sending() : state === 'done' ? m.main_machine_sent() : state === 'failed' ? m.main_machine_step_failed() : hint();
+  const text = stepText(step, state);
   return <Animated.View accessible accessibilityLabel={`${title()}, ${text}`} style={styles.step}
     entering={still ? undefined : FadeInDown.duration(450).delay(250 + index * 70).easing(OUT).withInitialValues({ transform: [{ translateY: 14 }] })}>
     <View style={[styles.stepIcon, { backgroundColor: theme.tokens.bg.elevated, borderColor: theme.tokens.border.default }]}>
@@ -369,7 +413,8 @@ const styles = StyleSheet.create((theme) => ({
   text: { minHeight: 104, paddingHorizontal: theme.base.space[6] },
   title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.semibold, letterSpacing: -0.44, textAlign: 'center' },
   body: { marginTop: theme.base.space[2], fontSize: theme.base.text.sm, lineHeight: 21, textAlign: 'center' },
-  list: { flexGrow: 1, paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[2] },
+  scroll: { flexGrow: 1, paddingBottom: theme.base.space[2] },
+  list: { paddingHorizontal: theme.base.space[4] },
   row: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], marginBottom: theme.base.space[2], paddingHorizontal: theme.base.space[4],
     paddingVertical: theme.base.space[2], borderWidth: 1, borderRadius: theme.base.radius.md, borderCurve: 'continuous', overflow: 'hidden' },
   rowOn: { borderWidth: 1.5, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },

@@ -16674,6 +16674,8 @@
   "main_machine_differences_many": "{count} differences",
   "main_machine_all_equal": "All the same",
   "main_machine_make_main": "Make it the main one",
+  "main_machine_make_main_confirm_title": "Make {machine} the main machine?",
+  "main_machine_make_main_confirm_body": "Its settings, keys and rules will apply to the others. Where they differ, the ones from this machine stay.",
   "main_machine_receive_toggle": "Get settings from the main machine",
   "main_machine_receive_toggle_hint": "When off, this machine stays separate: it neither gets nor sends anything.",
   "main_machine_new_claude_instructions": "A new personal rule on {machine}",

@@ -94,8 +94,9 @@ function usePulse(count: number, seconds: number): SharedValue<number> {
     if (still || !count) return;
     value.value = 0;
     value.value = withTiming(seconds, { duration: seconds * 1000, easing: Easing.linear });
-    return () => cancelAnimation(value);
   }, [count, seconds, still, value]);
+  // Só ao desmontar: parado no meio, o clarão ficaria aceso.
+  useEffect(() => () => cancelAnimation(value), [value]);
   return value;
 }
 

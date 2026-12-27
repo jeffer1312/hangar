@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Alert, Pressable, Text, View } from 'react-native';
 import { useReducedMotion, type SharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -115,9 +115,9 @@ export function miniStops(card: DifferenceCard, progress: MainMachineProgress, i
 
 const explain = ({ difference }: DifferenceCard): string => (difference.kind === 'new' ? mainMachineManualText(difference.item) : difference.detail);
 
-function Failures({ list }: { list: readonly MachineFailure[] }) {
-  return <>{list.map((one) => <View key={one.server}>
-    <Notice error text={m.main_machine_not_received({ machine: one.name, reason: one.reason })} />
+function Failures({ card }: { card: DifferenceCard }) {
+  return <>{card.failures.map((one) => <View key={one.server}>
+    <Notice error text={card.leave ? `${one.name}: ${one.reason}` : m.main_machine_not_received({ machine: one.name, reason: one.reason })} />
     {one.detail ? <Notice text={one.detail} /> : null}
   </View>)}</>;
 }
@@ -145,12 +145,14 @@ function Choices({ card, state }: { card: DifferenceCard; state: CardState }) {
   const { options } = difference;
   const single = options.length === 1 ? options[0] : null;
   const send = (option: (typeof options)[number]) => { haptic.selection(); void sendDifferences([{ difference, option }]); };
-  const leave = <GhostButton label={m.main_machine_leave()} disabled={state !== 'idle' && state !== 'failed'} onPress={() => { haptic.selection(); void ignoreDifferences([difference]); }} />;
+  // "Tentar de novo" repete o que falhou: o envio, ou o "Deixar assim".
+  const again = state === 'failed' ? m.main_machine_retry() : null;
+  const leave = <GhostButton label={(card.leave && again) || m.main_machine_leave()} disabled={state !== 'idle' && state !== 'failed'} onPress={() => { haptic.selection(); void ignoreDifferences([difference]); }} />;
   if (state === 'sending' || state === 'done') return <View style={styles.actions}>{leave}
     <MainButton compact label={state === 'done' ? m.main_machine_synced() : m.main_machine_sending()} look={state === 'done' ? 'done' : 'busy'} />
   </View>;
   if (single) return <View style={styles.actions}>{leave}
-    <MainButton compact label={state === 'failed' ? m.main_machine_retry() : single.text} look={state === 'leaving' ? 'off' : 'accent'} onPress={state === 'leaving' ? undefined : () => send(single)} />
+    <MainButton compact label={(!card.leave && again) || single.text} look={state === 'leaving' ? 'off' : 'accent'} onPress={state === 'leaving' ? undefined : () => send(single)} />
   </View>;
   return <View style={styles.stack}>
     {options.map((option) => <View key={`${option.keep}:${option.server}`} style={styles.actions}>
@@ -174,7 +176,7 @@ function DifferencePanel({ card, progress, icons, clock }: { card: DifferenceCar
       {width ? <MiniStage stops={stops} icon={itemIcon(card.difference.item)} state={state === 'sending' || state === 'done' ? state : 'idle'} width={width} clock={clock} /> : null}
     </View>
     <View style={[styles.item, { backgroundColor: superficie(theme, 0.6), borderColor: c.border }]}><ItemLine card={card} state={state} /></View>
-    {state === 'failed' ? <Failures list={card.failures} /> : null}
+    {state === 'failed' ? <Failures card={card} /> : null}
     <Choices card={card} state={state} />
   </View>;
 }
@@ -218,7 +220,7 @@ function DifferenceList({ cards }: { cards: readonly DifferenceCard[] }) {
               {free ? <Icon name={on ? 'SquareCheck' : 'Square'} size={22} color={on ? c.accent : c.faint} />
                 : choose ? <Icon name={open === entry ? 'ChevronUp' : 'ChevronDown'} size={18} color={c.faint} /> : null}
             </Pressable>
-            {card.state === 'failed' ? <View style={styles.inside}><Failures list={card.failures} /></View> : null}
+            {card.state === 'failed' ? <View style={styles.inside}><Failures card={card} /></View> : null}
             {choose && open === entry ? <View style={styles.inside}>
               <Text style={[styles.small, { color: c.muted }]}>{card.difference.kind === 'gone' ? `${card.difference.title}. ${card.difference.detail}` : card.difference.detail}</Text>
               <Choices card={card} state={card.state} />
@@ -290,18 +292,23 @@ export function MachineSync({ server, onNavigate }: { server: Server; onNavigate
   const machine = progress.machines.find((one) => one.server === server.id);
   const main = progress.machines.find((one) => one.role === 'main');
   const apart = progress.machines.filter((one) => one.role === 'apart' && one.server !== server.id).map((one) => one.server);
-  const choose = (to: string, list: readonly string[]) => { haptic.selection(); void saveChoice(to, list); };
+  const choose = (to: string, list: readonly string[]) => { haptic.selection(); void saveChoice(to, list, server.id); };
+  const promote = () => Alert.alert(m.main_machine_make_main_confirm_title({ machine: server.label }), m.main_machine_make_main_confirm_body(), [
+    { text: m.comum_cancelar(), style: 'cancel' },
+    { text: m.main_machine_make_main(), onPress: () => choose(server.id, apart) },
+  ]);
+  const unsaved = saveFailed?.page === server.id ? saveFailed.list : [];
   const failures = mainMachineFailures(servers, reads).filter((one) => one.server === server.id);
   return <>
     <MachineGroup>
       {machine ? <MachineRow title={machine.role === 'main' ? m.main_machine_badge() : m.main_machine_sync_title()} description={machine.state === 'unlinked' ? machine.reason : machineStateText(machine)}
         onPress={machine.state === 'unlinked' ? () => onNavigate('peers') : undefined} /> : null}
       {machine?.role === 'main' ? null : <MachineRow title={m.main_machine_make_main()} action disabled={saving || !own.choosable}
-        description={own.choosable ? m.main_machine_choose_body() : own.text} onPress={() => choose(server.id, apart)} />}
+        description={own.choosable ? m.main_machine_choose_body() : own.text} onPress={promote} />}
       {machine && machine.role !== 'main' && main ? <MachineRow title={m.main_machine_receive_toggle()} description={m.main_machine_receive_toggle_hint()} checked={machine.role === 'receives'}
         selected={machine.role === 'receives'} disabled={saving || !own.separable} onPress={() => choose(main.server, machine.role === 'apart' ? apart : [...apart, server.id])} /> : null}
     </MachineGroup>
-    {saveFailed.length ? <Notice error text={[m.main_machine_save_failed({ machines: mainMachineNames(saveFailed.map((one) => one.name)) }), ...saveFailed.map((one) => one.reason)].join('\n')} /> : null}
+    {unsaved.length ? <Notice error text={[m.main_machine_save_failed({ machines: mainMachineNames(unsaved.map((one) => one.name)) }), ...unsaved.map((one) => one.reason)].join('\n')} /> : null}
     {failures.map((one) => <Notice key={one.entry} error text={`${one.label}: ${one.reason}`} />)}
   </>;
 }

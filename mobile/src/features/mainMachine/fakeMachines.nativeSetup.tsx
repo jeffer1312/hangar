@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { configureApi, _resetRotasForTests, type Server } from '@hangar/core';
+import { configureApi, _limparEsfriamentoParaTestes, _resetRotasForTests, type Server } from '@hangar/core';
 
 /** O que cada máquina responde em `/api/main-machine`: o único dublê destes testes é a rede. */
 export interface FakeMachine {
@@ -12,6 +12,10 @@ export interface FakeMachine {
   syncs?: object[];
   /** Recusa a gravação com este código. */
   refuse?: string;
+  /** A gravação só responde quando isto resolve. */
+  hold?: Promise<void>;
+  /** Não aceita a senha do aparelho. */
+  deny?: boolean;
   /** Não responde nunca. */
   hang?: boolean;
 }
@@ -22,6 +26,7 @@ export const STEPS_WAITING = { settings: 'waiting', keys: 'waiting', rules: 'wai
 
 export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (machine: string, path: string, body: any) => void = () => {}) {
   const calls: FakeCall[] = [];
+  _limparEsfriamentoParaTestes();
   _resetRotasForTests();
   configureApi({ getBaseUrl: () => 'https://active.test', getToken: () => 'active', origin: null, onUnauthorized: () => {}, createEventSource: vi.fn() });
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
@@ -33,7 +38,9 @@ export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (mach
     calls.push({ machine: name, request: `${method} ${url.pathname}`, body });
     if (!machine) throw new TypeError('offline');
     if (machine.hang) return new Promise<Response>(() => {});
+    if (method === 'PUT') await machine.hold;
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+    if (machine.deny) return json({}, 401);
     if (url.pathname === '/api/peers') return json([]);
     if (!url.pathname.startsWith('/api/main-machine')) return json({}, 404);
     if (method === 'PUT') {

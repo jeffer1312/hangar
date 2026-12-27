@@ -32,10 +32,16 @@ interface MainMachineState {
   failed: readonly MachineFailure[];
   /** A pergunta obrigatória está na tela. */
   asking: boolean;
+  /** A primeira conferência terminou: o tour espera por ela para não ser cortado pela pergunta. */
+  checked: boolean;
+  /** Ficou sem resposta porque ninguém podia ser escolhido: volta quando alguma puder. */
+  pending: boolean;
+  /** A pessoa seguiu depois de falhar ao gravar: só pergunta de novo na próxima abertura. */
+  skipped: boolean;
   /** Gravando a escolha. */
   saving: boolean;
-  /** A escolha feita nas Configurações não gravou. */
-  saveFailed: readonly MachineFailure[];
+  /** A escolha feita no detalhe de uma máquina (`page`) não gravou. */
+  saveFailed: { page: string; list: readonly MachineFailure[] } | null;
   taps: Readonly<Record<string, DifferenceTap>>;
   seenFailed: readonly MachineFailure[];
 }
@@ -45,7 +51,7 @@ function savedChoice(): MainChoice | null {
   try { return parseMainChoice(JSON.parse(prefs.getString(CHOICE_KEY) ?? 'null')); } catch { return null; }
 }
 
-const EMPTY: Omit<MainMachineState, 'remembered'> = { reads: {}, failed: [], asking: false, saving: false, saveFailed: [], taps: {}, seenFailed: [] };
+const EMPTY: Omit<MainMachineState, 'remembered'> = { reads: {}, failed: [], asking: false, checked: false, pending: false, skipped: false, saving: false, saveFailed: null, taps: {}, seenFailed: [] };
 export const useMainMachine = create<MainMachineState>(() => ({ ...EMPTY, remembered: savedChoice() }));
 const get = useMainMachine.getState;
 const set = useMainMachine.setState;
@@ -106,14 +112,27 @@ export function useMainMachineFollow(active: boolean, ms: number, steady = false
 
 // ---- A pergunta ----
 
+/** Quanto a que demora ainda pode trazer a escolha, contado da última resposta das outras. */
+const ASK_AFTER_MS = 3_000;
+
 let answered: (() => void) | null = null;
 let running: Promise<void> | null = null;
 
 /** Lê as máquinas e, sem escolha em nenhuma, abre a pergunta; resolve quando não há mais o que perguntar. Quem chegou depois da
  *  escolha a recebe sem pergunta. Ao abrir o app e quando a lista de máquinas muda. */
 export function askMainMachine(): Promise<void> {
-  running ??= ask().finally(() => { running = null; });
+  running ??= ask().finally(() => {
+    running = null;
+    set({ checked: true, pending: !get().skipped && ownUpdatableServers(servers()).length > 1 && !hasChoice() });
+  });
   return running;
+}
+
+const hasChoice = () => currentMainChoice(servers(), get().reads, get().remembered) !== null;
+
+/** Na volta do fundo e quando alguma volta a poder ser escolhida: sem escolha à vista, confere de novo. */
+export function retryMainMachine(): Promise<void> {
+  return running ?? (get().skipped || hasChoice() ? Promise.resolve() : askMainMachine());
 }
 
 async function ask(): Promise<void> {
@@ -121,20 +140,31 @@ async function ask(): Promise<void> {
     const key = machinesKey(servers());
     const list = ownUpdatableServers(servers());
     if (list.length < 2) return;
-    const chosen = () => currentMainChoice(servers(), get().reads, get().remembered) !== null;
     let decide = () => {};
     const early = new Promise<void>((resolve) => { decide = resolve; });
-    // Com a escolha já vista numa, a máquina desligada não segura a abertura.
-    const all = Promise.all(list.map(async (server) => { await readOne(server); if (chosen()) decide(); }));
+    // Quem ainda não respondeu conta como desligada.
+    const silent: MainMachineReads = Object.fromEntries(list.map((server) => [server.id, { state: 'offline' as const }]));
+    const askable = () => mainMachineGate(servers(), { ...silent, ...get().reads }, get().remembered).ask;
+    let wait: ReturnType<typeof setTimeout> | undefined;
+    // Com a escolha já vista numa, ou com as outras já lidas sem nenhuma, a máquina desligada não segura a abertura.
+    const all = Promise.all(list.map(async (server) => {
+      await readOne(server);
+      clearTimeout(wait);
+      if (hasChoice()) decide(); else if (askable()) wait = setTimeout(decide, ASK_AFTER_MS);
+    }));
     await Promise.race([early, all]);
+    clearTimeout(wait);
     if (machinesKey(servers()) !== key) continue;
-    if (chosen()) { void all.then(settle); return; }
-    if (mainMachineGate(servers(), get().reads, get().remembered).ask) {
+    if (hasChoice()) { void all.then(settle); return; }
+    if (askable()) {
       await new Promise<void>((resolve) => { answered = resolve; set({ asking: true }); });
     }
     return;
   }
 }
+
+/** Seguir sem escolha, depois de falhar ao gravar mais de uma vez. */
+export const skipMainMachine = () => set({ skipped: true });
 
 /** Fecha a pergunta e solta as da abertura que esperavam por ela. */
 export function closeMainMachine(): void {
@@ -158,21 +188,21 @@ export async function settle(): Promise<void> {
 const report = (operacao: string, error: unknown) =>
   registrarDiag({ evento: 'main_machine.failed', nivel: 'erro', codigo: 'main_machine_failed', operacao, detalhe: error instanceof Error ? error.name : typeof error });
 
-/** `main` e `apart` são ids de servidor do app. Devolve quem não gravou; `saved` falso: nada mudou em nenhuma. */
-export async function saveChoice(main: string, apart: readonly string[]): Promise<{ saved: boolean; failed: readonly MachineFailure[] }> {
+/** `main` e `apart` são ids de servidor do app; `page`, a máquina em cujo detalhe a falha aparece. Devolve quem não gravou; `saved` falso: nada mudou em nenhuma. */
+export async function saveChoice(main: string, apart: readonly string[], page = ''): Promise<{ saved: boolean; failed: readonly MachineFailure[] }> {
   if (get().saving) return { saved: false, failed: [] };
-  set({ saving: true, saveFailed: [] });
+  set({ saving: true, saveFailed: null });
   const before = get().reads;
   try {
     const outcome = await chooseMain(servers(), before, get().remembered, main, apart);
     absorb(outcome.reads, before);
     if (outcome.choice) set({ failed: outcome.failed });
-    else set({ saveFailed: outcome.failed });
+    else set({ saveFailed: { page, list: outcome.failed } });
     return { saved: !!outcome.choice, failed: outcome.failed };
   } catch (error) {
     report('choose', error);
     const failed = [{ server: main, name: servers().find((s) => s.id === main)?.label ?? main, reason: m.main_machine_err_failed() }];
-    set({ saveFailed: failed });
+    set({ saveFailed: { page, list: failed } });
     return { saved: false, failed };
   } finally { set({ saving: false }); }
 }
@@ -213,7 +243,9 @@ export function nextPace(pace: Pace, progress: Pick<MainMachineProgress, 'machin
 const APPLY_MS = 90_000;
 
 export type CardState = 'idle' | 'leaving' | 'sending' | 'done' | 'failed';
-export interface DifferenceCard { difference: MainMachineDifference; state: CardState; option: DifferenceOption | null; failures: readonly MachineFailure[] }
+export interface DifferenceCard { difference: MainMachineDifference; state: CardState; option: DifferenceOption | null; failures: readonly MachineFailure[];
+  /** O que falhou foi "Deixar assim": tentar de novo não pode mandar o item às outras. */
+  leave: boolean }
 
 /** As diferenças de agora e as mandadas por aqui que já saíram da lista, com o andamento de cada uma. */
 export function differenceCards(list: readonly Server[], reads: MainMachineReads, taps: Readonly<Record<string, DifferenceTap>>, now = Date.now()): DifferenceCard[] {
@@ -222,14 +254,14 @@ export function differenceCards(list: readonly Server[], reads: MainMachineReads
   const card = (difference: MainMachineDifference, listed: boolean): DifferenceCard => {
     const { entry } = difference;
     const tap = taps[entry];
-    const option = tap?.option ?? null;
-    if (tap?.pending) return { difference, option, state: tap.leave ? 'leaving' : 'sending', failures: [] };
+    const base = { difference, option: tap?.option ?? null, leave: !!tap?.leave };
+    if (tap?.pending) return { ...base, state: tap.leave ? 'leaving' : 'sending', failures: [] };
     const sync = listed ? difference.sync : mainMachineSync(list, reads, entry);
     const failures = tap?.failed.length ? tap.failed : sync?.state === 'failed' ? sync.failures : tap ? refused.filter((one) => one.entry === entry) : [];
-    if (failures.length) return { difference, option, state: 'failed', failures };
+    if (failures.length) return { ...base, state: 'failed', failures };
     // Mandada e ainda na lista: outra máquina vai aplicar na volta dela.
-    if (sync?.state === 'sending' || (listed && tap && now - tap.at < APPLY_MS)) return { difference, option, state: 'sending', failures: [] };
-    return { difference, option, state: listed ? 'idle' : 'done', failures: [] };
+    if (sync?.state === 'sending' || (listed && tap && now - tap.at < APPLY_MS)) return { ...base, state: 'sending', failures: [] };
+    return { ...base, state: listed ? 'idle' : 'done', failures: [] };
   };
   const entries = new Set(current.map((one) => one.entry));
   return [...current.map((one) => card(one, true)), ...Object.values(taps).filter((tap) => !tap.leave && !entries.has(tap.difference.entry)).map((tap) => card(tap.difference, false))]

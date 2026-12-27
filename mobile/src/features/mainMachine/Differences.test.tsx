@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.mock('react-native-reanimated', async (original) => (await import('./motion.nativeSetup')).withMotion(await original<object>()));
 vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '2.14.0' } } }));
@@ -15,11 +16,13 @@ vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView:
 vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
 
+import { Alert } from 'react-native';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { prefs } from '../../stores/prefs';
 import { useServers } from '../../stores/servers';
 import { fakeNetwork, fakeServer, type FakeMachine } from './fakeMachines.nativeSetup';
 import { MachineDifferences, MachineSync, useMainMachineOverview } from './Differences';
+import { moving } from './motion.nativeSetup';
 import { useClock } from './Stage';
 import { _resetMainMachineForTests, useMainMachineFollow } from './store';
 
@@ -60,6 +63,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  moving.on = false;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -81,6 +86,36 @@ it('uma skill nova: um toque manda, e o cartão diz que ficou igual', async () =
   await tick(1_000);
   expect(button(m.main_machine_synced())).toBeDefined();
   expect(container.textContent).toContain(m.main_machine_sent_all());
+});
+
+it('com movimento, "Enviando…" fica até o ícone chegar, por mais rápido que o servidor termine', async () => {
+  moving.on = true;
+  const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
+  fakeNetwork({ casa: { choice }, mesa }, () => { mesa.syncs = [{ id: 'sync-1', entry: 'claude_skills/skills/hooked-ux', keep: 'here', state: 'sending' }]; });
+  await render(<Page />);
+  await click(m.main_machine_sync());
+  mesa.syncs = [{ id: 'sync-1', entry: 'claude_skills/skills/hooked-ux', keep: 'here', state: 'done' }];
+  mesa.differences = [];
+  await tick(1_000);
+  expect(button(m.main_machine_sending())).toBeDefined();
+  await tick(500);
+  expect(button(m.main_machine_synced())).toBeDefined();
+});
+
+it('"Deixar assim" que falhou se repete como "Deixar assim", sem mandar o item às outras', async () => {
+  const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
+  let down = true;
+  const calls = fakeNetwork({ casa: { choice }, mesa }, () => {
+    if (down) throw new TypeError('offline');
+    mesa.differences = [];
+  });
+  await render(<Page />);
+  await click(m.main_machine_leave());
+  expect(button(m.main_machine_retry())).toBeDefined();
+  down = false;
+  await click(m.main_machine_retry());
+  expect(container.textContent).toBe('');
+  expect(calls.filter((call) => call.request.endsWith('/differences/sync'))).toEqual([]);
 });
 
 it('envio que falhou mostra o motivo, o que o programa respondeu e "Tentar de novo"', async () => {
@@ -145,4 +180,28 @@ it('no detalhe, desligar "Receber ajustes" separa a máquina sem trocar a princi
   expect(calls.find((call) => call.request === 'PUT /api/main-machine')).toMatchObject({ machine: 'casa', body: { main: 'casa', apart: ['mesa'], known: 10 } });
   await tick(1_000);
   expect(button(m.main_machine_receive_toggle())?.getAttribute('aria-checked')).toBe('false');
+});
+
+it('"Tornar principal" só grava depois de confirmar', async () => {
+  const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const calls = fakeNetwork({ casa: { choice }, mesa: { choice } });
+  const saves = () => calls.filter((call) => call.request === 'PUT /api/main-machine');
+  await render(<Detail id="mesa" />);
+  await click(m.main_machine_make_main());
+  expect(saves()).toEqual([]);
+  const [title, , buttons] = alert.mock.calls[0];
+  expect(title).toBe(m.main_machine_make_main_confirm_title({ machine: 'mesa' }));
+  await act(async () => { buttons!.find((one) => one.text === m.main_machine_make_main())!.onPress!(); await vi.advanceTimersByTimeAsync(0); });
+  expect(saves()[0]).toMatchObject({ machine: 'mesa', body: { main: 'mesa', known: 10 } });
+});
+
+it('a falha ao gravar no detalhe de uma máquina não aparece no de outra', async () => {
+  useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')] });
+  fakeNetwork({ casa: { choice, refuse: 'main_machine_unavailable' }, mesa: { choice }, sala: { choice } });
+  await render(<Detail id="mesa" />);
+  await click(m.main_machine_receive_toggle());
+  expect(container.textContent).toContain(m.main_machine_err_unavailable());
+  await render(<Detail id="sala" />);
+  expect(button(m.main_machine_receive_toggle())).toBeDefined();
+  expect(container.textContent).not.toContain(m.main_machine_err_unavailable());
 });

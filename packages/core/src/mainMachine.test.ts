@@ -16,6 +16,7 @@ import type { Server } from './servers';
 type Text = string | [string, Record<string, string>?] | null;
 interface Fixtures {
   gates: { name: string; machines: FixtureMachine[]; remembered?: unknown; ask: boolean; main: string | null; statuses: [string, string][] }[];
+  choices: { name: string; machines: FixtureMachine[]; remembered?: unknown; main: string; apart: string[]; body: object }[];
   progress: {
     name: string; machines: FixtureMachine[]; remembered?: unknown; failed?: [string, string][]; finished: boolean; done?: Text;
     rows: { server: string; role: string; state: string; reason: Text }[]; steps: Record<string, string>;
@@ -159,6 +160,11 @@ describe('network', () => {
     // A separada só guarda a escolha.
     expect(requests('sala')).toEqual(['PUT /api/main-machine']);
     expect(mainMachineGate(servers, outcome.reads, null).ask).toBe(false);
+  });
+
+  it.each(cases.choices)('choice: $name', async ({ machines, remembered, main, apart, body }) => {
+    await chooseMain(...setup(machines), parseMainChoice(remembered), main, apart);
+    expect(to(main)[0]).toMatchObject({ request: 'PUT /api/main-machine', body });
   });
 
   it('changes nothing anywhere when the main does not save', async () => {
