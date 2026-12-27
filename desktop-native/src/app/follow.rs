@@ -17,8 +17,6 @@ const MAX_STEP: f32 = 20.;
 /// Parada há mais que isso, a mola esquece a velocidade do texto que chegava.
 const SETTLE_GRACE: Duration = Duration::from_millis(500);
 const AT_BOTTOM: f32 = 2.;
-/// Distância do topo, em px, em que a rolagem para cima já busca o histórico anterior.
-const OLDER_BAND: f32 = 300.;
 /// Descendo por gesto a menos disso do fim, a lista volta a acompanhar.
 const STICK_BAND: f32 = 70.;
 /// Distância do fim a partir da qual a pílula "Ir para o fim" aparece, a do Zeron.
@@ -58,6 +56,14 @@ fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::
     // vale 0 px antes da troca e a altura real depois.
     if let Some(moved) = old_ids.get(anchor.item_ix).and_then(|id| new_ids.iter().position(|new| new == id)) {
         list.scroll_to(ListOffset { item_ix: range.start + moved, offset_in_item: anchor.offset_in_item });
+        return;
+    }
+    // Troca desde a primeira linha é página anterior entrando em cima: o grupo do topo ganhou o começo dele e mudou de id.
+    // Ele é o vizinho de cima da primeira linha que continua; contado do começo do trecho, a tela iria ao topo da página.
+    if range.start == 0 {
+        let below = &old_ids[(anchor.item_ix + 1).min(old_ids.len())..range.end.min(old_ids.len())];
+        let kept = below.iter().find_map(|id| new_ids.iter().position(|new| new == id)).unwrap_or(new_ids.len());
+        list.scroll_to(ListOffset { item_ix: kept.saturating_sub(1), offset_in_item: anchor.offset_in_item });
         return;
     }
     // A própria linha foi trocada (prévia virando a resposta gravada): mesma altura, contada do começo do trecho.
@@ -113,12 +119,14 @@ pub(super) struct Follow {
     /// Pixels que a roda ainda vai andar; positivo desce.
     wheel: f32,
     wheel_tick: Option<Instant>,
+    /// Rolou para cima desde o último desenho; quem responde se o topo está perto é o `older_watch`.
+    rising: bool,
 }
 
 impl Default for Follow {
     fn default() -> Self {
         Self { pinned: true, spring: StickSpring::default(), tick: None, settled: None, kick: false, scheduled: false,
-            last_top: 0., wheel: 0., wheel_tick: None, own_message: None, waiting_for_message: false }
+            last_top: 0., wheel: 0., wheel_tick: None, rising: false, own_message: None, waiting_for_message: false }
     }
 }
 
@@ -283,14 +291,20 @@ impl Hangar {
             self.pin_to_end();
             self.follow.kick = true;
         }
-        self.older_near_top(top < previous, cx);
+        self.follow.rising |= top < previous;
         self.redraw(Area::Conversation, cx);
     }
 
-    /// Subindo perto do topo e o servidor tem mais: busca sozinho, como o web, sem esperar o botão. Vale para todo
-    /// caminho que rola (gesto, roda, tecla), não só o gesto que a lista trata.
-    fn older_near_top(&mut self, up: bool, cx: &mut Context<Self>) {
-        if up && self.visible_top() < OLDER_BAND && self.has_older && !self.loading { self.load_older(cx); }
+    /// Subindo perto do topo e o servidor tem mais: busca sozinho, sem esperar o botão. Vale para todo caminho que rola
+    /// (gesto, roda, tecla). Fica depois da lista na árvore: antes do layout, linha acima da tela ainda sem medida conta
+    /// 0 px e o meio da conversa passaria por topo.
+    pub(super) fn older_watch(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rising = std::mem::take(&mut self.follow.rising);
+        let (view, list) = (cx.weak_entity(), self.list_state.clone());
+        canvas(|_, _, _| (), move |_, _, _, cx| {
+            if !rising || !super::tab_preview::near_top(&list) { return; }
+            cx.defer(move |cx| { view.update(cx, |this, cx| if this.has_older && !this.loading { this.load_older(cx); }).ok(); });
+        }).absolute().size_0()
     }
 
     /// Entalhe da roda do mouse: vira distância a percorrer em alguns quadros, não um salto.
@@ -328,7 +342,7 @@ impl Hangar {
                     else if self.distance_from_bottom() - page <= STICK_BAND { self.follow_engage(cx); return true; }
                     else { self.list_state.scroll_by(px(page)); }
                     self.follow.last_top = self.visible_top();
-                    self.older_near_top(up, cx);
+                    self.follow.rising |= up;
                     self.redraw(Area::Conversation, cx);
                 } else {
                     self.wheel_lines(if up { page } else { -page } / WHEEL_LINE_PX, cx);
@@ -404,7 +418,7 @@ impl Hangar {
         let detached = self.follow_detached();
         let now = Instant::now();
         let wheel_up = self.follow.wheel < 0.;
-        if self.follow.wheel != 0. { self.wheel_frame(now); self.older_near_top(wheel_up, cx); }
+        if self.follow.wheel != 0. { self.wheel_frame(now); self.follow.rising |= wheel_up; }
         if self.follow.pinned && self.follow.wheel == 0. { self.spring_frame(now); }
         // O último passo da roda não pede quadro; se ele cruzou a distância da pílula, a conversa redesenha para mostrá-la.
         if self.follow.wheel != 0. || self.follow.pinned && self.distance_from_bottom() > 0.5 || detached != self.follow_detached() {
@@ -512,6 +526,22 @@ mod tests {
         super::splice_keeping_anchor(&list, &old, 1..6, &ids(&["agent", "b", "c", "d", "e"]));
         let top = list.logical_scroll_top();
         assert_eq!((top.item_ix, top.offset_in_item), (4, px(12.)));
+    }
+
+    /// A página anterior traz o começo do grupo do topo, que troca de id: a leitura fica nele, e não no topo da página nova.
+    #[test]
+    fn older_page_keeps_the_top_group_that_changed_id() {
+        use gpui_kit::{ListAlignment, ListOffset, ListState, px};
+        let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let old = ids(&["g-9", "fala", "fim"]);
+        // Com e sem linha que continua dentro do trecho trocado.
+        for (range, new) in [(0..1, ids(&["pedido", "resposta", "g-1"])), (0..3, ids(&["pedido", "resposta", "g-1", "fala", "outra"]))] {
+            let list = ListState::new(old.len(), ListAlignment::Bottom, px(300.));
+            list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(12.) });
+            super::splice_keeping_anchor(&list, &old, range, &new);
+            let top = list.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (2, px(12.)));
+        }
     }
 
     /// A conversa guarda no fim o espaço da pílula de coordenação: rolar até o máximo deixa a última linha acima dele.
