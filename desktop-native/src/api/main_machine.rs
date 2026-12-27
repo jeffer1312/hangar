@@ -582,7 +582,6 @@ fn pref_key(key: &str) -> Option<&'static str> {
         "notify_dead" => "native_server_notify_dead",
         "stall_seconds" => "native_server_stall",
         "automations" => "native_server_automations",
-        "traduzir_pensamento" => "native_server_translate_thinking",
         "codex_sync" => "harness_codex_automatica",
         "codex_extended_context" => "main_machine_name_codex_context",
         "codex_memory_import" => "harness_codex_memoria",

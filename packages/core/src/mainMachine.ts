@@ -489,7 +489,6 @@ const PREFS: Record<string, () => string> = {
   notify_dead: m.native_server_notify_dead,
   stall_seconds: m.native_server_stall,
   automations: m.native_server_automations,
-  traduzir_pensamento: m.native_server_translate_thinking,
   codex_sync: m.harness_codex_automatica,
   codex_extended_context: m.main_machine_name_codex_context,
   codex_memory_import: m.harness_codex_memoria,
