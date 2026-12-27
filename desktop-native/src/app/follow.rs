@@ -47,28 +47,38 @@ fn wheel_step(wheel: f32, ms: f32, distance: f32) -> (f32, f32) {
 }
 
 /// Se a âncora da lista está no trecho trocado, o gpui a zera no começo do trecho e a tela pularia para lá.
-fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::Range<usize>, new_ids: &[String]) {
+/// `heir` diz qual linha nova tem o conteúdo de uma que trocou de id.
+fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::Range<usize>, new_ids: &[String], heir: impl Fn(&str) -> Option<usize>) {
     let anchor = list.logical_scroll_top();
     let top = -f32::from(list.scroll_px_offset_for_scrollbar().y);
     list.splice(range.clone(), new_ids.len());
     if !range.contains(&anchor.item_ix) { return; }
     // A linha do topo só mudou de índice dentro do trecho: ancora nela. Pixel não serve, porque linha nunca desenhada
     // vale 0 px antes da troca e a altura real depois.
-    if let Some(moved) = old_ids.get(anchor.item_ix).and_then(|id| new_ids.iter().position(|new| new == id)) {
-        list.scroll_to(ListOffset { item_ix: range.start + moved, offset_in_item: anchor.offset_in_item });
-        return;
-    }
-    // Troca desde a primeira linha é página anterior entrando em cima: o grupo do topo ganhou o começo dele e mudou de id.
-    // Ele é o vizinho de cima da primeira linha que continua; contado do começo do trecho, a tela iria ao topo da página.
-    if range.start == 0 {
-        let below = &old_ids[(anchor.item_ix + 1).min(old_ids.len())..range.end.min(old_ids.len())];
-        let kept = below.iter().find_map(|id| new_ids.iter().position(|new| new == id)).unwrap_or(new_ids.len());
-        list.scroll_to(ListOffset { item_ix: kept.saturating_sub(1), offset_in_item: anchor.offset_in_item });
+    let moved = old_ids.get(anchor.item_ix).and_then(|id| {
+        new_ids.iter().position(|new| new == id).map(|at| range.start + at)
+            .or_else(|| heir(id).filter(|at| (range.start..range.start + new_ids.len()).contains(at)))
+    });
+    if let Some(item_ix) = moved {
+        list.scroll_to(ListOffset { item_ix, offset_in_item: anchor.offset_in_item });
         return;
     }
     // A própria linha foi trocada (prévia virando a resposta gravada): mesma altura, contada do começo do trecho.
     let start = -f32::from(list.scroll_px_offset_for_scrollbar().y);
     list.scroll_to(ListOffset { item_ix: range.start, offset_in_item: px((top - start).max(0.)) });
+}
+
+/// A linha que hoje tem o conteúdo da linha `id`: a página anterior traz o começo do grupo do topo, e o id do grupo é o da
+/// primeira chamada dele.
+fn heir_row(items: &[Item], events: &[ChatEvent], id: &str) -> Option<usize> {
+    if id.starts_with("tasks-") { return items.iter().position(|item| matches!(item, Item::Tasks { .. })); }
+    let event = id.strip_prefix("g-").or_else(|| id.strip_prefix("a-")).unwrap_or(id);
+    let is = |i: usize| events.get(i).is_some_and(|ev| ev.id == event);
+    items.iter().position(|item| match item {
+        Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().any(|t| is(t.call) || t.result.is_some_and(is)),
+        Item::Tool(t) => is(t.call) || t.result.is_some_and(is),
+        _ => false,
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -180,7 +190,8 @@ impl Hangar {
     /// Troca as linhas `range` de `row_ids` por `new_ids` mantendo o texto da tela parado. Chamar antes de gravar
     /// `row_ids`.
     pub(super) fn splice_rows(&self, range: std::ops::Range<usize>, new_ids: &[String]) {
-        splice_keeping_anchor(&self.list_state, &self.row_ids, range, new_ids);
+        splice_keeping_anchor(&self.list_state, &self.row_ids, range, new_ids,
+            |id| heir_row(&self.conversation.items, &self.chat.events, id));
     }
 
     /// Conversa aberta ou recarregada: nasce no fim, sem deslizar.
@@ -523,7 +534,7 @@ mod tests {
         let old = ids(&["a", "b", "c", "d", "e", "pin"]);
         let list = ListState::new(old.len(), ListAlignment::Bottom, px(300.));
         list.scroll_to(ListOffset { item_ix: 3, offset_in_item: px(12.) });
-        super::splice_keeping_anchor(&list, &old, 1..6, &ids(&["agent", "b", "c", "d", "e"]));
+        super::splice_keeping_anchor(&list, &old, 1..6, &ids(&["agent", "b", "c", "d", "e"]), |_| None);
         let top = list.logical_scroll_top();
         assert_eq!((top.item_ix, top.offset_in_item), (4, px(12.)));
     }
@@ -531,17 +542,22 @@ mod tests {
     /// A página anterior traz o começo do grupo do topo, que troca de id: a leitura fica nele, e não no topo da página nova.
     #[test]
     fn older_page_keeps_the_top_group_that_changed_id() {
+        use crate::{api::dto::ChatEvent, conversation::{Item, Tool}};
         use gpui_kit::{ListAlignment, ListOffset, ListState, px};
         let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let old = ids(&["g-9", "fala", "fim"]);
-        // Com e sem linha que continua dentro do trecho trocado.
-        for (range, new) in [(0..1, ids(&["pedido", "resposta", "g-1"])), (0..3, ids(&["pedido", "resposta", "g-1", "fala", "outra"]))] {
+        let events: Vec<ChatEvent> = ["pedido", "c1", "c2", "fala"].iter().map(|id| ChatEvent { id: (*id).into(), ..Default::default() }).collect();
+        let items = [Item::Event(0), Item::Group { id: "g-c1".into(), tools: vec![Tool { call: 1, result: None }, Tool { call: 2, result: None }] }, Item::Event(3)];
+        let old = ids(&["g-c2", "fala"]);
+        let anchored = |new: &[&str], heir: &dyn Fn(&str) -> Option<usize>| {
             let list = ListState::new(old.len(), ListAlignment::Bottom, px(300.));
             list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(12.) });
-            super::splice_keeping_anchor(&list, &old, range, &new);
+            super::splice_keeping_anchor(&list, &old, 0..1, &ids(new), heir);
             let top = list.logical_scroll_top();
-            assert_eq!((top.item_ix, top.offset_in_item), (2, px(12.)));
-        }
+            (top.item_ix, top.offset_in_item)
+        };
+        assert_eq!(anchored(&["pedido", "g-c1"], &|id| super::heir_row(&items, &events, id)), (1, px(12.)));
+        // Histórico trocado por outro: nada herda a linha, e a tela não vai para o fim.
+        assert_eq!(anchored(&["outro", "g-x", "y"], &|id| super::heir_row(&[], &[], id)).0, 0);
     }
 
     /// A conversa guarda no fim o espaço da pílula de coordenação: rolar até o máximo deixa a última linha acima dele.
