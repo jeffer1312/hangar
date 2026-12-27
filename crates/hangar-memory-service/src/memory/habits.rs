@@ -242,7 +242,10 @@ impl Reader {
             // Arquivo trocado ou regravado menor: relê do começo, e a hora do que já foi lido separa o novo.
             let size = std::fs::metadata(&request.jsonl)?.len();
             let start = if known.path == reading.cursor.path && known.offset <= size { known.offset } else { 0 };
-            history::each_dated_event(&request, start, |ts, event| reading.see(ts, &event))?;
+            history::each_dated_event(&request, start, |ts, _, event| {
+                reading.see(ts, &event);
+                !reading.internal
+            })?;
             if reading.internal { return Err(Error::NotFound); }
             reading.cursor.offset = reading.anchor.unwrap_or(start);
             if reading.cursor == known { return Ok(()); }

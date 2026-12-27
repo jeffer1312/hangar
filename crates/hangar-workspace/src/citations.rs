@@ -5,7 +5,7 @@ use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
@@ -49,6 +49,22 @@ struct Found {
     relative: Vec<String>,
 }
 impl Found {
+    /// Junta o que apareceu depois na conversa.
+    fn then(&mut self, newer: Found) {
+        self.seen |= newer.seen;
+        self.folders.retain(|folder| !newer.folders.contains(folder));
+        self.folders.extend(newer.folders);
+        self.absolute.extend(newer.absolute);
+        self.relative.extend(newer.relative);
+        if self.absolute.len() + self.relative.len() > 1024 {
+            self.trim();
+        }
+    }
+    /// Junta o que apareceu antes na conversa.
+    fn after(&mut self, older: Found) {
+        let newer = std::mem::replace(self, older);
+        self.then(newer);
+    }
     /// Só os mais recentes entram na resposta: o resto não precisa ficar guardado.
     fn trim(&mut self) {
         for (list, limit) in [(&mut self.absolute, KEEP_ABSOLUTE), (&mut self.relative, KEEP_RELATIVE)] {
@@ -74,15 +90,16 @@ enum Kind {
     /// `longer`: os outros caminhos pedidos que começam por este. Onde um deles casa, este não conta.
     /// `path`: o caminho pedido, que também vale escrito como link `file://` com `%XX` (o Antigravity escreve assim).
     Cited { escaped: String, longer: Vec<String>, path: String },
-    /// `relative`: só existe para nome sem pasta.
-    Mentions { name: String, suffix: String, relative: Option<regex::Regex> },
+    /// `bare`: nome sem pasta, que também se procura em caminho relativo (`relative`, montada só se for usada).
+    Mentions { name: String, suffix: String, bare: bool, relative: OnceCell<Option<regex::Regex>> },
 }
 
-/// Uma pergunta à conversa: anda linha a linha, e o que achou (`found`) continua de onde parou. A `key` diz
-/// quando duas perguntas são a mesma.
+/// Uma pergunta à conversa e o que já achou nela (`found`). A `key` diz quando duas perguntas são a mesma.
 struct Query {
     key: String,
     kind: Kind,
+    /// Nas menções, a pergunta `Cited` do mesmo caminho: resolvido por ela, elas não são usadas.
+    unless: Option<usize>,
     found: Found,
 }
 impl Query {
@@ -93,10 +110,11 @@ impl Query {
             Kind::Mentions { name, .. } => name,
         }
     }
-    fn line(&mut self, line: &Line<'_>) {
-        let Query { kind, found, .. } = self;
+    /// O que esta linha responde à pergunta.
+    fn line(&self, line: &Line<'_>) -> Option<Found> {
         let text = line.text;
-        match kind {
+        let mut found = Found::default();
+        match &self.kind {
             Kind::Cited { escaped, longer, path } => {
                 let mut from = 0;
                 loop {
@@ -104,7 +122,7 @@ impl Query {
                         if cited_as_file_url(text, path) {
                             break;
                         }
-                        return;
+                        return None;
                     };
                     if !longer.iter().any(|other| text[at..].starts_with(other.as_str())) {
                         break;
@@ -112,14 +130,11 @@ impl Query {
                     from = at + text[at..].chars().next().map_or(1, char::len_utf8);
                 }
                 found.seen = true;
-                if let Some(cwd) = line.cwd().filter(|s| !s.is_empty()) {
-                    found.folders.retain(|s| s != cwd);
-                    found.folders.push(cwd.to_owned());
-                }
+                found.folders.extend(line.cwd().filter(|s| !s.is_empty()).map(str::to_owned));
             }
-            Kind::Mentions { name, suffix, relative } => {
+            Kind::Mentions { name, suffix, bare, relative } => {
                 if !text.contains(name.as_str()) {
-                    return;
+                    return None;
                 }
                 for (start, c) in text.char_indices() {
                     if c != '/' || !beginning(&text[..start]) {
@@ -146,7 +161,8 @@ impl Query {
                         }
                     }
                 }
-                if let Some(relative) = relative {
+                let pattern = || regex::Regex::new(&format!(r"(?:[\p{{L}}\p{{N}}_.-]+/)+{}", regex::escape(name))).ok();
+                if *bare && let Some(relative) = relative.get_or_init(pattern) {
                     for hit in relative.find_iter(text) {
                         let prefix = &text[..hit.start()];
                         if prefix
@@ -161,18 +177,24 @@ impl Query {
                         }
                     }
                 }
-                if found.absolute.len() + found.relative.len() > 1024 {
-                    found.trim();
+                if found.absolute.is_empty() && found.relative.is_empty() {
+                    return None;
                 }
             }
         }
+        Some(found)
     }
 }
 
-const ANCHOR: u64 = 64;
+/// Se a citação de um caminho já basta e o que vem antes dela não muda a resposta: com a pasta de quem citou, da
+/// mais nova à mais antiga, ou com `None`, pelo simples fato de ter sido citado.
+pub type Enough<'a> = &'a dyn Fn(&str, Option<&str>) -> bool;
+
+/// As linhas do Claude terminam quase iguais: a folga alcança o `uuid` e o horário, que mudam em cada uma.
+const ANCHOR: u64 = 4096;
 // ponytail: ao encher, esvazia tudo; passando de 64 conversas com citação ao mesmo tempo, despejar uma por vez.
 const MAX_FILES: usize = 64;
-const MAX_QUERIES: usize = 512;
+const MAX_QUERIES: usize = 2048;
 
 #[cfg(unix)]
 type FileId = (u64, u64);
@@ -198,8 +220,13 @@ struct Slot {
     id: FileId,
     checked: u64,
     anchor: Vec<u8>,
-    /// Por pergunta: até onde ela leu (sempre fim de linha completa) e o que achou até ali.
-    queries: HashMap<String, (u64, Found)>,
+    /// Por pergunta: o trecho que ela leu, de começo a fim de linhas inteiras, e o que achou nele.
+    queries: HashMap<String, (Span, Found)>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Span {
+    low: u64,
+    high: u64,
 }
 #[derive(Default)]
 struct Scanned {
@@ -222,17 +249,9 @@ fn anchor_at(mut file: &File, end: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Põe em cada pergunta o que ela já tinha achado neste arquivo e devolve de onde cada uma continua.
-/// Sem geração (`None`) nada é guardado depois.
-fn resume(path: &Path, file: &File, queries: &mut [Query]) -> (Option<u64>, Vec<u64>) {
-    let meta = match file.metadata() {
-        Ok(meta) => meta,
-        Err(error) => {
-            tracing::warn!(code = "citations_transcript_unreadable", kind = ?error.kind(), "conversa sem metadados; lida inteira, sem guardar");
-            return (None, vec![0; queries.len()]);
-        }
-    };
-    let id = file_id(&meta);
+/// O que cada pergunta já leu e achou neste arquivo, e a geração em que isso se guarda depois.
+fn resume(path: &Path, file: &File, meta: &std::fs::Metadata, queries: Vec<Query>) -> (u64, Vec<Search>) {
+    let id = file_id(meta);
     let mut scanned = SCANNED.lock().unwrap_or_else(|e| e.into_inner());
     let valid = scanned.files.get(path).is_some_and(|slot| {
         slot.id == id
@@ -254,20 +273,20 @@ fn resume(path: &Path, file: &File, queries: &mut [Query]) -> (Option<u64>, Vec<
         scanned.files.insert(path.to_owned(), slot);
     }
     let slot = &scanned.files[path];
-    let starts = queries
-        .iter_mut()
-        .map(|query| match slot.queries.get(&query.key) {
-            Some((offset, found)) => {
+    let searches = queries
+        .into_iter()
+        .map(|mut query| {
+            let known = slot.queries.get(&query.key).map(|(span, found)| {
                 query.found = found.clone();
-                *offset
-            }
-            None => 0,
+                *span
+            });
+            Search { query, known, low: known.map_or(meta.len(), |span| span.low), tail: Found::default(), partial: Found::default(), settled: false }
         })
         .collect();
-    (Some(slot.generation), starts)
+    (slot.generation, searches)
 }
 
-fn store(path: &Path, generation: u64, end: u64, anchor: Vec<u8>, queries: &[Query]) {
+fn store(path: &Path, generation: u64, end: u64, anchor: Vec<u8>, read: Vec<(String, Span, Found)>) {
     let mut scanned = SCANNED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(slot) = scanned.files.get_mut(path).filter(|slot| slot.generation == generation) else {
         return;
@@ -276,15 +295,123 @@ fn store(path: &Path, generation: u64, end: u64, anchor: Vec<u8>, queries: &[Que
         slot.checked = end;
         slot.anchor = anchor;
     }
-    for query in queries {
-        // Outro pedido pode ter ido mais longe com a mesma pergunta: fica o dele.
-        if slot.queries.get(&query.key).is_some_and(|(offset, _)| *offset >= end) {
+    // Antes de gravar: o pedido não apaga as próprias perguntas.
+    if slot.queries.len() + read.len() > MAX_QUERIES {
+        slot.queries.clear();
+    }
+    for (key, span, found) in read {
+        // Outro pedido pode ter lido mais com a mesma pergunta: fica o dele.
+        if slot.queries.get(&key).is_some_and(|(kept, _)| kept.high - kept.low >= span.high - span.low) {
             continue;
         }
-        if slot.queries.len() >= MAX_QUERIES && !slot.queries.contains_key(&query.key) {
-            slot.queries.clear();
+        slot.queries.insert(key, (span, found));
+    }
+}
+
+/// Uma pergunta durante a leitura, que anda do fim para o começo da conversa.
+struct Search {
+    query: Query,
+    /// O trecho que ela já tinha lido.
+    known: Option<Span>,
+    /// Até onde ela desceu.
+    low: u64,
+    /// O que entrou na conversa depois de `known`.
+    tail: Found,
+    /// A última linha ainda sem `\n` (escrita em curso): entra só nesta resposta e é relida inteira depois.
+    partial: Found,
+    /// O que vem antes não muda a resposta.
+    settled: bool,
+}
+impl Search {
+    /// O fim da próxima linha que ela precisa, com tudo a partir de `at` já visto.
+    fn next(&self, at: u64) -> Option<u64> {
+        if self.known.is_some_and(|known| at > known.high) {
+            return Some(at);
         }
-        slot.queries.insert(query.key.clone(), (end, query.found.clone()));
+        (!self.settled).then(|| self.low.min(at)).filter(|next| *next > 0)
+    }
+    /// O começo do trecho que ela ainda pode precisar.
+    fn floor(&self, at: u64) -> Option<u64> {
+        self.next(at)?;
+        Some(if self.settled || self.low == 0 { self.known.map_or(0, |known| known.high) } else { 0 })
+    }
+    fn is_new(&self, start: u64) -> bool {
+        self.known.is_some_and(|known| start >= known.high)
+    }
+    /// Se a linha `[start, end)` ainda interessa.
+    fn wants(&self, start: u64, end: u64, whole: bool) -> bool {
+        !whole || self.is_new(start) || (!self.settled && end <= self.low)
+    }
+    /// Uma linha que interessa e o que ela responde.
+    fn take(&mut self, start: u64, whole: bool, hit: Option<Found>, enough: Enough<'_>) {
+        let new = self.is_new(start);
+        if whole && !new {
+            self.low = start;
+        }
+        let Some(hit) = hit else { return };
+        // Só o que ainda não foi perguntado: o caminho pode ser citado em centenas de linhas da mesma pasta.
+        if !self.settled && let Kind::Cited { path, .. } = &self.query.kind {
+            let first = !self.all().any(|found| found.seen);
+            let asked = |folder: &String| self.all().any(|found| found.folders.contains(folder));
+            self.settled = first && enough(path, None) || hit.folders.iter().any(|folder| !asked(folder) && enough(path, Some(folder)));
+        }
+        let found = if !whole {
+            &mut self.partial
+        } else if new {
+            &mut self.tail
+        } else {
+            &mut self.query.found
+        };
+        found.after(hit);
+    }
+    fn all(&self) -> impl Iterator<Item = &Found> {
+        [&self.partial, &self.tail, &self.query.found].into_iter()
+    }
+    /// Se o que já estava guardado basta.
+    fn answered(&self, enough: Enough<'_>) -> bool {
+        let Kind::Cited { path, .. } = &self.query.kind else { return false };
+        let found = &self.query.found;
+        found.seen && (enough(path, None) || found.folders.iter().any(|folder| enough(path, Some(folder))))
+    }
+}
+
+/// As linhas da conversa, da última à primeira.
+struct Backward<'a> {
+    file: &'a File,
+    /// Onde `buffer` começa no arquivo.
+    start: u64,
+    buffer: Vec<u8>,
+    read: u64,
+}
+impl Backward<'_> {
+    /// O começo da linha que termina em `end`, com ela em `buffer[..]` a partir do índice devolvido. Nada antes de
+    /// `floor`, que é começo de linha, é lido.
+    fn line_before(&mut self, end: u64, floor: u64) -> std::io::Result<(u64, usize)> {
+        match end.checked_sub(self.start).and_then(|kept| usize::try_from(kept).ok()).filter(|kept| *kept <= self.buffer.len()) {
+            Some(kept) => self.buffer.truncate(kept),
+            None => (self.start, self.buffer) = (end, Vec::new()),
+        }
+        loop {
+            // O último byte é o `\n` da própria linha.
+            let inside = &self.buffer[..self.buffer.len().saturating_sub(1)];
+            if let Some(at) = memchr::memrchr(b'\n', inside) {
+                return Ok((self.start + at as u64 + 1, at + 1));
+            }
+            if self.start <= floor {
+                return Ok((self.start, 0));
+            }
+            // O bloco dobra: a linha enorme não é copiada de novo a cada pedaço.
+            let block = self.read.clamp(64 * 1024, 1 << 20).max(self.buffer.len() as u64).min(self.start - floor);
+            let mut bytes = vec![0; block as usize];
+            self.file.seek(SeekFrom::Start(self.start - block))?;
+            self.file.read_exact(&mut bytes)?;
+            bytes.append(&mut self.buffer);
+            self.buffer = bytes;
+            self.start -= block;
+            self.read += block;
+            #[cfg(test)]
+            READ.with(|total| total.set(total.get() + block));
+        }
     }
 }
 
@@ -296,7 +423,7 @@ const PREFILTER_AFTER: u64 = if cfg!(test) { 0 } else { 256 * 1024 };
 /// de nenhuma, e deixa de custar a conversão para texto e uma procura por pergunta. `None` (sem atalho) se o
 /// padrão não couber ou se algum texto tiver U+FFFD: a conversão põe esse caractere no lugar de byte inválido, e
 /// só aí o texto da linha poderia ter o que os bytes dela não têm.
-fn any_needle(queries: &[Query]) -> Option<regex::bytes::Regex> {
+fn any_needle(queries: &[&Query]) -> Option<regex::bytes::Regex> {
     if queries.iter().any(|query| query.needle().contains('\u{FFFD}')) {
         return None;
     }
@@ -310,33 +437,29 @@ fn any_needle(queries: &[Query]) -> Option<regex::bytes::Regex> {
         .ok()
 }
 
-fn feed(queries: &mut [Query], starts: &[u64], any: Option<&regex::bytes::Regex>, at: u64, bytes: &[u8]) {
-    if any.is_some_and(|any| !any.is_match(bytes)) {
-        return;
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let line = Line::new(&text);
-    for (query, start) in queries.iter_mut().zip(starts) {
-        if *start <= at {
-            query.line(&line);
-        }
-    }
-}
-
-/// Passa a conversa pelas perguntas. No arquivo, cada pergunta lê só o que entrou depois da última vez dela.
-fn scan(source: Transcript<'_>, mut queries: Vec<Query>) -> Vec<Query> {
+/// Passa a conversa pelas perguntas. No arquivo, a leitura vai do fim para o começo e cada pergunta para quando
+/// `enough` a dá por respondida; na volta seguinte ela lê o que entrou depois e, se precisar, continua de onde parou.
+fn scan(source: Transcript<'_>, mut queries: Vec<Query>, enough: Enough<'_>) -> Vec<Query> {
     let path = match source {
         Transcript::Rows(rows) => {
             for row in rows {
                 let line = Line::new(row);
-                queries.iter_mut().for_each(|query| query.line(&line));
+                for query in &mut queries {
+                    if let Some(hit) = query.line(&line) {
+                        query.found.then(hit);
+                    }
+                }
             }
             return queries;
         }
         Transcript::File(path) => path,
     };
-    let file = match File::open(path) {
-        Ok(file) => file,
+    if queries.is_empty() {
+        return queries;
+    }
+    let opened = File::open(path).and_then(|file| file.metadata().map(|meta| (file, meta)));
+    let (file, meta) = match opened {
+        Ok(opened) => opened,
         Err(error) => {
             // Conversa que ainda não existe é resposta vazia, não defeito.
             if error.kind() != std::io::ErrorKind::NotFound {
@@ -345,66 +468,82 @@ fn scan(source: Transcript<'_>, mut queries: Vec<Query>) -> Vec<Query> {
             return queries;
         }
     };
-    let (generation, starts) = resume(path, &file, &mut queries);
-    let Some(from) = starts.iter().copied().min() else {
-        return queries;
-    };
-    let mut reader = BufReader::with_capacity(1 << 20, &file);
-    if let Err(error) = reader.seek(SeekFrom::Start(from)) {
-        tracing::warn!(code = "citations_transcript_unreadable", kind = ?error.kind(), "conversa não posicionou; nenhuma citação lida");
-        return queries;
+    let (generation, mut searches) = resume(path, &file, &meta, queries);
+    for search in &mut searches {
+        search.settled = search.answered(enough);
     }
-    let mut end = from;
-    let mut buffer = Vec::new();
+    let mut at = meta.len();
+    let mut end = at;
+    let mut reader = Backward { file: &file, start: at, buffer: Vec::new(), read: 0 };
     // O padrão só é montado depois de `PREFILTER_AFTER` bytes lidos: no trecho curto que a conversa
     // cresceu entre dois pedidos, montá-lo custa mais do que ele poupa.
     let any = OnceCell::new();
-    // `partial`: a última linha ainda sem `\n` (escrita em curso).
-    let partial = loop {
-        buffer.clear();
-        match reader.read_until(b'\n', &mut buffer) {
-            Ok(0) => break false,
-            // O ponto guardado abaixo é o fim da última linha lida inteira: a próxima leitura retoma no
-            // trecho que falhou, sem pular nada.
-            Err(error) => {
-                tracing::warn!(code = "citations_transcript_read_failed", kind = ?error.kind(), at = end, "leitura da conversa falhou no meio; a resposta vai só até ali");
-                break false;
-            }
-            Ok(read) => {
-                #[cfg(test)]
-                READ.with(|total| total.set(total.get() + read as u64));
-                if buffer.last() != Some(&b'\n') {
-                    break true;
-                }
-                let any = (end - from >= PREFILTER_AFTER).then(|| any.get_or_init(|| any_needle(&queries)).as_ref()).flatten();
-                feed(&mut queries, &starts, any, end, &buffer);
-                end += read as u64;
+    let mut failed = false;
+    loop {
+        for index in 0..searches.len() {
+            if searches[index].query.unless.is_some_and(|cited| searches[cited].settled) {
+                searches[index].settled = true;
             }
         }
-    };
-    drop(reader);
-    if let Some(generation) = generation
-        && starts.iter().any(|start| *start < end)
+        let Some(next) = searches.iter().filter_map(|search| search.next(at)).max() else { break };
+        let floor = searches.iter().filter_map(|search| search.floor(at)).min().unwrap_or(0);
+        let (start, from) = match reader.line_before(next, floor) {
+            Ok(line) => line,
+            Err(error) => {
+                tracing::warn!(code = "citations_transcript_read_failed", kind = ?error.kind(), at = next, "leitura da conversa falhou no meio; a resposta vai só até ali");
+                failed = true;
+                break;
+            }
+        };
+        let bytes = &reader.buffer[from..];
+        let whole = bytes.ends_with(b"\n");
+        if !whole {
+            // Só a última linha pode estar incompleta: outra assim é arquivo regravado durante a leitura.
+            if next != meta.len() {
+                failed = true;
+                break;
+            }
+            end = start;
+        }
+        let any = (reader.read >= PREFILTER_AFTER)
+            .then(|| any.get_or_init(|| any_needle(&searches.iter().map(|search| &search.query).collect::<Vec<_>>())).as_ref())
+            .flatten();
+        let text = any.is_none_or(|any| any.is_match(bytes)).then(|| String::from_utf8_lossy(bytes));
+        let line = text.as_deref().map(Line::new);
+        for search in searches.iter_mut().filter(|search| search.wants(start, next, whole)) {
+            let hit = line.as_ref().and_then(|line| search.query.line(line));
+            search.take(start, whole, hit, enough);
+        }
+        at = start;
+    }
+    let mut read = Vec::new();
+    let queries = searches
+        .into_iter()
+        .map(|Search { mut query, known, low, tail, partial, settled }| {
+            query.found.then(tail);
+            let span = Span { low: low.min(end), high: end };
+            if !failed && known != Some(span) {
+                query.found.trim();
+                read.push((query.key.clone(), span, query.found.clone()));
+            }
+            query.found.then(partial);
+            if settled && query.unless.is_some() {
+                query.found = Found::default();
+            }
+            query
+        })
+        .collect();
+    if !read.is_empty()
         && let Some(anchor) = anchor_at(&file, end)
     {
-        queries.iter_mut().for_each(|query| query.found.trim());
-        store(path, generation, end, anchor, &queries);
-    }
-    // A linha incompleta entra só nesta resposta: o ponto guardado fica antes dela, e ela é relida inteira.
-    if partial {
-        let any = any.get_or_init(|| any_needle(&queries)).as_ref();
-        feed(&mut queries, &starts, any, end, &buffer);
+        store(path, generation, end, anchor, read);
     }
     queries
 }
-
-pub fn cwds(jsonl: Transcript<'_>, needles: &[String]) -> Value {
-    ask(jsonl, needles, &[]).0
-}
-
-/// Uma leitura da conversa para tudo o que o pedido pergunta: as pastas de quem citou cada caminho de `cited`
-/// (`cwds`) e, na ordem pedida, as menções de cada caminho de `mentioned` (`elsewhere`).
-fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value, Vec<Value>) {
+/// Uma leitura da conversa para tudo o que o pedido pergunta: as pastas de quem citou cada caminho de `cited`,
+/// da mais nova à mais antiga, e, na ordem pedida, as menções de cada caminho de `mentioned`. Do caminho que
+/// `enough` deu por respondido, as pastas param ali e as menções podem vir vazias.
+pub fn trace(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String], enough: Enough<'_>) -> (Value, Vec<Value>) {
     // A linha é JSON cru: caminho do Windows aparece com a contrabarra dobrada (`C:\\Users\\x.png`). Procura-se a
     // forma escapada de cada caminho e o achado volta com o caminho original.
     let mut wanted = cited
@@ -426,6 +565,7 @@ fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value,
             Query {
                 key: format!("cited\0{escaped}\0{}", longer.join("\0")),
                 kind: Kind::Cited { escaped: escaped.clone(), longer, path: path.clone() },
+                unless: None,
                 found: Found::default(),
             }
         })
@@ -433,9 +573,12 @@ fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value,
     // `None`: caminho que não se procura (vazio ou com `..`).
     let asked = mentioned
         .iter()
-        .map(|path| mentions(path).map(|query| queries.push(query)).is_some())
+        .map(|path| {
+            let unless = wanted.iter().position(|(_, needle)| needle == path);
+            mentions(path).map(|query| queries.push(Query { unless, ..query })).is_some()
+        })
         .collect::<Vec<_>>();
-    let mut answers = scan(jsonl, queries).into_iter();
+    let mut answers = scan(jsonl, queries, enough).into_iter();
     let mut map = serde_json::Map::new();
     for ((_, needle), query) in wanted.iter().zip(answers.by_ref()) {
         if query.found.seen {
@@ -572,32 +715,15 @@ fn mentions(path: &str) -> Option<Query> {
         return None;
     }
     let name = tail.rsplit('/').next().unwrap().to_owned();
-    let relative = (!tail.contains('/'))
-        .then(|| regex::Regex::new(&format!(r"(?:[\p{{L}}\p{{N}}_.-]+/)+{}", regex::escape(&name))).ok())
-        .flatten();
+    let bare = !tail.contains('/');
     Some(Query {
         key: format!("mentions\0{tail}"),
-        kind: Kind::Mentions { suffix: format!("/{tail}"), name, relative },
+        kind: Kind::Mentions { suffix: format!("/{tail}"), name, bare, relative: OnceCell::new() },
+        unless: None,
         found: Found::default(),
     })
 }
-pub fn elsewhere(jsonl: Transcript<'_>, path: &str) -> Value {
-    ask(jsonl, &[], std::slice::from_ref(&path.to_owned())).1.pop().unwrap_or_else(|| json!([[], []]))
-}
-/// `elsewhere` de vários caminhos numa leitura só da conversa, na ordem pedida.
-pub fn elsewhere_many(jsonl: Transcript<'_>, paths: &[String]) -> Vec<Value> {
-    ask(jsonl, &[], paths).1
-}
-pub fn find_elsewhere(
-    jsonl: Transcript<'_>,
-    cwd: &Path,
-    path: &str,
-    worked: &[String],
-    siblings: bool,
-) -> Option<PathBuf> {
-    locate(&elsewhere(jsonl, path), cwd, path, worked, siblings)
-}
-/// O arquivo que as menções de `path` (resposta de `elsewhere`) apontam, procurado nas pastas da sessão.
+/// O arquivo que as menções de `path` (resposta de `trace`) apontam, procurado nas pastas da sessão.
 pub fn locate(result: &Value, cwd: &Path, path: &str, worked: &[String], siblings: bool) -> Option<PathBuf> {
     if let Some(p) = result[0].as_array()?.first().and_then(Value::as_str) {
         return Some(PathBuf::from(p));
@@ -652,7 +778,16 @@ pub fn resolve(cwd: &Path, jsonl: Transcript<'_>, path: &str, write: bool) -> Re
     }
     let expanded = crate::expand_home(path);
     let relative = !expanded.is_absolute() && !path.replace('\\', "/").split('/').any(|p| p == "..");
-    let cited = cwds(jsonl, &[path.to_owned()]);
+    let inside = |base: &Path| {
+        let target = real(&base.join(&expanded));
+        (target != *base && target.starts_with(base) && target.is_file()).then_some(target)
+    };
+    let asked = [path.to_owned()];
+    // Só quem não resolve nas pastas da sessão pergunta pelas menções.
+    let mentioned: &[String] = if relative && inside(&real(cwd)).is_none() { &asked } else { &[] };
+    let (cited, mentions) = trace(jsonl, &asked, mentioned, &|_, folder| {
+        !relative || folder.is_some_and(|folder| inside(&real(Path::new(folder))).is_some())
+    });
     let Some(bases) = cited.get(path).and_then(Value::as_array) else {
         return Err(crate::WorkspaceError {
             status: 403,
@@ -682,13 +817,9 @@ pub fn resolve(cwd: &Path, jsonl: Transcript<'_>, path: &str, write: bool) -> Re
         folders.push(real(cwd));
         folders
             .iter()
-            .find_map(|base| {
-                let target = real(&base.join(&expanded));
-                (target != *base && target.starts_with(base) && target.is_file()).then_some(target)
-            })
-            // Só quem não resolveu nas pastas da sessão pergunta pelas menções. Caminho real antes da trava
-            // do `.git`: um atalho citado não pode escapar dela.
-            .or_else(|| find_elsewhere(jsonl, cwd, path, &worked, !write).map(|p| real(&p)))
+            .find_map(|base| inside(base))
+            // Caminho real antes da trava do `.git`: um atalho citado não pode escapar dela.
+            .or_else(|| locate(mentions.first()?, cwd, path, &worked, !write).map(|p| real(&p)))
             .ok_or_else(not_found)?
     };
     if !target.is_file() {
@@ -713,7 +844,7 @@ fn not_found() -> crate::WorkspaceError {
 
 #[cfg(test)]
 mod tests {
-    use super::{READ, Transcript, cwds, elsewhere, elsewhere_many};
+    use super::{READ, Transcript, resolve, trace};
     use serde_json::{Value, json};
     use std::{io::Write, path::Path};
 
@@ -741,6 +872,16 @@ mod tests {
         let found = cwds(Transcript::File(path), needles);
         assert_eq!(found, cwds(Transcript::Rows(&rows(path)), needles), "diferente da leitura completa");
         found
+    }
+    /// Todas as pastas de quem citou cada caminho, da mais nova à mais antiga.
+    fn cwds(jsonl: Transcript<'_>, needles: &[String]) -> Value {
+        trace(jsonl, needles, &[], &|_, _| false).0
+    }
+    fn elsewhere_many(jsonl: Transcript<'_>, paths: &[String]) -> Vec<Value> {
+        trace(jsonl, &[], paths, &|_, _| false).1
+    }
+    fn elsewhere(jsonl: Transcript<'_>, path: &str) -> Value {
+        elsewhere_many(jsonl, &[path.to_owned()]).remove(0)
     }
     fn read_by(run: impl FnOnce()) -> u64 {
         READ.with(|total| total.set(0));
@@ -862,6 +1003,67 @@ mod tests {
         assert_eq!(cwds(Transcript::File(&jsonl), &["/tmp/a\u{FFFD}.png".to_owned()]), json!({"/tmp/a\u{FFFD}.png": ["/proj"]}));
     }
 
+    /// Uma conversa longa com o caminho citado só no começo e no fim, na pasta que o tem.
+    fn long_conversation(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, u64) {
+        let (jsonl, project) = (dir.join("c.jsonl"), dir.join("proj"));
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("a.txt"), "a").unwrap();
+        let cwd = project.to_string_lossy().into_owned();
+        let filler = row(&cwd, &"x".repeat(2000)).repeat(500);
+        append(&jsonl, &(row("/antes", "veja a.txt") + &filler + &row(&cwd, "de novo a.txt")));
+        let size = std::fs::metadata(&jsonl).unwrap().len();
+        (jsonl, project, size)
+    }
+
+    #[test]
+    fn a_recent_citation_is_resolved_without_reading_the_whole_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jsonl, project, size) = long_conversation(dir.path());
+        let target = crate::real(&project.join("a.txt"));
+        let ask = || assert_eq!(resolve(&project, Transcript::File(&jsonl), "a.txt", false).unwrap(), target);
+        let first = read_by(ask);
+        assert!(first <= 64 * 1024 && first < size / 10, "leu {first} de {size}");
+        assert_eq!(read_by(ask), 0);
+        let more = row("/depois", "nada");
+        append(&jsonl, &more);
+        assert_eq!(read_by(ask), more.len() as u64, "releu o que já tinha lido");
+    }
+
+    #[test]
+    fn a_path_that_does_not_exist_reads_the_conversation_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jsonl, project, size) = long_conversation(dir.path());
+        let ask = |path: &str, status: u16| {
+            assert_eq!(resolve(&project, Transcript::File(&jsonl), path, false).unwrap_err().status, status);
+        };
+        assert_eq!(read_by(|| ask("nunca.txt", 403)), size);
+        assert_eq!(read_by(|| ask("nunca.txt", 403)), 0);
+        std::fs::remove_file(project.join("a.txt")).unwrap();
+        assert_eq!(read_by(|| ask("a.txt", 404)), size, "a citação e as menções saem da mesma leitura");
+        assert_eq!(read_by(|| ask("a.txt", 404)), 0);
+        let more = row("/depois", "nada");
+        append(&jsonl, &more);
+        assert_eq!(read_by(|| ask("a.txt", 404)), more.len() as u64);
+        assert_eq!(read_by(|| ask("nunca.txt", 403)), more.len() as u64);
+    }
+
+    #[test]
+    fn a_reading_that_stopped_early_continues_from_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (jsonl, project, size) = long_conversation(dir.path());
+        let paths = ["a.txt".to_owned()];
+        let recent = project.to_string_lossy().into_owned();
+        let early = read_by(|| {
+            let (cited, _) = trace(Transcript::File(&jsonl), &paths, &[], &|_, folder| folder == Some(recent.as_str()));
+            assert_eq!(cited, json!({"a.txt": [recent]}));
+        });
+        let more = row("/depois", "e a.txt");
+        append(&jsonl, &more);
+        // A pasta mais nova já não basta: falta o que ficou antes do ponto em que a leitura parou.
+        let rest = read_by(|| assert_eq!(cited(&jsonl, &paths), json!({"a.txt": ["/depois", recent, "/antes"]})));
+        assert!(rest <= size + more.len() as u64 && early < size / 10, "leu {early} e depois {rest} de {size}");
+    }
+
     /// Números repetíveis para o ensaio abaixo.
     struct Dice(u64);
     impl Dice {
@@ -909,6 +1111,14 @@ mod tests {
                         cwds(Transcript::Rows(&lines), &asked),
                         "caso {case}, passo {step}: {asked:?}"
                     );
+                    // Parar cedo não muda a pasta escolhida: é a mais nova das que bastam.
+                    let good = dice.pick(&["/proj/a", "/proj/b", "/nenhuma"]);
+                    let chosen = |source: Transcript<'_>| {
+                        let (cited, _) = trace(source, &asked, &asked, &|_, folder| folder == Some(good));
+                        let first = |path: &String| cited[path].as_array().map(|folders| folders.iter().any(|folder| folder == good));
+                        asked.iter().map(first).collect::<Vec<_>>()
+                    };
+                    assert_eq!(chosen(Transcript::File(&jsonl)), chosen(Transcript::Rows(&lines)), "caso {case}, passo {step}: {asked:?}");
                     assert_eq!(
                         elsewhere_many(Transcript::File(&jsonl), &asked),
                         elsewhere_many(Transcript::Rows(&lines), &asked),

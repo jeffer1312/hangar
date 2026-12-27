@@ -906,6 +906,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   digest da leitura, tmp+rename, `.git` fora por componente do realpath. Citação transferida
   exige snapshot, digest e fronteira verificados. Escrita nova fora da raiz entra por aqui,
   nunca afrouxando o `/files/write`.
+- **Quem lê o transcript inteiro continua de onde parou, e nunca do byte 0 a cada pedido ou volta.** A prova de que o
+  arquivo só cresceu são os últimos 4 KB já lidos, não o hash do prefixo. Artefatos: índice em memória.
+  Citações: a leitura vai do fim para o começo, para quando a pasta de quem citou já tem o arquivo e tira citação e menções
+  da mesma passada. Resumo da memória: o lote pela metade fica só em memória, com o texto; no disco
+  (`memory/positions/<chave>`) vai só a posição do último evento já resumido, para nada lido e não resumido se perder num
+  reinício. A leitura do resumo para quando o lote enche. Teste de leitor novo conta os bytes lidos quando a conversa só
+  cresceu. [Medição](#leitura-de-disco-do-servidor-27122026).
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
   O Expo não abre esse quadro: baixa o original (`download=1`, token só no cabeçalho) e o mostra sem endereço, pelo
@@ -11981,3 +11988,25 @@ o aviso com o PC desligado.
   recusa gravar essa máscara. O conteúdo do último aviso aceito fica 7 dias.
 - **App antigo não quebra.** O do celular não abre a lista com um `kind` desconhecido: sem `?webhooks=1`, a tarefa sai em `unreadable`.
 - **Limite conhecido.** Com o serviço fora do ar, o remetente não entrega, e o GitHub não reenvia sozinho.
+
+## Leitura de disco do servidor (27/12/2026)
+
+O servidor desta máquina lia em média 21 MB/s do disco: 57,05 GB em 45 min 51 s (`read_bytes` de `/proc/PID/io`, versão
+0.1.0.17442, que inclui os programas que ele abre). Os picos vinham de releituras da conversa inteira, a maior com 1,1 GB:
+
+- **Artefatos.** Ao selecionar uma conversa que cresceu, `Entry::sync` recalculava o SHA-256 de tudo o que já estava no índice.
+  Na de 1,1 GB o pedido levou 5.845 ms. Agora confere os últimos 4 KB indexados, como os subagentes.
+- **Citações.** Cada caminho novo lia a conversa do byte 0, e o que não resolvia nas pastas lia de novo atrás das menções: num
+  transcript de 107 MB, um pedido leu 213,6 MB. A resposta usa a pasta mais nova de quem citou, então a leitura passou a ir do fim
+  para o começo e a parar nela. A citação que só resolve na pasta da sessão, sem que ninguém de lá a tenha citado, continua
+  exigindo a conversa inteira: uma pasta mais antiga ainda poderia ganhar. Caminho que não existe lê tudo uma vez por vida do
+  servidor, e depois só o que entrou. Conversa sem `cwd` nas linhas (Codex) também lê tudo na primeira vez de cada caminho.
+- **Resumo da memória.** A cada 30 s, conversa alterada era lida do último evento resumido até o fim, e do byte 0 depois de um
+  reinício. Resultado de ferramenta e imagem não enchem o lote: numa sessão, 73,9 MB eram relidos a cada volta. O
+  ponto de parada fica 60 s de conversa (`REWRITE_WINDOW_S`) antes do fim lido, e a releitura começa outros 60 s antes dele: o
+  filtro do `--resume` só descarta a cópia de quem viu o original, e o Pi só entrega a pergunta ao ler a linha seguinte. O que
+  vem antes do ponto refaz esse estado e não entra de novo no lote.
+
+**Limites.** Escapa a edição no meio do arquivo que preserve o fim conferido e venha junto de linhas novas: vale o índice antigo até o
+servidor reiniciar. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão
+nunca foi resumida. O ganho em MB/s não foi medido: falta repetir a medição com a versão instalada.
