@@ -2,7 +2,7 @@
 //! (`registrarPeerDoisLados`). "Mostrar as sessões dele" grava a entrada neste aparelho (`addServer` do web).
 use super::*;
 use url::{Host, Url};
-use crate::api::route::tailscale_host;
+use crate::api::{main_machine::loopback, route::tailscale_host};
 
 /// Porta em que o backend nasce: quem digita só o IP quase sempre quer ela.
 const PORT: u16 = 8765;
@@ -138,15 +138,6 @@ async fn probe(target: Target, token: String) -> Result<Found, String> {
         Err(error) => (String::new(), Some(reason(&error).unwrap_or_else(|| tr("connection_failed")))),
     };
     Ok(Found { base, token, id, id_error })
-}
-
-fn loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
-        None => false,
-    }
 }
 
 /// O endereço deste servidor para o outro lado guardar (`enderecoDoDono`): o da conexão, salvo loopback, que lá apontaria para ele

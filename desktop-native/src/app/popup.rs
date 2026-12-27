@@ -442,12 +442,15 @@ pub(super) fn install_kit_surface(cx: &mut App) {
 }
 
 /// O mesmo cartão para confirmações e formulários; o kit continua cuidando do foco, da altura e da rolagem.
-pub(crate) fn dialog(surface: Dialog) -> Dialog {
-    let surface = gpui_kit::component::StyledExt::refine_style(surface, &dialog_surface_look());
+pub(crate) fn dialog(surface: Dialog) -> Dialog { dialog_rounded(surface, 16.) }
+
+/// O mesmo cartão com outro raio, para o diálogo grande.
+pub(super) fn dialog_rounded(surface: Dialog, radius: f32) -> Dialog {
+    let surface = gpui_kit::component::StyledExt::refine_style(surface, &dialog_surface_look()).rounded(px(radius));
     if appearance::get().surface_material == appearance::SurfaceMaterial::Glass {
-        surface.bg(transparent_black()).border_color(transparent_black()).background_painter(|bounds, window, _| {
-            chrome::paint_glass(bounds, px(16.), window);
-            window.paint_quad(quad(bounds, px(16.), theme::popup_fill(theme::raised()), px(1.), theme::glass_border(), BorderStyle::Solid));
+        surface.bg(transparent_black()).border_color(transparent_black()).background_painter(move |bounds, window, _| {
+            chrome::paint_glass(bounds, px(radius), window);
+            window.paint_quad(quad(bounds, px(radius), theme::popup_fill(theme::raised()), px(1.), theme::glass_border(), BorderStyle::Solid));
         })
     } else { surface }
 }

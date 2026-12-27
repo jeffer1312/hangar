@@ -18,6 +18,7 @@ import { AutoReportSetting } from './AutoReportSetting';
 import { TelemetrySetting } from './TelemetrySetting';
 import { DevModeSetting } from './DevModeSetting';
 import { TagEditor } from '../tags/TagEditor';
+import { MachineSync } from '../mainMachine/Differences';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export function useForgetMachine(onForgot?: () => void) {
@@ -106,6 +107,7 @@ function MachineEditor({ server, onNavigate, onClose }: {
       <MachineField label={m.mobile_machines_label()} value={label} onChangeText={setLabel} editable={!local.busy} />
       <MachineField label={m.mobile_machines_endpoint()} value={address} onChangeText={setAddress} editable={!local.busy} keyboardType="url" stacked />
     </MachineGroup>
+    <MachineSync server={server} onNavigate={onNavigate} />
     <MachineGroup>
       <MachineRow title={m.mobile_machines_connection_title()} value={status} disabled={local.busy} onPress={() => onNavigate('connection')} />
       <MachineRow title={m.tags_machine_title()} disabled={local.busy} onPress={() => onNavigate('tag')} />

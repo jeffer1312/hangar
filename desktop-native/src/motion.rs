@@ -39,6 +39,8 @@ const EASE_OUT_EXPO: [f32; 4] = [0.16, 1., 0.3, 1.];
 const EASE_OUT_QUINT: [f32; 4] = [0.22, 1., 0.36, 1.];
 /// `--ease-out` do web (`cubic-bezier(0.23, 1, 0.32, 1)`), a curva da marca e da linha "trabalhando".
 const EASE_OUT_WEB: [f32; 4] = [0.23, 1., 0.32, 1.];
+/// Sai e chega devagar: o que atravessa a tela.
+const EASE_IN_OUT: [f32; 4] = [0.77, 0., 0.175, 1.];
 
 /// `fade-in`: entradas, 0,5 s, opacidade e 4 px subindo.
 pub const FADE_IN: Spec = Spec::new(500, EASE_OUT_EXPO);
@@ -158,11 +160,20 @@ pub const MEMORY_VIDEO_PRESS: Spec = Spec::new(160, EASE_OUT_WEB);
 /// O link de um passo rolando até o cartão do ajuste, e o contorno do cartão apagando depois.
 pub const MEMORY_JUMP_SCROLL: Spec = Spec::new(450, EASE_OUT_WEB);
 pub const MEMORY_JUMP_FLASH: Spec = Spec::new(1400, EASE_OUT).after(350);
+/// A máquina principal: aparecer e trocar no lugar, entrar subindo e atravessar o palco. Cada peça ajusta a duração com
+/// `lasting`.
+pub const MAIN_MACHINE_SHOW: Spec = Spec::new(400, EASE_OUT_WEB);
+pub const MAIN_MACHINE_RISE: Spec = Spec::new(450, EASE_OUT_EXPO);
+pub const MAIN_MACHINE_GLIDE: Spec = Spec::new(800, EASE_IN_OUT);
+/// O ícone que viaja de uma máquina a outra, em segundos.
+pub const MAIN_MACHINE_HOP: f32 = 0.8;
 
 impl Spec {
     const fn new(ms: u64, curve: [f32; 4]) -> Self { Self { ms, delay: 0, curve } }
 
     pub const fn after(mut self, delay: u64) -> Self { self.delay = delay; self }
+
+    pub const fn lasting(mut self, ms: u64) -> Self { self.ms = ms; self }
 
     pub const fn duration(self) -> Duration { Duration::from_millis(self.ms) }
 
@@ -197,6 +208,11 @@ fn scale() -> f32 {
 
 /// A curva `--ease-out` do web para quem monta os próprios trechos (a marca "trabalhando").
 pub fn ease_out(x: f32) -> f32 { WORKING.ease(x) }
+
+/// Mola curta: passa um pouco do lugar e volta. `x` de 0 a 1 do tempo.
+pub fn spring(x: f32) -> f32 {
+    if x <= 0. { 0. } else if x >= 1. { 1. } else { 1. - (-6.2 * x).exp() * (8.4 * x).cos() }
+}
 
 /// Onda do pulso: 0 no começo do ciclo, 1 no meio, 0 no fim.
 pub fn pulse_wave(phase: f32) -> f32 { 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos() }
