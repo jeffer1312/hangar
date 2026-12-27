@@ -64,9 +64,19 @@ impl<S: Services> Apply<S> {
                 }
             }
         }
+        // A origem que vem junto do plugin, sem ser pedida, não troca a de mesmo nome daqui.
+        let settings = export::read_json(&Path::new(&self.context.roots.claude).join("settings.json"))?;
+        let along = |name: &String| self.expected.as_ref().is_some_and(|asked| !asked.contains_key(&format!("{item}/marketplace:{name}")));
+        let kept: BTreeSet<String> = [&data["sources"], &data["extraKnownMarketplaces"]]
+            .into_iter()
+            .filter_map(Value::as_object)
+            .flat_map(|origins| origins.keys())
+            .filter(|name| along(name) && (known.get(name).is_some() || settings["extraKnownMarketplaces"].get(name).is_some()))
+            .map(|name| format!("marketplace:{name}"))
+            .collect();
         let sources: BTreeMap<_, _> = data["sources"].as_object().into_iter().flatten().collect();
         for (name, source) in sources {
-            if known.get(name).is_some() {
+            if known.get(name).is_some() || kept.contains(&format!("marketplace:{name}")) {
                 continue;
             }
             let source = export::uncanon(source, &self.context.roots);
@@ -141,7 +151,7 @@ impl<S: Services> Apply<S> {
         if !checked {
             return Ok(());
         }
-        self.plugin_settings(&failed)?;
+        self.plugin_settings(&failed.union(&kept).cloned().collect())?;
         for key in self.bundle.removed.get(item).cloned().unwrap_or_default() {
             let Some(plugin) = key.strip_prefix("plugin:") else { continue };
             if !export::installed_for_user(&installed, plugin) {

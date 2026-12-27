@@ -550,20 +550,26 @@ if [ "$3" = --keep-data ]; then echo "error: unknown option '--keep-data'" >&2; 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_plugin_does_not_replace_the_marketplace_of_the_same_name() {
-    let (main, here) = (Machine::new(), Machine::new());
     let shop = |repo: &str| json!({"loja": {"source": {"source": "github", "repo": repo}}});
-    for (machine, repo) in [(&main, "dona/loja"), (&here, "outra/loja")] {
-        std::fs::create_dir_all(machine.path(".claude/plugins")).unwrap();
-        machine.write(".claude/plugins/known_marketplaces.json", shop(repo));
-        machine.write(".claude/settings.json", json!({"extraKnownMarketplaces": shop(repo)}));
-    }
+    let main = Machine::new();
+    std::fs::create_dir_all(main.path(".claude/plugins")).unwrap();
+    main.write(".claude/plugins/known_marketplaces.json", shop("dona/loja"));
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}, "extraKnownMarketplaces": shop("dona/loja")}));
     main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
-    let claude = here.path("claude");
-    hangar_core::terminal_process::write_test_executable(&claude, "#!/bin/sh\nexit 0\n");
-    tap(&here, Some(&main), "claude_plugins/plugin:bom@loja", Some(&claude)).await;
-    let settings = read_json(&here.path(".claude/settings.json")).unwrap();
-    assert_eq!((&settings["extraKnownMarketplaces"], &settings["enabledPlugins"]), (&shop("outra/loja"), &json!({"bom@loja": true})));
+    // A daqui pode estar só no registro do programa, ou só nos ajustes.
+    for (registry, settings) in [(shop("outra/loja"), json!({})), (json!({}), json!({"extraKnownMarketplaces": shop("outra/loja")}))] {
+        let here = Machine::new();
+        std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
+        here.write(".claude/plugins/known_marketplaces.json", &registry);
+        here.write(".claude/settings.json", &settings);
+        let (claude, added) = (here.path("claude"), here.path("adicionou"));
+        let script = format!("#!/bin/sh\nif [ \"$2\" = marketplace ]; then : > '{}'; fi\n", added.display());
+        hangar_core::terminal_process::write_test_executable(&claude, script);
+        tap(&here, Some(&main), "claude_plugins/plugin:bom@loja", Some(&claude)).await;
+        let now = read_json(&here.path(".claude/settings.json")).unwrap();
+        assert_eq!((now.get("extraKnownMarketplaces"), &now["enabledPlugins"]), (settings.get("extraKnownMarketplaces"), &json!({"bom@loja": true})));
+        assert!(!added.exists());
+    }
 }
 
 #[cfg(unix)]

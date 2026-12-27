@@ -197,6 +197,7 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
                 continue;
             }
         }
+        let fresh = release.is_some();
         let copied = main.released.get(entry).filter(|release| release.missing);
         if let (Some(release), Some(mine), Some(theirs)) = (copied, here, there)
             && mine != theirs
@@ -208,7 +209,7 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
             }
             // O que chegou à principal como cópia do que faltava não troca a versão que já existia aqui, nem na primeira vez.
             let base = state.base.get(entry);
-            if is_automatic(entry) && base.is_none_or(|agreed| current && agreed.main != theirs) {
+            if is_automatic(entry) && base.is_none_or(|agreed| fresh && current && agreed.main != theirs) {
                 if base.is_some() { &mut plan.spared } else { &mut plan.held }.push(entry.to_owned());
                 if !state.ignored.get(entry).is_some_and(|(a, b)| a.as_deref() == here && b.as_deref() == there) {
                     plan.differ(entry, Kind::Changed, here, there);
@@ -733,6 +734,19 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(kinds(&away.round(&mut main)), [(RULE, Kind::Changed)]);
             assert_eq!(away.get(RULE), Some("1"));
+        }
+    }
+
+    #[test]
+    fn a_copied_setting_keeps_following_when_it_returns_to_the_copied_value() {
+        let mut main = Machine::main("a", &[(RULE, "1")]);
+        main.state.release(RULE, Some("1".into()), true);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        for value in ["2", "1"] {
+            main.set(RULE, value);
+            assert_eq!(b.round(&mut main).take, [RULE]);
+            assert_eq!(b.get(RULE), Some(value));
         }
     }
 

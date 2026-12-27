@@ -741,12 +741,7 @@ impl<S: Services> Apply<S> {
             for (key, prefix) in [("enabledPlugins", "plugin:"), ("extraKnownMarketplaces", "marketplace:")] {
                 let mut incoming = export::uncanon(&data[key], &roots);
                 if let Some(incoming) = incoming.as_object_mut() {
-                    // A origem que vem junto do plugin, sem ser pedida, não troca a de mesmo nome daqui.
-                    let along = |name: &str| {
-                        prefix == "marketplace:" && self.expected.as_ref().is_some_and(|asked| !asked.contains_key(&format!("{item}/{prefix}{name}")))
-                    };
-                    let taken = &current[key];
-                    incoming.retain(|name, _| !except.contains(&format!("{prefix}{name}")) && !(along(name) && taken.get(name).is_some()));
+                    incoming.retain(|name, _| !except.contains(&format!("{prefix}{name}")));
                 }
                 if incoming.as_object().is_some_and(|m| !m.is_empty()) {
                     if !current[key].is_object() {
