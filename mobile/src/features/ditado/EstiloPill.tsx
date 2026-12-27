@@ -7,7 +7,7 @@ import { PillMenu } from '../pills/PillMenu';
 import { useDictationOrganization } from './dictationOrganization';
 
 // Rótulo do estilo vigente: é o que a pessoa precisa ler antes de falar.
-export function useDictationStyleLabel(server?: Server | null): string {
+export function useDictationStyleLabel(server: Server | null): string {
   const useStyleStore = dictationStyleStore(server);
   const valor = useStyleStore((s) => s.valor);
   const pronto = useStyleStore((s) => s.pronto);
@@ -24,7 +24,7 @@ export function useDictationStyleLabel(server?: Server | null): string {
 
 // Seletor do estilo do ditado sem gatilho próprio: no composer ele abre pelo toque longo no microfone.
 // Com a organização desligada no servidor, mostra só o aviso: todo estilo voltaria cru.
-export function DictationStyleMenu({ open, onClose, server }: { open: boolean; onClose: () => void; server?: Server | null }) {
+export function DictationStyleMenu({ open, onClose, server }: { open: boolean; onClose: () => void; server: Server | null }) {
   const organization = useDictationOrganization(server, open);
   const useStyleStore = dictationStyleStore(server);
   const valor = useStyleStore((s) => s.valor);

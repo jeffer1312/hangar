@@ -18,6 +18,15 @@ que ele já tinha deixado para trás ao mandar outra mensagem.
 achados e 3 alarmes falsos em 195, contra 2 de 20 pelas letras. Pergunta à sessão, em 114 casos escolhidos por serem difíceis:
 64 de 65 pedidos e 5 alarmes falsos em 49, contra 63 de 65 e 14 em 49 só com o Jev.
 
+## Bloco de pensamento separado na conversa do nativo (26/12/2026)
+
+(Até o agrupamento por turno, 04/12/2026.) O pensamento tinha linha própria (`Item::Thinking`), e a opção "O que entra no
+pensamento" (`thinking_tools`: nada, buscas ou tudo) dizia quais chamadas iam dentro dela. Desde o agrupamento, a conversa, a
+prévia da aba e o subagente montavam sempre com ele ligado, e o bloco nunca aparecia: saíram o item, os dois desenhos dele e o
+interruptor interno. Hoje o pensamento é uma parte do `Item::Group` do turno, em todo visual.
+
+O campo `thinking_tools` continua no arquivo de aparência e na telemetria, sem efeito.
+
 ## `StateMonitor` e `PreviewBroker` de Claude com terminal com o Rust de pé
 
 (Até a Task 5 da parte 4 da migração para Rust, 06/10/2026 → [estado ao vivo no `Monitor` do

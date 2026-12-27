@@ -21,7 +21,7 @@ beforeEach(() => {
     getToken: () => 'token-a',
     onUnauthorized: () => {},
     origin: 'https://app.test',
-    createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }),
+    createEventSource: () => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }),
   });
 });
 afterEach(_resetDiagForTests);

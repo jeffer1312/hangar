@@ -50,7 +50,7 @@ it('redefinição de cota usa tradução e consulta o servidor da rota', async (
 
 it('rejeição sem Error no estilo mostra tradução, não literal falha', async () => {
   const close = vi.fn();
-  await act(async () => root.render(createElement(DictationStyleMenu, { open: true, onClose: close })));
+  await act(async () => root.render(createElement(DictationStyleMenu, { open: true, onClose: close, server: null })));
   await act(async () => container.querySelector('button')!.click());
   expect(container.querySelector('output')!.textContent).toBe(m.erro_desconhecido());
   expect(close).not.toHaveBeenCalled();

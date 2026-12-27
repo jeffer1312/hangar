@@ -7,7 +7,7 @@ test('sem configurar, lanca erro claro', () => {
 });
 test('configurado, devolve o env', () => {
   const env = { getBaseUrl: () => 'http://x', getToken: () => 't', onUnauthorized() {}, origin: null,
-    createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) };
+    createEventSource: () => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) };
   configureApi(env);
   expect(apiEnv().getBaseUrl()).toBe('http://x');
 });
