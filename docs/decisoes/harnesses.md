@@ -752,7 +752,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `permission_mode` também significa `Full Access`; a escolha manual continua valendo quando existe.
   Texto desconhecido nunca vira Full Access: o sidecar é recusado (`launch_permission_mode`,
   `codex_launch::stored`) e o pedido de troca também (`erro_modo_desconhecido`). Antes de passar o
-  terminal para sem terminal, o Rust lê o modo real no seletor vivo do `/permissions`.
+  terminal para sem terminal, o Rust lê o modo real no seletor vivo do `/permissions`, e aceita os
+  dois rodapés do menu: o texto muda com a versão do Codex. Ver
+  [rodapé do `/permissions`](#rodapé-do-permissions-do-codex-27122026).
 - **Scripts dentro de sessão sem terminal se identificam pela `CP_SESSION_KEY`.** Claude procura em
   `~/.hangar/claude-headless/`, Codex em `~/.hangar/codex-sessions/`; tmux só identifica sessões com
   terminal. Rename e `/clear` preservam a chave; `HANGAR_CANO_KEY` cobre sessões Codex já abertas
@@ -3392,6 +3394,20 @@ Limite que fica: primeiro bloco só com `<system-reminder>` ainda tira a mensage
 conversa, porque `<system-reminder>` está entre os prefixos de marcação e o teste de comando lê o
 primeiro bloco cru. É anterior a esta mudança e não há transcript local com esse formato para
 provar que ele acontece.
+
+## Rodapé do `/permissions` do Codex (27/12/2026)
+
+Trocar o Codex com terminal para sem terminal, e ver ou mudar a permissão dele pelo app, recusava com "o seletor de
+permissões do Codex abriu pela metade". O Hangar só considera o menu pronto quando vê o rodapé, e esperava "Press enter to
+confirm or esc to go back". O Codex passou a escrever "enter select · esc back", no menu e na tela "Enable full access?".
+
+- Visto no 0.177.4 (Linux) e no 0.180.0 (DELPHI-02). A [prova da migração](../migracao-rust/parte4/prova-real.md) já tinha
+  anotado o texto novo no 0.159.3.
+- Enquanto carrega ("Loading permission profiles…"), o Codex novo já mostra título e rodapé, sem opção nenhuma. Por isso o
+  menu só vale como pronto com o rodapé e as opções.
+- As telas do 0.177.4 são as fixtures `pane_codex_permissions_short_footer.txt` e `pane_codex_full_access_short_footer.txt`.
+- O rodapé novo não entra em `CODEX_FOOTERS` do `terminal_state.rs`: o menu de modelo usa o mesmo texto e viraria pergunta
+  no app.
 
 ## Codex com terminal no Rust: adoção e dono único
 
