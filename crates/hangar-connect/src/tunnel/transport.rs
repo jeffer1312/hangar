@@ -18,6 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
+use tokio::time::{sleep_until, Instant};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{header, HeaderValue};
@@ -25,6 +26,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use tokio_util::either::Either;
+use tokio_util::io::InspectReader;
 
 /// Stream da sessão; o aberto por este lado segura uma vaga do `Opener` até ser solto.
 #[derive(Debug)]
@@ -558,6 +560,8 @@ impl Opener {
 /// Soltar o `Mux` fecha a conexão.
 pub struct Mux {
     opener: Opener,
+    /// Quando chegou o último byte, de qualquer stream.
+    heard: watch::Receiver<Instant>,
     driver: JoinHandle<()>,
 }
 
@@ -585,6 +589,10 @@ impl Mux {
     {
         let mut config = yamux::Config::default();
         config.set_max_num_streams(MAX_STREAMS).set_max_connection_receive_window(Some(MAX_RECEIVE_WINDOW));
+        let (heard_tx, heard) = watch::channel(Instant::now());
+        let io = InspectReader::new(io, move |_: &[u8]| {
+            heard_tx.send_replace(Instant::now());
+        });
         let connection = yamux::Connection::new(io.compat(), config, mode);
         let (requests_tx, requests) = mpsc::unbounded_channel();
         let (down_tx, down) = watch::channel(None);
@@ -593,7 +601,7 @@ impl Mux {
             down_tx.send_replace(Some(cause));
         });
         let opener = Opener { requests: requests_tx, slots: Arc::new(Semaphore::new(OPEN_LIMIT)), down };
-        Self { opener, driver }
+        Self { opener, heard, driver }
     }
 
     pub fn opener(&self) -> Opener {
@@ -607,6 +615,17 @@ impl Mux {
     /// Espera a sessão cair e devolve o motivo.
     pub async fn closed(&self) -> String {
         self.opener.closed().await
+    }
+
+    /// Espera a conexão passar `limit` sem receber nenhum byte.
+    pub async fn silent_for(&self, limit: Duration) {
+        loop {
+            let due = *self.heard.borrow() + limit;
+            if Instant::now() >= due {
+                return;
+            }
+            sleep_until(due).await;
+        }
     }
 }
 

@@ -622,7 +622,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   cabeçalho. O túnel em Rust (`hangar-connect/src/tunnel/`, o protocolo do `frpc` 0.71.0 falando com o
   mesmo `frps` da VPS, sem programa à parte), a supervisão do Caddy, a configuração e os aparelhos
   moram em `crates/hangar-connect`; mudar a versão do `frps` pede refazer a prova
-  `tests/frps_interop.rs`. A ligação mostra o passo em `stage` (`GET /api/connect` e `/api/status`), e
+  `tests/frps_interop.rs`. A espera curta para voltar vale só quando a conexão não abre; quem o `frps` ou o
+  plugin recusou continua na espera longa ([motivo](#volta-rápida-do-túnel-depois-de-uma-queda-de-rede-27122026)). A ligação mostra o passo em `stage` (`GET /api/connect` e `/api/status`), e
   `POST /api/connect/retry` refaz a subida sem apagar ligação nem certificado. O Python não tem porta
   nem rota do Connect. Cookie de login só autoriza
   `GET`/`HEAD` e, em https, só o `__Host-cp_token`: máquinas do Connect dividem o mesmo site.
@@ -1813,6 +1814,26 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## Volta rápida do túnel depois de uma queda de rede (27/12/2026)
+
+(Pedido do dono.) A rede do computador dele cai todo dia por cerca de 1 min, e o acesso pelo Connect
+demorava a voltar: a espera entre tentativas já tinha dobrado até 20 s quando a rede voltava. Numa
+simulação dessa queda, a volta levava 15,8 s em média (29,3 s no pior de cada 20 casos); com o teto de 5 s
+e o batimento de 10 s, 2,5 s (4,8 s).
+
+- **Teto de 5 s só para conexão que não abre** (DNS, TCP, proxy, TLS, WebSocket). Login recusado e batimento
+  recusado são resposta do servidor: seguem em 1 s dobrando até 20 s.
+- **Sorteio entre a metade e o teto.** Com a VPS fora, todas as máquinas ficam tentando ao mesmo tempo; os
+  ±10% da espera longa as deixariam quase juntas na volta.
+- **Batimento de 10 s e 30 s sem nenhum byte.** A queda calada (TCP de pé, nada chega) era notada em 60 a
+  90 s; agora em 20 a 30 s. Conta o byte de qualquer stream, e não o Pong: numa transferência grande por
+  rede lenta o Pong fica preso atrás dos dados, e encurtar o prazo dele derrubava a sessão no meio (26 s de
+  envio a 1 a 2 Mbit/s na simulação). Os 90 s sem Pong ficam para o `frps` travado com a rede boa.
+- **Custo.** O `frps` 0.71.0 não limita a frequência do Ping (`handlePing` em `server/control.go`); cada um
+  vira uma escrita por chave no banco do Connect, três vezes mais que antes. Interrupção de rede de 20 a 30 s,
+  que antes às vezes passava sem derrubar a sessão, agora derruba mais vezes, e a queda corta os downloads abertos.
+- **Aviso no log só na mudança.** Tentando a cada 5 s, um computador horas sem rede encheria o diário.
+
 ## Máquina principal (26/12/2026)
 
 Pedido do dono: quem usa mais de uma máquina escolhe uma principal, e ajustes, chaves de API e regras mudados em qualquer
@@ -2862,8 +2883,10 @@ não mudaram.
   em claro; depois, AES-128-CFB com chave PBKDF2-HMAC-SHA1 do token (sal `frp`, 64 iterações) e IV
   próprio em cada direção. Um proxy https por site. Cada visitante chega num stream novo (NewWorkConn,
   StartWorkConn) e vai ao Caddy com cabeçalho PROXY v2 levando o IP de quem chamou.
-- **Prazos.** Ping a cada 30 s; sem Pong em 90 s a sessão cai e o login se refaz (espera de 1 s
-  dobrando até 20 s). NewProxy sem resposta é reenviado em 20 s; recusado, de novo em 30 s. Pong com
+- **Prazos.** Ping a cada 10 s; 30 s sem receber nenhum byte, ou 90 s sem Pong, a sessão cai e o login se
+  refaz ([motivo](#volta-rápida-do-túnel-depois-de-uma-queda-de-rede-27122026)). A espera entre tentativas vai de
+  1 s dobrando até 20 s, com ±10%; quando a conexão nem abre, para em 5 s e é sorteada entre a metade e o
+  teto. NewProxy sem resposta é reenviado em 20 s; recusado, de novo em 30 s. Pong com
   erro (plugin recusando) refaz o login, como no `frpc`. Site novo entra na sessão viva
   (`set_sites`), sem login novo.
 - **yamux da libp2p, não `tokio-yamux`.** O `tokio-yamux` para de ler o socket quando a fila de 8

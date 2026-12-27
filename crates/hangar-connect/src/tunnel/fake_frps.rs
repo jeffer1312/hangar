@@ -10,14 +10,14 @@ use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::codec::{self, Decoder, LoginResp, Msg, NewProxyResp, Pong};
+use super::codec::{self, Decoder, LoginResp, Msg, NewProxyResp, Pong, ReqWorkConn};
 use super::control::{wait_until, FRP_VERSION};
 use super::crypto::{self, CryptoReader, CryptoWriter};
 use super::transport::{Mux, MuxStream};
 use super::work::send;
 use super::Dialer;
 
-/// O que o `frps` falso recebeu, na ordem. Ping fica de fora: chega a cada 30 s e só atrapalharia.
+/// O que o `frps` falso recebeu, na ordem. Ping fica de fora: chega o tempo todo e só atrapalharia.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Seen {
     Login(codec::Login),
@@ -43,6 +43,7 @@ struct Behavior {
     refuse_login: Option<String>,
     answer_proxies: bool,
     answer_pings: bool,
+    traffic_instead_of_pong: bool,
     refuse_proxies: BTreeMap<String, String>,
     pong_error: Option<String>,
     reply_delay: Duration,
@@ -56,7 +57,7 @@ enum Command {
 impl FakeFrps {
     pub fn new(token: &str) -> Self {
         let (seen_tx, seen) = mpsc::unbounded_channel();
-        let behavior = Behavior { refuse_login: None, answer_proxies: true, answer_pings: true, refuse_proxies: BTreeMap::new(), pong_error: None, reply_delay: Duration::ZERO };
+        let behavior = Behavior { refuse_login: None, answer_proxies: true, answer_pings: true, traffic_instead_of_pong: false, refuse_proxies: BTreeMap::new(), pong_error: None, reply_delay: Duration::ZERO };
         let shared = Arc::new(Shared {
             token: token.to_owned(),
             behavior: Mutex::new(behavior),
@@ -97,6 +98,11 @@ impl FakeFrps {
     /// Sem Pong, como um `frps` travado com o TCP ainda de pé.
     pub fn answer_pings(&self, answer: bool) {
         self.behavior().answer_pings = answer;
+    }
+
+    /// Outra mensagem no lugar de cada Pong, como quando ele fica preso atrás de uma transferência.
+    pub fn traffic_instead_of_pong(&self, on: bool) {
+        self.behavior().traffic_instead_of_pong = on;
     }
 
     pub fn refuse_proxy(&self, host: &str, reason: Option<&str>) {
@@ -210,6 +216,9 @@ async fn serve_control(shared: &Shared, control: MuxStream) {
 fn answer(shared: &Shared, proxies: &mut BTreeSet<String>, msg: Msg) -> Option<Msg> {
     let behavior = shared.behavior.lock().unwrap();
     if let Msg::Ping(_) = msg {
+        if behavior.traffic_instead_of_pong {
+            return Some(Msg::ReqWorkConn(ReqWorkConn {}));
+        }
         return behavior.answer_pings.then(|| Msg::Pong(Pong { error: behavior.pong_error.clone().unwrap_or_default() }));
     }
     let _ = shared.seen.send(Seen::Msg(msg.clone()));
