@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { Bot, Check, DoorOpen, MessageSquare, Mic, Plus, Server, Smartphone, TriangleAlert, X, type LucideIcon } from "lucide-react";
-import { Block, Empty, Group, Section, useQ, matches } from "@/components/kit";
+import { AnimatePresence, motion } from "motion/react";
+import { Bot, Check, ChevronRight, DoorOpen, MessageSquare, Mic, Plus, Server, Smartphone, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { Block, Empty, Group, Section, useQ, matches, type Mood } from "@/components/kit";
 import { Columns } from "@/components/charts";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AgentLogo } from "@/lib/agents";
 import { quantileBucket, type Derived } from "@/lib/derive";
-import { has } from "@/lib/failure";
+import { has, lowerFirst } from "@/lib/failure";
 import { fmt, pct0, quantity } from "@/lib/format";
 import { BUCKET_LABEL, MODEL_LABEL, VALUES } from "@/lib/labels";
 import { section } from "@/lib/sections";
@@ -41,7 +42,7 @@ const SKIPPED: Record<string, [string, string]> = { cancelled: ["cancelado", "ca
 const STEP_BLOCK: Record<string, string> = { session_ready: "Etapas da abertura · quanto cada uma leva", server_startup: "Etapas da subida · desde o servidor começar" };
 const VERDICT: Record<Exclude<Verdict, "few">, { label: string; icon: LucideIcon; className: string }> = {
   ok: { label: "Rápido", icon: Check, className: "bg-ok/14 text-ok" },
-  warn: { label: "Pode melhorar", icon: TriangleAlert, className: "bg-warn/14 text-warn" },
+  warn: { label: "Dá para melhorar", icon: TriangleAlert, className: "bg-warn/14 text-warn" },
   bad: { label: "Lento", icon: X, className: "bg-destructive/14 text-destructive" },
 };
 // Da faixa mais rápida (verde) à mais lenta (vermelho), uma cor por faixa de SPEED_BUCKETS.
@@ -72,16 +73,11 @@ const fewText = (n: number) => "poucos dados (" + fmt.format(n) + ")";
 
 function Bar({ dist, unit }: { dist: Dist; unit: [string, string] }) {
   return (
-    <div className="space-y-1.5">
+    <div>
       <div role="img" aria-label={"Distribuição: " + SPEED_BUCKETS.map((b, j) => b + " " + dist.buckets[j]).join(", ")}
         className={cn("speed-bar flex h-2.5 gap-0.5 overflow-hidden rounded-[5px]", dist.few && "opacity-45")}>
         {dist.buckets.map((n, j) => n ? <i key={j} className="block h-full" style={{ flex: n / dist.total, background: SHADES[j] }}
           title={BUCKET_LABEL[SPEED_BUCKETS[j]] + ": " + quantity(n, unit[0], unit[1]) + " · " + pct0.format(n / dist.total)} /> : null)}
-      </div>
-      <div className="flex flex-wrap gap-x-3 text-[11.5px] text-faint">
-        <span><b className="mr-1 inline-block size-2 rounded-[2px] bg-[#4cc777] align-[-1px]" />até 1 s</span>
-        <span><b className="mr-1 inline-block size-2 rounded-[2px] bg-[#ffab2e] align-[-1px]" />1 a 10 s</span>
-        <span><b className="mr-1 inline-block size-2 rounded-[2px] bg-[#ff6b61] align-[-1px]" />mais de 10 s</span>
       </div>
     </div>
   );
@@ -89,19 +85,19 @@ function Bar({ dist, unit }: { dist: Dist; unit: [string, string] }) {
 
 function Lines({ title, by, lines, unit, head }: { title: string; by: string; lines: SpeedLine[]; unit: [string, string]; head?: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1.5 border-t pt-2.5">
+    <div className="flex flex-col gap-2">
       {head}
-      <p className="text-[12px] text-muted-foreground">{title} · normalmente</p>
+      <p className="text-[13px] text-muted-foreground">{title} · normalmente</p>
       {lines.slice(0, 10).map(line => {
         const name = lineName(by, line.key);
         return (
           <div key={line.key} title={(line.key === OLD ? OLD_LABEL : name) + " · " + quantity(line.total, unit[0], unit[1]) + (line.few ? "" : " · 9 em 10: " + line.nine)}
-            className={cn("grid grid-cols-[minmax(0,1.7fr)_minmax(28px,0.8fr)_auto] items-center gap-2.5 text-[13px]", line.few && "opacity-55")}>
+            className={cn("grid grid-cols-[minmax(0,1.7fr)_minmax(28px,0.8fr)_auto] items-center gap-2.5 text-[14px]", line.few && "opacity-55")}>
             <span className={cn("truncate", line.key === OLD ? "text-faint" : "text-muted-foreground")}>{name}</span>
             <span className="h-1.5 overflow-hidden rounded-[3px] bg-white/5">
               <i className="block h-full rounded-[3px]" style={{ width: ((line.level + 1) / SPEED_BUCKETS.length) * 100 + "%", background: line.few ? "var(--faint)" : SHADES[line.level] }} />
             </span>
-            <span className={cn("whitespace-nowrap tabular", line.few && "text-[12px] text-faint")}>{line.few ? fewText(line.total) : line.usually}</span>
+            <span className={cn("whitespace-nowrap tabular", line.few && "text-[13px] text-faint")}>{line.few ? fewText(line.total) : line.usually}</span>
           </div>
         );
       })}
@@ -109,97 +105,83 @@ function Lines({ title, by, lines, unit, head }: { title: string; by: string; li
   );
 }
 
-function Headline({ card, unit, caption }: { card: SpeedCard; unit: [string, string]; caption?: string }) {
-  if (!card.total) return (
-    <div>
-      {caption ? <p className="text-[12px] text-muted-foreground">{caption}</p> : null}
-      <p className="text-[18px] font-semibold text-muted-foreground">Sem medidas válidas</p>
-      <p className="text-[13px] text-faint">Nenhuma medida concluída no período.</p>
-    </div>
-  );
-  if (card.few) return (
-    <div>
-      {caption ? <p className="text-[12px] text-muted-foreground">{caption}</p> : null}
-      <p className="text-[18px] font-semibold text-muted-foreground">{upperFirst(fewText(card.total))}</p>
-      <p className="text-[13px] text-faint">Ainda sem padrão: {quantity(card.total, unit[0], unit[1])} até agora, {card.usually}.</p>
-    </div>
-  );
-  const v = VERDICT[card.verdict as Exclude<Verdict, "few">];
-  return (
-    <div>
-      {caption ? <p className="text-[12px] text-muted-foreground">{caption}</p> : null}
-      <div className="flex flex-wrap items-baseline gap-2.5">
-        <span className="text-[26px] font-[650] tracking-[-0.01em] tabular">{card.usually}</span>
-        <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-semibold", v.className)}>
-          <v.icon className="size-3.5" strokeWidth={2.2} />{v.label}
-        </span>
-      </div>
-      <p className="text-[13px] text-muted-foreground">Normalmente · 9 em 10: {card.nine} · {quantity(card.total, unit[0], unit[1])}</p>
-    </div>
-  );
-}
-const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-// O mesmo tempo só com a máquina folgada: o que sobra de lentidão é do Hangar, não da máquina.
-function Calm({ calm }: { calm: Dist }) {
-  return (
-    <div className={cn("rounded-lg border border-dashed px-3 py-2 text-[13px]", calm.few && "opacity-55")}>
-      <span className="text-muted-foreground">Com a máquina folgada, </span>
-      {calm.few ? <span className="text-faint">{fewText(calm.total)}</span>
-        : <><b className="font-semibold tabular">{calm.usually}</b><span className="text-faint"> · 9 em 10: {calm.nine}</span></>}
-    </div>
-  );
-}
+const nameOf = (card: SpeedCard) => [card.provider === OLD ? "Agente não informado" : VALUES.provider[card.provider ?? ""] ?? card.provider ?? "",
+  card.surface === OLD ? "terminal não informado" : VALUES.surface[card.surface ?? ""] ?? card.surface ?? ""];
 
-// A parte do Hangar dentro da primeira resposta.
-function Ack({ ack }: { ack: Dist | null }) {
-  return (
-    <div className={cn("rounded-lg border border-dashed px-3 py-2 text-[13px]", ack?.few && "opacity-55")}>
-      <span className="text-muted-foreground">O Hangar entregou em </span>
-      {!ack ? <span className="text-faint">{OLD_LABEL}</span> : ack.few ? <span className="text-faint">{fewText(ack.total)}</span>
-        : <><b className="font-semibold tabular">{ack.usually}</b><span className="text-faint"> · 9 em 10: {ack.nine}</span></>}
-    </div>
-  );
-}
-
-function Card({ family, card, index, searching }: { family: SpeedFamily; card: SpeedCard; index: number; searching: boolean }) {
+// Uma linha por agente, todas na mesma escala; a linha aberta traz as divisões e as etapas.
+function Row({ family, card, open, onToggle, searching }: { family: SpeedFamily; card: SpeedCard; open: boolean; onToggle: () => void; searching: boolean }) {
   const t = TEXT[card.event];
-  const provider = card.provider ?? "";
   const [pick, setPick] = useState<string | null>(null);
   const dims = card.blocks.filter(b => b.by !== "step"), steps = card.blocks.filter(b => b.by === "step");
   const chosen = dims.find(b => b.by === pick) ?? dims[0];
   const blockTitle = (by: string) => (by === "step" ? STEP_BLOCK[card.event] : BLOCK[card.event + ":" + by] ?? BLOCK[by] ?? by);
+  const [agent, surface] = nameOf(card);
+  const v = card.verdict === "few" ? null : VERDICT[card.verdict];
+  const panel = "sp-" + card.id.replace(/[^\w-]/g, "_");
   const picker = dims.length > 1 ? (
-    <ToggleGroup type="single" variant="outline" size="sm" className="flex-wrap justify-start" value={chosen.by} onValueChange={v => v && setPick(v)} aria-label="Dividir por">
-      {dims.map(b => <ToggleGroupItem key={b.by} value={b.by} className="h-9 px-2.5 text-[12px] sm:h-7">{PICK[card.event + ":" + b.by] ?? PICK[b.by] ?? b.by}</ToggleGroupItem>)}
+    <ToggleGroup type="single" variant="outline" size="sm" className="flex-wrap justify-start" value={chosen.by} onValueChange={x => x && setPick(x)} aria-label="Dividir por">
+      {dims.map(b => <ToggleGroupItem key={b.by} value={b.by} className="h-9 px-2.5 text-[13.5px] sm:h-7">{PICK[card.event + ":" + b.by] ?? PICK[b.by] ?? b.by}</ToggleGroupItem>)}
     </ToggleGroup>
   ) : null;
   return (
-    <div data-block data-hits={searching ? 1 : undefined} className="speed-card flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4" style={{ "--i": index } as React.CSSProperties}>
-      {family.split ? (
-        <div className="flex items-center gap-2">
-          <AgentLogo provider={provider} size={18} />
-          <h4 className="min-w-0 truncate text-[14.5px] font-semibold">
-            {provider === OLD ? "agente não informado" : VALUES.provider[provider] ?? provider}
-            <span className="font-normal text-muted-foreground"> · {card.surface === OLD ? "terminal não informado" : VALUES.surface[card.surface ?? ""] ?? card.surface}</span>
-          </h4>
-        </div>
-      ) : <Title event={card.event} />}
-      <Headline card={card} unit={t.unit} caption={family.hasAck ? "O modelo respondeu em" : undefined} />
-      {family.hasAck ? <Ack ack={card.ack} /> : null}
-      {card.calm && card.calm.total > 0 && card.calm.total < card.total ? <Calm calm={card.calm} /> : null}
-      {card.skipped.length ? (
-        <p className="text-[12px] text-faint">Fora da conta: {card.skipped.map(s => fmt.format(s.count) + " " + (SKIPPED[s.key]?.[s.count === 1 ? 0 : 1] ?? s.key)).join(" · ")}.</p>
-      ) : null}
-      {card.total ? <Bar dist={card} unit={t.unit} /> : null}
-      {chosen ? <Lines title={blockTitle(chosen.by)} by={chosen.by} lines={chosen.lines} unit={t.unit} head={picker} /> : null}
-      {steps.map(b => <Lines key={b.by} title={blockTitle(b.by)} by={b.by} lines={b.lines} unit={t.unit} />)}
-      <div className="mt-auto flex justify-between gap-2 border-t border-dashed pt-2 font-mono text-[11px] text-faint">
-        <span>{card.event}</span><span className="truncate">{t.tech}</span>
-      </div>
+    <li data-block data-hits={searching ? 1 : undefined} className="border-b last:border-b-0">
+      <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={panel}
+        className="grid w-full grid-cols-[20px_minmax(0,1fr)_auto_16px] items-center gap-x-3 gap-y-2.5 px-4 py-3.5 text-left transition-colors hover:bg-accent/40 sm:px-5 md:grid-cols-[20px_190px_minmax(0,1fr)_270px_16px]">
+        {family.split ? <AgentLogo provider={card.provider ?? ""} size={18} /> : <t.icon className="size-[18px] text-(--hue)" strokeWidth={1.75} />}
+        <span className="min-w-0 text-[14.5px] font-medium leading-snug">{family.split ? agent : t.title}{family.split ? <span className="block text-[13.5px] font-normal text-muted-foreground">{surface}</span> : null}</span>
+        <span className="flex items-center justify-end gap-2.5 md:order-1">
+          {v ? <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[13px] font-medium max-sm:px-1", v.className)}><v.icon className="size-3.5" strokeWidth={2} /><span className="max-sm:sr-only">{v.label}</span></span> : null}
+          <span className={cn("whitespace-nowrap text-right tabular", v ? "text-[16px] font-semibold" : "text-[13.5px] text-faint")}>{!card.total ? "sem medidas" : card.few ? fewText(card.total) : card.usually}</span>
+        </span>
+        <ChevronRight className={cn("size-4 text-faint transition-transform duration-200 md:order-2", open && "rotate-90")} />
+        <span className="col-span-3 col-start-2 md:col-span-1 md:col-start-auto">{card.total && !card.few ? <Bar dist={card} unit={t.unit} /> : null}</span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open ? (
+          <motion.div id={panel} key="d" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
+            <div className="space-y-4 px-4 pb-5 sm:px-5 md:pl-[52px]">
+              {family.split ? null : <p className="text-[14px] text-muted-foreground">{t.explain}</p>}
+              <dl className="flex flex-wrap gap-x-10 gap-y-3 text-[14px]">
+                {card.total && !card.few ? <Fact name="Em 9 de cada 10 vezes">{card.nine}</Fact> : null}
+                {family.hasAck ? <Fact name="Só a entrega do Hangar">{!card.ack ? OLD_LABEL : card.ack.few ? fewText(card.ack.total) : card.ack.usually + ", 9 em 10: " + card.ack.nine}</Fact> : null}
+                {card.calm && card.calm.total > 0 && card.calm.total < card.total ? <Fact name="Com a máquina folgada">{card.calm.few ? fewText(card.calm.total) : card.calm.usually + ", 9 em 10: " + card.calm.nine}</Fact> : null}
+                <Fact name="Medidas">{quantity(card.total, t.unit[0], t.unit[1])}{card.skipped.length ? ", fora da conta: " + card.skipped.map(x => fmt.format(x.count) + " " + (SKIPPED[x.key]?.[x.count === 1 ? 0 : 1] ?? x.key)).join(", ") : ""}</Fact>
+              </dl>
+              <div className="grid gap-x-10 gap-y-5 md:grid-cols-2">
+                {chosen ? <Lines title={blockTitle(chosen.by)} by={chosen.by} lines={chosen.lines} unit={t.unit} head={picker} /> : null}
+                {steps.map(b => <Lines key={b.by} title={blockTitle(b.by)} by={b.by} lines={b.lines} unit={t.unit} />)}
+              </div>
+              <p className="font-mono text-[12px] text-faint">{card.event}, {t.tech}</p>
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </li>
+  );
+}
+const Fact = ({ name, children }: { name: string; children: ReactNode }) => <div><dt className="text-[13.5px] text-muted-foreground">{name}</dt><dd className="font-medium">{children}</dd></div>;
+
+export const momentText = (c: SpeedCard) => lowerFirst(TEXT[c.event].title) + (c.provider ? " no " + nameOf(c).join(" ") : "");
+const RANK: Record<Verdict, number> = { bad: 0, warn: 1, ok: 2, few: 3 };
+export const slowFirst = (a: SpeedCard, b: SpeedCard) => RANK[a.verdict] - RANK[b.verdict] || b.level - a.level;
+function Rows({ families, searching }: { families: SpeedFamily[]; searching: boolean }) {
+  const all = families.flatMap(f => (f.split ? [...f.cards].sort(slowFirst) : f.cards.slice(0, 1)).map(card => ({ family: f, card })));
+  const worst = [...all].sort((a, b) => slowFirst(a.card, b.card))[0]?.card.id;
+  // A mais lenta já vem aberta: é a que se veio procurar.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const isOpen = (id: string) => toggled[id] ?? id === worst;
+  return (
+    <div className="overflow-hidden rounded-xl border bg-card">
+      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-3 text-[13.5px] text-muted-foreground sm:px-5">
+        <span className="mr-auto font-medium text-foreground">Tempo normal, da mais lenta para a mais rápida</span><Legend />
+      </p>
+      <ul>{all.map(x => <Row key={x.card.id} {...x} searching={searching} open={isOpen(x.card.id)} onToggle={() => setToggled(s => ({ ...s, [x.card.id]: !isOpen(x.card.id) }))} />)}</ul>
     </div>
   );
 }
+const Legend = () => <>{([["até 1 s", "#4cc777"], ["1 a 10 s", "#ffab2e"], ["mais de 10 s", "#ff6b61"]] as const).map(([name, color]) => <span key={name} className="inline-flex items-center gap-1.5"><i className="size-2 rounded-[2px]" style={{ background: color }} />{name}</span>)}</>;
 
 function Title({ event }: { event: string }) {
   const t = TEXT[event];
@@ -209,71 +191,139 @@ function Title({ event }: { event: string }) {
         <t.icon className="size-[18px]" strokeWidth={1.9} />
       </span>
       <div className="min-w-0">
-        <h3 className="text-[15px] font-semibold leading-snug text-balance">{t.title}</h3>
-        <p className="text-[13px] text-muted-foreground text-pretty">{t.explain}</p>
+        <h3 className="text-[16px] font-semibold leading-snug text-balance">{t.title}</h3>
+        <p className="text-[14px] text-muted-foreground text-pretty">{t.explain}</p>
       </div>
     </div>
   );
 }
 
-function EmptyCard({ event, index }: { event: string; index: number }) {
+const SHORT: Record<string, string> = { lt100ms: "<0,1s", lt300ms: "<0,3s", lt1s: "<1s", lt2s: "<2s", lt3s: "<3s", lt5s: "<5s", lt10s: "<10s", lt20s: "<20s", lt30s: "<30s", ge30s: "30s+" };
+
+const PAGE_EVENTS: Record<string, string[]> = { "speed-new": ["session_ready"], "speed-reply": ["first_reply"], "speed-agent": ["session_first_send"],
+  "speed-app": ["app_ready", "chat_open", "server_startup", "dictation"], "speed-other": [] };
+const pageOf = (event: string) => Object.keys(PAGE_EVENTS).find(p => PAGE_EVENTS[p].includes(event)) ?? "speed";
+const CELL: Record<Verdict, string> = { ok: "bg-ok/16 text-ok", warn: "bg-warn/16 text-warn", bad: "bg-destructive/20 text-destructive", few: "bg-muted/60 text-faint" };
+const HEAD: Record<string, string> = { session_ready: "Conversa nova", first_reply: "1ª resposta", session_first_send: "Outro agente" };
+const brief = (c: SpeedCard) => (c.few ? "poucos" : { lt100ms: "até 0,1 s", ge30s: "+ de 30 s", lt300ms: "até 0,3 s" }[SPEED_BUCKETS[c.level]] ?? "até " + SPEED_BUCKETS[c.level].replace("lt", "").replace("s", " s"));
+
+// Agente na linha, momento na coluna: o lento salta pela cor e pelo ícone.
+function Grid({ families }: { families: SpeedFamily[] }) {
+  const id = (c: SpeedCard) => c.provider + "|" + c.surface;
+  const rows = [...new Map(families.flatMap(f => f.cards).map(c => [id(c), c])).values()];
+  const count = (c: SpeedCard) => families.reduce((n, f) => n + (f.cards.find(x => id(x) === id(c))?.total ?? 0), 0);
+  rows.sort((a, b) => count(b) - count(a));
   return (
-    <div className="speed-card flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4" style={{ "--i": index } as React.CSSProperties}>
-      <Title event={event} />
-      <Empty>Ainda sem dados desta versão.</Empty>
-    </div>
+    <Block title="Cada agente, em cada momento" explain="Tempo de metade das vezes. Toque num tempo para ver a divisão dele.">
+      <div>
+        <table className="w-full table-fixed border-separate border-spacing-1 text-[14px] sm:border-spacing-1.5">
+          <thead><tr><th className="w-[35%] sm:w-[26%]"><span className="sr-only">Agente</span></th>{families.map(f => <th key={f.event} scope="col" className="px-1 pb-1.5 text-left text-[13.5px] font-medium text-muted-foreground">{HEAD[f.event] ?? TEXT[f.event].title}</th>)}</tr></thead>
+          <tbody>
+            {rows.map(r => {
+              const [agent, surface] = nameOf(r);
+              return (
+                <tr key={id(r)}>
+                  <th scope="row" className="pr-1 text-left font-medium"><span className="flex items-center gap-2 max-sm:gap-1.5"><AgentLogo provider={r.provider ?? ""} size={18} /><span className="min-w-0 leading-tight">{agent}<span className="block text-[12.5px] font-normal text-muted-foreground">{surface}</span></span></span></th>
+                  {families.map(f => {
+                    const c = f.cards.find(x => id(x) === id(r));
+                    if (!c) return <td key={f.event} className="h-12 rounded-lg text-center text-faint"><span className="sr-only">sem dados</span></td>;
+                    const Icon = c.verdict === "few" ? null : VERDICT[c.verdict].icon;
+                    return (
+                      <td key={f.event} className="p-0">
+                        <a href={"#s-" + pageOf(f.event)} aria-label={agent + " " + surface + ", " + TEXT[f.event].title + ": " + (c.few ? fewText(c.total) : c.usually + ", " + VERDICT[c.verdict as Exclude<Verdict, "few">].label)}
+                          className={cn("flex h-12 items-center gap-1.5 rounded-lg px-2.5 font-medium whitespace-nowrap tabular transition-[filter] hover:brightness-125 max-sm:flex-col max-sm:justify-center max-sm:gap-0.5 max-sm:px-1", CELL[c.verdict])}>
+                          {Icon ? <Icon className="size-3.5 shrink-0" strokeWidth={2} /> : null}{brief(c)}
+                        </a>
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[13.5px] text-muted-foreground">
+          {(["ok", "warn", "bad"] as const).map(k => { const v = VERDICT[k]; return <span key={k} className="inline-flex items-center gap-1.5"><v.icon className={cn("size-3.5", CELL[k].split(" ")[1])} strokeWidth={2} />{v.label}</span>; })}
+        </p>
+      </div>
+    </Block>
   );
 }
 
-const GRID = "grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))]";
-const SHORT: Record<string, string> = { lt100ms: "<0,1s", lt300ms: "<0,3s", lt1s: "<1s", lt2s: "<2s", lt3s: "<3s", lt5s: "<5s", lt10s: "<10s", lt20s: "<20s", lt30s: "<30s", ge30s: "30s+" };
+function Moments({ families }: { families: SpeedFamily[] }) {
+  const split = families.filter(f => f.split && f.cards.length), whole = families.filter(f => !f.split);
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border xl:grid-cols-4">
+        {whole.map(f => {
+          const c = f.cards[0], v = c && c.verdict !== "few" ? VERDICT[c.verdict] : null;
+          return (
+            <a key={f.event} href={"#s-" + pageOf(f.event)} className="flex flex-col bg-card p-4 transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_45%,var(--card))] sm:p-5">
+              <span className="text-[14px] text-muted-foreground text-pretty">{HEAD_WHOLE[f.event] ?? TEXT[f.event].title}</span>
+              <span className={cn("mt-1 font-semibold leading-tight tracking-[-0.02em] tabular", v ? "text-[26px]" : "text-[16px] text-faint")}>{!c?.total ? "sem dados" : c.few ? "poucos dados" : brief(c)}</span>
+              {v ? <span className={cn("mt-1 inline-flex items-center gap-1 text-[13.5px] font-medium", CELL[c.verdict].split(" ")[1])}><v.icon className="size-3.5" strokeWidth={2} />{v.label}</span> : null}
+            </a>
+          );
+        })}
+      </div>
+      {split.length ? <Grid families={split} /> : null}
+    </>
+  );
+}
+const HEAD_WHOLE: Record<string, string> = { app_ready: "Abrir o app", chat_open: "Entrar numa conversa", server_startup: "Ligar o Hangar", dictation: "Ditado" };
 
-export function Speed({ data, d }: { data: Summary; d: Derived }) {
-  const s = section("speed");
+export function Speed({ data, d, page }: { data: Summary; d: Derived; page: string | null }) {
+  const s = section(page ?? "speed");
   const [system, setSystem] = useState<System>("all");
   const outer = useQ();
   const q = matches(outer, s.name) ? "" : outer;
-  const families = speedFamilies(data.speed ?? [], system).filter(f => !q || matches(q, TEXT[f.event].title + " " + TEXT[f.event].explain + " " + f.event));
-  const others = d.speed.filter(c => !SPEED_EVENTS.includes(c.event));
+  const wanted = page ? PAGE_EVENTS[page] : null;
+  const families = speedFamilies(data.speed ?? [], system).filter(f => !wanted || wanted.includes(f.event)).filter(f => !q || matches(q, TEXT[f.event].title + " " + TEXT[f.event].explain + " " + f.event));
+  const others = page && page !== "speed-other" ? [] : d.speed.filter(c => !SPEED_EVENTS.includes(c.event));
   if (q && !families.length && !others.length) return null;
   const split = families.filter(f => f.split), whole = families.filter(f => !f.split);
   const nothing = families.every(f => !f.cards.length);
+  const worst = families.flatMap(f => f.cards).filter(c => !c.few && c.total).sort(slowFirst)[0];
+  const judged = families.flatMap(f => f.cards).filter(c => c.verdict !== "few"), quick = judged.filter(c => c.verdict === "ok").length;
+  const mood = !worst ? undefined : (worst.verdict as Mood);
+  const lead = !worst ? undefined : worst.verdict === "ok" ? <><b>Sim, tudo rápido.</b> {page === "speed" ? "Todos os momentos medidos estão bons." : <>O mais demorado leva <b>{worst.usually}</b>.</>}</>
+    : page === "speed" ? <><b>{worst.verdict === "bad" ? "Nem sempre." : "Quase sempre."}</b> {fmt.format(quick)} de {fmt.format(judged.length)} momentos estão rápidos. O mais lento: {momentText(worst)}, normalmente <b>{worst.usually}</b>.</>
+    : <>{judged.length > 1 ? "O mais lento é " : "Hoje: "}<b>{worst.provider ? nameOf(worst).join(" ") : lowerFirst(TEXT[worst.event].title)}</b>, que normalmente leva <b>{worst.usually}</b>.</>;
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}>
-      <ToggleGroup type="single" variant="outline" size="sm" className="flex-wrap justify-start" value={system} onValueChange={v => v && setSystem(v as System)} aria-label="Sistema">
+    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon} lead={page && page !== "speed-other" ? lead : undefined} mood={page && page !== "speed-other" ? mood : undefined}>
+      {page === "speed-other" ? null : <ToggleGroup type="single" variant="outline" size="sm" className="flex-wrap justify-start" value={system} onValueChange={v => v && setSystem(v as System)} aria-label="Sistema">
         {SYSTEMS.map(([value, label]) => <ToggleGroupItem key={value} value={value} className="h-11 px-3 sm:h-8">{value === "all" ? <span>Todos<span className="max-sm:hidden">&nbsp;os sistemas</span></span> : label}</ToggleGroupItem>)}
-      </ToggleGroup>
+      </ToggleGroup>}
       {nothing && families.length ? (
         <Empty>{system === "all" ? "Ainda sem medidas de velocidade no período." : "Nenhuma medida de velocidade do " + OS[system] + " no período."}</Empty>
-      ) : (
+      ) : page === "speed" ? <Moments families={families} /> : (
         <>
           {split.map(f => (
             <div key={f.event} className="space-y-3">
-              <Title event={f.event} />
+              {page ? null : <Title event={f.event} />}
               {f.cards.length ? (
-                <div className={GRID}>{f.cards.map((c, i) => <Card key={c.id} family={f} card={c} index={i} searching={!!outer} />)}</div>
+                <Rows families={[f]} searching={!!outer} />
               ) : <Empty>Ainda sem dados desta versão.</Empty>}
             </div>
           ))}
-          {whole.length ? (
-            <div className={GRID}>
-              {whole.map((f, i) => f.cards.length ? <Card key={f.event} family={f} card={f.cards[0]} index={i} searching={!!outer} /> : <EmptyCard key={f.event} event={f.event} index={i} />)}
-            </div>
+          {whole.some(f => f.cards.length) ? (
+            <Rows families={whole.filter(f => f.cards.length)} searching={!!outer} />
           ) : null}
         </>
       )}
+      {page === "speed-other" && !others.length ? <Empty>Nenhum outro tempo medido no período.</Empty> : null}
       {others.length ? (
-        <Group title="Outros tempos">
+        <Group title={page ? "Cada duração" : "Outros tempos"}>
           {others.map(c => {
             const median = quantileBucket(new Map(c.bars.map(b => [b.key, b.value])), 0.5);
             return (
               <Block key={c.event} title={c.title} explain={c.explain} items={c.bars} text={b => b.label}>
                 {() => (
                   <>
-                    <p className="text-[13.5px] font-medium text-pretty">{c.sentence}</p>
+                    <p className="text-[14.5px] font-medium text-pretty">{c.sentence}</p>
                     <Columns rows={c.bars.map(b => ({ key: b.key, label: b.label, value: b.value }))} color={s.hue} highlight={median}
                       unit={["vez", "vezes"]} tick={k => SHORT[k] ?? k} height={140} />
-                    <p className="text-[12px] text-muted-foreground">{quantity(c.total, "medida", "medidas")} no período · todos os sistemas.</p>
+                    <p className="text-[13px] text-muted-foreground">{quantity(c.total, "medida", "medidas")} no período · todos os sistemas.</p>
                   </>
                 )}
               </Block>

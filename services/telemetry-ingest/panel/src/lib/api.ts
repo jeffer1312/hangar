@@ -47,6 +47,13 @@ export function useSummary(days: number, live: boolean) {
   });
 }
 
+// O mesmo número no período anterior sai da janela maior que o receptor já serve; 90 dias não têm com o que comparar.
+const WIDER: Record<number, number> = { 7: 30, 30: 90 };
+export function useWider(days: number) {
+  const wider = WIDER[days];
+  return useQuery({ queryKey: ["data", wider], queryFn: ({ signal }) => api<Summary>("/panel/data?days=" + wider, { signal }), enabled: !!wider }).data;
+}
+
 export function useTrail(machine: string | undefined, day: string | undefined) {
   return useQuery({
     queryKey: ["trail", machine, day],

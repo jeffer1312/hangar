@@ -66,13 +66,16 @@ export const eventTitle = (event: string) => (has(EVENTS, event) ? EVENTS[event]
 export const isFailure = (event: string, dims: Dims) => BAD.has(event)
   || (event !== "update_step" && event !== "update_finished" && (dims.error === "true" || dims.ok === "false"));
 
-export type Bar = { key: string; label: string; value: number; machines?: number };
+// `group`: o app de onde veio, quando mais de um manda a mesma preferência.
+export type Bar = { key: string; label: string; value: number; machines?: number; group?: string };
 const EFFORT_SAID: Record<string, string> = { "": "sem esforço", default: "padrão", unavailable: "não medido" };
 export const effortLabel = (e: string) => (has(EFFORT_SAID, e) ? EFFORT_SAID[e] : has(SETTING_VALUES, e) ? SETTING_VALUES[e] : e);
 export const effortRank = (e: string) => { const i = EFFORTS.findIndex(([k]) => k === e); return i < 0 ? EFFORTS.length : i; };
 export const effortColor = (e: string) => EFFORTS.find(([k]) => k === e)?.[1] ?? "#5d555b";
 
-export interface EventCard { event: string; title: string; explain: string; bars: Bar[] }
+// Já têm cartão próprio nas páginas de Uso.
+const OWN_CARD = new Set(["message_sent", "turn_finished", "turn_tokens", "app_visible_minutes"]);
+export interface EventCard { event: string; title: string; explain: string; bars: Bar[]; unit?: [string, string] }
 export interface SpeedCard { event: string; title: string; explain: string; sentence: string; bars: Bar[]; total: number }
 
 export function derive(data: Summary) {
@@ -159,7 +162,7 @@ export function derive(data: Summary) {
         bars: order.map(b => ({ key: b, label: bucketLabel(b), ...e.buckets.get(b)! })) });
     }
     // As medidas do bloco Velocidade têm cartão próprio lá.
-    if (BAD.has(event) || event === "settings" || event === "feature_used" || event === "mcp_tool" || SPEED_EVENTS.includes(event) || !e.dims.length) continue;
+    if (BAD.has(event) || OWN_CARD.has(event) || event === "settings" || event === "feature_used" || event === "mcp_tool" || SPEED_EVENTS.includes(event) || !e.dims.length) continue;
     const bars = [...e.dims].sort((x, y) => y.value - x.value);
     if (group === "saude") { if (has(EVENTS, event)) health.push({ event, title, explain, bars }); }
     else usage.push({ event, title, explain, bars });
@@ -182,7 +185,7 @@ export function derive(data: Summary) {
     const label = (v: string) => (has(table, v) ? table[v] : v);
     // O mesmo valor em dois apps sai em duas barras: somar contaria duas vezes a máquina que tem os dois.
     const bars = [...items].sort((x, y) => y.machines - x.machines).map(i => ({ key: i.value + "|" + i.client,
-      label: clients > 1 ? label(i.value) + " · " + (VALUES.client[i.client ?? ""] ?? String(i.client)) : label(i.value), value: i.machines }));
+      label: label(i.value), value: i.machines, ...(clients > 1 ? { group: VALUES.client[i.client ?? ""] ?? String(i.client) } : {}) }));
     settingGroups.get(group)!.push({ event: key, title, explain, bars });
   }
 
