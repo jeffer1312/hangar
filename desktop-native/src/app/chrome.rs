@@ -12,6 +12,8 @@ mod calm;
 /// que pinta as marcas flutuantes, então a cadência é o custo da sessão trabalhando. Relógios próprios,
 /// fora de fase entre si, somariam quadros; na grade, as views que batem juntas saem num quadro só.
 const PULSE_TICK: Duration = Duration::from_micros(66_667);
+/// Duas por batida da grade: a de dentro cai no mesmo quadro que as marcas.
+pub(crate) const SMOOTH_TICK: Duration = Duration::from_nanos(66_667_000 / 2);
 /// Com a animação parada (sem foco, movimento reduzido, desenho por software ou fora da tela), de quanto em quanto ela
 /// confere se pode voltar a andar.
 const PULSE_PAUSED_CHECK: Duration = Duration::from_millis(500);
@@ -55,10 +57,16 @@ pub(super) fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
-/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade.
+/// Quanto falta para a próxima batida de `period` no relógio comum.
+fn until_beat(period: Duration) -> Duration {
+    period - Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % period.as_nanos()) as u64)
+}
+
+/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade. Na grade do
+/// relógio comum: as de mesmo período caem no mesmo quadro.
 pub(super) fn pulse_every<V: 'static>(period: Duration, awake: fn(&V) -> bool, respect_motion: bool, cx: &mut Context<V>) {
     cx.spawn(async move |view, cx| loop {
-        cx.background_executor().timer(period).await;
+        cx.background_executor().timer(until_beat(period)).await;
         let Ok(moving) = view.update(cx, |view, cx| {
             let allowed = if respect_motion { motion_allowed(cx) } else { WINDOW_ACTIVE.get() };
             let moving = allowed && awake(view);
@@ -106,8 +114,7 @@ fn join_beats(beat: Beat, cx: &mut App) {
     let me = CLOCKS.get() + 1;
     (CLOCKS.set(me), CLOCK.set(me), PAUSED.set(false));
     cx.spawn(async move |cx| loop {
-        let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
-        cx.background_executor().timer(PULSE_TICK - into).await;
+        cx.background_executor().timer(until_beat(PULSE_TICK)).await;
         if CLOCK.get() != me { break; }
         let (moving, left) = cx.update(beat_all);
         if left == 0 { CLOCK.set(0); break; }

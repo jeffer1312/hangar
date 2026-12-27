@@ -213,6 +213,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
+- **O que anima sem parar numa área guardada do nativo é pintado fora dela, num lugar que ela deixa** (`Floating`/`MarkPlace`, em
+  `panes.rs`): view própria não basta, porque avisar uma view redesenha todas as que a contêm. O relógio da animação sai da
+  grade comum (`SMOOTH_TICK`, `PULSE_TICK`). Antes de tirar um redesenho constante de uma tela, procure o que dependia dele: na
+  Central, o relógio de 1 s fica dentro da área de propósito e mantém em dia as idades e as releituras com prazo.
+  [Medição](#central-animava-redesenhando-a-tela-inteira-27122026).
 - **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
   mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
   [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
@@ -385,6 +390,30 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Central animava redesenhando a tela inteira (27/12/2026)
+
+Os dois logos e o brilho do campo já eram views próprias, a 30 passos por segundo cada. Uma view avisada redesenha as que a contêm, então
+cada passo refazia a área inteira da Central; e, com relógios soltos, os passos caíam em momentos diferentes e somavam 60 quadros/s.
+
+Medido no Linux, numa tela virtual com servidor de demonstração, 3 vezes cada, em % de um núcleo:
+
+| Cena | Antes | Depois |
+|---|--:|--:|
+| Com foco | 37,9 a 39,7% | 14,0 a 14,4% |
+| Tema de fábrica | 36,5 a 39,2% | 13,1 a 13,2% |
+| 200 sessões | 36,0 a 43,1% | 15,2 a 15,9% |
+| Pausada | 0,7 a 1,1% | 0,6 a 0,9% |
+| Sem foco | 0,3 a 0,5% | 0,2 a 0,3% |
+| Tecla até o quadro, com movimento (mediana) | 12,8 a 14,6 ms | 6,5 a 7,1 ms |
+
+- **Mesmo desenho e mesma cadência:** cada peça continua a 30 passos/s; o que caiu foi o total de quadros, de 60 para cerca de 32.
+  Pausada, com o menu "@" aberto e com texto, a tela saiu igual pixel a pixel, fora o relógio e a cor do ícone da máquina, sorteada a
+  cada abertura.
+- **O relógio de 1 s ficou dentro da área.** Na primeira versão ele também saiu, e a revisão achou cinco coisas que só andavam por
+  causa do redesenho constante: o cartão da máquina, a idade dos cartões, a releitura do uso a cada 60 s, o nome das etiquetas e a nova
+  tentativa depois de uma falha. Uma vez por segundo é o que a Central já fazia com a animação pausada.
+- **O menu do campo não recorta os logos** (`mark_cover`): na Central ele é adiado e já sai por cima de tudo.
 
 ## Teclado do celular fecha ao arrastar (26/12/2026)
 
