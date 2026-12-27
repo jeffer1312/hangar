@@ -1,4 +1,5 @@
-//! Relógio digital ao vivo da Central: atualiza a cada segundo numa view própria sem redesenhar o resto da tela.
+//! Relógio digital ao vivo da Central. Fica dentro da área guardada de propósito: o tique de 1 s redesenha a Central, e é
+//! ele que mantém em dia as idades ("há 20 s"), o cartão da máquina e as releituras com prazo.
 use super::chrome;
 use crate::{i18n, theme};
 use chrono::{Datelike, Local, Timelike};

@@ -2,7 +2,7 @@
 // redesenha as outras. O estado continua no `Hangar`; cada view só guarda o desenho dela entre quadros.
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 use gpui_kit::{prelude::FluentBuilder, *};
-use super::Hangar;
+use super::{Hangar, central_parts::{ComposerGlow, GlowLook, TunnelLogo, TunnelLook}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Area { Nav, Conversation, Bottom, Side, Top, Dictation }
@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -372,6 +372,16 @@ impl Hangar {
         self.place(area, key, Floating::SlideBar(color))
     }
 
+    /// O logo do túnel da Central, pintado fora da view guardada: a tela inteira não se refaz a cada passo dele.
+    pub(super) fn tunnel_slot(&self, key: impl Into<SharedString>, width: f32, height: f32, look: TunnelLook) -> AnyElement {
+        div().w(px(width)).h(px(height)).flex_shrink_0().child(self.place(Area::Bottom, key, Floating::Tunnel(look))).into_any_element()
+    }
+
+    /// Os pontinhos em volta do campo da Central; o lugar é a caixa do campo, e o desenho passa dela na folga dele.
+    pub(super) fn glow_slot(&self, key: impl Into<SharedString>, look: GlowLook) -> AnyElement {
+        div().absolute().inset_0().child(self.place(Area::Bottom, key, Floating::Glow(look))).into_any_element()
+    }
+
     /// As marcas são pintadas depois da área inteira: o que a área abre por cima do conteúdo põe isto como primeiro
     /// filho, ou elas aparecem sobre ele. Recorta as já gravadas; as de dentro de quem cobre vêm depois e ficam inteiras.
     pub(super) fn mark_cover(&self, area: Area) -> impl IntoElement + use<> {
@@ -472,7 +482,7 @@ impl Element for FloatingMark {
             // parado na linha: entrar com o fade apagaria o logo.
             let t = if self.reduce_motion || !matches!(place.draw, Floating::Mark(_) | Floating::SlideBar(_)) { 1. }
                 else { crate::motion::ease_out((place.born.elapsed().as_secs_f32() / self.fade.as_secs_f32()).min(1.)) };
-            let width = f32::from(place.at.size.width);
+            let (width, height) = (f32::from(place.at.size.width), f32::from(place.at.size.height));
             let inner = match place.draw {
                 Floating::Mark(color) => super::chrome::WorkingMark::new(place.key.clone(), width, color).into_any_element(),
                 Floating::Avatar(look) => super::chrome::LiveAvatar::new(place.key.clone(), look, width).into_any_element(),
@@ -483,6 +493,8 @@ impl Element for FloatingMark {
                 Floating::BrainPulse(icon_size) => super::chrome::BrainPulse::new(place.key.clone(), icon_size).into_any_element(),
                 Floating::SlideBar(color) => super::chrome::SlideBar::new(place.key.clone(), color).into_any_element(),
                 Floating::SpinRing(color) => super::chrome::SpinRing::new(place.key.clone(), width, color).into_any_element(),
+                Floating::Tunnel(look) => TunnelLogo::new(place.key.clone(), width, height, look).into_any_element(),
+                Floating::Glow(look) => ComposerGlow::new(place.key.clone(), look).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {
@@ -535,6 +547,42 @@ mod tests {
                 .child(div().absolute().top_0().left_0().size(px(100.))
                     .child(self.popover.clone().cached(StyleRefinement::default().size_full())))
         }
+    }
+
+    struct Slots { places: super::MarkPlaces, renders: usize }
+
+    impl Render for Slots {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            let look = super::TunnelLook { color: gpui::red(), speed: 1., pulse: 0.1, paused: false };
+            div().size_full().child(super::mark_place(self.places.clone(), Area::Bottom, "logo".into(), super::Floating::Tunnel(look)))
+        }
+    }
+
+    struct Stage { slots: Entity<Slots>, renders: usize }
+
+    impl Render for Stage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            let places = self.slots.read(cx).places.clone();
+            div().size_full()
+                .child(div().absolute().top_0().left_0().size(px(100.)).child(self.slots.clone().cached(StyleRefinement::default().size_full())))
+                .child(super::float_marks(places, Area::Bottom, std::time::Duration::from_millis(1), false))
+        }
+    }
+
+    #[gpui::test]
+    fn a_floating_logo_animates_without_redrawing_its_area(cx: &mut TestAppContext) {
+        let (stage, cx) = cx.add_window_view(|_, cx| Stage { slots: cx.new(|_| Slots { places: Default::default(), renders: 0 }), renders: 0 });
+        cx.run_until_parked();
+        let slots = stage.read_with(cx, |stage, _| stage.slots.clone());
+        let (frames, area) = (stage.read_with(cx, |stage, _| stage.renders), slots.read_with(cx, |slots, _| slots.renders));
+        for _ in 0..5 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(40));
+            cx.run_until_parked();
+        }
+        assert!(stage.read_with(cx, |stage, _| stage.renders) > frames, "o logo anda");
+        assert_eq!(slots.read_with(cx, |slots, _| slots.renders), area, "a área em cache não redesenha");
     }
 
     #[gpui::test]

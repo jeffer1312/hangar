@@ -1,6 +1,7 @@
 //! Logo do Hangar em Túnel 3D (três arcos concêntricos de `assets/brand/icon.svg` em partículas 3D).
-//! Vive numa view própria (`chrome::keyed_view`) para animar a ~30 fps sem redesenhar o resto da janela;
-//! para sozinho fora da tela, sem foco, com movimento reduzido ou quando pausado pela pessoa.
+//! Vive numa view própria (`chrome::keyed_view`), a ~30 fps. Uma view suja redesenha as que a contêm: na Central ele é
+//! posto fora da área guardada (`tunnel_slot`). Para sozinho fora da tela, sem foco, com movimento reduzido ou quando
+//! pausado pela pessoa.
 use super::chrome;
 use crate::theme;
 use gpui_kit::*;
@@ -8,10 +9,8 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::OnceLock,
-    time::{Duration, Instant},
+    time::Instant,
 };
-
-const LOGO_TICK: Duration = Duration::from_millis(33);
 
 #[derive(Clone, Copy)]
 struct ArcSpec {
@@ -174,7 +173,7 @@ impl RenderOnce for TunnelLogo {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (width, height, look) = (self.width, self.height, self.look);
         let view = chrome::keyed_view(self.key, window, cx, |cx| {
-            chrome::pulse_every(LOGO_TICK, TunnelLogoView::awake, true, cx);
+            chrome::pulse_every(chrome::SMOOTH_TICK, TunnelLogoView::awake, true, cx);
             TunnelLogoView {
                 width,
                 height,
