@@ -419,14 +419,14 @@ fn py_eq_map(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
     a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| py_eq(v, w)))
 }
 
-/// Grava por temporário e troca: um CLI vivo lendo o arquivo no meio receberia JSON truncado. O temporário de um
-/// arquivo que já existe nasce só do dono, porque o texto pode ter credencial, e sai com a permissão que ele tinha.
+/// Grava por temporário e troca: um CLI vivo lendo o arquivo no meio receberia JSON truncado. O temporário nasce só do
+/// dono, porque o texto pode ter credencial, e sai com a permissão que o arquivo já tinha.
 fn write_replacing(path: &Path, text: &str) -> Result<()> {
     let temp = sibling(path);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    if exists(path) { std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600); }
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let written = options.open(&temp).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
         #[cfg(unix)]
@@ -1668,11 +1668,10 @@ mod tests {
             write_replacing(&path, r#"{"a": 1}"#).unwrap();
             assert_eq!((fs::read_to_string(&path).unwrap().as_str(), mode(&path)), (r#"{"a": 1}"#, before));
         }
-        let (new, plain) = (tmp.path().join("novo.json"), tmp.path().join("comum.json"));
+        let new = tmp.path().join("novo.json");
         write_replacing(&new, "{}").unwrap();
-        fs::write(&plain, "{}").unwrap();
-        assert_eq!(mode(&new), mode(&plain), "o novo segue o umask");
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 4, "nenhum temporário fica para trás");
+        assert_eq!(mode(&new), 0o600);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3, "nenhum temporário fica para trás");
     }
 
     /// O `--prep` de terminal não espelha: o ambiente do shell pode não ser o do servidor, e as duas
