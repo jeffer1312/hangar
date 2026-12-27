@@ -1821,10 +1821,11 @@ demorava a voltar: a espera entre tentativas já tinha dobrado até 20 s quando 
 simulação dessa queda, a volta levava 15,8 s em média (29,3 s no pior de cada 20 casos); com o teto de 5 s
 e o batimento de 10 s, 2,5 s (4,8 s).
 
-- **Teto de 5 s só com a rede ou a VPS fora** (`TransportError::is_outage`: DNS, TCP, prazo estourado, conexão
-  caindo no TLS, 5xx no WebSocket). Login, batimento, certificado e 4xx recusados são resposta: seguem em 1 s
-  dobrando até 20 s, com ±10%. O proxy do ambiente também: cada tentativa leva a senha dele, e errada a cada 5 s
-  pode bloquear a conta da pessoa. As duas esperas contam em separado.
+- **Teto de 5 s só com a rede ou a VPS fora** (`TransportError::is_outage`: DNS, TCP, prazo estourado, falha
+  no TLS, 5xx no WebSocket). Certificado errado conta: sem internet, o roteador responde no lugar do servidor.
+  Login, batimento e 4xx recusados são resposta: seguem em 1 s dobrando até 20 s, com ±10%. Falha com proxy no
+  ambiente também, mesmo sem rede: a tentativa pode levar a senha dele, e errada a cada 5 s bloquearia a conta da
+  pessoa. As duas esperas contam em separado.
 - **Sorteio entre a metade e o teto.** Com a VPS fora, todas as máquinas ficam tentando ao mesmo tempo; os
   ±10% da espera longa as deixariam quase juntas na volta.
 - **Batimento de 10 s e 30 s sem nenhum byte.** A queda calada (TCP de pé, nada chega) era notada em 60 a

@@ -161,9 +161,8 @@ impl TransportError {
     /// senha dele.
     pub fn is_outage(&self) -> bool {
         match self {
-            Self::Tcp(_) | Self::Timeout => true,
-            // Certificado ou configuração recusados chegam nestes tipos; o resto é a conexão caindo.
-            Self::Tls(e) => !matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::Other),
+            // Certificado errado entra aqui: sem internet, é o roteador que responde no lugar do servidor.
+            Self::Tcp(_) | Self::Tls(_) | Self::Timeout => true,
             // 5xx é o proxy da VPS sem o `frps` atrás dele.
             Self::WebSocket(tungstenite::Error::Http(response)) => response.status().is_server_error(),
             // Conexão que cai no meio do aperto de mão.
@@ -755,7 +754,7 @@ mod tests {
         for outage in [
             TransportError::Timeout,
             TransportError::Tcp(io(io::ErrorKind::ConnectionRefused)),
-            TransportError::Tls(io(io::ErrorKind::UnexpectedEof)),
+            TransportError::Tls(io(io::ErrorKind::InvalidData)),
             http(502),
             direct(TransportError::Timeout),
         ] {
@@ -765,7 +764,7 @@ mod tests {
             proxy: Box::new(TransportError::Proxy("407".to_owned())),
             direct: Box::new(TransportError::Timeout),
         };
-        for refusal in [TransportError::Tls(io(io::ErrorKind::InvalidData)), http(403), http(429), direct(http(403)), by_proxy] {
+        for refusal in [http(403), http(429), direct(http(403)), by_proxy] {
             assert!(!refusal.is_outage(), "{refusal:?}");
         }
     }
