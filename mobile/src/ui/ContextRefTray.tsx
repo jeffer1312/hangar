@@ -16,10 +16,10 @@ export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken,
 }) {
   const { theme } = useUnistyles();
   const [editing, setEditing] = useState<string | null>(null);
-  const models = refs.flatMap((ref, index) => (ref.kind === 'model' ? [{ ref, index }] : []));
+  const models = refs.flatMap((ref) => (ref.kind === 'model' ? [ref] : []));
   return (
     <View style={styles.tray} accessibilityLabel={m.cite_tray_aria()}>
-      {refs.map((ref, i) => {
+      {refs.map((ref) => {
         if (ref.kind === 'model') return null;
         const label = contextRefLabel(ref);
         return (
@@ -46,7 +46,7 @@ export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken,
                 onPress={() => {
                   if (editing === ref.draftId) setEditing(null);
                   const token = ref.kind === 'session' ? ref.token : '';
-                  removeContextRef(draftKey, i);
+                  removeContextRef(draftKey, ref.draftId);
                   if (token) onRemoveSessionToken?.(token);
                 }}
                 disabled={disabled}
@@ -78,11 +78,11 @@ export function ContextRefTray({ refs, draftKey, disabled, onRemoveSessionToken,
       })}
       {models.length ? (
         <View style={styles.models}>
-          {models.map(({ ref, index }) => (
+          {models.map((ref) => (
             <View key={ref.draftId} style={styles.model}>
               <ModelChip model={ref} style={styles.modelChip} />
               <Pressable
-                onPress={() => { onRemoveModel?.(ref); removeContextRef(draftKey, index); }}
+                onPress={() => { onRemoveModel?.(ref); removeContextRef(draftKey, ref.draftId); }}
                 disabled={disabled}
                 style={[styles.modelRemove, disabled && styles.disabled]}
                 accessibilityRole="button"

@@ -136,7 +136,8 @@ pub async fn claude(driver: &TerminalDriver, action: PermissionAction) -> Result
 // Por que o seletor e não o app-server: `backend/app/codex_permissions.py`.
 
 const CODEX_TITLE: &str = "Update Model Permissions";
-const CODEX_FOOTER: &str = "Press enter to confirm or esc to go back";
+// O texto depende da versão do Codex instalada; as duas formas valem.
+const CODEX_FOOTERS: [&str; 2] = ["Press enter to confirm or esc to go back", "enter select · esc back"];
 const CODEX_CONFIRM_TITLE: &str = "Enable full access?";
 const CODEX_SETTLE: Duration = Duration::from_millis(300);
 const CODEX_OPEN_SETTLE: Duration = Duration::from_millis(700);
@@ -158,16 +159,21 @@ pub struct CodexPermissionOption {
     pub cursor: bool,
 }
 
+fn codex_footer(line: &str) -> bool { CODEX_FOOTERS.iter().any(|footer| line.contains(footer)) }
+
 /// Do título até o rodapé. O seletor é overlay e não vai ao histórico: fechado, nada casa.
 fn codex_region<'a>(pane: &'a str, title: &str) -> Vec<&'a str> {
     let lines: Vec<&str> = pane.lines().collect();
     let Some(start) = lines.iter().rposition(|line| line.contains(title)) else { return vec![] };
-    let end = lines[start..].iter().position(|line| line.contains(CODEX_FOOTER)).map_or(lines.len(), |i| start + i + 1);
+    let end = lines[start..].iter().position(|line| codex_footer(line)).map_or(lines.len(), |i| start + i + 1);
     lines[start..end].to_vec()
 }
 fn codex_picker_open(pane: &str) -> bool { !codex_region(pane, CODEX_TITLE).is_empty() }
-/// Só com o rodapé: no instante do título a lista ainda está sendo pintada.
-fn codex_picker_drawn(pane: &str) -> bool { codex_region(pane, CODEX_TITLE).iter().any(|line| line.contains(CODEX_FOOTER)) }
+/// Só com o rodapé e as opções: no instante do título a lista ainda está sendo pintada, e o Codex mais novo já
+/// mostra o rodapé enquanto carrega ("Loading permission profiles…").
+fn codex_picker_drawn(pane: &str) -> bool {
+    codex_region(pane, CODEX_TITLE).iter().any(|line| codex_footer(line)) && !parse_codex_modes(pane).is_empty()
+}
 fn codex_full_access_confirmation(pane: &str) -> bool { !codex_region(pane, CODEX_CONFIRM_TITLE).is_empty() }
 
 pub fn parse_codex_modes(pane: &str) -> Vec<CodexPermissionOption> {
@@ -692,6 +698,8 @@ mod tests {
     // ── Codex ───────────────────────────────────────────────────────────────────────────────────
     const CODEX_PICKER: &str = include_str!("../../../backend/tests/fixtures/pane_codex_permissions.txt");
     const CODEX_CONFIRM: &str = include_str!("../../../backend/tests/fixtures/pane_codex_permissions_confirma.txt");
+    const CODEX_PICKER_SHORT: &str = include_str!("../../../backend/tests/fixtures/pane_codex_permissions_short_footer.txt");
+    const CODEX_CONFIRM_SHORT: &str = include_str!("../../../backend/tests/fixtures/pane_codex_full_access_short_footer.txt");
     const NAMES: [&str; 3] = ["Ask for approval", "Approve for me", "Full Access"];
     const WINDOWS_ESCAPE: &str = "\u{1b}[27;1;27;1;0;1_\u{1b}[27;1;27;0;0;1_";
 
@@ -733,6 +741,19 @@ mod tests {
         assert!(!codex_picker_drawn(CODEX_CONFIRM));
     }
 
+    #[test]
+    fn conversation_codex_permissions_read_the_short_footer_screens() {
+        let modes = parse_codex_modes(CODEX_PICKER_SHORT);
+        assert_eq!(modes.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Ask for approval", "Approve for me", "Full Access", "Read Only"]);
+        assert_eq!(current_codex_mode(CODEX_PICKER_SHORT).as_deref(), Some("Ask for approval"));
+        assert_eq!(codex_steps(&modes, "Full Access"), Some(("Down", 2)));
+        let half = CODEX_PICKER_SHORT.split("enter select").next().unwrap();
+        assert!(codex_picker_open(half) && !codex_picker_drawn(half) && codex_picker_drawn(CODEX_PICKER_SHORT));
+        let loading = "  Update Model Permissions\n\n›    Loading permission profiles…\n\n  enter select · esc back\n";
+        assert!(codex_picker_open(loading) && !codex_picker_drawn(loading), "carregando ainda não é a lista");
+        assert!(codex_full_access_confirmation(CODEX_CONFIRM_SHORT) && !codex_picker_open(CODEX_CONFIRM_SHORT));
+    }
+
     /// TUI do Codex simulada: `/permissions`+Enter abre o seletor, setas movem, Enter aplica (Full Access
     /// pede a segunda confirmação), Esc fecha.
     #[derive(Default)]
@@ -743,7 +764,7 @@ mod tests {
         /// Capturas até a confirmação do Full Access aparecer; `None` com `confirm_never` = nunca.
         confirm_delay: usize, confirm_pending: Option<usize>, confirm_never: bool,
         slip: bool, half_drawn: bool, foreign: Option<String>, enter_shows: Option<String>,
-        stale_after_keys: Option<usize>, keys: usize,
+        stale_after_keys: Option<usize>, keys: usize, short_footer: bool,
     }
     struct CodexIo { windows: bool, tui: Mutex<Tui>, calls: Mutex<Vec<CommandRequest>>,
         block_first_key: Mutex<bool>, entered: tokio::sync::Notify, release: tokio::sync::Notify }
@@ -766,7 +787,7 @@ mod tests {
             if let Some(left) = tui.confirm_pending {
                 if left == 0 { tui.confirm = true; tui.confirm_pending = None; } else { tui.confirm_pending = Some(left - 1); }
             }
-            if tui.confirm { return CODEX_CONFIRM.into(); }
+            if tui.confirm { return if tui.short_footer { CODEX_CONFIRM_SHORT } else { CODEX_CONFIRM }.into(); }
             if !tui.picker { return format!("• pronto\n\n› {}\n", tui.typed); }
             let descriptions = ["Codex can read and edit files in the current workspace, and run\n                            commands.",
                 "Only ask for actions detected as potentially unsafe.", "Codex can edit files outside this workspace."];
@@ -776,7 +797,7 @@ mod tests {
                 // Como a TUI: a coluna da descrição fica a dois espaços do rótulo mais longo, `(current)` incluído.
                 out.push_str(&format!("{}{}. {label:<26}  {}\n", if i == tui.cursor { "› " } else { "  " }, i + 1, descriptions[i]));
             }
-            if !tui.half_drawn { out.push_str("\n  Press enter to confirm or esc to go back\n"); }
+            if !tui.half_drawn { out.push_str(&format!("\n  {}\n", CODEX_FOOTERS[usize::from(tui.short_footer)])); }
             out
         }
         fn press(tui: &mut Tui, key: &str) {
@@ -894,6 +915,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn conversation_codex_permissions_short_footer_reads_and_sets_like_the_long_one() {
+        let io = Arc::new(CodexIo::new("Approve for me", false).with(|t| t.short_footer = true));
+        assert_eq!(run_codex(&io, PermissionAction::Read { probe: false }).await.unwrap()["current"], "Approve for me");
+        assert_eq!(run_codex(&io, set("Full Access")).await.unwrap()["current"], "Full Access");
+        assert_eq!(io.keys(), ["/permissions", "Enter", "Escape", "/permissions", "Enter", "Down", "Enter", "Enter", "/permissions", "Enter", "Escape"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn conversation_codex_permissions_full_access_timeout_never_types_over_the_dialog() {
         let io = Arc::new(CodexIo::new("Approve for me", false).with(|t| t.confirm_never = true));
         let started = Instant::now();
@@ -926,7 +955,7 @@ mod tests {
     async fn conversation_codex_permissions_refusals_before_selection_press_nothing() {
         // Diálogo do Full Access pendurado, `/permissions` aberto pelo usuário, outro menu do Codex.
         let codex_menu = "Allow command?\n› 1. Yes\n  2. No\n\n  Press enter to confirm or esc to go back\n".to_owned();
-        for foreign in [CODEX_CONFIRM.to_owned(), CODEX_PICKER.to_owned(), codex_menu] {
+        for foreign in [CODEX_CONFIRM.to_owned(), CODEX_PICKER.to_owned(), CODEX_CONFIRM_SHORT.to_owned(), CODEX_PICKER_SHORT.to_owned(), codex_menu] {
             let io = Arc::new(CodexIo::new("Full Access", false).with(|t| t.foreign = Some(foreign)));
             for action in [PermissionAction::Read { probe: false }, set("Approve for me")] {
                 assert_eq!(run_codex(&io, action).await.unwrap_err().code, "permission_menu_open");

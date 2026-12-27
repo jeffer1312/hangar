@@ -8,6 +8,8 @@ export * from './esfriamento';
 export * from './sessions';
 export * from './servers';
 export * from './machineImport';
+export * from './machinePeers';
+export * from './mainMachine';
 export * from './rota';
 export * from './share';
 export * from './portPreview';

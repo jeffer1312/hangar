@@ -235,8 +235,16 @@ impl Links {
     }
 }
 
-#[derive(Deserialize)]
-struct Issued { url: String, ticket: String, signature: String }
+/// O bilhete da conta para entrar em outra máquina dela.
+#[derive(Deserialize, Serialize)]
+pub struct Issued { url: String, ticket: String, signature: String }
+
+/// Pedido com a chave desta máquina. O segredo de `verifier` fica com quem vai entrar: a credencial que nasce lá é dele.
+pub async fn issue_ticket(linked: &Linked, id: &str, device_name: &str, verifier: &str) -> Result<Issued, ConnectError> {
+    let asked = json!({"device_name": device_name, "verifier": verifier});
+    let endpoint = service_url(linked, &format!("/v1/machines/{id}/devices"))?;
+    fetch(post(&client(LINK_TIMEOUT)?, endpoint, &asked).bearer_auth(&linked.machine_key)).await.map_err(|failure| failure.error(SERVICE))
+}
 
 /// `status` ausente: máquina antiga, que sempre espera o cartão.
 #[derive(Deserialize)]
@@ -301,10 +309,7 @@ impl PeerLinker {
             .ok_or_else(|| ConnectError::new(StatusCode::NOT_FOUND, "connect_peer_unknown", "essa máquina não está nesta conta"))?;
         let http = client(LINK_TIMEOUT)?;
         let secret = credentials::token();
-        let asked = json!({"device_name": self.linked.machine_id, "verifier": credentials::hash(secret.as_bytes())});
-        let endpoint = service_url(&self.linked, &format!("/v1/machines/{id}/devices"))?;
-        let issued: Issued = fetch(post(&http, endpoint, &asked).bearer_auth(&self.linked.machine_key)).await
-            .map_err(|failure| failure.error(SERVICE))?;
+        let issued = issue_ticket(&self.linked, id, &self.linked.machine_id, &credentials::hash(secret.as_bytes())).await?;
         let reach = machine_base(&self.linked, machine, &issued.url)?;
         let ticket = json!({"ticket": issued.ticket, "signature": issued.signature, "secret": secret});
         let redeemed: Redeemed = fetch(post(&http, format!("{reach}/api/connect/redeem"), &ticket)).await
@@ -337,7 +342,7 @@ impl PeerLinker {
         if peer == self.server_id {
             return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_same_identity", format!("a outra máquina também se chama '{peer}'")));
         }
-        // Sem cartão aqui: a ligação foi pedida pelo dono desta máquina, e o cartão aprovado é o da outra.
+        // Sem cartão aqui: quem pediu já tem acesso a esta máquina, e o cartão aprovado é o da outra.
         let (devices, name) = (self.devices.clone(), format!("máquina {id}"));
         let (device, back) = off_thread(move || devices.enroll(&name).map_err(store_failed)).await?;
         let entry = json!({"id": peer, "base_url": format!("https://{}", machine.host), "token": token, "connect": true, "connect_return_device": device});

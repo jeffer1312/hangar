@@ -752,7 +752,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `permission_mode` também significa `Full Access`; a escolha manual continua valendo quando existe.
   Texto desconhecido nunca vira Full Access: o sidecar é recusado (`launch_permission_mode`,
   `codex_launch::stored`) e o pedido de troca também (`erro_modo_desconhecido`). Antes de passar o
-  terminal para sem terminal, o Rust lê o modo real no seletor vivo do `/permissions`.
+  terminal para sem terminal, o Rust lê o modo real no seletor vivo do `/permissions`, e aceita os
+  dois rodapés do menu: o texto muda com a versão do Codex. Ver
+  [rodapé do `/permissions`](#rodapé-do-permissions-do-codex-27122026).
 - **Scripts dentro de sessão sem terminal se identificam pela `CP_SESSION_KEY`.** Claude procura em
   `~/.hangar/claude-headless/`, Codex em `~/.hangar/codex-sessions/`; tmux só identifica sessões com
   terminal. Rename e `/clear` preservam a chave; `HANGAR_CANO_KEY` cobre sessões Codex já abertas
@@ -790,6 +792,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Onde existe `AGENTS.md` de verdade, ele deixa de ser lido.
 - **A ponte de skills é a ÚNICA dona das pastas de ponte**, é stdlib-only, e só mexe em symlink
   cujo alvo está numa fonte conhecida. Config alheia é conferida, nunca editada.
+- **A sincronização de skills do Codex nunca carrega uma skill inteira na memória nem lê disco na thread do runtime.** A
+  comparação entre `~/.claude/skills` e `~/.agents/skills` para no mais barato: mesma pasta depois dos links, nomes,
+  tamanhos e só então o conteúdo, em pedaços, até a primeira diferença. `node_modules`, `.git` e as outras `HEAVY_DIRS`
+  ficam fora da comparação e da assinatura da fase; a cópia leva `node_modules`, sem `node_modules/.cache`.
+  [Motivo](#skill-gigante-travava-o-servidor-27122026).
 - **A versão das skills de um plugin é a registrada em `installed_plugins.json`.** Kimi,
   Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
   nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
@@ -3398,6 +3405,20 @@ conversa, porque `<system-reminder>` está entre os prefixos de marcação e o t
 primeiro bloco cru. É anterior a esta mudança e não há transcript local com esse formato para
 provar que ele acontece.
 
+## Rodapé do `/permissions` do Codex (27/12/2026)
+
+Trocar o Codex com terminal para sem terminal, e ver ou mudar a permissão dele pelo app, recusava com "o seletor de
+permissões do Codex abriu pela metade". O Hangar só considera o menu pronto quando vê o rodapé, e esperava "Press enter to
+confirm or esc to go back". O Codex passou a escrever "enter select · esc back", no menu e na tela "Enable full access?".
+
+- Visto no 0.177.4 (Linux) e no 0.180.0 (DELPHI-02). A [prova da migração](../migracao-rust/parte4/prova-real.md) já tinha
+  anotado o texto novo no 0.159.3.
+- Enquanto carrega ("Loading permission profiles…"), o Codex novo já mostra título e rodapé, sem opção nenhuma. Por isso o
+  menu só vale como pronto com o rodapé e as opções.
+- As telas do 0.177.4 são as fixtures `pane_codex_permissions_short_footer.txt` e `pane_codex_full_access_short_footer.txt`.
+- O rodapé novo não entra em `CODEX_FOOTERS` do `terminal_state.rs`: o menu de modelo usa o mesmo texto e viraria pergunta
+  no app.
+
 ## Codex com terminal no Rust: adoção e dono único
 
 (11/10/2026, branch `Hangar-rust`, contrato interno 52; desenho
@@ -4822,6 +4843,25 @@ codex-cli 0.177.4: com o cache do catálogo remoto vencido, `codex plugin list -
   a consulta dele falha.
 - **CLI antiga**: pelo código das versões, `--marketplace` já existe na 0.132 e `--json` só chega na 0.138, então a CLI que
   aceitava o comando de antes aceita o filtro.
+
+## Skill gigante travava o servidor (27/12/2026)
+
+Em 26/12/2026 o systemd encerrou um servidor de Linux que parou de avisar. O despejo de memória mostrou a única thread
+do Tokio ocupada em `codex_setup/skills.rs`, comparando duas pastas da mesma skill com o conteúdo das duas em
+`BTreeMap<String, Vec<u8>>`. A skill tinha 10 GB, 9,6 deles em `node_modules/.cache/webpack`, e as duas pastas eram
+atalhos para a mesma: ~20 GB lidos numa máquina de 24 GB para comparar uma pasta com ela mesma. A assinatura da fase
+também lia e resumia esses 10 GB a cada rodada, na mesma thread.
+
+- **Comparação sem `node_modules`**: a dependência instalada vem da lista do pacote, que está entre os arquivos comparados;
+  duas instalações da mesma skill diferem nela sem a skill ser outra.
+- **Cópia com `node_modules`**: só acontece onde o sistema nega o atalho (Windows), e o script da skill copiada roda dali,
+  então precisa das dependências. O `.cache` de dentro se refaz sozinho e fica de fora; o que uma versão anterior já
+  copiou é apagado sem leitura nem backup, que em hexadecimal ocuparia o dobro.
+- **Assinatura sem `node_modules`, só na fase de skills**: mudança só ali não refaz a sincronização. Na cópia, a
+  dependência nova chega junto com a próxima mudança de um arquivo da skill. Comandos e agentes são copiados inteiros, e
+  neles a pasta conta.
+- **`block_in_place`, e não `spawn_blocking`**: a trava da conta é do futuro da rodada; cancelada no meio, a tarefa solta
+  seguiria gravando depois de a trava ser devolvida.
 
 ## Herança Codex: catálogo sem origem no Windows (02/12/2026)
 

@@ -27,6 +27,8 @@ function colorOf(provider: string, dark: boolean): [string, string] {
   }
 }
 
+export const hasProviderMark = (provider: string): boolean => provider in LOGO;
+
 export const providerColor = (provider: string, dark: boolean): string => colorOf(provider, dark)[0];
 
 // Na linha do nome, a marca fica sem o fundo do selo.

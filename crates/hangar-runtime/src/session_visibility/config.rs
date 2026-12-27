@@ -21,6 +21,11 @@ impl Default for Sleep {
     fn default() -> Self { Self { enabled: false, after_minutes: 1440 } }
 }
 
+/// De 1 min (verificação manual) a 7 dias; a tela só oferece horas inteiras.
+pub const MAX_MINUTES: u32 = 7 * 24 * 60;
+
+pub fn in_range(minutes: u32) -> bool { (1..=MAX_MINUTES).contains(&minutes) }
+
 pub fn path(home: &Path) -> PathBuf { home.join(".hangar").join("session-auto-hide.json") }
 
 /// Ausente = o padrão; ilegível é erro, para um "desligado" nunca aparecer no lugar do que foi gravado.

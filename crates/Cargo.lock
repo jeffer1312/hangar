@@ -1671,8 +1671,10 @@ dependencies = [
  "hangar-core",
  "hangar-harness-hooks",
  "hangar-placement",
+ "hangar-registration",
  "hangar-workspace",
  "regex",
+ "serde",
  "serde_json",
  "tar",
  "tempfile",
@@ -1990,6 +1992,7 @@ dependencies = [
  "hangar-costs",
  "hangar-harness-hooks",
  "hangar-jev-aux-usage",
+ "hangar-main-machine",
  "hangar-memory",
  "hangar-opencode",
  "hangar-optional-skills",
@@ -2196,6 +2199,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hangar-main-machine"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2998,6 +3011,7 @@ dependencies = [
  "hangar-limit-switch",
  "hangar-local-server",
  "hangar-machine-move",
+ "hangar-main-machine",
  "hangar-managed-binary",
  "hangar-mcp-stdio",
  "hangar-memory",

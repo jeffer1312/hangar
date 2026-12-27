@@ -63,8 +63,8 @@ vi.mock('../features/ditado/dictationRun', () => ({
 }));
 vi.mock('./draftAttachments', () => ({ retainDraftAttachment: vi.fn(async (attachment: unknown) => attachment), removeDraftAttachment: vi.fn() }));
 vi.mock('./ComposerField', () => ({
-  ComposerBox: ({ children, field, below, footer }: { children: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode }) =>
-    createElement('div', null, children, field, below, footer),
+  ComposerBox: ({ popup, children, field, below, footer }: { popup?: ReactNode; children: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode }) =>
+    createElement('div', null, popup, children, field, below, footer),
   ComposerInput: ({ value, marks, onChangeText, onFocus, onBlur, onCancelRecording }: {
     value: string; marks?: typeof h.marks; onChangeText: (text: string) => void; onFocus: () => void; onBlur: () => void; onCancelRecording?: () => void;
   }) => {

@@ -77,16 +77,16 @@ export function ModelMentionAnimation({ width }: { width: number }) {
             <SubagentGroup items={[child]} elapsed={elapsed} onOpen={noop} />
           </Animated.View>
         ) : null}
-        <ComposerBox focused={!!field}>
+        <View><ComposerBox focused={!!field}
+          popup={<SessionMentionSuggest query={query} sessions={[]} modelGroups={[{ name: NAME, rows }]} onPickSession={noop} />}>
           {chip ? (
             <Animated.View entering={still ? undefined : FadeIn.duration(180)}>
               <ContextRefTray refs={[{ ...ref, draftId: 'sample' }]} draftKey="" />
             </Animated.View>
           ) : null}
-          <SessionMentionSuggest query={query} sessions={[]} modelGroups={[{ name: NAME, rows }]} onPickSession={noop} />
           {/* Texto no lugar do campo: a miniatura não abre o teclado. */}
           <Text style={[styles.field, !field && styles.placeholder]}>{field || m.composer_mensagem_para({ nome: 'Claude' })}</Text>
-        </ComposerBox>
+        </ComposerBox></View>
       </View>
     </WorkingMarkPaused.Provider>
   );
@@ -95,7 +95,7 @@ export function ModelMentionAnimation({ width }: { width: number }) {
 const styles = StyleSheet.create((theme) => ({
   // Altura da lista aberta, com o conteúdo no pé: ela cresce para cima e o cartão não pula.
   stage: {
-    minHeight: 272, justifyContent: 'flex-end', gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.md,
+    minHeight: 288, justifyContent: 'flex-end', gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.md,
     borderCurve: 'continuous', borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.6), overflow: 'hidden',
   },
   field: { padding: theme.base.space[3], fontSize: theme.base.text.base, color: theme.tokens.text.primary },

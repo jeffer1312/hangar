@@ -2,6 +2,7 @@
 //! pasta da nova sessão.
 use super::*;
 use crate::api::Api;
+use crate::app::dictation::{bench_key, voice_request};
 use crate::app::folder_picker::{FolderPicker, FolderPickerEvent, PickerReply, PickerSend};
 use crate::app::machines::enter_to_focused;
 use crate::app::read_file;
@@ -128,6 +129,53 @@ impl Hangar {
                 }
                 cx.notify();
             });
+        }
+        cx.notify();
+    }
+
+    /// As falas que não viraram texto sobem como anexos, com o pedido de transcrevê-las no texto, e o Enviar segue. A que não
+    /// sobe continua na linha dela.
+    pub(super) fn attach_request_voices(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let key = bench_key();
+        let voices = self.dictation.take_sendable(&key);
+        let bench = &mut self.settings_ui.bench;
+        let attached = bench.new_run.current_request(bench.overview.ok()).files.len();
+        let files = &mut bench.duel.request.files;
+        files.errors.clear();
+        if voices.len() > room(attached, files.uploading) {
+            files.errors.push(fill("bench_request_files_limit", &[("max", &MAX_FILES.to_string())]));
+            for voice in voices { self.dictation.hold(key.clone(), voice); }
+            return cx.notify();
+        }
+        let connection = self.connection;
+        for voice in voices {
+            files.uploading += 1;
+            let (api, bytes) = (api.clone(), voice.bytes());
+            let name = "ditado.wav".to_owned();
+            run_no_window(&self.runtime, async move { Ok(api.assistant_upload(&name, bytes, |_, _| {}).await.map(|saved| FileRef { file: saved.path, name })) }, cx,
+                move |this: &mut Self, result: Result<Result<FileRef, Failure>, Failure>, cx| {
+                    if this.connection != connection { return this.dictation.hold(bench_key(), voice.clone()); }
+                    let files = &mut this.settings_ui.bench.duel.request.files;
+                    files.uploading = files.uploading.saturating_sub(1);
+                    match result.and_then(|sent| sent) {
+                        Ok(file) => {
+                            let request = voice_request(voice.seconds());
+                            this.edit_bench_request(move |choice| {
+                                choice.files.push(file);
+                                choice.text = format!("{} {request}", choice.text.trim_end()).trim_start().to_owned();
+                            }, cx);
+                            voice.forget();
+                        }
+                        Err(error) => {
+                            files.errors.push(fill("bench_request_upload_failed", &[("name", "ditado.wav"), ("error", &Hangar::fetch_failure(&error))]));
+                            this.dictation.hold(bench_key(), voice.clone());
+                        }
+                    }
+                    let files = &this.settings_ui.bench.duel.request.files;
+                    if files.uploading == 0 && files.errors.is_empty() { this.send_bench_request(cx); }
+                    cx.notify();
+                });
         }
         cx.notify();
     }

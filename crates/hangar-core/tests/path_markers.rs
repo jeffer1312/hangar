@@ -62,3 +62,9 @@ fn resolve_to_windows_target_uses_forward_slashes() {
 fn resolve_leaves_shell_variables_alone() {
     assert_eq!(resolve("echo ${HOME} {HOME}", &dst()), "echo ${HOME} {HOME}");
 }
+
+#[test]
+fn resolve_keeps_the_backslash_that_escapes_a_quote() {
+    let text = r#"bash -c "cat \"⟦HOME⟧/x\"" {\"root\": \"⟦HOME⟧\y\"}"#;
+    assert_eq!(resolve(text, &dst()), r#"bash -c "cat \"/home/bia/x\"" {\"root\": \"/home/bia/y\"}"#);
+}

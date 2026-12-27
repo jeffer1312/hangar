@@ -8,6 +8,7 @@ pub mod diary;
 pub mod orgs;
 pub mod webhooks;
 mod local;
+pub(crate) mod main_machine;
 mod recent;
 pub use recent::RecentFailure;
 pub mod route;
@@ -326,7 +327,7 @@ fn connect_refuses(method: &Method, path: &[&str]) -> bool {
         ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
-        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] => method == Method::POST,
         // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
         ["connect", "devices", _] => method == Method::DELETE,
         _ => false,

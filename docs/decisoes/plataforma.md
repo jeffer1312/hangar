@@ -554,6 +554,32 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Caminho vira marcador `⟦HOME⟧`/`⟦CLAUDE⟧`/`⟦CODEX⟧`/`⟦HANGAR⟧` (nunca `{HOME}`); quem envia vence;
   hooks e skills do Hangar, MCP `hangar`, credenciais e o login do `.claude.json` são sempre do
   destino. Regras e motivo em [plataforma.md](#configuração-compartilhada-leva-o-conteúdo-o-destino-resolve-caminho-e-programa).
+- **Máquina principal: quem a segue decide, comparando com o último acerto, e nunca pelo relógio.**
+  A decisão pura é do `crates/hangar-main-machine` (`follow` e `plan`); `main_machine/` do servidor lê, transporta e
+  mostra. A escolha (principal, separadas e carimbo) é uma só, repassada por todas a todas, e vence a mais nova. Cada
+  máquina fala só com a principal, a cada 60 s ou quando ela avisa; a separada não recebe nem manda, e esquece o acerto. A
+  base é, por entrada, o par de hashes (o daqui e o da principal) do último acerto, e só anda com o que foi relido depois
+  de gravar. Mudou só de um lado: vale esse. Mudou dos dois, ou já diferia na primeira vez: vale a principal, o daqui vai
+  para `~/.hangar/config-sync/backups/` e o conflito fica no estado até o "Entendi". Toda gravação, aqui e na principal,
+  leva o hash esperado, conferido na trava do arquivo. Arquivo ilegível é `Unread`, nunca ausente, e não muda nada.
+  [Motivo](#máquina-principal-26122026).
+- **Nada some das outras máquinas sem o toque da pessoa.** O que vai sozinho e sumiu de um lado vira diferença
+  ("Trazer de volta" ou "Manter", e "Apagar em todas"); o que só vai com o toque e existe num lado só também oferece
+  "Apagar em todas". Apagar vem sempre por último, mais leve que os outros botões, pede confirmação e não entra em "Marcar
+  todas". Só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
+  é "voltou ao padrão": a preferência redefinida viaja porque `POST /api/config` a registra em `resets`. Principal cuja
+  trilha não tem a última marca vista (backup antigo) não traz nada sozinha: o que difere espera a escolha. Principal
+  reinstalada (`store_id` novo) recomeça como primeira vez, sem perder a edição que ainda ia ser mandada.
+  [Motivo](#máquina-principal-26122026).
+- **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
+  As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
+  numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
+  máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar assim" vale
+  até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
+  comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
+  modelo juntos) e vai no mesmo pacote da chave cadastrada. Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
+  erro levam o nome da entrada e o código. As rotas `/api/main-machine*` são só do dono.
+  [Motivo](#máquina-principal-26122026).
 - **Compartilhar sessão: só a porta do convidado (8766, por Funnel 8443 ou pelo site
   `<máquina>--guest.<conta>.hangar.dev.br` do Connect) vai à internet, ela é do Rust e recusa o
   token do dono.** Convites, chaves, porteiro e Funnel moram em `crates/hangar-server/src/share/`;
@@ -600,6 +626,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `POST /api/connect/retry` refaz a subida sem apagar ligação nem certificado. O Python não tem porta
   nem rota do Connect. Cookie de login só autoriza
   `GET`/`HEAD` e, em https, só o `__Host-cp_token`: máquinas do Connect dividem o mesmo site.
+  Aparelho aprovado adiciona outro computador da conta sem a senha do dono: `POST /api/connect/machines/{id}/ticket`
+  dá ao app o bilhete para uma credencial própria lá, e `POST /api/connect/peers/{id}/link` liga os dois computadores
+  ([motivo](#aparelho-aprovado-adiciona-computador-da-conta-27122026)).
   Evidência em
   [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026)
   e [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026).
@@ -808,6 +837,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rascunho por nome de sessão entra em `moveDrafts`. O áudio à espera leva o transcript e a vida da conversa: o de outra sessão que
   teve o nome vai ao rascunho anterior, nunca à mensagem nova. Ele só sai de onde estava com a gravação confirmada. A tela mostra uma linha com o que acontece com o áudio, sem erro; o código da
   falha vai ao diário, nunca a resposta nem a fala. [Medição](#o-áudio-falado-no-celular-não-se-perde-26122026).
+- **No computador, a fala vai ao disco enquanto a pessoa fala.** `dictation/keep.rs` grava o PCM a cada meio segundo na pasta de
+  configuração do app, com um registro de quem é a conversa. O arquivo só sai com a mensagem entregue ou apagado pela pessoa, com
+  Desfazer; texto no campo não basta, porque o rascunho do desktop só vive na memória. Fechar o app e trocar de tela nunca apagam;
+  Esc, Cancelar e o X apagam com o mesmo Desfazer. Exceções: o pedido da Bancada, salvo no servidor, e a resposta de uma pergunta e a mensagem da fila em edição,
+  que têm o áudio nos anexos da sessão, soltam o arquivo quando o texto entra. Na abertura, a fala achada volta ao campo da conversa,
+  localizada pela vida e pelo transcript, nunca só pelo nome; o que já tinha virado texto volta com ele; conversa encerrada manda à
+  nova conversa. Falha, repetição, anexo da mensagem e "Áudio guardado" seguem a regra do celular, na linha de
+  `dictation/voices.rs`. Disco que recusa a gravação deixa a fala na memória e avisa. Cada app aberto trava a própria pasta: outro
+  só leva as falas dela depois que ele fecha. [Motivo](#a-fala-do-computador-vai-ao-disco-27122026).
 - **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
   do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
   falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
@@ -1775,6 +1813,63 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## Máquina principal (26/12/2026)
+
+Pedido do dono: quem usa mais de uma máquina escolhe uma principal, e ajustes, chaves de API e regras mudados em qualquer
+uma valem em todas. A cópia manual existia desde 25/09/2026, mas dependia de lembrar de fazê-la, e "quem envia vence" apagava
+a mudança feita no destino. Decisões dele: editar em qualquer máquina vale em todas; skill, plugin, hook e MCP só vão quando
+ele manda; a escolha aparece ao abrir o app; na mesma tela, a máquina desmarcada fica separada; a diferença avisa até ser
+sincronizada ou marcada com "Deixar assim".
+
+- **Uma estrela, e quem decide é a ponta.** Cada máquina só precisa alcançar a principal. A conta fica de um lado só: duas
+  máquinas nunca decidem a mesma entrada ao mesmo tempo. Principal desligada é espera, não falha.
+- **Hash no lugar de relógio.** Data de arquivo muda com cópia, `git checkout` e relógio errado. O carimbo só existe na escolha
+  da principal, e nasce acima de todo carimbo já visto, para um relógio atrasado não perder a escolha recém-feita.
+- **A base são dois hashes.** O destino pode gravar diferente do que recebeu (versão sem um campo novo, Windows sem a
+  permissão de execução, caminho de programa trocado). Com um hash só, isso pareceria edição e as duas ficariam se mandando
+  a mesma coisa.
+- **Sumir não apaga.** Abrir uma sessão já recria o `runtime-config.json` com um campo só; lido como "voltou ao padrão", isso
+  limparia as outras máquinas. O mesmo vale para principal reinstalada e leitura que falhou.
+- **A trilha descobre a volta no tempo.** O `counter` de um backup restaurado alcança de novo o número de antes. Cada passo
+  leva uma marca aleatória, e quem segue confere se a última que viu está entre as 1000 guardadas. Máquina que ficou mais
+  passos que isso sem falar com a principal também confere tudo à mão. Só o que vai sozinho gasta passos: um log dentro da
+  pasta de uma skill esgotaria a trilha.
+- **Um serviço, uma entrada.** Endereço, chave e modelo em entradas soltas podiam terminar com o endereço de uma máquina e a
+  chave de outra, isto é, a chave de um provedor mandada a outro.
+- **A mesma chave com dois ids.** Cada máquina criou o cadastro de chaves com um id aleatório. Na primeira vez, quem segue
+  adota o id da principal para a chave igual em provedor, endereço e segredo; sem isso, cada chave apareceria em dobro.
+- **Um arquivo de ajuste, uma entrada.** `session-options.json` e `session-auto-hide.json` viajam inteiros (`options` e
+  `auto_hide`). Com uma entrada por campo, trazer ou apagar um só recriava o arquivo com o padrão nos outros, e a rodada
+  seguinte espalhava esse padrão como se fosse escolha.
+- **Versões diferentes.** Preferência que um dos lados não conhece fica retida. `worktrees`, `placement`, `options` e
+  `auto_hide` vindos de versão mais antiga que a da principal são recusados: ela apagaria os campos que não conhece.
+- **O que roda código espera a pessoa.** Hook e MCP executam programa, e instalar plugin leva minutos. Por isso o toque vai por
+  rota própria (`heavy`), que responde na hora e guarda o andamento. Hook ou MCP cujo script é outro no destino é recusado
+  com o caminho do script, e volta a valer quando o script chega. O script que não tem entrada própria só existe para a
+  comparação enquanto um hook ou MCP da máquina o usa: gravado antes do hook, a conferência não o achava e a linha terminava
+  em falha com tudo no lugar. Por isso cada máquina diz quais scripts cada hook, MCP e barra de status leva, e o que só um lado
+  tem fica sem linha própria enquanto todos os que o usam diferirem (na lista, a caminho ou em "Deixar assim"). O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
+  `enabledPlugins` é gravado no fim.
+- **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e o que
+  espera o toque é conferido a cada 5 min. Medido em
+  27/12/2026 num notebook Linux, com 17 mil arquivos de skills e regras (995 MB): parado, a principal usou 36 ms de CPU por
+  minuto e a que recebe 39, contra 33 sem principal escolhida, e cerca de 123 MB de memória contra 109. O primeiro acerto levou 2,8 s.
+
+Limites conhecidos:
+- Skill, agente, comando, plugin, hook e variável de ambiente apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
+  sabe se foi apagado ali ou criado aqui. Por decisão do dono, a tela oferece "Apagar em todas" nos dois casos, junto de
+  "Sincronizar" e "Deixar assim". O que existe nos dois lados com conteúdo diferente não tem esse botão.
+- "Apagar em todas" num plugin desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
+  backup, e se instala de novo pelo marketplace.
+- MCP, ajuste solto do `settings.json`, barra de status e Codex não têm "Apagar em todas" nem no servidor (`can_delete`): o
+  espelho das contas não tira delas o que falta no principal, ou outro dono também grava esses arquivos.
+- Script em "Deixar assim" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
+  está no destino, ele chega, mas a linha dele diz que falhou.
+- O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
+
+Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
+sobe duas e três máquinas de verdade em pastas temporárias e só troca a rede entre elas.
+
 ## Organização que falha no ditado em pedaços (26/12/2026)
 
 Com os pedaços já transcritos, a falha do `/api/ditado/relimpar` jogava fora o cru: o app subia, transcrevia e organizava de
@@ -1901,9 +1996,31 @@ linha do áudio.
   normal, um arquivo solto pode ser de fala que já virou texto.
 - **Limites aceitos:** áudio que a pessoa nunca envia nem apaga ocupa o aparelho, 1,9 MB por minuto em WAV. Rascunho ilegível ainda é
   sobrescrito. Áudio à espera sem transcript nem vida da conversa não acha o nome novo quando outro aparelho a renomeia.
-- **Desktop:** ainda guarda o áudio só em memória; gravar de novo, sair da tela sem sessão ou fechar o app o perde.
+- **Desktop:** na época guardava o áudio só em memória; mudou em [A fala do computador vai ao disco](#a-fala-do-computador-vai-ao-disco-27122026).
 
 Conferido só por leitura do código e dos casos, com testes escritos e não rodados: nada foi compilado nem visto em aparelho.
+
+## A fala do computador vai ao disco (27/12/2026)
+
+O desktop gravava num buffer da memória até a parada. App fechado ou atualizado durante a fala perdia tudo; um ditado que falhava
+ocupava o único lugar, e gravar de novo o apagava; a conversa nova, o Assistente e a Bancada nunca tinham arquivo; sessão renomeada
+durante a transcrição contava como encerrada, e o texto era jogado fora. O dono aprovou o mock da linha do áudio e que a fala que
+falhou duas vezes vá na mensagem, como no celular.
+
+- **PCM cru, sem cabeçalho:** o WAV leva o tamanho no começo, e o app que morre falando deixaria um arquivo inválido. O cabeçalho é
+  montado na leitura.
+- **Uma linha de execução só para o disco:** apagar e gravar o registro da mesma fala saem na ordem dos pedidos. Em linhas
+  separadas, um registro atrasado recriaria o que acabou de ser apagado. A função de áudio nunca toca no disco.
+- **Pasta travada por app aberto:** a atualização abre o app novo com o antigo ainda de pé. O novo pergunta a cada 2 s, por um
+  minuto, e só leva a pasta que ninguém segura.
+- **Apagar é sempre explícito:** soltar o valor na memória não apaga, então um caminho esquecido faz a fala reaparecer na abertura
+  seguinte em vez de sumir.
+- **O anexo recusado não segura o texto:** com o disco dos anexos cheio, a repetição manda o áudio no pedido, sem gravá-lo na sessão.
+- **Limites aceitos:** o app morto falando perde até meio segundo. O que a pessoa digitou no campo ainda se perde ao fechar o app; só
+  o texto que veio da fala volta. Se o app fecha entre a entrega da mensagem e a resposta dela, o texto pode voltar ao campo já enviado.
+  A resposta de uma pergunta que falha vai para a conversa, não para o campo dela.
+
+Conferido por leitura e pelo `cargo check`; os testes foram escritos e não rodados aqui, e a tela não foi aberta.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 
@@ -5457,6 +5574,10 @@ os itens já gravados e acrescenta o aviso correspondente ao relatório. Os test
 `config_sync`, `config_apply_http` e pós-aplicar usam as capturas da implementação Python
 removida. A transferência de atalhos, último consumidor Python dos marcadores, passou ao Rust
 em 13/11/2026 (crate `hangar-shortcut-transfer`), e os utilitários Python saíram com ela.
+
+**Só manual vale para o que espera o toque (26/12/2026):** ajustes do Hangar, chaves de API e regras pessoais seguem a
+[máquina principal](#máquina-principal-26122026) sozinhos. A tela de copiar continua, para levar qualquer item, as contas e a
+aparência incluídas, de uma máquina a outra na hora.
 
 (25/09/2026, pedido do usuário.) Levar a configuração de uma máquina para outras, só manual.
 Decisões dele, que o desenho não pode amolecer: quem envia vence; segredos vão (variáveis `env`,
@@ -9215,6 +9336,22 @@ Não testado: renovação, a CA de produção e um nome que dependa só do curin
 `*.hangar.dev.br`. Cargas e logs completos em
 `.superpowers/sdd/2026-11-06-hangar-connect-rust/prova-tunel.md` da árvore principal.
 
+## Aparelho aprovado adiciona computador da conta (27/12/2026)
+
+"Adicionar a este app" respondia 401 a quem estava no servidor pelo Connect, e o nativo mostrava "Token recusado".
+`link_peer` só aceitava a senha do dono por fora do Connect, para um aparelho revogado não deixar credencial para trás.
+O dono pediu a remoção da trava: os computadores são dele, e exigir estar em casa anula o Connect. O aparelho
+aprovado já abre sessão com terminal naquele computador, então a recusa não protegia nada a mais.
+
+- **A ligação não cai com o aparelho que a pediu.** A credencial emitida vai direto à outra máquina, no endereço que a
+  conta informa, e o aparelho nunca a recebe. Presa a ele por `approved_by`, tirar um app velho separaria os computadores.
+- **O botão não punha a máquina no app.** Só ligava um computador ao outro, e a lista dizia "no seu app" para quem o
+  servidor conhecia. Agora o app resgata o bilhete com segredo próprio e guarda a credencial dele; "no seu app" sai só
+  da lista do app.
+- **Limite aceito.** Na outra máquina, a credencial do app fica presa ao computador que pediu o bilhete, porque é ele
+  que o serviço identifica. Tirar o app de um não o tira do outro: ela aparece em "Acessos só deste computador" de lá,
+  com "Tirar acesso", e cai também se o computador que pediu sair da conta.
+
 ## Entrar pelo Connect e convidados pelo Connect (22/11/2026)
 
 O primeiro acesso do Expo e do nativo pede conta ou usuário e senha, sem endereço. Endereço e token, QR
@@ -9262,7 +9399,8 @@ preciso informar a máquina" e "o convidado tem que entrar também".
   dele. O servidor e o `hangar-connect` o usam por cima.
 - **Aparelhos desta máquina continuam com tela própria no nativo.** Os aprovados aqui sem vínculo de conta
   e os pedidos pendentes de app antigo (`GET /api/connect/devices`, sem `account_device`) se aprovam,
-  recusam e perdem o acesso ali; os que vieram pela conta ficam em "Aparelhos da conta".
+  recusam e perdem o acesso ali, junto do app que entrou por outro computador da conta; os outros que vieram pela conta
+  ficam em "Aparelhos da conta".
 
 Não testado de ponta a ponta antes do merge: o serviço publicado e o login real da convidada pelo celular.
 
