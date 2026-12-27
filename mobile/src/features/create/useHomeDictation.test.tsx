@@ -98,7 +98,7 @@ type Hook = ReturnType<typeof useHomeDictation>;
 type Mounted = { hook: () => Hook; heard: [string, string][]; render: (at: typeof server) => Promise<void>; unmount: () => Promise<void> };
 
 const open: Mounted[] = [];
-async function mount(opts: { at?: typeof server; screen?: DictationScreen; deliverAfterUnmount?: boolean; onText?: () => boolean | void } = {}): Promise<Mounted> {
+async function mount(opts: { at?: typeof server; screen?: DictationScreen; deliverAfterUnmount?: boolean; keepAudio?: boolean; onText?: () => boolean | void } = {}): Promise<Mounted> {
   const root = createRoot(document.createElement('div'));
   const heard: [string, string][] = [];
   let hook!: Hook;
@@ -106,7 +106,7 @@ async function mount(opts: { at?: typeof server; screen?: DictationScreen; deliv
     hook = useHomeDictation(at, (text, serverId) => {
       if (opts.onText?.() === false) return false;
       heard.push([text, serverId]);
-    }, { screen: opts.screen ?? 'create', deliverAfterUnmount: opts.deliverAfterUnmount });
+    }, { screen: opts.screen ?? 'create', deliverAfterUnmount: opts.deliverAfterUnmount, keepAudio: opts.keepAudio });
     return null;
   }
   const render = (at: typeof server) => act(async () => { root.render(React.createElement(Probe, { at })); });
@@ -179,6 +179,20 @@ describe('useHomeDictation: o áudio falado não se perde', () => {
     expect(screen.heard).toEqual([['olá', 's1']]);
     expect(kept()).toEqual([]);
     expect(screen.hook()).toMatchObject({ pending: [], voices: [], busyText: null, error: '' });
+  });
+
+  it('com `keepAudio`, o texto entregue deixa o áudio guardado, fora da linha dos que esperam e da mensagem, também com o app reaberto', async () => {
+    core.transcribe.mockResolvedValue({ text: 'olá' });
+    const screen = await mount({ keepAudio: true });
+    await record('fala', 'botao', { stoppedAt: 0, fileAt: 0, durationMs: 2000 });
+    expect(screen.heard).toEqual([['olá', 's1']]);
+    expect(kept()).toEqual(['fala']);
+    expect(screen.hook()).toMatchObject({ pending: [], voices: [], attachments: [], busyText: null });
+    await screen.unmount();
+    await reopen();
+    expect(heldInDisk()).toEqual([expect.objectContaining({ delivered: true, serverId: 's1', durationMs: 2000 })]);
+    expect((await mount({ keepAudio: true })).hook()).toMatchObject({ pending: [], voices: [], attachments: [] });
+    expect(kept()).toEqual(['fala']);
   });
 
   it('falhou: repete uma vez sozinho, com o áudio à vista, e a segunda que dá certo entrega o texto', async () => {

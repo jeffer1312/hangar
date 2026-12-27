@@ -781,6 +781,29 @@ describe('Composer — ditado', () => {
       expect(readDraft('srv', 'sess')?.attachments).toMatchObject([{ uri: 'file:///old.m4a', voiceId: '1-a' }]);
     });
 
+    it('descartar o rascunho anterior com fala que só existe no aparelho também tem Desfazer', async () => {
+      store([], { text: 'fala', transcript: '/sessions/old', recordings: [{ id: '1-a', uri: 'file:///old.wav' }],
+        dictations: [{ id: '1-a', number: 1, durationMs: 3000, raw: 'fala', applied: 'cru', versions: { cru: 'fala' } }] });
+      const { container } = await mount();
+      await click(container, m.composer_draft_discard());
+      expect(readRecoverableDraft('srv', 'sess')).toBeNull();
+      expect(removeDraftAttachment).not.toHaveBeenCalled();
+      await click(container, m.comum_desfazer());
+      expect(readDraft('srv', 'sess')?.attachments).toMatchObject([{ uri: 'file:///old.wav', mime: 'audio/wav', voiceId: '1-a', durationMs: 3000 }]);
+    });
+
+    it('Recuperar o envio devolve o áudio que só existe no aparelho, mesmo sem espaço para guardá-lo ao abrir', async () => {
+      const dictation = { id: '1-a', number: 1, durationMs: 3000, raw: 'fala', applied: 'cru', versions: { cru: 'fala' } };
+      store([], { text: '', recordings: [], submission: { text: 'fala', typed: 'fala', draftRevision: 1, status: 'unknown', recordingIds: ['1-a'],
+        held: { recordings: [{ id: '1-a', uri: 'file:///1.wav' }], dictations: [dictation] } } });
+      const write = vi.spyOn(prefs, 'set').mockImplementation(() => { throw new Error('disco cheio'); });
+      const { container } = await mount();
+      write.mockRestore();
+      expect(readDraft('srv', 'sess')?.recordings).toEqual([]);
+      await click(container, m.composer_draft_recover());
+      expect(readDraft('srv', 'sess')).toMatchObject({ text: 'fala', submission: null, recordings: [{ id: '1-a', uri: 'file:///1.wav' }], dictations: [dictation] });
+    });
+
     it('o Desfazer vale também com outra fala sendo transcrita', async () => {
       const { container } = await recordFailed();
       await click(container, pill());
