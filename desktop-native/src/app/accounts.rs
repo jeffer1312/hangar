@@ -10,6 +10,7 @@ mod agy_terms;
 mod antigravity;
 mod cliproxy;
 mod codex;
+mod first_login;
 mod keys;
 mod opencode;
 mod proxy_update;
@@ -24,6 +25,7 @@ pub(crate) use agy_terms::{TermsAction as AgyTermsAction, TermsStage as AgyTerms
 use antigravity::{AgyFlow, AgyReply};
 use cliproxy::{CliproxyReply, CliproxyWizard};
 use codex::{CodexFlow, CodexReply, ResetOffer, ResetTry};
+pub(super) use first_login::{FirstLogin, signs_in_here};
 use keys::{CookieForm, EngineForm, KeysReply};
 pub(super) use keys::ModelChoice;
 use opencode::{OpenCodeAccounts, OpenCodeReply};
@@ -1211,6 +1213,7 @@ impl Hangar {
         // As contas decidem passos do tour (`account_kinds`); os Termos não mexem nelas.
         if !matches!(reply, AccountsReply::AgyTerms(_)) { self.tour_dirty = true; }
         let before = self.account_pins();
+        let first_login = self.first_login_here();
         let accounts = &mut self.accounts;
         match reply {
             AccountsReply::List(seq, result) => {
@@ -1223,7 +1226,10 @@ impl Hangar {
                 }
                 match result.map(serde_json::from_value::<Vec<Credential>>) {
                 // `finish` só aceita o último pedido: resposta atrasada não apaga a falha de uma releitura mais nova.
-                Ok(Ok(list)) => if accounts.list.finish(seq, Ok(list)) { (accounts.read_at, accounts.notice) = (Some(Instant::now()), None); },
+                Ok(Ok(mut list)) => {
+                    if first_login && let Some(old) = accounts.list.ok() { first_login::keep_confirmed(old, &mut list); }
+                    if accounts.list.finish(seq, Ok(list)) { (accounts.read_at, accounts.notice) = (Some(Instant::now()), None); }
+                }
                 // Falhou com a lista anterior na tela: ela fica, e a falha aparece acima dela.
                 failed if accounts.list.ok().is_some() => if seq == accounts.list.seq {
                     accounts.list.loading = false;

@@ -146,7 +146,7 @@ fn mkdir_failure(failure: &Failure) -> String {
 }
 
 /// A recusa do "+" em frase; 405 é o servidor de antes da rota.
-fn add_root_failure(failure: &Failure) -> String {
+pub(super) fn add_root_failure(failure: &Failure) -> String {
     match failure.status {
         Some(409) => tr("create_add_root_exists"),
         Some(404) => tr("create_add_root_missing"),
@@ -154,6 +154,12 @@ fn add_root_failure(failure: &Failure) -> String {
         Some(405) => tr("create_add_root_old_server"),
         _ => tr("create_add_root_failed").replace("{erro}", &Hangar::fetch_failure(failure)),
     }
+}
+
+/// Grava a raiz no servidor; devolve o caminho com que ele passa a listá-la.
+pub(super) async fn send_root(api: &Api, path: &str) -> Result<Option<String>, Failure> {
+    let root = api.server_send(reqwest::Method::POST, &["fs", "roots"], Some(serde_json::json!({ "path": path })), 20).await?;
+    Ok(root["path"].as_str().map(str::to_owned))
 }
 
 /// A trilha das raízes: no diálogo, abas numa pílula afundada; no menu compacto, botões soltos.
@@ -396,6 +402,12 @@ impl FolderPicker {
         self.root_scans.clear();
         self.scan.reset();
         cx.notify();
+    }
+
+    /// Uma raiz que acabou de entrar por outra tela: a lista relida abre nela.
+    pub(super) fn open_added(&mut self, path: String, cx: &mut Context<Self>) {
+        self.pending_root = Some(path);
+        self.load_roots(cx);
     }
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
@@ -663,16 +675,15 @@ impl FolderPicker {
     }
 
     /// "+" das raízes: o servidor confere a pasta, a grava no `scan_roots` e devolve o caminho real, que vira uma aba.
-    fn add_root(&mut self, cx: &mut Context<Self>) {
-        if self.new_root.busy || self.locked { return; }
-        let path = self.new_root.value(cx);
-        if path.is_empty() { return; }
+    fn add_root(&mut self, cx: &mut Context<Self>) { self.add_root_path(self.new_root.value(cx), cx); }
+
+    fn add_root_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.new_root.busy || self.locked || path.is_empty() { return; }
         (self.new_root.busy, self.new_root.error, self.choose_error) = (true, None, None);
         let (api, epoch) = (self.api.clone(), self.api_epoch);
         (self.send)(Box::pin(async move {
-            let added = api.server_send(reqwest::Method::POST, &["fs", "roots"], Some(serde_json::json!({ "path": path })), 20).await
-                .map_err(|failure| add_root_failure(&failure))
-                .and_then(|root| root["path"].as_str().map(str::to_owned).ok_or_else(|| tr("invalid_response")));
+            let added = send_root(&api, &path).await.map_err(|failure| add_root_failure(&failure))
+                .and_then(|listed| listed.ok_or_else(|| tr("invalid_response")));
             PickerReply::RootAdded(epoch, added)
         }));
         cx.notify();
@@ -706,6 +717,24 @@ impl FolderPicker {
             let _ = this.update_in(cx, |this, window, cx| { done(this, chosen, window, cx); cx.notify(); });
         }).detach();
     }
+
+    /// Sem raiz nenhuma: a pasta do seletor do sistema entra no servidor e já vira a da conversa.
+    pub(super) fn add_from_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing || self.locked || self.new_root.busy { return; }
+        (self.choosing, self.choose_error) = (true, None);
+        self.system_folder(window, cx, |this, chosen, _, cx| {
+            this.choosing = false;
+            match chosen {
+                Ok(Some(path)) => this.add_root_path(path, cx),
+                Ok(None) => {}
+                Err(error) => this.choose_error = Some(error),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Por que a última pasta não entrou.
+    pub(super) fn refused(&self) -> Option<String> { self.choose_error.clone() }
 
     /// "Pasta do computador": o seletor do sistema. A pasta é desta máquina; com o backend em outra, o erro vem na criação.
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

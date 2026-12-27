@@ -1,4 +1,4 @@
-//! As telas do assistente (mock `2026-12-18-instalador-amigavel/mock.html`): lateral com as cinco etapas, conteúdo rolável e
+//! As telas do assistente (mock `2026-12-18-instalador-amigavel/mock.html`): lateral com as etapas, conteúdo rolável e
 //! rodapé com o progresso, Voltar e a ação principal. Cores de `theme`, medidas pelos helpers rem do GPUI.
 use super::*;
 use super::codes::{self, Fix};
@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Botão primário em pílula de alto contraste (mock `.ray .btn.pri`: branco no escuro, escuro no claro).
-fn pill_primary(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+pub(super) fn pill_primary(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     Button::new(id).rounded_full().label(label).active(press(cx))
         .font_weight(FontWeight::SEMIBOLD)
         .custom(ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background())
@@ -25,7 +25,7 @@ fn pill_primary(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &A
 }
 
 /// Botão secundário em pílula (mock `.ray .btn`).
-fn pill_outline(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+pub(super) fn pill_outline(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     Button::new(id).rounded_full().label(label).active(press(cx))
         .border_1().border_color(theme::border_strong())
         .custom(ButtonCustomVariant::new(cx).color(theme::hover()).foreground(theme::text())
@@ -39,7 +39,7 @@ fn pill_ghost(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
 }
 
 /// Selo colorido do assistente no estilo do mock (`.bo .ai`, `.agc .ci`, `.chip .ci`): fundo 22% e borda 35% da cor da marca.
-fn provider_badge(id: &str, box_size: f32, icon_size: f32, radius: f32) -> Div {
+pub(super) fn provider_badge(id: &str, box_size: f32, icon_size: f32, radius: f32) -> Div {
     let (color, glyph) = theme::provider(id);
     let seal = div().size(px(box_size)).flex_shrink_0().rounded(px(radius))
         .bg(color.opacity(0.22)).border_1().border_color(color.opacity(0.35))
@@ -160,6 +160,8 @@ fn step_names(step: Screen, access: Access) -> (String, String) {
     match step {
         Screen::Choices(_) => (tr("setup_step_choices"), tr("setup_step_choices_sub")),
         Screen::Install => (tr("setup_step_install"), tr("setup_step_install_sub")),
+        Screen::Account => (tr("setup_step_account"), tr("setup_step_account_sub")),
+        Screen::Folders => (tr("setup_step_folders"), tr("setup_step_folders_sub")),
         Screen::Outside if access == Access::Tailscale => (tr("setup_step_outside"), tr("setup_step_outside_tailscale")),
         Screen::Outside => (tr("setup_step_outside"), tr("setup_step_outside_connect")),
         Screen::Phone if access == Access::Connect => (tr("setup_step_phone"), tr("setup_step_phone_account")),
@@ -174,6 +176,8 @@ fn screen_copy(screen: Screen, access: Access) -> (String, String) {
         Screen::Choices(Question::Access) => (tr("setup_access_title"), tr("setup_access_lead")),
         Screen::Choices(Question::Summary) => (tr("setup_summary_title"), tr("setup_summary_lead")),
         Screen::Install => (tr("setup_install_title"), String::new()),
+        Screen::Account => (tr("setup_account_title"), tr("setup_account_lead")),
+        Screen::Folders => (tr("setup_folders_title"), tr("setup_folders_lead")),
         Screen::Outside if access == Access::Tailscale => (tr("setup_tailscale_title"), tr("setup_tailscale_lead")),
         Screen::Outside => (tr("setup_connect_title"), tr("setup_connect_lead")),
         Screen::Phone => (tr("setup_phone_title"), tr("setup_phone_lead")),
@@ -234,9 +238,21 @@ fn phase_copy(phase: Phase) -> (IconName, String, String, String) {
     }
 }
 
-fn agent_name(id: &'static str) -> &'static str { AGENTS.iter().find(|(a, _)| *a == id).map_or(id, |(_, name)| *name) }
+pub(super) fn agent_name(id: &'static str) -> &'static str { AGENTS.iter().find(|(a, _)| *a == id).map_or(id, |(_, name)| *name) }
 
-fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
+/// Uma linha das etapas "Sua conta" e "Suas pastas": cada uma no próprio cartão, com a borda clara na marcada.
+pub(super) fn step_row(id: SharedString, on: bool) -> Stateful<Div> {
+    div().id(id).flex().items_center().gap(px(14.)).min_h(px(74.)).px(px(16.)).py(px(14.)).rounded(px(13.)).border_1()
+        .border_color(if on { theme::text().opacity(0.8) } else { theme::border() }).bg(theme::boxed())
+}
+
+pub(super) fn step_text(title: String, detail: String) -> Div {
+    div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
+        .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(detail))
+}
+
+pub(super) fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
     div().id(id).role(Role::Status).flex().items_center().gap_2().text_sm().text_color(theme::muted())
         .when(spinner, |el| el.child(chrome::Spinner::new(SharedString::from(format!("{id}-spin")), IconName::LoaderCircle, px(14.), theme::muted())))
         .child(text)
@@ -245,7 +261,7 @@ fn muted_line(id: &'static str, spinner: bool, text: String) -> Stateful<Div> {
 pub(super) const TAILSCALE_DNS: &str = "https://login.tailscale.com/admin/dns";
 
 /// Aviso que pede a pessoa (mock `.warn`): fundo em degrau com borda amarela sutil, ícone, título, linhas e ações em pílula.
-fn callout(id: &'static str, title: String, lines: Vec<String>, actions: Vec<AnyElement>) -> Stateful<Div> {
+pub(super) fn callout(id: &'static str, title: String, lines: Vec<String>, actions: Vec<AnyElement>) -> Stateful<Div> {
     div().id(id).role(Role::Alert).flex().gap_3().px(px(18.)).py(px(16.)).rounded(px(14.))
         .border_1().border_color(theme::warning().opacity(0.35)).bg(theme::boxed())
         .child(div().pt(px(2.)).child(chrome::small_icon(IconName::CircleAlert, 16., theme::warning())))
@@ -746,7 +762,8 @@ impl SetupWizard {
         let stoppable = self.is_running() && self.active_run().is_some();
         let stopping = self.stopping.is_some();
         let label = match flow::primary(self.viewing, self.started && self.failure.is_none()) {
-            Primary::Start => tr("setup_install_now"), Primary::Continue => tr("setup_continue"),
+            Primary::Start => tr("setup_install_now"), Primary::Continue if self.folder.saving => tr("setup_folders_saving"),
+            Primary::Continue => tr("setup_continue"),
             Primary::PhoneConnected => tr("setup_continue"), Primary::OpenHangar => tr("setup_open_hangar"),
         };
         let first = flow::screens(self.access).first() == Some(&self.viewing);
@@ -759,6 +776,9 @@ impl SetupWizard {
             .when(self.viewing == Screen::Outside && self.access == Access::Tailscale, |el| el.child(
                 pill_ghost("setup-tailscale-later", tr("setup_tailscale_later"), cx)
                     .on_click(cx.listener(|w, _, window, cx| w.press_primary(window, cx)))))
+            .when(self.viewing == Screen::Folders || (self.viewing == Screen::Account && !self.account_ready), |el| el.child(
+                pill_ghost("setup-step-later", tr("setup_phone_skip"), cx).disabled(!self.finished || self.folder.saving)
+                    .on_click(cx.listener(|w, _, _, cx| w.skip_step(cx)))))
             .when(self.viewing == Screen::Phone, |el| el.child(pill_ghost("setup-phone-skip", tr("setup_phone_skip"), cx)
                 .disabled(!enabled).on_click(cx.listener(|w, _, _, cx| w.finish_phone(PhoneOutcome::Skipped, cx)))))
             .when(!first, |el| el.child(pill_ghost("setup-back", tr("setup_back"), cx).on_click(cx.listener(|w, _, _, cx| w.back(cx)))))
@@ -810,6 +830,8 @@ impl SetupWizard {
             Screen::Choices(Question::Access) => self.render_access(window, cx),
             Screen::Choices(Question::Summary) => self.render_summary(cx),
             Screen::Install => self.render_install(eyebrow, window, cx),
+            Screen::Account => self.render_account(window, cx),
+            Screen::Folders => self.render_folders(cx),
             Screen::Outside if self.access == Access::Tailscale => self.render_tailscale(window, cx),
             Screen::Outside => self.render_connect(window, cx),
             Screen::Phone => self.render_phone(window, cx),
@@ -1574,13 +1596,18 @@ impl SetupWizard {
     }
 }
 
+/// No Windows a barra do sistema some (`appears_transparent`): faixa de arrasto + botões minimizar/maximizar/fechar.
+pub(super) fn window_bar(id: &'static str, window: &Window) -> Option<Stateful<Div>> {
+    cfg!(target_os = "windows").then(|| div().id(id).h(px(32.)).flex_shrink_0()
+        .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
+        .child(super::super::topbar::window_buttons(window, false)))
+}
+
 impl Render for SetupWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_motion(window, cx);
-        // No Windows a barra do sistema some (`appears_transparent`): faixa de arrasto + botões minimizar/maximizar/fechar.
-        let win_bar = cfg!(target_os = "windows").then(|| div().id("setup-window-bar").h(px(32.)).flex_shrink_0()
-            .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
-            .child(super::super::topbar::window_buttons(window, false)));
+        self.sync_account(cx);
+        let win_bar = window_bar("setup-window-bar", window);
         div().id("setup").track_focus(&self.focus).size_full().overflow_hidden().flex().items_stretch()
             .child(self.render_side(cx))
             .child(div().flex_1().min_w_0().h_full().overflow_hidden().flex().flex_col()

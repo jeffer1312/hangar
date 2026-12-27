@@ -1762,6 +1762,8 @@ pub struct Hangar {
     setup_hidden: Option<Entity<setup::SetupWizard>>,
     /// O cartão da entrada sem conexão salva: procurando ou o que achou neste computador.
     entry: Option<setup::Entry>,
+    /// Por onde a pessoa saiu da primeira tela; o cartão aberto oferece voltar.
+    welcome_door: Option<setup::Door>,
     /// O tour de primeiro uso, as dicas e o que já foi visto (`tour.json`).
     tour: crate::tour::Tour,
     tour_planner: crate::tour::steps::Planner,
@@ -2084,7 +2086,7 @@ impl Hangar {
             electron_offer: saved.is_none() && crate::electron::exists(),
             setup: None,
             setup_hidden: None,
-            entry: probe.then_some(setup::Entry::Probing),
+            entry: probe.then_some(setup::Entry::Probing), welcome_door: None,
             tour: Self::load_tour(),
             tour_planner: Default::default(),
             tour_dirty: true,
@@ -2188,7 +2190,7 @@ impl Hangar {
     fn server_label(&self, cx: &App) -> String {
         let address = self.address.read(cx).value().to_string();
         if let Some(entry) = self.server_entry(&servers::norm(&address))
-            && !entry.label.is_empty() && entry.label != servers::default_label(&address) { return entry.label.clone(); }
+            && !entry.label.is_empty() && (servers::is_this_computer(&address) || entry.label != servers::default_label(&address)) { return entry.label.clone(); }
         let host = address.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
         if host.is_empty() { tr("connection") } else { host.to_owned() }
     }
@@ -2470,7 +2472,7 @@ impl Hangar {
         }
         self.connection_dialog = false;
         // Conectado por qualquer caminho: reabrir o cartão mostra endereço + token, não a entrada da primeira abertura.
-        self.entry = None;
+        (self.entry, self.welcome_door) = (None, None);
         self.root_focus.focus(window, cx);
         self.reset_device(window, cx);
         // Convite só enxerga a própria sessão: custos, contas, busca, configuração e avisos do servidor responderiam 403.
@@ -12768,6 +12770,10 @@ impl Render for Hangar {
             return div().id("hangar-root").relative().size_full().overflow_hidden().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(setup).into_any_element();
         }
+        if self.welcome_shown() {
+            return div().id("hangar-root").track_focus(&self.root_focus).relative().size_full().overflow_hidden().bg(theme::window_fill()).text_color(theme::text())
+                .text_base().font_family(theme::ui_font()).children(self.render_backdrop(window)).child(self.render_welcome(window, cx)).into_any_element();
+        }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
         // vence: pedido de login por baixo dela não teria onde aparecer.
         // Antes da cortina da revisão: convite e pedido de acesso avisam mesmo com ela aberta.
@@ -12995,7 +13001,8 @@ impl Render for Hangar {
         let entry_shown = entry.is_some();
         // Primeiro acesso: a conta do Connect no alto, e o cartão de sempre (endereço e token, o Hangar deste computador)
         // recolhido em "Outras formas de entrar".
-        let sign_in = (self.connection_dialog && self.sign_in_shown()).then(|| self.render_first_sign_in(window, cx));
+        let by_address = self.welcome_door == Some(setup::Door::Address);
+        let sign_in = (self.connection_dialog && self.sign_in_shown() && !by_address).then(|| self.render_first_sign_in(window, cx));
         let sign_in_others = sign_in.as_ref().map(|_| self.render_sign_in_others(cx));
         let classic = sign_in.is_none() || self.sign_in_others_open();
         // Só montado com a conexão aberta: a raiz redesenha a cada batida das animações.
@@ -13012,6 +13019,7 @@ impl Render for Hangar {
                     cx.notify();
                 }
             }))
+            .children(self.render_welcome_back(cx))
             .children(sign_in)
             .children(sign_in_others)
             .when(classic, |el| el.map(|el| match entry {

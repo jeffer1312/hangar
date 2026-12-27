@@ -174,6 +174,8 @@ impl Tutorial {
 
 /// O vídeo num diálogo, com os controles do player. `link`: o botão do rodapé (texto e endereço que ele abre).
 fn open_player(url: impl Into<std::ffi::OsString>, title: String, link: Option<(String, String)>, window: &mut Window, cx: &mut App) {
+    // Sem a libmpv o diálogo só diria que falta instalar algo: o mesmo vídeo toca no navegador.
+    if let Some((_, page)) = link.as_ref().filter(|_| !hangar_video::Library::available()) { return cx.open_url(page); }
     let player = cx.new(|cx| VideoPlayer::tutorial(url, cx));
     let focus = player.read(cx).focus();
     PLAYING.set(Some(player.downgrade()));
