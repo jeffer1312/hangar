@@ -120,7 +120,7 @@ export default function Index() {
             sessions: tablet ? demo ? <ScrollView contentContainerStyle={styles.install}>
               <Text accessibilityRole="header" style={styles.installTitle}>{m.install_title()}</Text>
               <InstallSteps />
-            </ScrollView> : null : <SessionList variant="home" onClose={closeDrawer} onOpenServers={() => setServersOpen(true)} /> }} />
+            </ScrollView> : null : <SessionList onClose={closeDrawer} /> }} />
       </SessionsDrawer>
       <ServerSheet open={serversOpen} onFechar={() => setServersOpen(false)} />
     </Screen>
