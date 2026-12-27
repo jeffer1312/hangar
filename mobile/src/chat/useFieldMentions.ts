@@ -11,12 +11,12 @@ import { useServers } from '../stores/servers';
 import { useSessionMentionCandidates, type FileMentionState } from './SessionMentionSuggest';
 
 type SessionDraftRef = Extract<DraftContextRef, { kind: 'session' }>;
-const BLUR_GRACE_MS = 200;
+const FOCUS_MOVE_MS = 200;
 
 /**
- * Se a pessoa está escrevendo no campo: só então as sugestões cobrem a conversa. A perda do foco fecha com atraso: com mouse,
- * escolher uma linha tira o foco do campo antes do clique. No Android o voltar fecha o teclado e deixa o foco, e reabri-lo
- * não avisa o campo.
+ * Se a pessoa está escrevendo no campo: só então as sugestões cobrem a conversa. Quem fecha é o teclado da tela, ou outro
+ * campo que ficou com ele: com mouse e teclado físico, escolher uma linha tira o foco daqui antes do clique. No Android o
+ * voltar fecha o teclado e deixa o foco, e reabri-lo não avisa o campo.
  */
 export function useWriting(): [writing: boolean, setAtField: (at: boolean) => void] {
   const [writing, setWriting] = useState(false);
@@ -33,7 +33,7 @@ export function useWriting(): [writing: boolean, setAtField: (at: boolean) => vo
     atField.current = at;
     clearTimeout(leaving.current);
     if (at) setWriting(true);
-    else leaving.current = setTimeout(() => setWriting(false), BLUR_GRACE_MS);
+    else leaving.current = setTimeout(() => { if (Keyboard.isVisible()) setWriting(false); }, FOCUS_MOVE_MS);
   }, []);
   return [writing, setAtField];
 }
