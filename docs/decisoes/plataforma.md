@@ -1211,6 +1211,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
 - **Sem chave, a volta do índice por significado não abre projeto nenhum.** A chave é conferida uma vez, antes de montar os
   lotes: montá-los relê as notas com as travas tomadas. [Medição](#volta-do-índice-sem-chave-26122026).
+- **Pedido que o provedor recusa por como foi montado não se repete sem fim.** Na API que escreve o resumo, os hábitos
+  e a revisão do Sonho, três recusas seguidas do próprio pedido (parâmetro, modelo, formato) pausam por 24 h os pedidos
+  iguais (chave, modelo e campos, fora o texto); o plano B segue, e trocar qualquer um deles tenta na hora. O texto que
+  não cabe no modelo, ou que ele recusa sem motivo conhecido depois de já ter respondido a um pedido igual, vai ao plano B e
+  só conta contra o lote quando ele falha, sem pausar. O motivo vai à
+  telemetria em código fechado (`cause`), nunca o texto do erro. Pedido a Claude a partir do 4.7 não leva
+  `temperature` (`hangar_core::llm_request::accepts_temperature`).
+  [Motivo](#resumo-da-memória-recusado-pela-anthropic-27122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
   o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
@@ -2306,6 +2314,26 @@ parecidas só pelo texto. A gravação interrompida de um projeto espera o próx
 nota ilegível, também. Com a chave antiga no cofre, o aviso de mudança que cai numa volta em que o cofre demora mais de 1 s se
 perde, e o projeto em espera depois de falha segue a espera dele. A busca
 por texto não depende do laço.
+
+## Resumo da memória recusado pela Anthropic (27/12/2026)
+
+Na telemetria de 21 a 27/12/2026, `memory_provider_failed` com `http_400` somou 12.198 ocorrências em 6 máquinas, em
+versões até a 17240. O pedido direto mandava `temperature: 0` ao Claude Haiku 5.5, o modelo padrão; a documentação da
+Anthropic manda omitir `temperature`, `top_p` e `top_k` nele, e a do endereço compatível com a OpenAI diz que do Claude
+4.7 em diante valor abaixo de 1 volta com erro 400. O motivo exato das 12.198 não está na telemetria, que só tinha o
+status: a causa vem da documentação, sem chamada real com chave.
+
+A recusa por saldo ou chave já pausava por 30 min; a do próprio pedido voltava a cada conversa, com espera de no máximo
+1 h por conversa, para sempre. Agora ela tem motivo fechado (`parameter_refused`, `model_not_found`, `prompt_too_long`,
+`request_invalid`) e pausa os pedidos iguais. Um `request_invalid` pode ser de uma conversa só: por isso são três
+seguidas, uma resposta zera a conta, e o destino que já respondeu a um pedido igual não pausa por ele. Quem nunca respondeu
+pausa, e o lote fica guardado: a configuração errada não pode descartar conversa. O motivo sai só da mensagem do erro,
+porque há servidor que devolve no corpo o texto enviado. A conta e a pausa moram na memória do servidor: reiniciar tenta
+de novo.
+
+No OpenRouter, a lista pública de modelos não traz `temperature` entre os parâmetros aceitos dos Claude 5; as falhas dele
+na telemetria (17) não eram 400, então o campo sai por precaução. O Claude 5 pensa por padrão e o raciocínio conta no
+`max_tokens`: o teto do resumo foi de 4.096 para 8.000 e o prazo, de 60 para 180 s, os mesmos dos hábitos.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 

@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use hangar_account_catalog::AccountCatalog;
 use hangar_api::chat::ChatKind;
 use hangar_api::session::{SessionRow, same_life};
+use hangar_core::llm_request;
 use hangar_memory::{
     Error,
     layer::{self, Layer},
@@ -212,8 +213,9 @@ struct ApiLimits {
     max_tokens: u32,
 }
 
-const SUMMARY_LIMITS: ApiLimits = ApiLimits { timeout: TIMEOUT, max_tokens: 4096 };
-const HABITS_LIMITS: ApiLimits = ApiLimits { timeout: EFFORT_TIMEOUT, max_tokens: 8_000 };
+// O Claude novo pensa sem que se peça, e o raciocínio gasta o mesmo teto da resposta.
+const SUMMARY_LIMITS: ApiLimits = ApiLimits { timeout: EFFORT_TIMEOUT, max_tokens: 8_000 };
+const HABITS_LIMITS: ApiLimits = SUMMARY_LIMITS;
 const DREAM_LIMITS: ApiLimits = ApiLimits { timeout: DREAM_TIMEOUT, max_tokens: 16_000 };
 
 /// Modelo, esforço e prazo de uma chamada pela CLI de uma conta.
@@ -1136,13 +1138,14 @@ async fn generate(
             .await;
             match api_result {
                 Ok(text) => return Ok(text),
-                Err(Error::Unavailable) if settings.summary_fallback.is_some() => {
+                // O texto que esta API não aceita ainda pode caber no plano B; sem ele, a recusa conta contra o lote.
+                Err(error @ (Error::Unavailable | Error::Invalid)) if settings.summary_fallback.is_some() => {
                     let fb = settings.summary_fallback.as_ref().unwrap();
                     tracing::info!(
                         provider = fb.provider.as_str(),
                         "API de resumo indisponível; usando plano B local pela conta de maior folga"
                     );
-                    return run_best_harness_account(
+                    let result = run_best_harness_account(
                         st,
                         row,
                         authorized,
@@ -1155,6 +1158,10 @@ async fn generate(
                         pending,
                     )
                     .await;
+                    return match result {
+                        Err(Error::Unavailable) => Err(error),
+                        result => result,
+                    };
                 }
                 Err(err) => return Err(err),
             }
@@ -1292,9 +1299,7 @@ async fn generate_via_api(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            let result =
-                st.host.external_prompt(&api_cfg, prompt, input, TIMEOUT).await;
-            Ok(answered("api", &api_cfg.llm_model, result)?)
+            Ok(run_external_api(st, &api_cfg, prompt, input, TIMEOUT).await?)
         }
         _ => Err(Error::Disabled),
     }
@@ -1578,8 +1583,7 @@ pub(crate) async fn run_configured_prompt(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            let result = st.host.external_prompt(&api_cfg, system_prompt, input, DREAM_TIMEOUT).await;
-            answered("api", &api_cfg.llm_model, result)
+            run_external_api(st, &api_cfg, system_prompt, input, DREAM_TIMEOUT).await
         }
         SummaryMode::Harness { provider } => {
             return Some(
@@ -1716,7 +1720,11 @@ async fn choose_harness_model(
 /// Espera após recusa de saldo ou autenticação na API externa de resumo, evitando bater a cada
 /// nova conversa numa conta sem crédito e saturar o log enquanto o plano B local assume.
 const API_REFUSAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-/// Teto do corpo de erro lido só para classificar saldo/autenticação sem guardar texto livre.
+/// Recusas seguidas do próprio pedido antes de pausar o destino.
+const REQUEST_REFUSAL_LIMIT: u8 = 3;
+/// Repetir não conserta um pedido recusado: uma tentativa por dia basta para notar que o provedor mudou.
+const REQUEST_REFUSAL_COOLDOWN: Duration = Duration::from_secs(24 * 60 * 60);
+/// Teto do corpo de erro lido só para classificar a recusa sem guardar texto livre.
 const ERROR_BODY_LIMIT: usize = 8192;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1735,7 +1743,6 @@ impl ApiRefusal {
 }
 
 fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiRefusal> {
-    let text = || String::from_utf8_lossy(body).to_ascii_lowercase();
     match status {
         401 => Some(ApiRefusal::Auth),
         // No OpenRouter, o 403 também bloqueia só a entrada (moderação, guardrail): com `error.message` legível,
@@ -1758,21 +1765,22 @@ fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiR
             }
         }
         403 => Some(ApiRefusal::Auth),
-        402 => Some(ApiRefusal::Billing),
-        400 => {
-            let body_text = text();
-            (body_text.contains("credit balance")
-                || body_text.contains("insufficient credits")
-                || body_text.contains("purchase credits"))
-            .then_some(ApiRefusal::Billing)
-        }
-        _ => None,
+        _ => (llm_request::refusal(status, body) == Some(llm_request::BILLING)).then_some(ApiRefusal::Billing),
     }
 }
 
 #[derive(Default)]
 struct ApiCooldown {
     until: HashMap<(&'static str, String), Duration>,
+    /// Recusas seguidas do pedido por destino; a resposta zera.
+    refused: HashMap<(&'static str, String), Refusals>,
+}
+
+#[derive(Default)]
+struct Refusals {
+    count: u8,
+    /// O destino já respondeu a um pedido igual a este fora o texto.
+    answered: bool,
 }
 
 impl ApiCooldown {
@@ -1786,6 +1794,24 @@ impl ApiCooldown {
         self.until.retain(|_, until| now < *until);
         self.until.insert((provider, key_hash), now + API_REFUSAL_COOLDOWN);
     }
+
+    /// `true` quando a culpa é do texto: sem motivo conhecido, num destino que já respondeu a um pedido igual, senão uma
+    /// conversa só pausaria todas.
+    fn request_refused(&mut self, provider: &'static str, request: &str, reason: &str, now: Duration) -> bool {
+        let refusals = self.refused.entry((provider, request.to_owned())).or_default();
+        if reason == llm_request::REQUEST_INVALID && refusals.answered {
+            return true;
+        }
+        refusals.count = refusals.count.saturating_add(1);
+        if refusals.count >= REQUEST_REFUSAL_LIMIT {
+            self.until.insert((provider, request.to_owned()), now + REQUEST_REFUSAL_COOLDOWN);
+        }
+        false
+    }
+
+    fn accepted(&mut self, provider: &'static str, request: &str) {
+        self.refused.insert((provider, request.to_owned()), Refusals { count: 0, answered: true });
+    }
 }
 
 fn api_cooldown() -> &'static Mutex<ApiCooldown> {
@@ -1797,9 +1823,52 @@ fn api_key_hash(api_key: &str) -> String {
     hangar_core::ids::sha256_hex(api_key.as_bytes())
 }
 
-fn api_is_paused(provider: &'static str, key_hash: &str) -> bool {
-    let guard = api_cooldown().lock().unwrap_or_else(|e| e.into_inner());
-    guard.is_paused(provider, key_hash, uptime())
+/// Para onde um pedido vai. A falta de saldo ou de login vale para a chave; a recusa do pedido, só para os que saem
+/// iguais fora o texto: corrigir o modelo, o esforço ou outro campo tenta na hora, e o Sonho não para o resumo.
+struct Destination {
+    provider: &'static str,
+    key_hash: String,
+    request: String,
+}
+
+impl Destination {
+    fn new(provider: &'static str, api_key: &str, body: &Value) -> Self {
+        let mut shape = body.clone();
+        if let Some(fields) = shape.as_object_mut() {
+            fields.retain(|name, _| name != "messages" && name != "system");
+        }
+        let key_hash = api_key_hash(api_key);
+        let request = format!("{key_hash}:{shape}");
+        Self { provider, key_hash, request }
+    }
+
+    fn cooldown() -> std::sync::MutexGuard<'static, ApiCooldown> {
+        api_cooldown().lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn paused(&self) -> bool {
+        let (guard, now) = (Self::cooldown(), uptime());
+        guard.is_paused(self.provider, &self.key_hash, now) || guard.is_paused(self.provider, &self.request, now)
+    }
+
+    fn accepted(&self) {
+        Self::cooldown().accepted(self.provider, &self.request);
+    }
+
+    /// Classifica a recusa e pausa o que repetir não resolve.
+    fn refused(&self, status: u16, body: &[u8]) -> Option<Failure> {
+        if let Some(refusal) = classify_api_refusal(self.provider, status, body) {
+            api_pause(self.provider, self.key_hash.clone());
+            return Some((CallError::Provider, refusal.as_str()));
+        }
+        llm_request::refusal(status, body).map(|reason| self.request_refused(reason))
+    }
+
+    fn request_refused(&self, reason: &'static str) -> Failure {
+        let content = reason == llm_request::PROMPT_TOO_LONG
+            || Self::cooldown().request_refused(self.provider, &self.request, reason, uptime());
+        (if content { CallError::Refused } else { CallError::Provider }, reason)
+    }
 }
 
 fn api_pause(provider: &'static str, key_hash: String) {
@@ -1826,7 +1895,7 @@ pub(crate) enum CallError {
     Provider,
     /// O teto de tokens cortou a resposta.
     Cut,
-    /// O modelo se recusou a responder a este conteúdo.
+    /// O modelo se recusou a responder a este conteúdo, ou ele não cabe no modelo.
     Refused,
 }
 
@@ -1850,18 +1919,20 @@ const BODY_UNREADABLE: Failure = (CallError::Provider, "body_unreadable");
 const EMPTY_TEXT: Failure = (CallError::Provider, "empty_text");
 
 /// Registra a tentativa que falhou, sem conteúdo nem chave.
-fn record_failure(provider: &str, model: &str, status: Option<u16>, reason: &str) {
+fn record_failure(provider: &str, model: &str, status: Option<u16>, reason: &'static str) {
+    let cause = hangar_core::warn_cause::WarnCause::new(reason);
     tracing::warn!(
         code = "memory_provider_failed",
         provider,
         model,
+        cause = &cause as &dyn std::error::Error,
         status,
         reason,
         "o provedor não devolveu uma resposta que sirva à memória"
     );
 }
 
-fn call_failed(provider: &str, model: &str, error: CallError, reason: &str) -> CallError {
+fn call_failed(provider: &str, model: &str, error: CallError, reason: &'static str) -> CallError {
     record_failure(provider, model, None, reason);
     error
 }
@@ -1888,20 +1959,16 @@ fn unreachable_failure(error: &reqwest::Error) -> Failure {
 }
 
 async fn record_api_error(
-    provider: &'static str,
-    key_hash: String,
+    destination: &Destination,
     model: &str,
     response: reqwest::Response,
 ) -> CallError {
     let status = response.status().as_u16();
     let err_body = read_error_prefix(response).await;
-    let refusal = classify_api_refusal(provider, status, &err_body);
-    if refusal.is_some() {
-        api_pause(provider, key_hash);
-    }
-    let reason = refusal.map_or("http_error", ApiRefusal::as_str);
-    record_failure(provider, model, Some(status), reason);
-    CallError::Provider
+    let (error, reason) =
+        destination.refused(status, &err_body).unwrap_or((CallError::Provider, "http_error"));
+    record_failure(destination.provider, model, Some(status), reason);
+    error
 }
 
 fn anthropic_text(body: &[u8]) -> Result<String, Failure> {
@@ -1942,11 +2009,53 @@ fn openrouter_text(body: &[u8]) -> Result<String, Failure> {
     filled(text.to_owned())
 }
 
-/// Recusa de saldo ou de chave que veio no corpo de um HTTP 200.
-fn refusal_in_body(body: &[u8]) -> Option<ApiRefusal> {
+/// Status da recusa que veio no corpo de um HTTP 200.
+fn status_in_body(body: &[u8]) -> Option<u16> {
     let parsed: Value = serde_json::from_slice(body).ok()?;
-    let status = u16::try_from(parsed["error"]["code"].as_u64()?).ok()?;
-    classify_api_refusal("openrouter", status, body)
+    u16::try_from(parsed["error"]["code"].as_u64()?).ok()
+}
+
+/// Sem `temperature`, `top_p` nem `top_k`: o Claude novo recusa o pedido que os traz.
+fn anthropic_body(model: &str, system_prompt: &str, input: &str, max_tokens: u32) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": input}],
+    })
+}
+
+/// A API do Ditado, com a mesma pausa das outras quando ela recusa o pedido.
+async fn run_external_api(
+    st: &Arc<MemoryState>,
+    config: &WriterConfig,
+    system_prompt: &str,
+    input: &str,
+    timeout: Duration,
+) -> Result<String, CallError> {
+    let model = config.llm_model.as_str();
+    let shape = json!({"url": config.llm_base_url, "model": model, "effort": config.llm_reasoning_effort});
+    // O endereço entra com a chave: o servidor local novo pode usar a mesma do que ficou sem saldo.
+    let destination = Destination::new("api", &format!("{}\n{}", config.llm_base_url, config.llm_api_key), &shape);
+    if destination.paused() {
+        return Err(CallError::Provider);
+    }
+    let result = st.host.external_prompt(config, system_prompt, input, timeout).await;
+    match result {
+        Ok(_) => destination.accepted(),
+        Err(llm_request::BILLING) => api_pause(destination.provider, destination.key_hash),
+        Err(
+            reason @ (llm_request::PROMPT_TOO_LONG
+            | llm_request::MODEL_NOT_FOUND
+            | llm_request::PARAMETER_REFUSED
+            | llm_request::REQUEST_INVALID),
+        ) => {
+            let (error, reason) = destination.request_refused(reason);
+            return Err(call_failed("api", model, error, reason));
+        }
+        Err(_) => {}
+    }
+    answered("api", model, result)
 }
 
 async fn run_anthropic_messages(
@@ -1956,9 +2065,10 @@ async fn run_anthropic_messages(
     input: &str,
     limits: ApiLimits,
 ) -> Result<String, CallError> {
-    let key_hash = api_key_hash(api_key);
-    // A recusa que pausou a chave já foi registrada.
-    if api_is_paused("anthropic", &key_hash) {
+    let body = anthropic_body(model, system_prompt, input, limits.max_tokens);
+    let destination = Destination::new("anthropic", api_key, &body);
+    // A recusa que pausou o destino já foi registrada.
+    if destination.paused() {
         return Err(CallError::Provider);
     }
     let failed = |(error, reason): Failure| call_failed("anthropic", model, error, reason);
@@ -1967,13 +2077,6 @@ async fn run_anthropic_messages(
         .timeout(limits.timeout)
         .build()
         .map_err(|_| failed((CallError::Provider, "client_unavailable")))?;
-    let body = json!({
-        "model": model,
-        "max_tokens": limits.max_tokens,
-        "temperature": 0,
-        "system": system_prompt,
-        "messages": [{"role": "user", "content": input}],
-    });
     let response = client
         .post("https://api.anthropic.com/v1/messages")
         .header("x-api-key", api_key)
@@ -1985,8 +2088,9 @@ async fn run_anthropic_messages(
         .await
         .map_err(|error| failed(unreachable_failure(&error)))?;
     if !response.status().is_success() {
-        return Err(record_api_error("anthropic", key_hash, model, response).await);
+        return Err(record_api_error(&destination, model, response).await);
     }
+    destination.accepted();
     let bytes = response
         .bytes()
         .await
@@ -2069,6 +2173,34 @@ pub(super) async fn run_habits_prompt(
     }
 }
 
+fn openrouter_body(
+    model: &str,
+    system_prompt: &str,
+    input: &str,
+    max_tokens: u32,
+    sort: &str,
+    extra: serde_json::Map<String, Value>,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": input}
+        ],
+    });
+    if llm_request::accepts_temperature(model) {
+        body["temperature"] = json!(0);
+    }
+    if !model.contains(':') {
+        body["provider"] = json!({"sort": sort});
+    }
+    if let Some(fields) = body.as_object_mut() {
+        fields.extend(extra);
+    }
+    body
+}
+
 async fn openrouter_chat(
     api_key: &str,
     model: &str,
@@ -2078,29 +2210,15 @@ async fn openrouter_chat(
     sort: &str,
     extra: serde_json::Map<String, Value>,
 ) -> Reply {
-    let key_hash = api_key_hash(api_key);
-    if api_is_paused("openrouter", &key_hash) {
+    let body = openrouter_body(model, system_prompt, input, limits.max_tokens, sort, extra);
+    let destination = Destination::new("openrouter", api_key, &body);
+    if destination.paused() {
         return Err(CallError::Provider).into();
     }
     let failed = |(error, reason): Failure| call_failed("openrouter", model, error, reason);
     let Ok(client) = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).timeout(limits.timeout).build() else {
         return Err(failed((CallError::Provider, "client_unavailable"))).into();
     };
-    let mut body = json!({
-        "model": model,
-        "max_tokens": limits.max_tokens,
-        "temperature": 0,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": input}
-        ],
-    });
-    if !model.contains(':') {
-        body["provider"] = json!({"sort": sort});
-    }
-    if let Some(fields) = body.as_object_mut() {
-        fields.extend(extra);
-    }
     let response = match client
         .post("https://openrouter.ai/api/v1/chat/completions")
         .bearer_auth(api_key)
@@ -2114,19 +2232,18 @@ async fn openrouter_chat(
         Err(error) => return Err(failed(unreachable_failure(&error))).into(),
     };
     if !response.status().is_success() {
-        return Err(record_api_error("openrouter", key_hash, model, response).await).into();
+        return Err(record_api_error(&destination, model, response).await).into();
     }
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
         Err(error) => return Err(failed(unreachable_failure(&error))).into(),
     };
-    let text = openrouter_text(&bytes).map_err(|failure| {
-        let refusal = refusal_in_body(&bytes);
-        if refusal.is_some() {
-            api_pause("openrouter", key_hash);
-        }
-        failed(refusal.map_or(failure, |refusal| (CallError::Provider, refusal.as_str())))
-    });
+    let text = openrouter_text(&bytes);
+    if matches!(text, Ok(_) | Err(REPLY_CUT | REPLY_REFUSED)) {
+        destination.accepted();
+    }
+    let refusal = status_in_body(&bytes).and_then(|status| destination.refused(status, &bytes));
+    let text = text.map_err(|failure| failed(refusal.unwrap_or(failure)));
     Reply { text, cost_usd: openrouter_cost(&bytes) }
 }
 
@@ -2351,11 +2468,85 @@ mod tests {
         assert_eq!((REPLY_CUT.0, REPLY_REFUSED.0), (CallError::Cut, CallError::Refused));
         assert_eq!((PROVIDER_ERROR.0, EMPTY_TEXT.0), (CallError::Provider, CallError::Provider));
         // Falta de saldo que veio com HTTP 200 pausa a chave como a do status 402.
-        assert_eq!(
-            refusal_in_body(br#"{"error":{"code":402,"message":"Insufficient credits"}}"#),
-            Some(ApiRefusal::Billing)
-        );
-        assert_eq!(refusal_in_body(br#"{"error":{"code":502,"message":"upstream"}}"#), None);
+        assert_eq!(status_in_body(br#"{"error":{"code":402,"message":"Insufficient credits"}}"#), Some(402));
+        assert_eq!(status_in_body(br#"{"choices":[]}"#), None);
+        assert_eq!(Destination::new("openrouter", "corpo-502", &json!({})).refused(502, b"{}"), None);
+    }
+
+    #[test]
+    fn requests_carry_no_sampling_field_the_new_claude_refuses() {
+        let options = model_options(None, Vec::new());
+        let ids = |kind: &str| -> Vec<String> {
+            options[kind].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+        };
+        assert!(ids("dream_api").contains(&DEFAULT_ANTHROPIC_MODEL.to_owned()));
+        for model in ids("dream_api") {
+            let body = anthropic_body(&model, "sistema", "texto", 10);
+            assert_eq!((&body["model"], &body["max_tokens"]), (&json!(model), &json!(10)));
+            for field in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(field).is_none(), "{model}: {field}");
+            }
+        }
+        let openrouter = |model: &str| openrouter_body(model, "sistema", "texto", 10, "price", Default::default());
+        assert!(openrouter(DEFAULT_OPENROUTER_MODEL).get("temperature").is_none());
+        assert_eq!(openrouter("google/gemini-3.8-flash")["temperature"], 0);
+    }
+
+    #[test]
+    fn a_permanent_refusal_pauses_only_the_same_request_and_reports_a_closed_reason() {
+        let deprecated = br#"{"type":"error","error":{"message":"`temperature` is deprecated for this model."}}"#;
+        let to = |key: &str, model: &str, max_tokens: u32| Destination::new("anthropic", key, &anthropic_body(model, "s", "texto", max_tokens));
+        let refused = to("chave-recusa", "novo", 10);
+        for _ in 0..REQUEST_REFUSAL_LIMIT {
+            assert!(!refused.paused());
+            assert_eq!(refused.refused(400, deprecated), Some((CallError::Provider, "parameter_refused")));
+        }
+        assert!(to("chave-recusa", "novo", 10).paused());
+        for other in [to("chave-recusa", "outro", 10), to("outra-chave", "novo", 10), to("chave-recusa", "novo", 20)] {
+            assert!(!other.paused());
+        }
+        // O texto que não cabe é do lote, não do destino.
+        let long = to("chave-longa", "novo", 10);
+        for _ in 0..=REQUEST_REFUSAL_LIMIT {
+            assert_eq!(long.refused(413, b""), Some((CallError::Refused, "prompt_too_long")));
+        }
+        assert!(!long.paused());
+    }
+
+    #[test]
+    fn one_conversation_refused_without_a_known_reason_does_not_pause_the_others() {
+        let destination = Destination::new("anthropic", "chave-conversa", &json!({"model": "m"}));
+        destination.accepted();
+        for _ in 0..=REQUEST_REFUSAL_LIMIT {
+            assert_eq!(destination.refused(400, b"{}"), Some((CallError::Refused, "request_invalid")));
+        }
+        assert!(!destination.paused());
+        // Quem nunca respondeu não prova que o problema é o texto: o lote fica guardado e o destino pausa.
+        let unproven = Destination::new("anthropic", "chave-conversa", &json!({"model": "outro"}));
+        for _ in 0..REQUEST_REFUSAL_LIMIT {
+            assert_eq!(unproven.refused(400, b"{}"), Some((CallError::Provider, "request_invalid")));
+        }
+        assert!(unproven.paused());
+    }
+
+    #[test]
+    fn a_refused_request_is_probed_once_per_window_and_an_accepted_one_clears_the_count() {
+        let mut cooldown = ApiCooldown::default();
+        let refuse = |cooldown: &mut ApiCooldown, now| cooldown.request_refused("anthropic", "k:m", "parameter_refused", now);
+        let t = Duration::ZERO;
+        refuse(&mut cooldown, t);
+        refuse(&mut cooldown, t);
+        cooldown.accepted("anthropic", "k:m");
+        refuse(&mut cooldown, t);
+        refuse(&mut cooldown, t);
+        assert!(!cooldown.is_paused("anthropic", "k:m", t));
+        refuse(&mut cooldown, t);
+        assert!(cooldown.is_paused("anthropic", "k:m", t + REQUEST_REFUSAL_COOLDOWN - Duration::from_secs(1)));
+        let next = t + REQUEST_REFUSAL_COOLDOWN;
+        assert!(!cooldown.is_paused("anthropic", "k:m", next));
+        // Continua recusado: uma tentativa só e pausa de novo.
+        refuse(&mut cooldown, next);
+        assert!(cooldown.is_paused("anthropic", "k:m", next));
     }
 
     #[test]
@@ -2701,6 +2892,10 @@ mod tests {
         let mut truncated = low_credit.to_vec();
         truncated.extend_from_slice(&[0xC3]);
         assert_eq!(classify_api_refusal("anthropic", 400, &truncated), Some(ApiRefusal::Billing));
+        assert_eq!(
+            classify_api_refusal("anthropic", 400, br#"{"error":{"message":"You have reached your specified API usage limits."}}"#),
+            Some(ApiRefusal::Billing)
+        );
         assert_eq!(classify_api_refusal("openrouter", 402, b"{}"), Some(ApiRefusal::Billing));
         assert_eq!(classify_api_refusal("anthropic", 401, b"{}"), Some(ApiRefusal::Auth));
         assert_eq!(classify_api_refusal("anthropic", 403, b"{}"), Some(ApiRefusal::Auth));

@@ -409,7 +409,8 @@ nomes de servidores, projetos, cartões ou conteúdo das notas.
 `not_found`, `already_exists`, `timed_out`, `io_error`…), a trava do `.claude.json` ocupada (`lock_busy`) ou largada por um
 processo que morreu (`lock_abandoned`), causas fechadas de domínio (`empty_file`, `json_invalid`, `mcp_servers_invalid`,
 `env_invalid`, `file_changed`, `file_displaced`, `not_migrated`, `config_unreadable`, `accounts_unavailable`,
-`target_unavailable`, recusas `queue_*` da fila do runtime e classes de divergência do psmux) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
+`target_unavailable`, a recusa da API que escreve a memória: `billing`, `auth`, `parameter_refused`, `model_not_found`,
+`prompt_too_long` e `request_invalid`, recusas `queue_*` da fila do runtime e classes de divergência do psmux) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
 `http_5xx`). O `state_feed_binding_unavailable` (o estado de uma sessão aberta não provou a conversa) diz qual conferência
 recusou: sem entrada da sessão no registro (`no_runtime_entry`), a recusa da entrada (`unbound_duplicate_name`,
 `unbound_terminal_stale`, `unbound_conversation_empty`, `unbound_live_error`, `unbound_binding_key`,
