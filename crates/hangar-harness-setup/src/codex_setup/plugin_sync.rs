@@ -1,5 +1,5 @@
 //! Reconciliação de plugins: a fonte é relida antes de confirmar a seleção.
-use super::phase::{Error,State};
+use super::{native_cli::Installed,phase::{Error,State}};
 use serde_json::Value;
 use std::{future::Future,path::Path};
 
@@ -10,7 +10,7 @@ pub struct Paths<'a> {
 }
 
 pub trait Actions {
-    fn installed(&mut self,marketplaces:&[String])->impl Future<Output=Result<Vec<Value>,Error>>+Send;
+    fn installed(&mut self,marketplaces:&[String])->impl Future<Output=Result<Installed,Error>>+Send;
     fn detect(&mut self)->impl Future<Output=Result<Vec<Value>,Error>>+Send;
     fn import(&mut self,items:Vec<Value>)->impl Future<Output=Result<Value,Error>>+Send;
     fn upgrade(&mut self,market:&str)->impl Future<Output=Result<Value,Error>>+Send;

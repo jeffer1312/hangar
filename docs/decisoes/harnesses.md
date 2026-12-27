@@ -944,7 +944,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **A sincronização lista os plugins do Codex por catálogo (`plugin list --marketplace=<nome> --json`), nunca a lista
   inteira.** A inteira baixa antes o catálogo remoto, que a sincronização não usa, e um catálogo quebrado derruba a
   resposta de todos. Entram só os catálogos do `config.toml` com a origem de um plugin desejado; o que o CLI recusa fica de
-  fora e os outros seguem, e todos recusados é falha. A preparação da conta adicional precisa dos plugins remotos: usa a
+  fora e os outros seguem, com o nome que o registro guarda para os plugins dele, e todos recusados é falha. A preparação da conta adicional precisa dos plugins remotos: usa a
   lista inteira, com prazo maior. Ver [medição](#lista-de-plugins-do-codex-por-catálogo-27122026).
 - **A conta Codex padrão vence na origem do catálogo da adicional**: `marketplace remove` e `add`
   nativos, com `config.toml` e catálogo copiados antes e devolvidos se o `add` falhar. Não troca quando

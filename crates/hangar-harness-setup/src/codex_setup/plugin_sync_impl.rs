@@ -93,6 +93,19 @@ fn inventory(items: Vec<Value>) -> Result<Value, Error> {
     }
     Ok(Value::Object(out))
 }
+/// Os instalados destes catálogos. O catálogo recusado não responde, e o registro ainda diz com que nome o plugin
+/// está nele: sem isso o já instalado passaria por ausente, com o nome do Claude.
+async fn listed(a: &mut impl Actions, marketplaces: &[String], previous: &Value) -> Result<Value, Error> {
+    let found = a.installed(marketplaces).await?;
+    let mut out = inventory(found.plugins)?;
+    for id in object(previous)?.values().filter_map(|v| v.get("id_codex").and_then(Value::as_str)) {
+        let refused = id.rsplit_once('@').is_some_and(|(_, market)| found.refused.iter().any(|name| name == market));
+        if refused {
+            out[id] = json!({"pluginId":id});
+        }
+    }
+    Ok(out)
+}
 fn origin(id: &str, known: &Value, paths: &Paths<'_>) -> Result<selection::Origin, Error> {
     let market = id.rsplit_once('@').expect("Identidade validada").1;
     selection::origin(known.get(market).unwrap_or(&json!({})), true, paths.home)
@@ -198,8 +211,7 @@ async fn reconcile(
         .cloned()
         .collect::<BTreeSet<_>>();
     stage(state, a.now(), "etapa_lendo_plugins", json!({}));
-    let mut installed =
-        inventory(a.installed(&relevant(&candidates, &known, &market, paths)?).await?)?;
+    let mut installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &previous).await?;
     let mut present = BTreeSet::new();
     for id in &candidates {
         match selection::identity(
@@ -289,8 +301,7 @@ async fn reconcile(
             }
         }
         market = markets(paths)?;
-        installed =
-            inventory(a.installed(&relevant(&candidates, &known, &market, paths)?).await?)?;
+        installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &previous).await?;
     }
     let mut identities = BTreeMap::new();
     for id in &candidates {
@@ -363,8 +374,7 @@ async fn reconcile(
         if failed.is_empty() {
             reg["marketplaces_em"] = json!(now);
         }
-        installed =
-            inventory(a.installed(&relevant(&candidates, &known, &markets(paths)?, paths)?).await?)?;
+        installed = listed(a, &targets.iter().cloned().collect::<Vec<_>>(), &previous).await?;
     } else {
         for name in old_failed {
             report(
