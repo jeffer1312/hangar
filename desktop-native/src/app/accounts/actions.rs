@@ -156,6 +156,13 @@ fn login_turn(api: &Api, label: &str) -> Arc<tokio::sync::Mutex<()>> {
         .entry(format!("{}\n{label}", api.identity())).or_default().clone()
 }
 
+/// Tentativa do Codex ou do Antigravity que nenhum painel espera mais: sem fechá-la, o servidor segura a conta até ela vencer.
+pub(super) async fn close_attempt(api: &Api, route: &str, id: &str, attempt: &str) {
+    if let Err(error) = api.server_delete(&[route, id, "login"], &[("attempt_id", attempt)], 15).await {
+        eprintln!("login sem tela em {route} não foi fechado no servidor: {}", error.detail);
+    }
+}
+
 /// Fecha a tentativa sem tela. É o único resultado que não aparece (não há tela onde mostrá-lo): a falha vai
 /// para o log do app.
 async fn cancel_unseen(api: &Api, label: &str) {
@@ -586,7 +593,8 @@ impl Hangar {
     /// aqui, na vez da conta. Começando ou com o código em voo, a própria tarefa fecha pela resposta. A redefinição pedida
     /// fica com a chave dela: voltar e repetir tem de ser a mesma tentativa.
     pub(in crate::app) fn leave_accounts(&mut self) {
-        (self.accounts.form, self.accounts.cookie, self.accounts.codex) = (None, None, None);
+        (self.accounts.form, self.accounts.cookie) = (None, None);
+        self.codex_left();
         self.agy_left();
         self.accounts.reset = None;
         let Some(s) = self.accounts.sign_in.take() else { return };

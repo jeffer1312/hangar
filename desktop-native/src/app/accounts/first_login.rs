@@ -26,8 +26,11 @@ fn of_list(provider: &str, list: &[Credential]) -> FirstLogin {
         return FirstLogin::Connected { plan: c.login.as_ref().and_then(|l| l.plan.clone()).filter(|p| !p.is_empty()) };
     }
     match own().find(|c| logged(c).is_none()) {
-        Some(c) if !own().any(|c| logged(c) == Some(false)) =>
-            FirstLogin::Failed(login_unchecked(c.login.as_ref()).unwrap_or_else(|| tr("setup_account_unchecked"))),
+        Some(c) if !own().any(|c| logged(c) == Some(false)) => {
+            let absent = c.login.as_ref().and_then(|l| l.reason.as_deref()) == Some("cli-ausente");
+            FirstLogin::Failed(if absent { tr("accounts_codex_cli_missing") }
+                else { login_unchecked(c.login.as_ref()).unwrap_or_else(|| tr("setup_account_unchecked")) })
+        }
         _ => FirstLogin::SignedOut,
     }
 }
@@ -74,11 +77,17 @@ impl Hangar {
         if provider == "antigravity" {
             if self.accounts.agy.loading { return FirstLogin::Reading; }
             if let Some(error) = self.accounts.agy.failed() { return FirstLogin::Failed(error); }
+            if self.accounts.agy.ok().is_some_and(|l| !l.installed) { return FirstLogin::Failed(tr("accounts_agy_missing")); }
         }
         // Só o Antigravity depende da outra lista: a junção copia todas as contas.
         if provider != "antigravity" { return of_list(provider, list); }
         let agy = self.accounts.agy.ok().map(|l| l.accounts.as_slice()).unwrap_or_default();
         of_list(provider, &antigravity::merge(list, agy))
+    }
+
+    /// Nenhuma conta do provedor entrou; com um login da segunda conta andando, a primeira continua valendo.
+    pub(in crate::app) fn first_login_missing(&self, provider: &str) -> bool {
+        self.accounts.list.ok().is_some_and(|list| of_list(provider, list) == FirstLogin::SignedOut)
     }
 
     /// Há uma tentativa andando; a que falhou deixa o painel aberto, mas não espera mais ninguém.
@@ -97,7 +106,7 @@ impl Hangar {
         accounts.sign_in.is_some() || accounts.codex.is_some() || accounts.antigravity.is_some() || accounts.terms.is_some()
     }
 
-    /// "Fazer depois": a tentativa aberta fecha no servidor, para não ficar como se ainda esperasse a pessoa.
+    /// Sair da etapa: a tentativa aberta fecha no servidor, para não ficar como se ainda esperasse a pessoa.
     pub(in crate::app) fn first_login_leave(&mut self, cx: &mut Context<Self>) {
         if self.first_login_open() { self.leave_accounts(); cx.notify(); }
     }
@@ -149,6 +158,8 @@ mod tests {
         assert_eq!(of_list("antigravity", &rows), FirstLogin::SignedOut);
         // Leitura que não terminou bem não prova nem que entrou nem que saiu.
         assert!(matches!(of_list("codex", &rows), FirstLogin::Failed(_)));
+        let absent = list(json!([{"id": "codex:/h/.codex", "tipo": "codex", "nome": "Codex", "login": {"estado": "indisponivel", "loggedIn": null, "motivo": "cli-ausente"}}]));
+        assert_eq!(of_list("codex", &absent), FirstLogin::Failed(super::tr("accounts_codex_cli_missing")));
         assert_eq!(default_of("claude", &rows).map(|c| c.id.as_str()), Some("claude:/h/.claude"));
         assert!(default_of("antigravity", &rows).is_none());
     }

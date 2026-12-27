@@ -2,6 +2,7 @@
 //! entrar, com o link do Google e o código colado. O Hangar nunca lê o login do agy: quem diz "logado" é o servidor, pelo
 //! próprio agy, e os Termos do Google quem aceita é a pessoa, no terminal.
 use super::*;
+use tokio::sync::oneshot;
 
 /// Uma conta como `GET /api/antigravity-contas` manda.
 #[derive(Clone, Debug, Deserialize)]
@@ -82,8 +83,9 @@ impl AgyFlow {
 
 pub(in crate::app) enum AgyReply {
     List(u64, Result<Value, Failure>),
-    /// Tentativa começada ou lida; `true` = acabou de começar, a leitura periódica começa daqui.
-    Attempt(u64, Result<Value, Failure>, bool),
+    /// Tentativa começada ou lida. Com o canal, acabou de começar: a leitura periódica começa daqui, e sem o painel para
+    /// respondê-lo a tentativa é fechada.
+    Attempt(u64, Result<Value, Failure>, Option<oneshot::Sender<bool>>),
     /// A resposta do código, pela tentativa a que ele foi.
     Code(String, Result<Value, Failure>),
     Cancelled(u64, Result<Value, Failure>),
@@ -252,7 +254,11 @@ impl Hangar {
             (true, false, false, None, None, false, None, None, false);
         (flow.account, flow.absent) = (Some(id.clone()), false);
         flow.task = Some(self.runtime.spawn(async move {
-            done(AgyReply::Attempt(turn, api.server_post(&["antigravity-contas", &id, "login"], 30).await, true)).await
+            let result = api.server_post(&["antigravity-contas", &id, "login"], 30).await;
+            let attempt = result.as_ref().ok().and_then(|v| v.get("attempt_id")).and_then(Value::as_str).map(str::to_owned);
+            let (owner, owned) = oneshot::channel();
+            done(AgyReply::Attempt(turn, result, Some(owner))).await;
+            if let Some(attempt) = attempt && !owned.await.unwrap_or(false) { super::actions::close_attempt(&api, "antigravity-contas", &id, &attempt).await; }
         }));
         cx.notify();
     }
@@ -268,7 +274,7 @@ impl Hangar {
             loop {
                 let result = api.server_read(&["antigravity-contas", &id, "login"], &[("attempt_id", &attempt)], 10).await;
                 let going = matches!(&result, Ok(value) if matches!(value.get("estado").and_then(Value::as_str), Some("iniciando" | "aguardando_codigo")));
-                done(AgyReply::Attempt(turn, result, false)).await;
+                done(AgyReply::Attempt(turn, result, None)).await;
                 if !going { break; }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -329,13 +335,11 @@ impl Hangar {
     pub(super) fn agy_left(&mut self) {
         self.accounts.terms_after_login = false;
         self.agy_terms_close();
-        let Some(flow) = self.accounts.antigravity.take() else { return };
+        let Some(mut flow) = self.accounts.antigravity.take() else { return };
+        // O pedido em voo segue sem o painel e fecha a tentativa quando a resposta chegar.
+        if flow.busy { flow.task = None; return; }
         let (Some((id, attempt)), Some(api)) = (flow.open_attempt(), self.api.clone()) else { return };
-        self.runtime.spawn(async move {
-            if let Err(error) = api.server_delete(&["antigravity-contas", &id, "login"], &[("attempt_id", &attempt)], 15).await {
-                eprintln!("login do Antigravity sem tela não foi fechado no servidor: {}", error.detail);
-            }
-        });
+        self.runtime.spawn(async move { super::actions::close_attempt(&api, "antigravity-contas", &id, &attempt).await; });
     }
 
     pub(super) fn receive_agy(&mut self, reply: AgyReply, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,8 +365,10 @@ impl Hangar {
                     self.open_agy_terms(cx);
                 }
             }
-            AgyReply::Attempt(turn, result, started) => {
+            AgyReply::Attempt(turn, result, owner) => {
                 let Some(flow) = self.agy_flow(turn) else { return };
+                let started = owner.is_some();
+                if let Some(owner) = owner { let _ = owner.send(true); }
                 flow.busy = false;
                 let attempt = match result.map(serde_json::from_value::<Attempt>) {
                     Ok(Ok(attempt)) => attempt,

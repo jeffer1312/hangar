@@ -2,6 +2,7 @@
 //! importar do Claude ou herdar da padrão depois do login, abrir a sessão onde o próprio Codex pede a aprovação dos
 //! hooks, e gastar uma redefinição guardada da cota. Cada resposta traz o número da vez: a de outra vez não mexe nesta.
 use super::*;
+use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::app) enum Import { Claude, Inherit }
@@ -87,8 +88,9 @@ pub(in crate::app) enum CodexReply {
     /// Lista das contas Codex, para entrar na padrão quando ela está sem login.
     Default(u64, Result<Value, Failure>),
     Created(u64, String),
-    /// Tentativa lida, começada ou cancelada; `true` = acabou de começar, a leitura periódica começa daqui.
-    Attempt(u64, Result<Value, Failure>, bool),
+    /// Tentativa lida, começada ou cancelada. Com o canal, acabou de começar: a leitura periódica começa daqui, e sem o painel
+    /// para respondê-lo a tentativa é fechada.
+    Attempt(u64, Result<Value, Failure>, Option<oneshot::Sender<bool>>),
     After(u64, Option<Import>),
     Stage(u64, String),
     Imported(u64, Result<Imported, String>),
@@ -245,7 +247,7 @@ impl Hangar {
             loop {
                 let result = api.server_read(&["codex-contas", &id, "login"], &[], 8).await;
                 let waiting = matches!(&result, Ok(value) if value.get("status").and_then(Value::as_str) == Some("waiting"));
-                done(CodexReply::Attempt(turn, result, false)).await;
+                done(CodexReply::Attempt(turn, result, None)).await;
                 if !waiting { break; }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -270,12 +272,25 @@ impl Hangar {
                         done(CodexReply::Created(turn, id.clone())).await;
                         id
                     }
-                    Err(error) => return done(CodexReply::Attempt(turn, Err(error), false)).await,
+                    Err(error) => return done(CodexReply::Attempt(turn, Err(error), None)).await,
                 },
             };
-            done(CodexReply::Attempt(turn, api.server_post(&["codex-contas", &id, "login"], 30).await, true)).await
+            let result = api.server_post(&["codex-contas", &id, "login"], 30).await;
+            let attempt = result.as_ref().ok().and_then(|v| v.get("attempt_id")).and_then(Value::as_str).map(str::to_owned);
+            let (owner, owned) = oneshot::channel();
+            done(CodexReply::Attempt(turn, result, Some(owner))).await;
+            if let Some(attempt) = attempt && !owned.await.unwrap_or(false) { actions::close_attempt(&api, "codex-contas", &id, &attempt).await; }
         }));
         cx.notify();
+    }
+
+    /// Sair com o login aberto. O pedido em voo segue sem o painel e fecha a tentativa quando a resposta chegar.
+    pub(super) fn codex_left(&mut self) {
+        let Some(mut flow) = self.accounts.codex.take() else { return };
+        if flow.busy { flow.task = None; return; }
+        let attempt = flow.attempt.as_ref().filter(|a| a.status == "waiting").map(|a| a.attempt_id.clone());
+        let (Some(id), Some(attempt), Some(api)) = (flow.account.clone(), attempt, self.api.clone()) else { return };
+        self.runtime.spawn(async move { actions::close_attempt(&api, "codex-contas", &id, &attempt).await; });
     }
 
     fn codex_cancel(&mut self, cx: &mut Context<Self>) {
@@ -286,7 +301,7 @@ impl Hangar {
         let Some(flow) = self.accounts.codex.as_mut() else { return };
         (flow.busy, flow.error) = (true, None);
         flow.task = Some(self.runtime.spawn(async move {
-            done(CodexReply::Attempt(turn, api.server_delete(&["codex-contas", &id, "login"], &[("attempt_id", &attempt)], 15).await, false)).await
+            done(CodexReply::Attempt(turn, api.server_delete(&["codex-contas", &id, "login"], &[("attempt_id", &attempt)], 15).await, None)).await
         }));
         cx.notify();
     }
@@ -430,8 +445,10 @@ impl Hangar {
                 }
             }
             CodexReply::Created(turn, id) => if let Some(flow) = self.codex_flow(turn) { flow.account = Some(id); },
-            CodexReply::Attempt(turn, result, started) => {
+            CodexReply::Attempt(turn, result, owner) => {
                 let Some(flow) = self.codex_flow(turn) else { return };
+                let started = owner.is_some();
+                if let Some(owner) = owner { let _ = owner.send(true); }
                 flow.busy = false;
                 let attempt = match result.map(|v| (!v.is_null()).then(|| serde_json::from_value::<Attempt>(v))) {
                     Ok(None) => None,

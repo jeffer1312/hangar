@@ -3808,7 +3808,7 @@ impl Hangar {
     fn first_steps(&self, view: &NewSession, cx: &App) -> FirstSteps {
         // As contas lidas são as do servidor ligado; noutra máquina, ou com um motor no lugar da conta, não valem.
         let account = self.on_active_server(view) && view.engine.is_empty() && matches!(view.provider, "claude" | "codex")
-            && matches!(self.first_login(view.provider), super::accounts::FirstLogin::SignedOut | super::accounts::FirstLogin::Waiting);
+            && self.first_login_missing(view.provider);
         FirstSteps { account, folder: view.picker.read(cx).roots_empty() && !view.no_project() }
     }
 

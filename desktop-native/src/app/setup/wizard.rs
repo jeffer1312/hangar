@@ -2233,7 +2233,7 @@ impl SetupWizard {
             // Segue sozinha depois de gravar.
             Primary::Continue if self.viewing == Screen::Folders => self.save_folders(cx),
             Primary::Continue => {
-                if self.viewing == Screen::Account { self.account = Some(StepOutcome::Done); }
+                if self.viewing == Screen::Account { self.close_account(StepOutcome::Done, cx); }
                 // Depois de começar, as perguntas só mostram as escolhas: Continuar volta ao andamento.
                 let target = match self.viewing {
                     Screen::Choices(_) if self.started && self.failure.is_none() => self.frontier_now(),
@@ -2252,13 +2252,15 @@ impl SetupWizard {
         if self.runs.end().is_some() { self.send_before_leaving(cx); self.retry(window, cx); } else { self.https_ack = true; cx.notify(); }
     }
 
+    fn close_account(&mut self, outcome: StepOutcome, cx: &mut Context<Self>) {
+        self.account = Some(outcome);
+        let _ = self.hangar.update(cx, |hangar, cx| hangar.first_login_leave(cx));
+    }
+
     /// "Fazer depois" em Sua conta e Suas pastas.
     pub(super) fn skip_step(&mut self, cx: &mut Context<Self>) {
         match self.viewing {
-            Screen::Account => {
-                self.account = Some(StepOutcome::Skipped);
-                let _ = self.hangar.update(cx, |hangar, cx| hangar.first_login_leave(cx));
-            }
+            Screen::Account => self.close_account(StepOutcome::Skipped, cx),
             Screen::Folders => self.folders = Some(StepOutcome::Skipped),
             _ => return,
         }
