@@ -2,7 +2,7 @@
 use super::{files, instructions, instructions_toml, phase::Error};
 use crate::config_sync::runtime_values::ValueGuard;
 use hangar_accounts_service::accounts::environment::AccountEnvironment;
-use hangar_core::orq_codec::codec;
+use hangar_core::{orq_codec::codec, path_markers::HEAVY_DIRS};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -76,7 +76,7 @@ fn records(path: &Path, windows: bool) -> Result<Vec<PathBuf>, Error> {
 fn resolved(path: &Path) -> Result<PathBuf, Error> {
     super::plugins::resolved(path).map_err(|e| error("OSError", e))
 }
-fn walk(root: PathBuf, paths: &mut BTreeSet<PathBuf>) -> Result<(), Error> {
+fn walk(root: PathBuf, skipped: &[&str], paths: &mut BTreeSet<PathBuf>) -> Result<(), Error> {
     paths.insert(root.clone());
     let mut pending = vec![root];
     while let Some(directory) = pending.pop() {
@@ -93,7 +93,7 @@ fn walk(root: PathBuf, paths: &mut BTreeSet<PathBuf>) -> Result<(), Error> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let is_dir = path.is_dir();
-            if is_dir && ["__pycache__", ".git", ".hangar-uploads"].contains(&name.as_ref()) {
+            if is_dir && (name == ".hangar-uploads" || skipped.contains(&name.as_ref())) {
                 continue;
             }
             if !name.ends_with(".pyc") {
@@ -369,8 +369,11 @@ pub fn compute(
             _ => unreachable!(),
         }
     }
+    // Dependência instalada pode ter gigabytes e muda sozinha; quem a define é a lista do pacote, que entra. Os
+    // comandos e agentes são copiados inteiros, então ali uma pasta com esse nome conta.
+    let skipped: &[&str] = if phase == "skills" { &HEAVY_DIRS } else { &["__pycache__", ".git"] };
     for root in trees {
-        walk(root, &mut paths)?;
+        walk(root, skipped, &mut paths)?;
     }
     if !sources {
         let selected: Vec<&str> = match phase {

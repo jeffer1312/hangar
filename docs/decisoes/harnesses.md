@@ -792,6 +792,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Onde existe `AGENTS.md` de verdade, ele deixa de ser lido.
 - **A ponte de skills é a ÚNICA dona das pastas de ponte**, é stdlib-only, e só mexe em symlink
   cujo alvo está numa fonte conhecida. Config alheia é conferida, nunca editada.
+- **A sincronização de skills do Codex nunca carrega uma skill inteira na memória nem lê disco na thread do runtime.** A
+  comparação entre `~/.claude/skills` e `~/.agents/skills` para no mais barato: mesma pasta depois dos links, nomes,
+  tamanhos e só então o conteúdo, em pedaços, até a primeira diferença. `node_modules`, `.git` e as outras `HEAVY_DIRS`
+  ficam fora da comparação e da assinatura da fase; a cópia leva `node_modules`, sem `node_modules/.cache`.
+  [Motivo](#skill-gigante-travava-o-servidor-27122026).
 - **A versão das skills de um plugin é a registrada em `installed_plugins.json`.** Kimi,
   Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
   nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
@@ -4817,6 +4822,25 @@ catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. Uma conta adicional tin
 se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172: `plugin marketplace
 remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
 origem nova some do `plugin list`. A troca de versão do Codex continua na abertura, por escolha do dono.
+
+## Skill gigante travava o servidor (27/12/2026)
+
+Em 26/12/2026 o systemd encerrou um servidor de Linux que parou de avisar. O despejo de memória mostrou a única thread
+do Tokio ocupada em `codex_setup/skills.rs`, comparando duas pastas da mesma skill com o conteúdo das duas em
+`BTreeMap<String, Vec<u8>>`. A skill tinha 10 GB, 9,6 deles em `node_modules/.cache/webpack`, e as duas pastas eram
+atalhos para a mesma: ~20 GB lidos numa máquina de 24 GB para comparar uma pasta com ela mesma. A assinatura da fase
+também lia e resumia esses 10 GB a cada rodada, na mesma thread.
+
+- **Comparação sem `node_modules`**: a dependência instalada vem da lista do pacote, que está entre os arquivos comparados;
+  duas instalações da mesma skill diferem nela sem a skill ser outra.
+- **Cópia com `node_modules`**: só acontece onde o sistema nega o atalho (Windows), e o script da skill copiada roda dali,
+  então precisa das dependências. O `.cache` de dentro se refaz sozinho e fica de fora; o que uma versão anterior já
+  copiou é apagado sem leitura nem backup, que em hexadecimal ocuparia o dobro.
+- **Assinatura sem `node_modules`, só na fase de skills**: mudança só ali não refaz a sincronização. Na cópia, a
+  dependência nova chega junto com a próxima mudança de um arquivo da skill. Comandos e agentes são copiados inteiros, e
+  neles a pasta conta.
+- **`block_in_place`, e não `spawn_blocking`**: a trava da conta é do futuro da rodada; cancelada no meio, a tarefa solta
+  seguiria gravando depois de a trava ser devolvida.
 
 ## Herança Codex: catálogo sem origem no Windows (02/12/2026)
 
