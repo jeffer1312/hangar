@@ -7,6 +7,7 @@ use crate::{api::main_machine as rules, motion::{MAIN_MACHINE_RISE as RISE, MAIN
 use rules::{Choice, Gate, GateMachine, MachineFailure, MachineRole, MachineState, Progress, Reads, Status};
 use stage::{Clock, Flow, Machine, Scene, Turn};
 
+mod decide;
 mod differences;
 pub(crate) mod news;
 #[cfg(any(test, debug_assertions))]
@@ -30,6 +31,9 @@ pub(super) struct MainMachine {
     conflicts: Vec<rules::Conflict>,
     failures: Vec<rules::EntryFailure>,
     panel: differences::Panel,
+    /// A tela de decidir. Fica guardada fechada: as escolhas marcadas e o que está andando moram nela.
+    decider: Option<Entity<decide::Decider>>,
+    abouts: decide::Abouts,
     chooser: Option<WeakEntity<Chooser>>,
     /// A escolha está sendo gravada: uma leitura do meio do caminho mostraria a de antes.
     saving: bool,
@@ -59,10 +63,15 @@ impl MainMachine {
         let (differences, conflicts, failures) = if progress.is_some() {
             (rules::differences(servers, &self.reads), rules::conflicts(servers, &self.reads), rules::failures(servers, &self.reads))
         } else { Default::default() };
-        let moved = self.panel.follow(servers, &self.reads, &differences);
-        let changed = moved || self.progress != progress || self.differences != differences || self.conflicts != conflicts || self.failures != failures;
+        let changed = self.progress != progress || self.differences != differences || self.conflicts != conflicts || self.failures != failures;
         (self.progress, self.differences, self.conflicts, self.failures) = (progress, differences, conflicts, failures);
         changed
+    }
+
+    /// Um pedido saiu: nenhuma leitura até ele voltar, porque a começada antes não saberia dele.
+    fn wait_for_reply(&mut self) {
+        self.panel.asked();
+        self.poll = None;
     }
 
     /// Entrou, saiu ou mudou de caminho alguma máquina da pessoa desde a última chamada.
@@ -186,6 +195,7 @@ impl Hangar {
     fn refresh_main_machine(&mut self, cx: &mut Context<Self>) {
         let before = self.main_machine.remembered.clone();
         if self.main_machine.derive(&self.servers) { cx.notify(); }
+        self.inform_decider(cx);
         let Some(choice) = self.main_machine.remembered.clone().filter(|_| self.main_machine.loaded && self.main_machine.remembered != before) else { return };
         static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
         let ticket = save_ticket();
@@ -198,6 +208,8 @@ impl Hangar {
     fn open_chooser(&self) -> Option<Entity<Chooser>> { self.main_machine.chooser.as_ref().and_then(WeakEntity::upgrade) }
 
     fn show_main_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // As outras perguntas esperam a pessoa decidir; ao fechar, ela chama de novo.
+        if self.deciding(cx) { return; }
         let gate = rules::gate(&self.servers, &self.main_machine.reads, self.main_machine.remembered.as_ref());
         let icons = self.main_machine_icons(&gate.machines);
         self.main_machine.blocked = false;
@@ -228,11 +240,11 @@ impl Hangar {
 
     fn main_machine_pace(&self, cx: &App) -> Duration {
         let m = &self.main_machine;
+        if let Some(pace) = self.main_machine.decider.as_ref().and_then(|view| view.read(cx).pace()) { return Duration::from_secs(pace); }
         let linking = self.open_chooser().map(|chooser| matches!(chooser.read(cx).phase, Phase::Linking));
         Duration::from_secs(match linking {
             Some(true) => 1,
             Some(false) => 5,
-            None if m.panel.sending() => 1,
             None if m.blocked => 5,
             None if self.settings == Some(Page::Servers) => if m.progress.as_ref().is_some_and(|progress| !progress.finished) { 2 } else { 10 },
             None => SETTLE_EVERY.as_secs(),
@@ -288,11 +300,17 @@ impl Hangar {
         cx.notify();
     }
 
-    /// O diálogo terminou: as perguntas que esperavam entram, ou a página de Máquinas abre na que falta ligar. Sem escolha
-    /// gravada, ela fica para a próxima abertura.
+    /// O diálogo terminou: vem o que decidir entre as máquinas, as perguntas que esperavam, ou a página de Máquinas na que falta
+    /// ligar. Sem escolha gravada, ela fica para a próxima abertura.
     fn main_machine_answered(&mut self, open: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.question_closed(cx);
         self.main_machine.postponed = self.main_machine.progress.is_none();
+        if open.is_none() && !self.main_machine.differences.is_empty() {
+            // As novidades e as outras perguntas entram quando esta fechar.
+            self.main_machine.chooser = None;
+            self.open_decider(true, window, cx);
+            return;
+        }
+        self.question_closed(cx);
         if let Some(server) = open {
             self.open_settings(Page::Servers, window, cx);
             self.open_saved_machine(&server, window, cx);
@@ -848,12 +866,12 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().size_full() }
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(super) fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| { let _ = window.draw(cx); });
     }
 
-    fn window(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    pub(super) fn window(cx: &mut TestAppContext) -> &mut VisualTestContext {
         cx.update(|cx| { gpui_kit::init(cx); cx.set_reduce_motion(true); });
         let (_, cx) = cx.add_window_view(|window, cx| { let view = cx.new(|_| Host); gpui_kit::component::Root::new(view, window, cx) });
         cx.simulate_resize(size(px(1280.), px(960.)));
@@ -873,7 +891,7 @@ mod tests {
         view
     }
 
-    fn click(id: &'static str, cx: &mut VisualTestContext) {
+    pub(super) fn click(id: &'static str, cx: &mut VisualTestContext) {
         let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} fora da tela")).center();
         cx.simulate_click(at, Modifiers::default());
         draw(cx);
@@ -943,7 +961,7 @@ mod tests {
         closed
     }
 
-    fn shown(id: &'static str, cx: &mut VisualTestContext) -> bool { cx.debug_bounds(id).is_some() }
+    pub(super) fn shown(id: &'static str, cx: &mut VisualTestContext) -> bool { cx.debug_bounds(id).is_some() }
 
     fn phase(view: &Entity<Chooser>, cx: &mut VisualTestContext) -> Phase { view.read_with(cx, |chooser, _| chooser.phase) }
 

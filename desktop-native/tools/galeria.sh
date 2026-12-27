@@ -23,7 +23,7 @@ Telas disponíveis:
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
-  main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, uma diferença (com Apagar em todas) e muitas (sidebar_fixture.py)
+  main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, ao vivo, a página com o que falta decidir e com a última mudança, e a tela de decidir em cada passo (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer, parada no limite e áudio guardado (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
 
@@ -295,7 +295,7 @@ capture_app_state() {
         REC_PID=$!
         # A cena ao vivo da barra só começa a mudar depois de 4 s.
         if [[ $SCREEN/$state == sidebar/ao-vivo && -z ${GALERIA_VIDEO_SECS:-} ]]; then sleep 16
-        elif [[ $SCREEN/$state == main-machine/live && -z ${GALERIA_VIDEO_SECS:-} ]]; then sleep 20
+        elif [[ $SCREEN/$state == main-machine/*live && -z ${GALERIA_VIDEO_SECS:-} ]]; then sleep 20
         else sleep "$VIDEO_SECS"; fi
         kill -INT "$REC_PID" 2>/dev/null || true
         wait "$REC_PID" 2>/dev/null || true
@@ -670,7 +670,7 @@ run_main_machine() {
     local fixture_args=() specs=() st
     [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
     # A prévia abre 3 s depois de o app subir.
-    for st in choose selected sending done failed live difference many; do
+    for st in choose selected sending done failed live page last decide decide-{open,item,summary,old,doing,finished,partial,undoing,undone,unreturned,live}; do
         specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-conversas' HANGAR_NATIVE_PREVIEW=main-machine-$st|4200")
     done
     run_fixture_screen sidebar_fixture.py "${specs[@]}"

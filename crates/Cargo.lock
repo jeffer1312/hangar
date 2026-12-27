@@ -3659,6 +3659,7 @@ version = "0.1.0"
 dependencies = [
  "hangar-api",
  "libc",
+ "memchr",
  "rayon",
  "regex",
  "ring",

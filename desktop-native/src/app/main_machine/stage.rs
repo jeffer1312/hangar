@@ -9,8 +9,8 @@ use std::f32::consts::PI;
 /// A altura do palco na janela inteira, e as alturas onde as máquinas pousam nele.
 pub(super) const HEIGHT: f32 = 338.;
 const CHOOSE_Y: f32 = 212.;
-const MAIN_Y: f32 = 158.;
-const OTHERS_Y: f32 = 272.;
+pub(super) const MAIN_Y: f32 = 158.;
+pub(super) const OTHERS_Y: f32 = 272.;
 /// A marca, do desenho de 200: topo, lado e a altura de onde saem as linhas.
 const MARK_TOP: f32 = 18.;
 const MARK: f32 = 92.;
@@ -31,7 +31,7 @@ const LONG_AGO: f32 = -1000.;
 pub(super) type Spot = (f32, f32);
 pub(super) type Curve = [Spot; 4];
 
-fn mix(from: f32, to: f32, t: f32) -> f32 { from + (to - from) * t }
+pub(super) fn mix(from: f32, to: f32, t: f32) -> f32 { from + (to - from) * t }
 
 /// Os segundos desde que o palco abriu. `still`: movimento reduzido ou janela sem foco, tudo já no fim.
 #[derive(Clone, Copy, Debug)]
@@ -336,7 +336,7 @@ pub(super) struct Scene<'a> {
 }
 
 /// Onde `count` máquinas ficam na largura, de 0 a 1. Poucas ficam mais perto do meio.
-fn spread(count: usize) -> Vec<f32> {
+pub(super) fn spread(count: usize) -> Vec<f32> {
     match count {
         0 => Vec::new(),
         1 => vec![0.5],

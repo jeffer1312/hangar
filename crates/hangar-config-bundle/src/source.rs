@@ -8,7 +8,7 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    bundle::Error,
+    bundle::{Error, hash},
     paths::{self, Roots},
 };
 
@@ -203,6 +203,23 @@ pub fn own_skills(roots: &Roots) -> std::io::Result<BTreeSet<String>> {
 /// O registro também lista a instalação que só vale dentro de um projeto; o que se compara e se apaga é a da pessoa.
 pub fn installed_for_user(installed: &Value, plugin: &str) -> bool {
     installed["plugins"][plugin].as_array().into_iter().flatten().any(|one| one["scope"] == "user")
+}
+/// O hash da loja de plugins como está aqui, no registro do programa ou só nos ajustes; `None` = não existe.
+pub fn marketplace_hash(roots: &Roots, name: &str) -> Result<Option<String>, Error> {
+    let claude = Path::new(&roots.claude);
+    let known = read_json(&claude.join("plugins/known_marketplaces.json"))?;
+    let settings = read_json(&claude.join("settings.json"))?;
+    let sources = [&known[name]["source"], &settings["extraKnownMarketplaces"][name]["source"]];
+    Ok(sources.into_iter().find(|source| source.is_object()).map(|source| hash(&canon(source, roots))))
+}
+/// O plugin já está instalado, ou a loja já está registrada, mesmo fora dos ajustes. Sem conseguir ler, conta como já estando.
+pub fn already_installed(roots: &Roots, key: &str) -> bool {
+    let folder = Path::new(&roots.claude).join("plugins");
+    if let Some(plugin) = key.strip_prefix("plugin:") {
+        return read_json(&folder.join("installed_plugins.json")).map_or(true, |installed| installed_for_user(&installed, plugin));
+    }
+    let Some(name) = key.strip_prefix("marketplace:") else { return false };
+    read_json(&folder.join("known_marketplaces.json")).map_or(true, |known| known.get(name).is_some())
 }
 pub fn own_hooks(_roots: &Roots) -> BTreeSet<String> {
     OWN_HOOKS.iter().map(|name| (*name).to_owned()).collect()

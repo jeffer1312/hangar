@@ -845,7 +845,21 @@ fn resolve_many(
 ) -> hangar_workspace::Result<Value> {
     use hangar_workspace::citations::Transcript;
     let source = rows.map(Transcript::Rows).or_else(|| jsonl.map(|p| Transcript::File(Path::new(p))));
-    let cited = source.map(|source| hangar_workspace::citations::cwds(source, paths)).unwrap_or(json!({}));
+    // O caminho que está direto na pasta de quem o citou por último não precisa do que veio antes na conversa.
+    let direct = |base: &str, path: &str| {
+        hangar_workspace::files::resolver(Path::new(base), &[path.to_owned()], false).is_ok_and(|found| found["ok"].get(path).is_some())
+    };
+    // As menções saem da mesma leitura, para o caminho que as pastas podem não resolver.
+    let mut mentioned: Vec<String> = Vec::new();
+    for path in paths {
+        if !mentioned.contains(path) && !direct(cwd, path) {
+            mentioned.push(path.clone());
+        }
+    }
+    let (cited, mentions) = source.map_or_else(
+        || (json!({}), Vec::new()),
+        |source| hangar_workspace::citations::trace(source, paths, &mentioned, &|path, base| base.is_some_and(|base| direct(base, path))),
+    );
     // Primeiro o que as pastas da sessão resolvem, por caminho: as pastas e o achado.
     let mut local = Vec::with_capacity(paths.len());
     for path in paths {
@@ -880,18 +894,7 @@ fn resolve_many(
         }
         local.push((bases, hit));
     }
-    // As menções dos que sobraram saem de uma leitura só da conversa. Só 30 procuras cabem no pedido, e cada
-    // caminho gasta uma na primeira vez: os 30 primeiros distintos cobrem todas.
-    let mut pending: Vec<String> = Vec::new();
-    for (path, (_, hit)) in paths.iter().zip(&local) {
-        if hit.is_none() && cited.get(path).is_some() && pending.len() < 30 && !pending.contains(path) {
-            pending.push(path.clone());
-        }
-    }
-    let mentions = match source {
-        Some(source) if !pending.is_empty() => hangar_workspace::citations::elsewhere_many(source, &pending),
-        _ => Vec::new(),
-    };
+    // Só 30 procuras fora das pastas cabem no pedido.
     let mut found = serde_json::Map::new();
     let mut outside = 0;
     for (path, (bases, hit)) in paths.iter().zip(local) {
@@ -899,7 +902,7 @@ fn resolve_many(
             found.insert(path.clone(), hangar_workspace::files::with_stat(target));
         } else if !found.contains_key(path) && cited.get(path).is_some() && outside < 30 {
             outside += 1;
-            if let Some(at) = pending.iter().position(|p| p == path)
+            if let Some(at) = mentioned.iter().position(|p| p == path)
                 && let Some(mentioned) = mentions.get(at)
                 && let Some(p) = hangar_workspace::citations::locate(mentioned, Path::new(cwd), path, &bases, true)
             {

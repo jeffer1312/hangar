@@ -4,12 +4,25 @@ use super::protocol::RuntimeError;
 use crate::accounts::environment::AccountEnvironment;
 use crate::session_open::terminal::NOT_INHERITED;
 use hangar_core::terminal_process::PRIVATE_ENV_KEYS;
-use hangar_opencode::{client::valid_id,modes,service::Launch};
+use hangar_opencode::{client::{Client,valid_id},modes,service::Launch};
 use serde_json::{Value,json};
 use std::collections::BTreeMap;
 
-/// Id próprio: a conversa já nasce com o espelho e o arquivo da sessão apontando para ela.
-pub fn new_conversation() -> String { format!("ses_{}",crate::mods::state::random_hex(16)) }
+/// Cria a conversa e devolve o id dela. Quem o escolhe é o OpenCode: com um id de outro formato, o servidor dele recusa o
+/// modelo grátis como limite esgotado.
+pub async fn create_conversation(client:&Client,meta:&Value) -> Result<String,RuntimeError> {
+    let failed = |detail:&str|RuntimeError::new("opencode_conversation_failed",detail);
+    let created = client.call("POST","/api/session",Some(&creation(meta)?)).await.map_err(|error|failed(&error.to_string()))?;
+    created["data"]["id"].as_str().filter(|id|valid_id("ses_",id)).map(str::to_owned).ok_or_else(||failed("o OpenCode criou a conversa sem dizer o id dela"))
+}
+
+/// O corpo da criação, sem id.
+fn creation(meta:&Value) -> Result<Value,RuntimeError> {
+    let rules = modes::rules(stored_mode(meta)?).ok_or_else(||RuntimeError::new("launch_permission_mode","modo de permissão desconhecido"))?;
+    let mut create = json!({"agent":rules.agent,"location":{"directory":field(meta,"cwd")?},"permissions":rules.permissions});
+    if let Some(model) = meta["model"].as_str().and_then(|model|model_ref(model,meta["effort"].as_str())) { create["model"] = model; }
+    Ok(create)
+}
 
 pub use hangar_opencode::mirror::file as mirror_path;
 
@@ -59,9 +72,8 @@ pub fn setup(base:&AccountEnvironment,meta:&Value,start:bool) -> Result<Setup,Ru
     let conversation = field(meta,"conversation_id")?;
     if !valid_id("ses_",conversation) { return Err(RuntimeError::new("launch_meta","conversa do OpenCode fora do formato no sidecar")); }
     let cwd = field(meta,"cwd")?;
-    let rules = modes::rules(stored_mode(meta)?).ok_or_else(||RuntimeError::new("launch_permission_mode","modo de permissão desconhecido"))?;
-    let mut create = json!({"id":conversation,"agent":rules.agent,"location":{"directory":cwd},"permissions":rules.permissions});
-    if let Some(model) = meta["model"].as_str().and_then(|model|model_ref(model,meta["effort"].as_str())) { create["model"] = model; }
+    let mut create = creation(meta)?;
+    create["id"] = json!(conversation);
     Ok(Setup { conversation:conversation.into(),cwd:cwd.into(),mirror:mirror_path(&base.home,conversation),create,environment:session_env(base,meta)?,start })
 }
 
@@ -91,6 +103,23 @@ mod tests {
         assert_eq!(setup.create["model"],json!({"providerID":"openrouter","id":"vendor/x","variant":"high"}));
         assert_eq!((setup.create["agent"].as_str(),setup.create["location"]["directory"].as_str()),(Some("plan"),Some("/w")));
         assert_eq!(setup.mirror,Path::new("/h").join(".hangar/opencode-transcripts").join("ses_a1.jsonl"));
+    }
+
+    #[tokio::test]
+    async fn opencode_picks_the_id_of_a_new_conversation() {
+        let meta = json!({"name":"oc","key":"k1","cwd":"/w","conversation_id":null,"model":"opencode/x-free","permission_mode":"plan"});
+        let answering = |answer:Value|Client::fake(move |method,path,body|{
+            assert_eq!((method,path),("POST","/api/session"));
+            let body = body.unwrap();
+            assert!(body.get("id").is_none(),"{body}");
+            assert_eq!((&body["model"],&body["location"]["directory"]),(&json!({"providerID":"opencode","id":"x-free"}),&json!("/w")));
+            Ok(answer.clone())
+        });
+        let made = create_conversation(&answering(json!({"data":{"id":"ses_d475aefdbffeu5kRDOXQi1GFEw"}})),&meta).await.unwrap();
+        assert_eq!(made,"ses_d475aefdbffeu5kRDOXQi1GFEw");
+        for odd in [json!({"data":{}}),json!({"data":{"id":"../x"}})] {
+            assert_eq!(create_conversation(&answering(odd),&meta).await.unwrap_err().code,"opencode_conversation_failed");
+        }
     }
 
     #[test]

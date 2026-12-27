@@ -563,19 +563,26 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   para `~/.hangar/config-sync/backups/` e o conflito fica no estado até o "Entendi". Toda gravação, aqui e na principal,
   leva o hash esperado, conferido na trava do arquivo. Arquivo ilegível é `Unread`, nunca ausente, e não muda nada.
   [Motivo](#máquina-principal-26122026).
-- **Nada some das outras máquinas sem o toque da pessoa.** O que vai sozinho e sumiu de um lado vira diferença
-  ("Trazer de volta" ou "Manter", e "Apagar em todas"); o que só vai com o toque e existe num lado só também oferece
-  "Apagar em todas". Apagar vem sempre por último, dentro do "⋯", pede confirmação e não entra em "Deixar todas
-  iguais". Só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
+- **Nada some das outras máquinas sem o toque da pessoa.** O que sumiu de um lado vira diferença e entra na mesma pergunta das
+  outras. Só a liberação sem hash apaga, com cópia no backup antes, e a tela mostra o resumo antes de confirmar. Apagar tira também
+  das contas espelhadas, só onde o valor é o que o principal tinha. Ausente nunca
   é "voltou ao padrão": a preferência redefinida viaja porque `POST /api/config` a registra em `resets`. Principal cuja
   trilha não tem a última marca vista (backup antigo) não traz nada sozinha: o que difere espera a escolha. Principal
   reinstalada (`store_id` novo) recomeça como primeira vez, sem perder a edição que ainda ia ser mandada.
   [Motivo](#máquina-principal-26122026).
-- **"Deixar todas iguais" só copia para quem não tem.** O pedido vai por rota própria (`differences/copy`, e
+- **Diferença entre máquinas é pergunta, e o que a principal não tem fica onde está até a pessoa dizer o contrário.** A tela
+  mostra um cartão por tipo, com a escolha que não traz nada para a principal já marcada, e nada é copiado antes do resumo
+  confirmado. Botão único que copia de qualquer lado para todos não volta: ele devolve à principal o que foi apagado nela.
+  [Motivo](#decidir-as-diferenças-antes-de-copiar-27122026).
+- **Tudo de uma confirmação é um lote, e o lote se desfaz.** Cada máquina guarda, antes de gravar, o que tinha
+  (`~/.hangar/main-machine/undo/`), e devolve só o que ainda está como o lote deixou. O desfazer é ordem da principal e vale
+  para a desligada. Gravação nova da máquina principal passa pelo mesmo ponto, senão não se desfaz.
+  [Motivo](#decidir-as-diferenças-antes-de-copiar-27122026).
+- **Copiar para quem não tem nunca troca a versão de quem tem.** O pedido vai por rota própria (`differences/copy`, e
   `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
-  mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. O que
-  existe em mais de uma máquina e não é igual nunca entra no botão: fica em "Para você escolher". A origem de plugins que vem
-  junto de um plugin também não troca a de mesmo nome. [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
+  mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
+  plugins que vem junto de um plugin também não troca a de mesmo nome.
+  [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
 - **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
   As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
   numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
@@ -899,6 +906,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   digest da leitura, tmp+rename, `.git` fora por componente do realpath. Citação transferida
   exige snapshot, digest e fronteira verificados. Escrita nova fora da raiz entra por aqui,
   nunca afrouxando o `/files/write`.
+- **Quem lê o transcript inteiro continua de onde parou, e nunca do byte 0 a cada pedido ou volta.** A prova de que o
+  arquivo só cresceu são os últimos 4 KB já lidos, não o hash do prefixo. Artefatos: índice em memória.
+  Citações: a leitura vai do fim para o começo, para quando a pasta de quem citou já tem o arquivo e tira citação e menções
+  da mesma passada. Resumo da memória: o lote pela metade fica só em memória, com o texto; no disco
+  (`memory/positions/<chave>`) vai só a posição do último evento já resumido, para nada lido e não resumido se perder num
+  reinício. A leitura do resumo para quando o lote enche. A prévia do plano do Claude lê do fim até o último pedido do
+  usuário. Teste de leitor novo conta os bytes lidos quando a conversa só
+  cresceu. [Medição](#leitura-de-disco-do-servidor-27122026).
+- **Varredura de pastas em segundo plano é uma só para quem pede ao mesmo tempo, e a resposta vale minutos.** Leitura cara
+  repartida usa `hangar_core::shared_reading`: data das pastas `projects`, 10 min (só ordena contas); pastas recentes dos
+  fatos do balanceamento, 5 min (a tela de worktrees lê na hora). A busca de repositórios vale 30 min; a incompleta que
+  ainda avança (achou repositório, foi mais longe ou veio depois de um clone) se repete em 5. Clone feito pelo Hangar chama
+  `discovery_changed`. [Medição](#leitura-de-disco-do-servidor-27122026).
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
   O Expo não abre esse quadro: baixa o original (`download=1`, token só no cabeçalho) e o mostra sem endereço, pelo
@@ -1900,13 +1920,11 @@ sincronizada ou marcada com "Deixar como está".
   minuto e a que recebe 39, contra 33 sem principal escolhida, e cerca de 123 MB de memória contra 109. O primeiro acerto levou 2,8 s.
 
 Limites conhecidos:
-- Skill, agente, comando, plugin, hook e variável de ambiente apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
-  sabe se foi apagado ali ou criado aqui. Por decisão do dono, a tela oferece "Apagar em todas" nos dois casos, junto de
-  "Sincronizar" e "Deixar como está". O que existe nos dois lados com conteúdo diferente não tem esse botão.
-- "Apagar em todas" num plugin desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
-  backup, e se instala de novo pelo marketplace.
-- MCP, ajuste solto do `settings.json`, barra de status e Codex não têm "Apagar em todas" nem no servidor (`can_delete`): o
-  espelho das contas não tira delas o que falta no principal, ou outro dono também grava esses arquivos.
+- O que só vai com o toque e foi apagado à mão numa máquina só se distingue de "nunca teve" quando os dois lados já tinham sido
+  iguais. Sem isso aparece como "só na outra", e a tela pergunta do mesmo jeito.
+- Apagar um plugin o desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
+  backup, e se instala de novo pela loja.
+- Barra de status, Codex, script de hook e loja de plugins não se apagam pela tela (`can_delete`): outro dono também grava esses arquivos.
 - Script em "Deixar como está" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
   está no destino, ele chega, mas a linha dele diz que falhou.
 - O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
@@ -1914,7 +1932,35 @@ Limites conhecidos:
 Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
 sobe duas e três máquinas de verdade em pastas temporárias e só troca a rede entre elas.
 
+## Decidir as diferenças antes de copiar (27/12/2026)
+
+O dono tinha limpado a principal, ligou as outras e tocou em "Deixar todas iguais". O botão fez o que prometia, copiar o que falta
+para todas, e "todas" incluía a principal: 37 skills, 22 plugins e dezenas de hooks e preferências que ele havia tirado voltaram.
+Ele não sabia que aquilo existia nas outras. Desfazer à mão levou uma manhã, porque a cópia nas contas não perde o que sai do principal.
+
+Decisão dele, com o mock em vídeo aprovado: ao ligar, dizer o que é diferente e perguntar, por tipo, se vem para todas, se some de lá ou se
+fica só lá.
+
+- **O que vem marcado não muda a principal.** Quem escolheu uma principal espera que ela mande. Trazer algo para ela é a exceção, e tem de ser um toque.
+- **Cada item diz o que faz.** A pessoa não reconhece pelo nome uma skill que veio com um pacote.
+- **O resumo vem antes, o Desfazer vem depois.** Com dezenas de itens, a confirmação é a única leitura que a pessoa faz inteira.
+- **Desfazer devolve o que cada máquina tinha, não o inverso do pedido.** O inverso de "copiar" seria "apagar", que tiraria também o que ela já tinha.
+- **O que a pessoa mudou depois do lote não é tocado.** O hash que o lote deixou é conferido antes de devolver.
+- **O lote desfeito volta a ser pergunta.** Se virasse "apagado na principal", a tela diria que a pessoa apagou.
+- **Apagar alcança as contas.** O espelho só acrescenta: sem isso, o plugin apagado continuava ligado em quem usa outra conta.
+
+Limites conhecidos:
+- Uma máquina com Hangar anterior não recebe o que é de um lote até atualizar. Com uma dessas ligada, tudo vai sem lote e a tela avisa que não dá para desfazer.
+- A principal anuncia os últimos 50 lotes desfeitos. Quem ficar desligado por mais do que isso não desfaz sozinho.
+- O plugin devolvido é reinstalado, e pode vir em versão mais nova.
+- O valor devolvido chega às contas espelhadas na próxima sessão aberta nelas.
+
+O mock e o plano estão em `docs/mocks/2026-12-27-decidir-diferencas/` e `docs/planos/2026-12-27-decidir-diferencas.md`.
+
 ## Deixar todas iguais só copia o que falta (27/12/2026)
+
+A tela descrita aqui saiu no mesmo dia ([motivo](#decidir-as-diferenças-antes-de-copiar-27122026)). A cópia só do que falta continua, e é
+a que atende "Trazer para todas" e "Mandar para as outras".
 
 A primeira tela de diferenças listava cada item com caixa, "Marcar todas" e "Apagar em todas", e o botão ficava no fim. Com 217
 diferenças entre três máquinas reais, o dono não entendeu o que via nem o que cada botão faria. Decisão dele, com o mock em
@@ -1938,8 +1984,8 @@ ver, e a garantia de que nada é sobrescrito.
 Limites conhecidos:
 - Quem recebe com um Hangar anterior a esta versão, e estava desligado no toque, ignora `missing` e troca a versão dele, com
   cópia em `~/.hangar/config-sync/backups/`.
-- Quem nunca falou com esta principal marca as liberações antigas como vistas: o que só vai com o toque aparece nela como
-  diferença, e pede outro toque.
+- Quem nunca falou com esta principal marca as liberações antigas sem lote como vistas: o que só vai com o toque aparece nela como
+  diferença, e pede outro toque. As de um lote valem no primeiro contato.
 - "Falta" é o que o retrato da máquina não mostra. Um script de `~/.claude/hooks/` que é link para dentro do Hangar fica fora do
   retrato, e a cópia entra no lugar do link, que vai para o backup.
 
@@ -11948,3 +11994,39 @@ o aviso com o PC desligado.
   recusa gravar essa máscara. O conteúdo do último aviso aceito fica 7 dias.
 - **App antigo não quebra.** O do celular não abre a lista com um `kind` desconhecido: sem `?webhooks=1`, a tarefa sai em `unreadable`.
 - **Limite conhecido.** Com o serviço fora do ar, o remetente não entrega, e o GitHub não reenvia sozinho.
+
+## Leitura de disco do servidor (27/12/2026)
+
+O servidor desta máquina lia em média 21 MB/s do disco: 57,05 GB em 45 min 51 s (`read_bytes` de `/proc/PID/io`, versão
+0.1.0.17442, que inclui os programas que ele abre). Os picos vinham de releituras da conversa inteira, a maior com 1,1 GB:
+
+- **Artefatos.** Ao selecionar uma conversa que cresceu, `Entry::sync` recalculava o SHA-256 de tudo o que já estava no índice.
+  Na de 1,1 GB o pedido levou 5.845 ms. Agora confere os últimos 4 KB indexados, como os subagentes.
+- **Citações.** Cada caminho novo lia a conversa do byte 0, e o que não resolvia nas pastas lia de novo atrás das menções: num
+  transcript de 107 MB, um pedido leu 213,6 MB. A resposta usa a pasta mais nova de quem citou, então a leitura passou a ir do fim
+  para o começo e a parar nela. A citação que só resolve na pasta da sessão, sem que ninguém de lá a tenha citado, continua
+  exigindo a conversa inteira: uma pasta mais antiga ainda poderia ganhar. Caminho que não existe lê tudo uma vez por vida do
+  servidor, e depois só o que entrou. Conversa sem `cwd` nas linhas (Codex) também lê tudo na primeira vez de cada caminho.
+- **Resumo da memória.** A cada 30 s, conversa alterada era lida do último evento resumido até o fim, e do byte 0 depois de um
+  reinício. Resultado de ferramenta e imagem não enchem o lote: numa sessão, 73,9 MB eram relidos a cada volta. O
+  ponto de parada fica 60 s de conversa (`REWRITE_WINDOW_S`) antes do fim lido, e a releitura começa outros 60 s antes dele: o
+  filtro do `--resume` só descarta a cópia de quem viu o original, e o Pi só entrega a pergunta ao ler a linha seguinte. O que
+  vem antes do ponto refaz esse estado e não entra de novo no lote.
+
+As varreduras de fundo somavam cerca de 40% dos 13 MB/s com a máquina em uso, e a busca de repositórios 80% dos 2,8 MB/s com ela
+quase parada (amostras de pilha, 420 s e 480 s):
+
+- **Pastas recentes (21% em uso).** Cada máquina do dono pede os fatos a cada 120 s, às vezes duas juntas, e cada pedido lia o
+  começo da conversa mais nova de cada pasta (1.317 pastas de projeto aqui). Agora a resposta é uma só por 5 min e o começo de conversa que não
+  mudou não é relido. A pasta de sessão aberta vem da lista, sem esperar esses 5 min.
+- **Data das pastas `projects` (11%).** Cerca de 40 mil itens, até uma vez por minuto, só para ordenar as contas.
+- **Busca de repositórios (7% em uso, 80% parada).** Na pasta pessoal ela para no teto de 5 s, e a lista incompleta valia 5 min:
+  recomeçava para sempre sem achar nada. Encurtar o prazo só enquanto ela avança mantém a recuperação depois de uma
+  primeira busca com o disco frio. Repositório criado fora do Hangar pode levar 30 min para aparecer nos fatos; a tela de
+  worktrees renova a lista ao abrir.
+- **Prévia do plano.** Lia a conversa inteira no fim de cada turno. O pedido do usuário zera a procura, então basta o último turno;
+  antes dele só se procura o slug, quando a proposta não traz o seu.
+
+**Limites.** Escapa a edição no meio do arquivo que preserve o fim conferido e venha junto de linhas novas: vale o índice antigo até o
+servidor reiniciar. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão
+nunca foi resumida. O ganho em MB/s não foi medido: falta repetir a medição com a versão instalada.

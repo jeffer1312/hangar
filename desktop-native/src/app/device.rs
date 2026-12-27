@@ -840,6 +840,7 @@ impl Hangar {
         self.chat.invalidate();
         self.sync_rows(cx);
         self.list_state.remeasure();
+        self.retranslate_abouts(cx);
         cx.refresh_windows();
     }
 

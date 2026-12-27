@@ -30,5 +30,6 @@ pub use catalog::AccountService;
 pub mod locks;
 pub mod types;
 pub mod usage;
+mod wait;
 pub use locks::{AccountGuard, AccountLocks, LockError};
 pub use types::{AccountKey, GuardMode, Provider, UsageFacts};

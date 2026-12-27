@@ -6,6 +6,7 @@ import { CompanyInvitesSheet } from '../company/CompanyInvites';
 import { PairAccessNotices } from '../pair/PairAccessNotices';
 import { TelemetryNoticeHost } from '../machines/TelemetryNotice';
 import { TourHost } from '../tour/TourHost';
+import { DecideOverlay } from '../mainMachine/Decide';
 import { MainMachineGate } from '../mainMachine/MainMachineGate';
 
 /**
@@ -25,6 +26,7 @@ export default function DeferredOverlays({ tourEnabled }: { tourEnabled: boolean
       <TourHost enabled={tourEnabled} />
       {/* Por último: cobre as outras camadas enquanto espera a escolha. */}
       <MainMachineGate />
+      <DecideOverlay />
     </>
   );
 }

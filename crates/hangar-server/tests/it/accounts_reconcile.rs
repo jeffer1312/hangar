@@ -590,7 +590,7 @@ fn scenario(name: &str) -> Scenario {
         // C48/Q35: a guarda ocupada responde antes de saber que a conta não existe.
         "prep_absent_guard_busy" => sc(casa, vec![Step::Busy(vec!["--prep".into(), "naoexiste".into()])]),
         // C93/Q30/C113/C130: o `~/.claude/CLAUDE.md` é atalho para os dotfiles (0600); a mudança da conta vai para
-        // o arquivo deles, e o settings.json 0600 da conta é regravado pelo espelho.
+        // o arquivo deles, e o settings.json 0600 da conta é regravado pelo espelho sem abrir a permissão.
         "prep_shared_link_and_modes" => sc(|h| {
             casa(h);
             conta(h, "conta2");

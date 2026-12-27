@@ -34,7 +34,7 @@ import { fakeNetwork, fakeServer, STEPS_WAITING, type FakeMachine } from './fake
 import { MainMachineGate } from './MainMachineGate';
 import { moving } from './motion.nativeSetup';
 import { stagePlaces } from './Stage';
-import { askMainMachine, nextPace, retryMainMachine, startPace, STEP_MS, useMainMachine, _resetMainMachineForTests } from './store';
+import { askMainMachine, closeDecision, nextPace, retryMainMachine, startPace, STEP_MS, useMainMachine, _resetMainMachineForTests } from './store';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -260,6 +260,21 @@ describe('ligar', () => {
     expect(asked).toBe(false);
     await click(m.main_machine_continue());
     expect(container.textContent).toBe('');
+    expect(asked).toBe(true);
+  });
+
+  it('com diferença, a de decidir entra no lugar, e as perguntas da abertura esperam também por ela', async () => {
+    fakeNetwork({ casa: blank(), mesa: { ...blank(), differences: [{ entry: 'claude_skills/skills/foto', kind: 'only_here', can_delete: true, version: 'x' }] } });
+    await start();
+    await click('casa');
+    await click(mainMachineLinkText('casa', 1));
+    await tick(8_000);
+    expect(container.textContent).toContain(m.main_machine_done_title());
+    await click(m.main_machine_continue());
+    expect(container.textContent).toBe('');
+    expect(useMainMachine.getState().deciding).toBe('gate');
+    expect(asked).toBe(false);
+    await act(async () => { closeDecision(); await vi.advanceTimersByTimeAsync(0); });
     expect(asked).toBe(true);
   });
 

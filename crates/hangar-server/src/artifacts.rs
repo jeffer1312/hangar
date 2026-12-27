@@ -248,13 +248,22 @@ impl Stamp {
 }
 /// O relógio dos arquivos anda em saltos (~15,6 ms no Windows): duas gravações no mesmo salto dão a mesma assinatura.
 const STAMP_TICK: std::time::Duration = std::time::Duration::from_millis(50);
+/// Bytes do fim do trecho indexado que são conferidos na volta. As linhas do Claude terminam quase iguais (pasta,
+/// sessão, versão): a folga alcança o `uuid` e o horário, que mudam em cada uma.
+const PROOF: usize = 4096;
+#[cfg(test)]
+thread_local! {
+    /// Bytes de transcript lidos por `sync` nesta thread.
+    static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 struct Entry {
     binding: Binding,
     stamp: Option<Stamp>,
     /// Quando a assinatura guardada foi lida: só prova o conteúdo se foi um salto depois da última mudança.
     read_at: Option<SystemTime>,
     offset: u64,
-    prefix_hash: ring::digest::Context,
+    /// Os últimos bytes antes de `offset`.
+    proof: Vec<u8>,
     fold: Fold,
     /// O transcript já abriu nesta vida; o `reset` não o esquece.
     seen: bool,
@@ -266,7 +275,7 @@ impl Entry {
             stamp: None,
             read_at: None,
             offset: 0,
-            prefix_hash: ring::digest::Context::new(&ring::digest::SHA256),
+            proof: Vec::new(),
             fold: Fold::default(),
             seen: false,
         }
@@ -275,7 +284,7 @@ impl Entry {
         self.stamp = None;
         self.read_at = None;
         self.offset = 0;
-        self.prefix_hash = ring::digest::Context::new(&ring::digest::SHA256);
+        self.proof.clear();
         self.fold = Fold::default();
     }
     fn sync(&mut self) -> io::Result<()> {
@@ -300,11 +309,14 @@ impl Entry {
         let mut reusable = self.stamp.as_ref().is_some_and(|old| {
             old.same_file(&stamp) && stamp.size >= old.size && (unchanged || stamp.size > old.size)
         });
-        // Crescer não prova append: valida todos os bytes indexados, sem refazer o parsing deles.
+        // Crescer não prova append: confere o fim do que já foi indexado, sem reler o resto.
         if reusable && (!unchanged || racy) {
-            let actual = prefix_digest(&mut file, self.offset)?;
-            let expected = self.prefix_hash.clone().finish();
-            reusable = actual.as_ref() == expected.as_ref();
+            let mut found = vec![0; self.proof.len()];
+            file.seek(SeekFrom::Start(self.offset - found.len() as u64))?;
+            file.read_exact(&mut found)?;
+            #[cfg(test)]
+            READ.with(|total| total.set(total.get() + found.len() as u64));
+            reusable = found == self.proof;
         }
         if !reusable {
             self.reset();
@@ -333,27 +345,19 @@ impl Entry {
                     }
                 }
             }
-            self.prefix_hash.update(&line);
+            let kept = &line[line.len().saturating_sub(PROOF)..];
+            let spare = (self.proof.len() + kept.len()).saturating_sub(PROOF);
+            self.proof.drain(..spare);
+            self.proof.extend_from_slice(kept);
             self.offset += line.len() as u64;
+            #[cfg(test)]
+            READ.with(|total| total.set(total.get() + line.len() as u64));
         }
         drop(reader);
         self.stamp = Some(stamp);
         self.read_at = Some(read_at);
         Ok(())
     }
-}
-fn prefix_digest(file: &mut File, length: u64) -> io::Result<ring::digest::Digest> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut remaining = length;
-    let mut buffer = [0u8; 64 * 1024];
-    while remaining > 0 {
-        let count = remaining.min(buffer.len() as u64) as usize;
-        file.read_exact(&mut buffer[..count])?;
-        hash.update(&buffer[..count]);
-        remaining -= count as u64;
-    }
-    Ok(hash.finish())
 }
 
 struct Record {
@@ -605,5 +609,31 @@ mod same_tick_tests {
         entry.sync().unwrap();
         assert!(entry.fold.items.contains_key("d"), "serviu o conteúdo velho");
         assert!(!entry.fold.items.contains_key("c"));
+    }
+
+    #[test]
+    fn a_transcript_that_only_grew_is_read_from_where_the_index_stopped() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let padding = format!("{}\n", json!({"type":"progress","padding":"x".repeat(1000)}));
+        let first = frame("a") + &padding.repeat(300);
+        std::fs::write(&path, &first).unwrap();
+        let mut entry = Entry::new(Binding { provider: Provider::Claude, jsonl: path.clone(), key: "k".into(), headless: false, life: None });
+        let mut read = || {
+            READ.with(|total| total.set(0));
+            entry.sync().unwrap();
+            (READ.with(|total| total.get()), entry.fold.items.keys().cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(read(), (first.len() as u64, vec!["a".to_owned()]));
+        let second = frame("b");
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(second.as_bytes()).unwrap();
+        let (grown, items) = read();
+        assert_eq!(items, ["a", "b"]);
+        assert_eq!(grown, (PROOF + second.len()) as u64, "releu o que já estava no índice");
+        // Cortado e regravado já maior: o fim conferido mudou, e nada do índice antigo fica.
+        let other = frame("c") + &padding.repeat(400);
+        std::fs::write(&path, &other).unwrap();
+        assert_eq!(read().1, ["c"]);
     }
 }

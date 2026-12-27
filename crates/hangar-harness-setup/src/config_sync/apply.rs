@@ -5,7 +5,7 @@ use super::{
     export::{self, Context, OWNED_SETTINGS},
     files, portable,
 };
-use hangar_config_bundle::{apply::merge, source::Edit};
+use hangar_config_bundle::{ErasedFromAccounts, TakenFromAccount, apply::merge, source::Edit};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +24,9 @@ fn runtime_of(apply: &Apply) -> Result<super::runtime::RuntimeConfig, Error> {
     runtime.path = apply.context.preferences.clone();
     Ok(runtime)
 }
+
+/// Quanto um apagar espera as contas de um arquivo, todas juntas.
+const ACCOUNTS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub struct Services {
     pub accounts: hangar_accounts_service::accounts::AccountService,
@@ -261,11 +264,29 @@ impl hangar_config_bundle::Services for Services {
         }
         failed.map_or(Ok(()), Err)
     }
+    fn erase_from_accounts(&self, context: &Context, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>) -> ErasedFromAccounts {
+        use hangar_accounts_service::accounts::claude_config::{Erased, Wait, erase_from_accounts};
+        let settings = Path::new(&context.roots.claude).join("settings.json");
+        let principal = if file == "settings.json" { &settings } else { &context.claude_json };
+        // Quem chama também roda fora de `spawn_blocking`, e uma conta ocupada segura a trava por segundos.
+        let Erased { taken, unread, blocked } = hangar_core::fs::off_runtime(|| {
+            erase_from_accounts(&self.accounts.env.home, principal, file, gone, spared, Wait::within(ACCOUNTS_WAIT))
+        });
+        ErasedFromAccounts { taken, unread, blocked }
+    }
+    fn give_back_to_accounts(&self, _: &Context, file: &str, taken: &[TakenFromAccount]) {
+        use hangar_accounts_service::accounts::claude_config::{Wait, give_back_to_accounts};
+        let missed = hangar_core::fs::off_runtime(|| give_back_to_accounts(&self.accounts.env.home, file, taken, Wait::within(ACCOUNTS_WAIT)));
+        for account in missed {
+            tracing::warn!(%account, "config-sync: a conta ficou sem o valor até a próxima sessão dela, que o copia do principal");
+        }
+    }
     async fn edit_codex(
         &self,
         context: &Context,
         backups: &Path,
         config: &Value,
+        exact: bool,
     ) -> Result<Vec<String>, Error> {
         let mut changed = Vec::new();
         crate::codex_setup::files::edit_config(
@@ -278,10 +299,12 @@ impl hangar_config_bundle::Services for Services {
                 let incoming = config.as_object().ok_or("configuração Codex não é objeto")?;
                 let mut edits = Vec::new();
                 for (key,value) in incoming {
-                    let value = if key == "mcp_servers" && value.is_object() && current[key].is_object() {
+                    let value = if key == "mcp_servers" && (value.is_object() || exact) && current[key].is_object() {
                         let mut merged = current[key].as_object().unwrap().clone();
-                        merged.extend(value.as_object().unwrap().clone());
-                        Value::Object(merged)
+                        // Os servidores do Hangar são desta máquina, e o pacote nunca os traz.
+                        merged.retain(|name, _| !exact || export::MACHINE_MCP.contains(&name.as_str()));
+                        merged.extend(value.as_object().into_iter().flatten().map(|(name, server)| (name.clone(), server.clone())));
+                        if merged.is_empty() && value.is_null() { Value::Null } else { Value::Object(merged) }
                     } else { value.clone() };
                     if current.get(key).unwrap_or(&Value::Null) != &value {
                         changed.push(format!("config:{key}"));
