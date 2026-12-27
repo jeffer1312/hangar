@@ -1170,8 +1170,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Pedido que o provedor recusa por como foi montado não se repete sem fim.** Na API que escreve o resumo, os hábitos
   e a revisão do Sonho, três recusas seguidas do próprio pedido (parâmetro, modelo, formato) pausam por 24 h os pedidos
   iguais (chave, modelo e campos, fora o texto); o plano B segue, e trocar qualquer um deles tenta na hora. O texto que
-  não cabe no modelo, ou que ele recusa de novo sem motivo conhecido, vai ao plano B e só conta contra o lote quando ele
-  falha, sem pausar. O motivo vai à
+  não cabe no modelo, ou que ele recusa sem motivo conhecido depois de já ter respondido a um pedido igual, vai ao plano B e
+  só conta contra o lote quando ele falha, sem pausar. O motivo vai à
   telemetria em código fechado (`cause`), nunca o texto do erro. Pedido a Claude a partir do 4.7 não leva
   `temperature` (`hangar_core::llm_request::accepts_temperature`).
   [Motivo](#resumo-da-memória-recusado-pela-anthropic-27122026).
@@ -2171,7 +2171,10 @@ status: a causa vem da documentação, sem chamada real com chave.
 A recusa por saldo ou chave já pausava por 30 min; a do próprio pedido voltava a cada conversa, com espera de no máximo
 1 h por conversa, para sempre. Agora ela tem motivo fechado (`parameter_refused`, `model_not_found`, `prompt_too_long`,
 `request_invalid`) e pausa os pedidos iguais. Um `request_invalid` pode ser de uma conversa só: por isso são três
-seguidas, o mesmo texto não conta duas vezes, e uma resposta aceita zera a conta. A pausa mora na memória do servidor: reiniciar tenta de novo.
+seguidas, uma resposta zera a conta, e o destino que já respondeu a um pedido igual não pausa por ele. Quem nunca respondeu
+pausa, e o lote fica guardado: a configuração errada não pode descartar conversa. O motivo sai só da mensagem do erro,
+porque há servidor que devolve no corpo o texto enviado. A conta e a pausa moram na memória do servidor: reiniciar tenta
+de novo.
 
 No OpenRouter, a lista pública de modelos não traz `temperature` entre os parâmetros aceitos dos Claude 5; as falhas dele
 na telemetria (17) não eram 400, então o campo sai por precaução. O Claude 5 pensa por padrão e o raciocínio conta no

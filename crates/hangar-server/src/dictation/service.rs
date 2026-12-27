@@ -198,7 +198,8 @@ async fn send_external_chat(
         401 | 403 => return Err(("dictation_api_auth_rejected", Some(status))),
         429 => return Err(("dictation_api_rate_limited", Some(status))),
         _ => {
-            let body = refusal_body(response, deadline).await;
+            // Só estes dois dizem o motivo no corpo; o resto não espera por ele.
+            let body = if matches!(status, 400 | 422) { refusal_body(response, deadline).await } else { Vec::new() };
             return Err((hangar_core::llm_request::refusal(status, &body).unwrap_or("dictation_api_unavailable"), Some(status)));
         }
     }
@@ -211,6 +212,7 @@ async fn send_external_chat(
 
 /// O começo do erro basta para escolher o código; leitura que falha deixa o status decidir.
 async fn refusal_body(mut response: reqwest::Response, deadline: tokio::time::Instant) -> Vec<u8> {
+    let deadline = deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
     let mut body = Vec::new();
     while body.len() < 8192 && let Ok(Ok(Some(chunk))) = tokio::time::timeout_at(deadline, response.chunk()).await {
         body.extend_from_slice(&chunk);

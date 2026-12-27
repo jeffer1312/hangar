@@ -16,10 +16,26 @@ pub const MODEL_NOT_FOUND: &str = "model_not_found";
 pub const PARAMETER_REFUSED: &str = "parameter_refused";
 pub const REQUEST_INVALID: &str = "request_invalid";
 
+/// A mensagem do erro, sem o resto do corpo: há servidor que devolve ali o texto enviado, e o assunto da conversa
+/// viraria o motivo.
+fn message(body: &[u8]) -> String {
+    let Some(Ok(error)) = serde_json::Deserializer::from_slice(body).into_iter::<serde_json::Value>().next() else {
+        return String::new();
+    };
+    let mut said: Vec<String> = ["/error/message", "/error/code", "/error", "/message", "/detail"]
+        .iter()
+        .filter_map(|path| error.pointer(path)?.as_str().map(str::to_ascii_lowercase))
+        .collect();
+    said.extend(error["detail"].as_array().into_iter().flatten().filter_map(|item| item["msg"].as_str().map(str::to_ascii_lowercase)));
+    // O OpenRouter guarda aqui o erro do provedor de origem.
+    said.extend(error.pointer("/error/metadata/raw").and_then(|raw| raw.as_str()).map(|raw| message(raw.as_bytes())));
+    said.join("\n")
+}
+
 /// Por que o provedor recusou o pedido em si, que repetir não conserta; `None` para o que pode passar sozinho. O texto
 /// do erro só escolhe o código.
 pub fn refusal(status: u16, body: &[u8]) -> Option<&'static str> {
-    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    let text = message(body);
     let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
     match status {
         402 => Some(BILLING),
@@ -56,7 +72,7 @@ mod tests {
 
     #[test]
     fn a_permanent_refusal_has_a_closed_reason() {
-        let message = |text: &str| serde_json::json!({"type": "error", "error": {"type": "invalid_request_error", "message": text}}).to_string();
+        let error = |text: &str| serde_json::json!({"type": "error", "error": {"type": "invalid_request_error", "message": text}}).to_string();
         for (status, text, reason) in [
             (400, "`temperature` is deprecated for this model.", PARAMETER_REFUSED),
             (400, "prompt is too long: 210000 tokens > 200000 maximum", PROMPT_TOO_LONG),
@@ -68,10 +84,22 @@ mod tests {
             (413, "", PROMPT_TOO_LONG),
             (402, "", BILLING),
         ] {
-            assert_eq!(refusal(status, message(text).as_bytes()), Some(reason), "{status} {text}");
+            assert_eq!(refusal(status, error(text).as_bytes()), Some(reason), "{status} {text}");
         }
         for passing in [401, 403, 408, 429, 500, 529] {
-            assert_eq!(refusal(passing, message("temperature").as_bytes()), None, "{passing}");
+            assert_eq!(refusal(passing, error("temperature").as_bytes()), None, "{passing}");
         }
+    }
+
+    #[test]
+    fn the_reason_comes_from_the_error_message_and_not_from_the_echoed_text() {
+        let echoed = serde_json::json!({"detail": [{"msg": "Input should be a valid string", "input": "my credit balance and the temperature parameter"}]});
+        assert_eq!(refusal(422, echoed.to_string().as_bytes()), Some(REQUEST_INVALID));
+        let extra = serde_json::json!({"detail": [{"msg": "Extra inputs are not permitted", "input": "x"}]});
+        assert_eq!(refusal(422, extra.to_string().as_bytes()), Some(PARAMETER_REFUSED));
+        let upstream = serde_json::json!({"error": {"message": "`temperature` is deprecated for this model."}}).to_string();
+        let routed = serde_json::json!({"error": {"code": 400, "message": "Provider returned error", "metadata": {"raw": upstream}}});
+        assert_eq!(refusal(400, routed.to_string().as_bytes()), Some(PARAMETER_REFUSED));
+        assert_eq!(refusal(400, b"temperature"), Some(REQUEST_INVALID));
     }
 }
