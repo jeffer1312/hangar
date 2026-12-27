@@ -563,19 +563,26 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   para `~/.hangar/config-sync/backups/` e o conflito fica no estado até o "Entendi". Toda gravação, aqui e na principal,
   leva o hash esperado, conferido na trava do arquivo. Arquivo ilegível é `Unread`, nunca ausente, e não muda nada.
   [Motivo](#máquina-principal-26122026).
-- **Nada some das outras máquinas sem o toque da pessoa.** O que vai sozinho e sumiu de um lado vira diferença
-  ("Trazer de volta" ou "Manter", e "Apagar em todas"); o que só vai com o toque e existe num lado só também oferece
-  "Apagar em todas". Apagar vem sempre por último, dentro do "⋯", pede confirmação e não entra em "Deixar todas
-  iguais". Só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
+- **Nada some das outras máquinas sem o toque da pessoa.** O que sumiu de um lado vira diferença e entra na mesma pergunta das
+  outras. Só a liberação sem hash apaga, com cópia no backup antes, e a tela mostra o resumo antes de confirmar. Apagar tira também
+  das contas espelhadas, só onde o valor é o que o principal tinha. Ausente nunca
   é "voltou ao padrão": a preferência redefinida viaja porque `POST /api/config` a registra em `resets`. Principal cuja
   trilha não tem a última marca vista (backup antigo) não traz nada sozinha: o que difere espera a escolha. Principal
   reinstalada (`store_id` novo) recomeça como primeira vez, sem perder a edição que ainda ia ser mandada.
   [Motivo](#máquina-principal-26122026).
-- **"Deixar todas iguais" só copia para quem não tem.** O pedido vai por rota própria (`differences/copy`, e
+- **Diferença entre máquinas é pergunta, e o que a principal não tem fica onde está até a pessoa dizer o contrário.** A tela
+  mostra um cartão por tipo, com a escolha que não traz nada para a principal já marcada, e nada é copiado antes do resumo
+  confirmado. Botão único que copia de qualquer lado para todos não volta: ele devolve à principal o que foi apagado nela.
+  [Motivo](#decidir-as-diferenças-antes-de-copiar-27122026).
+- **Tudo de uma confirmação é um lote, e o lote se desfaz.** Cada máquina guarda, antes de gravar, o que tinha
+  (`~/.hangar/main-machine/undo/`), e devolve só o que ainda está como o lote deixou. O desfazer é ordem da principal e vale
+  para a desligada. Gravação nova da máquina principal passa pelo mesmo ponto, senão não se desfaz.
+  [Motivo](#decidir-as-diferenças-antes-de-copiar-27122026).
+- **Copiar para quem não tem nunca troca a versão de quem tem.** O pedido vai por rota própria (`differences/copy`, e
   `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
-  mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. O que
-  existe em mais de uma máquina e não é igual nunca entra no botão: fica em "Para você escolher". A origem de plugins que vem
-  junto de um plugin também não troca a de mesmo nome. [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
+  mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
+  plugins que vem junto de um plugin também não troca a de mesmo nome.
+  [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
 - **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
   As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
   numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
@@ -1907,13 +1914,11 @@ sincronizada ou marcada com "Deixar como está".
   minuto e a que recebe 39, contra 33 sem principal escolhida, e cerca de 123 MB de memória contra 109. O primeiro acerto levou 2,8 s.
 
 Limites conhecidos:
-- Skill, agente, comando, plugin, hook e variável de ambiente apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
-  sabe se foi apagado ali ou criado aqui. Por decisão do dono, a tela oferece "Apagar em todas" nos dois casos, junto de
-  "Sincronizar" e "Deixar como está". O que existe nos dois lados com conteúdo diferente não tem esse botão.
-- "Apagar em todas" num plugin desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
-  backup, e se instala de novo pelo marketplace.
-- MCP, ajuste solto do `settings.json`, barra de status e Codex não têm "Apagar em todas" nem no servidor (`can_delete`): o
-  espelho das contas não tira delas o que falta no principal, ou outro dono também grava esses arquivos.
+- O que só vai com o toque e foi apagado à mão numa máquina só se distingue de "nunca teve" quando os dois lados já tinham sido
+  iguais. Sem isso aparece como "só na outra", e a tela pergunta do mesmo jeito.
+- Apagar um plugin o desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
+  backup, e se instala de novo pela loja.
+- Barra de status, Codex, script de hook e loja de plugins não se apagam pela tela (`can_delete`): outro dono também grava esses arquivos.
 - Script em "Deixar como está" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
   está no destino, ele chega, mas a linha dele diz que falhou.
 - O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
@@ -1921,7 +1926,35 @@ Limites conhecidos:
 Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
 sobe duas e três máquinas de verdade em pastas temporárias e só troca a rede entre elas.
 
+## Decidir as diferenças antes de copiar (27/12/2026)
+
+O dono tinha limpado a principal, ligou as outras e tocou em "Deixar todas iguais". O botão fez o que prometia, copiar o que falta
+para todas, e "todas" incluía a principal: 37 skills, 22 plugins e dezenas de hooks e preferências que ele havia tirado voltaram.
+Ele não sabia que aquilo existia nas outras. Desfazer à mão levou uma manhã, porque a cópia nas contas não perde o que sai do principal.
+
+Decisão dele, com o mock em vídeo aprovado: ao ligar, dizer o que é diferente e perguntar, por tipo, se vem para todas, se some de lá ou se
+fica só lá.
+
+- **O que vem marcado não muda a principal.** Quem escolheu uma principal espera que ela mande. Trazer algo para ela é a exceção, e tem de ser um toque.
+- **Cada item diz o que faz.** A pessoa não reconhece pelo nome uma skill que veio com um pacote.
+- **O resumo vem antes, o Desfazer vem depois.** Com dezenas de itens, a confirmação é a única leitura que a pessoa faz inteira.
+- **Desfazer devolve o que cada máquina tinha, não o inverso do pedido.** O inverso de "copiar" seria "apagar", que tiraria também o que ela já tinha.
+- **O que a pessoa mudou depois do lote não é tocado.** O hash que o lote deixou é conferido antes de devolver.
+- **O lote desfeito volta a ser pergunta.** Se virasse "apagado na principal", a tela diria que a pessoa apagou.
+- **Apagar alcança as contas.** O espelho só acrescenta: sem isso, o plugin apagado continuava ligado em quem usa outra conta.
+
+Limites conhecidos:
+- Uma máquina com Hangar anterior não recebe o que é de um lote até atualizar. Com uma dessas ligada, tudo vai sem lote e a tela avisa que não dá para desfazer.
+- A principal anuncia os últimos 50 lotes desfeitos. Quem ficar desligado por mais do que isso não desfaz sozinho.
+- O plugin devolvido é reinstalado, e pode vir em versão mais nova.
+- O valor devolvido chega às contas espelhadas na próxima sessão aberta nelas.
+
+O mock e o plano estão em `docs/mocks/2026-12-27-decidir-diferencas/` e `docs/planos/2026-12-27-decidir-diferencas.md`.
+
 ## Deixar todas iguais só copia o que falta (27/12/2026)
+
+A tela descrita aqui saiu no mesmo dia ([motivo](#decidir-as-diferenças-antes-de-copiar-27122026)). A cópia só do que falta continua, e é
+a que atende "Trazer para todas" e "Mandar para as outras".
 
 A primeira tela de diferenças listava cada item com caixa, "Marcar todas" e "Apagar em todas", e o botão ficava no fim. Com 217
 diferenças entre três máquinas reais, o dono não entendeu o que via nem o que cada botão faria. Decisão dele, com o mock em
@@ -1945,8 +1978,8 @@ ver, e a garantia de que nada é sobrescrito.
 Limites conhecidos:
 - Quem recebe com um Hangar anterior a esta versão, e estava desligado no toque, ignora `missing` e troca a versão dele, com
   cópia em `~/.hangar/config-sync/backups/`.
-- Quem nunca falou com esta principal marca as liberações antigas como vistas: o que só vai com o toque aparece nela como
-  diferença, e pede outro toque.
+- Quem nunca falou com esta principal marca as liberações antigas sem lote como vistas: o que só vai com o toque aparece nela como
+  diferença, e pede outro toque. As de um lote valem no primeiro contato.
 - "Falta" é o que o retrato da máquina não mostra. Um script de `~/.claude/hooks/` que é link para dentro do Hangar fica fora do
   retrato, e a cópia entra no lugar do link, que vai para o backup.
 

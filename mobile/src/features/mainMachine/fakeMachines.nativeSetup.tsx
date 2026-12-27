@@ -10,6 +10,11 @@ export interface FakeMachine {
   differences?: object[];
   conflicts?: object[];
   syncs?: object[];
+  /** Falso: reiniciou e ainda não se comparou com a principal. */
+  compared?: boolean;
+  /** Um Hangar antigo não diz que sabe desfazer. */
+  can_undo?: boolean;
+  batches?: object[];
   /** Recusa a gravação com este código. */
   refuse?: string;
   /** A gravação só responde quando isto resolve. */
@@ -24,7 +29,8 @@ export interface FakeCall { machine: string; request: string; body: any }
 export const STEPS_DONE = { settings: 'done', keys: 'done', rules: 'done' };
 export const STEPS_WAITING = { settings: 'waiting', keys: 'waiting', rules: 'waiting' };
 
-export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (machine: string, path: string, body: any) => void = () => {}) {
+/** `onPost` devolve o código com que a máquina recusa o pedido, ou nada. */
+export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (machine: string, path: string, body: any) => string | void = () => {}) {
   const calls: FakeCall[] = [];
   _limparEsfriamentoParaTestes();
   _resetRotasForTests();
@@ -40,16 +46,20 @@ export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (mach
     if (machine.hang) return new Promise<Response>(() => {});
     if (method === 'PUT') await machine.hold;
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+    const refused = (code: string) => json({ detail: { code, params: {}, msg: code } }, 500);
     if (machine.deny) return json({}, 401);
     if (url.pathname === '/api/peers') return json([]);
     if (!url.pathname.startsWith('/api/main-machine')) return json({}, 404);
     if (method === 'PUT') {
-      if (machine.refuse) return json({ detail: { code: machine.refuse, params: {}, msg: machine.refuse } }, 500);
+      if (machine.refuse) return refused(machine.refuse);
       machine.choice = { main: body.main, apart: body.apart, ...(body.version ?? { stamp: body.known + 1, origin: name }) };
-    } else if (method === 'POST') onPost(name, url.pathname, body);
+    } else if (method === 'POST') {
+      const code = onPost(name, url.pathname, body);
+      if (code) return refused(code);
+    }
     if (/\/differences\/(sync|copy)$/.test(url.pathname)) return json({ id: 'sync-1' });
-    const { choice, main_known = !!choice, steps = STEPS_DONE, error = null, differences = [], conflicts = [], syncs = [] } = machine;
-    return json({ machine: name, choice, main_known, role: null, steps, synced_at: null, error, failures: [], conflicts, differences, syncs });
+    const { choice, main_known = !!choice, steps = STEPS_DONE, error = null, differences = [], conflicts = [], syncs = [], compared = true, can_undo = true, batches = [] } = machine;
+    return json({ machine: name, choice, main_known, role: null, steps, synced_at: null, error, failures: [], conflicts, differences, syncs, compared, can_undo, batches });
   }));
   return calls;
 }

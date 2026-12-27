@@ -3,7 +3,8 @@ use crate::{
     accounts::{AccountService, environment::AccountEnvironment},
     config::test_config,
 };
-static TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// A trava das aplicações é do processo: quem a segura numa prova passa por aqui.
+pub(crate) static TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn state(home: &std::path::Path) -> Arc<AppState> {
     let mut state = AppState::new(test_config("fixture-internal", "fixture-owner"));

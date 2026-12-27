@@ -1835,6 +1835,7 @@ mod tests {
             hangar_dir.join("dream/config.json"),
             hangar_dir.join("connect/connect.json"),
             hangar_dir.join("auth/openai-codex.json"),
+            hangar_dir.join("main-machine/undo/lote/x.pack"),
             hangar_dir.join("worktrees/repo/feat/.env"),
             hangar_dir.join("worktrees/repo/feat/tls.pem"),
             home.join(".claude/settings.json"),

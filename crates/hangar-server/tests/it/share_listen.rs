@@ -1,5 +1,6 @@
 //! A porta do convidado servida pelo Rust: roteador próprio atrás do porteiro, bind que espera a
 //! porta soltar e a saúde que anuncia quando ela está de pé.
+use crate::connect_port::free_port;
 use crate::fake;
 
 use std::net::SocketAddr;
@@ -71,15 +72,10 @@ async fn wait_bound(main: SocketAddr) {
     panic!("a porta do convidado nunca subiu");
 }
 
-/// Porta livre agora; quem bindar depois disputa com outros testes, mas só por instantes.
-async fn free_addr() -> SocketAddr {
-    tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
-}
-
 #[tokio::test]
 async fn guest_port_answers_through_the_gate() {
     let dir = tempfile::tempdir().unwrap();
-    let guest = free_addr().await;
+    let guest = free_port();
     let main = spawn(dir.path(), Some(guest)).await;
     wait_bound(main).await;
 
@@ -138,7 +134,7 @@ async fn redeem_picks_lan_or_funnel_by_the_connection_local_address() {
     let Some(lan) = lan_ip() else { eprintln!("sem rede local: teste pulado"); return };
     let dir = tempfile::tempdir().unwrap();
     let share = share_with(dir.path(), Arc::new(NoTunnel));
-    let port = free_addr().await.port();
+    let port = free_port().port();
     let main = spawn_share(share.clone(), Some(SocketAddr::from(([0, 0, 0, 0], port)))).await;
     wait_bound(main).await;
 

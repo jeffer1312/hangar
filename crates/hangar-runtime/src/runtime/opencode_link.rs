@@ -125,6 +125,7 @@ impl Link {
             Ok(found)=>found,
             Err(error) if error.status() == Some(404) => {
                 if !mirror.is_empty() { return Err(Trouble::Gone); }
+                // A nova já chega criada; aqui cai a que sumiu do OpenCode antes da primeira mensagem.
                 client.call("POST","/api/session",Some(&self.setup.create)).await?
             }
             Err(error)=>return Err(error.into()),
