@@ -911,8 +911,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Citações: a leitura vai do fim para o começo, para quando a pasta de quem citou já tem o arquivo e tira citação e menções
   da mesma passada. Resumo da memória: o lote pela metade fica só em memória, com o texto; no disco
   (`memory/positions/<chave>`) vai só a posição do último evento já resumido, para nada lido e não resumido se perder num
-  reinício. A leitura do resumo para quando o lote enche. Teste de leitor novo conta os bytes lidos quando a conversa só
+  reinício. A leitura do resumo para quando o lote enche. A prévia do plano do Claude lê do fim até o último pedido do
+  usuário. Teste de leitor novo conta os bytes lidos quando a conversa só
   cresceu. [Medição](#leitura-de-disco-do-servidor-27122026).
+- **Varredura de pastas em segundo plano é uma só para quem pede ao mesmo tempo, e a resposta vale minutos.** Leitura cara
+  repartida usa `hangar_core::shared_reading`: data das pastas `projects`, 10 min (só ordena contas); pastas recentes dos
+  fatos do balanceamento, 5 min (a tela de worktrees lê na hora). A busca de repositórios vale 30 min; a incompleta que
+  ainda avança (achou repositório, foi mais longe ou veio depois de um clone) se repete em 5. Clone feito pelo Hangar chama
+  `discovery_changed`. [Medição](#leitura-de-disco-do-servidor-27122026).
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
   O Expo não abre esse quadro: baixa o original (`download=1`, token só no cabeçalho) e o mostra sem endereço, pelo
@@ -12009,6 +12015,20 @@ O servidor desta máquina lia em média 21 MB/s do disco: 57,05 GB em 45 min 51 
   ponto de parada fica 60 s de conversa (`REWRITE_WINDOW_S`) antes do fim lido, e a releitura começa outros 60 s antes dele: o
   filtro do `--resume` só descarta a cópia de quem viu o original, e o Pi só entrega a pergunta ao ler a linha seguinte. O que
   vem antes do ponto refaz esse estado e não entra de novo no lote.
+
+As varreduras de fundo somavam cerca de 40% dos 13 MB/s com a máquina em uso, e a busca de repositórios 80% dos 2,8 MB/s com ela
+quase parada (amostras de pilha, 420 s e 480 s):
+
+- **Pastas recentes (21% em uso).** Cada máquina do dono pede os fatos a cada 120 s, às vezes duas juntas, e cada pedido lia o
+  começo da conversa mais nova de cada pasta (1.317 pastas de projeto aqui). Agora a resposta é uma só por 5 min e o começo de conversa que não
+  mudou não é relido. A pasta de sessão aberta vem da lista, sem esperar esses 5 min.
+- **Data das pastas `projects` (11%).** Cerca de 40 mil itens, até uma vez por minuto, só para ordenar as contas.
+- **Busca de repositórios (7% em uso, 80% parada).** Na pasta pessoal ela para no teto de 5 s, e a lista incompleta valia 5 min:
+  recomeçava para sempre sem achar nada. Encurtar o prazo só enquanto ela avança mantém a recuperação depois de uma
+  primeira busca com o disco frio. Repositório criado fora do Hangar pode levar 30 min para aparecer nos fatos; a tela de
+  worktrees renova a lista ao abrir.
+- **Prévia do plano.** Lia a conversa inteira no fim de cada turno. O pedido do usuário zera a procura, então basta o último turno;
+  antes dele só se procura o slug, quando a proposta não traz o seu.
 
 **Limites.** Escapa a edição no meio do arquivo que preserve o fim conferido e venha junto de linhas novas: vale o índice antigo até o
 servidor reiniciar. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão

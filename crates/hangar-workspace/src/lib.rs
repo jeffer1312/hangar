@@ -1,5 +1,6 @@
 //! Operações de arquivos e Git compartilhadas pelo servidor e pelo desktop.
 pub mod altered_repos;
+pub mod backward;
 pub mod citations;
 pub mod files;
 pub mod folder_state;
