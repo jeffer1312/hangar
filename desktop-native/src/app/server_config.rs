@@ -300,11 +300,6 @@ pub(in crate::app) struct ServerConfig {
     /// `somente_leitura` e `variaveis_env` da última leitura; o POST devolve só o primeiro.
     read: Map<String, Value>,
     env: Vec<Value>,
-    /// Campo de "Adicionar" das pastas mapeadas.
-    root: Option<Entity<InputState>>,
-    /// Diálogo de pasta do sistema aberto: dois ao mesmo tempo voltariam fora de ordem.
-    picking: bool,
-    pick_error: Option<String>,
     choices: Vec<(&'static str, Picker)>,
     /// Chaves com o "por quê?" aberto.
     why: Vec<&'static str>,
@@ -502,24 +497,6 @@ impl ServerConfig {
         let openrouter = jev::is_openrouter(&key, endpoint.as_deref());
         let (url, model) = jev::destination(&key, endpoint.as_deref(), setting("jev_model").as_deref());
         Some((openrouter, url.unwrap_or_default(), model.unwrap_or_default()))
-    }
-
-    /// `scan_roots` é a string "a,b" do `CP_SCAN_ROOTS`; a tela edita como lista.
-    fn roots(&self) -> Vec<String> {
-        text_of(&self.current("scan_roots")).split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect()
-    }
-
-    /// Devolve se adicionou: vazio ou repetido não mexe, e quem digitou não perde o texto.
-    fn add_root(&mut self, path: &str) -> bool {
-        let (path, mut list) = (path.trim(), self.roots());
-        if path.is_empty() || list.iter().any(|r| r == path) { return false; }
-        list.push(path.to_owned());
-        self.stage("scan_roots", Value::String(list.join(",")))
-    }
-
-    fn remove_root(&mut self, path: &str) {
-        let list: Vec<String> = self.roots().into_iter().filter(|r| r != path).collect();
-        self.stage("scan_roots", Value::String(list.join(",")));
     }
 
     /// A única porta de escrita no rascunho: devolve `false` quando a chave não veio da última leitura boa.
@@ -1335,14 +1312,6 @@ impl Hangar {
             });
             self.server_config._subscriptions.push(sub);
             self.server_config.model_box = Some(model_box);
-            let root = cx.new(|cx| InputState::new(window, cx).placeholder(tr("server_root_placeholder")));
-            let sub = cx.subscribe_in(&root, window, |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.add_typed_root(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            });
-            self.server_config._subscriptions.push(sub);
-            self.server_config.root = Some(root);
             let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("transcription_models_search", &[])).clean_on_escape());
             let sub = cx.subscribe_in(&search, window, |_: &mut Hangar, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::Change) { cx.notify() });
             self.server_config._subscriptions.push(sub);
@@ -1450,47 +1419,6 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Só quem adicionou limpa o campo: digitar uma pasta que já está na lista não apaga o que foi escrito.
-    fn add_typed_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.server_config.root.clone() else { return };
-        let path = input.read(cx).value().to_string();
-        if self.server_config.add_root(&path) { input.update(cx, |state, cx| state.set_value("", window, cx)); }
-        cx.notify();
-    }
-
-    /// Seletor de pasta do sistema: a escolhida entra direto na lista, sem um segundo clique em "Adicionar". A pasta é
-    /// da máquina deste app; com um servidor remoto ela pode não existir lá, e o Salvar mostra a recusa dele (como o web).
-    fn pick_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let s = &mut self.server_config;
-        if s.picking { return; }
-        (s.picking, s.pick_error) = (true, None);
-        let owner = s.owner.clone();
-        let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = prompt.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let s = &mut this.server_config;
-                // Trocou de servidor com o diálogo aberto: a pasta era para o rascunho do anterior.
-                if s.owner != owner { return; }
-                s.picking = false;
-                match chosen {
-                    // Sem leitura boa a lista não é a do servidor: a escolha espera no campo de "Adicionar".
-                    Ok(Ok(Some(paths))) => if let Some(path) = paths.first().map(|p| p.to_string_lossy().into_owned()) {
-                        if !s.fields.contains_key("scan_roots") {
-                            if let Some(root) = s.root.clone() { root.update(cx, |state, cx| state.set_value(path, window, cx)); }
-                        } else { s.add_root(&path); }
-                    },
-                    Ok(Ok(None)) => {}
-                    // Como o web: a razão do sistema (portal ausente, recusa), não um "falhou" genérico.
-                    Ok(Err(error)) => s.pick_error = Some(error.to_string()),
-                    Err(_) => s.pick_error = Some(tr("picker_failed")),
-                }
-                cx.notify();
-            });
-        }).detach();
-        cx.notify();
-    }
-
     fn ensure_quiet_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.server_config.quiet.inputs.is_some() { return; }
         // O kit não tem campo de hora: a máscara só deixa entrar dígitos no formato do `<input type="time">`.
@@ -1528,7 +1456,7 @@ impl Hangar {
         } else {
             let rows = FIELDS.iter().filter(|f| f.page == page).map(|f| if f.kind == Kind::Slider { self.limit_row(f, cx) } else { self.config_row(f, cx) }).collect::<Vec<_>>();
             div().flex().flex_col().gap(px(16.)).child(settings_box().children(rows))
-                .when(page == Page::Advanced, |el| el.child(self.render_roots(cx)).children(self.render_read()).children(self.render_env()))
+                .when(page == Page::Advanced, |el| el.children(self.render_read()).children(self.render_env()))
         };
         let replaced = FIELDS.iter().filter(|f| f.page == page && s.replaced.contains(&f.label)).map(|f| row_text(f.label)).collect::<Vec<_>>();
         let replaced = (!replaced.is_empty()).then(|| settings_alert_banner(theme::Alert::Warning,
@@ -1881,34 +1809,6 @@ impl Hangar {
     /// Topo da caixa de um bloco do Avançado: o cabeçalho de seção, com as etiquetas à direita.
     fn block_head(&self, icon: IconName, key: &'static str, help: &'static str, chips: Option<AnyElement>) -> Div {
         self.mark(section_head(icon, tr(key), Some(tr(help)), chips, px(16.)), key)
-    }
-
-    /// Pastas mapeadas (`scan_roots`): lista, remover, adicionar pelo campo ou pelo seletor de pasta do sistema.
-    fn render_roots(&self, cx: &mut Context<Self>) -> Div {
-        let s = &self.server_config;
-        let line = || div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().px_4();
-        let roots = s.roots();
-        let rows = roots.iter().map(|path| {
-            let owned = path.clone();
-            line().gap(px(10.)).py(px(8.))
-                .child(chrome::small_icon(IconName::Folder, 16., theme::muted()))
-                .child(div().flex_1().min_w_0().truncate().font_family(theme::MONO).text_size(px(12.5)).child(path.clone()))
-                .child(Button::new(SharedString::from(format!("server-root-remove-{path}"))).ghost().small().icon(IconName::Close)
-                    .label(tr("server_remove")).accessibility_label(tr("server_root_remove").replace("{p}", path))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.server_config.remove_root(&owned); cx.notify(); })))
-        }).collect::<Vec<_>>();
-        let typed = s.root.as_ref().is_some_and(|i| !i.read(cx).value().trim().is_empty());
-        let add = line().gap(px(8.)).py(px(10.))
-            .children(s.root.as_ref().map(|i| div().flex_1().min_w_0().child(Input::new(i).small().aria_label(tr("server_root_new")))))
-            .child(Button::new("server-root-add").outline().small().label(tr("server_root_add")).disabled(!typed)
-                .on_click(cx.listener(|this, _, window, cx| this.add_typed_root(window, cx))))
-            .child(Button::new("server-root-pick").outline().small().icon(IconName::FolderOpen).label(tr("server_root_pick"))
-                .loading(s.picking).disabled(s.picking).on_click(cx.listener(|this, _, window, cx| this.pick_root(window, cx))));
-        let chips = self.config_badges("scan_roots");
-        div().child(settings_box().child(self.block_head(IconName::FolderOpen, "server_roots", "server_roots_help", Some(chips.into_any_element())))
-                .when(roots.is_empty(), |el| el.child(line().py(px(12.)).text_sm().text_color(theme::muted()).whitespace_normal().child(tr("server_roots_empty"))))
-                .children(rows).child(add))
-            .when_some(s.pick_error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).mt_2()))
     }
 
     /// O que só a máquina decide: o app lê e não grava. Sem etiqueta de escopo, como no web.
@@ -2518,32 +2418,13 @@ mod tests {
     }
 
     #[test]
-    fn roots_add_and_remove_like_the_web() {
-        let mut s = ServerConfig::default();
-        s.fields.insert("scan_roots".into(), json!({"valor": "/a, /b", "origem": "env"}));
-        assert_eq!(s.roots(), ["/a", "/b"]);
-        assert!(!s.add_root("  "), "vazio não adiciona");
-        assert!(!s.add_root("/b"), "repetido não adiciona");
-        assert!(s.draft.is_empty(), "e nada vai ao rascunho");
-        assert!(s.add_root(" /c "));
-        assert_eq!(s.draft.get("scan_roots"), Some(&json!("/a,/b,/c")));
-        s.remove_root("/a");
-        assert_eq!(s.roots(), ["/b", "/c"]);
-        s.remove_root("/b");
-        s.remove_root("/c");
-        assert_eq!(s.draft.get("scan_roots"), Some(&json!("")), "lista vazia grava vazio, não some do rascunho");
-    }
-
-    #[test]
     fn the_draft_only_takes_what_a_read_brought() {
         let mut s = ServerConfig::default();
         assert!(!s.stage("notify_dead", json!(false)), "nunca lido");
-        assert!(!s.add_root("/x"), "sem leitura a lista vazia não vira a do servidor");
-        s.remove_root("/x");
         assert!(s.draft.is_empty());
-        s.fields.insert("scan_roots".into(), json!({"valor": "/a"}));
-        assert!(s.add_root("/x"));
-        assert_eq!(s.draft.get("scan_roots"), Some(&json!("/a,/x")));
+        s.fields.insert("notify_dead".into(), json!({"valor": true}));
+        assert!(s.stage("notify_dead", json!(false)));
+        assert_eq!(s.draft.get("notify_dead"), Some(&json!(false)));
     }
 
     #[test]

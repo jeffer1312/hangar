@@ -178,7 +178,7 @@ pub fn refusal_diary(op: String, name: &str, provider: &'static str, error: &Ope
 pub fn scan_roots(home: &Path, env: &BTreeMap<String, String>, runtime: &Value) -> Vec<PathBuf> {
     let raw = runtime["scan_roots"].as_str().filter(|r| !r.trim().is_empty()).map(str::to_owned)
         .or_else(|| env.get("CP_SCAN_ROOTS").cloned())
-        .unwrap_or_else(|| (if cfg!(windows) { "~,~/Documents,~/Desktop" } else { "~/pessoal,~/sistemas" }).into());
+        .unwrap_or_else(|| hangar_workspace::project_folders::default_roots(home));
     let mut out: Vec<PathBuf> = Vec::new();
     for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let path = match entry.strip_prefix('~') {

@@ -128,6 +128,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   salvo escolha da pessoa. Sem etapa separada pelo servidor, vale o desenho comum da ferramenta.
   [Motivo](harnesses.md#progresso-de-mcp-no-claude-sem-terminal) · mock em `desktop-native/mocks/computer-steps/`.
 
+- **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
+  apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
+  a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
+
 ### Desktop nativo
 
 - **Sem Hangar no computador e sem conexão salva, o app abre em "Boas-vindas ao Hangar"**, em tela cheia, com **Instalar neste computador** em destaque e
@@ -3181,6 +3185,20 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   mesmo trabalho.
 - **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.
 
+## Pastas de projetos têm página própria (27/12/2026)
+
+- **Caso.** As pastas que a nova conversa lista só se mudavam no fim de Configurações › Avançado, como lista de caminhos com Salvar. O dono, instalando
+  do zero, não achou: "não deveria ficar em avançado", "tinha que ficar mais fácil do usuário saber onde é".
+- **Quem varre é o servidor.** `GET /api/fs/project-folders` devolve as gravadas, com o que há dentro e se existem, e as achadas na home que ainda não
+  estão na lista. O celular não enxerga o disco da máquina, e o nativo ligado a outra também não. A varredura mora em
+  `hangar-workspace::project_folders` e é a mesma do assistente da instalação.
+- **Tirar a última grava `,`.** Vazio volta ao `CP_SCAN_ROOTS` e ao padrão, e a pasta que a pessoa tirou reapareceria.
+- **Padrão fora do Windows.** Era `~/pessoal,~/sistemas` para todo mundo, e a instalação nova mostrava duas pastas que a pessoa nunca teve. Agora só entra
+  a que existe: quem já as usa continua com elas.
+- **Adicionar.** No nativo ligado a este computador abre o seletor do sistema; ligado a outra máquina, o campo do endereço, porque o seletor mostraria
+  as pastas erradas. No celular, uma folha navega as pastas do servidor a partir da home, por `/api/fs/list`.
+- **Sem prova ainda.** As telas abertas, nos dois apps, e o Windows.
+
 ## Primeira abertura: conta e pastas no assistente (27/12/2026)
 
 - **Caso.** O dono instalou o app do zero num CachyOS e gravou a tela. A primeira coisa que viu foi o login do Connect; o instalador estava atrás de
@@ -3189,7 +3207,7 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Escolha.** Perguntar por onde começar antes de pedir login, e pôr conta e pastas dentro do assistente, na ordem em que a pessoa precisa delas.
 - **Pastas.** A varredura é do app, na pasta pessoal deste computador: um nível, mais as pastas de projeto dentro de Documentos. Vêm marcadas as que têm
   repositório git dentro ou nome de projeto. No macOS, Documentos, Mesa e Downloads ficam fora, porque só listar já abre um pedido de permissão. O padrão do
-  servidor (`CP_SCAN_ROOTS`) não mudou.
+  servidor mudou no mesmo dia: [Pastas de projetos têm página própria](#pastas-de-projetos-têm-página-própria-27122026).
 - **Navegador do login.** No assistente ele é escolhido sozinho quando a máquina oferece o padrão ou um só; em Contas a pergunta continua.
 - **Nome da máquina.** O nome automático era o primeiro pedaço do endereço, e `127.0.0.1` virava "127". Agora é o nome do computador no loopback e o IP
   inteiro nos outros; "127" e "192" já gravados se consertam ao ler o arquivo.

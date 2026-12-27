@@ -123,7 +123,7 @@ export default function ConfigGroupScreen() {
         >
           <SettingsCard>
             {pages.map((entry, index) => {
-              const subtitle = pageScopeSubtitle(entry.scope, server?.label);
+              const subtitle = entry.hint?.() ?? pageScopeSubtitle(entry.scope, server?.label);
               const row = (
                 <SettingsPageRow
                   key={entry.route}

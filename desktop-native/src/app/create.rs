@@ -772,7 +772,7 @@ impl NewSession {
             // O seletor trava junto com a criação: cada mudança da tela passa a trava a ele.
             cx.observe_self(|this, cx| {
                 let locked = this.creating;
-                this.picker.update(cx, |picker, cx| if picker.locked != locked { picker.locked = locked; cx.notify(); });
+                this.picker.update(cx, |picker, cx| picker.set_locked(locked, cx));
             }),
             cx.subscribe(&name, |this: &mut Self, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),
@@ -1317,15 +1317,29 @@ impl NewSession {
                 self.load_branches(window, cx);
                 self.ask_rule(cx);
             }
-            FolderPickerEvent::RootsLoaded { matched } => {
+            FolderPickerEvent::PickLost => {
+                self.drop_held_send();
+                (self.picked, self.existing, self.branch, self.new_branch) = (None, None, String::new(), false);
+                self.reset_git();
+                self.ask_rule(cx);
+            }
+            FolderPickerEvent::RootsLoaded { matched, first } => {
                 // As raízes podem chegar depois de uma pasta já escolhida (bastão, clique): a escolha fica e o git dela é lido.
-                if *matched {
+                // Na releitura, a branch e a worktree já escolhidas também ficam.
+                if *matched && !*first { self.refresh_branches(cx); } else if *matched {
                     self.reset_git();
                     self.load_branches(window, cx);
                 }
                 self.apply_preset(window, cx);
             }
             FolderPickerEvent::Submit => self.submit(cx),
+            FolderPickerEvent::Manage => {
+                self.menu.set(None);
+                // Depois desta atualização: abrir a página relê a tela que emitiu o pedido.
+                if let Some(host) = self.prewarm.host.clone() {
+                    window.defer(cx, move |window, cx| { let _ = host.update(cx, |hangar, cx| hangar.open_settings(super::settings::Page::ProjectFolders, window, cx)); });
+                }
+            }
         }
         cx.notify();
     }
@@ -3840,7 +3854,7 @@ impl Hangar {
                 Button::new("new-chat-first-folder").outline().label(tr("new_chat_first_folder_pick")).on_click(cx.listener(move |this, _, window, cx| {
                     // O seletor do sistema só enxerga este computador; no servidor ligado a pasta entra pela página dele, e nos outros
                     // resta digitar o caminho.
-                    if !loopback && active { return this.open_settings(super::settings::Page::Advanced, window, cx); }
+                    if !loopback && active { return this.open_settings(super::settings::Page::ProjectFolders, window, cx); }
                     if !loopback { return target.update(cx, |view, cx| view.toggle_menu(Menu::Folder, window, cx)); }
                     let picker = target.read(cx).picker.clone();
                     picker.update(cx, |picker, cx| picker.add_from_system(window, cx));
@@ -4239,12 +4253,25 @@ impl Hangar {
             }));
             cx.observe(self.new_chat.as_ref().unwrap(), |this, _, cx| {
                 this.follow_new_chat_machine(cx);
+                this.follow_folder_rows(cx);
                 this.check_dictation_owner(cx);
                 this.redraw(panes::Area::Bottom, cx);
             }).detach();
         }
         self.follow_new_chat_machine(cx);
+        self.follow_folder_rows(cx);
         self.new_chat.clone().unwrap()
+    }
+
+    /// Só o dono muda as pastas, e a página é a do servidor ligado: com a conversa noutra máquina, ela mostraria as erradas.
+    fn follow_folder_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.new_chat.clone() else { return };
+        let view = view.read(cx);
+        let add = !self.server_entry(&super::servers::norm(view.link.api.identity_str())).is_some_and(|s| s.invite);
+        let (picker, manage) = (view.picker.clone(), add && self.on_active_server(view));
+        if (picker.read(cx).add_row, picker.read(cx).manage_row) != (add, manage) {
+            picker.update(cx, |picker, cx| { (picker.add_row, picker.manage_row) = (add, manage); cx.notify(); });
+        }
     }
 
     fn follow_new_chat_machine(&mut self, cx: &App) {
@@ -4364,6 +4391,15 @@ impl Hangar {
     pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
         for view in self.new_session_views() {
             view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
+        }
+    }
+
+    /// A lista de pastas do servidor ligado mudou: as telas de criação dele a releem.
+    pub(super) fn reload_new_chat_roots(&mut self, cx: &mut Context<Self>) {
+        for view in self.new_session_views() {
+            if !self.on_active_server(view.read(cx)) { continue; }
+            let picker = view.read(cx).picker.clone();
+            picker.update(cx, |picker, cx| picker.load_roots(cx));
         }
     }
 

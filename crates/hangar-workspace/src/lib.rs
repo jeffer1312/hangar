@@ -6,6 +6,7 @@ pub mod files;
 pub mod folder_state;
 pub mod git;
 pub mod process;
+pub mod project_folders;
 pub mod repo_layout;
 pub mod worktrees;
 pub mod worktree_settings;

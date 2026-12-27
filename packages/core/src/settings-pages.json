@@ -49,7 +49,7 @@
   },
   "groups": {
     "preferences": ["general", "appearance", "notifications", "shortcuts", "voice"],
-    "projects": ["sessions", "placement", "worktrees", "attachments"],
+    "projects": ["project_folders", "sessions", "placement", "worktrees", "attachments"],
     "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev", "bench"],
     "accounts": ["accounts", "limit_switch", "api_keys", "vault"],
     "integrations": ["integrations", "whatsapp", "webhooks", "plugins", "resource_catalog"],
@@ -196,6 +196,10 @@
     "shortcuts": {
       "area": "sky",
       "icon": "keyboard"
+    },
+    "project_folders": {
+      "area": "sky",
+      "icon": "folder"
     },
     "attachments": {
       "area": "sky",

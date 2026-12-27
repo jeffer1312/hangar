@@ -1277,6 +1277,37 @@ async fn owner_adds_a_scan_root_and_the_server_confirms_the_real_folder() {
 }
 
 #[tokio::test]
+async fn owner_reads_the_project_folders_and_removes_one_until_the_list_stays_empty() {
+    let dir=tempfile::tempdir().unwrap(); let root=&hangar_workspace::real(dir.path()); let home=root.join("home");
+    for folder in [home.join(".claude"),home.join("one"),home.join("Projetos/site/.git")] {std::fs::create_dir_all(folder).unwrap();}
+    let f=workspace_fixture::fixture_with_home(root,Some(&home)).await;
+    let c=client(); let roots=format!("http://{}/api/fs/roots",f.addr); let page=format!("http://{}/api/fs/project-folders",f.addr);
+    let config=home.join(".claude/runtime-config.json");
+    std::fs::write(&config,json!({"scan_roots":"~/one,~/gone"}).to_string()).unwrap();
+    assert_eq!(c.get(&page).send().await.unwrap().status(),401);
+    let read=async || c.get(&page).bearer_auth(OWNER).send().await.unwrap().json::<Value>().await.unwrap();
+    let names=|list:&Value| list.as_array().unwrap().iter().map(|f|(f["entry"].as_str().unwrap().to_owned(),f["exists"]==true)).collect::<Vec<_>>();
+    // A que sumiu do disco continua na lista, dita como sumida; a sugerida é a que parece de projeto.
+    let folders=read().await;
+    assert_eq!(names(&folders["listed"]),vec![("~/one".into(),true),("~/gone".into(),false)]);
+    assert_eq!(folders["found"][0]["path"],json!(home.join("Projetos")));
+    assert_eq!(folders["found"][0]["repos"],1);
+    let remove=async |entry:&str| {
+        let mut url=reqwest::Url::parse(&roots).unwrap(); url.query_pairs_mut().append_pair("entry",entry);
+        c.delete(url).bearer_auth(OWNER).send().await.unwrap().status()
+    };
+    assert_eq!(c.delete(&roots).bearer_auth(OWNER).send().await.unwrap().status(),422);
+    assert_eq!(remove("~/gone").await,200);
+    assert_eq!(names(&read().await["listed"]),vec![("~/one".into(),true)]);
+    // Tirada a última, a lista fica vazia em vez de voltar ao padrão do servidor.
+    assert_eq!(remove(home.join("one").to_str().unwrap()).await,200);
+    assert_eq!(read().await["listed"],json!([]));
+    assert_eq!(c.get(&roots).bearer_auth(OWNER).send().await.unwrap().json::<Value>().await.unwrap(),json!([]));
+    assert_eq!(c.post(&roots).bearer_auth(OWNER).json(&json!({"path":"~/one"})).send().await.unwrap().status(),200);
+    assert_eq!(read().await["listed"].as_array().unwrap().len(),1);
+}
+
+#[tokio::test]
 async fn task3_f02_public_digest_binary_path_and_search_errors_keep_envelopes() {
     let dir=tempfile::tempdir().unwrap(); let resolved=hangar_workspace::real(dir.path()); let root=resolved.as_path();
     std::fs::write(root.join("read.txt"),"original").unwrap(); std::fs::write(root.join("late.bin"),[vec![b'a';8192],vec![0]].concat()).unwrap();

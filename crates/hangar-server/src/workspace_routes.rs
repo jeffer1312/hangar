@@ -302,6 +302,28 @@ async fn add_root(st: &Arc<AppState>, session: &str, tail: &str, method: &Method
     }
 }
 
+/// `DELETE /api/fs/roots?entry=&path=`: a pasta sai do `scan_roots`; no disco nada muda.
+async fn remove_root(st: &Arc<AppState>, session: &str, tail: &str, method: &Method, query: Option<&str>) -> Response {
+    let mut params = match crate::workspace_http::query(tail, method, query) { Ok(params) => params, Err(response) => return response };
+    let (entry, shown) = (params.remove("entry").unwrap_or_default(), params.remove("path"));
+    let source = st.clone();
+    match tokio::task::spawn_blocking(move || crate::worktree_context::remove_root(&source, &entry, shown.as_deref())).await {
+        Ok(Ok(())) => response(json!({"ok":true}), 200),
+        Ok(Err(reason)) => refuse(st, session, tail, CONTEXT, reason),
+        Err(_) => refuse(st, session, tail, CONTEXT, "gravacao"),
+    }
+}
+
+/// `GET /api/fs/project-folders`: o que a página "Pastas de projetos" mostra.
+async fn project_folders(st: &Arc<AppState>, session: &str, tail: &str) -> Response {
+    let source = st.clone();
+    match tokio::task::spawn_blocking(move || crate::worktree_context::project_folders(&source)).await {
+        Ok(Ok(folders)) => response(json!(folders), 200),
+        Ok(Err(reason)) => refuse(st, session, tail, CONTEXT, reason),
+        Err(_) => refuse(st, session, tail, CONTEXT, "leitura"),
+    }
+}
+
 pub(crate) fn login_fs_path(req: &Request) -> Option<String> {
     if req.method() != Method::GET
         || req.extensions().get::<crate::login_guests::gate::Login>().is_none()
@@ -374,15 +396,20 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
             Ok(_) => response(json!({"detail":{"code":"erro_fora_do_convite","params":{},"msg":"fora da sessao compartilhada"}}), 403),
         };
     }
-    // Acrescentar pasta grava a configuração da máquina: só o dono.
-    if name.is_none() && tail == "/api/fs/roots" && auth_request.method() == Method::POST {
+    // Mudar a lista grava a configuração da máquina, e a página dela mostra a home: só o dono.
+    let folders_page = tail == "/api/fs/project-folders";
+    if name.is_none() && (folders_page || tail == "/api/fs/roots" && matches!(*auth_request.method(), Method::POST | Method::DELETE)) {
         if !owner {
             return match crate::routes::owner_gate(&st, peer, &auth_request).await {
                 Err(response) => response,
-                Ok(_) => response(json!({"detail":{"code":"erro_so_dono","params":{},"msg":"só o dono acrescenta pastas"}}), 403),
+                Ok(_) => response(json!({"detail":{"code":"erro_so_dono","params":{},"msg":"só o dono muda as pastas de projetos"}}), 403),
             };
         }
-        return add_root(&st, &session, &tail, auth_request.method(), &raw).await;
+        if folders_page { return project_folders(&st, &session, &tail).await; }
+        return match *auth_request.method() {
+            Method::DELETE => remove_root(&st, &session, &tail, auth_request.method(), auth_request.uri().query()).await,
+            _ => add_root(&st, &session, &tail, auth_request.method(), &raw).await,
+        };
     }
     let (parts, _) = auth_request.into_parts();
     let guest = parts.extensions.get::<crate::login_guests::gate::Login>()

@@ -68,6 +68,12 @@ describe('settingsCatalog', () => {
     expect(withBench.get('bench')?.anchor).toBe(tip.anchor);
   });
 
+  it('Pastas de projetos abre o grupo Sessões e projetos e diz o que é', () => {
+    const first = groupPages('projects', availablePages(true, true))[0];
+    expect(first.route).toBe('/config/project-folders');
+    expect(first.hint?.()).toBe(m.mobile_project_folders_hint());
+  });
+
   it('devolve o grupo Sistema como fallback para Sobre', () => {
     expect(groupOfPage('about')).toBe('system');
     expect(groupOfPage('memory')).toBe('agents');
