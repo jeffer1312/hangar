@@ -791,6 +791,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e se repete no desktop, presas pelos casos de `dictationSegments.fixtures.json`: mudou uma, mude a outra e os casos.
   Trecho que não se localiza com certeza (rascunho antigo, texto trocado por fora) só deixa tirar o áudio. Trocar a versão
   mexe só no trecho daquele ditado e recusa quando ele foi editado.
+  A linha, o menu de versão e a retirada são um componente só (`mobile/src/chat/FieldDictations.tsx`) na conversa e na conversa nova.
   [Motivo](#limite-e-áudios-do-ditado-26122026).
 - **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
   organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
@@ -799,7 +800,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
 - **No celular, o áudio falado nunca se perde.** O WAV é registrado ao abrir o microfone, e toda fala antes da cópia e da rede. O arquivo
   só sai do disco com o texto gravado em disco, com o envio que o leva aceito ou apagado pela pessoa, com Desfazer; nada sai por
-  idade. A gravação nova que falha repete uma vez sozinha, salvo sem resposta da rede. Falhando de novo, vira anexo da mensagem na
+  idade. Na conversa nova, onde ele não sobe a servidor nenhum, o texto gravado não basta: o áudio fica na linha, para ouvir, tirar e trocar a
+  versão, até a mensagem chegar. Não chegou, vai com o texto ao rascunho da sessão criada. A gravação nova que falha repete uma vez sozinha, salvo sem resposta da rede. Falhando de novo, vira anexo da mensagem na
   conversa (também a fala de antes de um `/clear`), na conversa nova e no pedido da Bancada, com um pedido curto para o agente
   transcrever; no Assistente, que só entrega imagem ao modelo, fica guardado. Gravação sem fala não repete nem vai sozinha: fica na
   linha, com o aviso, até a pessoa apagar ou repetir. Chave nova que guarde endereço de arquivo entra em `relocateStoredFiles`, e
@@ -1858,6 +1860,11 @@ o mock das duas telas.
   borda do ditado ou, sem borda, para o começo de palavra mais perto dela, sem partir a fala nem a palavra seguinte.
 - **Marca no próprio campo do celular.** O `TextInput` e o `PasteInput` aceitam o texto como filhos no lugar do `value`,
   então o trecho é realçado sem trocar o componente. No Android os dois juntos são erro.
+
+- **A conversa nova ganhou a mesma linha depois.** O ditado dela apagava o áudio assim que o texto entrava, e o dono notou a diferença
+  entre as duas telas. O áudio entregue fica no registro de ditados com `delivered`, que o tira dos que esperam transcrição e dos que vão
+  como anexo. Sem sessão não há onde subi-lo: no rascunho da sessão criada a gravação leva `uri` no lugar de `serverPath`. O campo
+  esvazia antes da resposta do envio, então o endereço vai junto em `submission.held`: o app encerrado nesse meio o devolve ao reabrir.
 
 Conferido lendo o código das bibliotecas e seguindo os casos à mão. Sem medição em aparelho: a vibração do último minuto no
 iPhone (o iOS pode calar a vibração enquanto o microfone grava), a parada com o Android suspenso e o realce durante a digitação.

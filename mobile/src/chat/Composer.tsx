@@ -3,9 +3,9 @@ import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { broadcast, dictationParts, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, isSubagent, modelMentionGroups, modelRefFrom, modelRefSpans, type ModelMention, type RankedSessionMention } from '@hangar/core';
+import { broadcast, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, isSubagent, modelMentionGroups, modelRefFrom, modelRefSpans, type ModelMention, type RankedSessionMention } from '@hangar/core';
 import type { CommandInfo, DictationSegment, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePanelModel, Server } from '@hangar/core';
-import { ComposerActions, ComposerBox, ComposerInput, type FieldMark } from './ComposerField';
+import { ComposerActions, ComposerBox, ComposerInput } from './ComposerField';
 import { DraftSaveError, uploadAttachment, uploadGone, type UploadedFields } from '../stores/attachmentUpload';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, discardAttempt, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber, dictationVoice, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, sameLifeOwner, segmentsOf, setVoiceAside, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, placeAfterSwap, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber, dictationVoice, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, localVoices, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, sameLifeOwner, segmentsOf, setVoiceAside, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withHeldAudios, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, recoverHeldAudios, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, organizingDictations, placeAfterSwap, type ConversationDraft, type DictatedText, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { chatScreen, dictationAttachment, forgetDictations, lastDiscarded, newDictationId, reportPending, usePendingDictations, waitingDictations } from '../stores/pendingDictations';
 import { voiceToSend } from '../stores/voiceRequest';
 import { useServers } from '../stores/servers';
@@ -33,9 +33,9 @@ import { DictationError, dictationAudio, organizationIssue, runDictation, upload
 import { failureCode } from '../features/ditado/clientTiming';
 import type { PiecesHandle } from '../features/ditado/livePieces';
 import { toast } from '../ui/Toast';
-import { withAlpha } from '../features/config/colors';
 import { AudioChip } from './AudioChip';
-import { DictationAudios, DictationNote, DictationRemoveCard } from './DictationAudios';
+import { DictationNote } from './DictationAudios';
+import { dictationMarks, FieldDictations, makeDictationVersion, switchableDictation } from './FieldDictations';
 import { VoiceAttachments } from './VoiceAttachments';
 import { CommandSheet, useSessionCommands } from './CommandSheet';
 import { SessionSettingsButton } from './SessionSettings';
@@ -131,6 +131,8 @@ function adoptRenamed(serverId: string, name: string, transcript: string | null,
 
 function loadDraft(serverId: string, name: string, transcript: string | null, life: string | null): DraftLoad {
   adoptRenamed(serverId, name, transcript, life);
+  // Rascunho ilegível é avisado logo abaixo; sem gravar, os áudios continuam guardados com o envio.
+  if (!isSubmitting(serverId, name)) try { recoverHeldAudios(serverId, name); } catch (e) { reportPending('pending_not_stored', 'aviso', e); }
   let resolved: ReturnType<typeof resolveDraftTranscript>;
   try {
     resolved = resolveDraftTranscript(serverId, name, transcript, life);
@@ -152,10 +154,6 @@ function loadDraft(serverId: string, name: string, transcript: string | null, li
   }
 }
 
-const VERSION_KEYS = ['cru', 'limpar', 'prosa', 'briefing'];
-const versionOptions = () => [{ value: 'cru', label: m.composer_ditado_cru() },
-  ...estilosDitado().map((e) => ({ value: e.valor as string, label: e.rotulo }))];
-
 // Mesmo teto da transcrição no core; expirar desarma só o envio, nunca o ditado.
 const VOICE_SEND_TIMEOUT_MS = 300_000;
 type VoiceSendIntent = { mode: 'send' | 'steer'; draft: ConversationDraft; server: Server; recipients: string;
@@ -171,8 +169,7 @@ const fromAnotherSession = (owner: { transcript: string | null; life?: string },
 const targetOwner = ({ snapshot }: { snapshot: ConversationDraft }) =>
   ({ transcript: snapshot.transcript, ...(snapshot.life ? { life: snapshot.life } : {}) });
 // O que o rascunho sabe dos ditados que estão no campo.
-type DictatedDraft = Pick<ConversationDraft, 'text' | 'recordings' | 'spans' | 'dictations'>;
-const dictatedOf = (draft: ConversationDraft | null): DictatedDraft | null =>
+const dictatedOf = (draft: ConversationDraft | null): DictatedText | null =>
   (draft && (draft.recordings?.length || draft.spans) ? draft : null);
 
 
@@ -517,7 +514,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const untouched = textRef.current.trim() === sent.trim();
     const next = untouched ? textRef.current : joinDrafts(textRef.current, sent);
     try {
-      const latest = readDraft(origin.serverId, origin.name);
+      const stored = readDraft(origin.serverId, origin.name);
+      const latest = stored && withHeldAudios(stored);
       if (!latest?.submission || (latest.submission.status !== 'rejected' && latest.submission.status !== 'unknown')) return;
       const value = { ...latest, text: next, revision: latest.revision + 1, submission: null,
         ...(untouched ? {} : spansFor(next, recoveredSegments(latest, sent, next))) };
@@ -627,7 +625,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [recoverable, persistDraft, origin, setPendingAttachments]);
 
   const handleDiscardDraft = useCallback(() => {
-    const alone = (recoverable?.attachments ?? []).filter((a) => !attachmentsRef.current.some((c) => c.uri === a.uri));
+    const alone = [...recoverable?.attachments ?? [], ...localVoices(recoverable ?? {})].filter((a) => !attachmentsRef.current.some((c) => c.uri === a.uri));
     const spoken = alone.filter((a) => a.voiceId);
     const ids = spoken.map((a) => a.voiceId!);
     // A fala apagada volta pelo Desfazer, como anexo da mensagem desta conversa. Guardada antes de sair do rascunho.
@@ -1483,14 +1481,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setRevising(version);
       setError('');
       try {
-        const r = await relimparDitado(asked.info.raw, version, { ...server }, { session: origin.name });
+        const made = await makeDictationVersion(asked.info.raw, version, { ...server }, { session: origin.name });
         // Aplicada agora, ela mudaria a revisão que o ditado ou o envio seguinte espera encontrar.
         if (request !== versionRequestRef.current) return;
-        next = r.text.trim();
+        ({ text: next, applied } = made);
         if (!next) { setError(m.composer_transcricao_vazia()); return; }
-        // A limpeza pode desistir e devolver o cru: marca o que o servidor aplicou, não o botão.
-        applied = r.estilo_aplicado && VERSION_KEYS.includes(r.estilo_aplicado) ? r.estilo_aplicado : version;
-        if (r.aviso) setError(r.aviso);
+        if (made.aviso) setError(made.aviso);
       } catch (e) {
         if (mountedRef.current && request === versionRequestRef.current) setError(organizationIssue(e));
         return;
@@ -1725,18 +1721,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   // O áudio do ditado ainda guardado já aparece no aviso dele.
   const heldPath = dictationPlayer ? dictation?.serverPath : undefined;
   const audios = useMemo(() => (dictated?.recordings ?? []).flatMap((recording) => {
-    if (recording.serverPath === heldPath) return [];
-    const player = dictationAudio(originServer, origin.name, null, recording.serverPath);
+    if (heldPath && recording.serverPath === heldPath) return [];
+    const player = recording.uri ? { uri: recording.uri, headers: undefined } : dictationAudio(originServer, origin.name, null, recording.serverPath);
     return player ? [{ id: recording.id, uri: player.uri, headers: player.headers, number: dictationNumber(dictated!, recording.id),
       durationMs: dictated!.dictations?.find((d) => d.id === recording.id)?.durationMs }] : [];
   }).sort((a, b) => a.number - b.number), [dictated, heldPath, originServer, origin]);
-  const numberShown = (id: string) => (audios.length > 1 ? audios.find((a) => a.id === id)?.number ?? null : null);
-  // O menu troca a versão do último ditado ouvido; sem nenhum ouvido, a do último do campo.
-  const versionTarget = segments.find((s) => s.id === heard) ?? segments[segments.length - 1];
-  const versionInfo = versionTarget && dictated?.dictations?.find((d) => d.id === versionTarget.id);
-  const switchable = versionInfo?.raw && !organizationOff && !editing ? versionInfo : null;
-  const versions = useMemo(versionOptions, []);
-  const removingSegment = segments.find((s) => s.id === removing);
+  const switchable = organizationOff || editing ? null : switchableDictation(segments, dictated?.dictations, heard);
   const dictationMessage = dictation ? dictation.status === 'applied' ? m.composer_ditado_aplicado()
     : dictation.text ? m.composer_ditado_recuperavel({ text: dictation.text.slice(0, 80) })
     : dictation.issue || m.composer_ditado_interrompido() : '';
@@ -1770,21 +1760,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     } catch (e) { setDraftIssue(e instanceof Error ? e.message : m.draft_write_error()); }
   }, [removed, origin, chat, showDraft]);
 
-  // O trecho do áudio que toca, ou o que sai (riscado) e o que fica (digitado) ao tirar um.
-  const marks = useMemo<FieldMark[] | null>(() => {
-    if (editing) return null;
-    const { status, accent } = theme.tokens;
-    if (removingSegment) {
-      const gone = { backgroundColor: withAlpha(status.error, 0.2), color: status.error, textDecorationLine: 'line-through' as const };
-      const stays = { backgroundColor: withAlpha(status.success, 0.2), color: status.success };
-      return dictationParts(text, removingSegment).map((part) => ({ text: part.text,
-        style: part.kind === 'spoken' ? gone : part.kind === 'typed' ? stays : undefined }));
-    }
-    const sounding = segments.find((s) => s.id === playing);
-    if (!sounding) return null;
-    return [{ text: text.slice(0, sounding.start) }, { text: text.slice(sounding.start, sounding.end), style: { backgroundColor: withAlpha(accent.base, 0.24) } },
-      { text: text.slice(sounding.end) }].filter((part) => part.text);
-  }, [editing, removingSegment, segments, playing, text, theme]);
+  const marks = useMemo(() => (editing ? null : dictationMarks(text, segments, removing, playing, theme.tokens)),
+    [editing, removing, segments, playing, text, theme]);
   // Transcrição desta tela ou de uma montagem anterior da mesma conversa ainda no ar.
   const busyVoice = transcribing || dictation?.status === 'pending';
   const voiceActive = micStarting || gravando || busyVoice;
@@ -2348,29 +2325,19 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   const below = (
     <>
-      {removing !== null && !editing ? (
-        <DictationRemoveCard number={numberShown(removing)}
-          text={!removingSegment ? null : removingSegment.typed.length ? 'typed' : 'spoken'}
-          onRemove={(withText) => handleRemoveDictation(removing, withText, numberShown(removing))} onCancel={() => setRemoving(null)} />
-      ) : null}
-      {/* Outro caminho pode mexer no texto (ditado repetido, envio recuperado, letra): desfazer apagaria o que entrou. */}
-      {removed && removed.text === text && !editing && !voiceActive ? (
-        <DictationNote icon="Undo2" action={m.comum_desfazer()} onPress={handleUndoRemove}>
-          {removed.number === null ? (removed.withText ? m.dictation_removed_both() : m.dictation_removed_audio())
-            : removed.withText ? m.dictation_removed_both_n({ n: removed.number }) : m.dictation_removed_audio_n({ n: removed.number })}
-        </DictationNote>
-      ) : null}
-      {limitStop !== null && removing === null && !editing && !voiceActive ? (
-        <DictationNote icon="Mic" action={m.dictation_continue()} onPress={() => void handleMicPress()}>
-          {m.dictation_limit_stopped({ time: formatCountdown(Math.round(limitStop / 1000)) })}
-        </DictationNote>
-      ) : null}
-      {(audios.length > 0 || switchable) && removing === null && !editing ? (
-        <DictationAudios audios={audios} playing={playing} disabled={sending || gravando || busyVoice} onRemove={setRemoving}
+      {!editing ? (
+        // Outro caminho pode mexer no texto (ditado repetido, envio recuperado, letra): desfazer apagaria o que entrou.
+        <FieldDictations audios={audios} segments={segments} switchable={switchable} disabled={sending || gravando || busyVoice} playing={playing}
           onPlay={(id) => { setPlaying(id); setHeard(id); }} onStop={(id) => setPlaying((current) => (current === id ? null : current))}
-          versionNumber={switchable ? numberShown(switchable.id) : null}
-          version={switchable ? { current: switchable.applied, options: versions, busy: revising !== null || dictationOrganizing(switchable.id),
-            disabled: revising !== null || dictationOrganizing(switchable.id) || busyVoice || gravando, onPick: (version) => void handleVersion(switchable.id, version) } : null} />
+          removing={removing} onRemoving={setRemoving} onRemove={handleRemoveDictation}
+          removed={removed && removed.text === text && !voiceActive ? removed : null} onUndo={handleUndoRemove}
+          revising={revising !== null} onVersion={(id, version) => void handleVersion(id, version)}>
+          {limitStop !== null && removing === null && !voiceActive ? (
+            <DictationNote icon="Mic" action={m.dictation_continue()} onPress={() => void handleMicPress()}>
+              {m.dictation_limit_stopped({ time: formatCountdown(Math.round(limitStop / 1000)) })}
+            </DictationNote>
+          ) : null}
+        </FieldDictations>
       ) : null}
 
       {!editing ? (

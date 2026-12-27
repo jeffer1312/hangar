@@ -171,7 +171,7 @@ vi.mock('@react-native-menu/menu', () => ({
 }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
-  transcribeDictationForServer: calls.transcribe,
+  transcribeDictationForServer: calls.transcribe, fetchDictationOrganization: async () => 'unknown',
   listClaudeConfigsForServer: calls.configs,
   getRootsForServer: calls.roots, scanDirForServer: calls.scan, fetchSessionsForServer: calls.sessions,
   addRootForServer: calls.addRoot,
@@ -287,7 +287,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
 import { motivoCotaAntiga, type CotaContaResumo } from '@hangar/core';
 import { CreateSessionSheet } from './CreateSessionSheet';
 import { _resetNewConversationForTests } from '../../stores/newConversation';
-import { _resetCarriedForTests } from './NewConversation';
+import { _resetCarriedForTests } from './useDictatedField';
 import { retainDraftAttachment } from '../../chat/draftAttachments';
 import { useAgentModelsStore } from '../../stores/agentModels';
 import { useSessions } from '../../stores/sessions';
@@ -1433,6 +1433,11 @@ describe('CreateSessionSheet Codex', () => {
     expect(calls.transcribe).toHaveBeenCalledTimes(1);
     await show('newConversation');
     expect(input.value).toBe('spoken-fixture');
+    // O áudio do texto que entrou fica no campo, para ouvir e tirar.
+    expect(button(container, m.anexos_tocar({ nome: m.native_media_section_audio({ n: 1 }) }))).toBeTruthy();
+    expect(button(container, 'home_new_conversation')).toBeTruthy();
+    await act(async () => root.unmount());
+    savePending([]);
   });
 
   it('fala que não virou texto troca o texto da faixa da lista, e tocar nela abre o áudio sem pedir teclado', async () => {

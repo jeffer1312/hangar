@@ -11,6 +11,7 @@ import { ComposerActions, ComposerBox, ComposerDock, ComposerInput, ComposerView
 import { replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
 import { useNewChatCommands, type NewChatCommandSource } from '../../chat/newChatCommands';
 import { SlashSuggest } from '../../chat/SlashSuggest';
+import { FieldDictations } from '../../chat/FieldDictations';
 import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { Icon } from '../../ui/Icon';
@@ -27,12 +28,12 @@ import {
 } from '../attachments/composerAttachments';
 import { superficie } from '../../theme/superficie';
 import {
-  adoptCandidate, attemptAttachments, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, restoreAttempts, sendFirstInput,
+  adoptCandidate, attemptAttachments, attemptDictated, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, restoreAttempts, sendFirstInput,
   useNewConversation, type NewConversationInput,
 } from '../../stores/newConversation';
-import { prefs } from '../../stores/prefs';
 import { voiceLength, voiceToSend } from '../../stores/voiceRequest';
 import { HomeIntroMark, HomeQuietMark } from './HomeAmbient';
+import { useDictatedField } from './useDictatedField';
 import { useHomeDictation } from './useHomeDictation';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourHidden, useTourAnchor } from '../tour/TourAnchor';
@@ -83,20 +84,6 @@ type Props = {
   forward?: { at: Server; machine: string } | null;
 };
 
-// O form remonta ao trocar de máquina e o app pode ser encerrado: o texto do campo vai junto, e fica em disco.
-const TEXT_KEY = 'create.text.v1';
-const storedText = (): string => { try { return prefs.getString(TEXT_KEY) ?? ''; } catch { return ''; } };
-const carried = { text: storedText() };
-/** Falso = o texto só existe na memória. */
-function carry(text: string): boolean {
-  carried.text = text;
-  try { prefs.set(TEXT_KEY, text); } catch { return false; }
-  return true;
-}
-export function _resetCarriedForTests(): void {
-  carry('');
-}
-
 export { createAttachmentSlot, type AttachmentSlot };
 /** Os anexos de uma tela de criação moram acima do form, que remonta na troca de máquina. */
 export const AttachmentSlotContext = createContext<AttachmentSlot | null>(null);
@@ -139,13 +126,10 @@ export function NewConversation({
   const attempt = useNewConversation((s) => s.attempts[serverId] ?? null);
   const issue = useNewConversation((s) => s.issues[serverId] ?? null);
   const busy = useNewConversation((s) => !!s.busy[serverId]);
-  const [text, setField] = useState(carried.text);
-  const textRef = useRef(text);
-  const setText = useCallback((next: string | ((current: string) => string)): boolean => {
-    textRef.current = typeof next === 'function' ? next(textRef.current) : next;
-    setField(textRef.current);
-    return carry(textRef.current);
-  }, []);
+  // Cursor movido pelo app (`selection`) vale até o campo devolver o dele, como no Composer.
+  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>();
+  const field = useDictatedField(server, useCallback((at: number) => setSelection({ start: at, end: at }), []));
+  const { text, setText } = field;
   const providedSlot = useContext(AttachmentSlotContext);
   const ownSlot = useRef<AttachmentSlot | null>(null);
   const slot = providedSlot ?? (ownSlot.current ??= createAttachmentSlot());
@@ -200,13 +184,7 @@ export function NewConversation({
     transform: [{ translateY: (1 - riseTop.value) * 20 }],
   }));
 
-  const dictation = useHomeDictation(server, (spoken) => {
-    const typed = textRef.current;
-    if (setText(typed.trim() ? `${typed.trimEnd()} ${spoken}` : spoken)) return;
-    // Sem ir ao disco, quem fica é o áudio: os dois juntos dobrariam a fala.
-    setText(typed);
-    return false;
-  }, { screen: 'create' });
+  const dictation = useHomeDictation(server, (text, _serverId, spoken) => field.add(text, spoken), { screen: 'create', keepAudio: true });
 
   const expansion = useSharedValue(collapsed ? 0 : 1);
   const formHeight = useSharedValue(220);
@@ -262,12 +240,12 @@ export function NewConversation({
     restoreAttempts();
     const saved = restoreAttempt(serverId);
     // Texto com ACK não volta ao campo: descartar e enviar criaria outra conversa com ele.
-    if (saved?.phase === 'sent') setText((current) => (current === saved.text ? '' : current));
+    if (saved?.phase === 'sent') { if (field.ref.current.text === saved.text) field.clear(); }
     else if (saved) {
-      const typed = textRef.current || saved.text;
-      setText(typed);
+      const { spans, dictations } = attemptDictated(saved);
+      if (!field.ref.current.text) field.put({ text: saved.text, spans, dictations });
       // A tentativa já o guarda: em disco também aqui, voltaria ao campo depois de enviado pela conversa.
-      if (typed === saved.text) { carry(''); carried.text = typed; }
+      if (field.ref.current.text === saved.text) field.forget(field.ref.current);
       // A fala guardada volta pelo ditado, não pela tira de anexos.
       const kept = attemptAttachments(saved).filter((a) => !a.voiceId);
       if (kept.length && !slot.attachments.length) updateSlot(slot, { attachments: kept });
@@ -295,12 +273,12 @@ export function NewConversation({
   // na rota /create, empilhada sobre a inicial, ela toma o lugar da criação.
   const open = (name: string) => {
     const href = (`/s/${serverId}/${name}` as never) as never;
-    carry('');
+    field.forget();
     // O erro era da fala que esta mensagem levou.
     dictation.dismissError();
     updateSlot(slot, { attachments: [], generation: slot.generation + 1 });
     if (router.canGoBack?.() ?? true) return router.replace(href);
-    setText('');
+    field.clear();
     router.push(href);
   };
 
@@ -327,8 +305,6 @@ export function NewConversation({
   const hasContent = !!text.trim() || attachments.length > 0 || dictation.attachments.length > 0;
 
   // ── Comandos: as sugestões do `/` da conversa aberta, com a lista da conta e pasta escolhidas ──
-  // Cursor movido pelo app (`selection`) vale até o campo devolver o dele, como no Composer.
-  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>();
   const [caret, setCaret] = useState<{ start: number; end: number } | null>(null);
   const sel = selection ?? caret;
   const caretPos = !sel ? text.length : sel.start === sel.end ? Math.min(sel.end, text.length) : -1;
@@ -350,9 +326,10 @@ export function NewConversation({
     try {
       // A reserva é desta máquina: encaminhada, a sessão nasce fria lá.
       const ticket = forward ? null : takePrewarm?.() ?? null;
+      const { text, dictated } = field.take();
       await beginAttempt(serverId, {
         body: ticket ? { ...body, prewarm: ticket.id } : body, reserveName: ticket?.name,
-        text, attachments: [...attachments.map((a) => withoutUpload(a)), ...dictation.attachments],
+        text, dictated, attachments: [...attachments.map((a) => withoutUpload(a)), ...dictation.attachments],
         forward: forward ? { via: server.id, machine: forward.machine } : null,
       });
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
@@ -365,7 +342,7 @@ export function NewConversation({
     discardAttempt(serverId, id);
     // Sessão já criada guarda os anexos no rascunho dela; sem sessão e fora do campo, ninguém mais os usa.
     if (pending?.sessionName || useNewConversation.getState().attempts[serverId]) return;
-    carry(textRef.current);
+    field.save();
     // A fala sem sessão volta a esperar no ditado: só o descarte dela apaga o áudio.
     for (const a of held) if (!a.voiceId && !attachments.some((b) => b.uri === a.uri)) dropCopy(a.uri);
   };
@@ -535,7 +512,7 @@ export function NewConversation({
         <ComposerInput ref={input} value={text} onChangeText={setText} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           selection={selection}
           onSelectionChange={(e) => { setSelection(undefined); setCaret(e.nativeEvent.selection); }}
-          maxHeight={fieldMax}
+          maxHeight={fieldMax} marks={field.marks}
           placeholder={m.composer_mensagem_para({ nome: providerLabel })} accessibilityLabel={m.nova_conversa_placeholder()}
           editable={!collapsed} autoFocus={!home && (router.canGoBack?.() ?? true)} recording={dictation.gravando} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
@@ -543,10 +520,14 @@ export function NewConversation({
             paste(files, error);
           }} />
         </View>
+        <FieldDictations audios={field.audios} segments={field.segments} switchable={field.switchable} playing={field.playing} onPlay={field.play} onStop={field.stop}
+          removing={field.removing} onRemoving={field.setRemoving} onRemove={field.remove} removed={recording ? null : field.removed} onUndo={field.undoRemove}
+          revising={field.revising} disabled={busy || collapsed || recording} onVersion={(id, version) => void field.changeVersion(id, version)} />
         <VoiceAttachments voices={voices} busy={dictation.busyText} label={dictation.silent ? m.composer_transcricao_vazia() : m.dictation_goes_as_audio()}
           disabled={busy || dictation.gravando}
           onRetry={dictation.retry} onRemove={dictation.discardPending} onUndo={dictation.undo} />
         {dictation.error ? <Text style={styles.error} accessibilityRole="alert">{dictation.error}</Text> : null}
+        {field.error ? <Text style={styles.error} accessibilityRole="alert">{field.error}</Text> : null}
         {attachError ? <Text style={styles.error} accessibilityRole="alert">{attachError}</Text> : null}
       </ComposerBox>
       <View style={styles.underBox} />
