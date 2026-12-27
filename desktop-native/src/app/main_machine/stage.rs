@@ -231,7 +231,7 @@ pub(super) struct Node {
 }
 
 /// O destaque em degradê, como o do botão que liga as máquinas.
-pub(super) fn accent_fill() -> Background {
+pub(super) fn accent_fill() -> gpui_kit::Background {
     let accent = theme::accent();
     linear_gradient(180., linear_color_stop(Hsla { l: (accent.l + 0.05).min(1.), ..accent }, 0.), linear_color_stop(Hsla { l: (accent.l - 0.06).max(0.), ..accent }, 1.))
 }
