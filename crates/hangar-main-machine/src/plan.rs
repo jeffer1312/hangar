@@ -159,6 +159,8 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
         .chain(state.base.keys())
         .chain(main.released.keys())
         .map(String::as_str)
+        // Apagada dos dois lados, a suspeita ainda precisa sair.
+        .chain(state.rewound.iter().map(String::as_str))
         .filter(|entry| entry.contains('/'))
         .collect();
     let mut incomplete: BTreeSet<&str> = [local, main.sides]

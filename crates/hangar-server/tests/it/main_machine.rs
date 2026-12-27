@@ -204,8 +204,10 @@ impl Machine {
     /// O pacote da regra desta máquina, como outra o recebe.
     async fn packed(&self) -> String {
         let response = reqwest::Client::new()
-            .get(format!("http://{}/api/config-sync/bundle", self.address))
-            .query(&[("items", "claude_instructions"), ("keys", r#"{"claude_instructions":["rules/a.md"]}"#)])
+            .get(format!(
+                "http://{}/api/config-sync/bundle?items=claude_instructions&keys=%7B%22claude_instructions%22%3A%5B%22rules%2Fa.md%22%5D%7D",
+                self.address
+            ))
             .bearer_auth("fixture-owner")
             .send()
             .await
