@@ -97,9 +97,18 @@ pub enum AppServer { Ours, Dead, Foreign }
 pub fn app_server(pid:u32,endpoint:&str) -> AppServer {
     match super::process::argv(pid) {
         None => AppServer::Dead,
-        Some(argv) if argv.iter().any(|a|a == "app-server") && argv.iter().any(|a|a == endpoint) => AppServer::Ours,
+        Some(argv) if serves(&argv,endpoint) => AppServer::Ours,
         Some(_) => AppServer::Foreign,
     }
+}
+
+/// No Windows o pid pode ser o do `cmd.exe` que abriu o `codex.cmd` do npm: as aspas dele juntam o comando
+/// inteiro num argumento só.
+fn serves(argv:&[String],endpoint:&str) -> bool {
+    if argv.iter().any(|a|a == "app-server") && argv.iter().any(|a|a == endpoint) { return true; }
+    let shell = argv.first().and_then(|a|a.rsplit(['\\','/']).next()).is_some_and(|name|name.eq_ignore_ascii_case("cmd.exe"));
+    let words:Vec<&str> = argv.iter().flat_map(|a|a.split([' ','"'])).filter(|word|!word.is_empty()).collect();
+    shell && words.windows(3).any(|w|w == ["app-server","--listen",endpoint])
 }
 
 async fn app_server_of(pid:u32,endpoint:&str) -> AppServer {
@@ -946,6 +955,21 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         assert!(watcher.absent_long_enough(&mut misses,"k"));
         assert!(!misses.contains_key("k"),"encerrada, a marca sai");
+    }
+
+    #[test]
+    fn the_npm_shim_is_the_app_server_of_its_own_endpoint_only() {
+        let endpoint = "ws://127.0.0.1:62810";
+        let argv = |items:&[&str]|items.iter().map(|item|(*item).to_owned()).collect::<Vec<_>>();
+        // Como o Windows devolve `cmd.exe /e:ON /v:OFF /d /c ""C:\…\codex.cmd" app-server --listen …"`.
+        let shim = |command:&str|argv(&["cmd.exe","/e:ON","/v:OFF","/d","/c",command,"-c","approval_policy=\"never\""]);
+        let server = r"C:\Users\a\AppData\Roaming\npm\codex.cmd app-server --listen ws://127.0.0.1:62810 --ws-auth capability-token";
+        assert!(serves(&shim(server),endpoint));
+        assert!(serves(&argv(&["cmd.exe","/c",r"C:\Program","Files\\npm\\codex.cmd app-server --listen ws://127.0.0.1:62810"]),endpoint));
+        assert!(serves(&argv(&["codex","app-server","--listen",endpoint]),endpoint));
+        assert!(!serves(&shim(server),"ws://127.0.0.1:6281"));
+        assert!(!serves(&shim(r"C:\npm\codex.cmd --remote ws://127.0.0.1:62810 --no-alt-screen"),endpoint));
+        assert!(!serves(&argv(&["node.exe",server]),endpoint));
     }
 
     #[test]
