@@ -1091,7 +1091,8 @@ fn erase_values(copy: &Path, gone: &[(Vec<String>, Value)], wait: Wait) -> std::
 fn save_copy(copy: &Path, found: &Value) -> std::result::Result<(), Missed> {
     let claude_json = copy.file_name().is_some_and(|name| name == ".claude.json");
     let text = pyjson::dumps_indent(found, 2, claude_json) + if claude_json { "" } else { "\n" };
-    if text.chars().any(py::is_marker) { return Err(Missed::Unread("o arquivo tem texto com surrogate solto".to_owned())); }
+    // Lida e com o valor: sem poder gravar, ela impede, como a ocupada.
+    if text.chars().any(py::is_marker) { return Err(Missed::Blocked("o arquivo tem texto com surrogate solto".to_owned())); }
     Ok(write_replacing(copy, &text)?)
 }
 
@@ -1717,6 +1718,20 @@ mod tests {
             assert!(unread.len() == 1 && unread[0].starts_with("c: "), "{unread:?}");
             assert_eq!(text(".claude-c/settings.json"), "quebrado");
         }
+    }
+
+    #[test]
+    fn an_account_that_has_the_value_and_cannot_be_rewritten_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, dir) = (tmp.path(), tmp.path().join(".claude-a"));
+        let kept = r#"{"mcpServers": {"x": {"command": "y"}}, "outro": "\ud800"}"#;
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".hangar-conta"), "").unwrap();
+        fs::write(dir.join(".claude.json"), kept).unwrap();
+        let gone = [(vec!["mcpServers".to_owned(), "x".to_owned()], json!({"command": "y"}))];
+        let erased = erase_from_accounts(home, &home.join(".claude.json"), ".claude.json", &gone, &BTreeSet::new(), Wait::Each(LOCK_WAIT));
+        assert!(erased.taken.is_empty() && erased.unread.is_empty() && erased.blocked.len() == 1, "{erased:?}");
+        assert_eq!(fs::read_to_string(dir.join(".claude.json")).unwrap(), kept);
     }
 
     #[test]
