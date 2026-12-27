@@ -936,6 +936,7 @@ async fn a_hook_and_its_script_go_in_the_same_tap() {
         machine.teach(text);
     }
     b.hook();
+    c.round().await;
     b.round().await;
     let rows = b.tap_all(&[(HOOK, "here"), (SKILL, "here")]).await;
     assert!(rows.iter().all(|row| row["state"] == "done"), "{rows:?}");
