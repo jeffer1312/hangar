@@ -1,8 +1,8 @@
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircle, Check, ChevronRight, CircleCheck, CircleStop, Copy, CornerDownRight, TriangleAlert } from "lucide-react";
+import { AlertCircle, Check, ChevronRight, CircleCheck, CircleStop, Copy, CornerDownRight, TriangleAlert, SlidersHorizontal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { BarList, Block, Empty, Mono, Section, useQ } from "@/components/kit";
-import { Columns, DailyArea, Spark } from "@/components/charts";
+import { Columns, Spark } from "@/components/charts";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -24,7 +24,7 @@ export function LevelIcon({ level, className }: { level: string; className?: str
 export function LevelBadge({ level }: { level: string }) {
   const error = level === "error";
   return (
-    <span className={cn("inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium",
+    <span className={cn("inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12.5px] font-medium",
       error ? "bg-destructive/15 text-destructive" : "bg-warn/15 text-warn")}>
       <LevelIcon level={level} className="size-3.5" />{error ? "erro" : "aviso"}
     </span>
@@ -33,8 +33,6 @@ export function LevelBadge({ level }: { level: string }) {
 
 type Sort = "active" | "machines" | "count" | "recent";
 const ORIGINS: ["all" | Origin, string][] = [["all", "Todas"], ["app", "App"], ["server", "Servidor"], ["mcp", "Ferramenta do agente"]];
-// Os dois grupos de filtro começavam por "Todas · N" iguais: o nome na frente diz o que cada um filtra.
-const FilterName = ({ children }: { children: ReactNode }) => <span className="text-[12px] text-muted-foreground">{children}</span>;
 const recordText = (r: FailureRecord) => { const h = happened(r); return [headline(r), r.event, r.level === "error" ? "erro" : "aviso", h.summary, h.cause ?? "",
   ...fieldsOf(r).map(f => f.key + " " + f.label + " " + f.value), ...(r.trail ?? []), ...(r.versions ?? []), ...(r.os ?? [])].join(" "); };
 
@@ -51,21 +49,21 @@ function CopyForAgent({ r }: { r: FailureRecord }) {
         }}>
           {state === "done" ? <Check /> : <Copy />}{state === "done" ? "Copiado" : "Copiar para o agente"}
         </Button>
-        <span role="status" className="text-[12.5px] text-muted-foreground">
+        <span role="status" className="text-[13.5px] text-muted-foreground">
           {state === "manual" ? "Não deu para copiar. Selecione o texto abaixo e copie à mão." : "Markdown com os campos, os passos e onde aconteceu."}
         </span>
       </div>
       {state === "manual" ? <textarea readOnly rows={8} value={md} aria-label="Texto para copiar manualmente" autoFocus onFocus={e => e.currentTarget.select()}
-        className="w-full rounded-lg border bg-deep p-3 font-mono text-[12px]" /> : null}
+        className="w-full rounded-lg border bg-deep p-3 font-mono text-[13px]" /> : null}
     </div>
   );
 }
 
 // Nome técnico, só para quem vai mexer no código: menor e apagado.
 const Tech = ({ children, className }: { children: ReactNode; className?: string }) =>
-  <span className={cn("font-mono text-[11px] text-faint [overflow-wrap:anywhere]", className)}>{children}</span>;
-const H4 = ({ children }: { children: ReactNode }) => <h4 className="mb-2 text-[12.5px] font-medium text-muted-foreground">{children}</h4>;
-const Caption = ({ children }: { children: ReactNode }) => <p className="mb-1 text-[11.5px] font-medium uppercase tracking-[0.06em] text-faint">{children}</p>;
+  <span className={cn("font-mono text-[12px] text-faint [overflow-wrap:anywhere]", className)}>{children}</span>;
+const H4 = ({ children }: { children: ReactNode }) => <h4 className="mb-2 text-[13.5px] font-medium text-muted-foreground">{children}</h4>;
+const Caption = ({ children }: { children: ReactNode }) => <p className="mb-1 text-[12.5px] font-medium uppercase tracking-[0.06em] text-faint">{children}</p>;
 
 function WhatHappened({ r }: { r: FailureRecord }) {
   const h = happened(r);
@@ -74,11 +72,11 @@ function WhatHappened({ r }: { r: FailureRecord }) {
     <div>
       <H4>O que aconteceu</H4>
       <div className="space-y-1.5 rounded-lg border bg-card px-3 py-2.5">
-        <p className="text-[14px] font-medium text-pretty">{h.summary}</p>
-        {h.tool ? <p className="text-[13px]">{r.event === "mcp.tool" ? "Ferramenta" : "Ação"}: {h.tool}</p> : null}
-        {h.cause ? <p className="text-[13px] text-pretty">Por quê: {h.cause}.</p>
-          : cause ? <p className="text-[13px] text-muted-foreground">A causa ainda não tem nome neste painel.</p> : null}
-        {r.capped ? <p className="text-[12.5px] text-warn">A contagem bateu no teto: foram mais de {fmt.format(r.count)} vezes.</p> : null}
+        <p className="text-[15px] font-medium text-pretty">{h.summary}</p>
+        {h.tool ? <p className="text-[14px]">{r.event === "mcp.tool" ? "Ferramenta" : "Ação"}: {h.tool}</p> : null}
+        {h.cause ? <p className="text-[14px] text-pretty">Por quê: {h.cause}.</p>
+          : cause ? <p className="text-[14px] text-muted-foreground">A causa ainda não tem nome neste painel.</p> : null}
+        {r.capped ? <p className="text-[13.5px] text-warn">A contagem bateu no teto: foram mais de {fmt.format(r.count)} vezes.</p> : null}
         <Tech className="block pt-0.5">{h.technical}</Tech>
       </div>
     </div>
@@ -93,9 +91,9 @@ function StateGroup({ title, rows }: { title: string; rows: StateRow[] }) {
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border">
         {rows.map((row, i) => (
           <div key={row.key} title={row.key} className={cn("min-w-0 bg-card px-3 py-2", rows.length % 2 && i === rows.length - 1 && "col-span-2")}>
-            <dt className="text-[11.5px] text-muted-foreground">{row.label}</dt>
-            <dd className="text-[13px] break-words">{row.value}</dd>
-            {row.first ? <dd className="text-[11.5px] text-faint">na primeira vez: {row.first}</dd> : null}
+            <dt className="text-[12.5px] text-muted-foreground">{row.label}</dt>
+            <dd className="text-[14px] break-words">{row.value}</dd>
+            {row.first ? <dd className="text-[12.5px] text-faint">na primeira vez: {row.first}</dd> : null}
           </div>
         ))}
       </dl>
@@ -114,7 +112,7 @@ function MachineState({ r }: { r: FailureRecord }) {
           <StateGroup title="A máquina" rows={machine} />
           <StateGroup title="O Hangar" rows={build} />
         </div>
-      ) : <p className="text-[13px] text-muted-foreground">Esta falha veio de uma versão que ainda não mandava o estado da máquina.</p>}
+      ) : <p className="text-[14px] text-muted-foreground">Esta falha veio de uma versão que ainda não mandava o estado da máquina.</p>}
     </div>
   );
 }
@@ -125,13 +123,13 @@ function Steps({ steps, r }: { steps: string[]; r: FailureRecord }) {
       {steps.map((s, i) => { const t = stepText(s); return (
         <li key={i} className="relative flex min-h-8 items-center gap-3 pl-0.5">
           <span className="relative z-10 grid size-[18px] shrink-0 place-items-center rounded-full border border-border-strong bg-card text-[10px] text-muted-foreground tabular">{i + 1}</span>
-          {t.known ? <span className="min-w-0 flex-1 text-[13px]">{t.text}</span> : <Mono className="min-w-0 flex-1 text-muted-foreground">{t.text}</Mono>}
+          {t.known ? <span className="min-w-0 flex-1 text-[14px]">{t.text}</span> : <Mono className="min-w-0 flex-1 text-muted-foreground">{t.text}</Mono>}
           {t.known ? <Tech className="hidden max-w-[40%] truncate pr-2 sm:block">{s}</Tech> : null}
         </li>
       ); })}
       <li className={cn("relative flex min-h-9 items-center gap-3 rounded-md pl-0.5", r.level === "error" ? "bg-destructive/10" : "bg-warn/10")}>
         <span className="relative z-10 grid size-[18px] shrink-0 place-items-center rounded-full bg-card"><LevelIcon level={r.level} /></span>
-        <span className="min-w-0 flex-1 text-[13px] font-medium">Falhou aqui</span>
+        <span className="min-w-0 flex-1 text-[14px] font-medium">Falhou aqui</span>
         <Tech className="max-w-[45%] truncate pr-2">{r.event}</Tech>
       </li>
     </ol>
@@ -150,7 +148,7 @@ function Reproduce({ r }: { r: FailureRecord }) {
       <H4>Como reproduzir</H4>
       <div>
         <Caption>{showLast ? "Antes da primeira vez" : "Passos antes da falha"}</Caption>
-        {first.length ? <Steps steps={first} r={r} /> : <p className="text-[13px] text-muted-foreground">O diário não guardou passos antes desta falha.</p>}
+        {first.length ? <Steps steps={first} r={r} /> : <p className="text-[14px] text-muted-foreground">O diário não guardou passos antes desta falha.</p>}
       </div>
       {showLast ? (
         <div>
@@ -159,7 +157,7 @@ function Reproduce({ r }: { r: FailureRecord }) {
         </div>
       ) : null}
       {after ? (
-        <p className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[13px] text-pretty">
+        <p className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[14px] text-pretty">
           <Icon className={cn("mt-0.5 size-4 shrink-0", r.after === "recovered" ? "text-ok" : "text-muted-foreground")} strokeWidth={1.9} />
           <span><span className="text-muted-foreground">Depois da última vez: </span>{after}</span>
         </p>
@@ -193,11 +191,11 @@ function Detail({ r, days, skipToday }: { r: FailureRecord; days: number; skipTo
       </div>
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-5">
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-[12.5px] sm:grid-cols-3">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-[13.5px] sm:grid-cols-3">
             {meta.map(([k, v]) => <div key={k} className="min-w-0"><dt className="text-muted-foreground">{k}</dt><dd className="font-medium break-words">{v}</dd></div>)}
           </dl>
           <div>
-            <h4 className="mb-1 text-[12.5px] font-medium text-muted-foreground">Vezes {sparkNote(days)}</h4>
+            <h4 className="mb-1 text-[13.5px] font-medium text-muted-foreground">Vezes {sparkNote(days)}</h4>
             <Columns rows={slots.map(x => ({ key: x.label, label: x.label.startsWith("semana") ? "Semana até " + fullDay(x.label.slice(-10)) : fullDay(x.label), value: x.value }))}
               unit={["vez", "vezes"]} height={120} color={r.level === "error" ? "var(--destructive)" : "var(--warn)"}
               tick={k => (k === slots[0].label || k === slots.at(-1)!.label ? dayMonth(k.slice(-10)) : "")} />
@@ -209,12 +207,12 @@ function Detail({ r, days, skipToday }: { r: FailureRecord; days: number; skipTo
             <dl className="grid gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-2">
               {fields.map(f => (
                 <div key={f.key} className={cn("min-w-0 bg-card px-3 py-2", (wide(f) || f === lone) && "sm:col-span-2")}>
-                  <dt className="text-[11.5px] text-muted-foreground">{f.label}</dt>
-                  <dd className={cn("text-[13px] break-words", (f.key === "codigo" || f.key === "action" || f.key === "causa") && "font-mono text-[12.5px]")}>{f.value}</dd>
+                  <dt className="text-[12.5px] text-muted-foreground">{f.label}</dt>
+                  <dd className={cn("text-[14px] break-words", (f.key === "codigo" || f.key === "action" || f.key === "causa") && "font-mono text-[13.5px]")}>{f.value}</dd>
                 </div>
               ))}
             </dl>
-          ) : <p className="text-[13px] text-muted-foreground">Sem campos nesta falha.</p>}
+          ) : <p className="text-[14px] text-muted-foreground">Sem campos nesta falha.</p>}
         </div>
       </div>
     </div>
@@ -222,7 +220,6 @@ function Detail({ r, days, skipToday }: { r: FailureRecord; days: number; skipTo
 }
 
 function Issue({ id, r, days, skipToday, open, onToggle, stopped }: { id: string; r: FailureRecord; days: number; skipToday: boolean; open: boolean; onToggle: () => void; stopped?: boolean }) {
-  const technical = [r.event, r.action, r.codigo, typeof r.fields?.causa === "string" ? r.fields.causa : null, r.etapa, r.erro_tipo].filter(Boolean).join(" · ");
   const slots = sparkSlots(r.daily, days, skipToday);
   return (
     <li className={cn("border-b last:border-b-0", open && "bg-[color-mix(in_srgb,var(--foreground)_2.5%,transparent)]")}>
@@ -230,28 +227,26 @@ function Issue({ id, r, days, skipToday, open, onToggle, stopped }: { id: string
         className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-3 text-left transition-colors hover:bg-accent/40 sm:px-5 md:grid-cols-[auto_minmax(0,1fr)_120px_64px_64px_84px_auto]">
         <LevelIcon level={r.level} className="self-start mt-0.5 md:self-center md:mt-0" />
         <span className="min-w-0">
-          <span className="block text-[13.5px] font-medium">{headline(r)}</span>
-          <span className="mt-0.5 block font-mono text-[11px] text-faint break-all">{technical}</span>
-          <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground md:hidden">
+          <span className="block text-[14.5px] font-medium">{headline(r)}</span>
+          <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted-foreground md:hidden">
             <span><b className="font-medium text-foreground tabular">{compact.format(r.count)}</b> {r.count === 1 ? "vez" : "vezes"}</span>
             <span><b className="font-medium text-foreground tabular">{fmt.format(r.machines)}</b> {r.machines === 1 ? "máquina" : "máquinas"}</span>
             {stopped ? <span>última vez em {dayMonth(r.last)}{r.last_version ? <> na <span className="font-mono">{r.last_version}</span></> : null}</span> : <span>{ago(r.last)}</span>}
-            {stopped ? null : r.versions?.map(v => <span key={v} className="rounded bg-muted px-1.5 py-px font-mono">{v}</span>)}
           </span>
         </span>
         <ChevronRight className={cn("size-4 text-faint transition-transform duration-200 md:order-last", open && "rotate-90")} />
         <Spark slots={slots} tone={r.level === "error" ? "error" : "warn"} className="hidden md:flex"
           label={"Vezes " + sparkNote(days) + ": " + slots.map(s => s.label + " " + s.value).join(", ")} />
-        <span className="hidden text-right md:block"><b className="block text-[14px] font-medium tabular">{compact.format(r.count)}</b><small className="text-[11px] text-muted-foreground">{r.count === 1 ? "vez" : "vezes"}</small></span>
-        <span className="hidden text-right md:block"><b className="block text-[14px] font-medium tabular">{fmt.format(r.machines)}</b><small className="text-[11px] text-muted-foreground">{r.machines === 1 ? "máquina" : "máquinas"}</small></span>
+        <span className="hidden text-right md:block"><b className="block text-[15px] font-medium tabular">{compact.format(r.count)}</b><small className="text-[12px] text-muted-foreground">{r.count === 1 ? "vez" : "vezes"}</small></span>
+        <span className="hidden text-right md:block"><b className="block text-[15px] font-medium tabular">{fmt.format(r.machines)}</b><small className="text-[12px] text-muted-foreground">{r.machines === 1 ? "máquina" : "máquinas"}</small></span>
         {stopped ? (
           <span className="hidden min-w-0 text-right md:block" title={"Última vez: " + when(r.last) + " UTC" + (r.last_version ? ", na versão " + r.last_version : "")}>
-            <b className="block text-[13px] font-medium">{dayMonth(r.last)}</b>
-            <small className="block truncate font-mono text-[10.5px] text-muted-foreground">{r.last_version ?? ago(r.last)}</small>
+            <b className="block text-[14px] font-medium">{dayMonth(r.last)}</b>
+            <small className="block truncate font-mono text-[11.5px] text-muted-foreground">{r.last_version ?? ago(r.last)}</small>
           </span>
         ) : (
           <span className="hidden text-right md:block" title={"Última no período: " + when(r.last) + " UTC"}>
-            <b className="block text-[13px] font-medium">{ago(r.last)}</b><small className="text-[11px] text-muted-foreground">desde {dayMonth(r.first)}</small>
+            <b className="block text-[14px] font-medium">{ago(r.last)}</b><small className="text-[12px] text-muted-foreground">desde {dayMonth(r.first)}</small>
           </span>
         )}
       </button>
@@ -274,6 +269,7 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
   const [sort, setSort] = useState<Sort>("active");
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [all, setAll] = useState(false);
+  const [more, setMore] = useState(false);
   const q = useQ();
   const hasAfter = records.some(r => r.after != null);
   const unrecovered = (r: FailureRecord) => r.after != null && r.after !== "recovered";
@@ -290,20 +286,21 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
       onToggle={() => setOpen(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; })} />;
   };
   return (
-    <Block id="failure-details" title="Falhas com detalhe" items={records} text={recordText} flush
+    <Block id="failure-details" title="Cada problema" items={records} text={recordText} flush
       explain={"A mesma falha de todas as máquinas numa linha; a minibarra mostra as vezes " + sparkNote(days) + ". Abra para ver os campos e os passos da amostra ou copiar o contexto para um agente."}
       action={null}>
       {found => { const shown = arrange(found), errors = found.filter(r => r.level === "error").length; return (
         <>
           <div className="flex flex-wrap items-center gap-2 border-t px-4 py-2.5 sm:px-5">
-            <FilterName>Gravidade</FilterName>
             <ToggleGroup type="single" value={level || "all"} onValueChange={v => v && setLevel(v === "all" ? "" : (v as "error" | "warn"))} variant="outline" size="sm" aria-label="Gravidade">
               <ToggleGroupItem value="all" className="h-10 px-3 sm:h-8">Todas · {found.length}</ToggleGroupItem>
               <ToggleGroupItem value="error" className="h-10 px-3 sm:h-8">Erros · {errors}</ToggleGroupItem>
               <ToggleGroupItem value="warn" className="h-10 px-3 sm:h-8">Avisos · {found.length - errors}</ToggleGroupItem>
             </ToggleGroup>
-            <FilterName>Onde</FilterName>
-            <ToggleGroup type="single" value={origin || "all"} onValueChange={v => v && setOrigin(v === "all" ? "" : (v as Origin))} variant="outline" size="sm" aria-label="Onde">
+            <Button variant="ghost" size="sm" className="ml-auto h-10 text-muted-foreground sm:h-8" aria-expanded={more} onClick={() => setMore(m => !m)}><SlidersHorizontal /><span className="max-sm:sr-only">Filtros</span></Button>
+            {more ? <div className="flex w-full flex-wrap items-center gap-2 pt-1">
+            <span className="text-[13px] text-muted-foreground">Onde</span>
+            <ToggleGroup type="single" className="flex-wrap" value={origin || "all"} onValueChange={v => v && setOrigin(v === "all" ? "" : (v as Origin))} variant="outline" size="sm" aria-label="Onde">
               {ORIGINS.map(([value, label]) => (
                 <ToggleGroupItem key={value} value={value} className="h-10 px-3 sm:h-8">
                   {label} · {value === "all" ? found.length : found.filter(r => originOf(r) === value).length}
@@ -316,7 +313,7 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
               </ToggleGroup>
             ) : null}
             <Select value={sort} onValueChange={v => setSort(v as Sort)}>
-              <SelectTrigger className="ml-auto h-10! w-auto min-w-44 sm:h-8!" aria-label="Ordenar"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="ml-auto h-10! w-auto min-w-44 shrink-0 sm:h-8!" aria-label="Ordenar"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="active">Ativos agora</SelectItem>
                 <SelectItem value="machines">Mais máquinas</SelectItem>
@@ -324,11 +321,12 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
                 <SelectItem value="recent">Mais recente</SelectItem>
               </SelectContent>
             </Select>
+            </div> : null}
           </div>
-          {total > records.length ? <p className="border-t px-5 py-2 text-[12px] text-muted-foreground">O painel recebeu {fmt.format(total)} falhas distintas no período. A lista está limitada a {fmt.format(records.length)}.</p> : null}
+          {total > records.length ? <p className="border-t px-5 py-2 text-[13px] text-muted-foreground">O painel recebeu {fmt.format(total)} falhas distintas no período. A lista está limitada a {fmt.format(records.length)}.</p> : null}
           {!shown.length ? <div className="border-t p-4"><Empty>Nenhuma falha com esse filtro.</Empty></div>
             : sort === "active" ? (() => {
-              const { active, stopped } = splitActive(shown), limit = all || q ? Infinity : 20;
+              const { active, stopped } = splitActive(shown), limit = all || q ? Infinity : 10;
               const late = stopped.slice(0, Math.max(0, limit - active.length));
               return (
                 <>
@@ -337,8 +335,8 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
                   {stopped.length ? (
                     <section aria-label="Parou de aparecer">
                       <div className="flex flex-wrap items-baseline gap-x-2 border-t bg-muted/40 px-4 py-2 sm:px-5">
-                        <h4 className="text-[12.5px] font-medium">Parou de aparecer · {stopped.length}</h4>
-                        <span className="text-[12px] text-muted-foreground">Sem nenhuma vez nas últimas {ACTIVE_HOURS} h; cada linha diz o dia e a versão da última vez.</span>
+                        <h4 className="text-[13.5px] font-medium">Parou de aparecer · {stopped.length}</h4>
+                        <span className="text-[13px] text-muted-foreground">Sem nenhuma vez nas últimas {ACTIVE_HOURS} h; cada linha diz o dia e a versão da última vez.</span>
                       </div>
                       {late.length ? <ul className="border-t">{late.map(r => row(r, true))}</ul> : null}
                     </section>
@@ -346,9 +344,9 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
                 </>
               );
             })()
-            : <ul className="border-t">{(all || q ? shown : shown.slice(0, 20)).map(r => row(r))}</ul>}
-          {shown.length > 20 && !q ? (
-            <div className="border-t px-3 py-2"><Button variant="ghost" className="h-10 text-muted-foreground" onClick={() => setAll(a => !a)}>{all ? "Mostrar só as 20" : "Mostrar todas as " + shown.length}</Button></div>
+            : <ul className="border-t">{(all || q ? shown : shown.slice(0, 10)).map(r => row(r))}</ul>}
+          {shown.length > 10 && !q ? (
+            <div className="border-t px-3 py-2"><Button variant="ghost" className="h-10 text-muted-foreground" onClick={() => setAll(a => !a)}>{all ? "Mostrar só as 10" : "Mostrar todas as " + shown.length}</Button></div>
           ) : null}
         </>
       ); }}
@@ -358,21 +356,24 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
 
 export function Problems({ data, d }: { data: Summary; d: Derived }) {
   const s = section("problems");
+  const active = splitActive(data.records).active, widest = active[0];
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
-      aside={<Big value={d.failCount} note={quantity(d.failKinds, "tipo de falha", "tipos de falha") + " · mesma conta da Visão geral"} />}>
+    <Section id={s.id}
+      mood={!d.failCount ? "ok" : active.some(r => r.level === "error") ? "bad" : "warn"}
+      lead={!d.failCount ? <><b>Nada.</b> Nenhuma falha no período.</> : <><b>{quantity(d.failKinds, "problema diferente", "problemas diferentes")}</b>{active.length ? <>, {d.recordsCut ? "pelo menos " : ""}{fmt.format(active.length)} ainda acontecendo</> : data.records.length ? ", nenhum nas últimas " + ACTIVE_HOURS + " h" : " no período"}.{widest ? <> O que atinge mais gente: “{headline(widest)}”, em <b>{quantity(widest.machines, "máquina", "máquinas")}</b>.</> : null}</>}>
+      {d.failuresDaily.some(r => r.value) ? (
+        <Block title="Falhas por dia" explain="Soma das falhas de cada dia.">
+          <Columns rows={d.failuresDaily.map(r => ({ key: r.day, label: fullDay(r.day), value: r.value }))} unit={["falha", "falhas"]} color={s.hue} height={120}
+            tick={k => (k === d.failuresDaily[0].day || k === d.failuresDaily.at(-1)!.day ? dayMonth(k) : "")} />
+        </Block>
+      ) : null}
       {data.records.length ? <Issues records={data.records} total={data.records_total ?? data.records.length} days={data.days} skipToday={d.skipToday} />
-        : <Block title="Falhas com detalhe"><Empty tone="ok">Nenhuma falha com detalhe no período.</Empty></Block>}
+        : <Block title="Cada problema"><Empty tone="ok">Nenhuma falha com detalhe no período.</Empty></Block>}
       {d.failures.length ? (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Block title="Falhas nos contadores" explain="Cada linha é uma falha com o motivo; a barra compara com a maior." items={d.failures} text={f => f.label}>
-            {shown => <BarList items={shown.map(f => ({ ...f, text: f.label }))} limit={10} />}
-          </Block>
-          <Block title="Falhas por dia" explain="Soma das falhas de cada dia.">
-            <DailyArea rows={d.failuresDaily} unit={["falha", "falhas"]} color={s.hue} label="Falhas por dia" height={240} />
-          </Block>
-        </div>
-      ) : <Block title="Falhas nos contadores"><Empty tone="ok">Nenhuma falha nos contadores do período.</Empty></Block>}
+        <Block title="Falhas por tipo" explain="Tudo o que falhou, somado por tipo; a barra compara com a maior." items={d.failures} text={f => f.label}>
+          {shown => <BarList items={shown} limit={8} />}
+        </Block>
+      ) : <Block title="Falhas por tipo"><Empty tone="ok">Nenhuma falha somada no período.</Empty></Block>}
     </Section>
   );
 }
@@ -381,7 +382,7 @@ export function Big({ value, note }: { value: number | string; note: string }) {
   return (
     <div className="hidden shrink-0 text-right sm:block">
       <b className="block text-[22px] font-semibold leading-tight tracking-[-0.02em] tabular">{typeof value === "number" ? fmt.format(value) : value}</b>
-      <small className="text-[12px] text-muted-foreground">{note}</small>
+      <small className="text-[13px] text-muted-foreground">{note}</small>
     </div>
   );
 }
@@ -393,7 +394,8 @@ export function Log({ data }: { data: Summary }) {
   const logs = data.logs;
   const errors = logs.filter(l => l.level === "error").length;
   return (
-    <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon} aside={<Big value={logs.length} note="linhas distintas" />}>
+    <Section id={s.id}
+      mood={errors ? "warn" : "ok"} lead={logs.length ? <><b>{quantity(errors, "erro diferente", "erros diferentes")}</b> e {quantity(logs.length - errors, "aviso", "avisos")} no período. O texto abaixo é o que o servidor escreveu.</> : <><b>De nada.</b> Nenhum erro no período.</>}>
       {!logs.length ? <Block title="Log de erros"><Empty tone="ok">Nenhuma linha de erro no período.</Empty></Block> : (
         <Block title="Linhas do período" flush items={logs} text={logText}
           explain="Cada linha distinta, somada entre as máquinas. Mais máquinas primeiro.">
@@ -405,7 +407,7 @@ export function Log({ data }: { data: Summary }) {
                   <ToggleGroupItem value="error" className="h-10 px-3 sm:h-8">Erros · {errors}</ToggleGroupItem>
                   <ToggleGroupItem value="warn" className="h-10 px-3 sm:h-8">Avisos · {logs.length - errors}</ToggleGroupItem>
                 </ToggleGroup>
-                <span className="ml-auto text-[12px] text-muted-foreground">{shown.length} de {logs.length} linhas</span>
+                <span className="ml-auto text-[13px] text-muted-foreground">{shown.length} de {logs.length} linhas</span>
               </div>
               {shown.length ? (
                 <ul className="border-t">
@@ -414,9 +416,9 @@ export function Log({ data }: { data: Summary }) {
                       <LevelBadge level={l.level} />
                       <div className="min-w-0">
                         <Mono className="block text-foreground">{l.message}</Mono>
-                        <span className="block font-mono text-[11.5px] text-muted-foreground break-all">{l.target}</span>
+                        <span className="block font-mono text-[12.5px] text-muted-foreground break-all">{l.target}</span>
                       </div>
-                      <div className="col-start-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-muted-foreground md:col-start-3 md:justify-end md:text-right">
+                      <div className="col-start-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[13px] text-muted-foreground md:col-start-3 md:justify-end md:text-right">
                         <span><b className="font-medium text-foreground tabular">{fmt.format(l.count)}</b> {l.count === 1 ? "vez" : "vezes"}</span>
                         <span><b className="font-medium text-foreground tabular">{l.machines}</b> {l.machines === 1 ? "máquina" : "máquinas"}</span>
                         <span>de {dayMonth(l.first_day)} a {dayMonth(l.last_day)}</span>

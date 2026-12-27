@@ -96,9 +96,6 @@ for (let i = DAYS - 1; i >= 0; i--) {
   spread(day, "server_startup", { kind: "update" }, Math.round(m * 0.3), m, 3);
   add(day, "peers", { kind: "tailscale" }, m, m);
   add(day, "peers", { kind: "lan" }, Math.round(m * 0.6), m);
-  add(day, "server_exit", { kind: "update" }, int(0, 4), 3);
-  add(day, "server_exit", { kind: "crash" }, int(0, 1), 1);
-  add(day, "server_exit", { kind: "requested" }, int(0, 3), 3);
   add(day, "problem_shown", { code: pick(["limit_switch_login_lost", "terminal_died", "session_kill_unconfirmed"]) }, int(0, 4), 3);
   add(day, "session_open_failed", { provider: pick(["claude", "codex", "kimi"]), code: pick(["erro_pasta", "motor_invalido", "conta_sem_login"]) }, int(0, 5), 3);
   add(day, "send_failed", { code: pick(["runtime_unhealthy", "codex_composer_busy"]) }, int(0, 3), 2);
@@ -159,7 +156,7 @@ const RECORDS = ((): Omit<FailureRecord, "daily" | "count" | "first" | "last">[]
   fields: { codigo, etapa, erro_tipo, action, detalhe, causa: causa ?? undefined, tela: k % 2 ? "chat" : "lista", ms: k % 3 === 0 ? String(int(80, 9000)) : undefined, provider: k % 2 ? "claude" : "codex" },
   trail: k < 4 ? [["app.visivel", "tela.ver:lista", "chat.opened:chat", "session.answer"], ["tela.ver:chat", "session.browser", "browser_open", "browser"],
     ["app.oculto", "app.visivel", "sse.abrir:lista"], []][k]
-    : k % 5 === 4 ? [] : ["app.visivel", "lista.abrir", pick(["chat.abrir", "busca.abrir", "sessao.nova"]), pick(["mensagem.enviar", "pergunta.responder"]), "chat.rolar"].slice(0, int(2, 5)),
+    : k % 5 === 4 ? [] : ["app.visivel", "tela.ver:lista", pick(["chat.opened", "search", "login.concluido"]), pick(["send", "session.answer"]), "session.queue"].slice(0, int(2, 5)),
   // As quatro primeiras são do contrato novo; as outras vêm como de pacote antigo, sem retrato.
   ...(k < 4 ? {
     trail_last: [["tela.ver:chat", "session.interrupt", "app.oculto", "app.visivel"], ["tela.ver:chat", "browser", "send", "browser"], ["app.oculto", "app.visivel"], []][k],
@@ -227,7 +224,7 @@ export function summary(days: number, sources: "normal" | "mixed" | "legacy" = "
   const logs: LogLine[] = LOGS.map(([level, target, message], k) => ({ level: level as "error" | "warn", target, message,
     count: [412, 96, 33, 210, 58, 7, 1204, 19, 4, 61][k], machines: [12, 9, 4, 6, 10, 2, 21, 5, 1, 3][k],
     first_day: dayOf(Math.min(days - 1, 3 + k * 2)), last_day: dayOf(k % 3), versions: k % 2 ? ["0.45.0"] : ["0.44.1", "0.45.0"] }));
-  const steps = ["app.visivel", "lista.abrir", "chat.abrir", "mensagem.enviar", "pergunta.responder", "busca.abrir", "sessao.nova", "chat.rolar", "app.oculto", "navegador.abrir"];
+  const steps = ["app.visivel", "tela.ver", "chat.opened", "send", "session.answer", "search", "login.concluido", "session.queue", "app.oculto", "browser_open"];
   const transitions = steps.flatMap((a, i) => steps.filter((b, j) => b !== a && (j === i + 1 || (i * 3 + j) % 7 === 0)).map(b => ({ from: a, to: b,
     count: Math.round((900 - i * 70 - steps.indexOf(b) * 20) * days / 30), machines: Math.max(2, 30 - i * 2) })))
     .sort((x, y) => y.count - x.count).slice(0, 50);
@@ -357,14 +354,16 @@ export function summary(days: number, sources: "normal" | "mixed" | "legacy" = "
 export function trail(machine: string, day: string): Trail {
   const steps = [];
   let h = 8 * 3600 + (machine.charCodeAt(2) % 40) * 60;
-  const flow = ["app.visivel", "lista.abrir", "chat.abrir", "mensagem.enviar", "chat.rolar", "pergunta.responder", "mensagem.enviar", "busca.abrir",
-    "sessao.nova", "sessao.abrir", "navegador.abrir", "browser.agir", "chat.abrir", "mensagem.enviar", "app.oculto"];
-  for (let r = 0; r < 4; r++) for (const event of flow) {
+  // O receptor manda a tela num campo à parte do evento.
+  const flow = ["app.visivel", "tela.ver:lista", "chat.opened:chat", "send", "session.queue", "session.answer", "send", "search",
+    "login.concluido", "tela.ver:sessions", "browser_open", "browser", "chat.opened:chat", "send", "app.oculto"];
+  for (let r = 0; r < 4; r++) for (const step of flow) {
+    const [event, screen = null] = step.split(":");
     h += int(4, 600);
     const t = new Date(h * 1000).toISOString().slice(11, 19);
-    const level = event === "browser.agir" && r === 1 ? "error" : event === "sessao.abrir" && r === 2 ? "warn" : "ok";
-    steps.push({ t, event, level, screen: event.startsWith("chat") || event.startsWith("mensagem") ? "chat" : event.startsWith("lista") ? "lista" : null,
-      count: event === "chat.rolar" ? int(2, 9) : 1 });
+    const level = event === "browser" && r === 1 ? "error" : screen === "sessions" && r === 2 ? "warn" : "ok";
+    steps.push({ t, event, level, screen,
+      count: event === "session.queue" ? int(2, 9) : 1 });
   }
   return { machine, day, partial: day === dayOf(0), steps };
 }
