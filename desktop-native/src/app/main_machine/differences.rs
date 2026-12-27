@@ -5,8 +5,8 @@ use super::stage::{Badge, Curve, Node, Ring, Spot, Stroke};
 use crate::app::settings::section_head;
 use crate::motion::{self, MAIN_MACHINE_GLIDE as GLIDE};
 use gpui_kit::component::switch::Switch;
-use rules::{ChangeKind, Difference, DifferenceOption, Keep, Reply, Sync, SyncState};
-use std::collections::BTreeMap;
+use rules::{ChangeKind, Difference, DifferenceOption, Group, Keep, Reply, Sync, SyncState};
+use std::collections::BTreeSet;
 
 /// Um envio que a pessoa pediu: a diferença some da lista quando termina, e o cartão fica para mostrar o fim.
 struct Sent {
@@ -56,10 +56,19 @@ const LOST_AFTER: Duration = Duration::from_secs(15);
 /// Passa da volta de um minuto das máquinas: a que ainda vê a diferença não alcança a principal, e a pessoa pode tocar de novo.
 const APPLY_FOR: Duration = Duration::from_secs(90);
 
+/// As linhas que abrem: um tipo de ajuste, ou as versões diferentes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section { Group(Group), Versions }
+
+/// Em que pé está a cópia do que falta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Batch { Idle, Sending, Done }
+
 #[derive(Default)]
 pub(super) struct Panel {
-    /// A opção escolhida em cada diferença marcada, pela entrada.
-    picks: BTreeMap<String, usize>,
+    /// O que a pessoa desmarcou, ou mandou apagar: o resto vem marcado.
+    skipped: BTreeSet<String>,
+    open: Option<Section>,
     sent: Vec<Sent>,
     busy: bool,
     error: Option<String>,
@@ -85,7 +94,7 @@ impl Panel {
         let before = self.sent.len();
         // O motivo da falha já vem na diferença, que voltou a valer.
         self.sent.retain(|sent| sent.done.is_some() || sent.sync.as_ref().is_none_or(|sync| sync.state != SyncState::Failed));
-        self.picks.retain(|entry, pick| differences.iter().any(|difference| difference.entry == *entry && *pick < difference.options.len()));
+        self.skipped.retain(|entry| self.sent.iter().map(|sent| &sent.difference).chain(differences).any(|difference| difference.entry == *entry));
         changed || before != self.sent.len()
     }
 
@@ -108,19 +117,32 @@ impl Panel {
         }
         if lost.is_empty() && late.is_empty() { return false; }
         self.sent.retain(|sent| sent.done.is_some() || !late.iter().chain(lost.iter().map(|(entry, _)| entry)).any(|entry| *entry == sent.difference.entry));
-        if !lost.is_empty() { self.error = Some(lost.iter().map(|(_, name)| tr_shared("main_machine_send_lost", &[("name", name.as_str())])).collect::<Vec<_>>().join("\n")); }
+        if !lost.is_empty() { self.error = Some(lost_text(lost.into_iter().map(|(_, name)| name).collect())); }
         true
     }
 
     /// Página aberta de novo: o que já terminou e o aviso da vez anterior saem.
     fn reopened(&mut self) {
         self.sent.retain(|sent| sent.done.is_none());
-        self.error = None;
+        (self.skipped, self.open, self.error) = (self.sent.iter().filter(|sent| sent.deletes()).map(|sent| sent.difference.entry.clone()).collect(), None, None);
     }
 
-    /// Quantas ainda não estão resolvidas: a que está indo continua contando.
-    fn unresolved(&self, shown: &[&Difference]) -> usize {
-        shown.iter().filter(|difference| self.sent(&difference.entry).is_none_or(|sent| sent.done.is_none())).count()
+    fn done(&self, difference: &Difference) -> bool { self.sent(&difference.entry).is_some_and(|sent| sent.done.is_some()) }
+
+    /// Os envios de cópia, sem os de apagar.
+    fn copies<'a>(&'a self, missing: &'a [&Difference]) -> impl Iterator<Item = &'a Sent> {
+        missing.iter().filter_map(|difference| self.sent(&difference.entry)).filter(|sent| !sent.deletes())
+    }
+
+    fn batch(&self, missing: &[&Difference]) -> Batch {
+        if self.copies(missing).any(|sent| sent.done.is_none()) { Batch::Sending }
+        else if !missing.is_empty() && missing.iter().all(|difference| self.done(difference)) { Batch::Done } else { Batch::Idle }
+    }
+
+    /// O que "Deixar todas iguais" manda: só o que falta em alguma, menos o desmarcado.
+    fn chosen(&self, missing: &[&Difference]) -> Vec<(String, usize)> {
+        missing.iter().filter(|difference| difference.missing() && self.sent(&difference.entry).is_none() && !self.skipped.contains(&difference.entry))
+            .map(|difference| (difference.entry.clone(), 0)).collect()
     }
 
     /// Um pedido às máquinas ainda não voltou.
@@ -130,17 +152,15 @@ impl Panel {
 
     fn sent(&self, entry: &str) -> Option<&Sent> { self.sent.iter().find(|sent| sent.difference.entry == entry) }
 
-    /// Marca ou desmarca uma opção; a mesma de novo desmarca.
-    fn pick(&mut self, entry: &str, option: usize) {
-        if self.picks.get(entry) == Some(&option) { self.picks.remove(entry); } else { self.picks.insert(entry.to_owned(), option); }
-    }
+    /// Desmarca, ou marca de novo.
+    fn skip(&mut self, entry: &str) { if !self.skipped.remove(entry) { self.skipped.insert(entry.to_owned()); } }
+}
 
-    /// "Marcar todas" de um tipo. A que tem mais de uma saída espera a pessoa escolher, e apagar nunca entra.
-    fn pick_all(&mut self, differences: &[&Difference], on: bool) {
-        for difference in differences.iter().filter(|difference| difference.simple()) {
-            if on { self.picks.insert(difference.entry.clone(), 0); } else { self.picks.remove(&difference.entry); }
-        }
-    }
+/// Uma frase só, com os três primeiros nomes: um lote perdido inteiro encheria a tela.
+fn lost_text(mut names: Vec<String>) -> String {
+    let more = names.len().saturating_sub(3);
+    if more > 0 { names.truncate(3); names.push(format!("+{more}")); }
+    tr_shared("main_machine_send_lost", &[("name", and_list(&names).as_str())])
 }
 
 /// O que a linha de uma máquina diz sobre a principal.
@@ -157,8 +177,8 @@ impl MachineNote {
 fn warning_pill(text: String) -> (String, Hsla, Hsla) { (text, theme::warning_text(), theme::warning().opacity(0.16)) }
 
 impl Hangar {
-    /// Quantas coisas esperam um toque em Máquinas.
-    pub(in crate::app) fn machine_differences(&self) -> usize { self.main_machine.differences.len() }
+    /// Alguma coisa espera um toque em Máquinas.
+    pub(in crate::app) fn machines_differ(&self) -> bool { !self.main_machine.differences.is_empty() }
 
     /// `ids`: as entradas deste aparelho que são a mesma máquina.
     pub(in crate::app) fn main_machine_note(&self, ids: &[String]) -> Option<MachineNote> {
@@ -168,7 +188,7 @@ impl Hangar {
         let or = |reason: &str, key: &str| if reason.is_empty() { text(key) } else { reason.to_owned() };
         let sent = m.panel.sent.iter().any(|sent| sent.done.is_some() && sent.difference.machines.iter().any(|one| one.server == machine.server));
         let (line, color) = match machine.state {
-            MachineState::Done if machine.reason.is_empty() => (text("main_machine_up_to_date"), theme::muted()),
+            MachineState::Done if machine.reason.is_empty() => (text(if machine.differences > 0 { "main_machine_unequal_text" } else { "main_machine_up_to_date" }), theme::muted()),
             MachineState::Done | MachineState::Failed | MachineState::Unlinked => (or(&machine.reason, "main_machine_step_failed"), theme::warning_text()),
             MachineState::Waiting => (or(&machine.reason, "main_machine_waiting"), theme::muted()),
             MachineState::Sending => (text("main_machine_syncing"), theme::muted()),
@@ -178,8 +198,8 @@ impl Hangar {
         let pill = match (machine.role, machine.state) {
             (MachineRole::Main, _) => Some((text("main_machine_badge"), theme::accent_text(), theme::accent().opacity(0.18))),
             (_, MachineState::Unlinked) => Some(warning_pill(text("main_machine_unlinked"))),
-            _ if machine.differences > 0 => Some(warning_pill(rules::differences_text(machine.differences))),
-            _ if sent => Some((text("main_machine_all_equal"), theme::success_text(), theme::success().opacity(0.15))),
+            _ if machine.differences > 0 => Some(warning_pill(rules::equal_text(false))),
+            _ if sent => Some((rules::equal_text(true), theme::success_text(), theme::success().opacity(0.15))),
             _ => None,
         };
         Some(MachineNote { text: line, color, pill })
@@ -229,9 +249,10 @@ impl Hangar {
         }).collect();
         if chosen.is_empty() { return; }
         let list: Vec<(String, DifferenceOption)> = chosen.iter().map(|(difference, option)| (difference.entry.clone(), option.clone())).collect();
-        m.panel.sent.retain(|sent| sent.done.is_none() && !list.iter().any(|(entry, _)| *entry == sent.difference.entry));
+        // Com outro envio andando, o que já chegou fica à vista: é a contagem dele.
+        let running = m.panel.sent.iter().any(|sent| sent.done.is_none());
+        m.panel.sent.retain(|sent| (running || sent.done.is_none()) && !list.iter().any(|(entry, _)| *entry == sent.difference.entry));
         for (difference, option) in chosen {
-            m.panel.picks.remove(&difference.entry);
             let old = rules::failed_syncs(&m.reads, &difference.entry);
             // A falha do envio anterior não aparece embaixo deste.
             m.panel.sent.push(Sent { old, ..Sent::new(Difference { sync: None, ..difference }, option) });
@@ -240,26 +261,38 @@ impl Hangar {
         self.send_to_machines(async move { rules::sync_differences(&servers, &list).await }, cx);
     }
 
-    /// "Apagar em todas", só depois da confirmação.
-    fn delete_button(&self, difference: &Difference, cx: &mut Context<Self>) -> Option<Button> {
-        let option = difference.options.iter().find(|option| option.keep == Keep::Delete)?;
-        let (entry, name) = (difference.entry.clone(), difference.name.clone());
-        Some(Button::new(SharedString::from(format!("main-machine-delete-{entry}"))).ghost().small().label(option.text.clone()).text_color(theme::muted())
-            .disabled(self.main_machine.panel.busy)
-            .on_click(cx.listener(move |_, _, window, cx| {
-                let (this, entry) = (cx.entity().downgrade(), entry.clone());
-                confirm_deletion(&entry, &name, window, cx, {
-                    let entry = entry.clone();
-                    move |cx| { let _ = this.update(cx, |this, cx| this.delete_everywhere(&entry, cx)); }
-                });
-            })))
+    /// "⋯": guarda o "Apagar em todas", que só acontece depois de confirmar.
+    fn more_button(&self, difference: &Difference, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let label = difference.options.iter().find(|option| option.keep == Keep::Delete)?.text.clone();
+        let panel = &self.main_machine.panel;
+        if panel.busy || panel.sent(&difference.entry).is_some() { return None; }
+        let (this, entry, name) = (cx.entity().downgrade(), difference.entry.clone(), difference.name.clone());
+        Some(Button::new(SharedString::from(format!("main-machine-more-{entry}"))).ghost().small().icon(IconName::Ellipsis).flex_shrink_0()
+            .accessibility_label(tr_shared("main_machine_more", &[("name", name.as_str())]))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let (this, entry, name) = (this.clone(), entry.clone(), name.clone());
+                sidebar::menu_style(menu).item(PopupMenuItem::new(label.clone()).danger().on_click(move |_, window, cx| {
+                    let (this, gone) = (this.clone(), entry.clone());
+                    confirm_deletion(&entry, &name, window, cx, move |cx| { let _ = this.update(cx, |this, cx| this.delete_everywhere(&gone, cx)); });
+                }))
+            }).into_any_element())
     }
 
     /// A lista pode ter mudado com a pergunta aberta: vale a opção de agora.
     fn delete_everywhere(&mut self, entry: &str, cx: &mut Context<Self>) {
         let option = self.main_machine.differences.iter().find(|difference| difference.entry == entry)
             .and_then(|difference| difference.options.iter().position(|option| option.keep == Keep::Delete));
-        if let Some(option) = option { self.sync_picked(vec![(entry.to_owned(), option)], cx); }
+        let Some(option) = option else { return };
+        // Quem mandou apagar não quer o item copiado, mesmo que apagar falhe.
+        self.main_machine.panel.skipped.insert(entry.to_owned());
+        self.sync_picked(vec![(entry.to_owned(), option)], cx);
+    }
+
+    /// As versões da principal nas entradas dadas, só depois da confirmação.
+    fn use_main_versions(&mut self, entries: &[String], cx: &mut Context<Self>) {
+        let picks = self.main_machine.differences.iter().filter(|difference| entries.contains(&difference.entry))
+            .filter_map(|difference| Some((difference.entry.clone(), main_version(difference)?))).collect();
+        self.sync_picked(picks, cx);
     }
 
     fn leave_picked(&mut self, entries: Vec<String>, cx: &mut Context<Self>) {
@@ -292,7 +325,7 @@ impl Hangar {
         let body = match shown.as_slice() {
             [] => None,
             [only] => Some(self.one_difference(only, width, cx)),
-            many => Some(self.many_differences(many, cx)),
+            many => Some(self.many_differences(many, width, cx)),
         };
         Some(div().id("main-machine-panel").flex().flex_col().gap(px(14.)).pb(px(18.)).mb(px(18.)).border_b_1().border_color(theme::border())
             .when_some(m.save_error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, div().flex().flex_col().child(error.text).child(error.reason))
@@ -353,10 +386,10 @@ impl Hangar {
                 .child(icon_box(item_icon(&difference.item), theme::accent_text(), theme::accent().opacity(0.17)))
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(difference.name.clone()))
-                    .child(div().id("main-machine-item").role(Role::Status).text_size(px(13.)).text_color(detail.1).whitespace_normal().child(detail.0))))
+                    .child(div().id("main-machine-item").role(Role::Status).text_size(px(13.)).text_color(detail.1).whitespace_normal().child(detail.0)))
+                .children(self.more_button(difference, cx)))
             .children(failure_lines(difference))
             .child(div().mt(px(14.)).flex().flex_wrap().gap(px(10.)).child(leave).children(buttons))
-            .children(sent.is_none().then(|| self.delete_button(difference, cx)).flatten().map(|button| div().mt(px(8.)).flex().justify_center().child(button)))
     }
 
     /// Por onde a diferença vai: de quem a tem para a principal, e dela para as outras.
@@ -388,91 +421,193 @@ impl Hangar {
         // Apagar não leva nada de uma a outra: o palco fica parado.
         let sent = sent.filter(|sent| !sent.deletes());
         Route { key: SharedString::from(format!("main-machine-route-{}", difference.entry)).into(), width: width.clamp(220., 640.),
-            path: Trip { stops, hops, icon: item_icon(&difference.item), sent: sent.map(|sent| sent.at), done: sent.and_then(|sent| sent.done) } }
+            path: Trip { stops, hops, icons: vec![item_icon(&difference.item)], repeat: false, back: false, sent: sent.map(|sent| sent.at), done: sent.and_then(|sent| sent.done) } }
     }
 
-    /// Várias: grupos por tipo, com caixas, e os dois botões valendo para as marcadas.
-    fn many_differences(&self, shown: &[&Difference], cx: &mut Context<Self>) -> Div {
-        let panel = &self.main_machine.panel;
-        let mut groups: Vec<(&str, Vec<&Difference>)> = Vec::new();
-        for &difference in shown {
-            match groups.iter_mut().find(|(item, _)| *item == difference.item) {
-                Some((_, list)) => list.push(difference),
-                None => groups.push((difference.item.as_str(), vec![difference])),
+    /// Várias: uma pergunta só no alto, e embaixo o que falta por tipo, para quem quiser ver ou deixar algo de fora.
+    fn many_differences(&self, shown: &[&Difference], width: f32, cx: &mut Context<Self>) -> Div {
+        let m = &self.main_machine;
+        let panel = &m.panel;
+        let text = |key: &str| tr_shared(key, &[]);
+        let main = m.progress.iter().flat_map(|progress| &progress.machines).find(|machine| machine.role == MachineRole::Main).map(|machine| machine.name.clone()).unwrap_or_default();
+        let (missing, versions): (Vec<&Difference>, Vec<&Difference>) = shown.iter().copied().partition(|difference| difference.missing());
+        let batch = panel.batch(&missing);
+        let equal = batch == Batch::Done && versions.iter().all(|difference| panel.done(difference));
+        let (title, body) = match batch {
+            Batch::Sending => (text("main_machine_copying_title"), text("main_machine_copying_body")),
+            Batch::Done if equal => (rules::equal_text(true), text("main_machine_equal_body")),
+            Batch::Done => (text("main_machine_copied_title"), text("main_machine_copied_body")),
+            Batch::Idle if missing.is_empty() => (text("main_machine_choices_title"), text("main_machine_choices_body")),
+            Batch::Idle => {
+                let waiting: Vec<&Difference> = missing.iter().copied().filter(|difference| !panel.done(difference)).collect();
+                (text("main_machine_match_title"), tr_shared("main_machine_match_body", &[("machines", rules::missing_sources(&waiting, &main).as_str())]))
             }
-        }
-        let groups: Vec<_> = groups.into_iter().map(|(item, list)| self.difference_group(item, &list, cx)).collect();
-        let picked: Vec<(String, usize)> = shown.iter().filter(|difference| panel.sent(&difference.entry).is_none())
-            .filter_map(|difference| Some((difference.entry.clone(), *panel.picks.get(&difference.entry)?))).collect();
-        let ready = !picked.is_empty() && !panel.busy;
-        let entries: Vec<String> = picked.iter().map(|(entry, _)| entry.clone()).collect();
-        div().flex().flex_col().gap(px(12.))
-            .child(div().flex().flex_col().gap(px(4.))
-                .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(rules::differences_text(panel.unresolved(shown))))
-                .child(div().text_size(px(14.)).text_color(theme::muted()).whitespace_normal().child(rules::manual_text(""))))
-            .children(groups)
-            .child(div().flex().gap(px(10.))
-                .child(press("main-machine-leave", &tr_shared("main_machine_leave", &[]), ready).flex_1().border_1().border_color(theme::border_strong())
-                    .font_weight(FontWeight::MEDIUM).opacity(if ready { 1. } else { 0.45 })
-                    .when(ready, |el| el.on_click(cx.listener(move |this, _, _, cx| this.leave_picked(entries.clone(), cx)))))
-                .child(press("main-machine-sync", &tr_shared("main_machine_sync", &[]), ready).flex_1()
-                    .map(|el| if ready { el.bg(stage::accent_fill()).text_color(theme::on_accent()) } else { el.bg(theme::text().opacity(0.07)).text_color(theme::faint()) })
-                    .when(ready, |el| el.on_click(cx.listener(move |this, _, _, cx| this.sync_picked(picked.clone(), cx))))))
+        };
+        let groups: Vec<(Group, Vec<&Difference>)> = Group::ALL.into_iter()
+            .map(|group| (group, missing.iter().copied().filter(|difference| Group::of(&difference.item) == group).collect::<Vec<_>>())).filter(|(_, list)| !list.is_empty()).collect();
+        let rows: Vec<Div> = groups.iter().enumerate().map(|(index, (group, list))| {
+            let section = Section::Group(*group);
+            div().when(index > 0, |el| el.border_t_1().border_color(theme::border()))
+                .child(self.section_row(section, group_icon(*group), group.text(), list, cx))
+                .when(panel.open == Some(section), |el| el.child(div().pb(px(6.)).children(list.iter().map(|difference| self.missing_row(difference, cx)))))
+        }).collect();
+        div().flex().flex_col()
+            .child(div().mb(px(4.)).flex().justify_center().child(self.batch_route(&missing, &versions, &groups, batch, equal, width)))
+            .child(div().id("main-machine-batch").role(Role::Status).flex().flex_col().gap(px(5.))
+                .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
+                .child(div().text_size(px(14.5)).text_color(theme::muted()).whitespace_normal().child(body)))
+            .when(!missing.is_empty() && batch != Batch::Done, |el| el.child(self.match_buttons(&missing, batch, cx)))
+            .when(!rows.is_empty(), |el| el.child(settings_box().mt(px(14.)).children(rows)))
+            .when(!versions.is_empty(), |el| {
+                let alone = groups.is_empty();
+                let open = alone || panel.open == Some(Section::Versions);
+                el.child(settings_box().mt(px(14.))
+                    .when(!alone, |el| el.child(self.section_row(Section::Versions, IconName::GitCompare, text("main_machine_choices"), &versions, cx)))
+                    .when(open, |el| el.child(self.version_choices(&versions, &main, !alone, cx))))
+            })
     }
 
-    fn difference_group(&self, item: &str, list: &[&Difference], cx: &mut Context<Self>) -> Div {
+    fn match_buttons(&self, missing: &[&Difference], batch: Batch, cx: &mut Context<Self>) -> Div {
         let panel = &self.main_machine.panel;
-        let label = tr_shared(&format!("shared_config_item_{item}"), &[]);
-        let open: Vec<&Difference> = list.iter().copied().filter(|difference| difference.simple() && panel.sent(&difference.entry).is_none()).collect();
-        let all = !open.is_empty() && open.iter().all(|difference| panel.picks.contains_key(&difference.entry));
-        let entries: Vec<String> = open.iter().map(|difference| difference.entry.clone()).collect();
-        let rows: Vec<_> = list.iter().map(|difference| self.difference_row(difference, cx)).collect();
-        settings_box()
-            .child(div().flex().items_center().gap(px(10.)).px(px(13.)).py(px(10.)).bg(theme::settings_section_head_bg())
-                .child(chrome::small_icon(item_icon(item), 16., theme::accent_text()))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(label.clone()))
-                .when(!open.is_empty(), |el| el.child(Checkbox::new(SharedString::from(format!("main-machine-all-{item}"))).label(tr_shared("main_machine_check_all", &[]))
-                    .checked(all).disabled(panel.busy)
-                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                        let m = &mut this.main_machine;
-                        let list: Vec<&Difference> = m.differences.iter().filter(|difference| entries.contains(&difference.entry)).collect();
-                        m.panel.pick_all(&list, *on);
-                        cx.notify();
-                    })))))
+        let sending = batch == Batch::Sending;
+        let chosen = panel.chosen(missing);
+        let left: Vec<String> = missing.iter().filter(|difference| panel.sent(&difference.entry).is_none()).map(|difference| difference.entry.clone()).collect();
+        let (ready, can_leave) = (!sending && !panel.busy && !chosen.is_empty(), !panel.busy && !left.is_empty());
+        let note = if sending || !chosen.is_empty() { "main_machine_match_note" } else { "main_machine_match_none" };
+        div().child(div().mt(px(14.)).flex().flex_wrap().gap(px(10.))
+                .child(press("main-machine-match", &tr_shared(if sending { "main_machine_copying" } else { "main_machine_match_go" }, &[]), ready).w(px(230.))
+                    .map(|el| if sending { el.bg(theme::accent_dim()).text_color(theme::accent_text()) }
+                        else if ready { el.bg(stage::accent_fill()).text_color(theme::on_accent()) } else { el.bg(theme::text().opacity(0.07)).text_color(theme::faint()) })
+                    .when(ready, |el| el.on_click(cx.listener(move |this, _, _, cx| { this.main_machine.panel.open = None; this.sync_picked(chosen.clone(), cx); }))))
+                .when(!sending, |el| el.child(press("main-machine-leave", &tr_shared("main_machine_leave", &[]), can_leave).w(px(180.)).border_1().border_color(theme::border_strong())
+                    .font_weight(FontWeight::MEDIUM).opacity(if can_leave { 1. } else { 0.45 })
+                    .when(can_leave, |el| el.on_click(cx.listener(move |this, _, _, cx| this.leave_picked(left.clone(), cx)))))))
+            .child(div().mt(px(9.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr_shared(note, &[])))
+    }
+
+    /// O caminho da cópia: de uma das que têm o que falta, pela principal, até as outras.
+    fn batch_route(&self, missing: &[&Difference], versions: &[&Difference], groups: &[(Group, Vec<&Difference>)], batch: Batch, equal: bool, width: f32) -> Route {
+        let panel = &self.main_machine.panel;
+        let first = |difference: &&&Difference| difference.options.first().is_some_and(|option| option.keep == Keep::Here);
+        let from = missing.iter().find(first).or(missing.first()).or(versions.first()).expect("o painel só abre com diferença");
+        let mut route = self.route(from, None, width);
+        let source = from.options.first().map(|option| option.server.as_str());
+        let icons = |sent: bool| groups.iter().filter(|(_, list)| !sent || panel.copies(list).next().is_some()).map(|(group, _)| group_icon(*group)).collect::<Vec<_>>();
+        let (moving, all) = (icons(true), icons(false));
+        route.key = "main-machine-route-all".into();
+        route.path = Trip {
+            back: route.path.hops == [(0, 1), (1, 2)] && missing.iter().any(|difference| difference.options.first().map(|option| option.server.as_str()) != source),
+            icons: if moving.is_empty() { all } else { moving }, repeat: true,
+            sent: panel.copies(missing).map(|sent| sent.at).min().filter(|_| batch == Batch::Sending || equal),
+            done: panel.copies(missing).filter_map(|sent| sent.done).max().filter(|_| equal),
+            ..route.path
+        };
+        route
+    }
+
+    /// A linha de um grupo: quantas faltam, ou quantas já foram, e o visto no fim.
+    fn section_row(&self, section: Section, icon: IconName, label: String, list: &[&Difference], cx: &mut Context<Self>) -> Stateful<Div> {
+        let panel = &self.main_machine.panel;
+        let open = panel.open == Some(section);
+        let done = list.iter().filter(|difference| panel.done(difference)).count();
+        let sent = list.iter().filter(|difference| panel.sent(&difference.entry).is_some()).count();
+        let failed = list.iter().filter(|difference| panel.sent(&difference.entry).is_none() && difference.sync.as_ref().is_some_and(|sync| sync.state == SyncState::Failed)).count();
+        let failed = match failed {
+            0 => None,
+            1 => Some(tr_shared("main_machine_group_failed_one", &[])),
+            count => Some(tr_shared("main_machine_group_failed_many", &[("count", count.to_string().as_str())])),
+        };
+        let all = done == list.len();
+        let count = if all { rules::equal_text(true) }
+            else if sent > done { tr_shared("main_machine_group_progress", &[("done", done.to_string().as_str()), ("total", sent.to_string().as_str())]) }
+            else { (list.len() - done).to_string() };
+        let spoken = [Some(label.clone()), failed.clone(), Some(count.clone())].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        div().id(SharedString::from(format!("main-machine-section-{section:?}"))).role(Role::Button).aria_label(spoken).aria_expanded(open)
+            .focusable().tab_stop(true).cursor_pointer().min_h(px(46.)).px(px(14.)).py(px(8.)).flex().items_center().gap(px(12.))
+            .hover(|el| el.bg(theme::hover())).focus_visible(|el| el.bg(theme::hover()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = &mut this.main_machine.panel.open;
+                *open = if *open == Some(section) { None } else { Some(section) };
+                cx.notify();
+            }))
+            .child(chrome::small_icon(icon, 18., theme::muted()))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).child(label))
+            .children(failed.map(|text| div().flex_shrink_0().text_size(px(13.)).text_color(theme::warning_text()).child(text)))
+            .map(|el| if all { el.child(chrome::small_icon(IconName::Check, 18., theme::success())) } else {
+                el.child(div().flex_shrink_0().text_size(px(14.)).text_color(theme::muted()).child(count))
+                    .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 16., theme::faint()))
+            })
+    }
+
+    /// Um item que falta em alguma: vem marcado, e desmarcar é deixar de fora.
+    fn missing_row(&self, difference: &Difference, cx: &mut Context<Self>) -> Div {
+        let panel = &self.main_machine.panel;
+        let sent = panel.sent(&difference.entry);
+        let entry = difference.entry.clone();
+        let text = match sent {
+            Some(sent) if sent.deletes() => sent.text().0,
+            Some(sent) if sent.done.is_none() => tr_shared("main_machine_copying", &[]),
+            _ => difference.detail.clone(),
+        };
+        div().min_h(px(38.)).pl(px(44.)).pr(px(10.)).py(px(3.))
+            .child(div().flex().items_center().gap(px(12.))
+                .map(|el| if panel.done(difference) { el.child(chrome::small_icon(IconName::Check, 16., theme::success())) } else {
+                    el.child(Checkbox::new(SharedString::from(format!("main-machine-pick-{entry}"))).checked(!panel.skipped.contains(&entry)).disabled(panel.busy || sent.is_some())
+                        .accessibility_label(difference.name.clone())
+                        .on_click(cx.listener(move |this, _: &bool, _, cx| { this.main_machine.panel.skip(&entry); cx.notify(); })))
+                })
+                .child(div().min_w_0().truncate().text_size(px(14.)).child(difference.name.clone()))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme::muted()).child(text))
+                .children(self.more_button(difference, cx)))
+            .children(failure_lines(difference))
+    }
+
+    /// O que existe em mais de uma máquina e não é igual: nada vai sem a pessoa dizer qual versão vale.
+    fn version_choices(&self, versions: &[&Difference], main: &str, explain: bool, cx: &mut Context<Self>) -> Div {
+        let panel = &self.main_machine.panel;
+        let mains: Vec<String> = versions.iter().filter(|difference| panel.sent(&difference.entry).is_none() && main_version(difference).is_some())
+            .map(|difference| difference.entry.clone()).collect();
+        let rows: Vec<Div> = versions.iter().map(|difference| self.version_row(difference, cx)).collect();
+        div().when(explain, |el| el.child(div().px(px(14.)).pb(px(10.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr_shared("main_machine_choices_body", &[]))))
+            .when(mains.len() > 1, |el| {
+                let name = main.to_owned();
+                el.child(div().px(px(14.)).pt(px(if explain { 0. } else { 12. })).pb(px(12.)).flex()
+                    .child(Button::new("main-machine-versions-main").outline().small().label(tr_shared("main_machine_choices_main", &[("machine", main)])).disabled(panel.busy)
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            let (this, mains) = (cx.entity().downgrade(), mains.clone());
+                            confirm_main_versions(&name, mains.len(), window, cx, move |cx| { let _ = this.update(cx, |this, cx| this.use_main_versions(&mains, cx)); });
+                        }))))
+            })
             .children(rows)
     }
 
-    fn difference_row(&self, difference: &Difference, cx: &mut Context<Self>) -> Div {
+    fn version_row(&self, difference: &Difference, cx: &mut Context<Self>) -> Div {
         let panel = &self.main_machine.panel;
         let sent = panel.sent(&difference.entry);
-        let done = sent.is_some_and(|sent| sent.done.is_some());
-        let pick = panel.picks.get(&difference.entry).copied();
-        let (text, color) = if let Some(sent) = sent { (sent.label(), if done { theme::success_text() } else { theme::muted() }) }
-            // Fora do cartão grande o título é o que diz onde está o quê.
-            else if difference.kind == ChangeKind::Changed { (difference.detail.clone(), theme::muted()) } else { (difference.title.clone(), theme::muted()) };
-        let names = div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-            .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(difference.name.clone()))
-            .child(div().text_size(px(12.5)).text_color(color).whitespace_normal().child(text));
         let entry = difference.entry.clone();
-        let single = difference.simple();
-        let (beside, below) = match sent { Some(_) => (None, None), None if single => (self.delete_button(difference, cx), None), None => (None, self.delete_button(difference, cx)) };
-        div().border_t_1().border_color(theme::border()).px(px(13.)).py(px(10.)).flex().flex_col().gap(px(8.))
-            .child(div().flex().items_center().gap(px(11.))
-                .map(|el| if done { el.child(chrome::small_icon(IconName::Check, 16., theme::success())) }
-                    else if single && sent.is_none() {
-                        let entry = entry.clone();
-                        el.child(Checkbox::new(SharedString::from(format!("main-machine-pick-{entry}"))).checked(pick.is_some()).disabled(panel.busy)
-                            .accessibility_label(difference.name.clone())
-                            .on_click(cx.listener(move |this, _: &bool, _, cx| { this.main_machine.panel.pick(&entry, 0); cx.notify(); })))
-                    } else { el })
-                .child(names).children(beside))
-            .when(!single && sent.is_none(), |el| el.child(div().flex().flex_wrap().gap(px(6.)).children(difference.options.iter().enumerate()
-                .filter(|(_, option)| option.keep != Keep::Delete).map(|(index, option)| {
-                let (entry, on) = (entry.clone(), pick == Some(index));
-                Button::new(SharedString::from(format!("main-machine-pick-{entry}-{index}"))).outline().small().label(option.text.clone()).selected(on).aria_selected(on)
-                    .disabled(panel.busy)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.main_machine.panel.pick(&entry, index); cx.notify(); }))
-            }).collect::<Vec<_>>()).children(below)))
+        let (text, color) = match sent {
+            Some(sent) => sent.text(),
+            None if difference.kind == ChangeKind::Gone => (format!("{}. {}", difference.title, difference.detail), theme::muted()),
+            None => (and_list(&difference.machines.iter().map(|machine| machine.name.as_str()).collect::<Vec<_>>()), theme::muted()),
+        };
+        let leave = {
+            let entry = entry.clone();
+            Button::new(SharedString::from(format!("main-machine-leave-{entry}"))).ghost().small().label(tr_shared("main_machine_leave", &[])).text_color(theme::muted()).disabled(panel.busy)
+                .on_click(cx.listener(move |this, _, _, cx| this.leave_picked(vec![entry.clone()], cx)))
+        };
+        div().border_t_1().border_color(theme::border()).px(px(14.)).py(px(10.)).flex().flex_col().gap(px(8.))
+            .child(div().flex().items_center().gap(px(12.))
+                .child(chrome::small_icon(if panel.done(difference) { IconName::Check } else { item_icon(&difference.item) }, 16., if panel.done(difference) { theme::success() } else { theme::muted() }))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
+                    .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(difference.name.clone()))
+                    .child(div().text_size(px(12.5)).text_color(color).whitespace_normal().child(text)))
+                .children(self.more_button(difference, cx)))
+            .when(sent.is_none(), |el| el.child(div().pl(px(28.)).flex().flex_wrap().items_center().gap(px(6.))
+                .children(difference.options.iter().enumerate().filter(|(_, option)| option.keep != Keep::Delete).map(|(index, option)| {
+                    let entry = entry.clone();
+                    Button::new(SharedString::from(format!("main-machine-pick-{entry}-{index}"))).outline().small().label(option.text.clone()).disabled(panel.busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.sync_picked(vec![(entry.clone(), index)], cx)))
+                }).collect::<Vec<_>>()).child(leave)))
             .children(failure_lines(difference))
     }
 
@@ -517,6 +652,18 @@ impl Hangar {
 fn confirm_promotion(name: &str, window: &mut Window, cx: &mut App, act: impl Fn(&mut App) + 'static) {
     chrome::confirm_alert(window, cx, tr_shared("main_machine_make_main_confirm_title", &[("machine", name)]), tr_shared("main_machine_make_main_confirm_body", &[]),
         tr_shared("main_machine_make_main", &[]), ButtonVariant::Primary, move |_, cx| { act(cx); true });
+}
+
+/// A opção que faz valer a versão da principal, quando as duas existem.
+fn main_version(difference: &Difference) -> Option<usize> {
+    if difference.kind != ChangeKind::Changed { return None; }
+    difference.options.iter().position(|option| option.keep == Keep::Main)
+}
+
+/// Troca a versão das outras máquinas em tudo o que está na lista.
+fn confirm_main_versions(main: &str, count: usize, window: &mut Window, cx: &mut App, act: impl Fn(&mut App) + 'static) {
+    chrome::confirm_alert(window, cx, tr_shared("main_machine_choices_main_confirm_title", &[("machine", main), ("count", count.to_string().as_str())]),
+        tr_shared("main_machine_choices_main_confirm_body", &[]), tr_shared("main_machine_choices_main_go", &[]), ButtonVariant::Primary, move |_, cx| { act(cx); true });
 }
 
 /// O programa de um plugin não tem cópia: para voltar, instala-se de novo.
@@ -564,6 +711,16 @@ fn press(id: impl Into<ElementId>, label: &str, enabled: bool) -> Stateful<Div> 
         .when(enabled, |el| el.focusable().tab_stop(true).cursor_pointer().focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)])))
 }
 
+fn group_icon(group: Group) -> IconName {
+    match group {
+        Group::Keys => IconName::Key,
+        Group::Skills => IconName::Blocks,
+        Group::Plugins => IconName::Puzzle,
+        Group::Agents => IconName::Bot,
+        Group::Other => IconName::SlidersHorizontal,
+    }
+}
+
 fn item_icon(item: &str) -> IconName {
     match item {
         "claude_skills" => IconName::Blocks,
@@ -586,14 +743,27 @@ fn item_icon(item: &str) -> IconName {
 #[derive(Clone, Debug, PartialEq)]
 struct Stop { name: String, icon: IconName, main: bool }
 
-/// As paradas e os saltos entre elas, na ordem em que acontecem.
+/// As paradas e os saltos entre elas, na ordem em que acontecem. Com `repeat`, a viagem recomeça até o envio terminar, cada uma com um
+/// dos ícones; `back`: também há o que trazer no sentido contrário.
 #[derive(Clone, Debug, PartialEq)]
-struct Trip { stops: Vec<Stop>, hops: Vec<(usize, usize)>, icon: IconName, sent: Option<Instant>, done: Option<Instant> }
+struct Trip { stops: Vec<Stop>, hops: Vec<(usize, usize)>, icons: Vec<IconName>, repeat: bool, back: bool, sent: Option<Instant>, done: Option<Instant> }
+
+impl Trip {
+    fn length(&self) -> f32 { HOPS[self.hops.len().clamp(1, 2) - 1] + HOP_SECS }
+
+    /// Quantas viagens cabem: depois do teto o palco para, para um envio parado não animar para sempre. `done`: segundos até o fim do envio.
+    fn trips(&self, done: Option<f32>) -> f32 {
+        if !self.repeat { return 1.; }
+        done.map_or(MAX_TRIPS, |done| (done / self.length()).ceil().clamp(1., MAX_TRIPS))
+    }
+}
 
 const ROUTE_HEIGHT: f32 = 150.;
 const ROUTE_Y: f32 = 84.;
 /// Quando cada salto parte, depois do toque, em segundos.
 const HOPS: [f32; 2] = [0.15, 1.1];
+const HOP_SECS: f32 = 0.95;
+const MAX_TRIPS: f32 = 30.;
 
 /// Desenhado numa view própria, guardada entre quadros: a viagem redesenha só ela, não a página.
 #[derive(IntoElement)]
@@ -619,14 +789,16 @@ fn hop(from: Spot, to: Spot) -> Curve {
 
 impl Render for RouteView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Trip { stops, hops, icon, sent, done } = &self.path;
+        let Trip { stops, hops, icons, repeat, back, sent, done } = &self.path;
         let still = !chrome::motion_allowed(cx);
         let now = sent.map_or(0., |sent| sent.elapsed().as_secs_f32());
         let clock = Clock { now, still };
         let last = HOPS[hops.len().clamp(1, 2) - 1];
+        let ended = sent.zip(*done).map(|(sent, done)| done.saturating_duration_since(sent).as_secs_f32());
+        let (length, trips) = (self.path.length(), self.path.trips(ended));
         // O selo só entra com a confirmação, e nunca antes de o ícone pousar.
-        let landed = sent.zip(*done).map(|(sent, done)| (last + 0.8).max(done.saturating_duration_since(sent).as_secs_f32()));
-        let moving = sent.is_some() && !still && now < landed.map_or(stage::RELEASE, |at| at + 1.);
+        let landed = ended.map(|ended| if *repeat { trips * length } else { (last + 0.8).max(ended) });
+        let moving = sent.is_some() && !still && now < landed.map_or(if *repeat { trips * length } else { stage::RELEASE }, |at| at + 1.);
         if moving { window.request_animation_frame(); }
         let share: &[f32] = match stops.len() { 1 => &[0.5], 2 => &[0.3, 0.7], _ => &[0.15, 0.5, 0.85] };
         let spots: Vec<Spot> = share.iter().map(|x| (x * self.width, ROUTE_Y)).collect();
@@ -636,12 +808,22 @@ impl Render for RouteView {
             let curve = hop(spots[*from], spots[*to]);
             strokes.push(Stroke { parts: stage::dotted(&curve, if moving { now * 14. } else { 0. }), width: 1.8, color: theme::accent_text().opacity(0.5) });
             strokes.push(Stroke { parts: stage::solid(&curve, clock.since(start(order), GLIDE)), width: 2.6, color: theme::accent() });
+        }
+        // Dali em diante, só a viagem de agora.
+        let trip = (now / length).floor().min(trips - 1.);
+        let now = now - trip * length;
+        let clock = Clock { now, still };
+        let landed = landed.map(|at| at - trip * length);
+        let icon = icons[trip as usize % icons.len()];
+        let hops: Vec<(usize, usize)> = if *back && trip as usize % 2 == 1 { hops.iter().rev().map(|(from, to)| (*to, *from)).collect() } else { hops.clone() };
+        for (order, (from, to)) in hops.iter().enumerate() {
+            let curve = hop(spots[*from], spots[*to]);
             let Some(at) = start(order).filter(|_| !still) else { continue };
             let u = (now - at - 0.75) / 0.9;
             if (0. ..1.).contains(&u) {
                 rings.push(Ring { center: spots[*to], radius: 30. + motion::ease_out(u) * 40., color: theme::accent().opacity((1. - u) * 0.7), width: 1.4 });
             }
-            if let Some((at, shown, scale)) = stage::flight(clock, at, false, &curve) { parcels.push(stage::parcel(at, scale, shown, *icon)); }
+            if let Some((at, shown, scale)) = stage::flight(clock, at, false, &curve) { parcels.push(stage::parcel(at, scale, shown, icon)); }
         }
         let room = self.width * if stops.len() > 2 { 0.33 } else { 0.4 };
         let nodes: Vec<Div> = stops.iter().enumerate().map(|(i, stop)| {
@@ -659,27 +841,60 @@ impl Render for RouteView {
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::super::preview;
-    use super::{APPLY_FOR, LOST_AFTER, Panel, Sent, confirm_deletion, confirm_promotion, receive_state};
+    use super::{APPLY_FOR, Batch, LOST_AFTER, MAX_TRIPS, Panel, Sent, Trip, confirm_deletion, confirm_main_versions, confirm_promotion, lost_text, receive_state};
     use crate::{api::main_machine as rules, i18n::tr_shared};
+    use gpui_kit::assets::IconName;
     use ::gpui::{App, AppContext, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window, div};
     use rules::{Keep, SyncState};
     use std::{cell::Cell, rc::Rc};
 
     #[test]
-    fn check_all_leaves_the_ones_that_need_a_choice_alone() {
+    fn the_button_takes_only_what_is_missing_and_still_checked() {
         let (servers, reads) = preview::many();
         let differences = rules::differences(&servers, &reads);
         let all: Vec<&rules::Difference> = differences.iter().collect();
         let mut panel = Panel::default();
-        panel.pick_all(&all, true);
-        for difference in &differences {
-            assert_eq!(panel.picks.contains_key(&difference.entry), difference.simple(), "{}", difference.entry);
-            assert!(panel.picks.get(&difference.entry).is_none_or(|pick| difference.options[*pick].keep != Keep::Delete), "{}", difference.entry);
+        let entries = |panel: &Panel| panel.chosen(&all).into_iter().map(|(entry, _)| entry).collect::<Vec<_>>();
+        assert_eq!(entries(&panel), ["claude_mcp/figma", "claude_mcp/linear", "claude_skills/skills/hooked-ux", "claude_skills/skills/impeccable"]);
+        for (entry, option) in panel.chosen(&all) {
+            let option = &differences.iter().find(|difference| difference.entry == entry).unwrap().options[option];
+            assert!(option.missing && option.keep != Keep::Delete, "{entry}");
         }
-        assert!(differences.iter().any(|difference| difference.simple() && difference.options.len() > 1), "a amostra tem uma simples que também se apaga");
-        assert!(differences.iter().any(|difference| !difference.simple()), "a amostra tem versões diferentes");
-        panel.pick_all(&all, false);
-        assert!(panel.picks.is_empty());
+        panel.skip("claude_mcp/figma");
+        assert_eq!(entries(&panel).len(), 3);
+        panel.skip("claude_mcp/figma");
+        assert_eq!(entries(&panel).len(), 4);
+    }
+
+    #[test]
+    fn copying_ends_only_when_every_machine_confirms() {
+        let (servers, reads) = preview::many();
+        let differences = rules::differences(&servers, &reads);
+        let missing: Vec<&rules::Difference> = differences.iter().filter(|difference| difference.missing()).collect();
+        let mut panel = Panel::default();
+        assert_eq!(panel.batch(&missing), Batch::Idle);
+        for difference in &missing { panel.sent.push(Sent::new((*difference).clone(), difference.options[0].clone())); }
+        let last = panel.sent.len() - 1;
+        for sent in &mut panel.sent[..last] { sent.done = Some(sent.at); }
+        assert_eq!(panel.batch(&missing), Batch::Sending);
+        panel.sent[last].done = Some(panel.sent[last].at);
+        assert_eq!(panel.batch(&missing), Batch::Done);
+    }
+
+    #[test]
+    fn the_trip_repeats_until_the_copy_ends_and_never_forever() {
+        let mut trip = Trip { stops: Vec::new(), hops: vec![(0, 1), (1, 2)], icons: vec![IconName::Key], repeat: true, back: false, sent: None, done: None };
+        let length = trip.length();
+        assert_eq!([Some(0.), Some(length * 2.5), Some(length * 1000.), None].map(|done| trip.trips(done)), [1., 3., MAX_TRIPS, MAX_TRIPS]);
+        trip.repeat = false;
+        assert_eq!(trip.trips(None), 1.);
+    }
+
+    #[test]
+    fn a_whole_batch_that_got_lost_is_one_short_warning() {
+        let names: Vec<String> = ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec();
+        let text = lost_text(names);
+        assert!(text.contains("+2") && !text.contains('\n'), "{text}");
     }
 
     #[test]
@@ -775,18 +990,6 @@ mod tests {
     }
 
     #[test]
-    fn what_is_being_sent_still_counts_until_it_is_confirmed() {
-        let (servers, reads) = preview::many();
-        let differences = rules::differences(&servers, &reads);
-        let shown: Vec<&rules::Difference> = differences.iter().collect();
-        let mut panel = Panel::default();
-        for difference in &differences { panel.sent.push(Sent::new(difference.clone(), difference.options[0].clone())); }
-        assert_eq!(panel.unresolved(&shown), differences.len(), "\"Tudo igual\" só depois da confirmação");
-        for sent in &mut panel.sent { sent.done = Some(sent.at); }
-        assert_eq!(panel.unresolved(&shown), 0);
-    }
-
-    #[test]
     fn a_finished_deletion_says_it_was_deleted() {
         let (servers, reads) = preview::many();
         let gone = rules::differences(&servers, &reads).into_iter().find(|difference| difference.options.iter().any(|option| option.keep == Keep::Delete)).unwrap();
@@ -817,6 +1020,11 @@ mod tests {
     #[::gpui::test]
     fn making_a_machine_the_main_one_waits_for_the_confirmation(cx: &mut TestAppContext) {
         waits_for_the_confirmation(cx, |window, cx, count| confirm_promotion("Notebook", window, cx, move |_| count.set(count.get() + 1)));
+    }
+
+    #[::gpui::test]
+    fn replacing_the_other_versions_waits_for_the_confirmation(cx: &mut TestAppContext) {
+        waits_for_the_confirmation(cx, |window, cx, count| confirm_main_versions("Notebook", 2, window, cx, move |_| count.set(count.get() + 1)));
     }
 
     #[::gpui::test]

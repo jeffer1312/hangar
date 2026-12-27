@@ -26,7 +26,7 @@ afterEach(async () => {
 
 const stops = [{ id: 'mesa', name: 'mesa', icon: 'Monitor' as const, main: false }, { id: 'casa', name: 'casa', icon: 'Monitor' as const, main: true }];
 function Page({ state }: { state: MiniState }) {
-  return <MiniStage stops={stops} icon="Blocks" state={state} width={300} clock={useClock(false)} />;
+  return <MiniStage stops={stops} icons={['Blocks']} state={state} width={300} clock={useClock(false)} />;
 }
 /** Desenha, deixa passar `ms` e desenha de novo, para o estilo de agora chegar à página. */
 async function show(state: MiniState, ms: number) {

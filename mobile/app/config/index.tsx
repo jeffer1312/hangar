@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Constants from 'expo-constants';
 import { Stack, useIsFocused, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { mainMachineDifferencesText } from '@hangar/core';
+import { mainMachineEqualText } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Screen } from '../../src/ui/Screen';
 import { haptic } from '../../src/ui/haptics';
@@ -14,7 +14,7 @@ import { useSessions } from '../../src/stores/sessions';
 import { useDocsEntry } from '../../src/features/updates/docs';
 import { useBenchAvailable } from '../../src/features/bench/benchFeed';
 import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
-import { useDifferenceCount, useMainMachineFollow } from '../../src/features/mainMachine/store';
+import { useUnequal, useMainMachineFollow } from '../../src/features/mainMachine/store';
 import { WorkingMarkPaused } from '../../src/ui/WorkingMark';
 import { TourAnchor, TourHidden } from '../../src/features/tour/TourAnchor';
 import { usePageScroll } from '../../src/features/tour/usePageScroll';
@@ -58,7 +58,7 @@ export default function ConfigIndex() {
   const newBadge = docs.count === 1 ? m.updates_history_new_one() : docs.count > 1 ? m.updates_history_new_count({ n: String(docs.count) }) : undefined;
   const away = useContext(WorkingMarkPaused);
   useMainMachineFollow(focused && !away, 60_000);
-  const differences = useDifferenceCount();
+  const unequal = useUnequal();
   const server = useActiveSettingsServer();
   useEffect(() => {
     if (!server?.canSwitch && serverSheetOpen) setServerSheetOpen(false);
@@ -95,7 +95,7 @@ export default function ConfigIndex() {
   function renderGroupRow(id: Group, index: number) {
     const pages = groupPages(id, available);
     const badge = id === 'system' ? newBadge : id === 'integrations' && !whatsappSeen ? m.native_settings_nav_new()
-      : id === 'machines' && differences ? mainMachineDifferencesText(differences) : undefined;
+      : id === 'machines' && unequal ? mainMachineEqualText(false) : undefined;
     const dot = id === 'system' ? statusDot : undefined;
     const row = (
       <SettingsCategoryRow

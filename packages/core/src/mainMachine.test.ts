@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import {
-  acknowledgeConflicts, chooseMain, currentMainChoice, isSimpleDifference, leaveDifferences, mainMachineCodeText, mainMachineConflicts, mainMachineDifferences,
+  acknowledgeConflicts, chooseMain, currentMainChoice, isMissingDifference, isSimpleDifference, leaveDifferences, mainMachineCodeText, mainMachineConflicts, mainMachineDifferences,
   mainChoiceToRemember, mainMachineDoneText, mainMachineEntryName, mainMachineGate, mainMachineProgress, mainMachineTapText, parseMainChoice, parseMainMachine, readMainMachine, settleMainMachine, syncDifferences,
   type MainMachineRead, type MainMachineReads,
 } from './mainMachine';
@@ -79,7 +79,7 @@ describe('shared cases', () => {
   it.each(cases.differences)('differences: $name', ({ machines, rows }) => {
     const [servers, reads] = setup(machines);
     const found = mainMachineDifferences(servers, reads).map((one) => ({
-      entry: one.entry, item: one.item, label: one.name, kind: one.kind, simple: isSimpleDifference(one), title: one.title, detail: one.detail,
+      entry: one.entry, item: one.item, label: one.name, kind: one.kind, simple: isSimpleDifference(one), missing: isMissingDifference(one), title: one.title, detail: one.detail,
       options: one.options.map(({ keep, server, text }) => [keep, server, text]),
       machines: one.machines.map(({ server, kind }) => [server, kind]),
       sync: one.sync && { state: one.sync.state, failed: one.sync.failures.map(({ server, reason, detail }) => [server, reason, detail ?? '']) },
@@ -271,8 +271,8 @@ describe('network', () => {
     const reply = await syncDifferences(servers, differences.map(({ entry, options }) => ({ entry, option: options[0] })));
     expect(requests('casa')).toEqual([]);
     expect(requests('mesa')).toEqual(['POST /api/main-machine/differences/sync', 'GET /api/main-machine']);
-    expect(to('mesa')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'main' }] });
-    expect(to('torre')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/c', keep: 'here' }] });
+    expect(to('mesa')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/a', keep: 'here', missing: true }, { entry: 'claude_skills/skills/b', keep: 'main', missing: true }] });
+    expect(to('torre')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/c', keep: 'here', missing: true }] });
     expect(Object.keys(reply.reads)).toEqual(['mesa']);
     expect(reply.failed).toEqual([{ server: 'torre', name: 'torre', reason: messages.main_machine_tap_busy() }]);
 

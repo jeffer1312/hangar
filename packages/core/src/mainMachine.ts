@@ -526,6 +526,11 @@ const SETTINGS: Record<string, () => string> = {
   auto_hide: m.main_machine_name_auto_hide,
 };
 
+const CODEX: Record<string, () => string> = {
+  mcp_servers: m.main_machine_name_codex_mcp,
+  shell_environment_policy: m.main_machine_name_codex_env,
+};
+
 const itemOf = (entry: string): string => entry.split('/', 1)[0];
 
 function defaultName(scope: string): string {
@@ -551,7 +556,7 @@ export function mainMachineEntryName(entry: string, name?: string): string {
       if (key === 'statusLine') return m.main_machine_name_status_line();
       return key.startsWith('hooks:') ? m.main_machine_name_hook({ name: key.slice(6) }) : key.replace(/^hooks\//, '');
     case 'claude_plugins': return key.replace(/^(?:plugin|marketplace):/, '');
-    case 'codex': return key.replace(/^config:/, '');
+    case 'codex': { const setting = key.replace(/^config:/, ''); return own(CODEX, setting)?.() ?? setting; }
     default: return key;
   }
 }
@@ -570,15 +575,14 @@ export function mainMachineDoneText(progress: Pick<MainMachineProgress, 'machine
   return later.length === 1 ? m.main_machine_done_later_one({ machine: later[0] }) : m.main_machine_done_later_many({ machines: joinList(later) });
 }
 
-export function mainMachineDifferencesText(count: number): string {
-  if (!count) return m.main_machine_all_equal();
-  return count === 1 ? m.main_machine_differences_one() : m.main_machine_differences_many({ count });
-}
+export const mainMachineEqualText = (equal: boolean): string => (equal ? m.main_machine_all_equal() : m.main_machine_unequal());
 
 // ---- Diferenças ----
 
 /** Um botão da diferença: a quem mandar o pedido e o que fica valendo em todas. */
-export interface DifferenceOption { keep: DifferenceKeep; server: string; text: string }
+export interface DifferenceOption { keep: DifferenceKeep; server: string; text: string;
+  /** Só copia para quem não tem: outra versão, mesmo a de uma máquina desligada, fica como está. */
+  missing: boolean }
 export interface MachineDifference { server: string; name: string; kind: DifferenceKind }
 export interface MainMachineDifference {
   entry: string;
@@ -635,9 +639,28 @@ function syncIn(machines: readonly Machine[], entry: string): DifferenceSync | n
   return { failures, state: found.some(({ sync }) => sync.state === 'sending') ? 'sending' : failures.length ? 'failed' : 'done' };
 }
 
-/** Só tem um caminho além de apagar, o primeiro da lista: é o que "Marcar todas" marca. O apagado numa máquina sempre espera a escolha. */
+/** Só tem um caminho além de apagar, o primeiro da lista. O apagado numa máquina sempre espera a escolha. */
 export function isSimpleDifference({ kind, options }: MainMachineDifference): boolean {
   return options.filter(({ keep }) => keep !== 'delete').length === 1 && (kind !== 'gone' || options.length === 1);
+}
+
+/** Só falta em alguma: vai em "Deixar todas iguais" pela primeira opção. As outras esperam a pessoa escolher. */
+export const isMissingDifference = ({ options }: MainMachineDifference): boolean => !!options[0]?.missing;
+
+export const DIFFERENCE_GROUPS = ['keys', 'skills', 'plugins', 'agents', 'other'] as const;
+export type DifferenceGroup = (typeof DIFFERENCE_GROUPS)[number];
+const GROUP_OF: Record<string, DifferenceGroup> = { api_keys: 'keys', claude_skills: 'skills', claude_plugins: 'plugins', claude_agents: 'agents' };
+const GROUP_TEXT: Record<DifferenceGroup, () => string> = {
+  keys: m.main_machine_group_keys, skills: m.main_machine_group_skills, plugins: m.main_machine_group_plugins, agents: m.main_machine_group_agents, other: m.main_machine_group_other,
+};
+export const differenceGroup = (item: string): DifferenceGroup => own(GROUP_OF, item) ?? 'other';
+export const differenceGroupText = (group: DifferenceGroup): string => GROUP_TEXT[group]();
+
+/** As máquinas que têm o que falta em outras; `main` é o nome da principal. */
+export function missingSources(differences: readonly MainMachineDifference[], main: string): string {
+  const names = differences.flatMap(({ options: [first], machines }) =>
+    (first?.keep === 'main' ? [main] : machines.filter((one) => one.kind === 'only_here').map((one) => one.name)));
+  return joinList([...new Set(names)].sort());
 }
 
 type Found = MachineDifference & { canDelete: boolean; version: string | null };
@@ -661,14 +684,15 @@ function merged(entry: string, name: string | undefined, found: Found[], main: s
   // Apagada numa, o que resta para manter é a da principal, se ela ainda a tem.
   const versions = kind === 'gone' && inMain ? [] : versionsOf(holders);
   const single = versions.length + (inMain ? 1 : 0) === 1;
+  const missing = kind === 'new' && single;
   const text = (keep: 'here' | 'main', machine: string) => kind === 'gone' && keep === 'main' ? m.main_machine_bring_back()
     : !single ? m.main_machine_version_of({ machine }) : kind === 'gone' ? m.main_machine_keep() : m.main_machine_sync();
   // Existe num lado e falta no outro: a que só mudou não se apaga por aqui.
   const deletable = found.find((one) => one.canDelete && one.kind !== 'changed');
   const options: DifferenceOption[] = [
-    ...(inMain ? [{ keep: 'main' as const, server: inMain.server, text: text('main', main) }] : []),
-    ...versions.map((same) => ({ keep: 'here' as const, server: same[0].server, text: text('here', joinList(same.map((one) => one.name))) })),
-    ...(deletable ? [{ keep: 'delete' as const, server: deletable.server, text: m.main_machine_delete_all() }] : []),
+    ...(inMain ? [{ keep: 'main' as const, server: inMain.server, text: text('main', main), missing }] : []),
+    ...versions.map((same) => ({ keep: 'here' as const, server: same[0].server, text: text('here', joinList(same.map((one) => one.name))), missing })),
+    ...(deletable ? [{ keep: 'delete' as const, server: deletable.server, text: m.main_machine_delete_all(), missing: false }] : []),
   ];
   const label = mainMachineEntryName(entry, name);
   const item = itemOf(entry);
@@ -754,15 +778,15 @@ async function toEach<T>(servers: readonly Server[], picks: readonly (T & { serv
 
 /** "Sincronizar", "Apagar em todas", "Trazer de volta", "Manter": uma ou várias. O andamento sai em `mainMachineSync`. */
 export function syncDifferences(servers: readonly Server[], picks: readonly { entry: string; option: DifferenceOption }[]): Promise<MainMachineReply> {
-  return toEach(servers, picks.map(({ entry, option }) => ({ entry, keep: option.keep, server: option.server })), async (server, mine) => {
-    await request(server, '/differences/sync', send('POST', { entries: mine.map(({ entry, keep }) => ({ entry, keep })) }));
+  return toEach(servers, picks.map(({ entry, option: { keep, missing, server } }) => ({ entry, keep, missing, server })), async (server, mine) => {
+    await request(server, '/differences/sync', send('POST', { entries: mine.map(({ entry, keep, missing }) => ({ entry, keep, ...(missing ? { missing } : {}) })) }));
     // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
     const read = await readMainMachine(server);
     return read.state === 'ok' ? read : null;
   });
 }
 
-/** "Deixar assim": vale em cada máquina que vê a diferença, até um dos lados mudar. */
+/** "Deixar como está": vale em cada máquina que vê a diferença, até um dos lados mudar. */
 export function leaveDifferences(servers: readonly Server[], differences: readonly MainMachineDifference[]): Promise<MainMachineReply> {
   return toEach(servers, differences.flatMap(({ entry, machines }) => machines.map(({ server }) => ({ entry, server }))),
     async (server, mine) => ({ state: 'ok', view: await call(server, '/differences/ignore', send('POST', { entries: mine.map(({ entry }) => entry) })) }));

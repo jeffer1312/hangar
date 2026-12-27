@@ -16,9 +16,9 @@ export interface DifferenceTap {
   at: number;
   /** O pedido ainda não voltou. */
   pending: boolean;
-  /** "Deixar assim". */
+  /** "Deixar como está". */
   leave: boolean;
-  /** Que opção foi mandada; vazio em "Deixar assim". */
+  /** Que opção foi mandada; vazio em "Deixar como está". */
   option: DifferenceOption | null;
   /** Quem recusou o pedido. */
   failed: readonly MachineFailure[];
@@ -259,7 +259,7 @@ const APPLY_MS = 90_000;
 
 export type CardState = 'idle' | 'leaving' | 'sending' | 'done' | 'failed';
 export interface DifferenceCard { difference: MainMachineDifference; state: CardState; option: DifferenceOption | null; failures: readonly MachineFailure[];
-  /** O que falhou foi "Deixar assim": tentar de novo não pode mandar o item às outras. */
+  /** O que falhou foi "Deixar como está": tentar de novo não pode mandar o item às outras. */
   leave: boolean;
   /** A máquina reiniciou no meio do envio e não sabe dele. */
   lost: boolean }
@@ -267,6 +267,8 @@ export interface DifferenceCard { difference: MainMachineDifference; state: Card
 /** As diferenças de agora e as mandadas por aqui que já saíram da lista, com o andamento de cada uma. */
 export function differenceCards(list: readonly Server[], reads: MainMachineReads, taps: Readonly<Record<string, DifferenceTap>>, now = Date.now()): DifferenceCard[] {
   const current = mainMachineDifferences(list, reads);
+  // Centenas de uma vez passam do prazo: enquanto alguma ainda envia, as da fila dela não se dão por perdidas.
+  const busy = Object.values(reads).some((read) => read.state === 'ok' && read.view.syncs.some((sync) => sync.state === 'sending'));
   const card = (difference: MainMachineDifference, listed: boolean): DifferenceCard => {
     const { entry } = difference;
     const tap = taps[entry];
@@ -276,7 +278,7 @@ export function differenceCards(list: readonly Server[], reads: MainMachineReads
     const failures = failuresOf(list, reads, entry, sync, tap);
     if (failures.length) return { ...base, state: 'failed', failures };
     // Mandada e ainda na lista: outra máquina vai aplicar na volta dela.
-    if (sync?.state === 'sending' || (listed && tap && now - tap.at < APPLY_MS)) return { ...base, state: 'sending', failures: [] };
+    if (sync?.state === 'sending' || (listed && tap && (busy || now - tap.at < APPLY_MS))) return { ...base, state: 'sending', failures: [] };
     const server = tap?.option?.server ?? '';
     // Fora da lista só porque a máquina caiu não é enviado: espera a confirmação dela.
     if (!listed) return { ...base, state: sync || equalIn(reads, server, entry) ? 'done' : 'sending', failures: [] };
@@ -369,11 +371,11 @@ export async function seenConflicts(conflicts: readonly MainMachineConflict[]): 
   set({ seenFailed: reply.failed });
 }
 
-/** Quantas diferenças esperam a pessoa: o número em Configurações e na linha Máquinas. */
-export function useDifferenceCount(): number {
+/** Falta igualar alguma: o selo em Configurações e na linha Máquinas. */
+export function useUnequal(): boolean {
   const list = useServers((s) => s.servers);
-  // Só o número: as telas cobertas não se redesenham a cada leitura.
-  return useMainMachine((s) => mainMachineDifferences(list, s.reads).length);
+  // Só o sim ou não: as telas cobertas não se redesenham a cada leitura.
+  return useMainMachine((s) => mainMachineDifferences(list, s.reads).length > 0);
 }
 
 /** Como ao abrir o app de novo: some o que estava na memória, fica o que foi gravado. */

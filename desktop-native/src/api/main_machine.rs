@@ -655,7 +655,11 @@ pub(crate) fn entry_name(entry: &str, name: Option<&str>) -> String {
         "claude_hooks" if key == "statusLine" => text("main_machine_name_status_line"),
         "claude_hooks" => key.strip_prefix("hooks:").map_or_else(|| without("hooks/"), |event| tr_shared("main_machine_name_hook", &[("name", event)])),
         "claude_plugins" => key.strip_prefix("plugin:").or_else(|| key.strip_prefix("marketplace:")).unwrap_or(key).to_owned(),
-        "codex" => without("config:"),
+        "codex" => match key {
+            "config:mcp_servers" => text("main_machine_name_codex_mcp"),
+            "config:shell_environment_policy" => text("main_machine_name_codex_env"),
+            _ => without("config:"),
+        },
         _ => key.to_owned(),
     }
 }
@@ -680,19 +684,19 @@ pub(crate) fn done_text(progress: &Progress) -> String {
     }
 }
 
-pub(crate) fn differences_text(count: usize) -> String {
-    match count {
-        0 => text("main_machine_all_equal"),
-        1 => text("main_machine_differences_one"),
-        _ => tr_shared("main_machine_differences_many", &[("count", count.to_string().as_str())]),
-    }
-}
+pub(crate) fn equal_text(equal: bool) -> String { text(if equal { "main_machine_all_equal" } else { "main_machine_unequal" }) }
 
 // ---- Diferenças ----
 
 /// Um botão da diferença: a quem mandar o pedido e o que fica valendo em todas.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DifferenceOption { pub keep: Keep, pub server: String, pub text: String }
+pub(crate) struct DifferenceOption {
+    pub keep: Keep,
+    pub server: String,
+    pub text: String,
+    /// Só copia para quem não tem: outra versão, mesmo a de uma máquina desligada, fica como está.
+    pub missing: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MachineDifference { pub server: String, pub name: String, pub kind: Kind }
@@ -720,10 +724,51 @@ pub(crate) struct Difference {
 }
 
 impl Difference {
-    /// Só tem um caminho além de apagar, o primeiro da lista: é o que "Marcar todas" marca. O apagado numa máquina sempre espera a escolha.
+    /// Só tem um caminho além de apagar, o primeiro da lista. O apagado numa máquina sempre espera a escolha.
     pub(crate) fn simple(&self) -> bool {
         self.options.iter().filter(|option| option.keep != Keep::Delete).count() == 1 && (self.kind != ChangeKind::Gone || self.options.len() == 1)
     }
+
+    /// Só falta em alguma: vai em "Deixar todas iguais" pela primeira opção. As outras esperam a pessoa escolher.
+    pub(crate) fn missing(&self) -> bool { self.options.first().is_some_and(|option| option.missing) }
+}
+
+/// Os tipos de ajuste, na ordem da tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Group { Keys, Skills, Plugins, Agents, Other }
+
+impl Group {
+    pub(crate) const ALL: [Self; 5] = [Self::Keys, Self::Skills, Self::Plugins, Self::Agents, Self::Other];
+
+    pub(crate) fn of(item: &str) -> Self {
+        match item {
+            "api_keys" => Self::Keys,
+            "claude_skills" => Self::Skills,
+            "claude_plugins" => Self::Plugins,
+            "claude_agents" => Self::Agents,
+            _ => Self::Other,
+        }
+    }
+
+    pub(crate) fn text(self) -> String {
+        text(match self {
+            Self::Keys => "main_machine_group_keys",
+            Self::Skills => "main_machine_group_skills",
+            Self::Plugins => "main_machine_group_plugins",
+            Self::Agents => "main_machine_group_agents",
+            Self::Other => "main_machine_group_other",
+        })
+    }
+}
+
+/// As máquinas que têm o que falta em outras; `main` é o nome da principal.
+pub(crate) fn missing_sources(differences: &[&Difference], main: &str) -> String {
+    let mut names = std::collections::BTreeSet::new();
+    for difference in differences {
+        if difference.options.first().is_some_and(|option| option.keep == Keep::Main) { names.insert(main); continue; }
+        names.extend(difference.machines.iter().filter(|machine| machine.kind == Kind::OnlyHere).map(|machine| machine.name.as_str()));
+    }
+    and_list(&names.into_iter().collect::<Vec<_>>())
 }
 
 fn new_key(item: &str) -> &'static str {
@@ -816,7 +861,8 @@ fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Opti
         (ChangeKind::Gone, ..) => text("main_machine_keep"),
         _ => text("main_machine_sync"),
     };
-    let option = |keep: Keep, entry: &ServerEntry, text: String| DifferenceOption { keep, server: entry.id.clone(), text };
+    let missing = kind == ChangeKind::New && single;
+    let option = |keep: Keep, entry: &ServerEntry, text: String| DifferenceOption { keep, server: entry.id.clone(), text, missing: missing && keep != Keep::Delete };
     let mut options = Vec::new();
     if let Some(entry) = in_main { options.push(option(Keep::Main, entry, label(Keep::Main, main))); }
     options.extend(versions.iter().map(|(_, same)| {
@@ -947,11 +993,15 @@ async fn tap_each(servers: &[ServerEntry], kind: Tap, picks: Vec<(&str, Value)>)
 
 /// "Sincronizar", "Apagar em todas", "Trazer de volta", "Manter": uma ou várias, como (entrada, botão). O andamento sai em `sync_of`.
 pub(crate) async fn sync_differences(servers: &[ServerEntry], picks: &[(String, DifferenceOption)]) -> Reply {
-    let rows = picks.iter().map(|(entry, option)| (option.server.as_str(), json!({"entry": entry, "keep": option.keep}))).collect();
+    let rows = picks.iter().map(|(entry, option)| {
+        let mut row = json!({"entry": entry, "keep": option.keep});
+        if option.missing { row["missing"] = json!(true); }
+        (option.server.as_str(), row)
+    }).collect();
     tap_each(servers, Tap::Sync, rows).await
 }
 
-/// "Deixar assim": vale em cada máquina que vê a diferença, até um dos lados mudar.
+/// "Deixar como está": vale em cada máquina que vê a diferença, até um dos lados mudar.
 pub(crate) async fn leave_differences(servers: &[ServerEntry], differences: &[Difference]) -> Reply {
     let mut rows = Vec::new();
     for difference in differences { rows.extend(difference.machines.iter().map(|machine| (machine.server.as_str(), json!(difference.entry)))); }
@@ -1081,7 +1131,7 @@ mod tests {
         for case in list(&fixtures()["differences"]) {
             let (servers, reads) = setup(&case["machines"]);
             let found: Vec<Value> = differences(&servers, &reads).iter().map(|one| json!({
-                "entry": one.entry, "item": one.item, "label": one.name, "simple": one.simple(), "title": one.title, "detail": one.detail,
+                "entry": one.entry, "item": one.item, "label": one.name, "simple": one.simple(), "missing": one.missing(), "title": one.title, "detail": one.detail,
                 "kind": match one.kind { ChangeKind::New => "new", ChangeKind::Changed => "changed", ChangeKind::Gone => "gone" },
                 "options": one.options.iter().map(|option| json!([option.keep, option.server, option.text])).collect::<Vec<_>>(),
                 "machines": one.machines.iter().map(|machine| json!([machine.server, kind_name(machine.kind)])).collect::<Vec<_>>(),
@@ -1297,10 +1347,10 @@ mod tests {
         let reply = sync_differences(&servers, &picks).await;
         assert_eq!(mesa.sent(), [
             ("POST /api/main-machine/differences/sync".to_owned(),
-                json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here"}, {"entry": "claude_skills/skills/b", "keep": "main"}]})),
+                json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here", "missing": true}, {"entry": "claude_skills/skills/b", "keep": "main", "missing": true}]})),
             ("GET /api/main-machine".to_owned(), Value::Null),
         ]);
-        assert_eq!(torre.sent()[0].1, json!({"entries": [{"entry": "claude_skills/skills/c", "keep": "here"}]}));
+        assert_eq!(torre.sent()[0].1, json!({"entries": [{"entry": "claude_skills/skills/c", "keep": "here", "missing": true}]}));
         assert_eq!(reply.reads.keys().collect::<Vec<_>>(), ["mesa"]);
         assert_eq!(reply.failed, [MachineFailure::new(&torre.entry, text("main_machine_tap_busy"))]);
 

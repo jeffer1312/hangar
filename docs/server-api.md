@@ -18,8 +18,8 @@ A consulta é passiva e não publica conteúdo.
 | `GET /api/main-machine` | app | a escolha, o papel desta máquina, o andamento das três etapas (`settings`, `keys`, `rules`), as falhas, os conflitos, as diferenças e os envios. Nunca traz valor de segredo |
 | `PUT /api/main-machine` | app ou outra máquina | grava a escolha: `{main, apart, known}` do app, `{main, apart, version}` repassada por outra máquina |
 | `POST /api/main-machine/conflicts/seen` | app | `{seen: [{entry, at}]}`: o "Entendi" |
-| `POST /api/main-machine/differences/sync` | app | `{entries: [{entry, keep}]}`, com `keep` = `here`, `main` ou `delete`. Responde `{id}` na hora, e o andamento sai no `GET` |
-| `POST /api/main-machine/differences/ignore` | app | `{entries}`: o "Deixar assim" |
+| `POST /api/main-machine/differences/sync` | app | `{entries: [{entry, keep, missing?}]}`, com `keep` = `here`, `main` ou `delete`; `missing: true` só copia para quem não tem, sem trocar outra versão. Responde `{id}` na hora, e o andamento sai no `GET` |
+| `POST /api/main-machine/differences/ignore` | app | `{entries}`: o "Deixar como está" |
 | `GET /api/main-machine/entries` | outra máquina | o que a principal tem, em hashes; `{same: true}` se nada mudou desde a `revision` pedida |
 | `POST /api/main-machine/deposit` | outra máquina | entrega à principal o que vai sozinho, com o hash esperado de cada entrada |
 | `POST` e `GET /api/main-machine/heavy` | outra máquina | a ordem de um toque (uma entrada por pedido) e como ela está |
