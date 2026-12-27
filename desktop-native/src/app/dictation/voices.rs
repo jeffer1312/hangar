@@ -59,13 +59,21 @@ impl Dictation {
         self.waiting.values_mut().flat_map(|waiting| &mut waiting.voices).find(|voice| voice.id == id)
     }
 
-    /// A fala virou texto: sai da linha, e o arquivo segue com o texto.
-    pub(super) fn spoken_voice(&mut self, id: u64) {
-        let voice = self.waiting.values_mut().find_map(|waiting| {
+    fn take_waiting(&mut self, id: u64) -> Option<Clip> {
+        self.waiting.values_mut().find_map(|waiting| {
             let index = waiting.voices.iter().position(|voice| voice.id == id)?;
             Some(waiting.voices.remove(index))
-        });
-        self.kept = voice.and_then(|voice| voice.kept);
+        })
+    }
+
+    /// A fala virou texto: sai da linha, e o arquivo segue com o texto.
+    pub(super) fn spoken_voice(&mut self, id: u64) { self.kept = self.take_waiting(id).and_then(|voice| voice.kept); }
+
+    /// A repetição falhou: a fala lembra onde ficou o anexo dela, e a da conversa encerrada muda para `moved`.
+    fn retry_failed(&mut self, id: u64, moved: Option<SessionKey>) {
+        let path = self.server_path.clone();
+        if let Some(voice) = self.voice(id) { voice.server_path = path; }
+        if let Some(key) = moved && let Some(voice) = self.take_waiting(id) { self.hold(key, voice); }
     }
 
     /// Há fala que o Enviar de `key` leva.
@@ -77,11 +85,8 @@ impl Dictation {
     pub(in crate::app) fn field_keys(&self) -> impl Iterator<Item = &SessionKey> { self.clips.keys().chain(self.waiting.keys()).chain(self.sent.keys()) }
 
     pub(in crate::app) fn take_sendable(&mut self, key: &SessionKey) -> Vec<Clip> {
-        if !self.sendable(key) { return Vec::new(); }
-        let Some(waiting) = self.waiting.get_mut(key) else { return Vec::new() };
-        let (silent, voices) = std::mem::take(&mut waiting.voices).into_iter().partition(|voice| voice.silent);
-        waiting.voices = silent;
-        voices
+        if *key == assistant_key() { return Vec::new(); }
+        self.waiting.get_mut(key).map(|waiting| waiting.voices.extract_if(.., |voice| !voice.silent).collect()).unwrap_or_default()
     }
 
     /// As falas de `from` passam a ser de `to`, com as que já estavam lá.
@@ -141,7 +146,10 @@ impl Hangar {
         // O "de novo" espera a subida em voo em vez de mandar o áudio outra vez.
         let upload = self.dictation.upload.as_ref().map(|upload| Upload { id: upload.id, done: upload.done.clone() });
         let id = match self.dictation.retrying {
-            Some(id) => id,
+            Some(id) => {
+                self.dictation.retry_failed(id, (*place == Place::Gone).then(|| key.clone()));
+                id
+            }
             None => {
                 let voice = self.dictation.new_clip();
                 let id = voice.id;
@@ -153,7 +161,7 @@ impl Hangar {
             voice.silent = silent;
             if let Some(kept) = &voice.kept { kept.set(|record| record.silent = silent); }
         }
-        let once_more = !self.dictation.retried && *place != Place::Gone && result.as_ref().is_err_and(|error| !unanswered(error));
+        let once_more = self.dictation.retrying.is_none() && *place != Place::Gone && result.as_ref().is_err_and(|error| !unanswered(error));
         if once_more {
             self.dictation.upload = upload;
             if self.transcribe_voice(&key, id, cx) { return true; }
@@ -197,7 +205,7 @@ impl Hangar {
         }
         self.dictation.audio = voice.audio.clone();
         self.dictation.server_path = voice.server_path.clone();
-        (self.dictation.retrying, self.dictation.retried, self.dictation.home) = (Some(id), true, Some(key.clone()));
+        (self.dictation.retrying, self.dictation.home) = (Some(id), Some(key.clone()));
         self.send_again(cx);
         self.dictation.request.is_some()
     }
@@ -270,14 +278,14 @@ impl Hangar {
     pub(super) fn return_voices(&mut self, cx: &App) {
         if !self.attachments.values().flatten().any(|attachment| attachment.voice.is_some()) { return; }
         let creating = self.opening.is_some() || self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating);
+        // Incerto, a mensagem ainda pode aparecer na conversa: a fala fica com ela, como os outros anexos.
         let keys: Vec<SessionKey> = self.attachments.keys().filter(|key| !self.uploading.contains_key(key) && !self.delivery.pending(key)
+            && !matches!(self.delivery.outcome(key), Some(crate::delivery::SendOutcome::Uncertain))
             && !(creating && **key == new_chat_key())).cloned().collect();
         for key in keys {
             let Some(list) = self.attachments.get_mut(&key) else { continue };
-            let voices: Vec<Clip> = list.iter_mut().filter_map(|attachment| attachment.voice.take()).collect();
+            let voices: Vec<Clip> = list.extract_if(.., |attachment| attachment.voice.is_some()).filter_map(|attachment| attachment.voice).collect();
             if voices.is_empty() { continue; }
-            let ids: Vec<u64> = voices.iter().map(|voice| u64::MAX - voice.id).collect();
-            list.retain(|attachment| !ids.contains(&attachment.id));
             if list.is_empty() { self.attachments.remove(&key); }
             for voice in voices { self.dictation.hold(key.clone(), voice); }
         }
@@ -329,8 +337,7 @@ impl Hangar {
     fn place_found(&mut self, speech: Found, tick: u32, ids: &mut std::ops::RangeFrom<u64>, window: &mut Window, cx: &mut Context<Self>) -> Option<Found> {
         let record = speech.kept.record();
         let Some(key) = self.found_key(&record, tick) else { return Some(speech) };
-        let seconds = speech.audio.len().saturating_sub(44) as f64 / pcm_limit(1) as f64;
-        let voice = Clip::found(ids.next()?, seconds, speech.audio, speech.kept, record.silent);
+        let voice = Clip::found(ids.next()?, speech.audio, speech.kept, record.silent);
         match record.text.filter(|_| key != assistant_key() && key != bench_key()) {
             Some(text) => {
                 let here = self.dictation_key().as_ref() == Some(&key);
@@ -524,11 +531,39 @@ mod tests {
         assert_eq!(reopen(state, worker, base.path()).iter().map(Record::key).collect::<Vec<_>>(), [x]);
     }
 
+    #[test]
+    fn assistant_speech_whose_message_failed_waits_in_its_row() {
+        let base = tempfile::tempdir().unwrap();
+        let (mut state, worker) = open(base.path());
+        for text in ["Um.", "Dois."] {
+            speak(&mut state, &assistant_key());
+            let clip = state.new_clip().written(json!({"text": text}));
+            state.assistant_spoken.push(clip);
+        }
+        state.return_assistant_speech("Dois. E mais.");
+        assert_eq!((state.waiting[&assistant_key()].voices.len(), state.assistant_spoken.len()), (1, 1));
+        let records = reopen(state, worker, base.path());
+        assert_eq!(records.iter().map(|record| record.text.as_ref().and_then(|value| value["text"].as_str())).collect::<Vec<_>>(), [None, Some("Dois.")]);
+    }
+
+    #[test]
+    fn retry_that_failed_after_the_session_ended_waits_in_the_new_chat() {
+        let base = tempfile::tempdir().unwrap();
+        let (mut state, worker) = open(base.path());
+        let (x, new_chat) = (key("x"), crate::app::create::new_chat_key());
+        speak(&mut state, &x);
+        let id = fail(&mut state, &x);
+        state.server_path = Some("/u/1-ditado.wav".into());
+        state.retry_failed(id, Some(new_chat.clone()));
+        assert_eq!(state.waiting[&new_chat].voices[0].server_path.as_deref(), Some("/u/1-ditado.wav"), "o anexo que subiu não sobe de novo");
+        assert_eq!(reopen(state, worker, base.path()).iter().map(Record::key).collect::<Vec<_>>(), [new_chat]);
+    }
+
     /// O pedido vai depois do caminho: o agente o recebe e a bolha mostra só o áudio.
     #[test]
     fn request_travels_with_the_audio_and_out_of_the_bubble() {
         let up = |path: &str| serde_json::from_value::<crate::api::dto::Uploaded>(json!({"path": path})).unwrap();
-        let sent = crate::app::sent_upload(up("/u/1-ditado.wav"), Some(Some(134.)));
+        let sent = crate::app::sent_upload(up("/u/1-ditado.wav"), Some(voice_request(Some(134.))));
         let message = crate::composer::compose_prompt("", &[(false, sent), (false, up("/u/2-nota.txt"))], str::to_owned);
         assert!(message.contains(&voice_request(Some(134.))) && message.contains("2:14"));
         let marked = crate::composer::parse_marked(&message).unwrap();

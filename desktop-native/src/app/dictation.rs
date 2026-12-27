@@ -291,10 +291,14 @@ impl Recorder {
     fn finish(mut self) -> Result<Vec<u8>, Failure> {
         drop(self.stream.take());
         let pcm = self.pcm.lock().unwrap();
-        // Só zeros é captura muda (permissão negada no macOS entrega silêncio): o Whisper inventaria texto.
-        if pcm.len() < 2 || pcm.iter().all(|byte| *byte == 0) { return Err(Failure::local("dictation_empty_audio")); }
-        Ok(wav(&pcm[..pcm.len() & !1]))
+        voiced_wav(&pcm).ok_or_else(|| Failure::local("dictation_empty_audio"))
     }
+}
+
+/// Só zeros é captura muda (permissão negada no macOS entrega silêncio): o Whisper inventaria texto.
+fn voiced_wav(pcm: &[u8]) -> Option<Vec<u8>> {
+    let pcm = &pcm[..pcm.len() & !1];
+    pcm.iter().any(|byte| *byte != 0).then(|| wav(pcm))
 }
 
 pub(super) fn wav(pcm: &[u8]) -> Vec<u8> {
@@ -341,11 +345,11 @@ fn same_session<'a>(key: &SessionKey, life: Option<&str>, list: impl Iterator<It
 /// Mesma sessão = mesma vida (`same_session`), e a chave devolvida já é a do nome e do transcript de agora. Sem lista confiável da máquina (`None`: não lida, com erro, peer
 /// desligado, convite encerrado) não dá para dizer que a sessão acabou, e o texto vai para o rascunho da chave guardada.
 fn place(target: &DictationTarget, open: Option<&SessionInfo>, list: Option<&[SessionInfo]>) -> Place {
-    let same = |list: &[SessionInfo]| same_session(&target.key, target.life.as_deref(), list.iter()).cloned();
-    if open.is_some_and(|open| same(std::slice::from_ref(open)).is_some()) { return Place::Open; }
+    let life = target.life.as_deref();
+    if open.is_some_and(|open| same_session(&target.key, life, std::iter::once(open)).is_some()) { return Place::Open; }
     let Some(list) = list else { return Place::Away(target.key.clone()) };
-    match same(list) {
-        Some(session) => Place::Away(SessionKey::new(&target.key.server, &session).unwrap_or_else(|| target.key.clone())),
+    match same_session(&target.key, life, list.iter()) {
+        Some(session) => Place::Away(SessionKey::new(&target.key.server, session).unwrap_or_else(|| target.key.clone())),
         None => Place::Gone,
     }
 }
@@ -611,13 +615,10 @@ pub(super) struct Dictation {
     /// As falas sem texto, pelo campo em que esperam.
     waiting: HashMap<SessionKey, voices::Waiting>,
     /// A fala à espera que o pedido em curso repete.
-    retrying: Option<u64>,
-    /// O ditado em curso já teve a repetição sozinha.
-    retried: bool,
-    /// As que ainda repetem, depois da que está em curso.
+    retrying: Option<u64>,    /// As que ainda repetem, depois da que está em curso.
     again: std::collections::VecDeque<u64>,
     /// O texto está no campo do Assistente, que só vive na memória: a fala fica até a mensagem sair.
-    assistant_spoken: Vec<Kept>,
+    assistant_spoken: Vec<Clip>,
 }
 
 struct SendIntent { owner: Option<SessionOwner>, draft: String, attachments: Vec<String>, steer: bool, queue_only: bool, recipients: Option<(bool, Vec<String>)> }
@@ -782,7 +783,7 @@ impl Dictation {
 
     /// Nada sai do disco aqui: fechar o app também passa por cá.
     fn cancel(&mut self) {
-        (self.kept, self.home, self.retrying, self.retried) = (None, None, None, false);
+        (self.kept, self.home, self.retrying) = (None, None, None);
         self.field = None;
         self.failed_field = None;
         self.snapshot = None;
@@ -893,11 +894,12 @@ impl Hangar {
         if self.dictation_in_tab_preview(cx) { self.with_tab_preview_slot(cx, action); } else { action(self, cx); }
     }
 
-    /// A sessão do ditado mudou de nome: os pedidos e a gravação em curso seguem com o nome novo.
+    /// A sessão do ditado mudou de nome ou de transcript: os pedidos e a gravação em curso seguem com os de agora.
     fn follow_dictation_target(&mut self) {
         let Some(target) = &self.dictation.target else { return };
         let key = match self.dictation_place(target) { Place::Open => self.selected_key(), Place::Away(key) => Some(key), Place::Gone => None };
         let (Some(key), Some(target)) = (key, self.dictation.target.as_mut()) else { return };
+        if let Some(home) = &mut self.dictation.home { home.clone_from(&key); }
         if key.name == target.key.name { return; }
         if let Some((_, _, name)) = self.dictation.owner.as_mut().filter(|(_, _, name)| *name == target.key.name) { *name = key.name.clone(); }
         target.key = key;
@@ -1053,7 +1055,7 @@ impl Hangar {
     fn settle_assistant_speech(&mut self, cx: &App) {
         if self.dictation.assistant_spoken.is_empty() || self.assistant_sending() { return; }
         if !self.assistant.input.as_ref().is_some_and(|input| input.read(cx).value().is_empty()) { return; }
-        for kept in self.dictation.assistant_spoken.drain(..) { kept.delete(); }
+        for voice in self.dictation.assistant_spoken.drain(..) { voice.forget(); }
     }
 
     pub(super) fn watch_dictation(window: &Window, cx: &mut Context<Self>) {
@@ -1585,7 +1587,10 @@ impl Hangar {
         };
         let spoken = result.as_ref().ok().and_then(|value| value.get("text")).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty());
         if self.dictation.revising.is_none() {
-            if let Some(path) = &path { self.dictation.server_path = Some(path.clone()); }
+            // O áudio está nos anexos da sessão (upload deste pedido ou `path` da resposta): ouvir e transcrever de novo
+            // sem reenviar.
+            let saved = path.or_else(|| result.as_ref().ok().and_then(|value| value.get("path")).and_then(Value::as_str).map(str::to_owned));
+            if saved.is_some() { self.dictation.server_path = saved; }
             if !spoken && self.keep_failed(&place, &result, window, cx) { return; }
             if spoken && let Some(id) = self.dictation.retrying.take() { self.dictation.spoken_voice(id); }
         }
@@ -1594,7 +1599,6 @@ impl Hangar {
         // O Enviar que espera pode ser o de outro rascunho, ainda organizando.
         let requested_send = here && self.send_waits_here(cx);
         let pending_send = if requested_send { self.take_send(cx) } else { None };
-        let result_ready = result.as_ref().ok().and_then(|v| v.get("text")).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty());
         let revising = self.dictation.revising.take();
         self.dictation.request = None;
         self.dictation.started = None;
@@ -1603,13 +1607,9 @@ impl Hangar {
         let failure_text = if std::mem::take(&mut self.dictation.cleaning) { organization_failure } else { Self::dictation_failure };
         // O aviso do Enviar cancelado fica até a pessoa enviar; só a falha deste ditado passa na frente.
         let warning = tr("dictation_send_changed");
-        self.dictation.error.take_if(|error| (here && !result_ready) || *error != warning);
+        self.dictation.error.take_if(|error| (here && !spoken) || *error != warning);
         let late = self.dictation.result_error.take();
         let mut cause = None;
-        // O áudio está nos anexos da sessão (upload deste pedido ou `path` da resposta): ouvir e transcrever de novo
-        // sem reenviar.
-        let saved = path.or_else(|| result.as_ref().ok().and_then(|value| value.get("path")).and_then(Value::as_str).map(str::to_owned));
-        if saved.is_some() && revising.is_none() { self.dictation.server_path = saved; }
         if let Some(Revising { id, before: (owner, target, failed) }) = revising {
             (self.dictation.owner, self.dictation.target) = (owner, target);
             cause = failed.or(late);
@@ -1634,7 +1634,7 @@ impl Hangar {
                 }
             }
         }
-        if here && result_ready && self.dictation.result_error.is_none() {
+        if here && spoken && self.dictation.result_error.is_none() {
             if let Some(intent) = pending_send {
                 // O texto completo passa novamente pela confirmação de comandos destrutivos.
                 // O Ctrl+Enter do primeiro clique (só fila) vale também depois do ditado.
@@ -1715,8 +1715,8 @@ impl Hangar {
                     if let Some(kept) = self.dictation.kept.take() {
                         // O pedido da Bancada é salvo no servidor, e a resposta de uma pergunta tem a fala nos anexos da sessão.
                         if self.assistant_dictation_field().as_ref() == Some(&field) {
-                            kept.set(|record| record.text = Some(value.clone()));
-                            self.dictation.assistant_spoken.push(kept);
+                            let audio = self.dictation.audio.lock().unwrap().clone();
+                            self.dictation.assistant_spoken.push(Clip::found(self.dictation.seq, audio, kept, false).written(value.clone()));
                         } else { kept.delete(); }
                     }
                     self.mark_ask_input_written(&field, cx);

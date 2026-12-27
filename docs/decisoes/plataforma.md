@@ -810,8 +810,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   falha vai ao diário, nunca a resposta nem a fala. [Medição](#o-áudio-falado-no-celular-não-se-perde-26122026).
 - **No computador, a fala vai ao disco enquanto a pessoa fala.** `dictation/keep.rs` grava o PCM a cada meio segundo na pasta de
   configuração do app, com um registro de quem é a conversa. O arquivo só sai com a mensagem entregue ou apagado pela pessoa, com
-  Desfazer; texto no campo não basta, porque o rascunho do desktop só vive na memória. Fechar o app, trocar de tela e cancelar um
-  pedido nunca apagam. Exceções: o pedido da Bancada, salvo no servidor, e a resposta de uma pergunta e a mensagem da fila em edição,
+  Desfazer; texto no campo não basta, porque o rascunho do desktop só vive na memória. Fechar o app e trocar de tela nunca apagam;
+  Esc, Cancelar e o X apagam com o mesmo Desfazer. Exceções: o pedido da Bancada, salvo no servidor, e a resposta de uma pergunta e a mensagem da fila em edição,
   que têm o áudio nos anexos da sessão, soltam o arquivo quando o texto entra. Na abertura, a fala achada volta ao campo da conversa,
   localizada pela vida e pelo transcript, nunca só pelo nome; o que já tinha virado texto volta com ele; conversa encerrada manda à
   nova conversa. Falha, repetição, anexo da mensagem e "Áudio guardado" seguem a regra do celular, na linha de

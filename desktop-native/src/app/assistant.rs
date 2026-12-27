@@ -1172,6 +1172,9 @@ impl Hangar {
                 let new_owner = self.assistant.owner.clone();
                 self.assistant.mention.retarget_for_owner(origin_owner.as_deref(), new_owner.as_deref(), &ids);
             }
+        } else {
+            let field = input.read(cx).value().to_string();
+            self.dictation.return_assistant_speech(&field);
         }
     }
 

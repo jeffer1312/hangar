@@ -25,8 +25,8 @@ use super::folder_picker::{EnterAction, FolderPicker, FolderPickerEvent, PickerR
 use serde::Deserialize;
 use std::{future::Future, pin::Pin, rc::Rc};
 
-/// Anexo da primeira mensagem: nome, bytes, se vai como imagem e, sendo a fala que não virou texto, a duração dela. Sobe depois que a sessão nasce, que é quem tem pasta.
-pub(super) type FirstFile = (String, Arc<Vec<u8>>, bool, Option<Option<f64>>);
+/// Anexo da primeira mensagem: nome, bytes, se vai como imagem e, sendo a fala que não virou texto, o pedido que a acompanha. Sobe depois que a sessão nasce, que é quem tem pasta.
+pub(super) type FirstFile = (String, Arc<Vec<u8>>, bool, Option<String>);
 
 /// O Enviar da tela sem sessão. `text` fica como digitado, que é o que volta ao campo na falha; `ids` diz de que máquina
 /// as menções são vistas depois que a conversa nasce.

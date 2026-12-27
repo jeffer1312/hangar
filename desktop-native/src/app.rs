@@ -862,8 +862,8 @@ struct Attachment { id: u64, name: String, bytes: Arc<Vec<u8>>, image: Option<Ar
     voice: Option<dictation::Clip> }
 
 /// O caminho do anexo na mensagem; o da fala leva o pedido junto, que a bolha não mostra.
-fn sent_upload(mut uploaded: Uploaded, voice: Option<Option<f64>>) -> Uploaded {
-    if let Some(seconds) = voice { uploaded.path = format!("{} {}", uploaded.path, dictation::voice_request(seconds)); }
+fn sent_upload(mut uploaded: Uploaded, request: Option<String>) -> Uploaded {
+    if let Some(request) = request { uploaded.path = format!("{} {request}", uploaded.path); }
     uploaded
 }
 
@@ -5636,9 +5636,11 @@ impl Hangar {
         if self.selected.is_none() && self.reopen.is_some() { self.send_reopen(window, cx); return; }
         if self.selected.is_none() {
             let text = self.composer.read(cx).value().to_string();
+            // O Enter chega aqui com a conversa anterior ainda nascendo: o que ela limpar ao nascer não pode incluir isto.
+            if self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating) { return; }
             self.attach_voices(&create::new_chat_key());
             let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter()
-                .map(|a| (a.name.clone(), a.bytes.clone(), a.image.is_some() || composer::image_format(&a.name).is_some(), a.voice.as_ref().map(dictation::Clip::seconds))).collect::<Vec<_>>())
+                .map(|a| (a.name.clone(), a.bytes.clone(), a.image.is_some() || composer::image_format(&a.name).is_some(), a.voice.as_ref().map(|voice| dictation::voice_request(voice.seconds())))).collect::<Vec<_>>())
                 .unwrap_or_default();
             if text.trim().is_empty() && attached.is_empty() { return; }
             if let Some(view) = self.new_chat.clone() {
@@ -5897,7 +5899,7 @@ impl Hangar {
         let uploads: Option<Vec<_>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|attachment| match &attachment.state {
                 AttachState::Uploaded(up) => Some((attachment.image.is_some() || composer::image_format(&attachment.name).is_some(),
-                    sent_upload(up.clone(), attachment.voice.as_ref().map(dictation::Clip::seconds)))),
+                    sent_upload(up.clone(), attachment.voice.as_ref().map(|voice| dictation::voice_request(voice.seconds()))))),
                 _ => None,
             }).collect());
         let current = self.selected_key().as_ref() == Some(&key);

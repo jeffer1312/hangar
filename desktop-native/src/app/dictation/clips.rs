@@ -35,7 +35,8 @@ pub(in crate::app) struct Clip {
 
 impl Clip {
     /// Fala de uma execução anterior do app.
-    pub(super) fn found(id: u64, seconds: f64, audio: Vec<u8>, kept: Kept, silent: bool) -> Self {
+    pub(super) fn found(id: u64, audio: Vec<u8>, kept: Kept, silent: bool) -> Self {
+        let seconds = audio.len().saturating_sub(44) as f64 / pcm_limit(1) as f64;
         Self { id, number: 0, seconds: Some(seconds), audio: Arc::new(Mutex::new(audio)), file_name: None, server_path: None, upload: None, target: None,
             snapshot: None, result: Value::Null, versions: HashMap::new(), organizing: false, kept: Some(kept), style: None, silent }
     }
@@ -50,6 +51,12 @@ impl Clip {
 
     /// O texto que já está no campo, guardado com o áudio.
     fn keep_text(&self, value: &Value) { if let Some(kept) = &self.kept { kept.set(|record| record.text = Some(value.clone())); } }
+
+    /// O texto dela já está num campo.
+    pub(super) fn written(self, value: Value) -> Self {
+        self.keep_text(&value);
+        Self { result: value, ..self }
+    }
 
     fn text(&self) -> &str { spoken_text(&self.result) }
     fn applied(&self) -> &str { self.result.get("estilo_aplicado").and_then(Value::as_str).unwrap_or("cru") }
@@ -358,6 +365,13 @@ impl Dictation {
         for draft in self.sent.remove(key).unwrap_or_default() {
             if delivered { draft.forget(); continue; }
             for clip in draft.clips { self.hold(key.clone(), Clip { result: Value::Null, ..clip }); }
+        }
+    }
+
+    /// A mensagem do Assistente falhou e o campo já tem outro texto: a fala que não está nele volta à linha.
+    pub(in crate::app) fn return_assistant_speech(&mut self, field: &str) {
+        for clip in self.assistant_spoken.extract_if(.., |clip| !field.contains(clip.text())).collect::<Vec<_>>() {
+            self.hold(crate::app::assistant::assistant_key(), Clip { result: Value::Null, ..clip });
         }
     }
 

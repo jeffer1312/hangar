@@ -1,6 +1,6 @@
 //! A fala no disco deste computador enquanto a pessoa fala. O arquivo só sai com a mensagem entregue ou com a pessoa apagando:
 //! o app que fecha antes disso o acha na abertura seguinte.
-use super::wav;
+use super::voiced_wav;
 use crate::delivery::SessionKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -124,15 +124,13 @@ impl Keep {
 
     /// Só zeros ou nada: não há fala a guardar.
     fn take(&self, old: &Path) -> std::io::Result<Option<Found>> {
-        let mut pcm = std::fs::read(old)?;
-        pcm.truncate(pcm.len() & !1);
-        if pcm.iter().all(|byte| *byte == 0) { return Ok(None); }
+        let Some(audio) = voiced_wav(&std::fs::read(old)?) else { return Ok(None) };
         // Registro ilegível: a fala volta mesmo assim, na conversa nova.
         let record: Record = std::fs::read(old.with_extension("json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let stem = self.own.join(old.file_stem().unwrap_or_default());
         save(&stem, &record)?;
         std::fs::rename(old, stem.with_extension("pcm"))?;
-        Ok(Some(Found { kept: self.kept(stem, record), audio: wav(&pcm) }))
+        Ok(Some(Found { kept: self.kept(stem, record), audio }))
     }
 }
 
