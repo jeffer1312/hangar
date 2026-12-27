@@ -1,4 +1,4 @@
-import { memo, useEffect, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming, type SharedValue,
@@ -404,9 +404,25 @@ export const LEG_MS = 950;
 export type MiniState = 'idle' | 'sending' | 'done';
 export interface MiniStop { id: string; name: string; icon: IconName; main: boolean }
 
-/** O item saindo de onde está, passando pela principal e chegando às outras. */
-export function MiniStage({ stops, icon, state, width, clock }: {
-  stops: readonly MiniStop[]; icon: IconName; state: MiniState; width: number; clock: SharedValue<number>;
+/** Quanto dura uma viagem de ponta a ponta. */
+export const lapMs = (stops: number): number => 150 + (stops - 1) * LEG_MS;
+
+/** A viagem de agora. No teto ela para na última, para um envio parado não animar para sempre. */
+function useLap(on: boolean, ms: number, max: number): number {
+  const still = useReducedMotion();
+  const [lap, setLap] = useState(0);
+  useEffect(() => {
+    if (!on || still || max < 2) return;
+    const timer = setInterval(() => setLap((now) => Math.min(now + 1, max - 1)), ms);
+    return () => { clearInterval(timer); setLap(0); };
+  }, [on, still, ms, max]);
+  return lap;
+}
+
+/** O item saindo de onde está, passando pela principal e chegando às outras. Com mais de uma viagem, cada uma leva um dos `icons`;
+ *  `back`: também há o que trazer no sentido contrário. */
+export function MiniStage({ stops, icons, state, width, clock, laps = 1, back = false }: {
+  stops: readonly MiniStop[]; icons: readonly IconName[]; state: MiniState; width: number; clock: SharedValue<number>; laps?: number; back?: boolean;
 }) {
   const { theme } = useUnistyles();
   const edge = stops.length > 2 ? 0.15 : 0.25;
@@ -416,29 +432,37 @@ export function MiniStage({ stops, icon, state, width, clock }: {
     const from = at[index];
     return [{ x: from.x + 30, y: from.y }, { x: from.x + 50, y: from.y - 34 }, { x: to.x - 50, y: to.y - 34 }, { x: to.x - 30, y: to.y }];
   });
+  const sending = state === 'sending';
+  const lap = useLap(sending, lapMs(stops.length), laps);
+  const reversed = back && lap % 2 === 1;
+  const turn = (index: number, count: number) => (reversed ? count - 1 - index : index);
+  const trip = sending ? lap + 1 : 0;
   return <View style={{ width, height: MINI_HEIGHT }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
     <Svg width={width} height={MINI_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
-      {legs.map((leg, index) => <Leg key={stops[index + 1].id} curve={leg} to={at[index + 1]} state={state} delay={150 + index * LEG_MS} clock={clock} />)}
+      {legs.map((leg, index) => <Leg key={stops[index + 1].id} curve={leg} to={at[reversed ? index : index + 1]} state={state} delay={150 + index * LEG_MS}
+        trip={trip} start={150 + turn(index, legs.length) * LEG_MS} clock={clock} />)}
     </Svg>
-    {stops.map((stop, index) => <MiniNode key={stop.id} stop={stop} at={at[index]} gap={gap} state={state} order={index} ring={theme.tokens.bg.base} />)}
-    <Flights legs={legs} icon={icon} sending={state === 'sending'} />
+    {stops.map((stop, index) => <MiniNode key={stop.id} stop={stop} at={at[index]} gap={gap} done={state === 'done'} order={index} trip={trip} turn={turn(index, stops.length)} ring={theme.tokens.bg.base} />)}
+    <Flights legs={reversed ? legs.map(([a, b, c, d]): Curve => [d, c, b, a]).reverse() : legs} icon={icons[lap % icons.length]} trip={trip} />
   </View>;
 }
 
-function Flights({ legs, icon, sending }: { legs: readonly Curve[]; icon: IconName; sending: boolean }) {
+function Flights({ legs, icon, trip }: { legs: readonly Curve[]; icon: IconName; trip: number }) {
   const still = useReducedMotion();
-  if (still || !sending) return null;
-  return <>{legs.map((leg, index) => <Packet key={index} icon={icon} curve={leg} delay={150 + index * LEG_MS} short={false} />)}</>;
+  if (still || !trip) return null;
+  return <>{legs.map((leg, index) => <Packet key={`${trip}:${index}`} icon={icon} curve={leg} delay={150 + index * LEG_MS} short={false} />)}</>;
 }
 
-function Leg({ curve, to, state, delay, clock }: { curve: Curve; to: Point; state: MiniState; delay: number; clock: SharedValue<number> }) {
+function Leg({ curve, to, state, delay, trip, start, clock }: {
+  curve: Curve; to: Point; state: MiniState; delay: number; trip: number; start: number; clock: SharedValue<number>;
+}) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const d = pathOf(curve);
   const length = lengthOf(curve);
   const draw = useTo(state === 'idle' ? 0 : 1, 800, delay, IN_OUT);
-  const lead = delay / 1000 + 0.75;
-  const time = usePulse(state === 'sending' ? 1 : 0, lead + 0.9);
+  const lead = start / 1000 + 0.75;
+  const time = usePulse(trip, lead + 0.9);
   const { x, y } = to;
   const ring = useAnimatedProps(() => {
     const u = (time.value - lead) / 0.9;
@@ -453,18 +477,20 @@ function Leg({ curve, to, state, delay, clock }: { curve: Curve; to: Point; stat
   </>;
 }
 
-function MiniNode({ stop, at, gap, state, order, ring }: { stop: MiniStop; at: Point; gap: number; state: MiniState; order: number; ring: string }) {
+function MiniNode({ stop, at, gap, done, order, trip, turn, ring }: {
+  stop: MiniStop; at: Point; gap: number; done: boolean; order: number; trip: number; turn: number; ring: string;
+}) {
   const c = useSettingsColors();
   const label = Math.min(150, gap - 4);
-  const lead = 0.15 + ((order - 1) * LEG_MS) / 1000;
-  const time = usePulse(order && state === 'sending' ? 1 : 0, lead + 1.4);
+  const lead = 0.15 + ((turn - 1) * LEG_MS) / 1000;
+  const time = usePulse(turn ? trip : 0, lead + 1.4);
   const { x, y } = at;
   const anim = useAnimatedStyle(() => ({ transform: [{ translateX: x }, { translateY: y }, { scale: 1 + 0.09 * bump((time.value - lead - 0.72) / 0.34) }] }));
   const flash = useAnimatedStyle(() => ({ opacity: 0.8 * bump((time.value - lead - 0.7) / 0.7) }));
   return <Animated.View style={[styles.node, anim]}>
     <Tile icon={stop.icon} lit={stop.main}><Animated.View style={[StyleSheet.absoluteFill, flash]}><TileLight /></Animated.View></Tile>
     <Text numberOfLines={1} style={[styles.under, { color: c.text, width: label, left: (TILE - label) / 2 }]}>{stop.name}</Text>
-    {state === 'done' ? <NodeBadge kind="ok" delay={order * 100} ring={ring} /> : null}
+    {done ? <NodeBadge kind="ok" delay={order * 100} ring={ring} /> : null}
   </Animated.View>;
 }
 

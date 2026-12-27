@@ -1683,13 +1683,15 @@ Hangar guarda uma cópia do que foi trocado.
 **Deixar uma separada.** Em **Configurações → Máquinas**, abra a máquina e desligue **Receber ajustes da principal**. Ela não
 recebe nem manda nada. Ligando de novo, vale o que está na principal.
 
-**Sincronizar uma skill.** Instale a skill em uma das máquinas. Em alguns minutos aparece um número em Configurações.
-Abra **Máquinas**, confira o que é e escolha:
+**Deixar todas iguais.** Skills, plugins e o resto da coluna do meio esperam você. Quando falta algo em alguma máquina, aparece
+**Falta igualar** em Configurações. Abra **Máquinas**:
 
-- **Sincronizar** manda para todas, inclusive a que estiver desligada, que recebe quando ligar.
-- **Deixar assim** tira o aviso até a skill mudar.
-- Se as máquinas têm versões diferentes, escolha qual vale em todas.
-- Com várias diferenças, marque as que quer (ou **Marcar todas**) e mande de uma vez.
+- **Deixar todas iguais** copia o que falta para todas, inclusive a que estiver desligada, que recebe quando ligar. Só vai o que
+  falta: nada é apagado nem trocado.
+- Quer ver antes? Toque em um tipo (Skills, Plugins, Chaves de API…) e desmarque o que não deve ir.
+- **Deixar como está** tira o aviso até alguma dessas coisas mudar.
+- **Para você escolher** junta o que existe em mais de uma máquina e não é igual, ou foi apagado em uma. Nada muda ali até você escolher qual vale, item por
+  item ou tudo como está na principal. A versão trocada fica guardada em uma cópia.
 
 O mesmo vale para plugin, agente, hook e servidor MCP. Se não der certo em alguma máquina, o motivo aparece ali e nada é
 tentado de novo até você tocar.
@@ -1699,9 +1701,9 @@ trocado e em que pasta ficou a outra versão. Copie de lá o que quiser de volta
 
 **Apagar.** Apagar em uma máquina não apaga nas outras. Se você apagar uma regra, uma chave ou um ajuste, o aviso oferece
 **Trazer de volta** (se sumiu da principal, **Manter**) ou **Apagar em todas**. Uma skill, um plugin, um agente, um comando, um
-hook ou uma variável de ambiente que está em umas e falta em outras também tem **Apagar em todas**, embaixo de **Sincronizar** e
-**Deixar assim**. O Hangar pede confirmação, e cada máquina guarda uma cópia do que tirou. O plugin é desinstalado: os dados dele
-ficam, mas para voltar a usar é preciso instalar de novo. **Marcar todas** nunca apaga.
+hook ou uma variável de ambiente que está em umas e falta em outras também tem **Apagar em todas**, no **⋯** ao
+lado do nome. O Hangar pede confirmação, e cada máquina guarda uma cópia do que tirou. O plugin é desinstalado: os dados dele
+ficam, mas para voltar a usar é preciso instalar de novo. **Deixar todas iguais** nunca apaga.
 
 **Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
 desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.

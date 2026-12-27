@@ -565,16 +565,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#máquina-principal-26122026).
 - **Nada some das outras máquinas sem o toque da pessoa.** O que vai sozinho e sumiu de um lado vira diferença
   ("Trazer de volta" ou "Manter", e "Apagar em todas"); o que só vai com o toque e existe num lado só também oferece
-  "Apagar em todas". Apagar vem sempre por último, mais leve que os outros botões, pede confirmação e não entra em "Marcar
-  todas". Só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
+  "Apagar em todas". Apagar vem sempre por último, dentro do "⋯", pede confirmação e não entra em "Deixar todas
+  iguais". Só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
   é "voltou ao padrão": a preferência redefinida viaja porque `POST /api/config` a registra em `resets`. Principal cuja
   trilha não tem a última marca vista (backup antigo) não traz nada sozinha: o que difere espera a escolha. Principal
   reinstalada (`store_id` novo) recomeça como primeira vez, sem perder a edição que ainda ia ser mandada.
   [Motivo](#máquina-principal-26122026).
+- **"Deixar todas iguais" só copia para quem não tem.** O pedido vai por rota própria (`differences/copy`, e
+  `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
+  mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. O que
+  existe em mais de uma máquina e não é igual nunca entra no botão: fica em "Para você escolher". A origem de plugins que vem
+  junto de um plugin também não troca a de mesmo nome. [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
 - **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
   As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
   numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
-  máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar assim" vale
+  máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
   comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
   modelo juntos) e vai no mesmo pacote da chave cadastrada. Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
@@ -1819,7 +1824,7 @@ Pedido do dono: quem usa mais de uma máquina escolhe uma principal, e ajustes, 
 uma valem em todas. A cópia manual existia desde 25/09/2026, mas dependia de lembrar de fazê-la, e "quem envia vence" apagava
 a mudança feita no destino. Decisões dele: editar em qualquer máquina vale em todas; skill, plugin, hook e MCP só vão quando
 ele manda; a escolha aparece ao abrir o app; na mesma tela, a máquina desmarcada fica separada; a diferença avisa até ser
-sincronizada ou marcada com "Deixar assim".
+sincronizada ou marcada com "Deixar como está".
 
 - **Uma estrela, e quem decide é a ponta.** Cada máquina só precisa alcançar a principal. A conta fica de um lado só: duas
   máquinas nunca decidem a mesma entrada ao mesmo tempo. Principal desligada é espera, não falha.
@@ -1848,7 +1853,7 @@ sincronizada ou marcada com "Deixar assim".
   com o caminho do script, e volta a valer quando o script chega. O script que não tem entrada própria só existe para a
   comparação enquanto um hook ou MCP da máquina o usa: gravado antes do hook, a conferência não o achava e a linha terminava
   em falha com tudo no lugar. Por isso cada máquina diz quais scripts cada hook, MCP e barra de status leva, e o que só um lado
-  tem fica sem linha própria enquanto todos os que o usam diferirem (na lista, a caminho ou em "Deixar assim"). O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
+  tem fica sem linha própria enquanto todos os que o usam diferirem (na lista, a caminho ou em "Deixar como está"). O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
   `enabledPlugins` é gravado no fim.
 - **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e o que
   espera o toque é conferido a cada 5 min. Medido em
@@ -1858,17 +1863,49 @@ sincronizada ou marcada com "Deixar assim".
 Limites conhecidos:
 - Skill, agente, comando, plugin, hook e variável de ambiente apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
   sabe se foi apagado ali ou criado aqui. Por decisão do dono, a tela oferece "Apagar em todas" nos dois casos, junto de
-  "Sincronizar" e "Deixar assim". O que existe nos dois lados com conteúdo diferente não tem esse botão.
+  "Sincronizar" e "Deixar como está". O que existe nos dois lados com conteúdo diferente não tem esse botão.
 - "Apagar em todas" num plugin desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
   backup, e se instala de novo pelo marketplace.
 - MCP, ajuste solto do `settings.json`, barra de status e Codex não têm "Apagar em todas" nem no servidor (`can_delete`): o
   espelho das contas não tira delas o que falta no principal, ou outro dono também grava esses arquivos.
-- Script em "Deixar assim" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
+- Script em "Deixar como está" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
   está no destino, ele chega, mas a linha dele diz que falhou.
 - O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
 
 Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
 sobe duas e três máquinas de verdade em pastas temporárias e só troca a rede entre elas.
+
+## Deixar todas iguais só copia o que falta (27/12/2026)
+
+A primeira tela de diferenças listava cada item com caixa, "Marcar todas" e "Apagar em todas", e o botão ficava no fim. Com 217
+diferenças entre três máquinas reais, o dono não entendeu o que via nem o que cada botão faria. Decisão dele, com o mock em
+vídeo aprovado: uma pergunta só no alto, "Deixar todas iguais", o que falta agrupado em cinco tipos que abrem para quem quiser
+ver, e a garantia de que nada é sobrescrito.
+
+- **A garantia é da máquina que recebe, não da tela.** A tela só vê as máquinas ligadas. Uma desligada podia ter outra versão da
+  mesma skill, e a liberação, que vale para todas, a trocaria ao ligar. Com `missing` na liberação, ela guarda a dela.
+- **O ajuste automático também.** Regra, chave ou preferência que chegou à principal por essa cópia não vira conflito resolvido por
+  ela em quem já tinha outra: fica retida (`held`, ou `rewound` quando havia acerto) e vira escolha, inclusive na primeira vez.
+- **Rota própria em vez de um campo.** Um campo desconhecido é ignorado: uma principal antiga gravaria a liberação comum, e até a
+  máquina atualizada teria a versão trocada. Sem a rota, a ordem falha com "atualize o Hangar nela" e nada muda.
+- **A mesma versão gravada de outro jeito não é escolha.** A principal troca o caminho de programa de um hook ou MCP, e o hash muda.
+  A liberação guarda também o hash de quem mandou (`from`): quem tem aquele já está igual.
+- **Tudo vem marcado, e a tela guarda o que foi desmarcado.** O caso comum é copiar tudo. Quem manda apagar um item o tira da
+  cópia, mesmo que apagar falhe.
+- **O lote não vence enquanto a máquina envia.** Plugins se instalam um a um, e centenas de itens passam dos 90 s que davam o
+  envio por perdido: o prazo conta da última leitura em que ela ainda enviava. A que desliga no meio não trava o botão das outras.
+- **A página de uma máquina mostra a lista inteira** quando há mais de uma diferença: o botão diz "todas".
+
+Limites conhecidos:
+- Quem recebe com um Hangar anterior a esta versão, e estava desligado no toque, ignora `missing` e troca a versão dele, com
+  cópia em `~/.hangar/config-sync/backups/`.
+- Quem nunca falou com esta principal marca as liberações antigas como vistas: o que só vai com o toque aparece nela como
+  diferença, e pede outro toque.
+- "Falta" é o que o retrato da máquina não mostra. Um script de `~/.claude/hooks/` que é link para dentro do Hangar fica fora do
+  retrato, e a cópia entra no lugar do link, que vai para o backup.
+
+Provas: os testes `copying_*` de `plan.rs`, e `copying_what_is_missing_keeps_the_version_of_a_machine_that_was_off` e
+`a_main_one_that_cannot_copy_only_what_is_missing_refuses` em `tests/it/main_machine.rs`.
 
 ## Organização que falha no ditado em pedaços (26/12/2026)
 

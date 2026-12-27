@@ -18,6 +18,7 @@ const SKILL: &str = "claude_skills/skills/x";
 const HOOK: &str = "claude_hooks/hooks:Stop";
 const AUTO_HIDE: &str = "hangar_settings/auto_hide";
 const SYNC: &str = "/api/main-machine/differences/sync";
+const COPY: &str = "/api/main-machine/differences/copy";
 const BACKUPS: &str = ".hangar/config-sync/backups";
 /// Bem menos que a volta do ciclo (60 s): o que chega antes dela chegou pelo aviso.
 const LIMIT: Duration = Duration::from_secs(20);
@@ -154,6 +155,25 @@ impl Machine {
     async fn progress(&self, entry: &str) -> Value {
         let view = self.view().await;
         view["syncs"].as_array().unwrap().iter().find(|row| row["entry"] == entry).unwrap()["state"].clone()
+    }
+
+    /// Copia a versão daqui só para quem não tem a entrada, e espera o fim.
+    async fn copy_missing(&self, entry: &str) -> Value {
+        let mut changes = self.st.main_machine.changes();
+        let body = json!({"entries": [{"entry": entry, "keep": "here"}]});
+        assert_eq!(self.ask(Method::POST, COPY, Some(body)).await.0, 200);
+        let finished = async {
+            loop {
+                changes.borrow_and_update();
+                let view = self.view().await;
+                let row = view["syncs"].as_array().unwrap().iter().find(|row| row["entry"] == entry).unwrap();
+                if row["state"] != "sending" {
+                    return row.clone();
+                }
+                changes.changed().await.unwrap();
+            }
+        };
+        tokio::time::timeout(LIMIT, finished).await.expect("a cópia não terminou")
     }
 
     /// Várias num toque só; as linhas saem em ordem de nome.
@@ -674,7 +694,9 @@ async fn only_the_owner_touches_the_main_machine() {
         (Method::POST, "/api/main-machine/conflicts/seen"),
         (Method::GET, "/api/main-machine/heavy"),
         (Method::POST, "/api/main-machine/heavy"),
+        (Method::POST, "/api/main-machine/heavy/copy"),
         (Method::POST, SYNC),
+        (Method::POST, COPY),
         (Method::POST, "/api/main-machine/differences/ignore"),
     ];
     for (method, path) in paths {
@@ -717,6 +739,39 @@ async fn a_skill_of_one_machine_goes_to_the_others_only_with_a_tap() {
     for machine in [&b, &c] {
         assert_eq!(difference(&machine.view().await, SKILL), None);
     }
+}
+
+#[tokio::test]
+async fn copying_what_is_missing_keeps_the_version_of_a_machine_that_was_off() {
+    let (a, b, c) = three().await;
+    b.teach("de b");
+    c.teach("de c");
+    for machine in [&b, &c] {
+        machine.round().await;
+    }
+    c.knows(&[("a", closed().await)]);
+    assert_eq!(b.copy_missing(SKILL).await["state"], "done");
+    c.knows(&[("a", a.address)]);
+    c.round().await;
+    assert_eq!((a.skill().as_deref(), c.skill().as_deref()), (Some("de b"), Some("de c")));
+    let view = c.view().await;
+    assert_eq!(difference(&view, SKILL).unwrap()["kind"], "changed", "a pessoa escolhe depois");
+    assert_eq!(view["conflicts"], json!([]));
+}
+
+#[tokio::test]
+async fn a_main_one_that_cannot_copy_only_what_is_missing_refuses() {
+    let (a, b) = pair().await;
+    b.teach("de b");
+    b.round().await;
+    // Um Hangar anterior não tem a rota da cópia.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _old = Running(tokio::spawn(async move { axum::serve(listener, axum::Router::new()).await.unwrap() }));
+    b.knows(&[("a", address)]);
+    let row = b.copy_missing(SKILL).await;
+    assert_eq!((&row["state"], &row["code"]), (&json!("failed"), &json!("main_machine_outdated")));
+    assert_eq!(a.skill(), None);
 }
 
 #[tokio::test]

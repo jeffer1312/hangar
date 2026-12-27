@@ -11,4 +11,4 @@ Se você usa o Hangar em mais de uma máquina, escolha uma como principal. Dali 
 
 Pode mudar em qualquer uma: a mudança passa pela principal e chega às outras. A que estiver desligada recebe quando ligar. Se quiser deixar uma de fora, desmarque na hora de escolher.
 
-Skills, plugins e servidores MCP não vão sozinhos. Quando uma máquina tem algo que as outras não têm, aparece um número em Configurações: toque nele, e depois em Sincronizar para mandar ou em Deixar assim para não ver mais o aviso.
+Skills, plugins e servidores MCP não vão sozinhos. Quando uma máquina tem algo que as outras não têm, aparece Falta igualar em Configurações: toque ali e copie para todas, ou deixe como está para não ver mais o aviso.

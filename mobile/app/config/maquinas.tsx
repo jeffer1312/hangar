@@ -49,7 +49,7 @@ export default function Maquinas() {
   const { progress, cards } = useMainMachineOverview();
   useMainMachineFollow(watching, pageReadMs(progress, cards));
   useEffect(() => forgetDone, []);
-  const clock = useClock(!useReducedMotion() && watching && cards.length === 1);
+  const clock = useClock(!useReducedMotion() && watching && cards.length > 0);
   const icons = useMachineIcons(useMemo(() => servers.map((s) => s.id), [servers]));
   const open = useCallback((id: string) => router.push({ pathname: '/config/maquina', params: { id } } as never), [router]);
 

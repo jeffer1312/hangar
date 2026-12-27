@@ -14,11 +14,13 @@ import { useServers } from '../../stores/servers';
 export interface DifferenceTap {
   difference: MainMachineDifference;
   at: number;
+  /** A última leitura em que a máquina dele ainda enviava alguma coisa: o prazo conta daqui. */
+  active?: number;
   /** O pedido ainda não voltou. */
   pending: boolean;
-  /** "Deixar assim". */
+  /** "Deixar como está". */
   leave: boolean;
-  /** Que opção foi mandada; vazio em "Deixar assim". */
+  /** Que opção foi mandada; vazio em "Deixar como está". */
   option: DifferenceOption | null;
   /** Quem recusou o pedido. */
   failed: readonly MachineFailure[];
@@ -72,7 +74,7 @@ function put(id: string, next: MainMachineRead, steady = false): void {
     const reads = { ...state.reads, [id]: next };
     const remembered = mainChoiceToRemember(servers(), reads, state.remembered);
     // Toda leitura traz a escolha num objeto novo: só a que mudou conta, em disco e na tela.
-    return { reads, taps: withoutOutdated(state.taps, reads), remembered: JSON.stringify(remembered) === JSON.stringify(state.remembered) ? state.remembered : remembered };
+    return { reads, taps: stillMoving(withoutOutdated(state.taps, reads), id, next), remembered: JSON.stringify(remembered) === JSON.stringify(state.remembered) ? state.remembered : remembered };
   });
   const { remembered } = get();
   if (remembered !== was) prefs.set(CHOICE_KEY, JSON.stringify(remembered));
@@ -259,7 +261,7 @@ const APPLY_MS = 90_000;
 
 export type CardState = 'idle' | 'leaving' | 'sending' | 'done' | 'failed';
 export interface DifferenceCard { difference: MainMachineDifference; state: CardState; option: DifferenceOption | null; failures: readonly MachineFailure[];
-  /** O que falhou foi "Deixar assim": tentar de novo não pode mandar o item às outras. */
+  /** O que falhou foi "Deixar como está": tentar de novo não pode mandar o item às outras. */
   leave: boolean;
   /** A máquina reiniciou no meio do envio e não sabe dele. */
   lost: boolean }
@@ -276,7 +278,7 @@ export function differenceCards(list: readonly Server[], reads: MainMachineReads
     const failures = failuresOf(list, reads, entry, sync, tap);
     if (failures.length) return { ...base, state: 'failed', failures };
     // Mandada e ainda na lista: outra máquina vai aplicar na volta dela.
-    if (sync?.state === 'sending' || (listed && tap && now - tap.at < APPLY_MS)) return { ...base, state: 'sending', failures: [] };
+    if (sync?.state === 'sending' || (listed && tap && now - lastActive(tap) < APPLY_MS)) return { ...base, state: 'sending', failures: [] };
     const server = tap?.option?.server ?? '';
     // Fora da lista só porque a máquina caiu não é enviado: espera a confirmação dela.
     if (!listed) return { ...base, state: sync || equalIn(reads, server, entry) ? 'done' : 'sending', failures: [] };
@@ -287,6 +289,15 @@ export function differenceCards(list: readonly Server[], reads: MainMachineReads
   const entries = new Set(current.map((one) => one.entry));
   return [...current.map((one) => card(one, true)), ...Object.values(taps).filter((tap) => !tap.leave && !entries.has(tap.difference.entry)).map((tap) => card(tap.difference, false))]
     .sort((a, b) => (a.difference.entry < b.difference.entry ? -1 : 1));
+}
+
+const lastActive = (tap: DifferenceTap): number => tap.active ?? tap.at;
+
+/** Centenas de uma vez passam do prazo: enquanto a máquina ainda envia, as da fila dela não se dão por perdidas. */
+function stillMoving(taps: MainMachineState['taps'], server: string, read: MainMachineRead, now = Date.now()): MainMachineState['taps'] {
+  if (read.state !== 'ok' || !read.view.syncs.some((sync) => sync.state === 'sending')) return taps;
+  const waits = (tap: DifferenceTap) => tap.option?.server === server && now - lastActive(tap) < APPLY_MS;
+  return Object.fromEntries(Object.entries(taps).map(([entry, tap]) => [entry, waits(tap) ? { ...tap, active: now } : tap]));
 }
 
 /** A máquina respondeu e já não vê a diferença. */
@@ -369,11 +380,11 @@ export async function seenConflicts(conflicts: readonly MainMachineConflict[]): 
   set({ seenFailed: reply.failed });
 }
 
-/** Quantas diferenças esperam a pessoa: o número em Configurações e na linha Máquinas. */
-export function useDifferenceCount(): number {
+/** Falta igualar alguma: o selo em Configurações e na linha Máquinas. */
+export function useUnequal(): boolean {
   const list = useServers((s) => s.servers);
-  // Só o número: as telas cobertas não se redesenham a cada leitura.
-  return useMainMachine((s) => mainMachineDifferences(list, s.reads).length);
+  // Só o sim ou não: as telas cobertas não se redesenham a cada leitura.
+  return useMainMachine((s) => mainMachineDifferences(list, s.reads).length > 0);
 }
 
 /** Como ao abrir o app de novo: some o que estava na memória, fica o que foi gravado. */

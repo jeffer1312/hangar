@@ -78,8 +78,8 @@ it('uma skill nova: um toque manda, e o cartão diz que ficou igual', async () =
   await render(<Page />);
   expect(container.textContent).toContain(m.main_machine_new_claude_skills({ machine: 'mesa' }));
   await click(m.main_machine_sync());
-  expect(calls.find((call) => call.request === 'POST /api/main-machine/differences/sync')).toEqual({
-    machine: 'mesa', request: 'POST /api/main-machine/differences/sync', body: { entries: [{ entry: 'claude_skills/skills/hooked-ux', keep: 'here' }] },
+  expect(calls.find((call) => call.request === 'POST /api/main-machine/differences/copy')).toEqual({
+    machine: 'mesa', request: 'POST /api/main-machine/differences/copy', body: { entries: [{ entry: 'claude_skills/skills/hooked-ux', keep: 'here' }] },
   });
   expect(button(m.main_machine_sending())).toBeDefined();
   mesa.syncs = [{ id: 'sync-1', entry: 'claude_skills/skills/hooked-ux', keep: 'here', state: 'done' }];
@@ -168,7 +168,7 @@ it('com movimento, "Enviando…" fica até o ícone chegar, por mais rápido que
   expect(button(m.main_machine_synced())).toBeDefined();
 });
 
-it('"Deixar assim" que falhou se repete como "Deixar assim", sem mandar o item às outras', async () => {
+it('"Deixar como está" que falhou se repete como "Deixar como está", sem mandar o item às outras', async () => {
   const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
   let down = true;
   const calls = fakeNetwork({ casa: { choice }, mesa }, () => {
@@ -181,7 +181,7 @@ it('"Deixar assim" que falhou se repete como "Deixar assim", sem mandar o item �
   down = false;
   await click(m.main_machine_retry());
   expect(container.textContent).toBe('');
-  expect(calls.filter((call) => call.request.endsWith('/differences/sync'))).toEqual([]);
+  expect(calls.filter((call) => /\/differences\/(sync|copy)$/.test(call.request))).toEqual([]);
 });
 
 it('envio que falhou mostra o motivo, o que o programa respondeu e "Tentar de novo"', async () => {
@@ -196,7 +196,7 @@ it('envio que falhou mostra o motivo, o que o programa respondeu e "Tentar de no
   expect(button(m.main_machine_retry())).toBeDefined();
 });
 
-it('"Deixar assim" tira a diferença da tela', async () => {
+it('"Deixar como está" tira a diferença da tela', async () => {
   const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
   fakeNetwork({ casa: { choice }, mesa }, (_machine, path) => { if (path.endsWith('/ignore')) mesa.differences = []; });
   await render(<Page />);
@@ -204,7 +204,7 @@ it('"Deixar assim" tira a diferença da tela', async () => {
   expect(container.textContent).toBe('');
 });
 
-const eraseLabel = (name: string) => `${m.main_machine_delete_all()}, ${name}`;
+const eraseLabel = (name: string) => m.main_machine_more({ name });
 /** Responde "Apagar em todas" na pergunta aberta. */
 async function confirmDeletion(alert: { mock: { calls: Parameters<typeof Alert.alert>[] } }, name: string) {
   const [title, body, buttons] = alert.mock.calls.at(-1)!;
@@ -246,20 +246,74 @@ it('só numa máquina também se apaga em todas, e a falha não vira um "Tentar 
   expect(button(eraseLabel('velha'))).toBeDefined();
 });
 
-it('muitas: "Marcar todas" manda o grupo num pedido só, e a que tem versões diferentes abre para escolher', async () => {
-  const calls = fakeNetwork({ casa: { choice }, mesa: { choice, differences: [skill('a'), skill('b'), { ...skill('c', 'changed') }] } });
+const posted = (calls: ReturnType<typeof fakeNetwork>) => calls.filter((call) => call.request.startsWith('POST')).map((call) => call.body.entries);
+/** A linha de um tipo de ajuste: o rótulo leva junto o número ou o andamento. */
+const group = (label: string) => [...container.querySelectorAll('button')].map((one) => one.getAttribute('aria-label') ?? '').find((one) => one.startsWith(`${label}, `));
+
+it('muitas: um toque copia só o que falta, fora o que foi desmarcado, e a versão diferente não vai junto', async () => {
+  const mesa: FakeMachine = { choice, differences: [skill('a'), skill('b'), skill('c'), skill('d', 'changed')] };
+  const calls = fakeNetwork({ casa: { choice }, mesa }, () => { mesa.syncs = ['a', 'c'].map((name) => ({ id: 'sync-1', entry: skill(name).entry, keep: 'here', state: 'sending' })); });
   await render(<Page />);
-  expect(container.textContent).toContain(m.main_machine_differences_many({ count: 3 }));
-  expect(button(m.main_machine_sync())?.disabled).toBe(true);
+  expect(container.textContent).toContain(m.main_machine_match_title());
+  await click(group(m.main_machine_group_skills())!);
+  await click('b');
+  await click(m.main_machine_match_go());
+  // Apagar também está nas opções delas, e nunca entra aqui.
+  expect(posted(calls)).toEqual([[{ entry: skill('a').entry, keep: 'here' }, { entry: skill('c').entry, keep: 'here' }]]);
+  expect(group(m.main_machine_group_skills())).toContain(m.main_machine_group_progress({ done: 0, total: 2 }));
+  mesa.syncs = [{ id: 'sync-1', entry: skill('a').entry, keep: 'here', state: 'done' }, { id: 'sync-1', entry: skill('c').entry, keep: 'here', state: 'sending' }];
+  mesa.differences = [skill('b'), skill('c'), skill('d', 'changed')];
+  await tick(1_000);
+  expect(group(m.main_machine_group_skills())).toContain(m.main_machine_group_progress({ done: 1, total: 2 }));
+});
+
+it('muitas: enquanto a máquina ainda envia, a que espera na fila não se dá por perdida', async () => {
+  const mesa: FakeMachine = { choice, differences: [skill('a'), skill('b')] };
+  fakeNetwork({ casa: { choice }, mesa }, () => { mesa.syncs = [{ id: 'sync-1', entry: skill('a').entry, keep: 'here', state: 'sending' }]; });
+  await render(<Page />);
+  await click(m.main_machine_match_go());
+  await act(async () => { await vi.advanceTimersByTimeAsync(92_000); });
+  expect(button(m.main_machine_copying())).toBeDefined();
+  expect(group(m.main_machine_group_skills())).toContain(m.main_machine_group_progress({ done: 0, total: 2 }));
+});
+
+it('muitas: a máquina que desliga no meio não segura o que ainda dá para copiar das outras', async () => {
+  useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')] });
+  const machines: Record<string, FakeMachine> = { casa: { choice }, mesa: { choice, differences: [skill('a')] }, sala: { choice, differences: [skill('b')] } };
+  const calls = fakeNetwork(machines);
+  await render(<Page />);
+  await click(group(m.main_machine_group_skills())!);
+  await click('b');
+  await click(m.main_machine_match_go());
+  expect(button(m.main_machine_copying())).toBeDefined();
+  delete machines.mesa;
+  await tick(1_000);
+  await click(group(m.main_machine_group_skills())!);
+  await click('b');
+  await click(m.main_machine_match_go());
+  expect(calls.filter((call) => call.request.startsWith('POST')).map((call) => [call.machine, call.body.entries[0].entry])).toEqual([['mesa', skill('a').entry], ['sala', skill('b').entry]]);
+});
+
+it('versões diferentes: nada vai sem escolher, e usar a da principal em todas pede confirmação', async () => {
+  const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const mesa: FakeMachine = { choice, differences: [skill('c', 'changed'), skill('d', 'changed')] };
+  const calls = fakeNetwork({ casa: { choice }, mesa });
+  await render(<Page />);
+  expect(container.textContent).toContain(m.main_machine_choices_title());
+  expect(button(m.main_machine_match_go())).toBeUndefined();
   await click('c');
   expect(button(m.main_machine_version_of({ machine: 'casa' }))).toBeDefined();
   expect(button(m.main_machine_version_of({ machine: 'mesa' }))).toBeDefined();
-  await act(async () => { [...container.querySelectorAll('button')].find((one) => one.textContent === m.main_machine_check_all())!.click(); });
-  await click(m.main_machine_sync());
-  const posts = calls.filter((call) => call.request.startsWith('POST'));
-  expect(posts).toHaveLength(1);
-  // Apagar também está nas opções delas, e nunca entra aqui.
-  expect(posts[0].body.entries).toEqual([{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'here' }]);
+  await click(m.main_machine_choices_main({ machine: 'casa' }));
+  expect(posted(calls)).toEqual([]);
+  const [title, , buttons] = alert.mock.calls[0];
+  expect(title).toBe(m.main_machine_choices_main_confirm_title({ machine: 'casa', count: 2 }));
+  await act(async () => { buttons!.find((one) => one.text === m.main_machine_choices_main_go())!.onPress!(); await vi.advanceTimersByTimeAsync(0); });
+  expect(posted(calls)).toEqual([[{ entry: skill('c').entry, keep: 'main' }, { entry: skill('d').entry, keep: 'main' }]]);
+  mesa.differences = [];
+  await tick(1_000);
+  expect(container.textContent).toContain(m.main_machine_all_equal());
+  expect(container.textContent).not.toContain(m.main_machine_choices_title());
 });
 
 it('conflito fica na tela até o "Entendi"', async () => {
