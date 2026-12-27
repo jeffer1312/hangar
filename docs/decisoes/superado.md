@@ -467,6 +467,24 @@ As fontes ficam no histórico do git, em `frontend/`.
 - **`int()` do Python no `--tool-output-token-limit` do `codex-tui`.** Aceitava `1_000` e espaço nas pontas; o servidor sempre manda o
   número simples.
 
+## Porta interna de comandos das sessões (até 26/12/2026)
+
+(Saiu com o que só ela usava; quem comanda sessão chama o `RuntimeRegistry` em processo.) O Python que servia as rotas
+públicas mandava ordens ao Rust por uma segunda porta de loopback. O backend em Python acabou em 16/11/2026 e a porta
+continuou abrindo a cada subida, sem ninguém do outro lado.
+
+- **Porta e anúncio.** `POST /runtime/op` (abrir, enviar, fila, controle, fechar, travar a entrada) e `GET /runtime/events`,
+  com segredo, instância e protocolo conferidos. O servidor imprimia `runtime_ready` com a porta na saída padrão, que o
+  supervisor em Python lia. A trava de estacionar só para envio vindo por ela, e a reabertura da sessão estacionada no
+  mesmo caminho, saíram juntas: a porta da sessão (`IngressGates`) e o `route_write` já fazem as duas coisas.
+- **Memória de fatos empurrados** (`FactsStore`, `state.facts`). Guardava, por sequência, os fatos do plugin que o Python
+  mandava. O estado lê o `plugin::Store` direto.
+- **Empréstimo do teclado** (`keyboard_loan`, `keyboard_return`). O Python pedia o pane por até 120 s para digitar nele. Quem
+  segura o pane hoje é a reserva do clique de mod (`PaneOp::Hold`) e a trava do `/clear`.
+- **Comandos internos sem quem mandasse** (`open_terminal`, `reload`, `cwd`, `detach`). Registro antigo com um desses nomes no
+  diário da fila continua legível: o pedido não reconhecido é ignorado na recuperação.
+- **Vista publicada de novo quando o arquivo da sessão gravava a conversa nova.** Só o Python esperava esse segundo aviso.
+
 ## Tabela das rotas em Rust, à parte do roteador (até 26/12/2026)
 
 (Retirada em 26/12/2026 → [o Python fora do servidor](plataforma.md#crates-novos-e-python-fora-do-servidor).) `owned_routes.rs` repetia em `rust_route` as rotas que cada
@@ -494,21 +512,3 @@ omp. O login do Codex é o de `/api/codex-contas/{id}/login`, pelo app-server. A
 (Retirados em 26/12/2026: não há servidor Python para responder nem chamar.) `hangar-server open` tratava 421 e
 `session_open_needs_rust_server` como servidor fora do ar. `hangar-server provider-info` com `read-only` montava o envelope
 `bwrap` para a orquestração em Python; a abertura monta o mesmo envelope em processo, e `orq-info` continua.
-
-## Porta interna de comandos das sessões (até 26/12/2026)
-
-(Saiu com o que só ela usava; quem comanda sessão chama o `RuntimeRegistry` em processo.) O Python que servia as rotas
-públicas mandava ordens ao Rust por uma segunda porta de loopback. O backend em Python acabou em 16/11/2026 e a porta
-continuou abrindo a cada subida, sem ninguém do outro lado.
-
-- **Porta e anúncio.** `POST /runtime/op` (abrir, enviar, fila, controle, fechar, travar a entrada) e `GET /runtime/events`,
-  com segredo, instância e protocolo conferidos. O servidor imprimia `runtime_ready` com a porta na saída padrão, que o
-  supervisor em Python lia. A trava de estacionar só para envio vindo por ela, e a reabertura da sessão estacionada no
-  mesmo caminho, saíram juntas: a porta da sessão (`IngressGates`) e o `route_write` já fazem as duas coisas.
-- **Memória de fatos empurrados** (`FactsStore`, `state.facts`). Guardava, por sequência, os fatos do plugin que o Python
-  mandava. O estado lê o `plugin::Store` direto.
-- **Empréstimo do teclado** (`keyboard_loan`, `keyboard_return`). O Python pedia o pane por até 120 s para digitar nele. Quem
-  segura o pane hoje é a reserva do clique de mod (`PaneOp::Hold`) e a trava do `/clear`.
-- **Comandos internos sem quem mandasse** (`open_terminal`, `reload`, `cwd`, `detach`). Registro antigo com um desses nomes no
-  diário da fila continua legível: o pedido não reconhecido é ignorado na recuperação.
-- **Vista publicada de novo quando o arquivo da sessão gravava a conversa nova.** Só o Python esperava esse segundo aviso.
