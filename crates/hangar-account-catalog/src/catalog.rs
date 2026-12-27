@@ -1,6 +1,8 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
+    time::{Duration, SystemTime},
 };
 
 use serde_json::{Value, json};
@@ -8,6 +10,7 @@ use serde_json::{Value, json};
 use hangar_core::account_env::{
     AccountEnvironment, display_account_path as displayed, expand, resolve_account_path as resolved,
 };
+use hangar_core::shared_reading::SharedReading;
 
 use crate::{Account, AccountError, Provider, canonical_account_home, storage, valid_name};
 
@@ -299,34 +302,18 @@ fn canonical(_provider: Provider, path: &Path) -> Result<PathBuf, AccountError> 
     canonical_account_home(path).map_err(|_| AccountError::io())
 }
 
-/// A varredura só ordena a lista por recência: um minuto de atraso na ordem não aparece, a
-/// varredura inteira a cada busca de conta sim. O Python guarda o mesmo minuto.
-pub fn projects_mtime(path: &Path) -> std::time::SystemTime {
-    use std::{
-        collections::HashMap,
-        sync::{LazyLock, Mutex},
-        time::{Duration, Instant, SystemTime},
-    };
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, SystemTime)>>> =
-        LazyLock::new(Default::default);
-    if let Some((at, value)) = CACHE.lock().unwrap().get(path)
-        && at.elapsed() < Duration::from_secs(60)
-    {
-        return *value;
-    }
-    // Pasta ilegível não entra no cache: congelaria a ordem errada por um minuto.
-    let Ok(entries) = fs::read_dir(path) else {
-        return std::time::UNIX_EPOCH;
-    };
-    let value = latest_mtime(entries);
-    CACHE
-        .lock()
-        .unwrap()
-        .insert(path.to_owned(), (Instant::now(), value));
-    value
+/// Só ordena a lista por recência, e a varredura passa por todas as conversas da conta: a ordem pode atrasar.
+const PROJECTS_FRESH: Duration = Duration::from_secs(10 * 60);
+
+pub fn projects_mtime(path: &Path) -> SystemTime {
+    static READINGS: LazyLock<SharedReading<PathBuf, SystemTime>> = LazyLock::new(SharedReading::default);
+    // Pasta ilegível não fica guardada: congelaria a ordem errada.
+    READINGS
+        .get(path.to_owned(), PROJECTS_FRESH, || fs::read_dir(path).ok().map(latest_mtime))
+        .unwrap_or(std::time::UNIX_EPOCH)
 }
 
-fn latest_mtime(entries: fs::ReadDir) -> std::time::SystemTime {
+fn latest_mtime(entries: fs::ReadDir) -> SystemTime {
     let mut latest = std::time::UNIX_EPOCH;
     for entry in entries.flatten() {
         if let Ok(meta) = fs::symlink_metadata(entry.path()) {

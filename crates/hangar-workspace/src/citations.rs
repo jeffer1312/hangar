@@ -1,5 +1,5 @@
 //! As citações autorizam o arquivo; coincidência com um sufixo não autoriza outro caminho.
-use crate::{Result, error, real};
+use crate::{Result, backward::Backward, error, real};
 use serde_json::{Value, json};
 use std::{
     cell::OnceCell,
@@ -235,12 +235,6 @@ struct Scanned {
 }
 static SCANNED: LazyLock<Mutex<Scanned>> = LazyLock::new(Mutex::default);
 
-#[cfg(test)]
-thread_local! {
-    /// Bytes de arquivo lidos por `scan` nesta thread.
-    static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 fn anchor_at(mut file: &File, end: u64) -> Option<Vec<u8>> {
     let len = end.min(ANCHOR);
     let mut bytes = vec![0; len as usize];
@@ -375,46 +369,6 @@ impl Search {
     }
 }
 
-/// As linhas da conversa, da última à primeira.
-struct Backward<'a> {
-    file: &'a File,
-    /// Onde `buffer` começa no arquivo.
-    start: u64,
-    buffer: Vec<u8>,
-    read: u64,
-}
-impl Backward<'_> {
-    /// O começo da linha que termina em `end`, com ela em `buffer[..]` a partir do índice devolvido. Nada antes de
-    /// `floor`, que é começo de linha, é lido.
-    fn line_before(&mut self, end: u64, floor: u64) -> std::io::Result<(u64, usize)> {
-        match end.checked_sub(self.start).and_then(|kept| usize::try_from(kept).ok()).filter(|kept| *kept <= self.buffer.len()) {
-            Some(kept) => self.buffer.truncate(kept),
-            None => (self.start, self.buffer) = (end, Vec::new()),
-        }
-        loop {
-            // O último byte é o `\n` da própria linha.
-            let inside = &self.buffer[..self.buffer.len().saturating_sub(1)];
-            if let Some(at) = memchr::memrchr(b'\n', inside) {
-                return Ok((self.start + at as u64 + 1, at + 1));
-            }
-            if self.start <= floor {
-                return Ok((self.start, 0));
-            }
-            // O bloco dobra: a linha enorme não é copiada de novo a cada pedaço.
-            let block = self.read.clamp(64 * 1024, 1 << 20).max(self.buffer.len() as u64).min(self.start - floor);
-            let mut bytes = vec![0; block as usize];
-            self.file.seek(SeekFrom::Start(self.start - block))?;
-            self.file.read_exact(&mut bytes)?;
-            bytes.append(&mut self.buffer);
-            self.buffer = bytes;
-            self.start -= block;
-            self.read += block;
-            #[cfg(test)]
-            READ.with(|total| total.set(total.get() + block));
-        }
-    }
-}
-
 /// Bytes lidos numa passada antes de valer a pena montar o padrão. Nos testes vale desde a primeira linha,
 /// para as conversas pequenas deles passarem pelo atalho.
 const PREFILTER_AFTER: u64 = if cfg!(test) { 0 } else { 256 * 1024 };
@@ -474,7 +428,7 @@ fn scan(source: Transcript<'_>, mut queries: Vec<Query>, enough: Enough<'_>) -> 
     }
     let mut at = meta.len();
     let mut end = at;
-    let mut reader = Backward { file: &file, start: at, buffer: Vec::new(), read: 0 };
+    let mut reader = Backward::new(&file, at);
     // O padrão só é montado depois de `PREFILTER_AFTER` bytes lidos: no trecho curto que a conversa
     // cresceu entre dois pedidos, montá-lo custa mais do que ele poupa.
     let any = OnceCell::new();
@@ -844,7 +798,8 @@ fn not_found() -> crate::WorkspaceError {
 
 #[cfg(test)]
 mod tests {
-    use super::{READ, Transcript, resolve, trace};
+    use super::{Transcript, resolve, trace};
+    use crate::backward::READ;
     use serde_json::{Value, json};
     use std::{io::Write, path::Path};
 
