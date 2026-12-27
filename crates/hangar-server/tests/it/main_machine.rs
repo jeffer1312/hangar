@@ -49,6 +49,15 @@ impl Machine {
         std::fs::create_dir_all(home.path().join(".claude/rules")).unwrap();
         std::fs::write(config.join(".env"), format!("CP_SERVER_ID={id}\n")).unwrap();
         std::fs::write(config.join("peers.json"), "{}").unwrap();
+        // Sem o nome do programa do Hangar, os hooks que ele instala depois de aplicar passariam por hooks da pessoa.
+        #[cfg(unix)]
+        {
+            let bin = home.path().join(".hangar/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for name in ["hangar-launcher", "hangar-hooks"] {
+                std::os::unix::fs::symlink(std::env::current_exe().unwrap(), bin.join(name)).unwrap();
+            }
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mut st = crate::common::test_state(address, "fixture-internal", "fixture-owner");
@@ -730,6 +739,8 @@ async fn the_chosen_version_wins_on_the_three_and_a_later_edit_is_not_undone() {
     for (machine, text) in [(&a, "da principal"), (&b, "da b"), (&c, "da c")] {
         machine.teach(text);
     }
+    // Só recebe a ordem quem já seguia a principal: para quem chega depois, ela é uma diferença.
+    c.round().await;
     b.round().await;
     assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "changed");
     assert_eq!(b.tap(SKILL, "here").await["state"], "done");
@@ -799,7 +810,8 @@ async fn a_settings_file_that_disappeared_comes_back_or_goes_as_a_whole() {
         std::fs::remove_file(b.path(".hangar/session-auto-hide.json")).unwrap();
         b.round().await;
         assert_eq!(kinds(&b.view().await), [(AUTO_HIDE, "gone_here")]);
-        assert_eq!(b.tap(AUTO_HIDE, keep).await["state"], "done");
+        let row = b.tap(AUTO_HIDE, keep).await;
+        assert_eq!(row["state"], "done", "{row}");
         b.round().await;
         assert_eq!((a.hiding(), b.hiding()), (left.clone(), left), "{keep}");
         assert!(kinds(&b.view().await).is_empty(), "{keep}");
@@ -858,7 +870,7 @@ async fn what_the_old_main_machine_released_is_not_what_the_new_one_releases() {
     c.round().await;
     b.choose("b", &[]).await;
     c.teach("da c");
-    for machine in [&a, &c] {
+    for machine in [&b, &a, &c] {
         machine.round().await;
     }
     assert_eq!((a.skill().as_deref(), c.skill().as_deref()), (Some("da b"), Some("da c")));
@@ -1000,6 +1012,7 @@ async fn a_hook_refused_by_a_script_enters_when_the_script_arrives_later() {
     a.teach("novo");
     a.hook();
     b.teach("velho");
+    b.round().await;
     let state = |view: &Value, entry: &str| view["syncs"].as_array().unwrap().iter().find(|row| row["entry"] == entry).unwrap()["state"].clone();
     assert_eq!(a.tap(HOOK, "main").await["state"], "done");
     b.round().await;
