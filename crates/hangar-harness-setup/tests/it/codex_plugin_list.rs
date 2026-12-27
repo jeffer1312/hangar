@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 const NOW: f64 = 1_000_000.0;
 
 /// A lista vem da CLI falsa; o resto da rodada não chama processo.
-struct Listing { cli: AdminCli, detected: bool, upgraded: Vec<String> }
+struct Listing { cli: AdminCli, detected: bool, upgraded: Vec<String>, added: Vec<String> }
 impl Listing {
-    fn new(cli: &AdminCli) -> Self { Self { cli: cli.clone(), detected: false, upgraded: Vec::new() } }
+    fn new(cli: &AdminCli) -> Self { Self { cli: cli.clone(), detected: false, upgraded: Vec::new(), added: Vec::new() } }
 }
 fn native(message: String) -> Error { Error { kind: "CodexNativoErro", message } }
 impl Actions for Listing {
@@ -26,7 +26,7 @@ impl Actions for Listing {
     async fn detect(&mut self) -> Result<Vec<Value>, Error> { self.detected = true; Ok(vec![]) }
     async fn import(&mut self, _: Vec<Value>) -> Result<Value, Error> { Ok(json!({})) }
     async fn upgrade(&mut self, name: &str) -> Result<Value, Error> { self.upgraded.push(name.into()); Ok(json!({})) }
-    async fn add(&mut self, id: &str) -> Result<Value, Error> { Err(native(format!("catálogo de {id} quebrado"))) }
+    async fn add(&mut self, id: &str) -> Result<Value, Error> { self.added.push(id.into()); Err(native(format!("catálogo de {id} quebrado"))) }
     async fn hooks(&mut self, _: &Path) -> Result<(), Error> { Ok(()) }
     async fn edit(&mut self, _: Vec<(String, bool)>) -> Result<(), Error> { Ok(()) }
     fn checkpoint(&mut self, _: &mut Value, _: &State) -> Result<(), Error> { Ok(()) }
@@ -112,6 +112,30 @@ async fn a_refused_marketplace_keeps_the_name_the_plugin_has_in_codex() {
     assert!(!actions.detected, "o plugin já instalado não volta para a importação");
     assert_eq!(actions.upgraded, ["broken", "good-codex"], "a atualização que conserta o catálogo usa o nome do Codex");
     assert_eq!(registry["plugins"]["old@renamed"]["id_codex"], "old@broken");
+    machine.cli.close().await.unwrap();
+}
+
+/// Dois catálogos da mesma origem: o que respondeu diz o nome, e o do registro, recusado, não vira uma segunda identidade.
+#[tokio::test]
+async fn a_twin_marketplace_that_answers_wins_over_the_refused_name() {
+    let machine = machine();
+    let (home, codex) = (machine.root.path().join("home"), machine.root.path().join("codex"));
+    std::fs::write(home.join(".claude/settings.json"), json!({"enabledPlugins": {"kept@good": true}}).to_string()).unwrap();
+    std::fs::write(home.join(".claude/plugins/known_marketplaces.json"), json!({
+        "good": {"source": {"source": "git", "url": "https://example.test/good.git"}},
+    }).to_string()).unwrap();
+    let market = |name: &str| format!("[marketplaces.{name}]\nsource_type = \"git\"\nsource = \"https://example.test/good.git\"\n");
+    std::fs::write(codex.join("config.toml"), market("good-codex") + &market("broken")).unwrap();
+    let mut registry = json!({"marketplaces_em": NOW, "plugins": {
+        "kept@good": {"path": home.to_string_lossy(), "versao": "1", "origem": "broken", "id_codex": "kept@broken"},
+    }});
+    let state = State::new(json!({"erros": [], "avisos": [], "progresso": null}));
+
+    let backups = machine.root.path().join("backups");
+    let mut actions = Listing::new(&machine.cli);
+    plugin_sync::run(&Paths { home: &home, codex: &codex, backups: &backups }, &mut registry, &state, false, &mut actions).await.unwrap();
+
+    assert_eq!(actions.added, ["kept@good-codex"]);
     machine.cli.close().await.unwrap();
 }
 

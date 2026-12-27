@@ -94,13 +94,26 @@ fn inventory(items: Vec<Value>) -> Result<Value, Error> {
     Ok(Value::Object(out))
 }
 /// Os instalados destes catálogos. O catálogo recusado não responde, e o registro ainda diz com que nome o plugin
-/// está nele: sem isso o já instalado passaria por ausente, com o nome do Claude.
-async fn listed(a: &mut impl Actions, marketplaces: &[String], previous: &Value) -> Result<Value, Error> {
+/// está nele: sem isso o já instalado passaria por ausente, com o nome do Claude. Outro catálogo da mesma origem que
+/// respondeu com o plugin vale mais que o registro.
+async fn listed(
+    a: &mut impl Actions,
+    marketplaces: &[String],
+    market: &Value,
+    previous: &Value,
+    paths: &Paths<'_>,
+) -> Result<Value, Error> {
     let found = a.installed(marketplaces).await?;
     let mut out = inventory(found.plugins)?;
+    let source = |name: &str| {
+        selection::origin(market.get(name).unwrap_or(&Value::Null), false, paths.home).ok().flatten()
+    };
     for id in object(previous)?.values().filter_map(|v| v.get("id_codex").and_then(Value::as_str)) {
-        let refused = id.rsplit_once('@').is_some_and(|(_, market)| found.refused.iter().any(|name| name == market));
-        if refused {
+        let Some((plugin, name)) = id.rsplit_once('@') else { continue };
+        let answered = |other: &String| {
+            other.rsplit_once('@').is_some_and(|(other, from)| other == plugin && source(from) == source(name))
+        };
+        if found.refused.iter().any(|refused| refused == name) && !object(&out)?.keys().any(answered) {
             out[id] = json!({"pluginId":id});
         }
     }
@@ -211,7 +224,7 @@ async fn reconcile(
         .cloned()
         .collect::<BTreeSet<_>>();
     stage(state, a.now(), "etapa_lendo_plugins", json!({}));
-    let mut installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &previous).await?;
+    let mut installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &market, &previous, paths).await?;
     let mut present = BTreeSet::new();
     for id in &candidates {
         match selection::identity(
@@ -301,7 +314,7 @@ async fn reconcile(
             }
         }
         market = markets(paths)?;
-        installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &previous).await?;
+        installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &market, &previous, paths).await?;
     }
     let mut identities = BTreeMap::new();
     for id in &candidates {
@@ -374,7 +387,8 @@ async fn reconcile(
         if failed.is_empty() {
             reg["marketplaces_em"] = json!(now);
         }
-        installed = listed(a, &targets.iter().cloned().collect::<Vec<_>>(), &previous).await?;
+        market = markets(paths)?;
+        installed = listed(a, &relevant(&candidates, &known, &market, paths)?, &market, &previous, paths).await?;
     } else {
         for name in old_failed {
             report(
