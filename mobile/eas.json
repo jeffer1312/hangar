@@ -34,7 +34,7 @@
     "production": {
       "android": {
         "serviceAccountKeyPath": "$HOME/.config/hangar/play-service-account.json",
-        "track": "alpha"
+        "track": "production"
       },
       "ios": {
         "ascAppId": "6843352272",

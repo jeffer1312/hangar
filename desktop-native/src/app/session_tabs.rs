@@ -521,10 +521,9 @@ impl Hangar {
         let viewport = self.tabs_scroll.bounds();
         let offset = self.tabs_offset();
         for (index, group) in self.tab_groups().iter().enumerate() {
-            let Some(member) = group.members.iter().position(|t| t == target) else { continue; };
+            if !group.members.contains(target) { continue; }
             let bounds = self.tabs_scroll.bounds_for_item(index)?;
-            let left = if group.mother { 0. } else { group.slot(member).map_or(0., |(left, _)| left) };
-            return Some((bounds.left() + offset + px(left), viewport.top(), viewport.bottom()));
+            return Some((bounds.left() + offset, viewport.top(), viewport.bottom()));
         }
         None
     }
@@ -553,18 +552,14 @@ impl Hangar {
         cx.notify();
     }
 
-    /// A aba sob `x` (posição na janela), pela mesma conta do `tab_anchor`; na faixa de um grupo, a da frente ganha.
+    /// A aba sob `x` (posição na janela), pela mesma conta do `tab_anchor`; do grupo, a aba da mãe.
     pub(super) fn tab_at(&self, x: Pixels) -> Option<Target> {
         let offset = self.tabs_offset();
         for (index, group) in self.tab_groups().iter().enumerate() {
             let Some(bounds) = self.tabs_scroll.bounds_for_item(index) else { continue; };
             let left = bounds.left() + offset;
             if x < left || x >= left + bounds.size.width { continue; }
-            if group.mother { return group.members.first().cloned(); }
-            let local = f32::from(x - left);
-            // O índice 0 é a aba da frente (desenhada por último).
-            let member = (0..group.members.len()).find(|&i| group.slot(i).is_some_and(|(l, w)| local >= l && local < l + w)).unwrap_or(0);
-            return group.members.get(member).cloned();
+            return group.members.first().cloned();
         }
         None
     }
@@ -603,19 +598,14 @@ impl Hangar {
 
     fn reveal_target_tab(&self, target: &Target) {
         for (index, group) in self.tab_groups().iter().enumerate() {
-            let Some(member) = group.members.iter().position(|t| t == target) else { continue; };
+            if !group.members.contains(target) { continue; }
             let viewport = self.tabs_scroll.bounds();
             if let Some(bounds) = self.tabs_scroll.bounds_for_item(index) {
                 // Filha de um grupo com mãe não tem aba própria na faixa: vale a aba inteira da mãe.
-                let whole = (0., f32::from(bounds.size.width));
-                let (left, width) = if group.mother { whole } else { group.slot(member).unwrap_or(whole) };
-                let member = if group.mother { 0 } else { member };
-                let start = bounds.left() + px(left + if member > 0 { OVERLAP } else { 0. });
-                let end = bounds.left() + px(left + width);
                 let offset = self.tabs_scroll.offset();
                 let inset = px((f32::from(viewport.size.width) / 2.).min(3.));
                 let x = reveal_offset(f32::from(offset.x), (f32::from(viewport.left() + inset), f32::from(viewport.right() - inset)),
-                    (f32::from(start), f32::from(end)));
+                    (f32::from(bounds.left()), f32::from(bounds.right())));
                 self.tabs_scroll.set_offset(point(px(x), offset.y));
             } else { self.tabs_scroll.scroll_to_item(index); }
             break;

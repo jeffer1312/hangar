@@ -177,14 +177,6 @@ pub(super) fn digest(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn profile(config: &SpeechConfig) -> String {
-    let (endpoint, key, model) = config.text_provider();
-    digest(&format!(
-        "{endpoint}\0{key}\0{model}\0{}",
-        trim(&config.string("llm_reasoning_effort"))
-    ))
-}
-
 pub(super) fn trim(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }

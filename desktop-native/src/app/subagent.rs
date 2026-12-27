@@ -69,7 +69,7 @@ fn prepare(events: &[ChatEvent], finished: bool, started: Option<f64>) -> Vec<Ro
     let prompt = events.iter().position(|e| e.kind == "user_msg");
     // ponytail: sem o cartão de tarefas (`task_list`); as chamadas de tarefa aparecem como chamadas comuns.
     let a = appearance::get();
-    let view = conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, false, true);
+    let view = conversation::View::for_look(a.tool_look, false);
     let items = conversation::build(events, view, &HashSet::new());
     let last = events.iter().rposition(|e| e.kind == "assistant_msg" || e.kind == "user_msg");
     let tool = |t: &Tool| tool_row(events, t.call, t.result, finished, last);
@@ -107,8 +107,7 @@ fn prepare(events: &[ChatEvent], finished: bool, started: Option<f64>) -> Vec<Ro
                 else if counted.iter().any(|r| r.tone == Tone::Accent) { (tr("tool_running"), Tone::Accent) } else { (String::new(), Tone::Muted) };
             Row::Group { id: id.clone(), label, summary, status, tone, tools: rows }
         }
-        // Com a cápsula sempre ligada o pensamento entra no grupo: o bloco avulso não acontece aqui.
-        Item::Thinking { .. } | Item::Tasks { .. } => return None,
+        Item::Tasks { .. } => return None,
     })).collect()
 }
 

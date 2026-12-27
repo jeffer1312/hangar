@@ -83,7 +83,7 @@ vi.mock('expo-file-system', () => ({
 }));
 
 const { transcribePiece, patchConfig, vibrate } = vi.hoisted(() => ({ transcribePiece: vi.fn(), patchConfig: vi.fn(), vibrate: vi.fn(async () => {}) }));
-vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), transcribePiece, patchConfig }));
+vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), transcribePiece, patchConfigForServer: (_server: unknown, fields: unknown) => patchConfig(fields) }));
 vi.mock('expo-haptics', () => ({ notificationAsync: vibrate, NotificationFeedbackType: { Warning: 'warning' } }));
 
 vi.mock('expo-audio', () => ({
@@ -127,10 +127,14 @@ vi.mock('react-native', async () => {
 
 import { requestNotificationPermissionsAsync } from 'expo-audio';
 import { useDitado, type RecordingStop } from './useDitado';
-import { dictationStyleStore, useDitadoEstiloStore } from './ditadoEstiloStore';
+import { dictationStyleStore } from './ditadoEstiloStore';
 import { setLiveVoiceAudioActive, useVoiceAudioState } from '../voice/audioSession';
 import type { MotivoFim, Server } from '@hangar/core';
 import type { PiecesHandle } from './livePieces';
+
+// A máquina da conversa quando o teste não diz outra.
+const defaultServer: Server = { id: 'srv-default', label: 'Padrão', baseUrl: 'https://default.test', token: 't' };
+const defaultStyleStore = dictationStyleStore(defaultServer);
 
 function mountHook(opts: { onFim: (f: File, m: MotivoFim, uri: string, stop?: RecordingStop, pieces?: PiecesHandle | null) => void;
   onErroParada?: (e: Error) => void; onStart?: (audio: { uri: string; name: string; mime: string }) => void; onLeftover?: (audio: { uri: string; name: string; mime: string }) => void;
@@ -139,7 +143,7 @@ function mountHook(opts: { onFim: (f: File, m: MotivoFim, uri: string, stop?: Re
   let hook: ReturnType<typeof useDitado> | null = null;
   function Comp(p: typeof opts) {
     renders++;
-    hook = useDitado(p);
+    hook = useDitado({ server: defaultServer, ...p });
     return null;
   }
   const container = document.createElement('div');
@@ -173,7 +177,7 @@ beforeEach(() => {
   recordDiagnostic.mockClear();
   configureDiag({ registrar: recordDiagnostic, novoReq: () => '' });
   // Sem servidor no teste: a releitura real do teto falharia e registraria diagnóstico.
-  useDitadoEstiloStore.setState({ refreshCeiling: async () => {} });
+  defaultStyleStore.setState({ refreshCeiling: async () => {} });
   document.body.innerHTML = '';
   environment.os = 'android';
   environment.version = 35;
@@ -710,8 +714,8 @@ describe('useDitado — interrupção e origem da gravação', () => {
 describe('useDitado — medidor e segundo plano', () => {
   it('o limite é o da configuração relida antes de abrir a captação; o gravador nativo leva o máximo', async () => {
     const refresh = Promise.withResolvers<void>();
-    const old = useDitadoEstiloStore.getState();
-    useDitadoEstiloStore.setState({ ceilingMs: 60_000, refreshCeiling: () => refresh.promise });
+    const old = defaultStyleStore.getState();
+    defaultStyleStore.setState({ ceilingMs: 60_000, refreshCeiling: () => refresh.promise });
     const onFim = vi.fn();
     const h = mountHook({ onFim });
     try {
@@ -720,7 +724,7 @@ describe('useDitado — medidor e segundo plano', () => {
       await act(async () => { starting = h.getHook().iniciar(); });
       expect(fakeRec.record).not.toHaveBeenCalled();
       await act(async () => {
-        useDitadoEstiloStore.setState({ ceilingMs: 15_000 });
+        defaultStyleStore.setState({ ceilingMs: 15_000 });
         refresh.resolve();
         await starting;
       });
@@ -729,7 +733,7 @@ describe('useDitado — medidor e segundo plano', () => {
     } finally {
       refresh.resolve();
       await h.unmount();
-      useDitadoEstiloStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
+      defaultStyleStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
     }
   });
 
@@ -784,8 +788,8 @@ describe('useDitado — medidor e segundo plano', () => {
   });
 
   it('servidor lento não segura o início: grava com o teto anterior e registra', async () => {
-    const old = useDitadoEstiloStore.getState();
-    useDitadoEstiloStore.setState({ ceilingMs: 60_000, refreshCeiling: () => new Promise<void>(() => {}) });
+    const old = defaultStyleStore.getState();
+    defaultStyleStore.setState({ ceilingMs: 60_000, refreshCeiling: () => new Promise<void>(() => {}) });
     const onFim = vi.fn();
     const h = mountHook({ onFim });
     try {
@@ -802,15 +806,15 @@ describe('useDitado — medidor e segundo plano', () => {
       await act(async () => { await h.getHook().parar('botao'); });
     } finally {
       await h.unmount();
-      useDitadoEstiloStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
+      defaultStyleStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
     }
   });
 
   it('sem timers JS em segundo plano, o gravador nativo encerra nos 30 minutos', async () => {
     const onFim = vi.fn();
     const h = mountHook({ onFim });
-    const old = useDitadoEstiloStore.getState();
-    useDitadoEstiloStore.setState({ ceilingMs: 180_000, refreshCeiling: async () => {} });
+    const old = defaultStyleStore.getState();
+    defaultStyleStore.setState({ ceilingMs: 180_000, refreshCeiling: async () => {} });
     try {
       await h.mount({ onFim });
       await act(async () => { await h.getHook().iniciar(); });
@@ -824,7 +828,7 @@ describe('useDitado — medidor e segundo plano', () => {
       expect(onFim.mock.calls[0]?.[1]).toBe('teto');
       await h.unmount();
     } finally {
-      useDitadoEstiloStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
+      defaultStyleStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
     }
   });
 
@@ -862,8 +866,8 @@ describe('useDitado — medidor e segundo plano', () => {
   it('fim nativo bem antes do teto é interrupção e não teto', async () => {
     const onFim = vi.fn();
     const h = mountHook({ onFim });
-    const old = useDitadoEstiloStore.getState();
-    useDitadoEstiloStore.setState({ ceilingMs: 180_000, refreshCeiling: async () => {} });
+    const old = defaultStyleStore.getState();
+    defaultStyleStore.setState({ ceilingMs: 180_000, refreshCeiling: async () => {} });
     try {
       await h.mount({ onFim });
       await act(async () => { await h.getHook().iniciar(); });
@@ -874,7 +878,7 @@ describe('useDitado — medidor e segundo plano', () => {
       expect(onFim.mock.calls[0]?.[1]).toBe('escondeu');
       await h.unmount();
     } finally {
-      useDitadoEstiloStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
+      defaultStyleStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
     }
   });
 
@@ -978,8 +982,8 @@ describe('useDitado — VAD e teto', () => {
 
   it('sem metering não usa VAD e encerra pelo teto lido da configuração', async () => {
     // A releitura da config no começo da gravação traria outro teto; aqui o teto é o da store.
-    const refreshCeiling = useDitadoEstiloStore.getState().refreshCeiling;
-    useDitadoEstiloStore.setState({ ceilingMs: 180_000, refreshCeiling: async () => {} });
+    const refreshCeiling = defaultStyleStore.getState().refreshCeiling;
+    defaultStyleStore.setState({ ceilingMs: 180_000, refreshCeiling: async () => {} });
     fakeRec.getStatus.mockReturnValue({});
     const onFim = vi.fn();
     const h = mountHook({ onFim });
@@ -994,8 +998,8 @@ describe('useDitado — VAD e teto', () => {
     expect(onFim.mock.calls[0]?.[1]).toBe('teto');
     expect(fakeRec.stop).toHaveBeenCalledTimes(1);
     await h.unmount();
-    useDitadoEstiloStore.setState({ refreshCeiling });
-    useDitadoEstiloStore.getState()._zerarParaTeste();
+    defaultStyleStore.setState({ refreshCeiling });
+    defaultStyleStore.getState()._zerarParaTeste();
   });
 });
 
@@ -1011,12 +1015,12 @@ describe('useDitado — limite escolhido durante a gravação', () => {
     return { h, onFim, change, advance };
   }
   beforeEach(() => {
-    useDitadoEstiloStore.getState()._zerarParaTeste();
+    defaultStyleStore.getState()._zerarParaTeste();
     patchConfig.mockReset().mockResolvedValue({ campos: {} });
     toastErro.mockClear();
     vibrate.mockClear();
   });
-  afterEach(() => useDitadoEstiloStore.getState()._zerarParaTeste());
+  afterEach(() => defaultStyleStore.getState()._zerarParaTeste());
 
   it('vale já para a gravação em curso, fica salvo e a encerra no tempo novo', async () => {
     const { h, onFim, change, advance } = await recording();
