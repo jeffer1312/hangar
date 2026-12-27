@@ -152,6 +152,14 @@ it('dock reserva 96 pontos da área útil para a conversa, mesmo com fila e anex
   expect(style.maxHeight).toBe(268);
 });
 
+it('com pouco espaço, a doca cresce sobre a conversa e ainda deixa 44 pontos dela', () => {
+  mount('texto');
+  act(() => root.render(createElement(ComposerViewport, null, createElement(ComposerDock, null, 'fila-anexos'))));
+  act(() => native.viewport!.onLayout!({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 255 } } } as never));
+  const style = Object.assign({}, ...([native.dock!.style] as unknown[]).flat(Infinity).filter(Boolean));
+  expect(style.maxHeight).toBe(211);
+});
+
 it.each([0, 24])('dock e campo preservam altura visível durante medida transitória de %s', (height) => {
   mount('texto');
   act(() => root.render(createElement(ComposerViewport, null, createElement(ComposerDock, null,

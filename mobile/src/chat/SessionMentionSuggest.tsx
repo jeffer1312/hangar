@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import Animated, { Easing, FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -13,6 +13,7 @@ import { haptic } from '../ui/haptics';
 import { usePressScale } from '../ui/pressScale';
 import { ContextRing } from './ContextRing';
 import { InlineText } from './InlineText';
+import { SuggestCard } from './SuggestCard';
 import { superficie } from '../theme/superficie';
 import type { ServerModels } from '../stores/agentModels';
 import { useServers } from '../stores/servers';
@@ -176,7 +177,7 @@ function ModelRow({ choice, onPick }: { choice: ModelMention; onPick?: (choice: 
 }
 
 /**
- * Popup `@` acima do campo (dentro do fluxo, nunca atrás do teclado).
+ * Lista do `@`, no `popup` da caixa.
  * No Assistente (`files` ausente), mostra só Sessões vivas; nas sessões normais, Modelos (a partir de duas letras),
  * Sessões vivas e Arquivos do projeto.
  */
@@ -204,23 +205,13 @@ export function SessionMentionSuggest({
   onPickModel?: (choice: ModelMention) => void;
 }) {
   const { theme } = useUnistyles();
-  const reduced = useReducedMotion();
   if (query === null) return null;
   const trimmed = query.trim();
   // Quem procura uma sessão ou um arquivo que já apareceu não precisa saber que um agente não respondeu.
   const alone = !sessions.length && !files?.paths.length;
   const note = trimmed.length >= MODEL_QUERY_MIN && (modelGroups.length || alone) ? modelsNote(models) : null;
-  const entering = reduced ? undefined : FadeInDown.duration(160).easing(EASE_OUT);
-  const exiting = reduced ? undefined : FadeOutDown.duration(110).easing(EASE_OUT);
   return (
-    <Animated.View entering={entering} exiting={exiting}>
-      <ScrollView
-        style={[styles.list, { borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme, 0.94) }]}
-        contentContainerStyle={styles.listContent}
-        keyboardShouldPersistTaps="always"
-        nestedScrollEnabled
-        accessibilityLabel={m.mention_sessions_heading()}
-      >
+    <SuggestCard label={m.mention_sessions_heading()}>
         {!trimmed && models?.data ? <Text style={[styles.note, { color: theme.tokens.text.muted }]}>{m.mention_models_hint()}</Text> : null}
         {modelGroups.map((group) => (
           <View key={group.name}>
@@ -329,8 +320,7 @@ export function SessionMentionSuggest({
             </Text>
           </View>
         ) : null}
-      </ScrollView>
-    </Animated.View>
+    </SuggestCard>
   );
 }
 
@@ -585,16 +575,6 @@ export function MentionInlineBody({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  list: {
-    maxHeight: 240,
-    borderWidth: 1,
-    borderRadius: theme.base.radius.lg,
-    marginBottom: theme.base.space[1.5],
-  },
-  listContent: {
-    padding: theme.base.space[1],
-    gap: theme.base.space[0.5],
-  },
   heading: {
     fontSize: theme.base.text.xs,
     fontWeight: theme.base.weight.semibold,

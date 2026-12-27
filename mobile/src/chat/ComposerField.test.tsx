@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { ComposerActions, ComposerBox, modeMenuHandlers } from './ComposerField';
+import { ComposerActions, ComposerBox, ComposerViewport, modeMenuHandlers, popupBottom } from './ComposerField';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -147,4 +147,34 @@ it('o campo fica fora das rolagens da caixa: espremida, ela recorta o que está 
   expect(above.contains(field)).toBe(false);
   expect(below.contains(field)).toBe(false);
   act(() => root.unmount());
+});
+
+it('as sugestões saem da caixa e ficam na camada da área; ao fechar, a camada some', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const show = (popup: ReactNode) => act(() => root.render(createElement(ComposerViewport, { children: createElement('main', null,
+    createElement(ComposerBox, { focused: false, popup }, createElement('span', null, 'above-fixture'))) })));
+  show(createElement('span', null, 'list-fixture'));
+  expect(container.querySelector('[data-testid="composer-popup"]')!.textContent).toBe('list-fixture');
+  expect(container.querySelector('main')!.textContent).toBe('above-fixture');
+  show(null);
+  expect(container.querySelector('[data-testid="composer-popup"]')).toBeNull();
+  act(() => root.unmount());
+});
+
+it('fora da área do compositor, as sugestões entram no fluxo', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(createElement(ComposerBox, { focused: false, popup: createElement('span', null, 'list-fixture') })));
+  expect(container.textContent).toContain('list-fixture');
+  act(() => root.unmount());
+});
+
+it('sem espaço acima da caixa, a lista cobre os anexos e nunca passa do trecho deles', () => {
+  expect(popupBottom({ bottom: 180, overlap: 65 }, 700)).toBe(180);
+  const squeezed = popupBottom({ bottom: 180, overlap: 65 }, 340);
+  expect(squeezed).toBeLessThan(180);
+  expect(squeezed).toBeGreaterThanOrEqual(115);
+  expect(popupBottom({ bottom: 180, overlap: 65 }, 255)).toBe(115);
+  expect(popupBottom({ bottom: 180, overlap: 0 }, 255)).toBe(180);
 });

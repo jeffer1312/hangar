@@ -2383,7 +2383,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}>
+    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
+      popup={<>
+        <SessionMentionSuggest {...mentions.list} />
+        <SlashSuggest matches={suggestions} onPick={pickSlash}
+          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
+      </>}>
         <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)} origin={origin}
@@ -2473,11 +2478,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
             ))}
           </ScrollView>
         ) : null}
-
-
-        <SessionMentionSuggest {...mentions.list} />
-        <SlashSuggest matches={suggestions} onPick={pickSlash}
-          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
     </ComposerBox>
     </>
   );

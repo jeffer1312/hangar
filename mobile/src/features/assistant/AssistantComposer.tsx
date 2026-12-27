@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { Text } from 'react-native';
 import { useIsFocused } from 'expo-router';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   ASSISTANT_MAX_MENTIONS, MAX_ATTACHMENTS, insertSessionMention, mentionQueryAt, reconcileSessionMentions,
   removeSessionMention, type AssistantSessionMention, type RankedSessionMention, type Server,
@@ -29,6 +29,7 @@ export function AssistantComposer({ server, sending, onSend }: {
   server: Server; sending: boolean;
   onSend: (text: string, attachments: readonly PickedAttachment[], mentions: readonly AssistantSessionMention[]) => Promise<boolean>;
 }) {
+  const { theme } = useUnistyles();
   const draft = useAssistantDraft(server.id);
   const text = draft.text;
   const mentions = draft.mentions;
@@ -106,6 +107,9 @@ export function AssistantComposer({ server, sending, onSend }: {
   return <>
     <ComposerDock style={styles.dock}>
       <ComposerBox focused={focused} recording={dictation.gravando} lastMinute={dictation.limit?.lastMinute}
+        underBox={theme.base.space[2]}
+        popup={<SessionMentionSuggest query={mentionMatch?.query ?? null} sessions={mentionSessions}
+          loading={mentionsLoading} offlineMachines={offlineMachines} onPickSession={pickMention} />}
         field={<ComposerInput value={text} onChangeText={(v) => { setText(v); setCursor(v.length); }}
           onSelectionChange={(e) => {
             const sel = e.nativeEvent.selection;
@@ -131,8 +135,6 @@ export function AssistantComposer({ server, sending, onSend }: {
             recording: dictation.gravando, styleLabel, onStyle: () => setStyleOpen(true) }}
           settings={null}
           send={{ label: m.assistant_send(), disabled: !canSend, busy: sending || copying > 0, showBusy: true, onPress: () => void submit() }} />}>
-        <SessionMentionSuggest query={mentionMatch?.query ?? null} sessions={mentionSessions}
-          loading={mentionsLoading} offlineMachines={offlineMachines} onPickSession={pickMention} />
         <SessionMentionTray mentions={mentions} disabled={sending} onRemove={removeMention} />
         <AttachmentStrip attachments={attachments} onRemove={remove} disabled={sending} />
       </ComposerBox>

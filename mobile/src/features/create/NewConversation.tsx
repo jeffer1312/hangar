@@ -519,7 +519,11 @@ export function NewConversation({
       {optionNotice}
       <View ref={folderAnchor} collapsable={false} style={styles.optionPills}>{optionPills}</View>
       {/* Campo em cima, na largura toda; anexo, microfone, chip do provider e Enviar na linha de baixo. */}
-      <ComposerBox focused={focused} footer={(
+      <ComposerBox focused={focused} underBox={theme.base.space[2]} popup={<>
+        <SessionMentionSuggest {...mentions.list} />
+        <SlashSuggest matches={suggestions} onPick={pickSlash}
+          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
+      </>} footer={(
         <ComposerActions attach={{ onPress: () => setAttachMenuOpen(true), disabled: busy || dictation.gravando }}
           mic={{ onPress: () => void dictation.toggle(), disabled: dictation.transcribing || busy, busy: dictation.transcribing,
             recording: dictation.gravando, styleLabel: dictationStyle, onStyle: () => setStyleMenuOpen(true) }}
@@ -532,9 +536,6 @@ export function NewConversation({
           <ContextRefTray refs={refs} draftKey={NEW_CHAT_REFS} disabled={busy} onRemoveSessionToken={mentions.removeSessionToken} onRemoveModel={mentions.removeModel} />
         ) : null}
         <AttachmentStrip attachments={attachments} onRemove={removeAttachment} disabled={busy} />
-        <SessionMentionSuggest {...mentions.list} />
-        <SlashSuggest matches={suggestions} onPick={pickSlash}
-          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
         {/* Até cinco linhas e rola; com o teclado aberto, só o que cabe acima dele. */}
         <View onLayout={(event) => setFieldHeight(event.nativeEvent.layout.height)}>
         <ComposerInput ref={input} value={text} onChangeText={setText} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}

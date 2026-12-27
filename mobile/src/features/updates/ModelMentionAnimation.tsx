@@ -77,16 +77,16 @@ export function ModelMentionAnimation({ width }: { width: number }) {
             <SubagentGroup items={[child]} elapsed={elapsed} onOpen={noop} />
           </Animated.View>
         ) : null}
-        <ComposerBox focused={!!field}>
+        <View><ComposerBox focused={!!field}
+          popup={<SessionMentionSuggest query={query} sessions={[]} modelGroups={[{ name: NAME, rows }]} onPickSession={noop} />}>
           {chip ? (
             <Animated.View entering={still ? undefined : FadeIn.duration(180)}>
               <ContextRefTray refs={[{ ...ref, draftId: 'sample' }]} draftKey="" />
             </Animated.View>
           ) : null}
-          <SessionMentionSuggest query={query} sessions={[]} modelGroups={[{ name: NAME, rows }]} onPickSession={noop} />
           {/* Texto no lugar do campo: a miniatura não abre o teclado. */}
           <Text style={[styles.field, !field && styles.placeholder]}>{field || m.composer_mensagem_para({ nome: 'Claude' })}</Text>
-        </ComposerBox>
+        </ComposerBox></View>
       </View>
     </WorkingMarkPaused.Provider>
   );
