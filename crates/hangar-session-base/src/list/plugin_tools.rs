@@ -74,7 +74,7 @@ struct Scan { offset: u64, identity: Identity, tail: Vec<u8>, servers: Vec<Strin
 
 /// O `Scan` no disco; do trecho final vai só o SHA-256, para não copiar texto da conversa.
 #[derive(Deserialize, Serialize)]
-struct Saved { version: u32, path: PathBuf, file: String, offset: u64, proof: String, servers: Vec<String> }
+struct Saved { version: u32, file: String, offset: u64, proof: String, servers: Vec<String> }
 
 fn record(folder: &Path, path: &Path) -> PathBuf {
     folder.join(format!("{}.json", hangar_transcript::location::session_key(&path.to_string_lossy())))
@@ -99,7 +99,7 @@ impl Scan {
             }
         };
         let saved: Saved = serde_json::from_slice(&raw).ok()?;
-        if saved.version != VERSION || saved.path != path || saved.file != durable(identity) || saved.offset > len { return None; }
+        if saved.version != VERSION || saved.file != durable(identity) || saved.offset > len { return None; }
         let tail = bytes_before(file, saved.offset, saved.offset.min(TAIL as u64) as usize)?;
         (sha256_hex(&tail) == saved.proof).then(|| Self { offset: saved.offset, identity: *identity, tail, servers: saved.servers, saved: saved.offset })
     }
@@ -107,7 +107,7 @@ impl Scan {
     fn save(&mut self, folder: &Path, path: &Path) {
         // Gravação que falhou espera o próximo passo: insistir seria uma tentativa por tique da lista.
         self.saved = self.offset;
-        let saved = Saved { version: VERSION, path: path.to_path_buf(), file: durable(&self.identity), offset: self.offset,
+        let saved = Saved { version: VERSION, file: durable(&self.identity), offset: self.offset,
             proof: sha256_hex(&self.tail), servers: self.servers.clone() };
         let written = serde_json::to_vec(&saved).map_err(std::io::Error::from)
             .and_then(|raw| std::fs::create_dir_all(folder).and_then(|()| atomic_write(&record(folder, path), &raw)));
@@ -194,11 +194,12 @@ fn scan_transcript(scans: &Scans, folder: &Path, path: &Path) -> (Vec<String>, u
     let Ok(mut file) = File::open(path) else { return Default::default() };
     let Ok(metadata) = file.metadata() else { return Default::default() };
     let (len, id) = (metadata.len(), identity(&metadata));
-    let cached = scans.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
-        .filter(|s| s.continues(&mut file, len, &id));
+    let last = scans.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned();
+    // O registro no disco é mais velho que a memória: arquivo que ela já recusou não volta por ele.
+    let restored = if last.is_none() { Scan::restore(folder, path, &mut file, len, &id) } else { None };
+    let cached = last.filter(|s| s.continues(&mut file, len, &id));
     let known = cached.is_some();
-    let mut scan = cached.or_else(|| Scan::restore(folder, path, &mut file, len, &id))
-        .unwrap_or_else(|| Scan { identity: id, ..Scan::default() });
+    let mut scan = cached.or(restored).unwrap_or_else(|| Scan { identity: id, ..Scan::default() });
     let mut read = 0;
     if !known || scan.offset < len {
         // Fora do cadeado: a primeira leitura de um transcript grande não segura as outras linhas. Leitura que
@@ -302,19 +303,18 @@ mod tests {
     fn a_file_replaced_by_one_of_equal_or_greater_size_is_read_from_scratch() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
-        let kit = |name: &str| delta(&[(name, &format!("Tools registered by the {name} plugin through $.tool.register."))], &[]);
-        std::fs::write(&path, format!("{}\n", kit("aaa"))).unwrap();
+        std::fs::write(&path, format!("{}\n", plugin("aaa"))).unwrap();
         assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["aaa".to_owned()]);
         // Outro arquivo, por rename, do mesmo tamanho: sem o delta que removia "aaa", ele não pode sobrar.
         let other = dir.path().join("novo.jsonl");
-        std::fs::write(&other, format!("{}\n", kit("bbb"))).unwrap();
+        std::fs::write(&other, format!("{}\n", plugin("bbb"))).unwrap();
         std::fs::rename(&other, &path).unwrap();
         assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["bbb".to_owned()]);
         // Reescrito no lugar (mesmo inode), maior: também relido do começo.
-        std::fs::write(&path, format!("{}\n{}\n", kit("ccc"), kit("ddd"))).unwrap();
+        std::fs::write(&path, format!("{}\n{}\n", plugin("ccc"), plugin("ddd"))).unwrap();
         assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["ccc".to_owned(), "ddd".to_owned()]);
         // Reescrito no lugar com o mesmo tamanho exato.
-        std::fs::write(&path, format!("{}\n{}\n", kit("eee"), kit("fff"))).unwrap();
+        std::fs::write(&path, format!("{}\n{}\n", plugin("eee"), plugin("fff"))).unwrap();
         assert_eq!(plugin_tool_servers(dir.path(), &path), vec!["eee".to_owned(), "fff".to_owned()]);
     }
 
@@ -343,6 +343,26 @@ mod tests {
         assert_eq!(after_restart(&folder, &path), (vec!["aaa".to_owned()], 0));
         let gained = append(&path, &plugin("bbb"));
         assert_eq!(after_restart(&folder, &path), (vec!["aaa".to_owned(), "bbb".to_owned()], gained));
+        // A troca de conta move a conversa de pasta sem mexer nela.
+        let moved = dir.path().join("conta").join("s.jsonl");
+        std::fs::create_dir(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&path, &moved).unwrap();
+        assert_eq!(after_restart(&folder, &moved), (vec!["aaa".to_owned(), "bbb".to_owned()], gained));
+    }
+
+    #[test]
+    fn a_file_the_memory_refused_does_not_come_back_from_the_older_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, folder) = (dir.path().join("s.jsonl"), dir.path().join(FOLDER));
+        let scans = Scans::default();
+        std::fs::write(&path, format!("{}\n{}\n", plugin("aaa"), padding())).unwrap();
+        scan_transcript(&scans, &folder, &path);
+        append(&path, &plugin("ccc"));
+        scan_transcript(&scans, &folder, &path);
+        // Reescrito no lugar: até a posição gravada só o começo muda, e o registro sozinho o aceitaria.
+        std::fs::write(&path, format!("{}\n{}\n{}\n", plugin("bbb"), padding(), plugin("ddd"))).unwrap();
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(scan_transcript(&scans, &folder, &path), (vec!["bbb".to_owned(), "ddd".to_owned()], len));
     }
 
     #[test]
