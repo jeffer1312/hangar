@@ -104,11 +104,11 @@ export function addModelContextRef(key: string, ref: ModelRef & FromServer) {
   });
 }
 
-/** As menções da primeira mensagem na bandeja de quem está com o texto dela; o modelo já trocado lá fica. */
+/** As menções da primeira mensagem na bandeja de quem está com o texto dela. */
 export function holdMentionRefs(key: string, refs: readonly (ContextRef & FromServer)[]) {
   for (const ref of refs) {
     if (ref.kind === 'session') addSessionContextRef(key, ref);
-    else if (ref.kind === 'model' && !contextRefsSnapshot(key).some((r) => r.kind === 'model' && r.token === ref.token)) addModelContextRef(key, ref);
+    else if (ref.kind === 'model') addModelContextRef(key, ref);
   }
 }
 

@@ -6,7 +6,7 @@ import {
 import type {
   ChatEvent, CreateSessionBody, FirstConversationAttempt, FirstConversationEvent, Server, SessionInfo,
 } from '@hangar/core';
-import { contextRefsKey, holdMentionRefs, reconcileSessionContextRefs, refsSeenFrom, type DraftContextRef } from './contextRefs';
+import { contextRefsKey, contextRefsSnapshot, holdMentionRefs, reconcileSessionContextRefs, refsSeenFrom, type DraftContextRef } from './contextRefs';
 import { prefs } from './prefs';
 import { useServers } from './servers';
 import {
@@ -192,7 +192,11 @@ function settleMentions(attempt: FirstConversationAttempt, before: FirstConversa
     let text = '';
     try { text = readDraft(attempt.serverId, attempt.sessionName)?.text ?? ''; } catch { /* sem rascunho legível, nada a citar */ }
     reconcileSessionContextRefs(key, text);
-  } else if (attempt.phase !== 'sending') holdMentionRefs(key, attemptRefs(attempt));
+  } else if (attempt.phase !== 'sending') {
+    // Numa recusa depois da primeira, a conta que a pessoa trocou na bandeja vale mais que a da tentativa.
+    const kept = before?.id === attempt.id && before.sessionName ? contextRefsSnapshot(key) : [];
+    holdMentionRefs(key, attemptRefs(attempt).filter((ref) => ref.kind !== 'model' || !kept.some((r) => r.kind === 'model' && r.token === ref.token)));
+  }
 }
 
 // Grava antes de publicar na memória: o que a tela mostra sempre existe no disco.
