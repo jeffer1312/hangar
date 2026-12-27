@@ -913,7 +913,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Citações: a leitura vai do fim para o começo, para quando a pasta de quem citou já tem o arquivo e tira citação e menções
   da mesma passada. Resumo da memória: o lote pela metade fica só em memória, com o texto; no disco
   (`memory/positions/<chave>`) vai só a posição do último evento já resumido, para nada lido e não resumido se perder num
-  reinício. A leitura do resumo para quando o lote enche. A prévia do plano do Claude lê do fim até o último pedido do
+  reinício. Servidores de plugin da lista: `plugin-scans/<session_key>.json` guarda posição, prova e servidores a cada 1 MiB
+  novo, para o reinício não reler as conversas abertas; mudou o que conta como servidor de plugin, sobe a `VERSION` dele. A
+  leitura do resumo para quando o lote enche. A prévia do plano do Claude lê do fim até o último pedido do
   usuário. Teste de leitor novo conta os bytes lidos quando a conversa só
   cresceu. [Medição](#leitura-de-disco-do-servidor-27122026).
 - **Varredura de pastas em segundo plano é uma só para quem pede ao mesmo tempo, e a resposta vale minutos.** Leitura cara
@@ -12053,6 +12055,12 @@ quase parada (amostras de pilha, 420 s e 480 s):
 - **Prévia do plano.** Lia a conversa inteira no fim de cada turno. O pedido do usuário zera a procura, então basta o último turno;
   antes dele só se procura o slug, quando a proposta não traz o seu.
 
+**Início do servidor.** Para saber quais servidores MCP são de plugin, a lista lia inteira a conversa de cada sessão Claude aberta,
+e a posição só existia em memória. Em quatro reinícios do mesmo dia, uma thread leu de 3,15 a 3,7 GB; no das 19:01 (0.1.0.17507),
+nos primeiros 9 s, cerca de 73% do que o processo leu em 90 s. A posição agora vai para o disco. O número do volume fica fora
+da identidade gravada: no btrfs ele pode mudar a cada montagem. O registro da conversa que não está mais na lista sai pela poda
+dos sidecars, 7 dias depois da última gravação.
+
 **Limites.** Escapa a edição no meio do arquivo que preserve o fim conferido e venha junto de linhas novas: vale o índice antigo até o
-servidor reiniciar. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão
+servidor reiniciar, e nos servidores de plugin também depois dele. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão
 nunca foi resumida. O ganho em MB/s não foi medido: falta repetir a medição com a versão instalada.
