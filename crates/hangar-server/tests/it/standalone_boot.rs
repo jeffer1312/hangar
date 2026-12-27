@@ -75,6 +75,13 @@ fn wait_exit(server: &mut Server, limit: Duration) -> std::process::ExitStatus {
     }
 }
 
+#[cfg(unix)]
+#[track_caller]
+fn assert_clean_exit(server: &mut Server) {
+    let status = wait_exit(server, Duration::from_secs(120));
+    assert!(status.success(), "o servidor saiu com {status}");
+}
+
 /// Pela regra do servidor, com o ambiente que o `command` monta: no Windows os logs ficam em
 /// `AppData\Local`, não em `.hangar`.
 fn diary(home: &Path) -> Vec<Value> {
@@ -146,7 +153,7 @@ fn b25_b26_sigterm_stops_in_order_and_the_next_boot_counts_nothing() {
     let mut server = start(home.path(), port);
     wait_running(home.path());
     terminate(&server);
-    assert!(wait_exit(&mut server, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut server);
     assert_eq!(life(home.path())["running"], false);
     let lines = diary(home.path());
     assert_eq!(events(&lines, "backend.inicio").len(), 1);
@@ -156,8 +163,23 @@ fn b25_b26_sigterm_stops_in_order_and_the_next_boot_counts_nothing() {
     assert!(events(&diary(home.path()), "hangar_server.caiu").is_empty(), "parada limpa não é queda");
     wait_running(home.path());
     terminate(&again);
-    assert!(wait_exit(&mut again, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut again);
     assert_eq!(life(home.path())["unclean_exits"], 0);
+}
+
+/// Encerramento da libc com threads vivas aborta o processo no meio de uma conexão TLS.
+#[cfg(unix)]
+#[test]
+fn leaving_does_not_run_the_exit_handlers() {
+    const CHILD: &str = "HANGAR_TEST_LEAVE_CHILD";
+    extern "C" fn handler() { unsafe { libc::_exit(3) } }
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(unsafe { libc::atexit(handler) }, 0);
+        hangar_server::leave(7);
+    }
+    let name = std::thread::current().name().unwrap().to_owned();
+    let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", &name, "--test-threads=1"]).env(CHILD, "1").output().unwrap();
+    assert_eq!(out.status.code(), Some(7), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
 #[test]
@@ -261,7 +283,7 @@ fn p2_ready_watchdog_and_stopping_reach_the_systemd_socket() {
         let read = socket.recv(&mut buffer).unwrap();
         if &buffer[..read] == b"STOPPING=1" { break; }
     }
-    assert!(wait_exit(&mut server, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut server);
 }
 
 /// Pedido com `Connection: close` lido até o fim: quem fecha primeiro é o servidor, e a conexão fica
@@ -299,7 +321,7 @@ fn b08_the_next_life_binds_both_public_ports_over_time_wait() {
     }
     assert!(answered_and_closed_by_the_server(port));
     terminate(&server);
-    assert!(wait_exit(&mut server, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut server);
     drop(server);
     let _again = boot();
     let deadline = Instant::now() + Duration::from_secs(10);
