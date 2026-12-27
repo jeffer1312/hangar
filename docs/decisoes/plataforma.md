@@ -652,7 +652,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   em `~/.hangar/guest-accounts.json` (crate `hangar-guest-accounts`, rotas `/api/guest-accounts` do
   dono), fora da configuração compartilhada; o login delas não depende da Sincronização e faz uma
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
-  conta toda. `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
+  conta toda, e quem acabou de provar o e-mail (código ou Google) entra sem liberação, salvo com "exigir aprovação". Todo
+  app adiciona sozinho os computadores da conta; só o toque em "Tirar deste app" impede a volta
+  ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
   ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
@@ -9508,6 +9510,27 @@ saiu depois: [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-101220
 Não testado: renovação, a CA de produção e um nome que dependa só do curinga novo
 `*.hangar.dev.br`. Cargas e logs completos em
 `.superpowers/sdd/2026-11-06-hangar-connect-rust/prova-tunel.md` da árvore principal.
+
+## Entrar com o e-mail ou o Google libera o aparelho (27/12/2026)
+
+Quem tem três computadores liberava cada um e depois adicionava cada um em cada app. Uma pessoa tentou três vezes e ficou com
+um computador que via os outros sem ser visto. O dono escolheu entrar com Google ou código no e-mail e ver tudo aparecer.
+
+- **Quem prova o e-mail é o dono da conta.** A sessão aberta pelo código ou pelo Google nasce provada, e o que se registra nos 15
+  minutos seguintes entra liberado. A senha continua pedindo a liberação, porque vaza sozinha. "Exigir aprovação de novos
+  aparelhos", desligado por padrão, volta à liberação para todos.
+- **E-mail trocado só com a senha não prova nada** (`accounts.proven_email` no serviço): senão bastaria a senha para pôr outro
+  e-mail e entrar por ele. Vale quando um aparelho liberado confirma a troca ou libera quem entrou por ela.
+- **O retorno do Google volta só ao aparelho do navegador**, em `http://127.0.0.1:<porta>/connect-login` ou
+  `hangar://connect-login`, com desafio e código de uso único. Consultar o resultado por uma rota entregaria a conta de quem
+  abrisse um link mandado por outra pessoa. O segredo do Google fica só no serviço.
+- **O e-mail do Google só vale para Gmail e domínio hospedado no Google.** O de outro provedor foi conferido uma vez e pode ter
+  mudado de dono; esse entra pelo código.
+- **"Não fui eu" tira tudo o que entrou no mesmo login** (o app e o PC dele), o que esses liberaram desde então, e as sessões.
+- **O nome da conta nova é sorteado.** Ele entra no endereço dos computadores, que tem certificado público; o começo do e-mail
+  exporia a pessoa. A tela mostra o e-mail.
+- **Ligar um computador novo nunca toma o nome de outro** (`only_new`): registrar um nome já usado troca a chave de quem o tem.
+- **iPhone sem o botão do Google.** A loja exige a entrada da Apple junto; as duas entram no mesmo build.
 
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)
 

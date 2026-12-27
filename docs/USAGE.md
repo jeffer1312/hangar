@@ -256,8 +256,14 @@ ou em `backend/.env`):
 
 É o padrão do instalador para fora de casa e não instala nada a mais no celular. No computador,
 ligue em **Configurações › Máquinas e acesso › Connect** (o assistente de instalação já
-oferece isso); no celular, entre com a mesma conta e aprove o pedido no computador. Passo a passo
-no manual: [Conectar o celular](manual/conectar-celular.md).
+oferece isso); no celular, entre com a mesma conta. Com o Google ou com o código que chega no
+e-mail, os computadores aparecem e conectam sozinhos; com a senha, libere o celular uma vez em
+qualquer aparelho que já está na conta. No iPhone a entrada é pelo código ou pela senha.
+Passo a passo no manual: [Conectar o celular](manual/conectar-celular.md).
+
+Para pedir liberação também a quem entra pelo e-mail, ligue **Exigir aprovação de novos aparelhos**
+na tela Connect. Quem entra aparece num aviso nos outros aparelhos, com **Não fui eu**, que tira o
+acesso na hora.
 
 ### Opção C — Tailscale (de qualquer lugar, com HTTPS)
 
@@ -1636,8 +1642,8 @@ sem modelo soltando as Tasks e abrindo executor e revisor; o árbitro só acorda
 
 ## 6. Várias máquinas
 
-**A mesma lista em outro aparelho.** Entre com a conta do Hangar Connect: os computadores dela aparecem para adicionar
-([Conectar o celular](#3-conectar-o-celular)). Sem o Connect, cada aparelho guarda a própria lista.
+**A mesma lista em outro aparelho.** Entre com a conta do Hangar Connect: os computadores dela aparecem sozinhos, e o que está
+desligado entra quando ligar ([Conectar o celular](#3-conectar-o-celular)). **Tirar deste app** tira um deles só daquele aparelho. Sem o Connect, cada aparelho guarda a própria lista.
 
 A tela **Sincronização** saiu dos apps. No celular, conta criada nela continua entrando em **Outras formas de entrar ›
 Endereço e token › Entrar com usuário e senha**, com o endereço `https` da máquina. Para desligar esse acesso, rode na

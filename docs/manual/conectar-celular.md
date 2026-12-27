@@ -13,17 +13,16 @@ caminhos abaixo. Dá para usar mais de um no mesmo celular.
 
 Funciona no 4G e em qualquer Wi-Fi, sem VPN e sem mexer no roteador.
 
-1. No computador, abra **Configurações › Connect**.
-2. Entre com a sua conta do Hangar Connect, ou crie uma, e dê um nome a este computador. É com esse
-   nome que ele aparece no celular. Clique em **Entrar e ligar** (ou **Criar conta e ligar**).
-3. No celular, a tela de entrada já abre no Connect: digite a conta e a senha e toque em **Entrar**.
-   Não precisa de endereço.
-4. Da primeira vez, o celular espera ser liberado. Em qualquer aparelho ou computador que já está na
-   conta, abra **Aparelhos da conta**, confira se o código é o mesmo e toque em **Liberar**. Vale uma
-   vez, para todas as máquinas da conta.
-5. Marque as máquinas e toque em **Entrar**.
+1. No computador, abra o Hangar e toque em **Entrar com Google**, ou digite o seu e-mail e o código que chega nele.
+2. No celular, entre do mesmo jeito, com o mesmo e-mail. No iPhone, use o código.
+3. Os computadores da conta aparecem e conectam sozinhos. Repita o passo 1 em cada computador novo: ele aparece em todos os
+   aparelhos. O que está desligado mostra **Entra quando ligar**.
 
-O computador entra do mesmo jeito: na primeira tela do app, entre com a conta do Connect.
+Se preferir a senha, toque em **Outras formas de entrar**. Quem entra com ela pela primeira vez espera ser liberado: em qualquer
+aparelho que já está na conta, abra a tela **Connect**, confira se o código é o mesmo e toque em **Liberar**.
+
+Quando alguém entra na sua conta, os outros aparelhos avisam. Se não foi você, toque em **Não fui eu**. Para liberar cada um à
+mão, ligue **Exigir aprovação de novos aparelhos** na tela **Connect**.
 
 ## Convidados
 
