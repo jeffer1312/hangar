@@ -814,7 +814,7 @@ describe('primeiro input', () => {
     });
     const refs: DraftContextRef[] = [
       session('api', 'pc-a', 'server-a'), session('site', 'pc-b', 'server-b'),
-      { kind: 'model', draftId: 'd-m', serverId: 'server-b', provider: 'claude', model: 'opus', label: 'Opus', account: '/casa', accountLabel: 'Casa', token: 'Opus', comment: '' },
+      { kind: 'model', draftId: 'd-m', serverId: 'server-a', provider: 'claude', model: 'opus', label: 'Opus', account: '/casa', accountLabel: 'Casa', token: 'Opus', comment: '' },
     ];
     const tray = () => contextRefsSnapshot(contextRefsKey('server-a', attempt()!.sessionName!)).map((r) => ('token' in r ? r.token : r.kind));
     beforeEach(() => useContextRefs.setState({ drafts: {} }));
@@ -828,10 +828,30 @@ describe('primeiro input', () => {
       expect(sent.typed).toBe(text);
       expect(sent.refs).toMatchObject([
         { kind: 'session', target: 'api' }, { kind: 'session', target: 'pc-b::site' },
-        // A conta escolhida noutra máquina não existe aqui.
-        { kind: 'model', model: 'opus', account: '' },
+        { kind: 'model', model: 'opus', account: '/casa' },
       ]);
       expect(tray()).toEqual([]);
+      expect(readDraft('server-a', created.sessionName!)?.text).toBe('');
+    });
+
+    it('a menção já escrita na mensagem seguinte fica quando a primeira é entregue', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      calls.send.mockImplementationOnce(async () => {
+        const draft = readDraft('server-a', created.sessionName!)!;
+        writeDraft('server-a', created.sessionName!, { ...draft, text: 'e pergunta ao @api', revision: draft.revision + 1 });
+      });
+      await sendFirstInput('server-a', created.id);
+      expect(attempt()?.phase).toBe('sent');
+      expect(tray()).toEqual(['@api']);
+    });
+
+    it('reenvio depois de apagar o texto na conversa limpa o campo ao ser entregue', async () => {
+      await beginAttempt('server-a', { ...input, text, refs });
+      const created = attempt()!;
+      memory.delete([...memory.keys()].find((key) => key.startsWith('draft.v1:'))!);
+      await sendFirstInput('server-a', created.id);
+      expect(attempt()?.phase).toBe('sent');
       expect(readDraft('server-a', created.sessionName!)?.text).toBe('');
     });
 

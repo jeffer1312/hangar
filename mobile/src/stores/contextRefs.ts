@@ -74,26 +74,22 @@ export function holdMentionRefs(key: string, refs: readonly (ContextRef & FromSe
   }
 }
 
-/** A primeira mensagem foi entregue: as menções dela saem da bandeja da sessão. */
-export function dropMentionRefs(key: string, refs: readonly ContextRef[]) {
-  const sent = new Set(refs.flatMap((r) => (r.kind === 'session' || r.kind === 'model' ? [`${r.kind}:${r.token}`] : [])));
-  set(key, (held) => held.filter((r) => (r.kind !== 'session' && r.kind !== 'model') || !sent.has(`${r.kind}:${r.token}`)));
+/**
+ * A conversa nova passou para `serverId`: o modelo escolhido noutra máquina perde a conta, que só existe lá. Para a máquina
+ * de outra pessoa (`guest`) não vai menção às máquinas próprias.
+ */
+export function moveMentionRefs(key: string, serverId: string, guest: boolean) {
+  if (!contextRefsSnapshot(key).some((r) => r.serverId !== undefined && r.serverId !== serverId)) return;
+  set(key, (refs) => refs.flatMap((r) => {
+    if (r.serverId === undefined || r.serverId === serverId) return [r];
+    if (guest) return [];
+    return r.kind === 'model' ? [{ ...r, account: '', accountLabel: '' }] : [r];
+  }));
 }
 
-/**
- * As menções vistas de `serverId`, onde a conversa nasce: a sessão de lá fica só com o nome, e a conta de um modelo só vale
- * na máquina em que foi escolhida. Sessão de outra máquina sem identificador não tem como ser alcançada, e fica só no texto.
- */
+/** As menções vistas de `serverId`, onde a conversa nasce: a sessão de lá fica só com o nome. */
 export function refsSeenFrom(refs: readonly DraftContextRef[], serverId: string): ContextRef[] {
-  return refs.flatMap(({ draftId: _draftId, serverId: from, ...ref }): ContextRef[] => {
-    if (from === undefined) return [ref];
-    if (ref.kind === 'session') {
-      if (from === serverId) return [{ ...ref, target: ref.name }];
-      return ref.machine ? [ref] : [];
-    }
-    if (ref.kind === 'model' && from !== serverId) return [{ ...ref, account: '', accountLabel: '' }];
-    return [ref];
-  });
+  return refs.map((ref) => (ref.kind === 'session' && ref.serverId === serverId ? { ...ref, target: ref.name } : ref));
 }
 
 /** Mantém na bandeja só as menções de sessão e os modelos cujo token completo continua reconhecido no texto digitado. */

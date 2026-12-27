@@ -4,7 +4,7 @@ import Animated, { Easing, FadeIn, FadeInDown, FadeOut, FadeOutDown, LinearTrans
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   filterSessionMentions, machineLabel, MODEL_QUERY_MIN, providerName, serverColor, splitMentionSegments, type AgentPending, type AssistantSessionMention,
-  type ModelMention, type ModelMentionGroup, type Provider, type RankedSessionMention, type SessionMentionCandidate,
+  type AggSession, type ServerBucket, type ModelMention, type ModelMentionGroup, type Provider, type RankedSessionMention, type SessionMentionCandidate,
 } from '@hangar/core';
 import { Icon } from '../ui/Icon';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
@@ -25,6 +25,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const CHIP_H = 28;
+const NO_ROWS: AggSession[] = [];
+const NO_BUCKETS: ServerBucket[] = [];
 const pillInsetIcon = (h: number, size: number) => Math.max(0, (h - size) / 2);
 
 function machineDotColor(machine: string | null | undefined, label: string | null | undefined, fallback: string): string {
@@ -63,7 +65,8 @@ export function mentionChipLabel(mention: Pick<AssistantSessionMention, 'name' |
 }
 
 /**
- * Coleta as sessões vivas em memória de todas as máquinas próprias, normalizadas relativamente a `hostServerId`.
+ * Coleta as sessões vivas em memória de todas as máquinas próprias, normalizadas relativamente a `hostServerId`; sem ele
+ * (a conversa ainda vai nascer), todo alvo leva a máquina.
  * Quando `allowRemote` é falso (convidado), inclui só a máquina hospedeira.
  */
 export function useSessionMentionCandidates({
@@ -73,15 +76,17 @@ export function useSessionMentionCandidates({
   allowRemote = true,
   query,
 }: {
-  hostServerId: string;
+  hostServerId: string | null;
   identities: ReadonlyMap<string, string>;
   excludeSessionName?: string;
   allowRemote?: boolean;
   query: string | null;
 }) {
-  const rows = useSessions((s) => listedRows(s.rows));
-  const byServer = useSessions((s) => s.byServer);
-  const tags = useSessions((s) => s.tags);
+  // Com o `@` fechado nada é assinado: a tela não redesenha a cada mudança de sessão.
+  const open = query !== null;
+  const rows = useSessions((s) => (open ? listedRows(s.rows) : NO_ROWS));
+  const byServer = useSessions((s) => (open ? s.byServer : NO_BUCKETS));
+  const tags = useSessions((s) => (open ? s.tags : undefined));
   const servers = useServers((s) => s.servers);
 
   return useMemo(() => {

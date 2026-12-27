@@ -697,6 +697,8 @@ describe('CreateSessionSheet Codex', () => {
     calls.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
       { provider: 'codex', account: 'work', label: 'Work', credential: 'codex:work', models: [{ id: 'sol', name: 'Sol' }] },
     ] });
+    calls.contextFetch.mockImplementation(async (input: unknown) => new Response(JSON.stringify(
+      String(input).includes('/api/peers/identificador') ? { identificador: 'pc-b' } : { contexto_estendido: true })));
     useSessions.setState({
       rows: [{ name: 'api', serverId: server.id, state: 'idle', cwd: '/repo/api' }],
       byServer: [{ server, sessions: [], loaded: true, error: '' }],

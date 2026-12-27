@@ -24,7 +24,7 @@ import { ContextRefTray } from '../../ui/ContextRefTray';
 import { usePressScale } from '../../ui/pressScale';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
 import {
-  contextRefsSnapshot, holdMentionRefs, NEW_CHAT_REFS, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor,
+  contextRefsSnapshot, holdMentionRefs, moveMentionRefs, NEW_CHAT_REFS, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor,
 } from '../../stores/contextRefs';
 import { joinDrafts, withoutUpload } from '../../stores/drafts';
 import { clearShared, NEW_CONVERSATION, useSharedIntake } from '../../stores/sharedIntake';
@@ -322,26 +322,27 @@ export function NewConversation({
   const slashQuery = commandSource ? slashToken?.query ?? null : null;
   const { commands, error: commandsError, retry: retryCommands } = useNewChatCommands(server, commandSource, slashQuery !== null);
   const suggestions = useMemo(() => slashMatches(commands ?? [], slashQuery), [commands, slashQuery]);
+  const replaceText = useCallback((next: string, cursor = next.length) => {
+    setText(next);
+    setSelection({ start: cursor, end: cursor });
+  }, [setText]);
   // Sem sessão ainda não há para onde enviar: a escolha só vira o texto do campo, e o Enviar cria a conversa com ele.
   const pickSlash = (c: CommandInfo) => {
     if (!slashToken) return;
     const next = replaceSlashToken(text, slashToken, c.name);
-    setText(next.text);
-    setSelection({ start: next.cursor, end: next.cursor });
+    replaceText(next.text, next.cursor);
   };
 
   // ── Menções: a lista do `@` da conversa aberta, sem os arquivos, que só se buscam numa sessão ──
   const refs = useContextRefsFor(NEW_CHAT_REFS);
+  const readText = useCallback(() => field.ref.current.text, [field.ref]);
   const mentions = useFieldMentions({
-    serverId, refsKey: NEW_CHAT_REFS, text, caret: caretPos, off: !!slashToken,
-    readText: useCallback(() => field.ref.current.text, [field.ref]),
-    replaceText: useCallback((next: string, cursor = next.length) => {
-      setText(next);
-      setSelection({ start: cursor, end: cursor });
-    }, [setText]),
+    serverId, refsKey: NEW_CHAT_REFS, text, caret: caretPos, off: !!slashToken || collapsed, readText, replaceText,
   });
+  const guest = !!(forward?.at ?? server).invite;
+  useEffect(() => { moveMentionRefs(NEW_CHAT_REFS, serverId, guest); }, [serverId, guest]);
   // Pelo texto de agora: na abertura, a tentativa guardada já pôs outro no campo.
-  useEffect(() => { reconcileSessionContextRefs(NEW_CHAT_REFS, field.ref.current.text); }, [text, field.ref]);
+  useEffect(() => { reconcileSessionContextRefs(NEW_CHAT_REFS, readText()); }, [text, readText]);
 
   const handleSend = async () => {
     if (!body || blocked || busy || !restored || recording || !hasContent || copying > 0 || submitting.current) return;

@@ -6,7 +6,7 @@ import {
 import type {
   ChatEvent, ContextRef, CreateSessionBody, FirstConversationAttempt, FirstConversationEvent, Server, SessionInfo,
 } from '@hangar/core';
-import { contextRefsKey, dropMentionRefs, holdMentionRefs, refsSeenFrom, type DraftContextRef } from './contextRefs';
+import { contextRefsKey, holdMentionRefs, reconcileSessionContextRefs, refsSeenFrom, type DraftContextRef } from './contextRefs';
 import { prefs } from './prefs';
 import { useServers } from './servers';
 import {
@@ -85,10 +85,11 @@ export function attemptMentions(attempt: FirstConversationAttempt): DraftContext
 }
 const attemptRefs = (attempt: FirstConversationAttempt): ContextRef[] => refsSeenFrom(attemptMentions(attempt), attempt.serverId);
 
-/** O texto digitado com os blocos das menções na frente. */
-function typedMessage(attempt: FirstConversationAttempt): string {
+/** As menções, o texto digitado e a citação dos anexos (`inserts`). */
+function messageWith(attempt: FirstConversationAttempt, inserts: readonly string[] = []): string {
   const refs = attemptRefs(attempt);
-  return refs.length ? composeWithContextRefs(refs, attempt.text) : attempt.text;
+  const typed = refs.length ? composeWithContextRefs(refs, attempt.text) : attempt.text;
+  return inserts.length ? withAttach(typed.trim(), inserts.join(' ')) : typed;
 }
 
 /** Áudios presos a uma criação em curso ou incerta: o texto deles está nela, e não no campo. */
@@ -121,10 +122,10 @@ export function firstInputMessage(attempt: FirstConversationAttempt): string {
   const inserts: string[] = [];
   for (const attach of remainingAttachments(attempt)) {
     const kept = uploadedCopy(attempt, attach);
-    if (!kept?.uploadedPath) return typedMessage(attempt);
+    if (!kept?.uploadedPath) return messageWith(attempt);
     inserts.push(attachInsert(kept, kept.uploadedPath));
   }
-  return inserts.length ? withAttach(typedMessage(attempt).trim(), inserts.join(' ')) : typedMessage(attempt);
+  return messageWith(attempt, inserts);
 }
 
 type State = {
@@ -185,8 +186,12 @@ function settleVoice(attempt: FirstConversationAttempt): void {
 function settleMentions(attempt: FirstConversationAttempt, before: FirstConversationAttempt | undefined): void {
   if (!attempt.sessionName || (before?.id === attempt.id && before.phase === attempt.phase)) return;
   const key = contextRefsKey(attempt.serverId, attempt.sessionName);
-  if (attempt.phase === 'sent') dropMentionRefs(key, attemptRefs(attempt));
-  else if (attempt.phase !== 'sending') holdMentionRefs(key, attemptRefs(attempt));
+  if (attempt.phase === 'sent') {
+    // O que a pessoa já escreveu depois desta mensagem continua citando.
+    let text = '';
+    try { text = readDraft(attempt.serverId, attempt.sessionName)?.text ?? ''; } catch { /* sem rascunho legível, nada a citar */ }
+    reconcileSessionContextRefs(key, text);
+  } else if (attempt.phase !== 'sending') holdMentionRefs(key, attemptRefs(attempt));
 }
 
 // Grava antes de publicar na memória: o que a tela mostra sempre existe no disco.
@@ -442,16 +447,7 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
         return;
       }
     }
-    const typed = typedMessage(attempt);
-    const message = inserts.length ? withAttach(typed.trim(), inserts.join(' ')) : typed;
-    // Com anexo ou menção o texto enviado difere do rascunho; a revisão explícita deixa o ACK limpar o campo.
-    let draftRevision: number | undefined;
-    if (message !== attempt.text) {
-      try {
-        const current = readDraft(serverId, sessionName);
-        if (current && current.text.trim() === attempt.text.trim()) draftRevision = current.revision;
-      } catch { /* sem revisão, o ACK só não limpa o campo */ }
-    }
+    const message = messageWith(attempt, inserts);
     const sentUris = new Set(attaches.map((a) => a.uri));
     const releaseAttachments = () => {
       if (!sentUris.size) return;
@@ -470,6 +466,14 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
     }
     if (!sending) return;
     setIssue(serverId, null);
+    // Depois do `send_begin`, que recria o rascunho apagado. Com anexo ou menção o texto enviado difere do rascunho; a revisão explícita deixa o ACK limpar o campo.
+    let draftRevision: number | undefined;
+    if (message !== attempt.text) {
+      try {
+        const current = readDraft(serverId, sessionName);
+        if (current && current.text.trim() === attempt.text.trim()) draftRevision = current.revision;
+      } catch { /* sem revisão, o ACK só não limpa o campo */ }
+    }
 
     // O catch da rede não pode interpretar uma falha posterior no disco como recusa do servidor.
     let posted = false;

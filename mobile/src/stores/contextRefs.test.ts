@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ContextRef, ModelRef, QuoteRef } from '@hangar/core';
 import {
-  addContextRef, addModelContextRef, contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeContextRef, removeSentContextRefs, setContextRefComment,
+  addContextRef, addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, moveMentionRefs, reconcileSessionContextRefs, removeContextRef, removeSentContextRefs, setContextRefComment,
   useContextRefs,
 } from './contextRefs';
 
@@ -59,6 +59,18 @@ describe('contextRefs (app)', () => {
     setContextRefComment(key, second.draftId, 'deixe ');
     removeSentContextRefs(key, [first]);
     expect(refs()).toEqual([{ ...q('a'), comment: 'deixe ', draftId: second.draftId }]);
+  });
+
+  it('trocar a máquina da conversa nova tira a conta do modelo; na máquina de outra pessoa saem as menções às próprias', () => {
+    const model: ModelRef = { kind: 'model', provider: 'claude', model: 'opus', label: 'Opus', account: '/casa', accountLabel: 'Casa', token: 'Opus', comment: '' };
+    addModelContextRef(key, { ...model, serverId: 'a' });
+    addSessionContextRef(key, { kind: 'session', target: 'pc-a::api', name: 'api', machine: 'pc-a', machineLabel: 'PC A', token: '@api', comment: '', serverId: 'a' });
+    moveMentionRefs(key, 'a', false);
+    expect(refs()[0]).toMatchObject({ account: '/casa' });
+    moveMentionRefs(key, 'b', false);
+    expect(refs()).toMatchObject([{ account: '', accountLabel: '' }, { target: 'pc-a::api' }]);
+    moveMentionRefs(key, 'convite', true);
+    expect(refs()).toEqual([]);
   });
 
   it('modelo com o mesmo nome no texto é um só, e sai quando o nome sai', () => {

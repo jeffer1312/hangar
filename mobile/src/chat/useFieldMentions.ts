@@ -18,7 +18,7 @@ const heldSessions = (refsKey: string) => contextRefsSnapshot(refsKey)
 
 /**
  * O `@` de um campo de mensagem: sessões vivas, modelos e arquivos do projeto. Sem `session` a conversa ainda vai nascer,
- * talvez noutra máquina: não há onde buscar arquivo, e cada menção guarda de onde veio (`refsSeenFrom` acerta o alvo no envio).
+ * talvez noutra máquina: não há onde buscar arquivo, e cada menção leva a máquina de onde veio (`refsSeenFrom` acerta o alvo no envio).
  */
 export function useFieldMentions({ serverId, session, refsKey, text, caret, off, readText, replaceText }: {
   serverId: string;
@@ -36,9 +36,9 @@ export function useFieldMentions({ serverId, session, refsKey, text, caret, off,
   const query = match?.query ?? null;
   const servers = useServers((s) => s.servers);
   const host = useMemo(() => servers.find((x) => x.id === serverId) ?? null, [servers, serverId]);
-  const { identities } = useIdentities(query !== null ? servers : []);
+  const { identities, loading: unidentified } = useIdentities(query !== null ? servers : []);
   const { sessions, offlineMachines, loading } = useSessionMentionCandidates({
-    hostServerId: serverId,
+    hostServerId: session ? serverId : null,
     identities,
     excludeSessionName: session,
     allowRemote: !host?.invite,
@@ -73,23 +73,23 @@ export function useFieldMentions({ serverId, session, refsKey, text, caret, off,
     const { agents = [], loading: reading = [], failed = [] } = models?.data ?? {};
     return modelMentionGroups(agents, query ?? '', [...reading, ...failed]);
   }, [models?.data, query]);
-  const from = session ? undefined : serverId;
+
+  const insertToken = useCallback((token: string) => {
+    if (!match) return;
+    const current = readText();
+    const after = current.slice(match.end);
+    replaceText(`${current.slice(0, match.start)}${token}${after.startsWith(' ') ? '' : ' '}${after}`, match.start + token.length + 1);
+  }, [match, readText, replaceText]);
 
   // Escolher um modelo chama um subagente nele.
   const onPickModel = useCallback((choice: ModelMention) => {
-    if (!match) return;
     const ref = modelRefFrom(choice, contextRefsSnapshot(refsKey));
-    const current = readText();
-    const after = current.slice(match.end);
-    const insert = after.startsWith(' ') ? ref.token : `${ref.token} `;
-    replaceText(`${current.slice(0, match.start)}${insert}${after}`, match.start + ref.token.length + 1);
-    addModelContextRef(refsKey, from ? { ...ref, serverId: from } : ref);
-  }, [match, refsKey, readText, replaceText, from]);
+    insertToken(ref.token);
+    addModelContextRef(refsKey, session ? ref : { ...ref, serverId });
+  }, [insertToken, refsKey, session, serverId]);
 
-  const onPickSession = useCallback((picked: RankedSessionMention) => {
+  const onPickSession = useCallback((candidate: RankedSessionMention) => {
     if (!match) return;
-    // Sem sessão o alvo leva sempre a máquina: trocar de máquina depois não o confunde com outra sessão de mesmo nome.
-    const candidate = from && picked.machine ? { ...picked, target: `${picked.machine}::${picked.name}` } : picked;
     const inserted = insertSessionMention(readText(), match, candidate, heldSessions(refsKey));
     if (inserted.limited || !inserted.mention) return;
     replaceText(inserted.text, inserted.cursor);
@@ -101,18 +101,11 @@ export function useFieldMentions({ serverId, session, refsKey, text, caret, off,
       machineLabel: inserted.mention.machine_label ?? '',
       token: inserted.mention.token,
       comment: '',
-      ...(from ? { serverId: candidate.serverId } : {}),
+      ...(session ? {} : { serverId: candidate.serverId }),
     });
-  }, [match, refsKey, readText, replaceText, from]);
+  }, [match, refsKey, readText, replaceText, session]);
 
-  const onPickFile = useCallback((path: string) => {
-    if (!match) return;
-    const token = path.includes(' ') ? `@"${path}"` : `@${path}`;
-    const current = readText();
-    const after = current.slice(match.end);
-    const insert = after.startsWith(' ') ? token : `${token} `;
-    replaceText(`${current.slice(0, match.start)}${insert}${after}`, match.start + insert.length + (after.startsWith(' ') ? 1 : 0));
-  }, [match, readText, replaceText]);
+  const onPickFile = useCallback((path: string) => insertToken(path.includes(' ') ? `@"${path}"` : `@${path}`), [insertToken]);
 
   const removeModel = useCallback((ref: DraftContextRef) => {
     const before = readText();
@@ -137,7 +130,7 @@ export function useFieldMentions({ serverId, session, refsKey, text, caret, off,
 
   return {
     /** As props do `SessionMentionSuggest`. */
-    list: { query, sessions, loading, offlineMachines, files: session ? files : undefined, models, modelGroups, onPickSession, onPickFile, onPickModel },
+    list: { query, sessions, loading: loading || (!session && unidentified.size > 0), offlineMachines, files: session ? files : undefined, models, modelGroups, onPickSession, onPickFile, onPickModel },
     removeModel,
     removeSessionToken,
   };
