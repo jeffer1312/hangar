@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  frameGrowthGuard, frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
-  pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_MAX_WEB, PAGE_ZOOM_MAX,
-  PAGE_ZOOM_MIN,
+  frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState,
+  pageFileName, pageUrls, parseHostMessage, reservedHeight, themedPageDocument,
 } from './htmlPage';
 
 const ref = { id: 'a1', title: 'T', height: null, heights: { '360': 500, '728': 380, '1000': 360 }, ownTheme: false };
@@ -107,23 +106,10 @@ describe('htmlPage', () => {
     expect(reservedHeight({ ...ref, heights: {} }, 700)).toBe(240);
   });
 
-  it('stops a page that only grows with its own frame', () => {
-    const accepts = frameGrowthGuard();
-    let frame = 600;
-    for (let i = 0; i < 50; i++) if (accepts(frame + 16, frame, true)) frame += 16;
-    expect(frame).toBeLessThan(700);
-    expect(accepts(1400, frame, false)).toBe(true);
-    const rows = frameGrowthGuard();
-    expect([0, 1, 2, 3].every((i) => rows(616 + i * 16, 600 + i * 16, false)), 'linha nova do conteúdo sempre passa').toBe(true);
-  });
-
   it('altura informada pela página vence, com teto do agente e limites', () => {
     expect(frameHeight(ref, 728, 420)).toBe(420);
     expect(frameHeight({ ...ref, height: 300 }, 728, 420)).toBe(300);
     expect(frameHeight(ref, 728, 5000)).toBe(4000);
-    expect(frameHeight(ref, 728, 12_000, PAGE_MAX_WEB)).toBe(12_000);
-    expect(frameHeight({ ...ref, heights: { '728': 12_000 } }, 728, null, PAGE_MAX_WEB)).toBe(12_000);
-    expect(frameHeight(ref, 728, 90_000, PAGE_MAX_WEB)).toBe(PAGE_MAX_WEB);
     expect(frameHeight(ref, 728, 10)).toBe(80);
     expect(frameHeight(ref, 728, null)).toBe(380);
   });
@@ -156,43 +142,6 @@ describe('localSiteTarget', () => {
 });
 
 describe('tela cheia da página', () => {
-  it('anda em degraus de 25% entre 50% e 200%', () => {
-    expect(stepPageZoom(1, 'in')).toBe(1.25);
-    expect(stepPageZoom(1, 'out')).toBe(0.75);
-    expect(stepPageZoom(PAGE_ZOOM_MAX, 'in')).toBe(PAGE_ZOOM_MAX);
-    expect(stepPageZoom(PAGE_ZOOM_MIN, 'out')).toBe(PAGE_ZOOM_MIN);
-    expect(stepPageZoom(1.75, 'reset')).toBe(1);
-    // Sem erro acumulado: 4 subidas a partir de 1 dão 2 exato.
-    let z = 1;
-    for (let i = 0; i < 4; i++) z = stepPageZoom(z, 'in');
-    expect(z).toBe(2);
-  });
-
-  it('rótulo da porcentagem', () => {
-    expect(pageZoomLabel(1)).toBe('100%');
-    expect(pageZoomLabel(1.25)).toBe('125%');
-    expect(pageZoomLabel(0.5)).toBe('50%');
-  });
-
-  it('só Ctrl ou Cmd, sem Alt, viram zoom', () => {
-    const k = (key: string, ctrlKey = true, metaKey = false, altKey = false) => pageZoomKey({ key, ctrlKey, metaKey, altKey });
-    expect(k('=')).toBe('in');
-    expect(k('+')).toBe('in');
-    expect(k('-')).toBe('out');
-    expect(k('0')).toBe('reset');
-    expect(k('=', false, true)).toBe('in');
-    expect(k('=', false)).toBeNull();
-    expect(k('=', true, false, true)).toBeNull();
-    expect(k('a')).toBeNull();
-  });
-
-  it('roda acumula até um degrau, para cima amplia', () => {
-    expect(wheelZoom(0, -10)).toEqual({ action: null, pending: -10 });
-    expect(wheelZoom(-45, -10)).toEqual({ action: 'in', pending: 0 });
-    expect(wheelZoom(0, 120)).toEqual({ action: 'out', pending: 0 });
-    expect(wheelZoom(30, -30)).toEqual({ action: null, pending: 0 });
-  });
-
   it('botão só com a página à vista e nunca para o site', () => {
     expect(pageExpandable(ref, 'ready')).toBe(true);
     for (const s of ['loading', 'error', 'expired'] as const) expect(pageExpandable(ref, s)).toBe(false);
@@ -220,12 +169,4 @@ describe('tela cheia da página', () => {
     expect(parseHostMessage({ method: 'ui/copy' })).toBeNull();
   });
 
-  it('formulário só com a ponte do servidor que segura o envio na página', () => {
-    const bridge = '<script id="hangar-host">const submit=HTMLFormElement.prototype.submit;'
-      + 'HTMLFormElement.prototype.submit=function(){if(this.method==="dialog")return submit.call(this)};</script>';
-    expect(pageSandbox(`<html><head>${bridge}</head><body><form></form></body></html>`)).toBe('allow-scripts allow-forms allow-modals');
-    // Servidor anterior: a ponte não segura o envio, e o sandbox continua barrando o formulário.
-    expect(pageSandbox('<html><head><script id="hangar-host"></script></head><body><form></form></body></html>'))
-      .toBe('allow-scripts allow-modals');
-  });
 });

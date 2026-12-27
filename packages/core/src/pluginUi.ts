@@ -291,21 +291,6 @@ export function buttonControl(el: PluginElement): PluginControl | null {
   return controlOf(el, 'Button');
 }
 
-/** Box com `key` é escopo de hover: o `hover` dele e o dos filhos valem com o ponteiro sobre ele. */
-export function isHoverScope(el: PluginElement): boolean {
-  const key = el.props?.key;
-  return el.type === 'Box' && typeof key === 'string' && key !== '';
-}
-
-/** As props do nó com o `hover` aplicado quando o escopo dele está aceso. `hover` com `scope` (grupo entre
- *  lugares) fica para depois: o nó segue sem hover. */
-export function hoverProps(el: PluginElement, lit: boolean): Record<string, unknown> {
-  const base = el.props ?? {};
-  const hover = el.hover;
-  if (!lit || !hover || typeof hover !== 'object' || 'scope' in hover) return base;
-  return { ...base, ...hover };
-}
-
 /** O campo (`Input`) de mod que a digitação alcança; sem `key` ou sem o mod, não há a quem mandar. */
 export function inputControl(el: PluginElement): PluginControl | null {
   return controlOf(el, 'Input');

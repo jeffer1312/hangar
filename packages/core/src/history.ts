@@ -131,29 +131,14 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
   return { events: out, retired };
 }
 
-/** Junta a cauda REST com eventos que o SSE já colocou na tela durante a mesma carga. */
-export function mergeHistoryWithLive(
-  history: ChatEvent[],
-  current: ChatEvent[],
-  options: {
-    preserveNoSeam?: boolean;
-    removedIds?: ReadonlySet<string>;
-    cachedEvents?: ReadonlySet<ChatEvent>;
-    retireQueuedFromCurrent?: boolean;
-  } = {},
-): ChatEvent[] {
-  return mergeHistoryWithLiveRetiring(history, current, options).events;
-}
-
-/** Igual ao `mergeHistoryWithLive`, devolvendo também as bolhas da fila aposentadas: quem chama as
- *  soma ao que já retirou, para a reconexão do SSE não devolvê-las. `dropStaleQueued`: na costura, a bolha
+/** Junta a cauda REST com eventos que o SSE já colocou na tela durante a mesma carga, devolvendo também as
+ *  bolhas da fila aposentadas: quem chama as soma ao que já retirou, para a reconexão do SSE não devolvê-las. `dropStaleQueued`: na costura, a bolha
  *  da fila de `cachedEvents` que o servidor não devolve mais sai (a fila mudou com a tela fora do ar), e a
  *  que ele devolve vem com os campos dele. */
 export function mergeHistoryWithLiveRetiring(
   history: ChatEvent[],
   current: ChatEvent[],
   options: {
-    preserveNoSeam?: boolean;
     removedIds?: ReadonlySet<string>;
     cachedEvents?: ReadonlySet<ChatEvent>;
     retireQueuedFromCurrent?: boolean;
@@ -169,11 +154,7 @@ export function mergeHistoryWithLiveRetiring(
   let merged: ChatEvent[];
   let gone: (e: ChatEvent) => boolean = () => false;
   if (!hasSeam(clean, current)) {
-    const live = options.preserveNoSeam
-      ? current
-      : options.cachedEvents
-        ? current.filter((e) => !options.cachedEvents!.has(e))
-        : [];
+    const live = options.cachedEvents ? current.filter((e) => !options.cachedEvents!.has(e)) : [];
     merged = [...clean, ...live];
   } else {
     const historyIds = new Set(clean.map(e => e.id));

@@ -77,7 +77,6 @@ Passos marcados:
 | `2026-10-02-electron-removido-linux` | remove o Electron |
 | `2026-10-02-electron-removido-windows` | remove o Electron |
 | `2026-10-09-python3-antes-da-loja` | ordem do `PATH` no Windows |
-| `2026-10-10-chaves-do-push-no-celular` | chaves no `.env` |
 | `2026-10-12-navegador-linux-motor-enxuto` | Chromium |
 | `2026-10-20-backend-abre-o-proprio-log` | tarefa agendada do Windows |
 | `2026-10-21-orq-durable-cleanup` | dados em `~/.hangar` |

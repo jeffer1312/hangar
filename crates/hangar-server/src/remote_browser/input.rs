@@ -22,13 +22,13 @@ pub(super) fn normalize_numeric_separators(raw: &str) -> Option<String> {
     let mut previous_digit = false;
     while let Some(character) = characters.next() {
         if character == '_' {
-            if !previous_digit || !characters.peek().is_some_and(|c| crate::orq_conductor::decimal(*c).is_some()) {
+            if !previous_digit || !characters.peek().is_some_and(|c| hangar_core::orq_codec::conductor::decimal(*c).is_some()) {
                 return None;
             }
         } else {
             normalized.push(character);
         }
-        previous_digit = crate::orq_conductor::decimal(character).is_some();
+        previous_digit = hangar_core::orq_codec::conductor::decimal(character).is_some();
     }
     Some(normalized)
 }

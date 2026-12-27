@@ -466,9 +466,32 @@ O que fica, e por quê:
 - **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
   pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
   uma volta de versão deixaria a porta sem ninguém.
-- **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
+- **`GET /api/push/vapid`, que responde `{"key":""}`.** O resto do web push saiu em
+  [O que só a web usava saiu](#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
+
+## O que só a web usava saiu do servidor e do core (26/12/2026)
+
+**Web push.** Saíram o envio (`push/webpush.rs`), as inscrições, as chaves VAPID, o `vapid-setup` dos instaladores e a
+nota de atualização dele. O aviso do iPhone e do Android nunca passou por ali: o app pede o token do Expo e o entrega em
+`POST /api/push/expo/subscribe` (`mobile/src/features/push/expoPush.ts`), e nenhum commit de `mobile/` ou de
+`desktop-native/` citou `/api/push/vapid` ou `/api/push/subscribe`. O silêncio por sessão e o horário de silêncio valiam
+para os dois canais e ficaram.
+
+**Página antiga ainda aberta no navegador.** Ela lê a chave antes de oferecer o aviso: vazia, trata o push como desligado
+(`GET /api/push/vapid` responde `{"key":""}` só por isso). A inscrição devolve 404, que ela pula. As chaves que já estão no
+`.env` ficam lá, sem uso.
+
+**Rotas que nenhum app chamava.** Narração guiada (`/api/tts/narrar`), terminal nativo (`open-terminal` e `CP_TERMINAL`),
+imagem de conversa do Arquivo, feed do condutor (`/api/orq/{id}/conductor`) e, no git da sessão, arquivos, diff, branches e
+comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pick ou revert em conflito continua.
+
+**Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
+ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
+
+**O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
+app do celular chama; `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
@@ -3020,12 +3043,17 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **O Android mente em três pontos.** Arquivo `text/*` (csv, md) vem marcado como texto; a cópia que falhou vem com endereço de arquivo que não
   existe; e o tamanho desconhecido vem zero, o que daria ao envio o prazo mínimo. A leitura confere o endereço, a existência e o tamanho no disco.
 - **Recentes do Android.** A tela recriada recebe de novo o pedido que a abriu, e "Enviar para" voltaria com um arquivo já entregue. O
-  `plugins/withoutStaleShare.js` descarta esse pedido antes de o `expo-sharing` ler.
+  `plugins/withShareIntents.js` descarta esse pedido antes de o `expo-sharing` ler.
 - **HEIC vira JPEG** (`expo-image-manipulator`), como a galeria do próprio app já fazia. Se a conversão falhar, vai a foto original.
 - **`native-9` mantido.** Os dois módulos nativos são carregados só quando chega um compartilhamento, o que não acontece no binário
   antigo. Subir o runtime cortaria a OTA de quem já tem o app.
-- **Limite conhecido.** No Android, arquivo `.txt` compartilhado como `text/plain` chega sem o caminho, e a tela diz que não conseguiu ler.
-- **Sem prova ainda.** Em aparelho: tudo, nos dois sistemas.
+- **Arquivo `.txt` no Android.** O `expo-sharing` só procura texto num pedido `text/plain`, e o arquivo se perdia: no emulador, a nota
+  compartilhada pelo app Arquivos dava "não deu para ler". O mesmo plugin troca o tipo do pedido quando ele traz arquivo e nenhum texto, e o
+  arquivo passa a ser lido como os outros. Com texto e arquivo juntos em `text/plain`, vale o texto;
+  texto formatado, que a biblioteca não lê, conta como nenhum.
+- **Prova.** Android, em 26/12/2026, num emulador com o app em modo de produção e um servidor de demonstração: foto pelo Google Fotos; PDF, vídeo,
+  duas fotos e `.txt` pelo app Arquivos; link e texto. Com o app fechado e aberto, na conversa que já existe e na nova, e sem repetir pelos
+  Recentes. Foto, PDF e `.txt` chegaram iguais ao servidor. No iPhone, só a compilação com a extensão: nada foi testado em aparelho.
 
 ## Demonstração e instalação para quem só tem o celular (26/12/2026)
 

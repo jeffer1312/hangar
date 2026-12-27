@@ -43,10 +43,3 @@ export function canPair(de: SessaoComServidor, para: SessaoComServidor, identiti
   }
   return { ok: true };
 }
-
-// Só pair_gid perde o par cross-server (sem gid comum) e o sidecar legado sem gid
-// (`_gid_legado`, pair.py:54) — por isso o teste de "tem vínculo" olha os dois campos.
-export function canLeave(s: SessaoComServidor): boolean {
-  if (isOrq(s)) return false;
-  return s.pair_gid != null || (s.pair_peers?.length ?? 0) > 0;
-}

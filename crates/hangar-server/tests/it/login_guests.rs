@@ -29,7 +29,7 @@ fn memory_rules_out_tokens_while_the_file_stays_the_same() {
 async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
     let (address, task) = serve_ana(false).await;
     let client=reqwest::Client::new();
-    for path in ["/api/config", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/subscribe", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
+    for path in ["/api/config", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
         let response=client.get(format!("http://{address}{path}")).bearer_auth("guest").send().await.unwrap();
         assert_eq!(response.status().as_u16(),403,"GUE-030/032: {path}");
         let body:Value=response.json().await.unwrap();

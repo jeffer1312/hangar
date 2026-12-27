@@ -1469,16 +1469,6 @@ foreach ($a in @('pi', 'omp')) {
         else { Add-AppPending "extensoes do $nome" 'outro' }
     }
 }
-# Sem o par VAPID o push para o celular sai calado e o celular nem se inscreve. Depois dos
-# binarios: no checkout novo o hangar-server so existe a partir daqui.
-# @(...) por fora: `$x = if (...) { @('um') }` desembrulha a lista de um item em texto, e o
-# splat passaria letra por letra.
-$argsVapid = @(if ($pacote) { 'vapid-setup' } else { 'vapid-setup', '--root', $raiz })
-$rcVapid = Srv @argsVapid
-if ($rcVapid -eq 0) { Ok 'chaves do push para o celular prontas' }
-elseif (ServerTooOld $rcVapid 'chaves do push para o celular' 'vapid-setup') { }
-elseif ($pacote) { Falha 'chaves do push para o celular' 'rodar na mao:  ~\.hangar\current\bin\hangar-server.exe vapid-setup' }
-else { Falha 'chaves do push para o celular' "rodar na mao:  powershell -File scripts\hangar-server-command.ps1 vapid-setup --root `"$raiz`"" }
 # Prova do minimo: sem nenhum agente o app abre, mas nao tem o que pilotar.
 if (-not @($todosAgentes | Where-Object { Tem (Programa-Agente $_) }).Count) {
     Pare 'nenhum agente de codigo instalado - o Hangar precisa de pelo menos um' @('powershell -ExecutionPolicy Bypass -File install.ps1 -Agentes claude') 'sem-agente'

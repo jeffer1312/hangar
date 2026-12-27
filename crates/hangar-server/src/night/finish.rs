@@ -99,7 +99,7 @@ pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), Stri
     let Some(report) = closed else { return Ok(()) };
     if night.notify {
         match crate::push::send::Sender::from_state(st.clone()) {
-            Ok(sender) => sender.night(&st.current_server_id(), &report.id),
+            Ok(sender) => sender.night(&report.id),
             Err(code) => tracing::warn!(code, "modo noite: aviso do fim não enviado"),
         }
     }
