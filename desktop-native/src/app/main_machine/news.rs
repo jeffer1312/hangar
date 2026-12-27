@@ -27,7 +27,7 @@ fn pose(clock: Clock) -> Pose {
         choice: None, steps, finished: true,
         machines: machines.iter().enumerate().map(|(index, machine)| MachineProgress {
             server: machine.server.clone(), name: machine.name.clone(), role: if index == 0 { MachineRole::Main } else { MachineRole::Receives },
-            state: MachineState::Done, steps, reason: String::new(), differences: 0, synced_at: None,
+            state: MachineState::Done, steps, reason: String::new(), differences: 0,
         }).collect(),
     };
     let (mut picked, mut linked, mut flow) = (Turn::default(), Turn::default(), Flow::default());

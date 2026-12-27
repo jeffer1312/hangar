@@ -316,7 +316,7 @@ describe('o passo a passo', () => {
   type State = 'waiting' | 'sending' | 'done' | 'failed';
   const progress = (settings: State, keys: State = 'waiting') => {
     const steps = { settings, keys, rules: 'waiting' as State };
-    return { steps, machines: [{ server: 'mesa', name: 'mesa', role: 'receives' as const, state: 'sending' as const, steps, reason: '', differences: 0, syncedAt: null }] };
+    return { steps, machines: [{ server: 'mesa', name: 'mesa', role: 'receives' as const, state: 'sending' as const, steps, reason: '', differences: 0 }] };
   };
 
   it('só parte quando a etapa começou de verdade', () => {

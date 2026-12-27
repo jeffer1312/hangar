@@ -3,6 +3,7 @@
 //! A prévia e as linhas são as do `configSync.ts` do web, refeitas aqui.
 use super::*;
 use super::server_config::chip;
+use crate::api::main_machine::readable_path;
 use super::settings::{settings_alert_banner, settings_box, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::progress::Progress;
 use serde::Deserialize;
@@ -74,29 +75,8 @@ enum Group { Settings, Files, Entries, Refs }
 #[derive(Clone, Debug)]
 struct Row { key: String, name: String, group: Group, status: Status, description: String, scripts: Vec<(String, String)>, selectable: bool }
 
-/// `⟦HOME⟧/x` como a pessoa escreveria: `~/x`.
-fn sync_path(marked: &str) -> String {
-    let (open, close) = ('⟦', '⟧');
-    let (mut out, mut rest) = (String::new(), marked);
-    while let Some(start) = rest.find(open) {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + open.len_utf8()..];
-        match after.find(close) {
-            Some(end) if end > 0 && after[..end].bytes().all(|b| b.is_ascii_uppercase()) => {
-                let name = &after[..end];
-                out.push_str(match name { "HOME" => "~", "CLAUDE" => "~/.claude", "CODEX" => "~/.codex", "HANGAR" => "hangar",
-                    _ => &rest[start..start + open.len_utf8() + end + close.len_utf8()] });
-                rest = &after[end + close.len_utf8()..];
-            }
-            _ => { out.push(open); rest = after; }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn row_of(item: &str, key: &str) -> (String, Group) {
-    if let Some(path) = key.strip_prefix("ref:") { return (sync_path(path), Group::Refs); }
+    if let Some(path) = key.strip_prefix("ref:") { return (readable_path(path), Group::Refs); }
     if item == "claude_skills" { return (key.strip_prefix("skills/").unwrap_or(key).to_owned(), Group::Entries); }
     if item != "claude_hooks" { return (key.to_owned(), Group::Entries); }
     if key == "statusLine" { return (key.to_owned(), Group::Settings); }
@@ -801,6 +781,6 @@ mod tests {
         assert_eq!(got, vec![("~/bin/y", Group::Refs, Status::Added, true), ("x.sh", Group::Files, Status::Added, true),
             ("Stop", Group::Settings, Status::Changed, true), ("statusLine", Group::Settings, Status::Same, true),
             ("Old", Group::Settings, Status::OnlyTarget, false)]);
-        assert_eq!(sync_path("⟦CLAUDE⟧/a ⟦X1⟧ ⟦ODD⟧"), "~/.claude/a ⟦X1⟧ ⟦ODD⟧");
+        assert_eq!(readable_path("⟦CLAUDE⟧/a ⟦X1⟧ ⟦ODD⟧"), "~/.claude/a ⟦X1⟧ ⟦ODD⟧");
     }
 }

@@ -476,7 +476,7 @@ mod tests {
 
     fn machine(server: &str, state: MachineState, steps: [StepState; 3]) -> rules::MachineProgress {
         rules::MachineProgress { server: server.into(), name: server.into(), role: MachineRole::Receives, state,
-            steps: rules::Steps { settings: steps[0], keys: steps[1], rules: steps[2] }, reason: String::new(), differences: 0, synced_at: None }
+            steps: rules::Steps { settings: steps[0], keys: steps[1], rules: steps[2] }, reason: String::new(), differences: 0 }
     }
 
     fn progress(steps: [StepState; 3], finished: bool, machines: Vec<rules::MachineProgress>) -> Progress {

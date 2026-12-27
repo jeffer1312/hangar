@@ -8,7 +8,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  currentMainChoice, mainMachineDoneText, mainMachineGate, mainMachineLinkText, mainMachineNames, mainMachineProgress, MAIN_MACHINE_STEPS,
+  currentMainChoice, joinList, mainMachineDoneText, mainMachineGate, mainMachineLinkText, mainMachineProgress, MAIN_MACHINE_STEPS,
   type GateMachine, type MachineProgress, type MainMachineProgress, type MainMachineStep, type MainMachineStepState,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -180,7 +180,7 @@ function Question() {
     // Na segunda tentativa a escolha já vale: volta ao resultado dela, com as linhas dele, e não à pergunta.
     if (again) setPhase('done'); else { setPhase('choose'); setStart(null); }
     const names = result.failed.map((one) => one.name);
-    setError([m.main_machine_save_failed({ machines: mainMachineNames(names.length ? names : [gate.machines.find((one) => one.server === main)?.name ?? '']) }),
+    setError([m.main_machine_save_failed({ machines: joinList(names.length ? names : [gate.machines.find((one) => one.server === main)?.name ?? '']) }),
       ...result.failed.map((one) => one.reason)].join('\n'));
   };
 

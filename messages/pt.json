@@ -16631,7 +16631,6 @@
   "main_machine_sync_title": "Sincronização com a principal",
   "main_machine_retry": "Tentar de novo",
   "main_machine_later_hint": "Dá para trocar depois em Configurações › Máquinas",
-  "main_machine_names_and": "{names} e {last}",
   "main_machine_step_settings": "Ajustes do Hangar",
   "main_machine_step_settings_hint": "Ditado, voz, atalhos e avisos",
   "main_machine_step_keys": "Chaves de API",

@@ -30,7 +30,6 @@ interface MainMachineState {
   remembered: MainChoice | null;
   /** Da última gravação da escolha. */
   failed: readonly MachineFailure[];
-  /** A pergunta obrigatória está na tela. */
   asking: boolean;
   /** A primeira conferência terminou: o tour espera por ela para não ser cortado pela pergunta. */
   checked: boolean;
@@ -38,7 +37,6 @@ interface MainMachineState {
   pending: boolean;
   /** A pessoa seguiu depois de falhar ao gravar: só pergunta de novo na próxima abertura. */
   skipped: boolean;
-  /** Gravando a escolha. */
   saving: boolean;
   /** A escolha feita no detalhe de uma máquina (`page`) não gravou. */
   saveFailed: { page: string; list: readonly MachineFailure[] } | null;
@@ -318,8 +316,8 @@ export async function seenConflicts(conflicts: readonly MainMachineConflict[]): 
 /** Quantas diferenças esperam a pessoa: o número em Configurações e na linha Máquinas. */
 export function useDifferenceCount(): number {
   const list = useServers((s) => s.servers);
-  const reads = useMainMachine((s) => s.reads);
-  return mainMachineDifferences(list, reads).length;
+  // Só o número: as telas cobertas não se redesenham a cada leitura.
+  return useMainMachine((s) => mainMachineDifferences(list, s.reads).length);
 }
 
 /** Como ao abrir o app de novo: some o que estava na memória, fica o que foi gravado. */

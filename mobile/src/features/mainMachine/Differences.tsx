@@ -3,8 +3,8 @@ import { Alert, Pressable, Text, View } from 'react-native';
 import { useReducedMotion, type SharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  configSyncItemLabel, mainMachineConflicts, mainMachineDifferencesText, mainMachineFailures, mainMachineGate, mainMachineManualText, mainMachineNames, mainMachineProgress,
-  type ConfigSyncItem, type MachineFailure, type MachineProgress, type MainMachineProgress, type Server,
+  configSyncItemLabel, joinList, mainMachineConflicts, mainMachineDifferencesText, mainMachineFailures, mainMachineGate, mainMachineManualText, mainMachineProgress,
+  type ConfigSyncItem, type MachineProgress, type MainMachineProgress, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
@@ -109,7 +109,7 @@ export function miniStops(card: DifferenceCard, progress: MainMachineProgress, i
   const stop = (machine: MachineProgress): MiniStop => ({ id: machine.server, name: machine.name, icon: icons[machine.server] ?? 'Monitor', main: machine === main });
   return [
     ...(source && source !== main ? [stop(source)] : []), ...(main ? [stop(main)] : []),
-    ...(rest.length === 1 ? [stop(rest[0])] : rest.length ? [{ id: 'rest', name: mainMachineNames(rest.map((machine) => machine.name)), icon: 'Layers' as const, main: false }] : []),
+    ...(rest.length === 1 ? [stop(rest[0])] : rest.length ? [{ id: 'rest', name: joinList(rest.map((machine) => machine.name)), icon: 'Layers' as const, main: false }] : []),
   ];
 }
 
@@ -129,7 +129,7 @@ function ItemLine({ card, state }: { card: DifferenceCard; state: CardState }) {
   const { difference, option } = card;
   const done = state === 'done';
   const text = state === 'sending' ? m.main_machine_sending() : done ? option?.keep === 'delete' ? m.main_machine_all_equal() : m.main_machine_sent_all()
-    : difference.kind === 'new' ? difference.detail : mainMachineNames(difference.machines.map((one) => one.name));
+    : difference.kind === 'new' ? difference.detail : joinList(difference.machines.map((one) => one.name));
   return <>
     <View style={[styles.itemIcon, { backgroundColor: c.accentDim }]}><Icon name={itemIcon(difference.item)} size={20} color={c.accentText} /></View>
     <View style={styles.texts}>
@@ -308,7 +308,7 @@ export function MachineSync({ server, onNavigate }: { server: Server; onNavigate
       {machine && machine.role !== 'main' && main ? <MachineRow title={m.main_machine_receive_toggle()} description={m.main_machine_receive_toggle_hint()} checked={machine.role === 'receives'}
         selected={machine.role === 'receives'} disabled={saving || !own.separable} onPress={() => choose(main.server, machine.role === 'apart' ? apart : [...apart, server.id])} /> : null}
     </MachineGroup>
-    {unsaved.length ? <Notice error text={[m.main_machine_save_failed({ machines: mainMachineNames(unsaved.map((one) => one.name)) }), ...unsaved.map((one) => one.reason)].join('\n')} /> : null}
+    {unsaved.length ? <Notice error text={[m.main_machine_save_failed({ machines: joinList(unsaved.map((one) => one.name)) }), ...unsaved.map((one) => one.reason)].join('\n')} /> : null}
     {failures.map((one) => <Notice key={one.entry} error text={`${one.label}: ${one.reason}`} />)}
   </>;
 }

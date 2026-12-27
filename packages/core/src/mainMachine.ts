@@ -3,7 +3,9 @@
 import { apiFetchForServer, isNoResponse } from './api';
 import { configSyncItemLabel, configSyncPath, type ConfigSyncItem } from './configSync';
 import { registrar as registerDiagnostic } from './diag';
+import { joinList } from './format';
 import { isOwnMachine } from './machineImport';
+import { knownMachineId } from './machineMove';
 import { ownerAddress, peerSecret, readMachinePeers, registerPeer, type MachinePeer } from './machinePeers';
 import * as m from './paraglide/messages';
 import { isMissingRoute } from './pluginUi';
@@ -27,7 +29,6 @@ export interface MainMachineView {
   /** Esta máquina é a principal ou tem a ligação com ela. */
   mainKnown: boolean;
   steps: MainMachineSteps;
-  syncedAt: number | null;
   error: string | null;
   failures: (EntryRow & { code: string })[];
   /** `reason`: `both`, `first`, `release` ou `delete`. */
@@ -78,7 +79,6 @@ export function parseMainMachine(data: unknown): MainMachineView | null {
     choice,
     mainKnown: data.main_known === true,
     steps: { settings: stepState(steps.settings), keys: stepState(steps.keys), rules: stepState(steps.rules) },
-    syncedAt: typeof data.synced_at === 'number' ? data.synced_at : null,
     error: typeof data.error === 'string' ? data.error : null,
     failures: rows(data.failures, (row) => typeof row.code === 'string' ? { ...named(row), code: row.code } : null),
     conflicts: rows(data.conflicts, (row) => typeof row.at === 'number'
@@ -174,8 +174,7 @@ export function mainMachineTapText(code: string): string {
   return (TAP_TEXT.get(general) ?? general)();
 }
 
-const errorFields = (error: unknown): { status?: unknown; code?: unknown; invalid?: unknown } =>
-  (error && typeof error === 'object' ? error as { status?: unknown; code?: unknown; invalid?: unknown } : {});
+const errorFields = (error: unknown): Fields => (object(error) ? error : {});
 
 /** O cliente recusa a máquina que não provou quem é com um 409 dele: ninguém respondeu, quase sempre porque está desligada. */
 const unproven = (error: unknown): boolean => errorFields(error).code === 'server_identity_unconfirmed';
@@ -229,15 +228,8 @@ export async function readMainMachine(server: Server): Promise<MainMachineRead> 
   catch (error) { return failedRead(error); }
 }
 
-/** Todas as máquinas da pessoa, ao mesmo tempo. */
-export async function readMainMachines(servers: readonly Server[]): Promise<MainMachineReads> {
-  const list = ownUpdatableServers(servers);
-  const reads = await Promise.all(list.map(readMainMachine));
-  return Object.fromEntries(list.map((server, index) => [server.id, reads[index]]));
-}
-
 interface Machine { server: Server; id: string; read: MainMachineRead | undefined; view: MainMachineView | undefined }
-const knownId = (server: Server): string => server.lan?.id || server.remote?.id || server.connect?.id || '';
+const knownId = (server: Server): string => knownMachineId(server) ?? '';
 
 /** Uma por máquina: dois endereços da mesma viram um, de preferência o que respondeu. */
 function machinesOf(servers: readonly Server[], reads: MainMachineReads): Machine[] {
@@ -418,7 +410,6 @@ export interface MachineProgress {
   /** Por que falhou, espera ou ficou para depois; vazio quando não há o que dizer. */
   reason: string;
   differences: number;
-  syncedAt: number | null;
 }
 export interface MainMachineProgress {
   choice: MainChoice | null;
@@ -448,14 +439,14 @@ function receiving(view: MainMachineView, choice: MainChoice, failure: MachineFa
 function machineProgress(machine: Machine, choice: MainChoice, failed: readonly MachineFailure[]): MachineProgress {
   const { server, id, read, view } = machine;
   const role = id !== '' && id === choice.main ? 'main' : id !== '' && choice.apart.includes(id) ? 'apart' : 'receives';
-  const base = { server: server.id, name: server.label, role, steps: steps('waiting'), differences: 0, syncedAt: null } as const;
+  const base = { server: server.id, name: server.label, role, steps: steps('waiting'), differences: 0 } as const;
   if (role === 'apart') return { ...base, state: 'apart', reason: '' };
   if (!read) return { ...base, state: 'waiting', reason: '' };
   if (read.state === 'offline') return { ...base, state: 'later', reason: role === 'main' ? m.main_machine_err_main_offline() : m.main_machine_later() };
   if (!view?.machine) return { ...base, state: 'failed', reason: gateMachine(machine).text };
   if (role === 'main') return { ...base, state: 'done', steps: steps('done'), reason: '' };
   const failure = failed.find((one) => one.server === server.id);
-  return { ...base, ...receiving(view, choice, failure), steps: view.steps, differences: view.differences.length, syncedAt: view.syncedAt };
+  return { ...base, ...receiving(view, choice, failure), steps: view.steps, differences: view.differences.length };
 }
 
 /** Quem falhou por inteiro, sem etapa nenhuma, não segura as três linhas dos outros. */
@@ -470,7 +461,7 @@ export function mainMachineProgress(servers: readonly Server[], reads: MainMachi
   const cut = known.filter(({ view }) => view?.error === 'main_machine_main_unreachable').map(({ server }) => server.label);
   const machines = known.map((machine) => machineProgress(machine, choice, failed))
     .map((machine) => machine.role === 'main' && !machine.reason && cut.length
-      ? { ...machine, reason: m.main_machine_main_unreached({ machines: mainMachineNames(cut) }) } : machine);
+      ? { ...machine, reason: m.main_machine_main_unreached({ machines: joinList(cut) }) } : machine);
   const receivers = machines.filter((machine) => machine.role === 'receives');
   const joined = (step: MainMachineStep): MainMachineStepState => {
     const states = receivers.filter(counts).map((machine) => machine.steps[step]);
@@ -559,12 +550,6 @@ export function mainMachineEntryName(entry: string, name?: string): string {
   }
 }
 
-/** "A", "A e B", "A, B e C". */
-export function mainMachineNames(names: readonly string[]): string {
-  if (names.length < 2) return names[0] ?? '';
-  return m.main_machine_names_and({ names: names.slice(0, -1).join(', '), last: names[names.length - 1] });
-}
-
 /** O botão da escolha; `receivers`: quantas ficaram marcadas. */
 export function mainMachineLinkText(main: string, receivers: number): string {
   if (!receivers) return m.main_machine_link_none({ machine: main });
@@ -576,7 +561,7 @@ export function mainMachineDoneText(progress: Pick<MainMachineProgress, 'machine
   if (!progress.machines.some((machine) => machine.role === 'receives')) return m.main_machine_done_alone();
   const later = progress.machines.filter((machine) => machine.state === 'later').map((machine) => machine.name);
   if (!later.length) return m.main_machine_done_body();
-  return later.length === 1 ? m.main_machine_done_later_one({ machine: later[0] }) : m.main_machine_done_later_many({ machines: mainMachineNames(later) });
+  return later.length === 1 ? m.main_machine_done_later_one({ machine: later[0] }) : m.main_machine_done_later_many({ machines: joinList(later) });
 }
 
 export function mainMachineDifferencesText(count: number): string {
@@ -626,8 +611,12 @@ const detailText = (code: string | undefined, detail: string): string =>
 
 /** O envio de uma entrada, visto em todas as máquinas; `null`: ninguém mandou. Serve também depois que a diferença já saiu da lista. */
 export function mainMachineSync(servers: readonly Server[], reads: MainMachineReads, entry: string): DifferenceSync | null {
+  return syncIn(machinesOf(servers, reads), entry);
+}
+
+function syncIn(machines: readonly Machine[], entry: string): DifferenceSync | null {
   // Terminado numa máquina que ainda a vê diferente: é um envio antigo.
-  const found = machinesOf(servers, reads).flatMap(({ server, view }) => (view?.syncs ?? [])
+  const found = machines.flatMap(({ server, view }) => (view?.syncs ?? [])
     .filter((sync) => sync.entry === entry && (sync.state !== 'done' || !view?.differences.some((one) => one.entry === entry))).map((sync) => ({ server, sync })));
   if (!found.length) return null;
   const failures = found.filter(({ sync }) => sync.state === 'failed').map(({ server, sync }) => ({
@@ -663,11 +652,11 @@ function merged(entry: string, name: string | undefined, found: Found[], main: s
   const options: DifferenceOption[] = [
     ...(deletable ? [{ keep: 'delete' as const, server: deletable.server, text: m.main_machine_delete_all() }] : []),
     ...(inMain ? [{ keep: 'main' as const, server: inMain.server, text: text('main', main) }] : []),
-    ...versions.map((same) => ({ keep: 'here' as const, server: same[0].server, text: text('here', mainMachineNames(same.map((one) => one.name))) })),
+    ...versions.map((same) => ({ keep: 'here' as const, server: same[0].server, text: text('here', joinList(same.map((one) => one.name))) })),
   ];
   const label = mainMachineEntryName(entry, name);
   const item = itemOf(entry);
-  const where = mainMachineNames(kind === 'gone' ? [...of('gone_here').map((one) => one.name), ...(of('gone_main').length ? [main] : [])]
+  const where = joinList(kind === 'gone' ? [...of('gone_here').map((one) => one.name), ...(of('gone_main').length ? [main] : [])]
     : inMain ? [main] : holders.map((one) => one.name));
   const [title, detail] = kind === 'gone' ? [m.main_machine_gone_title({ machine: where }), m.main_machine_gone_detail()]
     : kind === 'changed' ? [m.main_machine_changed_title({ name: label }), m.main_machine_changed_detail()]
@@ -695,7 +684,7 @@ export function mainMachineDifferences(servers: readonly Server[], reads: MainMa
     }
   }
   return [...entries].sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([entry, { name, found }]) => merged(entry, name, found, mainName(machines, choice), mainMachineSync(servers, reads, entry)));
+    .map(([entry, { name, found }]) => merged(entry, name, found, mainName(machines, choice), syncIn(machines, entry)));
 }
 
 /** "Skills só vão para as outras quando você manda." */
@@ -703,7 +692,7 @@ export function mainMachineManualText(item: string): string {
   return item === 'claude_skills' ? m.main_machine_manual_skills() : m.main_machine_manual_other();
 }
 
-export interface MainMachineConflict { server: string; machine: string; entry: string; at: number; name: string; text: string; backup: string }
+export interface MainMachineConflict { server: string; entry: string; at: number; text: string; backup: string }
 
 const CONFLICTS: Record<string, (p: { name: string; machine: string }) => string> = {
   first: m.main_machine_conflict_first,
@@ -716,7 +705,7 @@ export function mainMachineConflicts(servers: readonly Server[], reads: MainMach
   return machinesOf(servers, reads).flatMap(({ server, view }) => (view?.conflicts ?? []).map(({ entry, name: given, at, backup, reason }) => {
     const name = mainMachineEntryName(entry, given);
     const machine = server.label;
-    return { server: server.id, machine, entry, at, name, text: (own(CONFLICTS, reason) ?? m.main_machine_conflict)({ name, machine }),
+    return { server: server.id, entry, at, text: (own(CONFLICTS, reason) ?? m.main_machine_conflict)({ name, machine }),
       backup: backup ? m.main_machine_conflict_backup({ machine, path: backup }) : '' };
   }));
 }

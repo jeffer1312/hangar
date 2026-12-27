@@ -16631,7 +16631,6 @@
   "main_machine_sync_title": "Sync with the main machine",
   "main_machine_retry": "Try again",
   "main_machine_later_hint": "You can change this later in Settings › Machines",
-  "main_machine_names_and": "{names} and {last}",
   "main_machine_step_settings": "Hangar settings",
   "main_machine_step_settings_hint": "Dictation, voice, shortcuts and alerts",
   "main_machine_step_keys": "API keys",

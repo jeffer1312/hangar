@@ -67,7 +67,7 @@ impl MainMachine {
     fn moved(&mut self, servers: &[ServerEntry]) -> bool {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut fleet = DefaultHasher::new();
-        for entry in servers.iter().filter(|entry| own(entry)) { (&entry.id, &entry.address, &entry.token, entry.connect.is_some()).hash(&mut fleet); }
+        for entry in servers.iter().filter(|entry| rules::listed(entry)) { (&entry.id, &entry.address, &entry.token, entry.connect.is_some()).hash(&mut fleet); }
         let fleet = fleet.finish();
         std::mem::replace(&mut self.fleet, fleet) != fleet
     }
@@ -117,8 +117,6 @@ fn save_choice(path: &std::path::Path, choice: &Choice) -> std::io::Result<()> {
     std::fs::rename(draft, path)
 }
 
-fn own(entry: &ServerEntry) -> bool { !entry.invite && !entry.ephemeral && !entry.disabled }
-
 impl Hangar {
     /// Ao conectar: a pergunta da principal vem antes das de relatório e telemetria.
     pub(super) fn ask_main_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -141,7 +139,7 @@ impl Hangar {
 
     fn read_main_machine(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let Some(handle) = self.main_machine.window.filter(|_| !self.main_machine.sample && !self.main_machine.saving && !self.main_machine.panel.busy()) else { return };
-        if self.servers.iter().filter(|entry| own(entry)).count() < 2 {
+        if self.servers.iter().filter(|entry| rules::listed(entry)).count() < 2 {
             self.main_machine.poll = None;
             self.main_machine.reads.clear();
             self.refresh_main_machine(cx);
@@ -305,7 +303,7 @@ impl Hangar {
 /// O que não gravou, numa frase, e o motivo.
 fn save_error(failed: Vec<MachineFailure>, name: String) -> SaveError {
     let names: Vec<&str> = if failed.is_empty() { vec![name.as_str()] } else { failed.iter().map(|failure| failure.name.as_str()).collect() };
-    SaveError { text: tr_shared("main_machine_save_failed", &[("machines", rules::names(&names).as_str())]),
+    SaveError { text: tr_shared("main_machine_save_failed", &[("machines", and_list(&names).as_str())]),
         reason: failed.first().map(|failure| failure.reason.clone()).unwrap_or_default() }
 }
 
@@ -509,7 +507,6 @@ impl Chooser {
         }
     }
 
-    /// As marcadas para receber.
     fn receivers(&self) -> usize { self.machines.iter().filter(|machine| !self.is_main(&machine.server) && !machine.apart.on).count() }
 
     fn link(&mut self, cx: &mut Context<Self>) {

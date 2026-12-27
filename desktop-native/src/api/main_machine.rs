@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use url::{Host, Url};
 
 use super::{Api, Failure, route_missing};
-use crate::{app::ServerEntry, i18n::{tr, tr_shared, tr_web}};
+use crate::{app::{ServerEntry, and_list}, i18n::{tr, tr_shared, tr_web}};
 
 /// `main` e `apart` são identificadores de máquina. Entre duas escolhas vale a de maior `stamp`, e no empate a de maior `origin`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,8 +75,6 @@ pub(crate) struct View {
     main_known: bool,
     #[serde(default)]
     steps: Steps,
-    #[serde(default)]
-    synced_at: Option<i64>,
     #[serde(default)]
     error: Option<String>,
     #[serde(default, deserialize_with = "rows")]
@@ -210,7 +208,7 @@ pub(crate) async fn read_all(servers: &[ServerEntry]) -> Reads {
 }
 
 fn own(entry: &ServerEntry) -> bool { !entry.invite && !entry.ephemeral }
-fn listed(entry: &ServerEntry) -> bool { own(entry) && !entry.disabled }
+pub(crate) fn listed(entry: &ServerEntry) -> bool { own(entry) && !entry.disabled }
 
 fn known_id(entry: &ServerEntry) -> &str {
     let lan = entry.lan.as_ref().map(|lan| lan.id.as_str());
@@ -327,7 +325,7 @@ pub(crate) struct Outcome {
     pub failed: Vec<MachineFailure>,
 }
 
-fn loopback(url: &Url) -> bool {
+pub(crate) fn loopback(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
@@ -484,7 +482,6 @@ pub(crate) struct MachineProgress {
     /// Por que falhou, espera ou ficou para depois; vazio quando não há o que dizer.
     pub reason: String,
     pub differences: usize,
-    pub synced_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -519,7 +516,7 @@ fn machine_progress(machine: Machine, choice: &Choice, failed: &[MachineFailure]
     let role = if machine.id == choice.main { MachineRole::Main } else if choice.apart.iter().any(|id| id == machine.id) { MachineRole::Apart }
         else { MachineRole::Receives };
     let mut progress = MachineProgress { server: entry.id.clone(), name: entry.label.clone(), role, state: MachineState::Waiting,
-        steps: Steps::default(), reason: String::new(), differences: 0, synced_at: None };
+        steps: Steps::default(), reason: String::new(), differences: 0 };
     let view = machine.view.filter(|view| !view.machine.is_empty());
     (progress.state, progress.reason) = match (role, machine.read, view) {
         (MachineRole::Apart, ..) => (MachineState::Apart, String::new()),
@@ -532,7 +529,7 @@ fn machine_progress(machine: Machine, choice: &Choice, failed: &[MachineFailure]
             (MachineState::Done, String::new())
         }
         (MachineRole::Receives, _, Some(view)) => {
-            (progress.steps, progress.differences, progress.synced_at) = (view.steps, view.differences.len(), view.synced_at);
+            (progress.steps, progress.differences) = (view.steps, view.differences.len());
             receiving(view, choice, failed.iter().find(|failure| failure.server == entry.id))
         }
     };
@@ -549,7 +546,7 @@ pub(crate) fn progress(servers: &[ServerEntry], reads: &Reads, remembered: Optio
         .map(|machine| machine.entry.label.as_str()).collect();
     let mut machines: Vec<MachineProgress> = known.into_iter().map(|machine| machine_progress(machine, choice, failed)).collect();
     if !cut.is_empty() && let Some(main) = machines.iter_mut().find(|machine| machine.role == MachineRole::Main && machine.reason.is_empty()) {
-        main.reason = tr_shared("main_machine_main_unreached", &[("machines", &names(&cut))]);
+        main.reason = tr_shared("main_machine_main_unreached", &[("machines", &and_list(&cut))]);
     }
     let receivers: Vec<&MachineProgress> = machines.iter().filter(|machine| machine.role == MachineRole::Receives).collect();
     // Quem falhou por inteiro, sem etapa nenhuma, não segura as três linhas dos outros.
@@ -622,7 +619,7 @@ fn setting_key(key: &str) -> Option<&'static str> {
 }
 
 /// `⟦HOME⟧/x` como a pessoa escreveria.
-fn readable_path(marked: &str) -> String {
+pub(crate) fn readable_path(marked: &str) -> String {
     [("⟦HOME⟧", "~"), ("⟦CLAUDE⟧", "~/.claude"), ("⟦CODEX⟧", "~/.codex"), ("⟦HANGAR⟧", "hangar")].into_iter()
         .fold(marked.to_owned(), |path, (mark, shown)| path.replace(mark, shown))
 }
@@ -656,15 +653,6 @@ pub(crate) fn entry_name(entry: &str, name: Option<&str>) -> String {
     }
 }
 
-/// "A", "A e B", "A, B e C".
-pub(crate) fn names(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [only] => (*only).to_owned(),
-        [first @ .., last] => tr_shared("main_machine_names_and", &[("names", first.join(", ").as_str()), ("last", last)]),
-    }
-}
-
 /// O botão da escolha; `receivers`: quantas ficaram marcadas.
 pub(crate) fn link_text(main: &str, receivers: usize) -> String {
     match receivers {
@@ -681,7 +669,7 @@ pub(crate) fn done_text(progress: &Progress) -> String {
     match later.as_slice() {
         [] => text("main_machine_done_body"),
         [machine] => tr_shared("main_machine_done_later_one", &[("machine", machine)]),
-        many => tr_shared("main_machine_done_later_many", &[("machines", names(many).as_str())]),
+        many => tr_shared("main_machine_done_later_many", &[("machines", and_list(many).as_str())]),
     }
 }
 
@@ -744,13 +732,15 @@ fn new_key(item: &str) -> &'static str {
 }
 
 /// `None`: ninguém mandou. Serve também depois que a diferença já saiu da lista.
-pub(crate) fn sync_of(servers: &[ServerEntry], reads: &Reads, entry: &str) -> Option<Sync> {
+pub(crate) fn sync_of(servers: &[ServerEntry], reads: &Reads, entry: &str) -> Option<Sync> { sync_in(&machines_of(servers, reads), entry) }
+
+fn sync_in(machines: &[Machine], entry: &str) -> Option<Sync> {
     let mut sync: Option<Sync> = None;
-    for machine in machines_of(servers, reads) {
+    for machine in machines {
         let Some(view) = machine.view else { continue };
         // Terminado numa máquina que ainda a vê diferente: é um envio antigo.
-        let differs = view.differences.iter().any(|row| row.entry == entry);
-        for row in view.syncs.iter().filter(|row| row.entry == entry && (row.state != SyncState::Done || !differs)) {
+        let differs = || view.differences.iter().any(|row| row.entry == entry);
+        for row in view.syncs.iter().filter(|row| row.entry == entry && (row.state != SyncState::Done || !differs())) {
             let sync = sync.get_or_insert_with(|| Sync { state: SyncState::Done, failures: Vec::new() });
             if row.state == SyncState::Failed {
                 let code = row.code.as_deref().unwrap_or_default();
@@ -807,14 +797,14 @@ fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Opti
     if let Some(entry) = in_main { options.push(option(Keep::Main, entry, label(Keep::Main, main))); }
     options.extend(versions.iter().map(|(_, same)| {
         let machines: Vec<&str> = same.iter().map(|entry| entry.label.as_str()).collect();
-        option(Keep::Here, same[0], label(Keep::Here, &names(&machines)))
+        option(Keep::Here, same[0], label(Keep::Here, &and_list(&machines)))
     }));
 
     let place = if kind == ChangeKind::Gone {
         let mut gone: Vec<&str> = of(&[Kind::GoneHere]).into_iter().map(|one| one.entry.label.as_str()).collect();
         if has(Kind::GoneMain) { gone.push(main); }
-        names(&gone)
-    } else if in_main.is_some() { main.to_owned() } else { names(&holders.iter().map(|one| one.entry.label.as_str()).collect::<Vec<_>>()) };
+        and_list(&gone)
+    } else if in_main.is_some() { main.to_owned() } else { and_list(&holders.iter().map(|one| one.entry.label.as_str()).collect::<Vec<_>>()) };
     let name = entry_name(id, given);
     let item = item_of(id);
     let (title, detail) = match kind {
@@ -840,7 +830,7 @@ pub(crate) fn differences(servers: &[ServerEntry], reads: &Reads) -> Vec<Differe
             found.push(Found { entry: machine.entry, kind: row.kind, can_delete: row.can_delete, version: row.version.as_deref() });
         }
     }
-    entries.into_iter().map(|(entry, (name, found))| merged(entry, name, &found, main, sync_of(servers, reads, entry))).collect()
+    entries.into_iter().map(|(entry, (name, found))| merged(entry, name, &found, main, sync_in(&machines, entry))).collect()
 }
 
 /// "Skills só vão para as outras quando você manda."
@@ -849,7 +839,7 @@ pub(crate) fn manual_text(item: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Conflict { pub server: String, pub machine: String, pub entry: String, pub at: i64, pub name: String, pub text: String, pub backup: String }
+pub(crate) struct Conflict { pub server: String, pub entry: String, pub at: i64, pub text: String, pub backup: String }
 
 /// O que foi trocado ou apagado numa máquina sem ela ter mandado, até o "Entendi".
 pub(crate) fn conflicts(servers: &[ServerEntry], reads: &Reads) -> Vec<Conflict> {
@@ -866,8 +856,8 @@ pub(crate) fn conflicts(servers: &[ServerEntry], reads: &Reads) -> Vec<Conflict>
                 Some("delete") => "main_machine_conflict_delete",
                 _ => "main_machine_conflict",
             };
-            conflicts.push(Conflict { server: entry.id.clone(), machine: machine.to_owned(), entry: row.entry.clone(), at: row.at,
-                text: tr_shared(key, &[("name", name.as_str()), ("machine", machine)]), name, backup });
+            conflicts.push(Conflict { server: entry.id.clone(), entry: row.entry.clone(), at: row.at,
+                text: tr_shared(key, &[("name", name.as_str()), ("machine", machine)]), backup });
         }
     }
     conflicts

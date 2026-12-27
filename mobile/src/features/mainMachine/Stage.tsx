@@ -182,7 +182,7 @@ export const Stage = memo(function Stage({ machines: all, picked, phase, beats, 
   return <View style={{ width, height: STAGE_HEIGHT }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
     <Svg width={width} height={STAGE_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
       {!still && beats ? [0, 1, 2].map((ring) => <Ring key={ring} ring={ring} beats={beats} at={hub} />) : null}
-      {machines.map((machine, index) => <MarkWire key={machine.id} place={places[index]} index={index} main={picked && machine.role === 'main'} picked={picked}
+      {machines.map((machine, index) => <MarkWire key={machine.id} place={places[index]} index={index} main={picked && machine.role === 'main'}
         apart={machine.role === 'apart'} moving={moving} middle={width / 2} move={move} clock={clock} />)}
       {receivers.map(({ machine, to }, index) => <JoinWire key={machine.id} from={hub} to={to} index={index} off={machine.off} on={moving}
         flowing={phase === 'linking'} clock={clock} />)}
@@ -202,8 +202,8 @@ const DASH = [2, 7];
 function flow(clock: number) { 'worklet'; return -((clock * 14) % 9); }
 
 /** Da marca até a máquina: pontilhada para as que esperam a escolha, cheia para a principal. */
-function MarkWire({ place, index, main, picked, apart, moving, middle, move, clock }: {
-  place: StagePlace; index: number; main: boolean; picked: boolean; apart: boolean; moving: boolean; middle: number;
+function MarkWire({ place, index, main, apart, moving, middle, move, clock }: {
+  place: StagePlace; index: number; main: boolean; apart: boolean; moving: boolean; middle: number;
   move: SharedValue<number>; clock: SharedValue<number>;
 }) {
   const { theme } = useUnistyles();
@@ -212,7 +212,7 @@ function MarkWire({ place, index, main, picked, apart, moving, middle, move, clo
   const dim = useTo(apart ? 1 : 0, 200);
   const gone = useTo(moving && !main ? 1 : 0, 250, 100);
   const chosen = useTo(main ? 1 : 0, 400, 80);
-  const draw = useTo(main && picked ? 1 : 0, 500, 100, IN_OUT);
+  const draw = useTo(main ? 1 : 0, 500, 100, IN_OUT);
   const { from, to } = place;
   const curve = (m: number): Curve => {
     'worklet';
