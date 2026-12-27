@@ -121,11 +121,7 @@ pub(crate) async fn run_external_prompt(
     let deadline = tokio::time::Instant::now() + timeout;
     send_external_chat(state, config, endpoint, key, model, system_prompt, input, deadline)
         .await
-        .map_err(|(code, status)| match status {
-            // Quem repete sozinho precisa separar o pedido recusado, que não muda, do serviço fora do ar.
-            Some(400 | 404 | 413 | 422) => "dictation_api_request_refused",
-            _ => code,
-        })
+        .map_err(|(code, _)| code)
 }
 
 /// Endereço e modelo da API externa, com os padrões quando a configuração está vazia: o ditado e os pedidos
@@ -148,7 +144,7 @@ fn external_body(effort: &str, endpoint: &str, model: &str, system_prompt: &str,
             {"role": "user", "content": input}
         ]
     });
-    if hangar_core::llm_url::accepts_temperature(model) {
+    if hangar_core::llm_request::accepts_temperature(model) {
         body["temperature"] = json!(0);
     }
     if !effort.is_empty() {
@@ -201,13 +197,25 @@ async fn send_external_chat(
         200..=299 => {}
         401 | 403 => return Err(("dictation_api_auth_rejected", Some(status))),
         429 => return Err(("dictation_api_rate_limited", Some(status))),
-        _ => return Err(("dictation_api_unavailable", Some(status))),
+        _ => {
+            let body = refusal_body(response, deadline).await;
+            return Err((hangar_core::llm_request::refusal(status, &body).unwrap_or("dictation_api_unavailable"), Some(status)));
+        }
     }
     let bytes = read_limited_body(response, EXTERNAL_BODY_LIMIT, deadline, status).await?;
     serde_json::from_slice::<Value>(&bytes)
         .ok()
         .and_then(|value| value.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_owned))
         .ok_or(("dictation_api_invalid_response", Some(status)))
+}
+
+/// O começo do erro basta para escolher o código; leitura que falha deixa o status decidir.
+async fn refusal_body(mut response: reqwest::Response, deadline: tokio::time::Instant) -> Vec<u8> {
+    let mut body = Vec::new();
+    while body.len() < 8192 && let Ok(Ok(Some(chunk))) = tokio::time::timeout_at(deadline, response.chunk()).await {
+        body.extend_from_slice(&chunk);
+    }
+    body
 }
 
 async fn read_limited_body(
@@ -245,6 +253,8 @@ fn external_failed(original: OrganizationResult, code: &str, status: Option<u16>
         _ => {
             // Só a causa e o status vão ao diário: nunca a chave nem a transcrição.
             tracing::warn!(code, status, "API externa de organização do ditado falhou");
+            // A tela não separa por que o pedido foi recusado: o motivo fica no diário.
+            let code = if code.starts_with("dictation_") { code } else { "dictation_api_unavailable" };
             let detail = match code {
                 "dictation_api_auth_rejected" => "A API de organização recusou a chave configurada; foi mantida a transcrição original.",
                 "dictation_api_rate_limited" => "A API de organização atingiu o limite de uso; foi mantida a transcrição original.",

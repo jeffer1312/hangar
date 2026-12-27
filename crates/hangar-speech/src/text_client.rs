@@ -70,7 +70,7 @@ fn request_body(
 ) -> Value {
     let mut body = json!({"model":model,"messages":[{"role":"system","content":system},
         {"role":"user","content":prompt}]});
-    if hangar_core::llm_url::accepts_temperature(model) {
+    if hangar_core::llm_request::accepts_temperature(model) {
         body["temperature"] = json!(temperature);
     }
     if !trim(effort).is_empty() {

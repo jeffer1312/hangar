@@ -1168,10 +1168,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Sem chave, a volta do índice por significado não abre projeto nenhum.** A chave é conferida uma vez, antes de montar os
   lotes: montá-los relê as notas com as travas tomadas. [Medição](#volta-do-índice-sem-chave-26122026).
 - **Pedido que o provedor recusa por como foi montado não se repete sem fim.** Na API que escreve o resumo, os hábitos
-  e a revisão do Sonho, três recusas seguidas do próprio pedido (parâmetro, modelo, formato) pausam aquela chave com aquele modelo por 24 h; o plano B segue,
-  e trocar chave ou modelo tenta na hora. Texto que não cabe no modelo conta contra o lote, sem pausar. O motivo vai à
+  e a revisão do Sonho, três recusas seguidas do próprio pedido (parâmetro, modelo, formato) pausam por 24 h os pedidos
+  iguais (chave, modelo e campos, fora o texto); o plano B segue, e trocar qualquer um deles tenta na hora. O texto que
+  não cabe no modelo, ou que ele recusa de novo sem motivo conhecido, vai ao plano B e só conta contra o lote quando ele
+  falha, sem pausar. O motivo vai à
   telemetria em código fechado (`cause`), nunca o texto do erro. Pedido a Claude a partir do 4.7 não leva
-  `temperature` (`hangar_core::llm_url::accepts_temperature`).
+  `temperature` (`hangar_core::llm_request::accepts_temperature`).
   [Motivo](#resumo-da-memória-recusado-pela-anthropic-27122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
@@ -2168,8 +2170,8 @@ status: a causa vem da documentação, sem chamada real com chave.
 
 A recusa por saldo ou chave já pausava por 30 min; a do próprio pedido voltava a cada conversa, com espera de no máximo
 1 h por conversa, para sempre. Agora ela tem motivo fechado (`parameter_refused`, `model_not_found`, `prompt_too_long`,
-`request_invalid`) e pausa a chave com aquele modelo. São três seguidas, e não uma, porque um `request_invalid` pode ser
-de uma conversa só, e uma resposta aceita zera a conta. A pausa mora na memória do servidor: reiniciar tenta de novo.
+`request_invalid`) e pausa os pedidos iguais. Um `request_invalid` pode ser de uma conversa só: por isso são três
+seguidas, o mesmo texto não conta duas vezes, e uma resposta aceita zera a conta. A pausa mora na memória do servidor: reiniciar tenta de novo.
 
 No OpenRouter, a lista pública de modelos não traz `temperature` entre os parâmetros aceitos dos Claude 5; as falhas dele
 na telemetria (17) não eram 400, então o campo sai por precaução. O Claude 5 pensa por padrão e o raciocínio conta no

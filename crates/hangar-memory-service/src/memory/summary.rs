@@ -1,7 +1,7 @@
 //! Captura agendada fora do envio e somente para a vida autorizada.
 mod pending;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use hangar_account_catalog::AccountCatalog;
 use hangar_api::chat::ChatKind;
 use hangar_api::session::{SessionRow, same_life};
+use hangar_core::llm_request;
 use hangar_memory::{
     Error,
     layer::{self, Layer},
@@ -214,7 +215,7 @@ struct ApiLimits {
 
 // O Claude novo pensa sem que se peça, e o raciocínio gasta o mesmo teto da resposta.
 const SUMMARY_LIMITS: ApiLimits = ApiLimits { timeout: EFFORT_TIMEOUT, max_tokens: 8_000 };
-const HABITS_LIMITS: ApiLimits = ApiLimits { timeout: EFFORT_TIMEOUT, max_tokens: 8_000 };
+const HABITS_LIMITS: ApiLimits = SUMMARY_LIMITS;
 const DREAM_LIMITS: ApiLimits = ApiLimits { timeout: DREAM_TIMEOUT, max_tokens: 16_000 };
 
 /// Modelo, esforço e prazo de uma chamada pela CLI de uma conta.
@@ -1137,13 +1138,14 @@ async fn generate(
             .await;
             match api_result {
                 Ok(text) => return Ok(text),
-                Err(Error::Unavailable) if settings.summary_fallback.is_some() => {
+                // O texto que esta API não aceita ainda pode caber no plano B; sem ele, a recusa conta contra o lote.
+                Err(error @ (Error::Unavailable | Error::Invalid)) if settings.summary_fallback.is_some() => {
                     let fb = settings.summary_fallback.as_ref().unwrap();
                     tracing::info!(
                         provider = fb.provider.as_str(),
                         "API de resumo indisponível; usando plano B local pela conta de maior folga"
                     );
-                    return run_best_harness_account(
+                    let result = run_best_harness_account(
                         st,
                         row,
                         authorized,
@@ -1156,6 +1158,10 @@ async fn generate(
                         pending,
                     )
                     .await;
+                    return match result {
+                        Err(Error::Unavailable) => Err(error),
+                        result => result,
+                    };
                 }
                 Err(err) => return Err(err),
             }
@@ -1714,7 +1720,7 @@ async fn choose_harness_model(
 /// Espera após recusa de saldo ou autenticação na API externa de resumo, evitando bater a cada
 /// nova conversa numa conta sem crédito e saturar o log enquanto o plano B local assume.
 const API_REFUSAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-/// Recusas seguidas do próprio pedido antes de pausar a chave com aquele modelo.
+/// Recusas seguidas do próprio pedido antes de pausar o destino.
 const REQUEST_REFUSAL_LIMIT: u8 = 3;
 /// Repetir não conserta um pedido recusado: uma tentativa por dia basta para notar que o provedor mudou.
 const REQUEST_REFUSAL_COOLDOWN: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1737,7 +1743,6 @@ impl ApiRefusal {
 }
 
 fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiRefusal> {
-    let text = || String::from_utf8_lossy(body).to_ascii_lowercase();
     match status {
         401 => Some(ApiRefusal::Auth),
         // No OpenRouter, o 403 também bloqueia só a entrada (moderação, guardrail): com `error.message` legível,
@@ -1760,46 +1765,22 @@ fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiR
             }
         }
         403 => Some(ApiRefusal::Auth),
-        402 => Some(ApiRefusal::Billing),
-        400 => {
-            let body_text = text();
-            (body_text.contains("credit balance")
-                || body_text.contains("insufficient credits")
-                || body_text.contains("purchase credits")
-                || body_text.contains("api usage limits"))
-            .then_some(ApiRefusal::Billing)
-        }
-        _ => None,
-    }
-}
-
-const PROMPT_TOO_LONG: &str = "prompt_too_long";
-const MODEL_NOT_FOUND: &str = "model_not_found";
-const PARAMETER_REFUSED: &str = "parameter_refused";
-const REQUEST_INVALID: &str = "request_invalid";
-
-/// Motivo fechado do pedido que o provedor recusa por como foi montado; o texto do erro só escolhe o código.
-fn classify_request_refusal(status: u16, body: &[u8]) -> Option<&'static str> {
-    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
-    let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    match status {
-        404 => Some(MODEL_NOT_FOUND),
-        413 => Some(PROMPT_TOO_LONG),
-        400 | 422 if says(&["too long", "context limit", "context length", "context_length", "context window"]) => {
-            Some(PROMPT_TOO_LONG)
-        }
-        400 | 422 if says(&["valid model", "invalid model", "model not found", "model_not_found"]) => Some(MODEL_NOT_FOUND),
-        400 | 422 if says(&["temperature", "top_p", "top_k", "parameter", "extra inputs"]) => Some(PARAMETER_REFUSED),
-        400 | 422 => Some(REQUEST_INVALID),
-        _ => None,
+        _ => (llm_request::refusal(status, body) == Some(llm_request::BILLING)).then_some(ApiRefusal::Billing),
     }
 }
 
 #[derive(Default)]
 struct ApiCooldown {
     until: HashMap<(&'static str, String), Duration>,
-    /// Recusas seguidas do pedido por chave e modelo; a resposta aceita zera.
-    refused: HashMap<(&'static str, String), u8>,
+    /// Recusas seguidas do pedido por destino; a resposta aceita zera.
+    refused: HashMap<(&'static str, String), Refusals>,
+}
+
+#[derive(Default)]
+struct Refusals {
+    count: u8,
+    /// Os textos recusados sem motivo conhecido.
+    inputs: HashSet<String>,
 }
 
 impl ApiCooldown {
@@ -1814,19 +1795,22 @@ impl ApiCooldown {
         self.until.insert((provider, key_hash), now + API_REFUSAL_COOLDOWN);
     }
 
-    /// `true` quando a recusa pausou o destino.
-    fn request_refused(&mut self, provider: &'static str, target: String, now: Duration) -> bool {
-        let count = self.refused.entry((provider, target.clone())).or_default();
-        *count = count.saturating_add(1);
-        if *count < REQUEST_REFUSAL_LIMIT {
-            return false;
+    /// `true` quando a culpa é do texto: sem motivo conhecido, o mesmo texto recusado de novo não conta contra o
+    /// destino, senão uma conversa só pausaria todas.
+    fn request_refused(&mut self, provider: &'static str, request: &str, reason: &str, input: &str, now: Duration) -> bool {
+        let refusals = self.refused.entry((provider, request.to_owned())).or_default();
+        if reason == llm_request::REQUEST_INVALID && !refusals.inputs.insert(hangar_core::ids::sha256_hex(input.as_bytes())) {
+            return true;
         }
-        self.until.insert((provider, target), now + REQUEST_REFUSAL_COOLDOWN);
-        true
+        refusals.count = refusals.count.saturating_add(1);
+        if refusals.count >= REQUEST_REFUSAL_LIMIT {
+            self.until.insert((provider, request.to_owned()), now + REQUEST_REFUSAL_COOLDOWN);
+        }
+        false
     }
 
-    fn accepted(&mut self, provider: &'static str, target: String) {
-        self.refused.remove(&(provider, target));
+    fn accepted(&mut self, provider: &'static str, request: &str) {
+        self.refused.remove(&(provider, request.to_owned()));
     }
 }
 
@@ -1839,41 +1823,52 @@ fn api_key_hash(api_key: &str) -> String {
     hangar_core::ids::sha256_hex(api_key.as_bytes())
 }
 
-/// A recusa do pedido vale para a chave com aquele modelo: trocar um dos dois tenta na hora.
-fn api_target(key_hash: &str, model: &str) -> String {
-    format!("{key_hash}:{model}")
+/// Para onde um pedido vai. A falta de saldo ou de login vale para a chave; a recusa do pedido, só para os que saem
+/// iguais fora o texto: corrigir o modelo, o esforço ou outro campo tenta na hora, e o Sonho não para o resumo.
+struct Destination {
+    provider: &'static str,
+    key_hash: String,
+    request: String,
 }
 
-fn api_is_paused(provider: &'static str, key_hash: &str, model: &str) -> bool {
-    let guard = api_cooldown().lock().unwrap_or_else(|e| e.into_inner());
-    let now = uptime();
-    guard.is_paused(provider, key_hash, now) || guard.is_paused(provider, &api_target(key_hash, model), now)
-}
-
-fn api_accepted(provider: &'static str, key_hash: &str, model: &str) {
-    let mut guard = api_cooldown().lock().unwrap_or_else(|e| e.into_inner());
-    guard.accepted(provider, api_target(key_hash, model));
-}
-
-fn api_request_refused(provider: &'static str, key_hash: &str, model: &str) {
-    let mut guard = api_cooldown().lock().unwrap_or_else(|e| e.into_inner());
-    if guard.request_refused(provider, api_target(key_hash, model), uptime()) {
-        tracing::info!(provider, model, wait_s = REQUEST_REFUSAL_COOLDOWN.as_secs(), "o provedor recusa o pedido da memória; próxima tentativa só depois da pausa");
+impl Destination {
+    fn new(provider: &'static str, api_key: &str, body: &Value) -> Self {
+        let mut shape = body.clone();
+        if let Some(fields) = shape.as_object_mut() {
+            fields.retain(|name, _| name != "messages" && name != "system");
+        }
+        let key_hash = api_key_hash(api_key);
+        let request = format!("{key_hash}:{shape}");
+        Self { provider, key_hash, request }
     }
-}
 
-/// Classifica a recusa e pausa o que repetir não resolve.
-fn api_refused(provider: &'static str, key_hash: &str, model: &str, status: u16, body: &[u8]) -> Option<Failure> {
-    if let Some(refusal) = classify_api_refusal(provider, status, body) {
-        api_pause(provider, key_hash.to_owned());
-        return Some((CallError::Provider, refusal.as_str()));
+    fn cooldown() -> std::sync::MutexGuard<'static, ApiCooldown> {
+        api_cooldown().lock().unwrap_or_else(|e| e.into_inner())
     }
-    let reason = classify_request_refusal(status, body)?;
-    if reason == PROMPT_TOO_LONG {
-        return Some((CallError::Refused, reason));
+
+    fn paused(&self) -> bool {
+        let (guard, now) = (Self::cooldown(), uptime());
+        guard.is_paused(self.provider, &self.key_hash, now) || guard.is_paused(self.provider, &self.request, now)
     }
-    api_request_refused(provider, key_hash, model);
-    Some((CallError::Provider, reason))
+
+    fn accepted(&self) {
+        Self::cooldown().accepted(self.provider, &self.request);
+    }
+
+    /// Classifica a recusa e pausa o que repetir não resolve.
+    fn refused(&self, status: u16, body: &[u8], input: &str) -> Option<Failure> {
+        if let Some(refusal) = classify_api_refusal(self.provider, status, body) {
+            api_pause(self.provider, self.key_hash.clone());
+            return Some((CallError::Provider, refusal.as_str()));
+        }
+        llm_request::refusal(status, body).map(|reason| self.request_refused(reason, input))
+    }
+
+    fn request_refused(&self, reason: &'static str, input: &str) -> Failure {
+        let content = reason == llm_request::PROMPT_TOO_LONG
+            || Self::cooldown().request_refused(self.provider, &self.request, reason, input, uptime());
+        (if content { CallError::Refused } else { CallError::Provider }, reason)
+    }
 }
 
 fn api_pause(provider: &'static str, key_hash: String) {
@@ -1964,16 +1959,16 @@ fn unreachable_failure(error: &reqwest::Error) -> Failure {
 }
 
 async fn record_api_error(
-    provider: &'static str,
-    key_hash: String,
+    destination: &Destination,
     model: &str,
+    input: &str,
     response: reqwest::Response,
 ) -> CallError {
     let status = response.status().as_u16();
     let err_body = read_error_prefix(response).await;
     let (error, reason) =
-        api_refused(provider, &key_hash, model, status, &err_body).unwrap_or((CallError::Provider, "http_error"));
-    record_failure(provider, model, Some(status), reason);
+        destination.refused(status, &err_body, input).unwrap_or((CallError::Provider, "http_error"));
+    record_failure(destination.provider, model, Some(status), reason);
     error
 }
 
@@ -2015,9 +2010,6 @@ fn openrouter_text(body: &[u8]) -> Result<String, Failure> {
     filled(text.to_owned())
 }
 
-/// O que o Ditado devolve quando a API dele recusa o pedido em si.
-const EXTERNAL_REQUEST_REFUSED: &str = "dictation_api_request_refused";
-
 /// Status da recusa que veio no corpo de um HTTP 200.
 fn status_in_body(body: &[u8]) -> Option<u16> {
     let parsed: Value = serde_json::from_slice(body).ok()?;
@@ -2043,16 +2035,24 @@ async fn run_external_api(
     timeout: Duration,
 ) -> Result<String, CallError> {
     let model = config.llm_model.as_str();
-    let key_hash = api_key_hash(&format!("{}\n{}", config.llm_base_url, config.llm_api_key));
-    if api_is_paused("api", &key_hash, model) {
+    let shape = json!({"url": config.llm_base_url, "model": model, "effort": config.llm_reasoning_effort});
+    let destination = Destination::new("api", &config.llm_api_key, &shape);
+    if destination.paused() {
         return Err(CallError::Provider);
     }
-    let result = st.host.external_prompt(config, system_prompt, input, timeout).await.map_err(|code| {
-        if code == EXTERNAL_REQUEST_REFUSED { REQUEST_INVALID } else { code }
-    });
+    let result = st.host.external_prompt(config, system_prompt, input, timeout).await;
     match result {
-        Ok(_) => api_accepted("api", &key_hash, model),
-        Err(REQUEST_INVALID) => api_request_refused("api", &key_hash, model),
+        Ok(_) => destination.accepted(),
+        Err(llm_request::BILLING) => api_pause(destination.provider, destination.key_hash),
+        Err(
+            reason @ (llm_request::PROMPT_TOO_LONG
+            | llm_request::MODEL_NOT_FOUND
+            | llm_request::PARAMETER_REFUSED
+            | llm_request::REQUEST_INVALID),
+        ) => {
+            let (error, reason) = destination.request_refused(reason, input);
+            return Err(call_failed("api", model, error, reason));
+        }
         Err(_) => {}
     }
     answered("api", model, result)
@@ -2065,9 +2065,10 @@ async fn run_anthropic_messages(
     input: &str,
     limits: ApiLimits,
 ) -> Result<String, CallError> {
-    let key_hash = api_key_hash(api_key);
-    // A recusa que pausou a chave já foi registrada.
-    if api_is_paused("anthropic", &key_hash, model) {
+    let body = anthropic_body(model, system_prompt, input, limits.max_tokens);
+    let destination = Destination::new("anthropic", api_key, &body);
+    // A recusa que pausou o destino já foi registrada.
+    if destination.paused() {
         return Err(CallError::Provider);
     }
     let failed = |(error, reason): Failure| call_failed("anthropic", model, error, reason);
@@ -2076,7 +2077,6 @@ async fn run_anthropic_messages(
         .timeout(limits.timeout)
         .build()
         .map_err(|_| failed((CallError::Provider, "client_unavailable")))?;
-    let body = anthropic_body(model, system_prompt, input, limits.max_tokens);
     let response = client
         .post("https://api.anthropic.com/v1/messages")
         .header("x-api-key", api_key)
@@ -2088,9 +2088,9 @@ async fn run_anthropic_messages(
         .await
         .map_err(|error| failed(unreachable_failure(&error)))?;
     if !response.status().is_success() {
-        return Err(record_api_error("anthropic", key_hash, model, response).await);
+        return Err(record_api_error(&destination, model, input, response).await);
     }
-    api_accepted("anthropic", &key_hash, model);
+    destination.accepted();
     let bytes = response
         .bytes()
         .await
@@ -2189,7 +2189,7 @@ fn openrouter_body(
             {"role": "user", "content": input}
         ],
     });
-    if hangar_core::llm_url::accepts_temperature(model) {
+    if llm_request::accepts_temperature(model) {
         body["temperature"] = json!(0);
     }
     if !model.contains(':') {
@@ -2210,15 +2210,15 @@ async fn openrouter_chat(
     sort: &str,
     extra: serde_json::Map<String, Value>,
 ) -> Reply {
-    let key_hash = api_key_hash(api_key);
-    if api_is_paused("openrouter", &key_hash, model) {
+    let body = openrouter_body(model, system_prompt, input, limits.max_tokens, sort, extra);
+    let destination = Destination::new("openrouter", api_key, &body);
+    if destination.paused() {
         return Err(CallError::Provider).into();
     }
     let failed = |(error, reason): Failure| call_failed("openrouter", model, error, reason);
     let Ok(client) = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).timeout(limits.timeout).build() else {
         return Err(failed((CallError::Provider, "client_unavailable"))).into();
     };
-    let body = openrouter_body(model, system_prompt, input, limits.max_tokens, sort, extra);
     let response = match client
         .post("https://openrouter.ai/api/v1/chat/completions")
         .bearer_auth(api_key)
@@ -2232,19 +2232,20 @@ async fn openrouter_chat(
         Err(error) => return Err(failed(unreachable_failure(&error))).into(),
     };
     if !response.status().is_success() {
-        return Err(record_api_error("openrouter", key_hash, model, response).await).into();
+        return Err(record_api_error(&destination, model, input, response).await).into();
     }
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
         Err(error) => return Err(failed(unreachable_failure(&error))).into(),
     };
-    let text = openrouter_text(&bytes).map_err(|failure| {
-        let refusal = status_in_body(&bytes).and_then(|status| api_refused("openrouter", &key_hash, model, status, &bytes));
-        failed(refusal.unwrap_or(failure))
-    });
-    if text.is_ok() {
-        api_accepted("openrouter", &key_hash, model);
-    }
+    let refusal = match status_in_body(&bytes) {
+        Some(status) => destination.refused(status, &bytes, input),
+        None => {
+            destination.accepted();
+            None
+        }
+    };
+    let text = openrouter_text(&bytes).map_err(|failure| failed(refusal.unwrap_or(failure)));
     Reply { text, cost_usd: openrouter_cost(&bytes) }
 }
 
@@ -2471,7 +2472,7 @@ mod tests {
         // Falta de saldo que veio com HTTP 200 pausa a chave como a do status 402.
         assert_eq!(status_in_body(br#"{"error":{"code":402,"message":"Insufficient credits"}}"#), Some(402));
         assert_eq!(status_in_body(br#"{"choices":[]}"#), None);
-        assert_eq!(api_refused("openrouter", "corpo-502", "m", 502, b"{}"), None);
+        assert_eq!(Destination::new("openrouter", "corpo-502", &json!({})).refused(502, b"{}", "texto"), None);
     }
 
     #[test]
@@ -2494,49 +2495,58 @@ mod tests {
     }
 
     #[test]
-    fn a_permanent_refusal_gets_a_closed_reason_and_stops_repeating() {
-        let deprecated = br#"{"type":"error","error":{"type":"invalid_request_error","message":"`temperature` is deprecated for this model."}}"#;
-        assert_eq!(classify_request_refusal(400, deprecated), Some("parameter_refused"));
-        assert_eq!(classify_request_refusal(400, br#"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#), Some("prompt_too_long"));
-        assert_eq!(classify_request_refusal(404, b"{}"), Some("model_not_found"));
-        assert_eq!(classify_request_refusal(400, br#"{"error":{"message":"x is not a valid model ID"}}"#), Some("model_not_found"));
-        assert_eq!(classify_request_refusal(422, b"<html>"), Some("request_invalid"));
-        for passing in [408, 429, 500, 529] {
-            assert_eq!(classify_request_refusal(passing, deprecated), None, "{passing}");
-        }
-
-        let refuse = |model: &str| api_refused("anthropic", "chave-recusa", model, 400, deprecated);
+    fn a_permanent_refusal_pauses_only_the_same_request_and_reports_a_closed_reason() {
+        let deprecated = br#"{"type":"error","error":{"message":"`temperature` is deprecated for this model."}}"#;
+        let to = |key: &str, model: &str, max_tokens: u32| Destination::new("anthropic", key, &anthropic_body(model, "s", "texto", max_tokens));
+        let refused = to("chave-recusa", "novo", 10);
         for _ in 0..REQUEST_REFUSAL_LIMIT {
-            assert!(!api_is_paused("anthropic", "chave-recusa", "novo"));
-            assert_eq!(refuse("novo"), Some((CallError::Provider, "parameter_refused")));
+            assert!(!refused.paused());
+            assert_eq!(refused.refused(400, deprecated, "texto"), Some((CallError::Provider, "parameter_refused")));
         }
-        assert!(api_is_paused("anthropic", "chave-recusa", "novo"));
-        assert!(!api_is_paused("anthropic", "chave-recusa", "outro"));
-        assert!(!api_is_paused("anthropic", "outra-chave", "novo"));
-
-        // O texto que não cabe é do lote, não do destino: conta contra ele e não pausa.
+        assert!(to("chave-recusa", "novo", 10).paused());
+        for other in [to("chave-recusa", "outro", 10), to("outra-chave", "novo", 10), to("chave-recusa", "novo", 20)] {
+            assert!(!other.paused());
+        }
+        // O texto que não cabe é do lote, não do destino.
+        let long = to("chave-longa", "novo", 10);
         for _ in 0..=REQUEST_REFUSAL_LIMIT {
-            assert_eq!(api_refused("anthropic", "chave-longa", "novo", 413, b""), Some((CallError::Refused, "prompt_too_long")));
+            assert_eq!(long.refused(413, b"", "texto"), Some((CallError::Refused, "prompt_too_long")));
         }
-        assert!(!api_is_paused("anthropic", "chave-longa", "novo"));
+        assert!(!long.paused());
+    }
+
+    #[test]
+    fn one_conversation_refused_without_a_known_reason_does_not_pause_the_others() {
+        let destination = Destination::new("anthropic", "chave-conversa", &json!({"model": "m"}));
+        assert_eq!(destination.refused(400, b"{}", "a"), Some((CallError::Provider, "request_invalid")));
+        for _ in 0..REQUEST_REFUSAL_LIMIT {
+            assert_eq!(destination.refused(400, b"{}", "a"), Some((CallError::Refused, "request_invalid")));
+        }
+        assert!(!destination.paused());
+        // Conversas diferentes recusadas em seguida: o problema é o pedido.
+        for input in ["b", "c"] {
+            assert_eq!(destination.refused(400, b"{}", input), Some((CallError::Provider, "request_invalid")));
+        }
+        assert!(destination.paused());
     }
 
     #[test]
     fn a_refused_request_is_probed_once_per_window_and_an_accepted_one_clears_the_count() {
         let mut cooldown = ApiCooldown::default();
-        let refuse = |cooldown: &mut ApiCooldown, now| cooldown.request_refused("anthropic", "k:m".into(), now);
+        let refuse = |cooldown: &mut ApiCooldown, now| cooldown.request_refused("anthropic", "k:m", "parameter_refused", "texto", now);
         let t = Duration::ZERO;
-        assert!(!refuse(&mut cooldown, t));
-        assert!(!refuse(&mut cooldown, t));
-        cooldown.accepted("anthropic", "k:m".into());
-        assert!(!refuse(&mut cooldown, t));
-        assert!(!refuse(&mut cooldown, t));
-        assert!(refuse(&mut cooldown, t));
+        refuse(&mut cooldown, t);
+        refuse(&mut cooldown, t);
+        cooldown.accepted("anthropic", "k:m");
+        refuse(&mut cooldown, t);
+        refuse(&mut cooldown, t);
+        assert!(!cooldown.is_paused("anthropic", "k:m", t));
+        refuse(&mut cooldown, t);
         assert!(cooldown.is_paused("anthropic", "k:m", t + REQUEST_REFUSAL_COOLDOWN - Duration::from_secs(1)));
         let next = t + REQUEST_REFUSAL_COOLDOWN;
         assert!(!cooldown.is_paused("anthropic", "k:m", next));
         // Continua recusado: uma tentativa só e pausa de novo.
-        assert!(refuse(&mut cooldown, next));
+        refuse(&mut cooldown, next);
         assert!(cooldown.is_paused("anthropic", "k:m", next));
     }
 
