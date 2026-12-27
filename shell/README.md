@@ -64,11 +64,9 @@ CDP do shell (9223) e o segura depois de o shell fechar.
 
 A transparência é do app; o **desfoque** é do compositor, e o app não mexe na sua configuração.
 
-**Hyprland** — a regra casa pelo **título**, que é `hangar` nos dois modos. A classe muda
-conforme como o app foi aberto (medido em 05/08/2026): rodando por `npm start` ela é `electron`,
-genérica e compartilhada com qualquer outro app Electron da máquina; no AppImage o
-`electron-builder` a define como `hangar`. Por isso o título é o critério confiável — ele
-vale nos dois. A sintaxe depende de como sua config está escrita:
+**Hyprland** — a regra casa pelo **título**, que é `hangar`. A classe não serve: rodando por
+`npm start` ela é `electron`, genérica e compartilhada com qualquer outro app Electron da máquina.
+A sintaxe depende de como sua config está escrita:
 
 ```
 # config .conf (Hyprland clássico)
@@ -94,29 +92,11 @@ desligar. Uma receita calibrada pra barra fina costuma ficar pesada demais numa 
 
 **GNOME/KDE** dependem do compositor; sem suporte, a janela fica transparente sem desfoque.
 
-## Empacotar como AppImage
-
-Pra instalar numa máquina Linux que não tem este repositório clonado, gera um AppImage
-autocontido (janela + Electron; o backend Python continua de fora, por decisão do projeto):
-
-```bash
-cd shell && npm install     # primeira vez
-npm run dist                # gera dist/Hangar-<versão>.AppImage
-```
-
-O ícone vem de `assets/brand/icon.svg`: `assets/brand/gen.py` gera e copia o PNG, o ICO e o ICNS
-para `shell/build/`, além dos arquivos do PWA. `shell/dist/` é saída de build e não deve ser commitado.
-
-**O AppImage continua sendo só a janela.** Rodando numa máquina nova, ele precisa de um cockpit
-(backend `uv run python -m app.main`) alcançável do endereço configurado — local (`COCKPIT_URL`
-ou o padrão `http://127.0.0.1:8765`) ou via Tailscale/LAN. Sem isso ele cai na tela de recuperação
-pedindo o endereço, do mesmo jeito que `npm start` cairia.
-
 ## Release
 
-Não há mais build de release do shell no CI: o `release.yml` (tag `v*` → AppImage, `.exe` e `.dmg`)
-saiu porque o app de desktop é o nativo (`desktop-native/`, publicado pelo `native.yml`). As
-releases `v0.1.x` antigas continuam no GitHub; empacotar à mão segue sendo o `npm run dist` acima.
+Este shell não é empacotado: o app de desktop é o nativo (`desktop-native/`, publicado pelo `native.yml`), e as
+releases `v0.1.x` antigas continuam no GitHub. O ícone vem de `assets/brand/icon.svg`: `assets/brand/gen.py` gera e
+copia o PNG, o ICO e o ICNS para `shell/build/`.
 
 ## Fundo
 

@@ -115,7 +115,7 @@ interface Opts {
   /** A gravação falhou, mas o gravador deixou um arquivo com alguma coisa. Vem depois do `onErroParada`. */
   onLeftover?: (audio: { uri: string; name: string; mime: string }) => void;
   /** Máquina da conversa: o teto da gravação é o configurado nela. */
-  server?: Server | null;
+  server: Server | null;
   /** Transcreve em pedaços enquanto a pessoa fala; quem liga organiza o texto no fim (`runDictation`). */
   pieces?: boolean;
   /** Mãos-livres: o silêncio depois da fala encerra a gravação. Desligado, só o botão ou o teto encerram. */
