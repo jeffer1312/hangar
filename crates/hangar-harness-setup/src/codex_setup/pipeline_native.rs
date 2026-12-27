@@ -71,7 +71,7 @@ impl pipeline_round::Actions for Actions<'_>{
     stage_flow::run(&stage_flow::Paths{env:&self.accounts.env,home:&self.accounts.env.home,account:self.account,work:self.work,backups:self.backups},registry,state,super::pipeline_fingerprint::memory(self.config),&mut actions).await?;
     self.check()?;let(_,orphans)=super::hook_files::materialize(self.account,&self.accounts.env.home,None,cfg!(windows))?;if !orphans.is_empty(){warning(state,"aviso_hooks_sem_arquivo",json!({"arquivos":orphans.join(", ")}));}
    },
-   "skills"=>self.skills(registry)?,
+   "skills"=>super::off_runtime(||self.skills(registry))?,
    _=>return Err(error("ValueError","Fase de integração desconhecida")),
   }self.check()
  }

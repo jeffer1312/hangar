@@ -21,6 +21,29 @@ pub mod plugin_selection;
 pub mod plugin_sync;
 pub mod trust;
 
+/// Leitura demorada de disco sem prender a thread que atende o relógio e a rede do servidor.
+fn off_runtime<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_work_leaves_the_runtime_answering() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        let (release, released) = std::sync::mpsc::channel();
+        let answered = runtime.block_on(runtime.spawn(async move {
+            // Na única thread do runtime, esta tarefa só roda se o trabalho demorado a soltar.
+            tokio::spawn(async move { release.send(()).unwrap() });
+            super::off_runtime(|| released.recv_timeout(std::time::Duration::from_secs(30)))
+        }));
+        assert_eq!(answered.unwrap(), Ok(()));
+    }
+}
+
 pub fn sync_enabled(config: &crate::config_sync::runtime::RuntimeConfig) -> bool {
     if config
         .env

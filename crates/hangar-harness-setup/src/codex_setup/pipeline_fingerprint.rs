@@ -9,6 +9,9 @@ pub(super) fn memory(config: &RuntimeConfig) -> bool {
         && !hangar_memory::settings::enabled(&config.env.home.join(".hangar"))
 }
 pub(super) fn compute(env:&AccountEnvironment,config:&RuntimeConfig,account:&Path,repo:&Path,registry:Option<&Value>,phase:Option<&str>,sources:bool)->Result<String,Error>{
+ super::off_runtime(||read(env,config,account,repo,registry,phase,sources))
+}
+fn read(env:&AccountEnvironment,config:&RuntimeConfig,account:&Path,repo:&Path,registry:Option<&Value>,phase:Option<&str>,sources:bool)->Result<String,Error>{
  let stored;
  let registry=match registry{Some(value)=>value,None=>{stored=ValueGuard(files::object(&status::root(&env.home,account).map_err(|error|Error{kind:error.kind,message:error.message})?.join("estado.json"))?);&stored}};
  let memory=memory(config);

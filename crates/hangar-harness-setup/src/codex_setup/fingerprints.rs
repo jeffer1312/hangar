@@ -2,7 +2,7 @@
 use super::{files, instructions, instructions_toml, phase::Error};
 use crate::config_sync::runtime_values::ValueGuard;
 use hangar_accounts_service::accounts::environment::AccountEnvironment;
-use hangar_core::orq_codec::codec;
+use hangar_core::{orq_codec::codec, path_markers::HEAVY_DIRS};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -93,7 +93,8 @@ fn walk(root: PathBuf, paths: &mut BTreeSet<PathBuf>) -> Result<(), Error> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let is_dir = path.is_dir();
-            if is_dir && ["__pycache__", ".git", ".hangar-uploads"].contains(&name.as_ref()) {
+            // Dependência instalada pode ter gigabytes e muda sozinha; quem a define é a lista do pacote, que entra.
+            if is_dir && (name == ".hangar-uploads" || HEAVY_DIRS.contains(&name.as_ref())) {
                 continue;
             }
             if !name.ends_with(".pyc") {

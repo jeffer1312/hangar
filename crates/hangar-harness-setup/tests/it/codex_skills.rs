@@ -14,3 +14,44 @@ proptest::proptest!{
   proptest::prop_assert_eq!(std::fs::read(external).unwrap(),b"personal");
  }
 }
+
+struct Skills { _root: tempfile::TempDir, home: std::path::PathBuf, account: std::path::PathBuf }
+impl Skills {
+ fn new()->Self{let root=crate::physical_tempdir();let home=root.path().join("home");let account=home.join(".codex");std::fs::create_dir_all(&account).unwrap();Self{_root:root,home,account}}
+ fn put(&self,path:&str,data:&[u8]){let path=self.home.join(path);std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(path,data).unwrap();}
+ fn reconcile(&self,registry:&serde_json::Value)->serde_json::Value{
+  let env=AccountEnvironment::from_pairs([("HOME",self.home.to_string_lossy().into_owned()),("USERPROFILE",self.home.to_string_lossy().into_owned())]);
+  skills::reconcile(&env,&self.account,&self.home.join("repo"),&json!({}),registry,&self.home.join("backups"),false,&mut skills::Disk).unwrap()
+ }
+ fn warnings(&self)->Vec<String>{self.reconcile(&json!({}))["warnings"].as_array().unwrap().iter().map(|w|hangar_harness_setup::codex_setup::messages::serialize(w)["codigo"].as_str().unwrap().to_owned()).collect()}
+}
+/// Os dois atalhos levam à mesma pasta: não há o que comparar, e o link de dentro dela faria a leitura falhar.
+#[cfg(unix)]
+#[test]
+fn a_skill_linked_from_both_places_is_not_compared_with_itself() {
+ let skills=Skills::new();skills.put("projects/one/SKILL.md",b"one");skills.put("projects/shared/a.txt",b"a");
+ std::os::unix::fs::symlink(skills.home.join("projects/shared"),skills.home.join("projects/one/shared")).unwrap();
+ for root in [".claude/skills",".agents/skills"]{std::fs::create_dir_all(skills.home.join(root)).unwrap();std::os::unix::fs::symlink(skills.home.join("projects/one"),skills.home.join(root).join("one")).unwrap();}
+ assert_eq!(skills.warnings(),Vec::<String>::new());
+}
+#[test]
+fn skills_differ_by_their_own_files_and_not_by_installed_dependencies() {
+ let skills=Skills::new();let long=vec![b'x';200*1024];let mut changed=long.clone();*changed.last_mut().unwrap()=b'y';
+ for root in [".claude/skills",".agents/skills"]{skills.put(&format!("{root}/one/SKILL.md"),b"one");skills.put(&format!("{root}/one/data.bin"),&long);}
+ skills.put(".claude/skills/one/node_modules/.cache/webpack/pack",b"cache");
+ assert_eq!(skills.warnings(),Vec::<String>::new());
+ // Mesmo tamanho e diferença só no último byte.
+ skills.put(".agents/skills/one/data.bin",&changed);
+ assert_eq!(skills.warnings(),["aviso_skill_agents_difere"]);
+}
+#[test]
+fn a_copied_skill_brings_its_dependencies_without_their_cache() {
+ let skills=Skills::new();
+ for (path,data) in [("SKILL.md","one"),("node_modules/pkg/index.js","code"),("node_modules/.cache/webpack/pack","cache")]{skills.put(&format!(".claude/skills/one/{path}"),data.as_bytes());}
+ let destination=skills.account.join("skills/one");std::fs::create_dir_all(&destination).unwrap();
+ let report=skills.reconcile(&json!({"one":{"path":destination,"mode":"copy","files":{}}}));
+ let files:Vec<_>=report["manifest"]["one"]["files"].as_object().unwrap().keys().cloned().collect();
+ assert_eq!(files,["SKILL.md","node_modules/pkg/index.js"]);
+ assert_eq!(std::fs::read(destination.join("node_modules/pkg/index.js")).unwrap(),b"code");
+ assert!(!destination.join("node_modules/.cache").exists());
+}

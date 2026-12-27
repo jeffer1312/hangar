@@ -2,7 +2,7 @@
 use super::{artifacts,files,messages,plugins};
 use crate::config_sync::runtime_values::ValueGuard;
 use hangar_accounts_service::accounts::environment::AccountEnvironment;
-use hangar_core::orq_codec::codec;
+use hangar_core::{orq_codec::codec,path_markers::HEAVY_DIRS};
 use serde_json::{Value,Map,json};
 use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},fs};
 pub trait Storage:artifacts::Storage{
@@ -59,12 +59,31 @@ pub fn managed_link(path:&Path,roots:&[PathBuf],windows:bool)->bool{
  roots.iter().any(|root|{let root=normalized(&root.to_string_lossy(),windows);target==root||target.strip_prefix(&root).is_some_and(|suffix|suffix.starts_with(separator))})
 }
 fn children(path:&Path)->Result<Vec<PathBuf>,files::Error>{let mut entries=fs::read_dir(path)?.map(|entry|entry.map(|entry|entry.path())).collect::<Result<Vec<_>,_>>()?;entries.sort();Ok(entries)}
-fn tree(root:&Path)->Result<BTreeMap<String,Vec<u8>>,files::Error>{
- fn walk(root:&Path,path:&Path,out:&mut BTreeMap<String,Vec<u8>>)->Result<(),files::Error>{
+/// Os arquivos da skill, sem ler o conteúdo: uma pode ter gigabytes. `skip` deixa uma pasta de fora.
+fn tree(root:&Path,skip:fn(&Path)->bool)->Result<BTreeMap<String,PathBuf>,files::Error>{
+ fn walk(root:&Path,path:&Path,skip:fn(&Path)->bool,out:&mut BTreeMap<String,PathBuf>)->Result<(),files::Error>{
   if !path.is_dir(){return Ok(());}
-  for child in children(path)?{if child.is_dir(){if child.is_symlink(){return Err(invalid(format!("Subdiretório ligado externamente: {}",child.display())));}walk(root,&child,out)?;}else{out.insert(child.strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/"),fs::read(&child)?);}}Ok(())
+  for child in children(path)?{if child.is_dir(){if skip(&child){continue;}if child.is_symlink(){return Err(invalid(format!("Subdiretório ligado externamente: {}",child.display())));}walk(root,&child,skip,out)?;}else{out.insert(child.strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/"),child);}}Ok(())
  }
- let mut out=BTreeMap::new();walk(root,root,&mut out)?;Ok(out)
+ let mut out=BTreeMap::new();walk(root,root,skip,&mut out)?;Ok(out)
+}
+fn whole(_:&Path)->bool{false}
+/// Dependência instalada e histórico do git não dizem se a skill é outra.
+fn installed(path:&Path)->bool{path.file_name().is_some_and(|name|HEAVY_DIRS.contains(&name.to_string_lossy().as_ref()))}
+/// O cache se refaz sozinho; o resto de `node_modules` a skill copiada precisa para rodar.
+fn cache(path:&Path)->bool{path.ends_with("node_modules/.cache")}
+fn hashes(files:&BTreeMap<String,PathBuf>)->Result<Map<String,Value>,files::Error>{files.iter().map(|(name,path)|Ok((name.clone(),json!(files::hash(&fs::read(path)?))))).collect()}
+fn same_file(a:&Path,b:&Path)->std::io::Result<bool>{
+ use std::io::BufRead;
+ let(mut a,mut b)=(std::io::BufReader::with_capacity(64*1024,fs::File::open(a)?),std::io::BufReader::with_capacity(64*1024,fs::File::open(b)?));
+ loop{let(left,right)=(a.fill_buf()?,b.fill_buf()?);let count=left.len().min(right.len());if count==0{return Ok(left.is_empty()&&right.is_empty());}if left[..count]!=right[..count]{return Ok(false);}a.consume(count);b.consume(count);}
+}
+/// Do mais barato ao mais caro: a mesma pasta, os nomes, os tamanhos e só então o conteúdo, até a primeira diferença.
+fn same_skill(a:&Path,b:&Path)->Result<bool,files::Error>{
+ if resolved(a)?==resolved(b)?{return Ok(true);}
+ let(a,b)=(tree(a,installed)?,tree(b,installed)?);if !a.keys().eq(b.keys()){return Ok(false);}
+ for(a,b)in a.values().zip(b.values()){if fs::metadata(a)?.len()!=fs::metadata(b)?.len(){return Ok(false);}}
+ for(a,b)in a.values().zip(b.values()){if !same_file(a,b)?{return Ok(false);}}Ok(true)
 }
 fn names(path:&Path)->Result<BTreeSet<String>,files::Error>{
  let bytes=fs::read(path.join("SKILL.md"))?;let text=std::str::from_utf8(&bytes).map_err(|_|invalid("arquivo SKILL.md não está em UTF-8"))?;
@@ -118,10 +137,10 @@ fn safe(destination:&Path,relative:&str)->Result<PathBuf,files::Error>{
  let path=destination.join(relative);for parent in path.ancestors(){if parent==destination{break;}if parent.is_symlink(){return Err(invalid(format!("Arquivo da skill virou link: {}",parent.display())));}}Ok(path)
 }
 fn copy(destination:&Path,source:&Path,previous:&Value,backups:&Path,warnings:&mut Vec<Value>,storage:&mut impl Storage)->Result<Value,files::Error>{
- let current=tree(source)?;let empty=Map::new();let old=previous["files"].as_object().unwrap_or(&empty);let mut managed=Map::new();fs::create_dir_all(destination)?;
- for(relative,data)in &current{let result=(||->Result<(),files::Error>{let path=safe(destination,relative)?;
+ let current=tree(source,cache)?;let empty=Map::new();let old=previous["files"].as_object().unwrap_or(&empty);let mut managed=Map::new();fs::create_dir_all(destination)?;
+ for(relative,file)in &current{let result=(||->Result<(),files::Error>{let path=safe(destination,relative)?;let data=fs::read(file)?;
   for attempt in 0..3{let bytes=storage.read(&path)?;if bytes.is_some()&&!old.contains_key(relative){warning(warnings,"aviso_arquivo_exclusivo",json!({"path":path}));break;}
-   match storage.write(&path,data,bytes.as_deref(),backups){Ok(_)=>{managed.insert(relative.clone(),json!(files::hash(data)));break;},Err(files::Error::Changed(_))if attempt<2=>{},Err(error)=>return Err(error)}
+   match storage.write(&path,&data,bytes.as_deref(),backups){Ok(_)=>{managed.insert(relative.clone(),json!(files::hash(&data)));break;},Err(files::Error::Changed(_))if attempt<2=>{},Err(error)=>return Err(error)}
   }Ok(())})();if let Err(error)=result{warning(warnings,"aviso_arquivo_falha",json!({"path":destination.join(relative),"erro":error.to_string()}));if let Some(old)=old.get(relative){managed.insert(relative.clone(),codec::clone_value(old));}}
  }
  for(relative,hash)in old{if current.contains_key(relative){continue;}let result=(||->Result<(),files::Error>{let path=safe(destination,relative)?;let Some(bytes)=storage.read(&path)?else{return Ok(());};
@@ -139,11 +158,13 @@ fn remove_copy(destination:&Path,previous:&Value,backups:&Path,warnings:&mut Vec
 fn duplicate(name:&str,source:&Path,home:&Path,previous_value:&Value,backups:&Path,warnings:&mut Vec<Value>,storage:&mut impl Storage)->Result<(),files::Error>{
  let destination=home.join(".agents/skills").join(name);if !exists(&destination)||resolved(&destination)?==resolved(source)?{return Ok(());}
  if destination.is_symlink()||!destination.is_dir(){warning(warnings,"aviso_skill_nativa_sem_proveniencia",json!({"destino":destination}));return Ok(());}
- let bytes=tree(&destination)?;let hashes:Map<_,_>=bytes.iter().map(|(name,data)|(name.clone(),json!(files::hash(data)))).collect();let previous=ValueGuard(previous(previous_value,&destination));
- if previous["mode"]!="copy"||previous["files"]!=Value::Object(hashes)||previous.get("source").or_else(||previous.get("origem")).and_then(Value::as_str)!=Some(source.to_string_lossy().as_ref()){warning(warnings,"aviso_skill_duplicata_plugin",json!({"nome":name}));return Ok(());}
- for(relative,data)in &bytes{storage.backup(&destination.join(relative),data,backups)?;}
- if tree(&destination)?!=bytes{return Err(invalid(format!("Skill nativa alterada durante a reconciliação: {}",destination.display())));}
- for relative in bytes.keys(){storage.remove(&destination.join(relative))?;}prune(&destination)
+ let previous=ValueGuard(previous(previous_value,&destination));
+ let managed=previous["mode"]=="copy"&&previous.get("source").or_else(||previous.get("origem")).and_then(Value::as_str)==Some(source.to_string_lossy().as_ref());
+ let current=if managed{tree(&destination,whole)?}else{BTreeMap::new()};
+ if !managed||previous["files"]!=Value::Object(hashes(&current)?){warning(warnings,"aviso_skill_duplicata_plugin",json!({"nome":name}));return Ok(());}
+ for path in current.values(){storage.backup(path,&fs::read(path)?,backups)?;}
+ let after=tree(&destination,whole)?;if after!=current||previous["files"]!=Value::Object(hashes(&after)?){return Err(invalid(format!("Skill nativa alterada durante a reconciliação: {}",destination.display())));}
+ for path in current.values(){storage.remove(path)?;}prune(&destination)
 }
 pub fn reconcile(env:&AccountEnvironment,account:&Path,repo:&Path,plugins:&Value,registry:&Value,backups:&Path,windows:bool,storage:&mut impl Storage)->Result<Value,files::Error>{
  let mut warnings=Vec::new();let mut sources=crate::harness_setup::skills::sources(env,repo)?;let available=!sources.is_empty();let keep=env.home.join(".claude/ecc-slim-keep.txt");
@@ -156,7 +177,7 @@ pub fn reconcile(env:&AccountEnvironment,account:&Path,repo:&Path,plugins:&Value
     if managed_link(&destination,&roots,cfg!(windows)){storage.backup(&destination,fs::read_link(&destination)?.to_string_lossy().as_bytes(),backups)?;storage.remove(&destination)?;}
     manifest.insert(name.clone(),json!({"path":destination,"mode":"native","source":source,"plugin":native_id,"files":{}}));
     if !destination.is_symlink()&&old["mode"]=="copy"{let rest=remove_copy(&destination,&old,backups,&mut warnings,storage)?;if destination.exists(){manifest.insert(name.clone(),rest);}else{codec::discard(rest);}}
-    if native_id.is_some(){duplicate(name,source,&env.home,&registry[name],backups,&mut warnings,storage)?;}else if in_agents&&agents.join(name).is_dir()&&tree(&agents.join(name))?!=tree(source)?{warning(&mut warnings,"aviso_skill_agents_difere",json!({"nome":name}));}return Ok(());
+    if native_id.is_some(){duplicate(name,source,&env.home,&registry[name],backups,&mut warnings,storage)?;}else if in_agents&&agents.join(name).is_dir()&&!same_skill(&agents.join(name),source)?{warning(&mut warnings,"aviso_skill_agents_difere",json!({"nome":name}));}return Ok(());
    }
    if exists(&destination){if destination.is_symlink(){if !managed_link(&destination,&roots,cfg!(windows)){if resolved(&destination)?!=resolved(source)?{warning(&mut warnings,"aviso_link_pessoal",json!({"destino":destination}));}return Ok(());}if resolved(&destination)?==resolved(source)?{manifest.insert(name.clone(),json!({"path":destination,"mode":"symlink","source":source,"files":{}}));return Ok(());}}
     else if old["mode"]!="copy"{warning(&mut warnings,"aviso_skill_pessoal",json!({"destino":destination}));return Ok(());}else{manifest.insert(name.clone(),copy(&destination,source,&old,backups,&mut warnings,storage)?);return Ok(());}}
