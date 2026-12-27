@@ -16,6 +16,7 @@ import { Pagina } from '../config/Pagina';
 import { SETTINGS_PAGES, settingsListColor } from '../config/settingsPages';
 import { addRootError } from '../create/addRootError';
 import { loadErrorText } from '../create/loadError';
+import { FilledButton } from './FilledButton';
 import { FolderBrowserSheet } from './FolderBrowserSheet';
 
 /** O que há dentro da pasta: "4 pastas, 3 com git". */
@@ -80,7 +81,8 @@ function Folders({ server }: { server: Server }) {
       if (!live()) return;
       setEntered(added);
       haptic.success();
-      if (added !== null) { setTyping(false); setTyped(''); }
+      // O endereço ainda no campo fica quando a que entrou foi outra pasta.
+      if (added !== null && keptGet(k('typed'), '').trim() === key) { setTyping(false); setTyped(''); }
       await load();
     } catch (cause) {
       if (!live()) return;
@@ -119,12 +121,8 @@ function Folders({ server }: { server: Server }) {
     <>
       <Pagina>
         <Text style={[styles.text, { color: c.muted }]}>{m.native_project_folders_lead()}</Text>
-        <Pressable onPress={() => { haptic.light(); setError(''); setBrowsing(true); }} disabled={busy !== null} accessibilityRole="button"
-          accessibilityState={{ disabled: busy !== null }}
-          style={({ pressed }) => [styles.add, { backgroundColor: c.text, opacity: busy !== null ? 0.6 : pressed ? 0.85 : 1 }]}>
-          <Icon name="FolderPlus" size={20} color={theme.tokens.bg.base} />
-          <Text style={[styles.addText, { color: theme.tokens.bg.base }]}>{m.native_project_folders_add()}</Text>
-        </Pressable>
+        <FilledButton icon="FolderPlus" label={m.native_project_folders_add()} disabled={busy !== null}
+          onPress={() => { haptic.light(); setError(''); setBrowsing(true); }} />
         {error ? <Text accessibilityRole="alert" style={[styles.text, { color: theme.tokens.status.error }]}>{error}</Text> : null}
         <Section title={m.native_project_folders_listed()}>
           {folders.listed.length ? folders.listed.map((folder) => card(folder, true))
@@ -215,8 +213,6 @@ function Glow({ color }: { color: string }) {
 const styles = StyleSheet.create((theme) => ({
   text: { fontSize: theme.base.text.sm, lineHeight: 21 },
   start: { flexDirection: 'row' },
-  add: { minHeight: 50, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
-  addText: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.medium },
   section: { gap: theme.base.space[2], marginTop: theme.base.space[2] },
   sectionTitle: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, paddingLeft: 3 },
   card: { minHeight: 76, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[3], borderRadius: 15, borderWidth: 1 },

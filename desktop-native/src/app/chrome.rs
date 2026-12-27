@@ -1464,6 +1464,11 @@ pub fn fold_triangle(turn: f32) -> impl IntoElement {
     }).size(px(9.)).flex_shrink_0()
 }
 
+/// Botão cheio de alto contraste: branco no escuro, escuro no claro.
+pub(crate) fn contrast(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background()).hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8))
+}
+
 pub fn small_icon(icon: IconName, size: f32, color: Hsla) -> Icon {
     Icon::new(icon).size(px(size)).text_color(color)
 }

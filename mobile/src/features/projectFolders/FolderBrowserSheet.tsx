@@ -2,18 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { listFolderForServer, type FolderList, type Server } from '@hangar/core';
+import { basename, listFolderForServer, type FolderList, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
 import { useSettingsColors } from '../config/colors';
 import { loadErrorText } from '../create/loadError';
-
-const baseName = (path: string) => path.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || path;
-function parentOf(path: string): string {
-  const cut = path.replace(/[/\\]+$/, '').search(/[/\\][^/\\]*$/);
-  return cut > 0 ? path.slice(0, cut) : path;
-}
+import { FilledButton } from './FilledButton';
 
 /** As pastas do servidor, a partir da home dele: o celular não tem seletor de pastas de outra máquina. */
 export function FolderBrowserSheet({ server, open, onClose, onPick }: {
@@ -36,7 +31,9 @@ function Browser({ server, onPick }: { server: Server; onPick: (path: string) =>
   const insets = useSafeAreaInsets();
   const current = useRef(server);
   current.current = server;
-  const [path, setPath] = useState('~');
+  // As pastas abertas até aqui; voltar é tirar a última.
+  const [trail, setTrail] = useState(['~']);
+  const path = trail[trail.length - 1];
   const [home, setHome] = useState<string | null>(null);
   const [list, setList] = useState<FolderList | null>(null);
   const [error, setError] = useState('');
@@ -55,17 +52,16 @@ function Browser({ server, onPick }: { server: Server; onPick: (path: string) =>
   }, [path, attempt]);
 
   const here = path === '~' ? home : path;
-  const up = here !== null && home !== null && here !== home ? parentOf(here) : null;
   const folders = list?.entries.filter((entry) => entry.is_dir) ?? [];
   return (
     <View style={[styles.body, { paddingBottom: insets.bottom + theme.base.space[3] }]}>
       <View style={styles.head}>
-        {up !== null ? (
-          <Pressable onPress={() => setPath(up)} accessibilityRole="button" accessibilityLabel={m.comum_voltar()} hitSlop={8}
+        {trail.length > 1 ? (
+          <Pressable onPress={() => setTrail((all) => all.slice(0, -1))} accessibilityRole="button" accessibilityLabel={m.comum_voltar()} hitSlop={8}
             style={({ pressed }) => [styles.up, pressed && { backgroundColor: c.hover }]}><Icon name="ChevronLeft" size={22} color={c.text} /></Pressable>
         ) : null}
         <View style={styles.titles}>
-          <Text accessibilityRole="header" style={[styles.title, { color: c.text }]} numberOfLines={1}>{here ? baseName(here) : m.native_project_folders_add()}</Text>
+          <Text accessibilityRole="header" style={[styles.title, { color: c.text }]} numberOfLines={1}>{here ? basename(here) : m.native_project_folders_add()}</Text>
           {here ? <Text style={[styles.path, { color: c.muted, fontFamily: theme.base.fontMono }]} numberOfLines={1} ellipsizeMode="head">{here}</Text> : null}
         </View>
       </View>
@@ -78,7 +74,7 @@ function Browser({ server, onPick }: { server: Server; onPick: (path: string) =>
         ) : !list ? <ActivityIndicator color={c.muted} style={styles.state} />
           : folders.length === 0 ? <Text style={[styles.note, styles.state, { color: c.muted }]}>{m.native_create_no_subfolders()}</Text>
           : folders.map((folder) => (
-            <Pressable key={folder.path} onPress={() => setPath(folder.path)} accessibilityRole="button" accessibilityLabel={m.native_create_open({ nome: folder.name })}
+            <Pressable key={folder.path} onPress={() => setTrail((all) => [...all, folder.path])} accessibilityRole="button" accessibilityLabel={m.native_create_open({ nome: folder.name })}
               style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.hover }]}>
               <Icon name="Folder" size={19} color={c.muted} />
               <Text style={[styles.rowName, { color: c.text }]} numberOfLines={1}>{folder.name}</Text>
@@ -87,12 +83,8 @@ function Browser({ server, onPick }: { server: Server; onPick: (path: string) =>
             </Pressable>
           ))}
       </ScrollView>
-      <Pressable onPress={() => { if (here && list) onPick(here); }} disabled={!here || !list} accessibilityRole="button" accessibilityState={{ disabled: !here || !list }}
-        style={({ pressed }) => [styles.pick, { backgroundColor: c.text, opacity: !here || !list ? 0.5 : pressed ? 0.85 : 1 }]}>
-        <Text style={[styles.pickText, { color: theme.tokens.bg.base }]} numberOfLines={1}>
-          {here ? m.mobile_project_folders_add_named({ nome: baseName(here) }) : m.native_project_folders_add()}
-        </Text>
-      </Pressable>
+      <FilledButton label={here ? m.mobile_project_folders_add_named({ nome: basename(here) }) : m.native_project_folders_add()}
+        disabled={!here || !list} onPress={() => { if (here && list) onPick(here); }} />
     </View>
   );
 }
@@ -110,6 +102,4 @@ const styles = StyleSheet.create((theme) => ({
   note: { fontSize: theme.base.text.sm, textAlign: 'center' },
   row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm },
   rowName: { flex: 1, minWidth: 0, fontSize: theme.base.text.sm },
-  pick: { minHeight: 50, borderRadius: 14, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[4] },
-  pickText: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.medium },
 }));

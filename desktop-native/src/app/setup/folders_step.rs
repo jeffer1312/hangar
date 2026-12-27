@@ -43,11 +43,7 @@ fn with_listed(found: Vec<Folder>, listed: Vec<Folder>) -> Vec<Folder> {
 }
 
 fn short(path: &Path) -> String {
-    match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
-        Some(inside) if inside.as_os_str().is_empty() => "~".into(),
-        Some(inside) => format!("~{}{}", std::path::MAIN_SEPARATOR, inside.display()),
-        None => path.display().to_string(),
-    }
+    std::env::home_dir().map_or_else(|| path.display().to_string(), |home| project_folders::shown(path, &home))
 }
 
 fn detail(folder: &Folder) -> String {
@@ -95,7 +91,7 @@ impl SetupWizard {
         self.on_runtime(async move {
             let listed = listed_roots(&api).await?;
             tokio::task::spawn_blocking(move || {
-                let found = std::env::home_dir().map(|home| project_folders::suggestions(&home, Some(&install))).unwrap_or_default()
+                let found = std::env::home_dir().map(|home| project_folders::suggestions(&home, |path| path == install || listed.iter().any(|known| known == path))).unwrap_or_default()
                     .into_iter().take(MAX_SUGGESTIONS).map(with_mark).collect();
                 with_listed(found, listed.into_iter().map(|path| read_folder(path, true)).collect())
             }).await.map_err(|e| e.to_string())

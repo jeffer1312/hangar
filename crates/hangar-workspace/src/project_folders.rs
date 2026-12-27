@@ -44,22 +44,32 @@ pub fn summary(path: PathBuf) -> Summary {
 }
 
 /// As pastas da home que parecem guardar projetos (`true`) e Documentos (`false`), as mais prováveis na frente.
-/// `install`: a cópia do próprio Hangar, que não é projeto da pessoa.
-pub fn suggestions(home: &Path, install: Option<&Path>) -> Vec<(Summary, bool)> {
+/// `skip`: as que não são sugestão, como as já listadas e a cópia do próprio Hangar; não chegam a ser lidas.
+pub fn suggestions(home: &Path, skip: impl Fn(&Path) -> bool) -> Vec<(Summary, bool)> {
     let protected = |path: &Path| cfg!(target_os = "macos") && MAC_PROTECTED.contains(&lower_name(path).as_str());
     let mut found = Vec::new();
-    for path in visible_folders(home).into_iter().filter(|p| Some(p.as_path()) != install && !protected(p)) {
+    for path in visible_folders(home).into_iter().filter(|p| !protected(p)) {
         let name = lower_name(&path);
         let documents = DOCUMENT_NAMES.contains(&name.as_str());
         if documents {
-            found.extend(visible_folders(&path).into_iter().filter(|p| PROJECT_NAMES.contains(&lower_name(p).as_str())).map(|p| (summary(p), true)));
+            found.extend(visible_folders(&path).into_iter().filter(|p| PROJECT_NAMES.contains(&lower_name(p).as_str()) && !skip(p)).map(|p| (summary(p), true)));
         }
+        if skip(&path) { continue; }
         let folder = summary(path);
         let projects = PROJECT_NAMES.contains(&name.as_str()) || folder.own || folder.repos > 0;
         if projects || documents { found.push((folder, projects)); }
     }
     found.sort_by_key(|(folder, likely)| (Reverse(*likely), Reverse(folder.repos), folder.path.clone()));
     found
+}
+
+/// O caminho para ler, com `~` no lugar de `home`.
+pub fn shown(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(inside) if inside.as_os_str().is_empty() => "~".into(),
+        Ok(inside) => format!("~{MAIN_SEPARATOR}{}", inside.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// Uma pasta como a página "Pastas de projetos" a mostra.
@@ -84,15 +94,11 @@ impl ProjectFolder {
     /// `home` já no caminho real, como `folder`.
     pub fn new(entry: Option<&str>, folder: Summary, home: &Path) -> Self {
         let path = folder.path.to_string_lossy().into_owned();
-        let shown = match folder.path.strip_prefix(home) {
-            Ok(inside) if inside.as_os_str().is_empty() => "~".into(),
-            Ok(inside) => format!("~{MAIN_SEPARATOR}{}", inside.display()),
-            Err(_) => path.clone(),
-        };
         Self {
             entry: entry.map_or_else(|| path.clone(), str::to_owned),
             name: folder.path.file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-            exists: folder.path.is_dir(), folders: folder.folders, repos: folder.repos, own: folder.own, path, shown,
+            exists: folder.path.is_dir(), folders: folder.folders, repos: folder.repos, own: folder.own,
+            shown: shown(&folder.path, home), path,
         }
     }
 }
@@ -115,7 +121,7 @@ mod tests {
     #[test]
     fn project_folders_come_first_and_the_rest_of_the_home_stays_out() {
         let home = home(&["Projetos/site/.git", "Projetos/api/.git", "Projetos/notas", "Clientes/loja/.git", "Downloads/fotos", ".cache/x/.git", "hangar/.git"]);
-        let list = suggestions(home.path(), Some(&home.path().join("hangar")));
+        let list = suggestions(home.path(), |path| path == home.path().join("hangar"));
         assert_eq!(names(home.path(), &list), vec![("Projetos".into(), true), ("Clientes".into(), true)]);
         assert_eq!((list[0].0.folders, list[0].0.repos), (3, 2));
     }
@@ -124,7 +130,9 @@ mod tests {
     #[test]
     fn documents_is_not_a_likely_one_and_a_project_folder_inside_it_is_found() {
         let home = home(&["Documentos/GitHub/app/.git", "Documentos/contas"]);
-        assert_eq!(names(home.path(), &suggestions(home.path(), None)), vec![("Documentos/GitHub".into(), true), ("Documentos".into(), false)]);
+        assert_eq!(names(home.path(), &suggestions(home.path(), |_| false)), vec![("Documentos/GitHub".into(), true), ("Documentos".into(), false)]);
+        let listed = suggestions(home.path(), |path| path.ends_with("Documentos"));
+        assert_eq!(names(home.path(), &listed), vec![("Documentos/GitHub".into(), true)], "Documentos já na lista não esconde a de dentro");
     }
 
     #[cfg(not(windows))]

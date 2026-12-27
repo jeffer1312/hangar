@@ -66,11 +66,11 @@ pub(crate) fn add_root(st: &AppState, typed: &str) -> Result<String, RootRefusal
     config.update_scan_roots(|saved| {
         let listed = effective_roots(&config, saved, env).map_err(RootRefusal::Config)?;
         if listed.contains(&path) { return Err(RootRefusal::Listed); }
-        let mut kept: Vec<String> = entries(saved).map(str::to_owned).collect();
-        // Raiz real com vírgula não cabe na string: gravada, viraria duas pastas que não existem.
-        if kept.is_empty() { kept = listed.into_iter().filter(|root| !root.contains(',')).collect(); }
-        kept.push(path.clone());
-        Ok((kept.join(","), path))
+        // Pelo texto, e não pelas que existem agora: a de um disco desligado continua na lista.
+        let raw = raw_roots(&config, saved, env).map_err(RootRefusal::Config)?;
+        let mut kept: Vec<&str> = entries(&raw).collect();
+        kept.push(&path);
+        Ok((kept.join(","), path.clone()))
     }).map_err(|_| RootRefusal::Config("gravacao"))?
 }
 
@@ -98,10 +98,18 @@ pub(crate) fn project_folders(st: &AppState) -> Result<ProjectFolders, &'static 
         if !listed.iter().any(|known| known.path == folder.path) { listed.push(folder); }
     }
     let install = hangar_core::install_root::root(&env.home).map(|root| hangar_workspace::real(&root));
-    let found = project_folders::suggestions(&home, install.as_deref()).into_iter().filter(|(_, likely)| *likely)
-        .map(|(folder, _)| ProjectFolder::new(None, folder, &home))
-        .filter(|folder| !folder.path.contains(',') && !listed.iter().any(|known| known.path == folder.path))
-        .take(project_folders::MAX_SUGGESTIONS).collect();
+    // No caminho real, como a lista: um atalho para pasta já listada não é sugestão.
+    let skip = |path: &Path| {
+        let path = hangar_workspace::real(path);
+        let text = path.to_string_lossy();
+        install.as_ref() == Some(&path) || text.contains(',') || listed.iter().any(|known| known.path == text)
+    };
+    let mut found: Vec<ProjectFolder> = Vec::new();
+    for (folder, _) in project_folders::suggestions(&home, skip).into_iter().filter(|(_, likely)| *likely) {
+        let folder = ProjectFolder::new(None, project_folders::Summary { path: hangar_workspace::real(&folder.path), ..folder }, &home);
+        if !found.iter().any(|known| known.path == folder.path) { found.push(folder); }
+    }
+    found.truncate(project_folders::MAX_SUGGESTIONS);
     Ok(ProjectFolders { listed, found })
 }
 

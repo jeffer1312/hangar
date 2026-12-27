@@ -156,6 +156,31 @@ pub(super) fn add_root_failure(failure: &Failure) -> String {
     }
 }
 
+/// A pasta foi escolhida dentro de `root` e nenhuma raiz da lista a contém mais. Fora de `root` (pasta do computador,
+/// "Sem projeto") ela não depende da lista.
+fn pick_lost(list: &[Root], picked: &str, root: &str) -> bool {
+    super::worktrees::inside(picked, root) && recents::root_containing(list, picked).is_none()
+}
+
+/// O seletor de pasta do sistema; `done` recebe a pasta (nenhuma, se cancelou) ou a falha em frase.
+pub(super) fn system_folder<T: 'static>(window: &mut Window, cx: &mut Context<T>,
+    done: impl FnOnce(&mut T, Result<Option<String>, String>, &mut Window, &mut Context<T>) + 'static) {
+    let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    cx.spawn_in(window, async move |this, cx| {
+        let chosen = match prompt.await {
+            Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.first().map(|p| p.to_string_lossy().into_owned()))),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err(tr("picker_failed")),
+        };
+        let _ = this.update_in(cx, |this, window, cx| { done(this, chosen, window, cx); cx.notify(); });
+    }).detach();
+}
+
+/// Acrescenta a raiz no servidor: o caminho com que ele passa a listá-la, ou a recusa em frase.
+pub(super) async fn add_root_text(api: &Api, path: &str) -> Result<String, String> {
+    send_root(api, path).await.map_err(|failure| add_root_failure(&failure))?.ok_or_else(|| tr("invalid_response"))
+}
+
 /// Grava a raiz no servidor; devolve o caminho com que ele passa a listá-la.
 pub(super) async fn send_root(api: &Api, path: &str) -> Result<Option<String>, Failure> {
     let root = api.server_send(reqwest::Method::POST, &["fs", "roots"], Some(serde_json::json!({ "path": path })), 20).await?;
@@ -275,8 +300,10 @@ pub(super) enum FolderPickerEvent {
     Picked(String),
     /// No menu compacto a raiz aberta já vale como pasta, sem fechar o menu.
     RootPicked(String),
-    /// As raízes chegaram; `matched`: a pasta já escolhida está numa delas.
-    RootsLoaded { matched: bool },
+    /// A raiz da pasta escolhida saiu da lista do servidor: a escolha caiu.
+    PickLost,
+    /// As raízes chegaram; `matched`: a pasta já escolhida está numa delas; `first`: antes não havia raiz aberta.
+    RootsLoaded { matched: bool, first: bool },
     /// Enter na busca com a escolha intacta: quem mostra o seletor segue adiante.
     Submit,
     /// "Gerenciar pastas", no fim do menu compacto.
@@ -451,7 +478,21 @@ impl FolderPicker {
         self.root_scans = list.iter().cloned().map(|root| RootScan { root, scan: Remote::default() }).collect();
         // As raízes podem chegar depois de uma pasta já escolhida (bastão, clique, "Sem projeto"): a escolha fica.
         let matched = self.picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned();
-        let found = matched.is_some();
+        let (found, first) = (matched.is_some(), self.root.is_none());
+        if self.roots.ok().is_some() && let (Some(picked), Some(root)) = (&self.picked, &self.picked_root) {
+            if let Some(matched) = &matched {
+                if !list.iter().any(|r| r.path == *root) { self.picked_root = Some(matched.path.clone()); }
+            } else if self.compact && !self.locked && pick_lost(&list, picked, root) {
+                self.clear_pick(cx);
+                cx.emit(FolderPickerEvent::PickLost);
+            }
+        }
+        // Tirada a última, a que estava aberta não continua servindo de raiz.
+        if self.roots.ok().is_some_and(Vec::is_empty) && !self.locked {
+            self.root = None;
+            self.dir.clear();
+            self.scan.reset();
+        }
         // Releitura que falhou guarda a raiz pendente para a próxima tentativa.
         let added = self.pending_root.as_ref().and_then(|path| list.iter().find(|r| &r.path == path)).cloned();
         if self.roots.ok().is_some() { self.pending_root = None; }
@@ -460,8 +501,8 @@ impl FolderPicker {
             .or_else(|| list.first().cloned());
         // Abrir a primeira lista não é escolha: não grava a raiz lembrada e, com o aceite em voo, não vira a pasta.
         // A raiz que a pessoa acabou de acrescentar abre como escolhida por ela.
-        if let Some(root) = preferred { self.open_root(root, self.picked.is_none() && !self.locked, added.is_some(), cx); }
-        cx.emit(FolderPickerEvent::RootsLoaded { matched: found });
+        if let Some(root) = preferred { self.open_root(root, (self.picked.is_none() || added.is_some()) && !self.locked, added.is_some(), cx); }
+        cx.emit(FolderPickerEvent::RootsLoaded { matched: found, first });
         self.refilter(cx);
         cx.notify();
     }
@@ -687,9 +728,7 @@ impl FolderPicker {
         (self.new_root.busy, self.new_root.error, self.choose_error) = (true, None, None);
         let (api, epoch) = (self.api.clone(), self.api_epoch);
         (self.send)(Box::pin(async move {
-            let added = send_root(&api, &path).await.map_err(|failure| add_root_failure(&failure))
-                .and_then(|listed| listed.ok_or_else(|| tr("invalid_response")));
-            PickerReply::RootAdded(epoch, added)
+            PickerReply::RootAdded(epoch, add_root_text(&api, &path).await)
         }));
         cx.notify();
     }
@@ -702,32 +741,18 @@ impl FolderPicker {
 
     /// "Abrir pasta…" do popover da raiz: o seletor do sistema só preenche o caminho; quem acrescenta é "Adicionar".
     fn browse_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.system_folder(window, cx, |this, chosen, window, cx| match chosen {
+        system_folder(window, cx, |this: &mut Self, chosen, window, cx| match chosen {
             Ok(Some(path)) => this.new_root.input.update(cx, |input, cx| input.set_value(path, window, cx)),
             Ok(None) => {}
             Err(error) => this.new_root.error = Some(error),
         });
     }
 
-    /// O seletor de pasta do sistema; `done` recebe a pasta (nenhuma, se cancelou) ou a falha em frase.
-    fn system_folder(&mut self, window: &mut Window, cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, Result<Option<String>, String>, &mut Window, &mut Context<Self>) + 'static) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = match prompt.await {
-                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.first().map(|p| p.to_string_lossy().into_owned()))),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(_) => Err(tr("picker_failed")),
-            };
-            let _ = this.update_in(cx, |this, window, cx| { done(this, chosen, window, cx); cx.notify(); });
-        }).detach();
-    }
-
-    /// Sem raiz nenhuma: a pasta do seletor do sistema entra no servidor e já vira a da conversa.
+    /// A pasta do seletor do sistema entra no servidor e já vira a da conversa.
     pub(super) fn add_from_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.choosing || self.locked || self.new_root.busy { return; }
         (self.choosing, self.choose_error) = (true, None);
-        self.system_folder(window, cx, |this, chosen, _, cx| {
+        system_folder(window, cx, |this: &mut Self, chosen, _, cx| {
             this.choosing = false;
             match chosen {
                 Ok(Some(path)) => this.add_root_path(path, cx),
@@ -762,7 +787,7 @@ impl FolderPicker {
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.choosing || self.locked { return; }
         (self.choosing, self.choose_error) = (true, None);
-        self.system_folder(window, cx, |this, chosen, _, cx| {
+        system_folder(window, cx, |this: &mut Self, chosen, _, cx| {
             this.choosing = false;
             match chosen {
                 Ok(Some(path)) => this.choose(path, cx),
@@ -1307,6 +1332,16 @@ mod tests {
         assert!(search_moved("", "", "/r/a", "/r", Some("/r/a"), Some("/r/a")));
         // Outra busca digitada: escolhe.
         assert!(search_moved("b", "a", "/r", "/r", Some("/r/a"), Some("/r/a")));
+    }
+
+    #[test]
+    fn a_pick_falls_only_when_the_root_it_came_from_left_the_list() {
+        let list = [Root { name: "api".into(), path: "/h/Projetos/api".into() }];
+        assert!(pick_lost(&list, "/h/Projetos/site", "/h/Projetos"));
+        assert!(pick_lost(&[], "/h/Projetos", "/h/Projetos"));
+        assert!(!pick_lost(&list, "/h/Projetos/api/src", "/h/Projetos"), "outra raiz ainda a contém");
+        assert!(!pick_lost(&list, "/mnt/fora", "/h/Projetos"), "pasta do computador, fora da raiz");
+        assert!(!pick_lost(&[], "~", "/h/Projetos"), "sem projeto");
     }
 
     #[test]

@@ -19,9 +19,7 @@ use std::time::{Duration, Instant};
 pub(super) fn pill_primary(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     Button::new(id).rounded_full().label(label).active(press(cx))
         .font_weight(FontWeight::SEMIBOLD)
-        .custom(ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background())
-            .hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8)))
-        .bg(theme::text()).text_color(theme::background())
+        .custom(chrome::contrast(cx)).bg(theme::text()).text_color(theme::background())
 }
 
 /// Botão secundário em pílula (mock `.ray .btn`).

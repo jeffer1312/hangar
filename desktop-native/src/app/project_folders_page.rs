@@ -22,7 +22,6 @@ pub(super) struct FoldersPage {
     typed: Option<(Entity<InputState>, Subscription)>,
     /// A que acabou de entrar leva a borda acesa, que some.
     entered: Option<String>,
-    leaving: Option<String>,
     /// O servidor já respondeu ao pedido: a próxima leitura traz a lista com ele. Reabrir a página lê sem encerrar o pedido em voo.
     settled: bool,
 }
@@ -30,7 +29,7 @@ pub(super) struct FoldersPage {
 pub(super) enum FoldersReply {
     Read(u64, Result<ProjectFolders, String>),
     Added(Result<String, String>),
-    Removed(String, Result<(), String>),
+    Removed(Result<(), String>),
 }
 
 /// O que há dentro de uma pasta: "4 pastas, 3 com git".
@@ -60,8 +59,9 @@ impl Hangar {
         let page = &mut self.folders_page;
         // Outra conexão: lista, campo e pedidos eram da máquina anterior.
         if page.connection != self.connection {
-            page.load.reset();
-            (page.connection, page.busy, page.typed, page.error) = (self.connection, None, None, None);
+            let mut load = std::mem::take(&mut page.load);
+            load.reset();
+            *page = FoldersPage { connection: self.connection, load, ..Default::default() };
         }
         page.entered = None;
         self.load_project_folders(cx);
@@ -80,7 +80,7 @@ impl Hangar {
     fn send_project_folders(&self, reply: impl Future<Output = FoldersReply> + Send + 'static) {
         let (tx, connection) = (self.tx.clone(), self.connection);
         self.runtime.spawn(async move {
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::ProjectFolders(connection, reply.await) }).await;
+            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::ProjectFolders(reply.await) }).await;
         });
     }
 
@@ -90,8 +90,7 @@ impl Hangar {
         if self.folders_page.busy.is_some() || path.is_empty() { return; }
         (self.folders_page.busy, self.folders_page.error) = (Some(path.clone()), None);
         self.send_project_folders(async move {
-            FoldersReply::Added(folder_picker::send_root(&api, &path).await.map_err(|error| folder_picker::add_root_failure(&error))
-                .and_then(|listed| listed.ok_or_else(|| tr("invalid_response"))))
+            FoldersReply::Added(folder_picker::add_root_text(&api, &path).await)
         });
         cx.notify();
     }
@@ -102,23 +101,27 @@ impl Hangar {
         (self.folders_page.busy, self.folders_page.error) = (Some(entry.clone()), None);
         self.send_project_folders(async move {
             let removed = api.server_send_query(reqwest::Method::DELETE, &["fs", "roots"], &[("entry", &entry)], None, 20).await;
-            FoldersReply::Removed(entry, removed.map(drop).map_err(|error| failure(&error)))
+            FoldersReply::Removed(removed.map(drop).map_err(|error| failure(&error)))
         });
         cx.notify();
     }
 
-    pub(super) fn receive_project_folders(&mut self, connection: u64, reply: FoldersReply, window: &mut Window, cx: &mut Context<Self>) {
-        let page = &mut self.folders_page;
-        if connection != self.connection || page.connection != connection { return; }
+    pub(super) fn receive_project_folders(&mut self, reply: FoldersReply, window: &mut Window, cx: &mut Context<Self>) {
+        let (page, connection) = (&mut self.folders_page, self.connection);
+        if page.connection != connection { return; }
         match reply {
-            FoldersReply::Read(seq, list) => if page.load.finish(seq, list) && std::mem::take(&mut page.settled) { (page.busy, page.leaving) = (None, None); },
+            FoldersReply::Read(seq, list) => if page.load.finish(seq, list) && std::mem::take(&mut page.settled) { page.busy = None; },
             FoldersReply::Added(Ok(path)) => {
-                (page.entered, page.typed, page.settled) = (Some(path), None, true);
+                // O endereço ainda no campo fica quando a que entrou foi outra pasta.
+                if page.typed.as_ref().is_some_and(|(input, _)| page.busy.as_deref() == Some(input.read(cx).value().trim())) { page.typed = None; }
+                (page.entered, page.settled) = (Some(path), true);
                 self.load_project_folders(cx);
                 self.reload_new_chat_roots(cx);
             }
-            FoldersReply::Removed(entry, Ok(())) => {
-                (page.leaving, page.entered, page.settled) = (Some(entry), None, true);
+            FoldersReply::Removed(Ok(())) => {
+                (page.entered, page.settled) = (None, true);
+                // A leitura que saiu antes da remoção ainda traz a pasta.
+                page.load.start();
                 self.reload_new_chat_roots(cx);
                 let wait = if cx.reduce_motion() { Duration::ZERO } else { LEAVE };
                 cx.spawn_in(window, async move |this, cx| {
@@ -126,7 +129,7 @@ impl Hangar {
                     let _ = this.update(cx, |this, cx| if this.connection == connection { this.load_project_folders(cx) });
                 }).detach();
             }
-            FoldersReply::Added(Err(why)) | FoldersReply::Removed(_, Err(why)) => (page.busy, page.error) = (None, Some(why)),
+            FoldersReply::Added(Err(why)) | FoldersReply::Removed(Err(why)) => (page.busy, page.error) = (None, Some(why)),
         }
         cx.notify();
     }
@@ -137,24 +140,16 @@ impl Hangar {
         if self.folders_page.choosing || self.folders_page.busy.is_some() { return; }
         (self.folders_page.choosing, self.folders_page.error) = (true, None);
         let connection = self.connection;
-        let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
-        cx.spawn(async move |this, cx| {
-            let chosen = prompt.await;
-            let _ = this.update(cx, |this, cx| {
-                this.folders_page.choosing = false;
-                // Trocou de servidor com o seletor aberto: a pasta era para a lista do anterior.
-                if this.connection == connection {
-                    match chosen {
-                        Ok(Ok(paths)) => if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
-                            this.add_project_folder(path.to_string_lossy().into_owned(), cx);
-                        },
-                        Ok(Err(error)) => this.folders_page.error = Some(error.to_string()),
-                        Err(_) => this.folders_page.error = Some(tr("picker_failed")),
-                    }
-                }
-                cx.notify();
-            });
-        }).detach();
+        folder_picker::system_folder(window, cx, move |this: &mut Self, chosen, _, cx| {
+            this.folders_page.choosing = false;
+            // Trocou de servidor com o seletor aberto: a pasta era para a lista do anterior.
+            if this.connection != connection { return; }
+            match chosen {
+                Ok(Some(path)) => this.add_project_folder(path, cx),
+                Ok(None) => {}
+                Err(why) => this.folders_page.error = Some(why),
+            }
+        });
         cx.notify();
     }
 
@@ -201,7 +196,7 @@ impl Hangar {
                 .child(div().text_size(px(12.5)).text_color(if missing { ink } else { theme::muted() }).whitespace_normal().child(detail(folder, place))))
             .child(div().flex_shrink_0().child(button));
         if cx.reduce_motion() || !listed { return card.into_any_element(); }
-        if page.leaving.as_ref() == Some(key) {
+        if loading && page.settled {
             return div().w_full().overflow_hidden().child(card)
                 .with_animation(SharedString::from(format!("{id}-leave")), Animation::new(LEAVE).with_easing(motion::ease_out),
                     |el, t| el.h(px(CARD_HEIGHT * (1. - t))).mb(px(-CARD_GAP * t)).opacity(1. - t)).into_any_element();
@@ -232,9 +227,7 @@ impl Hangar {
         let place = place.as_deref();
         let off = page.busy.is_some() || page.choosing;
         let add = Button::new("project-folders-add").icon(IconName::FolderPlus).label(tr("project_folders_add"))
-            .custom(ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background())
-                .hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8)))
-            .h(px(36.)).px(px(15.)).rounded(px(9.)).font_weight(FontWeight::SEMIBOLD).loading(page.choosing).disabled(off)
+            .custom(chrome::contrast(cx)).h(px(36.)).px(px(15.)).rounded(px(9.)).font_weight(FontWeight::SEMIBOLD).loading(page.choosing).disabled(off)
             .on_click(cx.listener(|this, _, window, cx| this.choose_project_folder(window, cx)));
         let section = |key: &str, text: String| self.mark(div().mb(px(9.)).ml(px(2.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD)
             .text_color(theme::muted()).child(text), key);

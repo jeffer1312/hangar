@@ -750,7 +750,7 @@ enum Payload {
     ServerConfig(server_config::ServerConfigReply),
     Scheduled(scheduled::Reply),
     Tickets(mission::Reply),
-    ProjectFolders(u64, project_folders_page::FoldersReply),
+    ProjectFolders(project_folders_page::FoldersReply),
     WorktreeSettings(worktree_settings::WorktreeSettingsReply),
     Guests(guests::GuestsReply),
     Connect(connect::ConnectReply),
@@ -4227,7 +4227,7 @@ impl Hangar {
             Payload::Orchestration(reply) => { self.receive_orchestration(reply, cx); return; }
             Payload::Shortcuts(reply) => { self.receive_shortcuts(reply, window, cx); return; }
             Payload::Harness(reply) => { self.receive_harness(reply, cx); return; }
-            Payload::ProjectFolders(connection, reply) => { self.receive_project_folders(connection, reply, window, cx); return; }
+            Payload::ProjectFolders(reply) => { self.receive_project_folders(reply, window, cx); return; }
             Payload::WorktreeSettings(reply) => { self.receive_worktree_settings(reply, window, cx); return; }
             Payload::Scheduled(reply) => { self.receive_scheduled(reply, window, cx); return; }
             Payload::Tickets(reply) => { self.receive_tickets(reply, window, cx); return; }

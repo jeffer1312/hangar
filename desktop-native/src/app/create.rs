@@ -1317,9 +1317,16 @@ impl NewSession {
                 self.load_branches(window, cx);
                 self.ask_rule(cx);
             }
-            FolderPickerEvent::RootsLoaded { matched } => {
+            FolderPickerEvent::PickLost => {
+                self.drop_held_send();
+                (self.picked, self.existing, self.branch, self.new_branch) = (None, None, String::new(), false);
+                self.reset_git();
+                self.ask_rule(cx);
+            }
+            FolderPickerEvent::RootsLoaded { matched, first } => {
                 // As raízes podem chegar depois de uma pasta já escolhida (bastão, clique): a escolha fica e o git dela é lido.
-                if *matched {
+                // Na releitura, a branch e a worktree já escolhidas também ficam.
+                if *matched && !*first { self.refresh_branches(cx); } else if *matched {
                     self.reset_git();
                     self.load_branches(window, cx);
                 }
