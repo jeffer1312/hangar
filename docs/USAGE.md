@@ -1633,11 +1633,12 @@ sem modelo soltando as Tasks e abrindo executor e revisor; o árbitro só acorda
 ([Conectar o celular](#3-conectar-o-celular)). Sem o Connect, cada aparelho guarda a própria lista.
 
 A tela **Sincronização** saiu dos apps. No celular, conta criada nela continua entrando em **Outras formas de entrar ›
-Endereço e token › Entrar com usuário e senha**, com o endereço `https` da máquina. Para desligar esse acesso, use o endereço
-e o token da máquina (se ela escuta só num IP da rede, `127.0.0.1` não atende):
+Endereço e token › Entrar com usuário e senha**, com o endereço `https` da máquina. Para desligar esse acesso, rode na
+própria máquina, com o token dela. Se ela escuta só num IP da rede, ponha esse IP no lugar de `127.0.0.1`. De outro aparelho, só
+pelo endereço `https` dela, porque em `http` o token passa aberto pela rede:
 
 ```bash
-curl -X POST -H "Authorization: Bearer <token>" http://<endereço da máquina>:8765/api/sync/setup/disable
+curl -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:8765/api/sync/setup/disable
 ```
 
 ### Máquina principal: a mesma configuração em todas
