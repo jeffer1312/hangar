@@ -31,8 +31,6 @@ pub mod claude_defaults;
 pub mod claude_p;
 pub mod presence;
 pub mod watchdog;
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub mod stall;
 pub mod costs;
 pub mod costs_routes;
 pub use hangar_core::costs_failure;

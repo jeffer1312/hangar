@@ -447,7 +447,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `hangar-server` dela; o resto fica `Type=simple`. O servidor avisa pronto quando a porta pública
   atende, antes de preparar as sessões; o `WATCHDOG=1` sai sempre nos 180 s seguintes e depois só é
   retido na quarta rodada de provas falha seguida. Quando ele fica 50 s sem sair, uma thread fora do
-  runtime grava onde o servidor está preso (`stall.rs`), sem mudar o aviso nem o prazo
+  runtime grava onde o servidor está preso (`crates/hangar-stall-trace`), sem mudar o aviso nem o prazo
   ([motivo](#onde-o-servidor-trava-no-linux-27122026)). Se a unit de notify cair numa versão que sobe pelo
   Python (volta da atualização), o lançador avisa pronto e desliga o watchdog. A tarefa do Windows
   religa até 999 vezes; o `scripts/hangar-server-lookup` e todo
@@ -623,7 +623,9 @@ pastas inteiras carregadas na memória; ali a skill tinha 10 GB. Vale para essa 
 
 Daí o registro `server_stalled`: uma thread comum mede o tempo desde o último aviso e, com 50 s dos 60 do prazo, olha as
 threads do runtime por 1 s, pede a pilha de cada uma por `SIGURG` e grava a da mais ocupada, só em endereços do próprio
-binário. O aviso, a carência e a tolerância não mudaram. Um registro por parada.
+binário. O aviso, a carência e a tolerância não mudaram. Um registro por parada. As threads de `spawn_blocking` têm o mesmo
+nome das que atendem o runtime: com ele todo parado e uma leitura longa em andamento, a mais ocupada pode ser a da leitura.
+O log local traz as três primeiras, com quanto cada uma executou ou esperou o disco.
 
 **Ler o endereço.** O binário publicado não tem símbolos. Com o `hangar-server` da mesma versão, o lugar sai dos textos
 de pânico da função que contém o endereço: `objdump -d` nela, e cada `lea` para `.data.rel.ro` aponta um

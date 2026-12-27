@@ -490,7 +490,7 @@ pub const WARN_MODULES: &[&str] = &[
     "search_hits", "send", "send_cli", "server", "session_defaults", "session_media", "session_open",
     "session_description", "session_open_fields", "session_open_policy", "session_ports", "session_rename", "session_sleep",
     "session_tools", "session_visibility", "session_write", "share", "share_reach", "shortcut_transfer", "shortcuts",
-    "side", "sidecar_prune", "speech", "startup", "state", "stats", "status", "subagents", "tags", "tail",
+    "side", "sidecar_prune", "speech", "stall_trace", "startup", "state", "stats", "status", "subagents", "tags", "tail",
     "telemetry", "telemetry_ctx", "telemetry_hooks", "telemetry_routes", "term", "terminal_control",
     "terminal_drive", "terminal_facts", "terminal_input", "terminal_launch", "terminal_monitor", "terminal_pty",
     "terminal_shadow", "themes", "themes_routes",

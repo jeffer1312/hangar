@@ -1,6 +1,3 @@
-//! Testemunha do aviso ao systemd: quando ele atrasa, uma thread fora do runtime grava em que ponto do
-//! servidor a execução está. Só endereços do próprio binário e o estado da thread saem daqui; o aviso e o
-//! prazo do systemd não mudam.
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
@@ -27,19 +24,20 @@ impl Beat {
     fn elapsed_ms(&self) -> u64 { u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX) }
 }
 
-/// Onde o servidor estava: a causa fechada e as pilhas das threads do runtime, a mais ocupada primeiro.
-struct Stall { cause: &'static str, stacks: Vec<Vec<String>> }
+/// Onde o servidor estava: a causa fechada e as threads do runtime, primeiro a que deu a causa.
+struct Stall { cause: &'static str, threads: Vec<Activity> }
 
 /// Vigia os avisos mandados a cada `every`; o prazo do systemd é o dobro. Termina quando o `Beat` é solto.
 pub fn watch(every: Duration) -> Arc<Beat> {
     let limit = (every * 2).saturating_sub(MARGIN).max(every + every / 2);
     watch_with(limit, |silence, stall| {
-        tracing::error!(code = "server_stalled", cause = stall.cause, silence_s = silence.as_secs(),
-            stacks = ?stall.stacks.iter().take(3).map(|frames| frames.join(" ")).collect::<Vec<_>>(),
-            "o aviso ao systemd parou de sair; endereços de onde o servidor está");
-        let frames = stall.stacks.into_iter().next().unwrap_or_default();
+        let frames = stall.threads.first().map(|thread| thread.frames.clone()).unwrap_or_default();
+        // Antes do log: a parada pode ser justamente a escrita dele, e a trava seguraria também esta thread.
         hangar_telemetry_marks::record_health_now("server_stalled", stall.cause, hangar_usage_diary::Severity::Error,
             FRAMES.into_iter().zip(frames).collect());
+        tracing::error!(code = "server_stalled", cause = stall.cause, silence_s = silence.as_secs(), threads = ?stall.threads.iter().take(3)
+            .map(|thread| format!("running={} disk={} {}", thread.running, thread.disk, thread.frames.join(" "))).collect::<Vec<_>>(),
+            "o aviso ao systemd parou de sair; endereços de onde o servidor está");
     })
 }
 
@@ -68,7 +66,7 @@ fn watch_with(limit: Duration, record: impl Fn(Duration, Stall) + Send + 'static
 }
 
 #[derive(Default)]
-struct Activity { tid: i32, running: u8, disk: u8 }
+struct Activity { tid: i32, running: u8, disk: u8, frames: Vec<String> }
 
 impl Activity {
     fn busy(&self) -> u8 { self.running + self.disk }
@@ -97,17 +95,23 @@ fn capture() -> Stall {
         None => "threads_unread",
     };
     let deadline = Instant::now() + STACKS_DEADLINE;
-    let mut stacks: Vec<(u8, Vec<String>)> = Vec::new();
-    for thread in &threads {
+    for thread in &mut threads {
         if Instant::now() >= deadline { break; }
-        stacks.push((thread.busy(), stack_of(thread.tid)));
+        let Some(frames) = stack_of(thread.tid) else { break };
+        thread.frames = frames;
     }
-    // Com todas esperando, a pilha mais funda é a que parou no meio de uma tarefa: a thread sem trabalho espera na superfície.
-    stacks.sort_by_key(|(busy, frames)| std::cmp::Reverse((if cause == "all_waiting" { 0 } else { *busy }, frames.len())));
-    Stall { cause, stacks: stacks.into_iter().map(|(_, frames)| frames).filter(|frames| !frames.is_empty()).collect() }
+    Stall { cause, threads: by_cause(cause, threads) }
 }
 
-/// As threads do Tokio e a principal; as de índice e de gravação têm nome próprio e não seguram o aviso.
+/// Com todas esperando, a pilha mais funda é a que parou no meio de uma tarefa: a thread sem trabalho espera na
+/// superfície. Fora disso a ordem fica: a mais ocupada que não respondeu sai sem pilha, nunca com a de outra.
+fn by_cause(cause: &str, mut threads: Vec<Activity>) -> Vec<Activity> {
+    if cause == "all_waiting" { threads.sort_by_key(|thread| std::cmp::Reverse(thread.frames.len())); }
+    threads
+}
+
+/// As threads do Tokio e a principal; as de índice e de gravação têm nome próprio e não seguram o aviso. As de
+/// `spawn_blocking` têm o mesmo nome das que atendem o runtime e entram também.
 fn runtime_threads() -> Vec<i32> {
     let main = i32::try_from(std::process::id()).unwrap_or_default();
     let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return Vec::new() };
@@ -121,6 +125,7 @@ fn thread_state(tid: i32) -> Option<u8> {
     stat.rsplit_once(") ")?.1.bytes().next()
 }
 
+/// A thread que deve responder; negativa enquanto ela escreve.
 static ASKED: AtomicI32 = AtomicI32::new(0);
 static READ: AtomicUsize = AtomicUsize::new(0);
 static STACK: [AtomicUsize; DEPTH] = [const { AtomicUsize::new(0) }; DEPTH];
@@ -131,14 +136,11 @@ extern "C" fn write_stack(_: libc::c_int) {
     unsafe {
         let errno = *libc::__errno_location();
         let tid = libc::syscall(libc::SYS_gettid) as i32;
-        if ASKED.load(Ordering::Acquire) == tid {
+        if ASKED.compare_exchange(tid, -tid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             let mut raw = [std::ptr::null_mut::<libc::c_void>(); DEPTH];
             let count = usize::try_from(libc::backtrace(raw.as_mut_ptr(), DEPTH as libc::c_int)).unwrap_or(0);
-            // A espera pode ter desistido desta thread durante a leitura.
-            if ASKED.load(Ordering::Acquire) == tid {
-                for (slot, address) in STACK.iter().zip(&raw[..count]) { slot.store(*address as usize, Ordering::Relaxed); }
-                READ.store(count, Ordering::Release);
-            }
+            for (slot, address) in STACK.iter().zip(&raw[..count]) { slot.store(*address as usize, Ordering::Relaxed); }
+            READ.store(count, Ordering::Release);
         }
         *libc::__errno_location() = errno;
     }
@@ -154,7 +156,8 @@ fn install_handler() {
             libc::backtrace(raw.as_mut_ptr(), 1);
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = write_stack as *const () as usize;
-            action.sa_flags = libc::SA_RESTART | libc::SA_ONSTACK;
+            // Na pilha da própria thread: a alternativa do Rust pode ser pequena para o `backtrace`.
+            action.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&mut action.sa_mask);
             if libc::sigaction(libc::SIGURG, &action, std::ptr::null_mut()) != 0 {
                 tracing::warn!(code = "server_stall_watch_failed", kind = ?std::io::Error::last_os_error().kind(), "sem o sinal que lê onde o servidor trava");
@@ -163,8 +166,9 @@ fn install_handler() {
     });
 }
 
-/// Os quadros do próprio binário, de cima para baixo.
-fn stack_of(tid: i32) -> Vec<String> {
+/// Os quadros do próprio binário, de cima para baixo; vazio se a thread não atendeu. `None` se ela congelou no meio da
+/// escrita: a próxima pilha sairia misturada com a dela.
+fn stack_of(tid: i32) -> Option<Vec<String>> {
     READ.store(0, Ordering::Release);
     ASKED.store(tid, Ordering::Release);
     // SAFETY: o sinal vai a uma thread deste processo; thread que já saiu só devolve erro.
@@ -175,12 +179,14 @@ fn stack_of(tid: i32) -> Vec<String> {
         std::thread::sleep(Duration::from_millis(1));
         count = READ.load(Ordering::Acquire);
     }
-    ASKED.store(0, Ordering::Release);
-    let Some(own) = module_base(write_stack as *const () as usize) else { return Vec::new() };
+    if count == 0 {
+        return ASKED.compare_exchange(tid, 0, Ordering::AcqRel, Ordering::Acquire).is_ok().then(Vec::new);
+    }
+    let own = module_base(write_stack as *const () as usize)?;
     // No topo estão o tratador e a volta do sinal, que é da libc.
-    STACK[..count].iter().map(|slot| slot.load(Ordering::Relaxed)).map(|address| (address, module_base(address) == Some(own)))
+    Some(STACK[..count].iter().map(|slot| slot.load(Ordering::Relaxed)).map(|address| (address, module_base(address) == Some(own)))
         .skip_while(|(_, ours)| *ours).filter(|(_, ours)| *ours)
-        .map(|(address, _)| format!("hangar-server+0x{:x}", address - own)).collect()
+        .map(|(address, _)| format!("hangar-server+0x{:x}", address - own)).collect())
 }
 
 fn module_base(address: usize) -> Option<usize> {
@@ -211,12 +217,23 @@ mod tests {
         assert_eq!(stall.cause, "thread_running");
         let causes = hangar_telemetry::events::HEALTH.iter().find(|health| health.code == "server_stalled").unwrap().causes;
         assert!(causes.contains(&stall.cause));
-        let frames = stall.stacks.first().expect("a pilha da thread presa");
+        let frames = &stall.threads.first().expect("a thread presa").frames;
+        assert!(!frames.is_empty());
         for (key, frame) in FRAMES.into_iter().zip(frames) {
             let sent = hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT, key, frame).unwrap();
             assert!(sent.starts_with("hangar-server:"), "{frame} saiu {sent}");
         }
         drop(beat);
+    }
+
+    #[test]
+    fn a_busy_thread_that_does_not_answer_is_not_replaced_by_an_idle_one() {
+        let threads = || vec![
+            Activity { tid: 1, disk: 10, ..Default::default() },
+            Activity { tid: 2, frames: vec!["hangar-server+0x1".into()], ..Default::default() },
+        ];
+        assert_eq!(by_cause("thread_disk", threads())[0].tid, 1);
+        assert_eq!(by_cause("all_waiting", threads())[0].tid, 2);
     }
 
     #[test]

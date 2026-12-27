@@ -461,12 +461,9 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             tracing::warn!(code = "systemd_notify_failed", kind = ?error.kind(), "aviso de pronto ao systemd não saiu");
         }
         if let Some(every) = ready_notifier.watchdog {
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            let sent = { let beat = hangar_server::stall::watch(every); move || beat.sent() };
-            #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-            let sent = || ();
+            let beat = hangar_stall_trace::watch(every);
             tokio::spawn(hangar_server::watchdog::notify_alive(ready_notifier, every,
-                hangar_server::watchdog::server_probes(listen, alive_state), hangar_server::watchdog::Policy::SERVER, sent));
+                hangar_server::watchdog::server_probes(listen, alive_state), hangar_server::watchdog::Policy::SERVER, move || beat.sent()));
         }
     });
     let _preparation = tokio::spawn(async move {

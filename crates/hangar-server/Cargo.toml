@@ -137,6 +137,7 @@ hangar-sidecar-prune.workspace = true
 hangar-agent-hooks.workspace = true
 hangar-claude-statusline.workspace = true
 hangar-usage-diary.workspace = true
+hangar-stall-trace.workspace = true
 hangar-status.workspace = true
 hangar-local-server.workspace = true
 hangar-boot.workspace = true
