@@ -278,7 +278,9 @@ mod tests {
         local(dir.path(), "codex-proj").unwrap();
         assert!(server.try_wait().unwrap().is_some(), "o app-server saiu antes de o arquivo sumir");
         assert!(!codex_sidecar::path(dir.path(), "codex-proj").exists());
-        output.read_to_string(&mut line).unwrap();
+        let (done, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(output.read_to_string(&mut line)));
+        closed.recv_timeout(Duration::from_secs(30)).expect("sobrou processo da árvore com a saída aberta").unwrap();
     }
 
     #[cfg(windows)]
