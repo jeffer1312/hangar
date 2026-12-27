@@ -196,6 +196,98 @@ fn codex_config_keeps_crlf() {
     assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
 }
 
+/// Um config inventado como o Codex o deixa: as tabelas novas entram antes do comentário do fim.
+fn swallowed(token: &str, end: &str) -> String {
+    let block = mcp_register::codex_block("http://127.0.0.1:8765/mcp/", token);
+    let (open, _) = block.split_once("# <<< hangar: mcp").unwrap();
+    format!("model = \"m\"\n\n{open}\n# outro servidor\n[mcp_servers.hangar-computer-control]\ncommand = \"agente\"\n\n\
+             [mcp_servers.hangar-computer-control.env]\nA = \"1\"\n\n[mcp_servers.hangar.tools.send]\napproval_mode = \"approve\"\n\n\
+             [[hooks.lista]]\nn = [\n  [1, 2],\n]\n\n[hooks.state.\"a:b:0\"]\ntrusted_hash = \"x\"\n{end}")
+}
+
+fn without_the_hangar_server(text: &str) -> toml::Table {
+    let mut doc: toml::Table = toml::from_str(text).unwrap();
+    doc["mcp_servers"].as_table_mut().unwrap().remove("hangar");
+    doc
+}
+
+fn register_codex(before: &str) -> (u8, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    with_token(dir.path(), "CP_AUTH_TOKEN=novo\n");
+    let file = dir.path().join(".codex/config.toml");
+    write(&file, before);
+    let (code, _, err) = run(mcp_register::run, &invocation(dir.path(), ""));
+    (code, std::fs::read_to_string(file).unwrap(), err)
+}
+
+/// Token novo troca só o servidor do Hangar; o que o Codex gravou entre os marcadores fica.
+#[test]
+fn codex_tables_inside_the_markers_survive_a_new_token() {
+    for end in ["# <<< hangar: mcp\n", "# <<< hangar: mcp", ""] {
+        for crlf in [false, true] {
+            let mut before = swallowed("velho", end);
+            if crlf { before = before.replace('\n', "\r\n"); }
+            let (code, after, err) = register_codex(&before);
+            assert_eq!(code, 0, "{err}");
+            assert_eq!(without_the_hangar_server(&after), without_the_hangar_server(&before), "fim {end:?}, crlf {crlf}");
+            let server = mcp_register::codex_hangar_server(&after).unwrap();
+            assert_eq!(server["http_headers"]["Authorization"].as_str(), Some("Bearer novo"));
+            assert_eq!(server["tools"]["send"]["approval_mode"].as_str(), Some("approve"));
+            assert!(after.contains("# outro servidor"), "{after}");
+            assert_eq!(after.contains("\r\n"), crlf);
+            assert_eq!(register_codex(&after).1, after, "a segunda passada não muda nada");
+        }
+    }
+}
+
+/// Com o servidor do Hangar já certo, o arquivo não é regravado.
+#[test]
+fn codex_config_already_right_is_left_alone() {
+    let before = swallowed("novo", "# <<< hangar: mcp\n");
+    assert_eq!(register_codex(&before), (0, before, String::new()));
+}
+
+/// O servidor do Hangar escrito de outros jeitos também é trocado no lugar, e o que a pessoa pôs nele fica.
+#[test]
+fn codex_server_written_another_way_is_updated_in_place() {
+    for before in [
+        "[mcp_servers.\"hangar\"]\nurl = \"velha\"\nenabled = false\n\n  [mcp_servers.outro]\n  command = \"x\"\n",
+        "[mcp_servers]\nhangar = { url = \"velha\", enabled = false }\noutro = { command = \"x\" }\n",
+        "[mcp_servers.hangar]\ncommand = \"velho\"\nargs = [\"a\"]\nenv_vars = [\"X\"]\nbearer_token_env_var = \"Y\"\nenabled = false\n[mcp_servers.hangar.http_headers]\nAuthorization = \"velho\"\n[mcp_servers.outro]\ncommand = \"x\"\n",
+    ] {
+        let (code, after, err) = register_codex(before);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(without_the_hangar_server(&after), without_the_hangar_server(before), "{after}");
+        let server = mcp_register::codex_hangar_server(&after).unwrap();
+        assert_eq!(server["enabled"].as_bool(), Some(false));
+        assert_eq!(server["http_headers"]["Authorization"].as_str(), Some("Bearer novo"));
+        for key in ["command", "args", "env_vars", "bearer_token_env_var"] {
+            assert!(!server.contains_key(key), "{after}");
+        }
+    }
+}
+
+/// O servidor duplicado derruba o arquivo no Codex: volta a ser TOML, com as tabelas alheias dos marcadores.
+#[test]
+fn codex_config_with_the_server_twice_is_repaired_without_losing_the_rest() {
+    let before = format!("[mcp_servers.\"hangar\"]\nurl = \"velha\"\n  [mcp_servers.recuado]\n  command = \"y\"\n\n{}", swallowed("velho", "# <<< hangar: mcp\n"));
+    let (code, after, err) = register_codex(&before);
+    assert_eq!(code, 0, "{err}");
+    let doc = without_the_hangar_server(&after);
+    assert_eq!(doc["mcp_servers"]["recuado"]["command"].as_str(), Some("y"));
+    assert_eq!(doc["mcp_servers"]["hangar-computer-control"]["env"]["A"].as_str(), Some("1"));
+    assert_eq!(doc["hooks"]["state"]["a:b:0"]["trusted_hash"].as_str(), Some("x"));
+}
+
+/// Texto de outra configuração que parece a seção do Hangar: erro, e o arquivo fica como estava.
+#[test]
+fn codex_config_that_would_lose_something_is_not_written() {
+    let before = "[mcp_servers.outro]\ntexto = \"\"\"\n[mcp_servers.hangar]\nfica\n\"\"\"\n";
+    let (code, after, err) = register_codex(before);
+    assert_eq!((code, after.as_str()), (1, before));
+    assert!(err.contains("nada foi gravado"), "{err}");
+}
+
 /// Pasta do Codex sem escrita é `erro:`, e as outras seguem.
 #[cfg(unix)]
 #[test]
@@ -337,13 +429,14 @@ fn settings_gains_only_the_missing_permissions_in_order() {
     assert_eq!(mcp_register::with_permissions(&mut serde_json::json!({"permissions": []})), None);
 }
 
-/// Linhas de config.toml sem os marcadores do bloco (um início solto casaria com o fim do bloco novo,
-/// como no Python).
+/// Linhas de config.toml, com os marcadores do bloco em qualquer ordem.
 fn toml_line() -> impl Strategy<Value = String> {
     prop_oneof![
         Just("[mcp_servers.hangar]".to_owned()),
         Just("[mcp_servers.hangar.http_headers]".to_owned()),
         Just("[mcp_servers.node_repl]".to_owned()),
+        Just("# >>> hangar: mcp".to_owned()),
+        Just("# <<< hangar: mcp".to_owned()),
         Just("url = \"x\"".to_owned()),
         Just(String::new()),
         "[a-z]{1,5} = [0-9]{1,3}",
@@ -359,7 +452,7 @@ proptest! {
         prop_assert_eq!(doc["k"].as_str(), Some(text.as_str()));
     }
 
-    /// O config do Codex sai com um único bloco marcado, e uma segunda passada não muda nada.
+    /// Uma segunda passada não muda nada, e TOML válido continua válido, com o servidor do Hangar.
     #[test]
     fn codex_config_is_idempotent(lines in proptest::collection::vec(toml_line(), 0..12), newline in any::<bool>()) {
         let mut text = lines.join("\n");
@@ -367,9 +460,9 @@ proptest! {
         let block = mcp_register::codex_block("http://127.0.0.1:8765/mcp/", "t");
         let once = mcp_register::codex_config(&text, &block);
         prop_assert_eq!(mcp_register::codex_config(&once, &block), once.clone());
-        if once != text {
-            prop_assert!(once.ends_with(&block));
-            prop_assert_eq!(once.matches("# >>> hangar: mcp").count(), 1);
+        if toml::from_str::<toml::Table>(&text).is_ok() {
+            let server = mcp_register::codex_hangar_server(&once).unwrap();
+            prop_assert_eq!(server["url"].as_str(), Some("http://127.0.0.1:8765/mcp/"));
         }
     }
 

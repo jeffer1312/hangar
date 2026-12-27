@@ -166,6 +166,18 @@ fn adjust(group: &str, case: &mut Case, block: Option<&str>) {
             let content = crlf(after["content"]["text"].as_str().unwrap());
             after["content"] = json!({"text": content});
         }
+        // O servidor é trocado onde está, sem ir para o fim do arquivo.
+        ("registrar-mcp", "codex-old-token-keeps-node-repl") => {
+            let content = format!("{}\n[mcp_servers.node_repl]\ncommand = \"node\"\n", marked("tok-local"));
+            step.changed.get_mut("home/.codex/config.toml").unwrap()["content"] = json!({"text": content});
+        }
+        ("registrar-mcp", "codex-no-trailing-newline-tables-after" | "codex-unmarked-without-identity") => {
+            let next = if case.name == "codex-unmarked-without-identity" { "\n[outra]\na = 1\n" } else { "[depois]\nb = 2\n" };
+            let block = marked("tok-local");
+            let lines: Vec<&str> = block.lines().collect();
+            let content = format!("{}\n{}\n{}\n{}\n{}\n{next}", lines[1], lines[2], lines[4], lines[3], lines[5]);
+            step.changed.get_mut("home/.codex/config.toml").unwrap()["content"] = json!({"text": content});
+        }
         ("claude-md-block", "crlf-with-block") => {
             let content = format!("antes\r\n{}\r\ndepois\r\n", crlf(block.unwrap()));
             step.changed.insert("home/.claude/CLAUDE.md".into(), file("0o644", &content));
