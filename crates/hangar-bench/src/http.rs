@@ -25,12 +25,6 @@ struct Http {
     service: Arc<Service>,
 }
 
-/// O caminho é da bancada (a tabela das rotas do Rust).
-#[must_use]
-pub fn owns_path(path: &str) -> bool {
-    path == "/api/bench" || path.starts_with("/api/bench/")
-}
-
 pub fn router<S: Clone + Send + Sync + 'static>(edge: Edge, service: Arc<Service>) -> Router<S> {
     Router::new()
         .route("/api/bench", axum::routing::any(public))

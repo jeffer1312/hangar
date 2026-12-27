@@ -20,7 +20,7 @@ use hangar_dream::secrets::scrub;
 
 use crate::Error;
 
-pub use hit::{EvidenceStatus, Origin, Relation, SearchHit};
+pub use hit::{EvidenceStatus, Origin, SearchHit};
 pub use okf::relative_link;
 
 pub const REVIEW_SOURCES: usize = 128;
@@ -1197,7 +1197,7 @@ impl Store {
         }
         private_directory(&self.root)?;
         crate::replica::dirty(self)?;
-        note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);
+        note.backlinks = index::invalidate(self, &note.id)?;
         let indexes = self.build_indexes(Some(&note), None)?;
         git::commit_write(&self.root, &note, current == 0, &indexes)?;
         Ok(note)
@@ -1754,7 +1754,7 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     if let Some(evidence) = &mut note.evidence {
         clean(evidence, 4096)?;
     }
-    note.links = hit::ids(&note.relations());
+    note.links = note.relations();
     note.backlinks.clear();
     Ok(())
 }

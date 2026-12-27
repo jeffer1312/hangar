@@ -139,26 +139,6 @@ pub fn write(env: &AccountEnvironment, tokens: &Value) -> Value {
     json!({"pi":{"ok":pi_ok,"motivo":pi_reason},"omp":{"ok":omp_ok,"motivo":omp_reason}})
 }
 
-fn omp_logged(db: &Path) -> bool {
-    Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|connection| {
-            wait_busy(&connection)?;
-            has_oauth(&connection)
-        })
-        .unwrap_or(false)
-}
-
-/// Leitura do estado: nada é criado, gravado, propagado ou importado.
-pub fn inspect(env: &AccountEnvironment) -> Result<Value, &'static str> {
-    let pi = pi_logged(&env.home.join(".pi").join("agent").join("auth.json"));
-    let db = env
-        .omp_directories()
-        .map_err(|_| "device_bridge_unavailable")?
-        .agent_dir
-        .join("agent.db");
-    Ok(json!({"pi":pi,"omp":db.is_file() && omp_logged(&db)}))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,25 +470,6 @@ mod tests {
         assert_eq!(written["omp"], result(false, "armazenamento-indisponivel"));
         assert!(written["pi"]["ok"].as_bool().unwrap());
         assert!(rows(&db).is_empty(), "perfil inválido caiu na raiz padrão");
-    }
-
-    #[test]
-    fn inspect_reads_without_creating_or_writing() {
-        let home = tempfile::tempdir().unwrap();
-        let state = |vars: &[(&str, &str)]| inspect(&env(home.path(), vars));
-        assert_eq!(state(&[]).unwrap(), json!({"pi":false,"omp":false}));
-        assert!(!home.path().join(".pi").exists() && !home.path().join(".omp").exists());
-        let path = pi(home.path());
-        std::fs::write(&path, r#"{"openai-codex":{"type":"oauth","refresh":""}}"#).unwrap();
-        let db = omp(home.path());
-        insert(&db, &[(1, "openai-codex", "api_key", "{}", None)]);
-        assert_eq!(state(&[]).unwrap(), json!({"pi":false,"omp":false}));
-        std::fs::write(&path, r#"{"openai-codex":{"type":"oauth","refresh":"synthetic"}}"#).unwrap();
-        insert(&db, &[(2, "openai-codex", "oauth", "{}", None)]);
-        let (pi_bytes, db_bytes) = (std::fs::read(&path).unwrap(), std::fs::read(&db).unwrap());
-        assert_eq!(state(&[]).unwrap(), json!({"pi":true,"omp":true}));
-        assert_eq!((std::fs::read(&path).unwrap(), std::fs::read(&db).unwrap()), (pi_bytes, db_bytes));
-        assert_eq!(state(&[("OMP_PROFILE", "Inválido")]), Err("device_bridge_unavailable"));
     }
 
     fn resolve(home: &Path, vars: &[(&str, &str)]) -> Result<OmpDirectories, &'static str> {
