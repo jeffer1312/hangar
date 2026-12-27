@@ -418,7 +418,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [CI do Rust: publicar só na main e no canal](#ci-do-rust-publicar-só-na-main-e-no-canal-05102026).
 - **O bloco do MCP `hangar` no `config.toml` do Codex é reconhecido pela TABELA, não só pelos
   marcadores.** O app desktop reescreve o arquivo sem comentários; quem só procura `# >>> hangar`
-  anexa de novo, e o TOML com chave duplicada derruba o ChatGPT e o Codex juntos.
+  anexa de novo, e o TOML com chave duplicada derruba o ChatGPT e o Codex juntos. E só as chaves do
+  Hangar mudam, no lugar: o que mais estiver entre os marcadores, ou na própria tabela, é da pessoa e fica.
+  [Motivo](#o-codex-grava-dentro-do-bloco-do-hangar-26122026).
 
 ### Pacote por versão
 
@@ -1199,7 +1201,24 @@ primeira, o bloco em subtabelas foi tomado por "escrito à mão" e apagado, e o 
 Agora o registrador remove o bloco marcado, confere pelo `tomllib` se o app já gravou o servidor
 com a mesma URL e o mesmo token (nada a fazer) e, senão, tira toda seção `[mcp_servers.hangar…]`
 antes de anexar o bloco marcado — idempotente contra a reescrita do app e autocorretivo num
-arquivo já duplicado. Teste em `scripts/test_registrar_mcp.py`.
+arquivo já duplicado. Teste em `scripts/test_registrar_mcp.py`. A remoção do bloco inteiro mudou em
+[26/12/2026](#o-codex-grava-dentro-do-bloco-do-hangar-26122026).
+
+## O Codex grava dentro do bloco do Hangar (26/12/2026)
+
+O registrador trocava tudo entre `# >>> hangar: mcp` e `# <<< hangar: mcp`. O bloco fica no fim do `config.toml`, e o
+Codex grava cada tabela nova antes do comentário final, ou seja, dentro dele. Medido na DELPHI-02, com
+`install.ps1 -Update`: mesmo sem token novo o bloco era refeito, e o arquivo caiu de 18.000 para 6.236 bytes. Sumiram o
+servidor do Computer Use e as aprovações de hooks; o arquivo foi devolvido da cópia. Num Linux de uso diário o bloco ia
+da linha 569 à 783, com MCPs, `features`, `model_providers` e `projects` dentro.
+
+Agora o arquivo é editado como TOML (`toml_edit`): mudam só o endereço, o prazo e os cabeçalhos de `[mcp_servers.hangar]`, no
+lugar, e saem as chaves que o Codex recusa ao lado da URL (`command`, `bearer_token_env_var`…). Ficam as tabelas alheias
+entre os marcadores e o que a pessoa pôs no próprio servidor (`enabled`, aprovações em `tools`). Arquivo com o servidor já certo não é regravado. Antes de gravar, o resto é comparado com o original; se
+mudaria, nada é gravado e a conta sai como erro.
+
+O corte por texto ficou só para o arquivo que já não é TOML válido, como o do servidor duplicado: saem as linhas dos
+marcadores e as seções `[mcp_servers.hangar…]`, sem essa comparação, porque não há o que comparar.
 
 ## O instalador exige um agente de código, não o Claude Code
 
