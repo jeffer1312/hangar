@@ -12935,7 +12935,7 @@ impl Render for Hangar {
             .children(session_requests)
             .child(self.pane_element(panes::Area::Bottom, if self.new_chat_screen() { StyleRefinement::default().w_full().flex_1().min_h_0() }
                 else { StyleRefinement::default().w_full().flex_shrink_0().h(px(self.panes.bottom_height.get() + queue_step)).top(px(-drop)) }))
-            // O que anima na faixa de baixo (avatares; na Central, os logos, a borda e o relógio), pintado fora da cópia guardada dela.
+            // O que anima na faixa de baixo (avatares; na Central, os logos e a borda), pintado fora da cópia guardada dela.
             .when(page.is_none(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
             .children(self.render_terminal(window, cx))
             .children(self.render_file_view(window, cx))

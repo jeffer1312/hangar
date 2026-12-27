@@ -7,10 +7,9 @@ use std::{
     cell::Cell,
     f32::consts::PI,
     rc::Rc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-const TICK: Duration = Duration::from_millis(33);
 /// Folga em volta da caixa onde os pontinhos são desenhados.
 pub(crate) const MARGIN: f32 = 12.;
 /// O canto da caixa do compositor (`composer_card`).
@@ -123,7 +122,7 @@ impl RenderOnce for ComposerGlow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = self.look;
         let view = chrome::keyed_view(self.key, window, cx, |cx| {
-            chrome::pulse_every(TICK, GlowView::awake, true, cx);
+            chrome::pulse_every(chrome::SMOOTH_TICK, GlowView::awake, true, cx);
             GlowView {
                 look,
                 t: 0.,

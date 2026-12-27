@@ -2,7 +2,7 @@
 // redesenha as outras. O estado continua no `Hangar`; cada view só guarda o desenho dela entre quadros.
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 use gpui_kit::{prelude::FluentBuilder, *};
-use super::{Hangar, central_parts::{ComposerGlow, GlowLook, LiveClock, TunnelLogo, TunnelLook}};
+use super::{Hangar, central_parts::{ComposerGlow, GlowLook, TunnelLogo, TunnelLook}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Area { Nav, Conversation, Bottom, Side, Top, Dictation }
@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), Clock }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -382,11 +382,6 @@ impl Hangar {
         div().absolute().inset_0().child(self.place(Area::Bottom, key, Floating::Glow(look))).into_any_element()
     }
 
-    /// O relógio da Central.
-    pub(super) fn clock_slot(&self, key: impl Into<SharedString>) -> AnyElement {
-        div().w(px(LiveClock::WIDTH)).h(px(LiveClock::HEIGHT)).flex_shrink_0().child(self.place(Area::Bottom, key, Floating::Clock)).into_any_element()
-    }
-
     /// As marcas são pintadas depois da área inteira: o que a área abre por cima do conteúdo põe isto como primeiro
     /// filho, ou elas aparecem sobre ele. Recorta as já gravadas; as de dentro de quem cobre vêm depois e ficam inteiras.
     pub(super) fn mark_cover(&self, area: Area) -> impl IntoElement + use<> {
@@ -500,7 +495,6 @@ impl Element for FloatingMark {
                 Floating::SpinRing(color) => super::chrome::SpinRing::new(place.key.clone(), width, color).into_any_element(),
                 Floating::Tunnel(look) => TunnelLogo::new(place.key.clone(), width, height, look).into_any_element(),
                 Floating::Glow(look) => ComposerGlow::new(place.key.clone(), look).into_any_element(),
-                Floating::Clock => LiveClock::new(place.key.clone()).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {

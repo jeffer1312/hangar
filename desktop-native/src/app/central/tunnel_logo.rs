@@ -9,10 +9,8 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::OnceLock,
-    time::{Duration, Instant},
+    time::Instant,
 };
-
-const LOGO_TICK: Duration = Duration::from_millis(33);
 
 #[derive(Clone, Copy)]
 struct ArcSpec {
@@ -175,7 +173,7 @@ impl RenderOnce for TunnelLogo {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (width, height, look) = (self.width, self.height, self.look);
         let view = chrome::keyed_view(self.key, window, cx, |cx| {
-            chrome::pulse_every(LOGO_TICK, TunnelLogoView::awake, true, cx);
+            chrome::pulse_every(chrome::SMOOTH_TICK, TunnelLogoView::awake, true, cx);
             TunnelLogoView {
                 width,
                 height,

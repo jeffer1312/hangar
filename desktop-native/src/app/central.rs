@@ -31,14 +31,13 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use tunnel_logo::TunnelLook;
 
-/// Peças reutilizadas pelas animações de novidade (`src/news/central_*.rs`).
+/// Peças da Central usadas fora dela: nas animações de novidade (`src/news/central_*.rs`) e no que `panes.rs` pinta por fora da área.
 pub(crate) mod parts {
     pub(crate) use super::blocks::{hud_button, render_blocks};
     pub(crate) use super::composer_glow::{ComposerGlow, GlowLook};
     pub(crate) use super::hud_card;
     pub(crate) use super::sparkline::sparkline;
     pub(crate) use super::tunnel_logo::{TunnelLogo, TunnelLook};
-    pub(in crate::app) use super::clock::LiveClock;
 }
 
 /// Tempo de cache do resumo de 7 dias na Central antes de reler do servidor.
@@ -409,7 +408,7 @@ impl Hangar {
     /// O logo do túnel no começo do campo de conversa da Central, no mesmo estado do logo grande.
     pub(super) fn central_composer_logo(&self) -> Option<AnyElement> {
         let look = self.central.composer_look?;
-        Some(div().flex_shrink_0().size(px(26.)).mt(px(-1.)).child(self.tunnel_slot("central-composer-logo", 26., 26., look)).into_any_element())
+        Some(div().mt(px(-1.)).child(self.tunnel_slot("central-composer-logo", 26., 26., look)).into_any_element())
     }
 
     /// Os pontinhos da borda do campo de conversa da Central, que acendem conforme o texto cresce.
@@ -2586,7 +2585,7 @@ impl Hangar {
                                 .flex_col()
                                 .items_end()
                                 .gap(px(6.))
-                                .child(self.clock_slot("central-live-clock"))
+                                .child(clock::LiveClock::new("central-live-clock"))
                                 .child(controls),
                         ),
                 )
@@ -2631,7 +2630,7 @@ impl Hangar {
                         .items_end()
                         .justify_between()
                         .gap(px(12.))
-                        .child(self.clock_slot("central-live-clock"))
+                        .child(clock::LiveClock::new("central-live-clock"))
                         .child(controls),
                 )
                 .into_any_element()
