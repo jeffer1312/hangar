@@ -167,6 +167,13 @@ describe('network', () => {
     expect(to(main)[0]).toMatchObject({ request: 'PUT /api/main-machine', body });
   });
 
+  it('asks to turn the main on when it is off', async () => {
+    const [servers, reads] = setup([{ server: 'casa', id: 'casa', read: 'offline' }, { server: 'mesa', read: blank('mesa') }]);
+    const outcome = await chooseMain(servers, reads, null, 'casa', ['mesa']);
+    expect(outcome).toMatchObject({ choice: null, failed: [{ server: 'casa', reason: messages.main_machine_tap_main_offline() }] });
+    expect(calls).toEqual([]);
+  });
+
   it('changes nothing anywhere when the main does not save', async () => {
     const [servers, reads] = three();
     replies['casa PUT /api/main-machine'] = [503, { detail: { code: 'main_machine_unavailable', params: {}, msg: 'x' } }];
@@ -235,6 +242,12 @@ describe('network', () => {
     expect(await readMainMachine(server)).toEqual({ state: 'outdated' });
     replies[get] = [403, { detail: 'x' }];
     expect(await readMainMachine(server)).toEqual({ state: 'refused' });
+    for (const status of [502, 504]) {
+      replies[get] = [status, { detail: 'x' }];
+      expect(await readMainMachine(server)).toEqual({ state: 'offline' });
+    }
+    replies[get] = [503, { detail: { code: 'main_machine_unavailable', params: {}, msg: 'x' } }];
+    expect(await readMainMachine(server)).toEqual({ state: 'failed', reason: messages.main_machine_err_unavailable() });
     replies[get] = [200, { unexpected: true }];
     expect((await readMainMachine(server)).state).toBe('failed');
     silent.add('casa');

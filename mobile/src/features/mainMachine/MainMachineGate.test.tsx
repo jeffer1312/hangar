@@ -130,6 +130,17 @@ describe('a pergunta obrigatória', () => {
       .toEqual({ main: 'casa', apart: [], version: { stamp: 10, origin: 'casa' } });
   });
 
+  it('na volta do fundo, a máquina que estava desligada recebe a escolha', async () => {
+    const machines: Record<string, FakeMachine> = { casa: { choice: { main: 'casa', apart: [], stamp: 10, origin: 'casa' } } };
+    const calls = fakeNetwork(machines);
+    await start([known('casa'), known('mesa')]);
+    machines.mesa = blank();
+    await act(async () => { await retryMainMachine(); });
+    await tick(250);
+    expect(calls.find((call) => call.machine === 'mesa' && call.request === 'PUT /api/main-machine')?.body)
+      .toEqual({ main: 'casa', apart: [], version: { stamp: 10, origin: 'casa' } });
+  });
+
   it('a escolha feita em outro aparelho fecha a tela', async () => {
     const machines = { casa: blank(), mesa: blank() };
     fakeNetwork(machines);

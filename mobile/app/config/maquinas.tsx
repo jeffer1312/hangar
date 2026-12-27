@@ -16,7 +16,7 @@ import { ConnectRecovery } from '../../src/features/connect/ConnectMachines';
 import { MachineDifferences, MachineStateRow, machinePill, machineStateText, useMainMachineOverview } from '../../src/features/mainMachine/Differences';
 import { useMachineIcons } from '../../src/features/mainMachine/MainMachineGate';
 import { useClock } from '../../src/features/mainMachine/Stage';
-import { forgetDone, useMainMachineFollow } from '../../src/features/mainMachine/store';
+import { forgetDone, pageReadMs, useMainMachineFollow } from '../../src/features/mainMachine/store';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { WorkingMarkPaused } from '../../src/ui/WorkingMark';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -47,8 +47,7 @@ export default function Maquinas() {
   const away = useContext(WorkingMarkPaused);
   const watching = useIsFocused() && !away;
   const { progress, cards } = useMainMachineOverview();
-  const moving = cards.some((card) => card.state === 'sending') || progress.machines.some((machine) => machine.state === 'sending');
-  useMainMachineFollow(watching, moving ? 1_000 : 5_000);
+  useMainMachineFollow(watching, pageReadMs(progress, cards));
   useEffect(() => forgetDone, []);
   const clock = useClock(!useReducedMotion() && watching && cards.length === 1);
   const icons = useMachineIcons(useMemo(() => servers.map((s) => s.id), [servers]));

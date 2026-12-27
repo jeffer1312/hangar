@@ -17,18 +17,32 @@ struct Sent {
     done: Option<Instant>,
     /// Desde quando a máquina responde sem saber deste envio.
     lost: Option<Instant>,
+    /// Os envios desta entrada que já tinham falhado na hora do toque: não são este.
+    old: Vec<String>,
 }
 
 impl Sent {
-    fn new(difference: Difference, option: DifferenceOption) -> Self { Self { difference, option, at: Instant::now(), sync: None, done: None, lost: None } }
+    fn new(difference: Difference, option: DifferenceOption) -> Self { Self { difference, option, at: Instant::now(), sync: None, done: None, lost: None, old: Vec::new() } }
+
+    fn deletes(&self) -> bool { self.option.keep == Keep::Delete }
 
     fn text(&self) -> (String, Hsla) {
-        let (key, color) = match self.done {
-            None => ("main_machine_sending", theme::muted()),
-            Some(_) if self.option.keep == Keep::Delete => ("main_machine_deleted_all", theme::success_text()),
-            Some(_) => ("main_machine_sent_all", theme::success_text()),
+        let key = match self.done {
+            None => return (self.label(), theme::muted()),
+            Some(_) if self.deletes() => "main_machine_deleted_all",
+            Some(_) => "main_machine_sent_all",
         };
-        (tr_shared(key, &[]), color)
+        (tr_shared(key, &[]), theme::success_text())
+    }
+
+    /// Em que pé está, em uma palavra.
+    fn label(&self) -> String {
+        tr_shared(match (self.done.is_some(), self.deletes()) {
+            (false, false) => "main_machine_sending",
+            (false, true) => "main_machine_deleting",
+            (true, false) => "main_machine_synced",
+            (true, true) => "main_machine_deleted",
+        }, &[])
     }
 }
 
@@ -38,6 +52,9 @@ const SENDING_FOR: Duration = Duration::from_secs(60);
 /// O servidor guarda os envios só na memória: reiniciado, ele os esquece. A folga é a volta em que o fim de um envio chega
 /// antes de a diferença sair da lista.
 const LOST_AFTER: Duration = Duration::from_secs(15);
+
+/// Passa da volta de um minuto das máquinas: a que ainda vê a diferença não alcança a principal, e a pessoa pode tocar de novo.
+const APPLY_FOR: Duration = Duration::from_secs(90);
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -58,7 +75,7 @@ impl Panel {
         let mut changed = false;
         for sent in &mut self.sent {
             if sent.done.is_some() { continue; }
-            let sync = rules::sync_of(servers, reads, &sent.difference.entry);
+            let sync = rules::sync_of(servers, reads, &sent.difference.entry, &sent.old);
             let differs = differences.iter().any(|difference| difference.entry == sent.difference.entry);
             // Só com a confirmação: fora da lista porque a máquina caiu não é enviado.
             if !differs && sync.as_ref().is_some_and(|sync| sync.state == SyncState::Done) { sent.done = Some(now); changed = true; }
@@ -72,24 +89,33 @@ impl Panel {
         changed || before != self.sent.len()
     }
 
-    /// O envio que a máquina esqueceu devolve os botões, com o aviso.
+    /// O envio que a máquina esqueceu devolve os botões, com o aviso; o que não chegou a todas no prazo, sem ele.
     fn drop_lost(&mut self, reads: &Reads, differences: &[Difference], now: Instant) -> bool {
         // Com outro envio andando nela, este pode só esperar o fim do lote.
         let moving: Vec<String> = self.sent.iter().filter(|sent| sent.done.is_none() && sent.sync.as_ref().is_some_and(|sync| sync.state == SyncState::Sending))
             .map(|sent| sent.option.server.clone()).collect();
-        let (busy, mut lost) = (self.busy, Vec::new());
+        let (busy, mut lost, mut late) = (self.busy, Vec::new(), Vec::new());
         for sent in self.sent.iter_mut().filter(|sent| sent.done.is_none()) {
-            let unknown = !busy && sent.sync.is_none() && !moving.contains(&sent.option.server)
-                && matches!(reads.get(&sent.option.server), Some(rules::Read::Ok(_)))
+            let idle = !busy && !moving.contains(&sent.option.server) && sent.sync.as_ref().is_none_or(|sync| sync.state != SyncState::Sending)
                 && differences.iter().any(|difference| difference.entry == sent.difference.entry);
-            if !unknown { sent.lost = None; } else if now.duration_since(*sent.lost.get_or_insert(now)) >= LOST_AFTER {
+            let unknown = idle && sent.sync.is_none() && matches!(reads.get(&sent.option.server), Some(rules::Read::Ok(_)));
+            if !unknown {
+                sent.lost = None;
+                if idle && now.duration_since(sent.at) >= APPLY_FOR { late.push(sent.difference.entry.clone()); }
+            } else if now.duration_since(*sent.lost.get_or_insert(now)) >= LOST_AFTER {
                 lost.push((sent.difference.entry.clone(), sent.difference.name.clone()));
             }
         }
-        if lost.is_empty() { return false; }
-        self.sent.retain(|sent| sent.done.is_some() || !lost.iter().any(|(entry, _)| *entry == sent.difference.entry));
-        self.error = Some(lost.iter().map(|(_, name)| tr_shared("main_machine_send_lost", &[("name", name.as_str())])).collect::<Vec<_>>().join("\n"));
+        if lost.is_empty() && late.is_empty() { return false; }
+        self.sent.retain(|sent| sent.done.is_some() || !late.iter().chain(lost.iter().map(|(entry, _)| entry)).any(|entry| *entry == sent.difference.entry));
+        if !lost.is_empty() { self.error = Some(lost.iter().map(|(_, name)| tr_shared("main_machine_send_lost", &[("name", name.as_str())])).collect::<Vec<_>>().join("\n")); }
         true
+    }
+
+    /// Página aberta de novo: o que já terminou e o aviso da vez anterior saem.
+    fn reopened(&mut self) {
+        self.sent.retain(|sent| sent.done.is_none());
+        self.error = None;
     }
 
     /// Quantas ainda não estão resolvidas: a que está indo continua contando.
@@ -161,7 +187,7 @@ impl Hangar {
 
     /// Página aberta: os cartões já resolvidos saem, e as máquinas são lidas de novo.
     pub(in crate::app) fn main_machine_page_opened(&mut self, cx: &mut Context<Self>) {
-        self.main_machine.panel.sent.retain(|sent| sent.done.is_none());
+        self.main_machine.panel.reopened();
         self.main_machine.save_error = None;
         self.read_main_machine(Duration::ZERO, cx);
     }
@@ -206,7 +232,9 @@ impl Hangar {
         m.panel.sent.retain(|sent| sent.done.is_none() && !list.iter().any(|(entry, _)| *entry == sent.difference.entry));
         for (difference, option) in chosen {
             m.panel.picks.remove(&difference.entry);
-            m.panel.sent.push(Sent::new(difference, option));
+            let old = rules::failed_syncs(&m.reads, &difference.entry);
+            // A falha do envio anterior não aparece embaixo deste.
+            m.panel.sent.push(Sent { old, ..Sent::new(Difference { sync: None, ..difference }, option) });
         }
         let servers = self.servers.clone();
         self.send_to_machines(async move { rules::sync_differences(&servers, &list).await }, cx);
@@ -303,10 +331,9 @@ impl Hangar {
                 .font_weight(FontWeight::MEDIUM).opacity(if sent.is_some() { 0.35 } else { 1. })
                 .when(sent.is_none() && !panel.busy, |el| el.on_click(cx.listener(move |this, _, _, cx| this.leave_picked(vec![entry.clone()], cx))))
         };
-        let buttons = if sent.is_some() {
-            let (text, fill, ink) = if done { (tr_shared("main_machine_synced", &[]), theme::success().opacity(0.16), theme::success_text()) }
-                else { (tr_shared("main_machine_sending", &[]), theme::accent_dim(), theme::accent_text()) };
-            vec![press("main-machine-sync", &text, false).role(Role::Status).flex_1().bg(fill).text_color(ink)]
+        let buttons = if let Some(sent) = sent {
+            let (fill, ink) = if done { (theme::success().opacity(0.16), theme::success_text()) } else { (theme::accent_dim(), theme::accent_text()) };
+            vec![press("main-machine-sync", &sent.label(), false).role(Role::Status).flex_1().bg(fill).text_color(ink)]
         } else {
             let single = difference.simple();
             difference.options.iter().enumerate().filter(|(_, option)| option.keep != Keep::Delete).map(|(index, option)| {
@@ -358,6 +385,8 @@ impl Hangar {
             if let [first, rest @ ..] = others.as_slice() { stops.push(stop(first, rest.len())); hops.push((1, 2)); }
             (stops, hops)
         };
+        // Apagar não leva nada de uma a outra: o palco fica parado.
+        let sent = sent.filter(|sent| !sent.deletes());
         Route { key: SharedString::from(format!("main-machine-route-{}", difference.entry)).into(), width: width.clamp(220., 640.),
             path: Trip { stops, hops, icon: item_icon(&difference.item), sent: sent.map(|sent| sent.at), done: sent.and_then(|sent| sent.done) } }
     }
@@ -418,8 +447,7 @@ impl Hangar {
         let sent = panel.sent(&difference.entry);
         let done = sent.is_some_and(|sent| sent.done.is_some());
         let pick = panel.picks.get(&difference.entry).copied();
-        let (text, color) = if done { (tr_shared("main_machine_synced", &[]), theme::success_text()) }
-            else if sent.is_some() { (tr_shared("main_machine_sending", &[]), theme::muted()) }
+        let (text, color) = if let Some(sent) = sent { (sent.label(), if done { theme::success_text() } else { theme::muted() }) }
             // Fora do cartão grande o título é o que diz onde está o quê.
             else if difference.kind == ChangeKind::Changed { (difference.detail.clone(), theme::muted()) } else { (difference.title.clone(), theme::muted()) };
         let names = div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
@@ -631,7 +659,7 @@ impl Render for RouteView {
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::super::preview;
-    use super::{LOST_AFTER, Panel, Sent, confirm_deletion, confirm_promotion, receive_state};
+    use super::{APPLY_FOR, LOST_AFTER, Panel, Sent, confirm_deletion, confirm_promotion, receive_state};
     use crate::{api::main_machine as rules, i18n::tr_shared};
     use ::gpui::{App, AppContext, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window, div};
     use rules::{Keep, SyncState};
@@ -712,6 +740,41 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_that_never_gets_it_gives_the_buttons_back_after_the_deadline() {
+        let (servers, reads) = preview::one(None);
+        let differences = rules::differences(&servers, &reads);
+        let mut panel = Panel::default();
+        panel.sent.push(Sent::new(differences[0].clone(), differences[0].options[0].clone()));
+        let start = panel.sent[0].at;
+        // O PC terminou, e outra máquina continua vendo a diferença.
+        let (servers, done) = preview::one(Some("done"));
+        panel.follow_at(&servers, &done, &differences, start + APPLY_FOR / 2);
+        assert_eq!(panel.sent[0].sync.as_ref().map(|sync| sync.state), Some(SyncState::Done));
+        assert!(panel.follow_at(&servers, &done, &differences, start + APPLY_FOR));
+        assert!(panel.sent.is_empty() && panel.error.is_none(), "nada reiniciou: sem aviso");
+    }
+
+    #[test]
+    fn an_older_failure_does_not_end_the_new_send() {
+        let (servers, failed) = preview::one(Some("failed"));
+        let difference = rules::differences(&servers, &failed).remove(0);
+        let old = rules::failed_syncs(&failed, &difference.entry);
+        assert_eq!(old.len(), 1);
+        let mut panel = Panel::default();
+        panel.sent.push(Sent { old, ..Sent::new(difference.clone(), difference.options[0].clone()) });
+        let start = panel.sent[0].at;
+        panel.follow_at(&servers, &failed, std::slice::from_ref(&difference), start);
+        assert_eq!(panel.sent.len(), 1);
+    }
+
+    #[test]
+    fn the_warning_of_the_last_time_leaves_when_the_page_opens_again() {
+        let mut panel = Panel { error: Some("x".into()), ..Default::default() };
+        panel.reopened();
+        assert!(panel.error.is_none());
+    }
+
+    #[test]
     fn what_is_being_sent_still_counts_until_it_is_confirmed() {
         let (servers, reads) = preview::many();
         let differences = rules::differences(&servers, &reads);
@@ -730,8 +793,9 @@ mod tests {
         let option = gone.options.iter().find(|option| option.keep == Keep::Delete).unwrap().clone();
         let original = gone.detail.clone();
         let mut sent = Sent::new(gone, option);
-        assert_eq!(sent.text().0, tr_shared("main_machine_sending", &[]));
+        assert_eq!((sent.text().0, sent.label()), (tr_shared("main_machine_deleting", &[]), tr_shared("main_machine_deleting", &[])));
         sent.done = Some(sent.at);
+        assert_eq!(sent.label(), tr_shared("main_machine_deleted", &[]));
         assert_eq!(sent.text().0, tr_shared("main_machine_deleted_all", &[]));
         assert_ne!(sent.text().0, original);
     }
@@ -757,7 +821,7 @@ mod tests {
 
     #[::gpui::test]
     fn deleting_on_all_waits_for_the_confirmation(cx: &mut TestAppContext) {
-        waits_for_the_confirmation(cx, |window, cx, count| confirm_deletion("foto", window, cx, move |_| count.set(count.get() + 1)));
+        waits_for_the_confirmation(cx, |window, cx, count| confirm_deletion("claude_skills/skills/foto", "foto", window, cx, move |_| count.set(count.get() + 1)));
     }
 
     fn waits_for_the_confirmation(cx: &mut TestAppContext, ask: fn(&mut Window, &mut App, Rc<Cell<u32>>)) {

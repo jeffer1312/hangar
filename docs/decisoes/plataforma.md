@@ -1824,8 +1824,11 @@ sincronizada ou marcada com "Deixar assim".
   chave de outra, isto é, a chave de um provedor mandada a outro.
 - **A mesma chave com dois ids.** Cada máquina criou o cadastro de chaves com um id aleatório. Na primeira vez, quem segue
   adota o id da principal para a chave igual em provedor, endereço e segredo; sem isso, cada chave apareceria em dobro.
-- **Versões diferentes.** Preferência que um dos lados não conhece fica retida. `worktrees` e `placement` vindos de versão mais
-  antiga que a da principal são recusados: ela apagaria os campos que não conhece.
+- **Um arquivo de ajuste, uma entrada.** `session-options.json` e `session-auto-hide.json` viajam inteiros (`options` e
+  `auto_hide`). Com uma entrada por campo, trazer ou apagar um só recriava o arquivo com o padrão nos outros, e a rodada
+  seguinte espalhava esse padrão como se fosse escolha.
+- **Versões diferentes.** Preferência que um dos lados não conhece fica retida. `worktrees`, `placement`, `options` e
+  `auto_hide` vindos de versão mais antiga que a da principal são recusados: ela apagaria os campos que não conhece.
 - **O que roda código espera a pessoa.** Hook e MCP executam programa, e instalar plugin leva minutos. Por isso o toque vai por
   rota própria (`heavy`), que responde na hora e guarda o andamento. Hook ou MCP cujo script é outro no destino é recusado
   com o caminho do script, e volta a valer quando o script chega. O plugin só conta como igual depois de instalado: o
@@ -1834,7 +1837,7 @@ sincronizada ou marcada com "Deixar assim".
   espera o toque é conferido a cada 5 min. O consumo em máquina real ainda não foi medido.
 
 Limites conhecidos:
-- Skill, agente, comando, plugin e hook apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
+- Skill, agente, comando, plugin, hook e variável de ambiente apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
   sabe se foi apagado ali ou criado aqui. Por decisão do dono, a tela oferece "Apagar em todas" nos dois casos, junto de
   "Sincronizar" e "Deixar assim". O que existe nos dois lados com conteúdo diferente não tem esse botão.
 - "Apagar em todas" num plugin desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao

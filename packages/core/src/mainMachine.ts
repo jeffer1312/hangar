@@ -179,12 +179,18 @@ const errorFields = (error: unknown): Fields => (object(error) ? error : {});
 /** O cliente recusa a máquina que não provou quem é com um 409 dele: ninguém respondeu, quase sempre porque está desligada. */
 const unproven = (error: unknown): boolean => errorFields(error).code === 'server_identity_unconfirmed';
 
+/** O 502 a 504 sem código que o app conheça é de quem está no caminho: a máquina não respondeu. */
+function gatewayDown(error: unknown): boolean {
+  const { status, code } = errorFields(error);
+  return typeof status === 'number' && status >= 502 && status <= 504 && !(typeof code === 'string' && own(CODES, code));
+}
+
 function reasonOf(error: unknown, codeText: (code: string) => string = mainMachineCodeText): string {
   const { status, code } = errorFields(error);
   if (typeof code === 'string' && own(CODES, code)) return codeText(code);
   if (status === 401 || status === 403) return m.main_machine_refused();
   if (isMissingRoute(error)) return m.main_machine_outdated();
-  if (unproven(error) || isNoResponse(error)) return m.main_machine_err_no_answer();
+  if (unproven(error) || gatewayDown(error) || isNoResponse(error)) return m.main_machine_err_no_answer();
   if (error instanceof SyntaxError) return m.mobile_machines_invalid_response();
   // O cliente põe o status na frente da frase do servidor.
   return error instanceof Error && error.message ? error.message.replace(/^\d{3}: /, '') : codeText('');
@@ -196,7 +202,7 @@ function failedRead(error: unknown): MainMachineRead {
   const { status, invalid } = errorFields(error);
   if (status === 401 || status === 403) return { state: 'refused' };
   if (isMissingRoute(error)) return { state: 'outdated' };
-  if (unproven(error) || (status === undefined && !(error instanceof SyntaxError) && !invalid)) return { state: 'offline' };
+  if (unproven(error) || gatewayDown(error) || (status === undefined && !(error instanceof SyntaxError) && !invalid)) return { state: 'offline' };
   return { state: 'failed', reason: reasonOf(error) };
 }
 
@@ -378,7 +384,11 @@ async function deliver(servers: readonly Server[], reads: MainMachineReads, choi
 export async function chooseMain(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null, main: string, apart: readonly string[]): Promise<MainMachineOutcome> {
   const machines = machinesOf(servers, reads);
   const target = machines.find((machine) => machine.server.id === main);
-  if (!target?.view?.machine) return { choice: null, reads, failed: target ? [failureOf(target.server, gateMachine(target).text)] : [] };
+  if (!target?.view?.machine) {
+    if (!target) return { choice: null, reads, failed: [] };
+    const { status, text } = gateMachine(target);
+    return { choice: null, reads, failed: [failureOf(target.server, status === 'offline' ? m.main_machine_tap_main_offline() : text)] };
+  }
   const known = Math.max(0, remembered?.stamp ?? 0, ...machines.map((machine) => machine.view?.choice?.stamp ?? 0));
   const ids = machines.filter((machine) => machine.id && machine !== target && apart.includes(machine.server.id)).map((machine) => machine.id);
   // A separada desativada aqui, ou que só outro aparelho conhece, continua separada.
@@ -512,11 +522,8 @@ const PREFS: Record<string, () => string> = {
   placement: m.native_settings_page_placement,
 };
 const SETTINGS: Record<string, () => string> = {
-  'options:conversation_beta': m.native_settings_conversation_beta,
-  'options:code_mode': m.native_settings_code_mode,
-  'auto_hide:enabled': m.main_machine_name_auto_hide,
-  'auto_hide:after_minutes': m.main_machine_name_auto_hide_after,
-  'auto_hide:sleep': m.native_settings_sleep_title,
+  options: m.main_machine_name_session_options,
+  auto_hide: m.main_machine_name_auto_hide,
 };
 
 const itemOf = (entry: string): string => entry.split('/', 1)[0];
@@ -616,9 +623,13 @@ export function mainMachineSync(servers: readonly Server[], reads: MainMachineRe
 function syncIn(machines: readonly Machine[], entry: string): DifferenceSync | null {
   // Terminado numa máquina que ainda a vê diferente: é um envio antigo.
   const found = machines.flatMap(({ server, view }) => (view?.syncs ?? [])
-    .filter((sync) => sync.entry === entry && (sync.state !== 'done' || !view?.differences.some((one) => one.entry === entry))).map((sync) => ({ server, sync })));
+    .filter((sync) => sync.entry === entry && (sync.state !== 'done' || !view?.differences.some((one) => one.entry === entry)))
+    .map((sync) => ({ server, sync, leads: view?.choice?.main === view?.machine })));
   if (!found.length) return null;
-  const failures = found.filter(({ sync }) => sync.state === 'failed').map(({ server, sync }) => ({
+  const failed = found.filter(({ sync }) => sync.state === 'failed');
+  // A ordem que a principal recusou volta como falha também de quem a mandou.
+  const refused = new Set(failed.filter(({ leads }) => leads).map(({ sync }) => sync.id));
+  const failures = failed.filter(({ leads, sync }) => leads || !refused.has(sync.id)).map(({ server, sync }) => ({
     ...failureOf(server, mainMachineTapText(sync.code ?? '')), ...(sync.detail ? { detail: detailText(sync.code, sync.detail) } : {}),
   }));
   return { failures, state: found.some(({ sync }) => sync.state === 'sending') ? 'sending' : failures.length ? 'failed' : 'done' };

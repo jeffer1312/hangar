@@ -61,7 +61,7 @@ impl Owners for ServerOwners {
         }
     }
     fn known_settings(&self) -> Vec<String> {
-        settings::known().unwrap_or_default()
+        settings::known().map(str::to_owned).to_vec()
     }
     fn adopt_key_ids(&self, incoming: &Map<String, Value>) -> Result<(), Error> {
         keys::adopt_ids(&self.0.memory_state(), incoming).map_err(failed)

@@ -276,6 +276,8 @@ pub(super) async fn order(
         let full = match now.sides.get(&name) {
             Some(Side::Present(hash)) => Some(hash.clone()),
             None if !now.unread.contains_key(name.split('/').next().unwrap_or("")) => None,
+            // Sobrou nela só o que é da máquina: para as outras, já está apagada.
+            Some(Side::Retained) if keep == Keep::Delete => None,
             _ => return Ok(Err(CHANGED)),
         };
         // Editada entre a gravação e a liberação: ninguém escolheu esta versão.
@@ -350,7 +352,10 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, kee
     };
     let body = blocking(st, move |st| {
         // O toque de agora vale mais que o "Deixar assim" de antes.
-        update_state(&st.accounts.env.home, |state| state.ignored.remove(&order.entry))?;
+        let store = update_state(&st.accounts.env.home, |state| {
+            state.ignored.remove(&order.entry);
+            state.main_store.clone()
+        })?;
         let mut body = serde_json::to_vec(&order)?;
         body.push(b'\n');
         if order.keep == Keep::Here {
@@ -360,9 +365,10 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, kee
                 Err(error) => return Ok(Err(Failure::from(error.code))),
             }
         }
-        Ok(Ok(body))
+        Ok(Ok((body, store)))
     });
-    let body = Some((body.await.map_err(local)??, "application/octet-stream"));
+    let (body, store) = body.await.map_err(local)??;
+    let body = Some((body, "application/octet-stream"));
     if let Err(error) = st.peers.send_heavy(main, Method::POST, HEAVY, body, cycle::MAX_REPLY).await {
         return Err(refused(st, &error).await);
     }
@@ -373,8 +379,11 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, kee
     let (name, done) = (entry.to_owned(), receipt.clone());
     let recorded = blocking(st, move |st| {
         update_state(&st.accounts.env.home, |state| {
-            state.settle(&name, (done.received, done.stored));
-            state.applied.insert(name, done.number);
+            // A escolha pode ter mudado durante a ordem: o acerto e o número são da principal que a cumpriu.
+            if state.main_store == store {
+                state.settle(&name, (done.received, done.stored));
+                state.applied.insert(name, done.number);
+            }
         })
     });
     recorded.await.map_err(local)?;

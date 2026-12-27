@@ -186,7 +186,7 @@ Status: ready-for-agent
 - [x] **Step 5: Vínculo depois da cópia** — aplicar `hangar_prefs` mantém o `api_key_id` que veio (hoje `apply_checked` o tira quando a
   chave muda) e chama `reconcile_runtime_changes` no fim, como `POST /api/config`. Hoje não chama, e a próxima troca de chave
   pode gravar a antiga por cima; vale também para a cópia manual. Teste com esse caso.
-- [x] **Step 6: `hangar_settings`** — `session-defaults.json`, `session-options.json` e `session-auto-hide.json`, uma entrada por chave.
+- [x] **Step 6: `hangar_settings`** — `session-defaults.json`, `session-options.json` e `session-auto-hide.json`: uma entrada por escopo nos padrões e uma por arquivo nos outros dois.
   A gravação dos dois primeiros desce de `crates/hangar-server/src/session_defaults.rs` para
   `crates/hangar-runtime/src/session_defaults/store.rs`; o terceiro já tem `session_visibility/config.rs`. O servidor passa esses
   donos ao `hangar-harness-setup` pelos `services` do `Apply`, sem dependência nova entre os crates. O valor é lido pelo tipo local

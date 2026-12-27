@@ -116,19 +116,21 @@ export function miniStops(card: DifferenceCard, progress: MainMachineProgress, i
 const explain = ({ difference }: DifferenceCard): string => (difference.kind === 'new' ? mainMachineManualText(difference.item) : difference.detail);
 
 function Failures({ card }: { card: DifferenceCard }) {
-  return <>{card.failures.map((one) => <View key={one.server}>
+  return <>{card.lost ? <Notice error text={m.main_machine_send_lost({ name: card.difference.name })} /> : null}{card.failures.map((one) => <View key={one.server}>
     <Notice error text={card.leave ? `${one.name}: ${one.reason}` : m.main_machine_not_received({ machine: one.name, reason: one.reason })} />
     {one.detail ? <Notice text={one.detail} /> : null}
   </View>)}</>;
 }
 
+const deleting = (card: DifferenceCard): boolean => card.option?.keep === 'delete';
+
 /** O item, com o que está acontecendo com ele. */
 function ItemLine({ card, state }: { card: DifferenceCard; state: CardState }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const { difference, option } = card;
+  const { difference } = card;
   const done = state === 'done';
-  const text = state === 'sending' ? m.main_machine_sending() : done ? option?.keep === 'delete' ? m.main_machine_deleted_all() : m.main_machine_sent_all()
+  const text = state === 'sending' ? deleting(card) ? m.main_machine_deleting() : m.main_machine_sending() : done ? deleting(card) ? m.main_machine_deleted_all() : m.main_machine_sent_all()
     : difference.kind === 'new' ? difference.detail : joinList(difference.machines.map((one) => one.name));
   return <>
     <View style={[styles.itemIcon, { backgroundColor: c.accentDim }]}><Icon name={itemIcon(difference.item)} size={20} color={c.accentText} /></View>
@@ -169,7 +171,7 @@ function Choices({ card, state }: { card: DifferenceCard; state: CardState }) {
   const again = state === 'failed' && (card.leave || !erasing) ? m.main_machine_retry() : null;
   const leave = <GhostButton label={(card.leave && again) || m.main_machine_leave()} disabled={state !== 'idle' && state !== 'failed'} onPress={() => { haptic.selection(); void ignoreDifferences([difference]); }} />;
   if (state === 'sending' || state === 'done') return <View style={styles.actions}>{leave}
-    <MainButton compact label={state === 'done' ? m.main_machine_synced() : m.main_machine_sending()} look={state === 'done' ? 'done' : 'busy'} />
+    <MainButton compact label={state === 'done' ? deleting(card) ? m.main_machine_deleted() : m.main_machine_synced() : deleting(card) ? m.main_machine_deleting() : m.main_machine_sending()} look={state === 'done' ? 'done' : 'busy'} />
   </View>;
   if (single) return <View style={styles.stack}>
     <View style={styles.actions}>{leave}
@@ -192,12 +194,14 @@ function DifferencePanel({ card, progress, icons, clock }: { card: DifferenceCar
   const { theme } = useUnistyles();
   const [width, setWidth] = useState(0);
   const stops = miniStops(card, progress, icons);
-  const state = useShown(card.state, stops.length - 1);
+  // Apagar não leva nada a lugar nenhum: o palco fica parado.
+  const still = deleting(card);
+  const state = useShown(card.state, still ? 0 : stops.length - 1);
   return <View style={[styles.panel, { backgroundColor: c.inset, borderColor: c.border }]}>
     <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{card.difference.title}</Text>
     <Text style={[styles.note, { color: c.muted }]}>{explain(card)}</Text>
     <View style={styles.mini} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
-      {width ? <MiniStage stops={stops} icon={itemIcon(card.difference.item)} state={state === 'sending' || state === 'done' ? state : 'idle'} width={width} clock={clock} /> : null}
+      {width ? <MiniStage stops={stops} icon={itemIcon(card.difference.item)} state={!still && (state === 'sending' || state === 'done') ? state : 'idle'} width={width} clock={clock} /> : null}
     </View>
     <View style={[styles.item, { backgroundColor: superficie(theme, 0.6), borderColor: c.border }]}><ItemLine card={card} state={state} /></View>
     {state === 'failed' ? <Failures card={card} /> : null}

@@ -168,14 +168,23 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
         .map(|(entry, _)| item(entry))
         .collect();
     for entry in entries {
-        let (Ok(here), Ok(there)) = (known(side(local, entry)), known(side(main.sides, entry))) else { continue };
-        let release = main.released.get(entry).filter(|release| {
-            release.number > state.applied.get(entry).copied().unwrap_or(0) && release.hash.as_deref() == there
-        });
-        if let Some(release) = release {
+        let Ok(here) = known(side(local, entry)) else { continue };
+        let release = main.released.get(entry).filter(|release| release.number > state.applied.get(entry).copied().unwrap_or(0));
+        let retained = side(main.sides, entry) == Some(&Side::Retained);
+        let there = match known(side(main.sides, entry)) {
+            Ok(there) => there,
+            // Apagada em todas, sobrou na principal só o que é dela: a ordem vale para as outras.
+            Err(()) if retained && release.is_some_and(|release| release.hash.is_none()) => None,
+            Err(()) => continue,
+        };
+        if let Some(release) = release.filter(|release| release.hash.as_deref() == there) {
             let kept = state.ignored.get(entry).is_some_and(|pair| pair.0.as_deref() == here);
             if here == there || kept {
                 plan.seen.push((entry.to_owned(), release.number));
+                // Fora da ordem de apagar, o retido não se compara.
+                if retained && here.is_some() {
+                    continue;
+                }
             } else {
                 let action = if there.is_some() { ReleaseAction::Take } else { ReleaseAction::Delete };
                 plan.releases.push((entry.to_owned(), action, release.number));
@@ -651,6 +660,24 @@ mod tests {
         let mut late = Machine::with(&[(SKILL, "dela")]);
         assert_eq!(kinds(&late.round(&mut main)), [(SKILL, Kind::OnlyHere)]);
         assert_eq!(late.get(SKILL), Some("dela"));
+    }
+
+    #[test]
+    fn erasing_everywhere_reaches_the_others_when_the_main_one_keeps_a_local_part() {
+        const SERVICE: &str = "hangar_prefs/service:transcription";
+        let mut main = Machine::main("a", &[(SERVICE, "1")]);
+        let (mut b, mut c) = (Machine::default(), Machine::default());
+        b.round(&mut main);
+        c.round(&mut main);
+        main.sides.insert(SERVICE.into(), Side::Retained);
+        assert!(b.round(&mut main).releases.is_empty(), "sem a ordem, as outras continuam como estão");
+        main.state.release(SERVICE, None);
+        assert_eq!(b.round(&mut main).releases[0].1, ReleaseAction::Delete);
+        assert_eq!(b.get(SERVICE), None);
+        c.state.ignored.insert(SERVICE.into(), (Some("1".into()), None));
+        let plan = c.round(&mut main);
+        assert!(plan.releases.is_empty() && plan.send.is_empty() && plan.differences.is_empty());
+        assert_eq!(c.get(SERVICE), Some("1"), "deixada como estava");
     }
 
     #[test]

@@ -41,7 +41,7 @@ pub(super) fn troubled() -> Reads {
 /// Uma skill só no PC, com "Apagar em todas" embaixo dos dois botões; `sync`: em que pé está o envio dela.
 pub(super) fn one(sync: Option<&str>) -> (Vec<ServerEntry>, Reads) {
     let row = json!([{"entry": "claude_skills/skills/hooked-ux", "kind": "only_here", "can_delete": true}]);
-    let syncs = sync.map_or(json!([]), |state| json!([{"entry": "claude_skills/skills/hooked-ux", "state": state, "code": "config_sync_io"}]));
+    let syncs = sync.map_or(json!([]), |state| json!([{"id": "1", "entry": "claude_skills/skills/hooked-ux", "state": state, "code": "config_sync_io"}]));
     (servers(), reads(true, json!({"differences": if sync == Some("done") { json!([]) } else { row }, "syncs": syncs}), json!({})))
 }
 

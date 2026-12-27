@@ -156,11 +156,11 @@ async fn session_settings_arrive_one_by_one() {
     let chosen = json!({"model": "", "effort": "high", "permission": ""});
     hangar_runtime::session_defaults::transfer::edit(homes[0].path(), |entries| {
         entries.insert(scope.strip_prefix("hangar_settings/").unwrap().to_owned(), chosen);
-        entries.insert("options:code_mode".into(), json!(true));
+        entries.insert("options".into(), json!({"conversation_beta": false, "code_mode": true}));
         true
     })
     .unwrap();
-    let outcomes = take(&here, &main, &[scope, "hangar_settings/options:code_mode"]).await;
+    let outcomes = take(&here, &main, &[scope, "hangar_settings/options"]).await;
     assert!(outcomes.len() == 2 && applied(&outcomes), "{outcomes:?}");
     let saved = crate::session_defaults::saved(homes[1].path(), "codex", "", "").unwrap().unwrap();
     assert_eq!(saved.effort, "high");

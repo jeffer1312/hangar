@@ -1698,9 +1698,10 @@ tentado de novo até você tocar.
 trocado e em que pasta ficou a outra versão. Copie de lá o que quiser de volta e toque em **Entendi**.
 
 **Apagar.** Apagar em uma máquina não apaga nas outras. Se você apagar uma regra, uma chave ou um ajuste, o aviso oferece
-**Trazer de volta** (se sumiu da principal, **Manter**) ou **Apagar em todas**. Uma skill, um plugin, um agente, um comando ou um
-hook que está em umas e falta em outras também tem **Apagar em todas**, embaixo de **Sincronizar** e **Deixar assim**. O Hangar
-pede confirmação, e cada máquina guarda uma cópia do que tirou. **Marcar todas** nunca apaga.
+**Trazer de volta** (se sumiu da principal, **Manter**) ou **Apagar em todas**. Uma skill, um plugin, um agente, um comando, um
+hook ou uma variável de ambiente que está em umas e falta em outras também tem **Apagar em todas**, embaixo de **Sincronizar** e
+**Deixar assim**. O Hangar pede confirmação, e cada máquina guarda uma cópia do que tirou. O plugin é desinstalado: os dados dele
+ficam, mas para voltar a usar é preciso instalar de novo. **Marcar todas** nunca apaga.
 
 **Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
 desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.

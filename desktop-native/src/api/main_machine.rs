@@ -62,7 +62,7 @@ struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, ki
     /// Igual em duas máquinas: o mesmo conteúdo. `None`: não existe nela, ou o servidor não disse.
     #[serde(default)] version: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct SyncRow { entry: String, state: SyncState, #[serde(default)] code: Option<String>, #[serde(default)] detail: Option<String> }
+struct SyncRow { #[serde(default)] id: String, entry: String, state: SyncState, #[serde(default)] code: Option<String>, #[serde(default)] detail: Option<String> }
 
 /// O corpo de `GET /api/main-machine`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -158,7 +158,13 @@ fn tap_text(code: &str) -> String {
     })
 }
 
-fn lost(error: &Failure) -> bool { error.status.is_none() && matches!(error.detail.as_str(), "network_error" | "delivery_uncertain") }
+/// O 502 a 504 sem código que o app conheça é de quem está no caminho: a máquina não respondeu.
+fn lost(error: &Failure) -> bool {
+    match error.status {
+        None => matches!(error.detail.as_str(), "network_error" | "delivery_uncertain"),
+        Some(status) => (502..=504).contains(&status) && error.code.as_deref().and_then(code_key).is_none(),
+    }
+}
 
 fn reason_of(error: &Failure) -> String { reason_with(error, code_text) }
 
@@ -429,7 +435,12 @@ async fn deliver(servers: &[ServerEntry], mut reads: Reads, choice: Choice) -> O
 fn choice_body(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choice>, main: &str, apart: &[String]) -> Result<Value, Vec<MachineFailure>> {
     let machines = machines_of(servers, reads);
     let target = machines.iter().copied().find(|machine| machine.entry.id == main).ok_or_else(Vec::new)?;
-    if target.view.is_none_or(|view| view.machine.is_empty()) { return Err(vec![MachineFailure::new(target.entry, gate_machine(target).text)]); }
+    if target.view.is_none_or(|view| view.machine.is_empty()) {
+        let gate = gate_machine(target);
+        // "Recebe quando ligar" vale para as outras: sem a principal, nada é gravado.
+        let reason = if gate.status == Status::Offline { text("main_machine_tap_main_offline") } else { gate.text };
+        return Err(vec![MachineFailure::new(target.entry, reason)]);
+    }
     let known = machines.iter().filter_map(|machine| Some(machine.view?.choice.as_ref()?.stamp)).chain(remembered.map(|choice| choice.stamp)).max().unwrap_or(0).max(0);
     let ids: Vec<&str> = machines.iter().filter(|machine| !machine.id.is_empty() && machine.id != target.id && apart.contains(&machine.entry.id))
         .map(|machine| machine.id).collect();
@@ -608,11 +619,8 @@ fn pref_key(key: &str) -> Option<&'static str> {
 
 fn setting_key(key: &str) -> Option<&'static str> {
     Some(match key {
-        "options:conversation_beta" => "native_settings_conversation_beta",
-        "options:code_mode" => "native_settings_code_mode",
-        "auto_hide:enabled" => "main_machine_name_auto_hide",
-        "auto_hide:after_minutes" => "main_machine_name_auto_hide_after",
-        "auto_hide:sleep" => "native_settings_sleep_title",
+        "options" => "main_machine_name_session_options",
+        "auto_hide" => "main_machine_name_auto_hide",
         _ => return None,
     })
 }
@@ -737,16 +745,29 @@ fn new_key(item: &str) -> &'static str {
     }
 }
 
-/// `None`: ninguém mandou. Serve também depois que a diferença já saiu da lista.
-pub(crate) fn sync_of(servers: &[ServerEntry], reads: &Reads, entry: &str) -> Option<Sync> { sync_in(&machines_of(servers, reads), entry) }
+/// `None`: ninguém mandou. Serve também depois que a diferença já saiu da lista. `old`: as falhas de envios anteriores (`failed_syncs`).
+pub(crate) fn sync_of(servers: &[ServerEntry], reads: &Reads, entry: &str, old: &[String]) -> Option<Sync> { sync_in(&machines_of(servers, reads), entry, old) }
 
-fn sync_in(machines: &[Machine], entry: &str) -> Option<Sync> {
+/// Os envios desta entrada que já falharam, pelo id.
+pub(crate) fn failed_syncs(reads: &Reads, entry: &str) -> Vec<String> {
+    reads.values().filter_map(Read::view).flat_map(|view| failed_in(view, entry)).map(str::to_owned).collect()
+}
+
+fn failed_in<'a>(view: &'a View, entry: &'a str) -> impl Iterator<Item = &'a str> {
+    view.syncs.iter().filter(move |row| row.entry == entry && row.state == SyncState::Failed && !row.id.is_empty()).map(|row| row.id.as_str())
+}
+
+fn sync_in(machines: &[Machine], entry: &str, old: &[String]) -> Option<Sync> {
+    let leads = |view: &View| view.choice.as_ref().is_some_and(|choice| choice.main == view.machine);
+    // A ordem que a principal recusou volta como falha também de quem a mandou.
+    let refused: Vec<&str> = machines.iter().filter_map(|machine| machine.view).filter(|view| leads(view)).flat_map(|view| failed_in(view, entry)).collect();
     let mut sync: Option<Sync> = None;
     for machine in machines {
         let Some(view) = machine.view else { continue };
         // Terminado numa máquina que ainda a vê diferente: é um envio antigo.
         let differs = || view.differences.iter().any(|row| row.entry == entry);
         for row in view.syncs.iter().filter(|row| row.entry == entry && (row.state != SyncState::Done || !differs())) {
+            if row.state == SyncState::Failed && (old.contains(&row.id) || (!leads(view) && refused.contains(&row.id.as_str()))) { continue; }
             let sync = sync.get_or_insert_with(|| Sync { state: SyncState::Done, failures: Vec::new() });
             if row.state == SyncState::Failed {
                 let code = row.code.as_deref().unwrap_or_default();
@@ -837,7 +858,7 @@ pub(crate) fn differences(servers: &[ServerEntry], reads: &Reads) -> Vec<Differe
             found.push(Found { entry: machine.entry, kind: row.kind, can_delete: row.can_delete, version: row.version.as_deref() });
         }
     }
-    entries.into_iter().map(|(entry, (name, found))| merged(entry, name, &found, main, sync_in(&machines, entry))).collect()
+    entries.into_iter().map(|(entry, (name, found))| merged(entry, name, &found, main, sync_in(&machines, entry, &[]))).collect()
 }
 
 /// "Skills só vão para as outras quando você manda."
@@ -1205,6 +1226,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_main_that_is_off_asks_to_be_turned_on() {
+        let servers = ["casa", "mesa"].map(|id| ServerEntry { id: id.into(), label: id.into(), ..Default::default() });
+        let reads = Reads::from([("casa".to_owned(), Read::Offline), ("mesa".to_owned(), read_of(&blank("mesa")))]);
+        let outcome = choose_main(&servers, reads, None, "casa", &[]).await;
+        assert_eq!(outcome.choice, None);
+        assert_eq!(outcome.failed, [MachineFailure::new(&servers[0], text("main_machine_tap_main_offline"))]);
+    }
+
+    #[tokio::test]
     async fn who_arrives_later_gets_the_choice_and_an_existing_link_is_not_rewritten() {
         let casa = Fake::start("casa", view("casa"), vec![]).await;
         let mesa = Fake::start("mesa", view("mesa"), vec![("GET /api/peers", "200 OK", json!([{"id": "casa", "base_url": "https://other-path.test", "token": "***"}]))]).await;
@@ -1237,7 +1267,9 @@ mod tests {
 
     #[tokio::test]
     async fn each_failure_is_the_state_of_the_machine() {
-        for (status, reply, expected) in [("404 Not Found", json!({"detail": "Not Found"}), Read::Outdated), ("403 Forbidden", json!({"detail": "x"}), Read::Refused)] {
+        for (status, reply, expected) in [("404 Not Found", json!({"detail": "Not Found"}), Read::Outdated), ("403 Forbidden", json!({"detail": "x"}), Read::Refused),
+            ("502 Bad Gateway", json!({"detail": "x"}), Read::Offline), ("504 Gateway Timeout", json!({}), Read::Offline),
+            ("503 Service Unavailable", refusal("main_machine_unavailable"), Read::Failed(text("main_machine_err_unavailable")))] {
             let casa = Fake::start("casa", Value::Null, vec![("GET /api/main-machine", status, reply)]).await;
             assert_eq!(read_one(&casa.entry).await, expected);
         }

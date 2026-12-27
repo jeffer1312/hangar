@@ -16,6 +16,7 @@ const RULE: &str = "claude_instructions/rules/a.md";
 const SKILL: &str = "claude_skills/skills/x";
 #[cfg(unix)]
 const HOOK: &str = "claude_hooks/hooks:Stop";
+const AUTO_HIDE: &str = "hangar_settings/auto_hide";
 const SYNC: &str = "/api/main-machine/differences/sync";
 const BACKUPS: &str = ".hangar/config-sync/backups";
 /// Bem menos que a volta do ciclo (60 s): o que chega antes dela chegou pelo aviso.
@@ -87,6 +88,15 @@ impl Machine {
 
     fn prefer(&self, values: Value) {
         std::fs::write(self.path(".claude/runtime-config.json"), values.to_string()).unwrap();
+    }
+
+    fn auto_hide(&self, value: Value) {
+        std::fs::write(self.path(".hangar/session-auto-hide.json"), value.to_string()).unwrap();
+    }
+
+    fn hiding(&self) -> Option<Value> {
+        let raw = std::fs::read(self.path(".hangar/session-auto-hide.json")).ok()?;
+        Some(serde_json::from_slice(&raw).unwrap())
     }
 
     fn preferences(&self) -> Value {
@@ -544,9 +554,12 @@ async fn an_older_version_does_not_send_what_it_would_cut() {
     a.choose("a", &[]).await;
     b.round().await;
     store::save(b.home.path(), &PlacementConfig { ui_mode: UiMode::Ask, ..Default::default() }).unwrap();
+    b.auto_hide(json!({"enabled": true, "after_minutes": 60}));
     b.edit("isto vai");
     b.round().await;
-    assert_eq!(b.view().await["failures"], json!([{"entry": "hangar_prefs/placement", "code": "main_machine_older_version"}]));
+    let refused = |entry: &str| json!({"entry": entry, "code": "main_machine_older_version"});
+    assert_eq!(b.view().await["failures"], json!([refused("hangar_prefs/placement"), refused(AUTO_HIDE)]));
+    assert_eq!(a.hiding(), None);
     assert!(!store::path(a.home.path()).exists());
     assert_eq!(a.text().as_deref(), Some("isto vai"));
 }
@@ -771,6 +784,67 @@ async fn deleting_what_the_main_machine_does_not_have_erases_it_on_the_others() 
         machine.round().await;
         assert_eq!((machine.skill(), difference(&machine.view().await, SKILL)), (None, None));
     }
+}
+
+#[tokio::test]
+async fn a_settings_file_that_disappeared_comes_back_or_goes_as_a_whole() {
+    let (a, b) = pair().await;
+    let chosen = json!({"enabled": true, "after_minutes": 60, "sleep": {"enabled": true, "after_minutes": 120}});
+    a.auto_hide(chosen.clone());
+    b.round().await;
+    assert_eq!(b.hiding(), Some(chosen.clone()));
+    for (keep, left) in [("main", Some(chosen.clone())), ("delete", None)] {
+        std::fs::remove_file(b.path(".hangar/session-auto-hide.json")).unwrap();
+        b.round().await;
+        assert_eq!(kinds(&b.view().await), [(AUTO_HIDE, "gone_here")]);
+        assert_eq!(b.tap(AUTO_HIDE, keep).await["state"], "done");
+        b.round().await;
+        assert_eq!((a.hiding(), b.hiding()), (left.clone(), left), "{keep}");
+        assert!(kinds(&b.view().await).is_empty(), "{keep}");
+    }
+}
+
+#[tokio::test]
+async fn deleting_from_all_works_when_the_main_machine_keeps_its_local_part() {
+    let (a, b, c) = three().await;
+    let entry = "hangar_prefs/service:transcription";
+    let local = json!({"id": "w", "kind": "whisper_cpp", "executable_path": "/w", "model_path": "/m"});
+    let cloud = json!({"id": "g", "kind": "openai", "name": "", "base_url": "https://api.groq.com/openai/v1", "api_key": "gsk_fila", "model": ""});
+    a.prefer(json!({"transcription_providers": [local, cloud]}));
+    b.round().await;
+    c.round().await;
+    let queue = |machine: &Machine| -> Vec<Value> {
+        let rows = machine.preferences()["transcription_providers"].clone();
+        rows.as_array().into_iter().flatten().map(|row| row["id"].clone()).collect()
+    };
+    assert_eq!((queue(&b), queue(&c)), (vec![json!("g")], vec![json!("g")]));
+    b.prefer(json!({}));
+    b.round().await;
+    assert_eq!(difference(&b.view().await, entry).unwrap()["kind"], "gone_here");
+    assert_eq!(b.tap(entry, "delete").await["state"], "done");
+    c.round().await;
+    assert_eq!((queue(&a), queue(&b), queue(&c)), (vec![json!("w")], vec![], vec![]));
+}
+
+#[tokio::test]
+async fn an_order_that_ends_after_the_main_machine_changed_records_nothing() {
+    use hangar_main_machine::{load_state, update_state};
+    let (a, b) = pair().await;
+    b.teach("da b");
+    b.round().await;
+    let home = b.home.path().to_owned();
+    let (address, _between) = through(a.address, move |path| {
+        if path == "/api/main-machine/heavy" {
+            update_state(&home, |state| state.main_store = "outra".into()).unwrap();
+        }
+        true
+    })
+    .await;
+    b.knows(&[("a", address)]);
+    assert_eq!(b.tap(SKILL, "here").await["state"], "done");
+    assert_eq!(a.skill().as_deref(), Some("da b"));
+    let state = load_state(b.home.path()).unwrap();
+    assert!(!state.base.contains_key(SKILL) && !state.applied.contains_key(SKILL), "{state:?}");
 }
 
 #[tokio::test]

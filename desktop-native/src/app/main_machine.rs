@@ -53,7 +53,9 @@ impl MainMachine {
     /// Refaz o que as telas mostram; `true` quando algo mudou.
     fn derive(&mut self, servers: &[ServerEntry]) -> bool {
         self.remembered = rules::choice_to_remember(servers, &self.reads, self.remembered.as_ref());
-        let progress = Some(rules::progress(servers, &self.reads, self.remembered.as_ref(), &self.failed)).filter(|progress| progress.choice.is_some());
+        // Com uma máquina só não há quem receba: a escolha guardada continua, mas nada dela aparece.
+        let several = servers.iter().filter(|entry| rules::listed(entry)).count() > 1;
+        let progress = Some(rules::progress(servers, &self.reads, self.remembered.as_ref(), &self.failed)).filter(|progress| several && progress.choice.is_some());
         let (differences, conflicts, failures) = if progress.is_some() {
             (rules::differences(servers, &self.reads), rules::conflicts(servers, &self.reads), rules::failures(servers, &self.reads))
         } else { Default::default() };
@@ -433,6 +435,8 @@ impl Chooser {
 
     /// Uma leitura nova. `true`: não há mais o que perguntar.
     fn receive(&mut self, gate: &Gate, icons: Vec<IconName>, progress: Option<Progress>, cx: &mut Context<Self>) -> bool {
+        // Gravada (antes disso nenhuma leitura chega aqui) e já sem o que mostrar: a lista caiu para uma máquina.
+        if self.phase == Phase::Linking && progress.is_none() { return true; }
         if matches!(self.phase, Phase::Linking | Phase::Done) {
             // Durante o envio cada leitura redesenha: sem movimento, é ela que faz a tela andar.
             if self.phase == Phase::Linking || self.progress != progress { self.progress = progress; cx.notify(); }
@@ -526,7 +530,7 @@ impl Chooser {
         (self.error, self.progress, self.pressed_at) = (None, None, now);
         self.go_to(Phase::Linking, now + 0.15);
         self.lively = now + 120.;
-        // Com a gravação presa ou sem movimento nada redesenharia a tela na hora de liberar o "Continuar".
+        // Sem movimento nada redesenharia a tela na hora de liberar o "Continuar".
         self.release = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs_f32(stage::RELEASE)).await;
             let _ = this.update(cx, |_, cx| cx.notify());
@@ -565,7 +569,7 @@ impl Chooser {
         match phase {
             Phase::Choose => pair("main_machine_choose_title", "main_machine_choose_body"),
             Phase::Receive => pair("main_machine_receive_title", "main_machine_receive_body"),
-            Phase::Linking => pair("main_machine_linking_title", if self.flow.late(clock) { "main_machine_slow_body" } else { "main_machine_linking_body" }),
+            Phase::Linking => pair("main_machine_linking_title", if self.progress.is_some() && self.flow.late(clock) { "main_machine_slow_body" } else { "main_machine_linking_body" }),
             Phase::Done if !self.troubled().is_empty() => pair("main_machine_partial_title", "main_machine_partial_body"),
             Phase::Done => (tr_shared("main_machine_done_title", &[]), self.progress.as_ref().map(rules::done_text).unwrap_or_default()),
         }
@@ -713,7 +717,8 @@ impl Chooser {
                 let name = self.machines.iter().find(|machine| self.is_main(&machine.server)).map(|machine| machine.name.as_str()).unwrap_or_default();
                 Foot::Link(rules::link_text(name, self.receivers()))
             }
-            Phase::Linking if !self.flow.released(clock) => Foot::Syncing,
+            // Antes de a principal gravar, seguir fecharia a pergunta sem escolha; a gravação tem prazo e acaba em `save_failed`.
+            Phase::Linking if self.progress.is_none() || !self.flow.released(clock) => Foot::Syncing,
             Phase::Linking | Phase::Done => Foot::Continue,
         }
     }
@@ -998,6 +1003,32 @@ mod tests {
         assert!(!hear(&view, &preview::servers(), &preview::sent(["done", "sending", "waiting"]), cx));
         assert_eq!(phase(&view, cx), Phase::Linking);
         assert!(!shown("main-machine-save-error", cx));
+    }
+
+    #[::gpui::test]
+    fn a_slow_link_offers_to_go_on_only_after_the_choice_was_saved(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let servers = preview::servers();
+        let view = open("selected", cx);
+        click("main-machine-go", cx);
+        view.update(cx, |chooser, cx| { chooser.frozen = Some(stage::RELEASE * 2.); cx.notify(); });
+        draw(cx);
+        let body = |cx: &mut VisualTestContext| view.read_with(cx, |chooser, cx| chooser.texts(Phase::Linking, chooser.clock(cx)).1);
+        assert_eq!((foot(&view, cx), body(cx)), (Foot::Syncing, tr_shared("main_machine_linking_body", &[])));
+        assert!(!hear(&view, &servers, &preview::sent(["done", "sending", "waiting"]), cx));
+        assert_eq!((foot(&view, cx), body(cx)), (Foot::Continue, tr_shared("main_machine_slow_body", &[])));
+        assert!(hear(&view, &servers[..1], &Reads::new(), cx), "sobrou uma máquina só: não há o que acompanhar");
+    }
+
+    #[test]
+    fn one_machine_alone_shows_nothing_of_the_choice() {
+        let servers = preview::servers();
+        let mut state = MainMachine { reads: preview::sent(["done"; 3]), ..Default::default() };
+        state.derive(&servers);
+        assert!(state.progress.is_some());
+        state.reads.clear();
+        assert!(state.derive(&servers[..1]));
+        assert!(state.progress.is_none() && state.remembered.is_some());
     }
 
     #[::gpui::test]

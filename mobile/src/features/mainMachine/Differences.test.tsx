@@ -24,7 +24,7 @@ import { fakeNetwork, fakeServer, type FakeMachine } from './fakeMachines.native
 import { MachineDifferences, MachineSync, useMainMachineOverview } from './Differences';
 import { moving } from './motion.nativeSetup';
 import { useClock } from './Stage';
-import { _resetMainMachineForTests, useMainMachineFollow } from './store';
+import { _resetMainMachineForTests, pageReadMs, useMainMachineFollow } from './store';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -40,9 +40,10 @@ const click = async (label: string) => {
   await act(async () => { target!.click(); await vi.advanceTimersByTimeAsync(0); });
 };
 
-function Page() {
+/** `paced`: no ritmo da página de verdade. */
+function Page({ paced = false }: { paced?: boolean }) {
   const { progress, cards } = useMainMachineOverview();
-  useMainMachineFollow(true, 1_000);
+  useMainMachineFollow(true, paced ? pageReadMs(progress, cards) : 1_000);
   return <MachineDifferences progress={progress} cards={cards} clock={useClock(false)} />;
 }
 function Detail({ id }: { id: string }) {
@@ -86,6 +87,71 @@ it('uma skill nova: um toque manda, e o cartão diz que ficou igual', async () =
   await tick(1_000);
   expect(button(m.main_machine_synced())).toBeDefined();
   expect(container.textContent).toContain(m.main_machine_sent_all());
+});
+
+it('a máquina que cai no meio do envio continua em "Enviando…" até responder', async () => {
+  const entry = 'claude_skills/skills/hooked-ux';
+  const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
+  const machines: Record<string, FakeMachine> = { casa: { choice }, mesa };
+  fakeNetwork(machines, () => { mesa.syncs = [{ id: 'sync-1', entry, keep: 'here', state: 'sending' }]; });
+  await render(<Page />);
+  await click(m.main_machine_sync());
+  delete machines.mesa;
+  await tick(1_000);
+  expect(button(m.main_machine_sending())).toBeDefined();
+  expect(button(m.main_machine_synced())).toBeUndefined();
+  machines.mesa = { choice };
+  await tick(1_000);
+  expect(button(m.main_machine_synced())).toBeDefined();
+});
+
+it('sem resposta por 60 s, a leitura volta ao ritmo normal e o cartão segue em "Enviando…"', async () => {
+  const machines: Record<string, FakeMachine> = { casa: { choice }, mesa: { choice, differences: [skill('hooked-ux')] } };
+  const calls = fakeNetwork(machines);
+  const reads = () => calls.filter((call) => call.machine === 'casa' && call.request === 'GET /api/main-machine').length;
+  await render(<Page paced />);
+  await click(m.main_machine_sync());
+  delete machines.mesa;
+  await tick(1_000);
+  const before = reads();
+  await tick(10_000);
+  expect(reads() - before).toBeGreaterThan(5);
+  await tick(52_000);
+  const after = reads();
+  await tick(10_000);
+  expect(reads() - after).toBeLessThan(5);
+  expect(button(m.main_machine_sending())).toBeDefined();
+});
+
+it('o envio que a máquina esqueceu avisa e devolve os botões', async () => {
+  fakeNetwork({ casa: { choice }, mesa: { choice, differences: [skill('hooked-ux')] } });
+  await render(<Page />);
+  await click(m.main_machine_sync());
+  expect(button(m.main_machine_sending())).toBeDefined();
+  await act(async () => { await vi.advanceTimersByTimeAsync(92_000); });
+  expect(container.textContent).toContain(m.main_machine_send_lost({ name: 'hooked-ux' }));
+  expect(button(m.main_machine_retry())).toBeDefined();
+});
+
+it('a falha some quando a máquina responde já sem a diferença', async () => {
+  const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
+  fakeNetwork({ casa: { choice }, mesa }, () => { throw new TypeError('offline'); });
+  await render(<Page />);
+  await click(m.main_machine_sync());
+  expect(button(m.main_machine_retry())).toBeDefined();
+  mesa.differences = [];
+  await tick(1_000);
+  expect(container.textContent).toBe('');
+});
+
+it('máquina ligada sem a escolha a recebe já, e a que recusa só é tentada de novo depois de um intervalo', async () => {
+  const calls = fakeNetwork({ casa: { choice }, mesa: { choice: null, refuse: 'main_machine_unavailable' } });
+  const saves = () => calls.filter((call) => call.machine === 'mesa' && call.request === 'PUT /api/main-machine');
+  await render(<Page />);
+  await tick(10_000);
+  expect(saves().map((call) => call.body)).toEqual([{ main: 'casa', apart: [], version: { stamp: 10, origin: 'casa' } }]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+  expect(saves()).toHaveLength(2);
 });
 
 it('com movimento, "Enviando…" fica até o ícone chegar, por mais rápido que o servidor termine', async () => {
@@ -148,7 +214,8 @@ async function confirmDeletion(alert: { mock: { calls: Parameters<typeof Alert.a
 
 it('apagado numa máquina: a pessoa escolhe entre trazer de volta e apagar em todas, que pede confirmação', async () => {
   const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
-  const calls = fakeNetwork({ casa: { choice }, mesa: { choice, differences: [{ ...skill('velha', 'gone_here'), version: null }] } });
+  const mesa: FakeMachine = { choice, differences: [{ ...skill('velha', 'gone_here'), version: null }] };
+  const calls = fakeNetwork({ casa: { choice }, mesa });
   await render(<Page />);
   expect(container.textContent).toContain(m.main_machine_gone_title({ machine: 'mesa' }));
   expect(button(m.main_machine_bring_back())).toBeDefined();
@@ -156,6 +223,11 @@ it('apagado numa máquina: a pessoa escolhe entre trazer de volta e apagar em to
   expect(calls.filter((call) => call.request.startsWith('POST'))).toEqual([]);
   await confirmDeletion(alert, 'velha');
   expect(calls.find((call) => call.request.startsWith('POST'))?.body).toEqual({ entries: [{ entry: 'claude_skills/skills/velha', keep: 'delete' }] });
+  expect(button(m.main_machine_deleting())).toBeDefined();
+  mesa.differences = [];
+  await tick(1_000);
+  expect(button(m.main_machine_deleted())).toBeDefined();
+  expect(container.textContent).toContain(m.main_machine_deleted_all());
 });
 
 it('só numa máquina também se apaga em todas, e a falha não vira um "Tentar de novo" que mandaria o item às outras', async () => {
