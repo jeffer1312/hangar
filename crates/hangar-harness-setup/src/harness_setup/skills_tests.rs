@@ -122,6 +122,42 @@ fn the_ppc_copy_keeps_the_pmedico_skills_out_of_the_agy_and_kimi_bridges() {
     assert!(old.join("SKILL.md").is_file(), "o destino do atalho fica");
 }
 
+/// Desligado, o plugin continua instalado no Claude: a skill dele sai das pontes e a de origem fica.
+#[test]
+fn a_plugin_that_is_off_leaves_the_bridges_even_installed() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    skill(&h.join(".claude/plugins/marketplaces/m/skills/da-loja"));
+    let bridge = h.join(".kimi-code/skills-bridge");
+    let rebuilt = |settings: Value| {
+        fs::write(h.join(".claude/settings.json"), settings.to_string()).unwrap();
+        let report = rebuild_report(&env, &repo, false);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        names(&bridge)
+    };
+    let all = ["da-loja", "glab-outro", "help", "nova", "pessoal"];
+    assert_eq!(rebuilt(json!({})), all, "sem a lista, vale o que está instalado");
+    assert_eq!(rebuilt(json!({"enabledPlugins": {"outro@m": true}})), ["da-loja", "glab-outro", "pessoal"]);
+    assert_eq!(rebuilt(json!({"enabledPlugins": {"outro@m": false}})), ["pessoal"]);
+    assert!(h.join(".claude/plugins/cache/m/outro/1.0.0/skills/glab-outro/SKILL.md").is_file());
+    // Ilegível não é desligado: as pontes ficam como estavam.
+    fs::write(h.join(".claude/settings.json"), "{quebrado").unwrap();
+    assert!(sources(&env, &repo).is_err());
+}
+
+#[test]
+fn a_plugin_only_a_project_installed_stays_until_it_is_turned_off() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    let path = h.join(".claude/plugins/cache/m/outro/1.0.0");
+    let registry = json!({"plugins": {"outro@m": [{"scope": "project", "installPath": path}]}});
+    fs::write(h.join(".claude/plugins/installed_plugins.json"), registry.to_string()).unwrap();
+    for (enabled, stays) in [(json!({}), true), (json!({"outro@m": false}), false)] {
+        fs::write(h.join(".claude/settings.json"), json!({"enabledPlugins": enabled}).to_string()).unwrap();
+        assert_eq!(sources(&env, &repo).unwrap().contains_key("glab-outro"), stays);
+    }
+}
+
 #[test]
 fn without_the_ppc_copy_the_pmedico_skills_stay_in_the_bridges() {
     let (home, env, repo) = ppc_home();

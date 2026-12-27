@@ -805,6 +805,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
   nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
   Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
+- **Plugin desligado no Claude não entra nas pontes, mesmo instalado.** Vale o `enabledPlugins` do `settings.json` principal, também
+  para as skills da pasta da loja. Sem a lista, vale o que está instalado; ilegível, nada muda.
+  [Motivo](#plugin-desligado-sai-das-pontes-27122026).
 - **Com a cópia do pmedico feita pelo PPC no cliente, a ponte do Antigravity e a do Kimi não ligam as
   skills que a cópia já traz.** A marca é `.pmedico-copia.json` em `~/.gemini/config/plugins/pmedico`
   e em `~/.kimi-code/plugins/managed/pmedico`; o filtro é pelo nome das pastas de `skills/` da cópia.
@@ -4018,6 +4021,17 @@ plugins nativos do Codex continua usando o catálogo e os comandos do próprio C
 A regressão verifica uma versão instalada menor que a do cache, dois plugins do mesmo marketplace
 (incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
 Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
+
+## Plugin desligado sai das pontes (27/12/2026)
+
+Depois de desligar 21 plugins pela tela da máquina principal, uma máquina ainda tinha 158 skills deles em `~/.codex/skills`, e outra
+513 no total, contra 40 na principal. Desligar um plugin no Claude não o desinstala: o `installed_plugins.json` e a pasta da loja
+continuam lá, e eram as duas fontes da ponte, que não olhava o `enabledPlugins`.
+
+- **O que só um projeto instalou continua**, salvo desligado no principal: quem o liga é a configuração do projeto.
+- **A pasta da loja entra se algum plugin dela está ligado.** As skills ficam na raiz dela, sem dizer de qual plugin são.
+- **Quem só cadastrou a loja, sem ligar plugin nenhum, deixa de ter as skills dela** no Pi, no Kimi, no Antigravity e no Codex. O
+  Claude também não as carrega.
 
 ## Pontes sem as skills que a cópia do PPC já traz (06/12/2026)
 

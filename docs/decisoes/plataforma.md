@@ -1955,6 +1955,9 @@ fica só lá.
 - **O que a pessoa mudou depois do lote não é tocado.** O hash que o lote deixou é conferido antes de devolver.
 - **O lote desfeito volta a ser pergunta.** Se virasse "apagado na principal", a tela diria que a pessoa apagou.
 - **Apagar alcança as contas.** O espelho só acrescenta: sem isso, o plugin apagado continuava ligado em quem usa outra conta.
+- **Apagar alcança `~/.agents/skills`.** Quando a skill do Claude e a de mesmo nome de lá são a mesma pasta, as duas saem: com só a do
+  Claude apagada, o Codex e os outros continuavam com ela. A pasta que mora lá vai para o backup no lugar do link, e o desfazer a
+  devolve como pasta do Claude. A que mora fora das duas fica onde está, e saem só os links.
 
 Limites conhecidos:
 - Uma máquina com Hangar anterior não recebe o que é de um lote até atualizar. Com uma dessas ligada, tudo vai sem lote e a tela avisa que não dá para desfazer.

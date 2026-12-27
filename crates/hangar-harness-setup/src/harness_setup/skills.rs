@@ -37,7 +37,22 @@ pub(crate) fn skills(path: &Path) -> std::io::Result<Vec<PathBuf>> {
         .filter(|p| p.join("SKILL.md").is_file())
         .collect())
 }
-fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// Os plugins ligados e desligados no Claude. `None`: ele não guarda a lista, e vale tudo o que está instalado.
+fn enabled_plugins(home: &Path) -> std::io::Result<Option<BTreeMap<String, bool>>> {
+    let path = home.join(".claude/settings.json");
+    let raw = match hangar_core::fs::read_replaced(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        raw => raw?,
+    };
+    let invalid = |detail: String| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Configuração do Claude inválida ({}): {detail}", path.display()))
+    };
+    let settings: Value = serde_json::from_slice(&raw).map_err(|error| invalid(error.to_string()))?;
+    let Some(plugins) = settings.get("enabledPlugins") else { return Ok(None) };
+    let plugins = plugins.as_object().ok_or_else(|| invalid("enabledPlugins não é um objeto".into()))?;
+    Ok(Some(plugins.iter().map(|(id, on)| (id.clone(), hangar_core::pycompat::truthy(on))).collect()))
+}
+fn installed_skills(home: &Path, enabled: Option<&BTreeMap<String, bool>>) -> std::io::Result<Vec<PathBuf>> {
     let registry = home.join(".claude/plugins/installed_plugins.json");
     let bytes = match fs::read(&registry) {
         Ok(bytes) => bytes,
@@ -78,6 +93,11 @@ fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
             let user = entry.get("scope").and_then(Value::as_str).is_none_or(|scope| scope == "user");
             paths.push((!user, path));
         }
+        // O que só um projeto instalou é ligado na configuração dele, que não se lê daqui.
+        let project = paths.iter().all(|(project, _)| *project);
+        if enabled.is_some_and(|enabled| !enabled.get(id).copied().unwrap_or(project)) {
+            continue;
+        }
         // A instalação do usuário vence a de um projeto quando as versões divergem.
         paths.sort_by_key(|(project, _)| *project);
         for (_, path) in paths {
@@ -112,12 +132,18 @@ pub fn sources(
     repo: &Path,
 ) -> std::io::Result<BTreeMap<String, PathBuf>> {
     let mut result = BTreeMap::new();
+    let enabled = enabled_plugins(&env.home)?;
     for (i, root) in roots(env, repo).iter().enumerate() {
         let mut found = Vec::new();
         match i {
-            2 => found = installed_skills(&env.home)?,
+            2 => found = installed_skills(&env.home, enabled.as_ref())?,
             3 => {
                 for market in children(root)? {
+                    let name = market.file_name().unwrap_or_default().to_string_lossy();
+                    let on = |(id, on): (&String, &bool)| *on && id.rsplit_once('@').is_some_and(|(_, of)| of == name);
+                    if enabled.as_ref().is_some_and(|enabled| !enabled.iter().any(on)) {
+                        continue;
+                    }
                     found.extend(skills(&market.join("skills"))?);
                 }
             }
