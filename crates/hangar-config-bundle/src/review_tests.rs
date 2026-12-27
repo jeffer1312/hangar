@@ -128,6 +128,27 @@ fn a_preference_file_is_checked_and_replaced_under_the_lock_of_its_routes() {
 }
 
 #[test]
+fn a_status_bar_without_the_command_of_this_machine_is_refused_and_the_local_one_stays() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let settings = home.path().join(".claude/settings.json");
+    let own = json!({"statusLine": {"type": "command", "command": "bash ~/minha.sh"}});
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, own.to_string()).unwrap();
+    let mut bundle = Bundle::default();
+    let bar = json!({"type": "command", "command": hangar_harness_hooks::status_line::PORTABLE});
+    bundle.items.insert("claude_hooks".into(), json!({"statusLine": bar}));
+    let mut apply = Apply::new(context, bundle, "barra", Default::default());
+    let entry = "claude_hooks/statusLine";
+    apply.expected = Some([(entry.to_owned(), Some("antes".to_owned()))].into());
+    apply.apply_item("claude_hooks").unwrap();
+    assert!(matches!(apply.outcomes[entry], Outcome::Refused { .. }));
+    let warnings = apply.result("claude_hooks")["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|warning| warning["code"] == "config_sync_item_failed"));
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&settings).unwrap()).unwrap(), own);
+}
+
+#[test]
 fn the_plain_print_ignores_only_the_execution_permission() {
     let files = |mode: u32, data: &[u8]| [("run.sh".to_owned(), Blob { data: data.to_vec(), mode })].into();
     let (exec, plain) = (Fingerprint::of(&files(0o755, b"x")), Fingerprint::of(&files(0o644, b"x")));

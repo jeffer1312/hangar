@@ -633,7 +633,14 @@ impl<S: Services> Apply<S> {
             self.fix_commands(item, status, "statusLine");
         }
         // Sem o comando desta máquina a barra ficaria no script Node, que não existe mais: a de cá fica.
-        let status = status.filter(|status| !status["command"].as_str().is_some_and(status_line::is_legacy));
+        let status = status.filter(|status| {
+            let gone = status["command"].as_str().is_some_and(status_line::is_legacy);
+            if gone {
+                self.settle(&format!("{item}/statusLine"), Outcome::refused("config_sync_item_failed"));
+                self.warn(item, "config_sync_item_failed", json!({"error":"statusLine"}));
+            }
+            !gone
+        });
         let mut changed = Vec::new();
         let mut replaced = Vec::new();
         files::edit_json(
