@@ -201,6 +201,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
   a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
   [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
+- **"Perto do topo" na lista da conversa só se pergunta depois do layout do quadro** (`near_top`, chamado por um `canvas` depois da
+  lista). Antes dele, linha acima da tela ainda sem medida vale 0 px e o meio da conversa passa por topo. Quando a página
+  anterior entra no grupo do topo, o lugar da leitura se conta do fim da linha (`ListState::scroll_to_grown_item`).
+  [Medição](#subir-a-conversa-pedia-o-histórico-inteiro-no-nativo-27122026).
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
@@ -885,6 +889,27 @@ chave nova com o `vite dev` aberto só aparece para o editor depois de `npm run 
 - **Diferença para o que já foi recusado:** em 23/10 os `.js` perderam o JSDoc e continuaram na lista do
   projeto, daí os 14.257 erros neles; aqui ficam como o Paraglide os escreve e saem da lista. O
   `emitTsDeclarations` roda o TypeScript; aqui é leitura de texto, e formato que ela não conhece derruba a compilação.
+
+## Subir a conversa pedia o histórico inteiro no nativo (27/12/2026)
+
+O app decidia "perto do topo" (menos de 300 px acima da tela) antes do layout. A lista do GPUI só mede o que desenha e mais 300 px,
+e linha sem medida vale 0 px: três giros da roda já pediam histórico, e cada página que chegava, ainda sem altura, contava como topo
+de novo e pedia a seguinte. Como cada pedido do computador relê tudo desde o fim (`limit` 400 maior), a conta crescia ao quadrado.
+
+Medido no Linux, numa tela virtual com servidor de demonstração e conversa de 12.000 eventos, 3 vezes cada, antes e depois:
+
+| Cena | Pedidos | Baixado | Quadros acima de 100 ms |
+|---|--:|--:|--:|
+| 10 giros da roda | 6 → 0 | 6,8 MB → 0 | iguais |
+| 15 s subindo sem parar | 30 → 4 | 124,2 MB → 3,5 MB | 6 a 9 → 0 |
+
+- **A pergunta passou para depois do layout**, com o mesmo `near_top` da prévia da aba. Roda, trackpad e Page Up chegaram ao começo de uma
+  conversa de 3.000 eventos; Home e a volta depois de uma falha do servidor ficaram como eram.
+- **A página agora chega com a pessoa no topo de verdade**, e ali o primeiro grupo de ferramentas quase sempre ganha chamadas mais
+  antigas e troca de id. A âncora antiga ia para o começo da página nova. Agora ela segue a linha que tem a chamada antiga e conta do
+  fim dela, porque o grupo aberto cresce para cima. Com o grupo aberto, a tela ficou no mesmo pixel.
+- **Sobra um deslize de 28 px** quando a página corta entre uma chamada e o resultado dela com o grupo fechado: duas linhas viram uma.
+- **Ficou de fora:** pedir só o pedaço novo (`before=`), como o celular faz.
 
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
