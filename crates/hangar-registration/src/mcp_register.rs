@@ -362,6 +362,9 @@ fn codex_account(file: &Path, block: &str, out: &mut dyn Write) -> Result<(), St
     if updated == text {
         return Ok(());
     }
+    if !keeps_the_rest(&text, &updated) {
+        return Err("a troca mudaria outras configurações do arquivo; nada foi gravado".into());
+    }
     let updated = if crlf { updated.replace('\n', "\r\n") } else { updated };
     // O config.toml guarda credencial: 0600 sempre.
     files::replace(&target, updated.as_bytes(), 0o600)?;
@@ -369,52 +372,77 @@ fn codex_account(file: &Path, block: &str, out: &mut dyn Write) -> Result<(), St
     Ok(())
 }
 
-/// Config com um único `[mcp_servers.hangar]`: o do app, se já bater, senão o bloco marcado no fim.
+/// Config com um único `[mcp_servers.hangar]` em dia: trocado no lugar quando o arquivo já o tem, senão o
+/// bloco marcado no fim.
 pub fn codex_config(text: &str, block: &str) -> String {
-    let unmarked = without_marked(text);
-    if unmarked == text && codex_has_hangar(text, block) {
+    if codex_has_hangar(text, block) {
         return text.to_owned();
     }
-    let base = without_unmarked(&unmarked);
+    if let Some(updated) = updated_in_place(text, block) {
+        return updated;
+    }
+    let base = without_hangar(text);
     let base = base.trim_end_matches('\n');
     if base.is_empty() { block.to_owned() } else { format!("{base}\n\n{block}") }
 }
 
-/// Tira cada bloco entre os marcadores (com a quebra de linha depois do fim).
-fn without_marked(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find(START) {
-        let Some(end) = rest[start + START.len()..].find(END) else { break };
-        let mut stop = start + START.len() + end + END.len();
-        if rest[stop..].starts_with('\n') {
-            stop += 1;
-        }
-        out.push_str(&rest[..start]);
-        rest = &rest[stop..];
+/// Só as chaves do bloco mudam; o resto do arquivo, a ordem e o que a pessoa pôs no próprio servidor
+/// (`enabled`, aprovações em `tools`) ficam. `None` sem o servidor ou com o arquivo fora do TOML.
+fn updated_in_place(text: &str, block: &str) -> Option<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let wanted: toml_edit::DocumentMut = block.parse().ok()?;
+    let server = doc.get_mut("mcp_servers")?.as_table_like_mut()?.get_mut("hangar")?.as_table_like_mut()?;
+    // Com chave de servidor por comando ou de outro login ao lado da URL, o Codex recusa a entrada.
+    for key in ["command", "args", "env", "env_vars", "cwd", "bearer_token", "bearer_token_env_var"] {
+        server.remove(key);
     }
-    out.push_str(rest);
-    out
+    for (key, item) in wanted.get("mcp_servers")?.get("hangar")?.as_table_like()?.iter() {
+        server.insert(key, item.clone());
+    }
+    Some(doc.to_string())
 }
 
-/// `[mcp_servers.hangar]` e `[mcp_servers.hangar.*]` sem marcador, cada um até a próxima seção: o app
-/// do Codex reescreve o arquivo sem comentários e com os cabeçalhos em subtabelas. A seção na última
-/// linha, sem quebra, também sai: ficando, o bloco novo a duplicaria e o Codex descartaria o arquivo.
-fn without_unmarked(text: &str) -> String {
+/// Para o arquivo que o Codex já não lê (o servidor duplicado, por exemplo): tira as linhas dos marcadores e
+/// as seções `[mcp_servers.hangar]` e `[mcp_servers.hangar.*]`, cada uma até a próxima. O que está entre os
+/// marcadores não é todo do Hangar: o Codex grava as tabelas novas antes do comentário do fim.
+fn without_hangar(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut removing = false;
     for line in text.split_inclusive('\n') {
-        if hangar_header(line) {
+        let head = line.trim_start();
+        if head.starts_with(START) || head.starts_with(END) {
+            removing = false;
+            continue;
+        }
+        if hangar_header(&head.replace([' ', '"', '\''], "")) {
             removing = true;
             continue;
         }
-        if removing && !line.starts_with('[') {
+        if head.starts_with('[') {
+            removing = false;
+        }
+        // O comentário depois da seção costuma ser o da seguinte.
+        if removing && !head.starts_with('#') {
             continue;
         }
-        removing = false;
         out.push_str(line);
     }
     out
+}
+
+/// Fora do `[mcp_servers.hangar]`, os dois textos dizem o mesmo. Arquivo que já não era TOML não tem o que comparar.
+fn keeps_the_rest(before: &str, after: &str) -> bool {
+    let rest = |text: &str| {
+        let mut doc: toml::Table = toml::from_str(text).ok()?;
+        if let Some(toml::Value::Table(servers)) = doc.get_mut("mcp_servers") {
+            servers.remove("hangar");
+            if servers.is_empty() {
+                doc.remove("mcp_servers");
+            }
+        }
+        Some(doc)
+    };
+    rest(before).is_none_or(|before| rest(after).is_some_and(|after| after == before))
 }
 
 fn hangar_header(line: &str) -> bool {
