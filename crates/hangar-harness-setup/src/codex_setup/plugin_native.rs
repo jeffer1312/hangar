@@ -20,7 +20,7 @@ fn native_error(message:String)->Error{Error{kind:"CodexNativoErro",message}}
 fn runtime_error(message:String)->Error{Error{kind:"RuntimeError",message}}
 const TIMEOUT:Duration=Duration::from_secs(120);
 impl Actions<'_>{
- pub(super) async fn installed(&mut self)->Result<Vec<Value>,Error>{self.native.cli().plugins(TIMEOUT).await.map_err(native_error)}
+ pub(super) async fn installed(&mut self,marketplaces:&[String])->Result<super::native_cli::Installed,Error>{self.native.cli().plugins_from(marketplaces,TIMEOUT).await.map_err(native_error)}
  pub(super) async fn detect(&mut self)->Result<Vec<Value>,Error>{import_api::detect(self.native,TIMEOUT).await.map_err(native_error)}
  pub(super) async fn import(&mut self,items:Vec<Value>)->Result<Value,Error>{import_api::import(self.native,items,TIMEOUT).await.map_err(native_error)}
  pub(super) async fn upgrade(&mut self,market:&str)->Result<Value,Error>{self.native.cli().upgrade(market,TIMEOUT).await.map_err(native_error)}

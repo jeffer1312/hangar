@@ -17,6 +17,8 @@ use std::{
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// A herança precisa também dos plugins remotos, e a primeira listagem depois do cache vencido baixa o catálogo inteiro.
+const PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(300);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const INHERIT_ATTEMPTS: usize = 3;
 
@@ -224,7 +226,7 @@ impl PluginsNative for Adapter {
         Box::pin(async move {
             let cli = self.admin_cli(account);
             let (plugins, marketplaces) = futures_util::join!(
-                cli.plugins(COMMAND_TIMEOUT),
+                cli.plugins(PLUGIN_LIST_TIMEOUT),
                 cli.marketplaces(COMMAND_TIMEOUT)
             );
             cli.close().await.map_err(|_| native_error())?;
@@ -237,7 +239,7 @@ impl PluginsNative for Adapter {
     fn plugins<'a>(&'a self, account: &'a Path) -> BoxFuture<'a, Result<Vec<Value>, NativeError>> {
         Box::pin(async move {
             let cli = self.admin_cli(account);
-            let result = cli.plugins(COMMAND_TIMEOUT).await;
+            let result = cli.plugins(PLUGIN_LIST_TIMEOUT).await;
             cli.close().await.map_err(|_| native_error())?;
             result.map_err(|_| native_error())
         })
