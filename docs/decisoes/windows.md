@@ -287,6 +287,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de diretório nem junção existente** (os error 5). A ponte de skills tira o antigo por `remove_dir`
   (o destino fica) e a falha de uma skill conta e vai ao aviso sem parar as outras. Medição em
   [Ponte de skills: troca de atalho negada](#ponte-de-skills-troca-de-atalho-negada-01122026).
+- **O pid do Codex instalado pelo npm é o do `cmd.exe`, e a linha de comando dele chega num argumento só.** Quem confere
+  o app-server procura `app-server --listen <endereço>` dentro desse argumento, e quem encerra mata a árvore. Medição em
+  [Codex do npm com terminal](#codex-do-npm-com-terminal-no-windows-26122026).
+
+## Codex do npm com terminal no Windows (26/12/2026)
+
+A conversa abria e toda mensagem voltava 503 `codex_app_pid`. Medido na DELPHI-02 (servidor 0.1.0.17159 e 0.1.0.17266): o
+`app_pid` do arquivo da sessão era o do `cmd.exe`, com `node.exe` e `codex.exe` abaixo dele. O Rust abre um `.cmd` como
+`cmd.exe /e:ON /v:OFF /d /c ""…\codex.cmd" app-server --listen ws://… "`; pelas aspas, o `CommandLineToArgvW` devolve o
+caminho e os argumentos juntos, e a comparação palavra por palavra não achava `app-server`.
+
+Só o `cmd.exe` ganha a leitura por dentro do argumento, e com a sequência inteira: a TUI usa `--remote` com o mesmo
+endereço e não pode passar por app-server. Reconhecido o pid, o `codex-close` sem servidor passaria a matar só o `cmd.exe`;
+por isso ele encerra a árvore, como o servidor já fazia.
+
+A porta interna do Codex do npm ainda pode aparecer na lista de portas da sessão: a exclusão é por esse mesmo pid. Isso saiu
+da leitura do código, não de uma medição.
 
 ## Programa em `127.0.0.1` por cima da porta pública (25/11/2026)
 
