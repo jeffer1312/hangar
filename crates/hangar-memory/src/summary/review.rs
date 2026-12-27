@@ -156,10 +156,10 @@ impl Capture {
             state.since = now;
         }
         state.events += self.events.len() - start;
-        if let Some(first) = self.first_ts {
+        if let Some(first) = self.events.iter().find_map(|event| event.ts) {
             state.first = Some(state.first.map_or(first, |old| old.min(first)));
         }
-        if let Some(latest) = self.last_ts {
+        if let Some(latest) = self.events.iter().rev().find_map(|event| event.ts) {
             state.last = Some(state.last.map_or(latest, |old| old.max(latest)));
         }
         state.counted = Some(batch);

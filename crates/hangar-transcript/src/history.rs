@@ -759,6 +759,8 @@ struct ChunkItem {
 
 #[derive(Clone)]
 struct Chunk {
+    /// Até onde a leitura foi.
+    end: u64,
     items: Vec<ChunkItem>,
     first_ts: f64,
     last_ts: f64,
@@ -964,14 +966,15 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
 pub const REWRITE_WINDOW_S: f64 = claude::WINDOW_S;
 
 /// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico.
-/// `offset` é o início de uma linha.
-pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
-    parse_range_with(req, offset, None, false, Some(&mut visit)).map(|_| ())
+/// `offset` é o início de uma linha. Para no fim da linha em que `visit` devolve `false`; o retorno é até onde leu.
+pub fn each_dated_event(req: &HistoryRequest, offset: u64, mut visit: impl FnMut(f64, ChatEvent) -> bool) -> io::Result<u64> {
+    parse_range_with(req, offset, None, false, Some(&mut visit)).map(|chunk| chunk.end)
 }
 
 fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool,
-                    mut visit: Option<&mut dyn FnMut(f64, ChatEvent)>) -> io::Result<Chunk> {
+                    mut visit: Option<&mut dyn FnMut(f64, ChatEvent) -> bool>) -> io::Result<Chunk> {
     let mut chunk = Chunk {
+        end: offset,
         items: Vec::new(),
         first_ts: 0.0,
         last_ts: 0.0,
@@ -1116,14 +1119,20 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         let needs_carry_ts = line_ts == 0.0 && prev_ts == 0.0;
         let ts = if line_ts != 0.0 { line_ts } else { prev_ts };
         prev_ts = ts;
+        let mut more = true;
         for ev in evs {
             if let Some(visit) = visit.as_mut() {
-                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(ts), ev);
+                more &= visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(ts), ev);
             } else {
                 chunk.items.push(ChunkItem { ts, needs_carry_ts, order: line_at, ev });
             }
         }
+        if !more {
+            chunk.end = next_at;
+            return Ok(chunk);
+        }
     }
+    chunk.end = next_at;
     chunk.notice_unsynced_at_start &= notices_fold.as_ref().is_some_and(claude::NoticeFold::guessed_turn);
     chunk.last_ts = prev_ts;
     if let Some(rw) = &rewrite {
