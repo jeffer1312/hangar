@@ -70,8 +70,11 @@ async fn replace_swaps_the_content_at_the_same_path_and_never_revives_a_removed_
     let block = |bytes: &'static [u8]| stream::iter([Ok::<_, io::Error>(Bytes::from_static(bytes))]);
     let path = store.publish("project", "session", "v.mp4", None, block(b"original")).await.unwrap();
     let name = path.file_name().unwrap().to_str().unwrap();
+    let sent = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(sent).unwrap();
     store.replace("project", "session", name, block(b"menor")).await.unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"menor");
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), sent, "a data é a do envio");
     fs::remove_file(&path).unwrap();
     let error = store.replace("project", "session", name, block(b"menor")).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);

@@ -84,11 +84,17 @@ pub(crate) fn failure(status: u16, code: &'static str, message: &str) -> Respons
         code,
     )
 }
+/// Arquivo acima de `cap` bytes, o teto que valeu para ele.
+pub(crate) fn too_large(cap: u64) -> Response {
+    if cap > super::store::MAX_UPLOAD_BYTES {
+        failure(413, "erro_video_grande", "vídeo maior que 4 GiB")
+    } else {
+        failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
+    }
+}
 pub(crate) fn storage_error(error: std::io::Error, upload: bool) -> Response {
     match error.kind() {
-        std::io::ErrorKind::FileTooLarge => {
-            failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
-        }
+        std::io::ErrorKind::FileTooLarge => too_large(super::store::MAX_UPLOAD_BYTES),
         std::io::ErrorKind::InvalidInput if upload => failure(
             400,
             "erro_arquivo_vazio",
@@ -310,7 +316,10 @@ pub(crate) fn upload_body(req: Request) -> (Option<u64>, impl futures_util::Stre
 pub(crate) async fn publish<S>(st: &AppState, store: &UploadStore, project: &str, folder: &str, retention: i64, filename: &str,
     length: Option<u64>, stream: S) -> Result<PathBuf, Response>
 where S: futures_util::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Unpin {
-    let path = store.publish(project, folder, filename, length, stream).await.map_err(|e| storage_error(e, true))?;
+    let path = store.publish(project, folder, filename, length, stream).await.map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => too_large(super::store::max_bytes(filename)),
+        _ => storage_error(e, true),
+    })?;
     let (store, project, now) = (store.clone(), project.to_owned(), (st.upload_naming.now)());
     if blocking(move || store.prune(&project, retention, now)).await.is_err() {
         tracing::warn!(code = "upload_prune_failed", "poda de anexos falhou após o upload");

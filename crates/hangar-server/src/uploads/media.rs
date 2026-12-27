@@ -1,5 +1,5 @@
 //! Derivados best-effort, publicados pelo mesmo cofre; transcrição usa o provedor existente.
-use super::store::{MAX_UPLOAD_BYTES, UploadStore};
+use super::store::{MAX_UPLOAD_BYTES, UploadStore, extension};
 use bytes::Bytes;
 use futures_util::stream;
 use std::{
@@ -200,7 +200,7 @@ pub async fn extract(
         return (vec![], None);
     };
     // Lido direto do cofre: a pasta temporária pode ficar na RAM, e o vídeo tem até 4 GiB.
-    let Ok((src, _)) = store.open(project, session, name) else {
+    let Ok(src) = store.resolve(project, session, name) else {
         return (vec![], None);
     };
     let src = src.to_string_lossy().into_owned();
@@ -313,6 +313,7 @@ pub async fn process(st: &crate::routes::AppState, store: &UploadStore, project:
 /// Como o [`process`], e deixa a compactação do vídeo grande rodando depois: a mensagem não espera por ela.
 pub async fn process_then_compact(st: &Arc<crate::routes::AppState>, store: &UploadStore, project: &str, session: &str, path: &Path) -> Media {
     let media = process(st, store, project, session, path).await;
+    if !compactable(path).await { return media; }
     let (st, store, project, session, path) = (st.clone(), store.clone(), project.to_owned(), session.to_owned(), path.to_owned());
     tokio::spawn(async move {
         if let Err(cause) = compact(&st.hangar_dir.join("uploads-compact"), &store, &project, &session, &path).await {
@@ -322,44 +323,51 @@ pub async fn process_then_compact(st: &Arc<crate::routes::AppState>, store: &Upl
     media
 }
 
+/// O H.264 só cabe nestes recipientes sem trocar a extensão, que faz parte do caminho já citado na conversa.
+async fn compactable(path: &Path) -> bool {
+    let ext = extension(&path.to_string_lossy());
+    ["mp4", "mov", "m4v"].contains(&ext.as_str())
+        && tokio::fs::metadata(path).await.is_ok_and(|meta| meta.len() > MAX_UPLOAD_BYTES)
+}
+
 /// Uma por vez: também garante que a pasta de trabalho tem um dono só.
-static COMPACTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static COMPACTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const COMPACT_TIMEOUT_S: u64 = 2 * 60 * 60;
 
-fn compact_args(src: &str, dest: &str) -> Vec<String> {
+/// `size`: passar do original já perdeu, e o `ffmpeg` para ali.
+fn compact_args(src: &str, dest: &str, size: u64) -> Vec<String> {
     args(&[
         // Duas threads: roda em segundo plano, numa máquina que está trabalhando.
         "-nostdin", "-y", "-threads", "2", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
         "-vf", "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
         "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-threads", "2",
-        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", dest,
+        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-fs", &size.to_string(), dest,
     ])
 }
 
-/// Vídeo acima do teto comum vira 1080p a 30 quadros, no mesmo caminho. Na dúvida (duração diferente, resultado
-/// maior), fica o original. `Err` traz a causa para o diário.
-pub async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &str, path: &Path) -> Result<(), &'static str> {
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return Ok(()) };
-    // O H.264 só cabe nestes recipientes sem trocar a extensão, que faz parte do caminho já citado.
-    if !["mp4", "mov", "m4v"].contains(&ext.as_str()) { return Ok(()) }
+/// Vídeo acima do teto comum vira 1080p a 30 quadros, no mesmo caminho. Na dúvida (duração diferente, ganho
+/// pequeno), fica o original. `Err` traz a causa para o diário.
+async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &str, path: &Path) -> Result<(), &'static str> {
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or("upload_compact_unreadable")?;
+    let _turn = COMPACTING.lock().await;
     let size = tokio::fs::metadata(path).await.map_err(|_| "upload_compact_unreadable")?.len();
-    if size <= MAX_UPLOAD_BYTES { return Ok(()) }
-    let _turn = COMPACTING.acquire().await.map_err(|_| "upload_compact_failed")?;
     // Sobra de um servidor encerrado no meio.
     match crate::accounts::storage::remove_tree(scratch) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err("upload_compact_scratch"),
         _ => {}
     }
     let _owned = crate::accounts::storage::NewDirectory::create(scratch).map_err(|_| "upload_compact_scratch")?;
-    let (src, _) = store.open(project, session, name).map_err(|_| "upload_compact_unreadable")?;
+    let src = store.resolve(project, session, name).map_err(|_| "upload_compact_unreadable")?;
     let src = src.to_string_lossy().into_owned();
-    let dest = scratch.join(format!("compact.{ext}"));
+    let before = duration_of(&src).await;
+    if before == 0.0 { return Err("upload_compact_no_duration") }
+    let dest = scratch.join(format!("compact.{}", extension(name)));
     let dest_text = dest.to_string_lossy().into_owned();
-    run("ffmpeg", &compact_args(&src, &dest_text), COMPACT_TIMEOUT_S).await.ok_or("upload_compact_failed")?;
-    let (before, after) = (duration_of(&src).await, duration_of(&dest_text).await);
-    if before == 0.0 || (before - after).abs() > 2.0 { return Err("upload_compact_truncated") }
-    if tokio::fs::metadata(&dest).await.map_err(|_| "upload_compact_failed")?.len() >= size { return Ok(()) }
+    run("ffmpeg", &compact_args(&src, &dest_text, size), COMPACT_TIMEOUT_S).await.ok_or("upload_compact_failed")?;
+    let compacted = tokio::fs::metadata(&dest).await.map_err(|_| "upload_compact_failed")?.len();
+    // O corte do `-fs` para um pouco antes do tamanho pedido.
+    if compacted >= size / 10 * 9 { return Ok(()) }
+    if (before - duration_of(&dest_text).await).abs() > 2.0 { return Err("upload_compact_truncated") }
     let stream = file_stream(&dest).await.map_err(|_| "upload_compact_failed")?;
     store.replace(project, session, name, stream).await.map_err(|_| "upload_compact_replace")
 }

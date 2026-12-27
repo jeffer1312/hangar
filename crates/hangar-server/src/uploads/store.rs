@@ -186,7 +186,7 @@ fn upload_filename(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn extension(filename: &str) -> String {
+pub(super) fn extension(filename: &str) -> String {
     let name = Path::new(filename)
         .file_name()
         .unwrap_or_default()
@@ -798,8 +798,10 @@ impl UploadStore {
     where S: Stream<Item = io::Result<Bytes>> {
         upload_filename(filename)?;
         let mut partial = self.receive(project, session, filename, None, stream).await?;
-        // Anexo podado no meio não volta.
-        drop(partial.directory.open_file(filename, false)?);
+        // Anexo podado no meio não volta. A data é a do envio: dela saem a retenção, a ordem da galeria e a janela do
+        // `Fallback`.
+        let sent = partial.directory.open_file(filename, false)?.metadata()?.modified()?;
+        partial.file.as_ref().unwrap().set_modified(sent)?;
         partial.directory.verify()?;
         if !partial.directory.owns_temporary(&partial.name, &partial.identity) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -823,9 +825,14 @@ impl UploadStore {
             // O Windows não renomeia arquivo aberto sem partilha de exclusão, e sem o handle o `Drop` não limpa.
             partial.file.take();
             let temporary = partial.directory.path.join(&partial.name);
-            fs::rename(&temporary, partial.directory.path.join(filename)).inspect_err(|_| {
-                let _ = fs::remove_file(&temporary);
+            let target = partial.directory.path.join(filename);
+            tokio::task::spawn_blocking(move || {
+                hangar_core::fs::replace(&temporary, &target).inspect_err(|_| {
+                    let _ = fs::remove_file(&temporary);
+                })
             })
+            .await
+            .map_err(io::Error::other)?
         }
     }
 
@@ -1045,7 +1052,8 @@ fn prune_directory(directory: &Arc<Directory>, cutoff: f64) -> io::Result<usize>
     let mut removed = 0;
     let area = RemovalArea::new(directory)?;
     for name in directory.entries()? {
-        if name.starts_with(TEMP_PREFIX) {
+        // O temporário de um servidor encerrado no meio do envio sai com a mesma idade dos anexos.
+        if name.starts_with(TEMP_PREFIX) && !name.ends_with(".tmp") {
             continue;
         }
         if let Ok(child) = directory.child(&name, false) {

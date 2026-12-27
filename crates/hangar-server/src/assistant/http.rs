@@ -1384,8 +1384,8 @@ async fn normalize_mentions(st: &Arc<AppState>, mentions: Vec<SessionMention>) -
 }
 
 /// `POST /api/assistant/uploads` (o arquivo cru no corpo, o nome em `X-Filename` ou `?name=`) e
-/// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o teto, o nome publicado e a
-/// poda são os do anexo de sessão; o anexo do Assistente não tem sessão, por isso a rota é outra.
+/// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o nome publicado e a
+/// poda são os do anexo de sessão, e o teto é o comum, também para vídeo; o anexo do Assistente não tem sessão, por isso a rota é outra.
 async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
     let query: std::collections::HashMap<String, String> =
         form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()).into_owned().collect();

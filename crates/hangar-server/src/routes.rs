@@ -1068,10 +1068,8 @@ fn declared_too_large(req: Request, cap: usize) -> Response {
     let file = *req.method() == Method::POST
         && (crate::uploads::http::tail(path).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"))
             || matches!(path, "/api/assistant/uploads" | "/api/assistant/uploads/"));
-    let mut response = if cap > crate::http_body_limit::MAX_BYTES {
-        crate::uploads::http::failure(413, "erro_video_grande", "vídeo maior que 4 GiB")
-    } else if file {
-        crate::uploads::http::failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
+    let mut response = if file {
+        crate::uploads::http::too_large(cap as u64)
     } else {
         hangar_core::http::too_large(req.headers())
     };
