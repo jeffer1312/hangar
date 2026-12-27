@@ -1,9 +1,9 @@
 //! A primeira tela do app: sem Hangar neste computador e sem conexão salva, pergunta por onde a pessoa quer começar.
 use super::*;
 
-/// A porta escolhida na primeira tela; `None` enquanto ela ainda pergunta.
+/// A porta escolhida na primeira tela; `None` antes de ela perguntar. `Choosing`: voltou para ela, mesmo com um login do Connect andando.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Door { Account, Address }
+pub(in crate::app) enum Door { Choosing, Account, Address }
 
 fn choice(id: &'static str, main: bool, icon: IconName, title: String, text: String, cx: &App) -> Button {
     let (seal, ink) = if main { (theme::accent(), gpui::white()) } else { (theme::raised(), theme::text()) };
@@ -23,7 +23,11 @@ fn choice(id: &'static str, main: bool, icon: IconName, title: String, text: Str
 impl Hangar {
     /// Só quando nada respondeu aqui e o app não tem para onde ir: um Hangar achado leva ao cartão "já está neste computador".
     pub(in crate::app) fn welcome_shown(&self) -> bool {
-        self.api.is_none() && self.connection_dialog && self.welcome_door.is_none() && self.sign_in_shown() && !self.sign_in.in_flow()
+        self.welcome_possible() && match self.welcome_door { None => !self.sign_in.in_flow(), Some(door) => door == Door::Choosing }
+    }
+
+    fn welcome_possible(&self) -> bool {
+        self.api.is_none() && self.connection_dialog && self.sign_in_shown()
             && matches!(self.entry, Some(Entry::Probing | Entry::Found(local::Found::Silent { .. })))
     }
 
@@ -33,20 +37,18 @@ impl Hangar {
         cx.notify();
     }
 
-    /// "Voltar" no cartão aberto por uma das portas.
+    /// "Voltar" no cartão: também quando um login do Connect retomado o abriu sem passar pela primeira tela.
     pub(in crate::app) fn render_welcome_back(&self, cx: &mut Context<Self>) -> Option<Div> {
-        (self.api.is_none() && self.welcome_door.is_some() && self.entry.is_some()).then(|| div().flex().child(Button::new("welcome-back").ghost().small()
+        self.welcome_possible().then(|| div().flex().child(Button::new("welcome-back").ghost().small()
             .icon(IconName::ArrowLeft).label(tr("setup_back")).on_click(cx.listener(|this, _, window, cx| {
-                (this.welcome_door, this.error) = (None, None);
+                (this.welcome_door, this.error) = (Some(Door::Choosing), None);
                 this.root_focus.focus(window, cx);
                 cx.notify();
             }))))
     }
 
     pub(in crate::app) fn render_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let win_bar = cfg!(target_os = "windows").then(|| div().id("welcome-window-bar").h(px(32.)).flex_shrink_0()
-            .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
-            .child(super::super::topbar::window_buttons(window, false)));
+        let win_bar = super::screens::window_bar("welcome-window-bar", window);
         let install = match &self.entry { Some(Entry::Found(local::Found::Silent { install })) => Some(install.clone()), _ => None };
         let head = div().flex().flex_col().items_center()
             .child(svg().path(crate::HANGAR_MARK).size(px(50.)).text_color(theme::accent()))

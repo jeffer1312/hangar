@@ -55,6 +55,11 @@ pub(super) struct CodexFlow {
     _subscription: Subscription,
 }
 
+impl CodexFlow {
+    /// Pedindo o código ou esperando a confirmação no navegador.
+    pub(super) fn alive(&self) -> bool { self.error.is_none() && (self.busy || self.attempt.as_ref().is_some_and(|a| a.status == "waiting")) }
+}
+
 impl Drop for CodexFlow {
     // Tarefa do tokio não morre com o handle: sem isto a leitura seguiria depois do painel fechado.
     fn drop(&mut self) { if let Some(task) = self.task.take() { task.abort(); } }

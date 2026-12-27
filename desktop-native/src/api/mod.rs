@@ -10,6 +10,7 @@ pub mod webhooks;
 mod local;
 pub(crate) mod main_machine;
 mod recent;
+pub(crate) use local::is_loopback;
 pub use recent::RecentFailure;
 pub mod route;
 pub mod sse;

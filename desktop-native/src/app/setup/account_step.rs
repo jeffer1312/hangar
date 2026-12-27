@@ -2,6 +2,7 @@
 use super::*;
 use super::flow::{self, Screen, Status};
 use super::super::accounts::{FirstLogin, signs_in_here};
+use super::super::controls::capitalized;
 use super::super::servers::norm;
 use super::screens::{agent_name, callout, muted_line, pill_outline, pill_primary, provider_badge, step_row, step_text};
 use super::wizard::SetupWizard;
@@ -9,12 +10,6 @@ use super::wizard::SetupWizard;
 /// Uma conta basta para seguir; sem assistente que entre pelo Hangar, não há o que esperar.
 fn ready(states: &[FirstLogin]) -> bool {
     states.iter().any(|s| matches!(s, FirstLogin::Connected { .. })) || states.iter().all(|s| *s == FirstLogin::OwnProgram)
-}
-
-/// "pro" vira "Pro": o servidor manda o plano como a API do provedor escreve.
-fn plan_name(plan: &str) -> String {
-    let mut chars = plan.chars();
-    chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
 }
 
 fn about(id: &str) -> String {
@@ -84,7 +79,7 @@ impl SetupWizard {
             }
             FirstLogin::Waiting => Some(said(spinner(theme::muted()), tr("setup_account_waiting"), theme::muted())),
             FirstLogin::Connected { plan } => Some(said(chrome::small_icon(IconName::Check, 17., theme::success()).into_any_element(), match plan {
-                Some(plan) => tr("setup_account_connected_plan").replace("{plano}", &plan_name(&plan)),
+                Some(plan) => tr("setup_account_connected_plan").replace("{plano}", &capitalized(&plan)),
                 None => tr("setup_account_connected"),
             }, theme::success_text())),
         };
@@ -112,7 +107,7 @@ impl SetupWizard {
         }
         let read = self.hangar.update(cx, |hangar, cx| {
             let states: Vec<(&'static str, FirstLogin)> = self.agents.iter().map(|&id| (id, hangar.first_login(id))).collect();
-            (states, hangar.first_login_panel_of().is_some(), hangar.first_login_panel(window, cx))
+            (states, hangar.first_login_open(), hangar.first_login_panel(window, cx))
         });
         let Ok((states, busy, panel)) = read else { return body };
         // Uma conta só não tem "as outras".
@@ -128,7 +123,7 @@ impl SetupWizard {
 
 #[cfg(test)]
 mod tests {
-    use super::{FirstLogin, plan_name, ready};
+    use super::{FirstLogin, ready};
 
     #[test]
     fn one_account_is_enough_and_agents_that_sign_in_alone_do_not_hold() {
@@ -137,11 +132,5 @@ mod tests {
         assert!(!ready(&[FirstLogin::SignedOut, FirstLogin::OwnProgram]));
         assert!(!ready(&[FirstLogin::Reading]));
         assert!(ready(&[FirstLogin::OwnProgram, FirstLogin::OwnProgram]));
-    }
-
-    #[test]
-    fn plan_starts_with_a_capital() {
-        assert_eq!(plan_name("pro"), "Pro");
-        assert_eq!(plan_name(""), "");
     }
 }

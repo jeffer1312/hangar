@@ -3801,11 +3801,14 @@ impl NewSession {
 struct FirstSteps { account: bool, folder: bool }
 
 impl Hangar {
+    fn on_active_server(&self, view: &NewSession) -> bool {
+        self.api.as_ref().is_some_and(|api| api.identity_str() == view.link.api.identity_str())
+    }
+
     fn first_steps(&self, view: &NewSession, cx: &App) -> FirstSteps {
         // As contas lidas são as do servidor ligado; noutra máquina, ou com um motor no lugar da conta, não valem.
-        let here = self.api.as_ref().is_some_and(|api| api.identity_str() == view.link.api.identity_str());
-        let account = here && view.engine.is_empty() && matches!(view.provider, "claude" | "codex")
-            && self.first_login(view.provider) == super::accounts::FirstLogin::SignedOut;
+        let account = self.on_active_server(view) && view.engine.is_empty() && matches!(view.provider, "claude" | "codex")
+            && matches!(self.first_login(view.provider), super::accounts::FirstLogin::SignedOut | super::accounts::FirstLogin::Waiting);
         FirstSteps { account, folder: view.picker.read(cx).roots_empty() && !view.no_project() }
     }
 
@@ -3830,15 +3833,15 @@ impl Hangar {
                 })))
         });
         let folder = steps.folder.then(|| {
-            let (target, here) = (view.clone(), view.read(cx).link.api.is_loopback());
-            let active = self.api.as_ref().is_some_and(|api| api.identity_str() == view.read(cx).link.api.identity_str());
+            let (target, loopback) = (view.clone(), view.read(cx).link.api.is_loopback());
+            let active = self.on_active_server(view.read(cx));
             row(badge(theme::raised()).child(chrome::small_icon(IconName::Folder, 18., theme::text())).into_any_element(), tr("new_chat_first_folder"),
                 tr("new_chat_first_folder_hint"),
                 Button::new("new-chat-first-folder").outline().label(tr("new_chat_first_folder_pick")).on_click(cx.listener(move |this, _, window, cx| {
                     // O seletor do sistema só enxerga este computador; no servidor ligado a pasta entra pela página dele, e nos outros
                     // resta digitar o caminho.
-                    if !here && active { return this.open_settings(super::settings::Page::Advanced, window, cx); }
-                    if !here { return target.update(cx, |view, cx| view.toggle_menu(Menu::Folder, window, cx)); }
+                    if !loopback && active { return this.open_settings(super::settings::Page::Advanced, window, cx); }
+                    if !loopback { return target.update(cx, |view, cx| view.toggle_menu(Menu::Folder, window, cx)); }
                     let picker = target.read(cx).picker.clone();
                     picker.update(cx, |picker, cx| picker.add_from_system(window, cx));
                 })))
@@ -3854,10 +3857,11 @@ impl Hangar {
     /// O aviso do que segura o Enviar, com os botões que resolvem.
     pub(super) fn render_new_chat_block(&mut self, id: &'static str, view: &Entity<NewSession>, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Falha, branch presa e aviso de outra ação vêm antes: o cartão só ocupa o lugar vazio ou o da pasta por escolher.
-        if !self.action_feedback.contains_key(&new_chat_key()) && matches!(view.read(cx).block(cx), None | Some(Block::Folder))
+        let current = view.read(cx).block(cx);
+        if !self.action_feedback.contains_key(&new_chat_key()) && matches!(current, None | Some(Block::Folder))
             && let Some(card) = self.render_first_steps(view, cx) { return Some(card); }
         // A branch presa traz a saída nos botões: o aviso de outra ação não a cobre.
-        let block = match (view.read(cx).block(cx), self.action_feedback.get(&new_chat_key()).cloned()) {
+        let block = match (current, self.action_feedback.get(&new_chat_key()).cloned()) {
             (Some(block @ Block::Branch { .. }), _) => block,
             (_, Some((text, warning))) => Block::Note(text, warning),
             // Texto ou anexo trocado depois do Enviar guardado: ele não sai mais, e a caixa não promete.
@@ -4366,6 +4370,9 @@ impl Hangar {
     /// Uma pasta que acabou de entrar no servidor ligado: a nova conversa abre nela.
     pub(super) fn open_new_root(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(server) = self.api.as_ref().map(|api| super::servers::norm(api.identity_str())) else { return };
+        // Na primeira instalação ainda não há nova conversa aberta: quando abrir, ela parte da pasta lembrada.
+        let remembered = path.clone();
+        self.runtime.spawn_blocking(move || crate::appearance::remember_root(&remembered));
         for view in self.new_session_views() {
             view.update(cx, |view, cx| if super::servers::norm(view.link.api.identity_str()) == server {
                 view.picker.update(cx, |picker, cx| picker.open_added(path.clone(), cx));

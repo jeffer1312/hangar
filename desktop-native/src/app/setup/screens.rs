@@ -777,7 +777,7 @@ impl SetupWizard {
                 pill_ghost("setup-tailscale-later", tr("setup_tailscale_later"), cx)
                     .on_click(cx.listener(|w, _, window, cx| w.press_primary(window, cx)))))
             .when(self.viewing == Screen::Folders || (self.viewing == Screen::Account && !self.account_ready), |el| el.child(
-                pill_ghost("setup-step-later", tr("setup_step_later"), cx).disabled(!self.finished || self.folder.saving)
+                pill_ghost("setup-step-later", tr("setup_phone_skip"), cx).disabled(!self.finished || self.folder.saving)
                     .on_click(cx.listener(|w, _, _, cx| w.skip_step(cx)))))
             .when(self.viewing == Screen::Phone, |el| el.child(pill_ghost("setup-phone-skip", tr("setup_phone_skip"), cx)
                 .disabled(!enabled).on_click(cx.listener(|w, _, _, cx| w.finish_phone(PhoneOutcome::Skipped, cx)))))
@@ -1596,14 +1596,18 @@ impl SetupWizard {
     }
 }
 
+/// No Windows a barra do sistema some (`appears_transparent`): faixa de arrasto + botões minimizar/maximizar/fechar.
+pub(super) fn window_bar(id: &'static str, window: &Window) -> Option<Stateful<Div>> {
+    cfg!(target_os = "windows").then(|| div().id(id).h(px(32.)).flex_shrink_0()
+        .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
+        .child(super::super::topbar::window_buttons(window, false)))
+}
+
 impl Render for SetupWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_motion(window, cx);
         self.sync_account(cx);
-        // No Windows a barra do sistema some (`appears_transparent`): faixa de arrasto + botões minimizar/maximizar/fechar.
-        let win_bar = cfg!(target_os = "windows").then(|| div().id("setup-window-bar").h(px(32.)).flex_shrink_0()
-            .flex().items_center().justify_end().window_control_area(WindowControlArea::Drag)
-            .child(super::super::topbar::window_buttons(window, false)));
+        let win_bar = window_bar("setup-window-bar", window);
         div().id("setup").track_focus(&self.focus).size_full().overflow_hidden().flex().items_stretch()
             .child(self.render_side(cx))
             .child(div().flex_1().min_w_0().h_full().overflow_hidden().flex().flex_col()

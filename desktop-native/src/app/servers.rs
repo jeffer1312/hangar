@@ -145,12 +145,7 @@ pub(crate) fn norm(address: &str) -> String { address.trim().trim_end_matches('/
 
 /// Este computador, pelo endereço de loopback.
 pub(crate) fn is_this_computer(address: &str) -> bool {
-    url::Url::parse(address.trim()).ok().is_some_and(|u| match u.host() {
-        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    })
+    url::Url::parse(address.trim()).is_ok_and(|url| crate::api::is_loopback(&url))
 }
 
 /// O nome que a máquina ganha sozinha: o deste computador no loopback, o IP inteiro, ou o primeiro pedaço do host.

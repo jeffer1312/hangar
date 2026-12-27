@@ -323,7 +323,9 @@ impl Hangar {
     /// O painel no lugar da lista: a etapa que o servidor publicou e os botões dela.
     pub(super) fn render_agy_terms(&self, cx: &mut Context<Self>) -> Option<Div> {
         let f = self.accounts.terms.as_ref()?;
-        let buttons = terms_buttons(f.actions(), f.busy, self.agy_terms_home().is_some(), |action, button| match action {
+        // No assistente a sessão abriria por baixo dele: os Termos ficam para Contas.
+        let terminal = self.agy_terms_home().is_some() && !self.first_login_here();
+        let buttons = terms_buttons(f.actions(), f.busy, terminal, |action, button| match action {
             TermsAction::Accept(option) => button.on_click(cx.listener(move |this, _, _, cx| this.agy_terms_answer(option, cx))),
             TermsAction::Cancel => button.on_click(cx.listener(|this, _, window, cx| this.agy_terms_cancel(window, cx))),
             TermsAction::Back => button.on_click(cx.listener(|this, _, window, cx| this.agy_terms_back(window, cx))),

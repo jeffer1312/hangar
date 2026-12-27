@@ -99,6 +99,11 @@ const VIEW_EVERY: Duration = Duration::from_millis(350);
 const VIEW_RETRIES_SILENT: u32 = 10;
 const VIEW_INPUT_QUEUE: usize = 32;
 
+impl SignIn {
+    /// Ainda pode terminar em login: escolhendo o navegador, abrindo ou esperando a autorização.
+    pub(super) fn alive(&self) -> bool { self.done.is_none() && !self.failed && (self.choosing.is_some() || self.starting || self.open) }
+}
+
 impl Drop for SignIn {
     // Tarefa do tokio não morre com o handle: sem isto a leitura do passo seguiria no servidor anterior.
     fn drop(&mut self) { if let Some(poll) = self.poll.take() { poll.abort(); } }
@@ -1033,7 +1038,7 @@ impl Hangar {
             let machine = target["machine"].as_str().unwrap_or_default();
             let address = self.api.as_ref().map(|api| api.server_address()).unwrap_or_default();
             let viewable = target["kind"] == "chrome_profile"
-                && !browser_is_here(machine, s.server_machine.as_deref(), &address, this_computer());
+                && !browser_is_here(machine, s.server_machine.as_deref(), &address, crate::app::invite::computer_name().as_deref());
             let state = s.browser.as_ref().and_then(|browser| browser["state"].as_str()).unwrap_or("opening");
             if state == "error" {
                 let reason = s.browser.as_ref().and_then(|browser| browser["reason"].as_str());
@@ -1111,15 +1116,6 @@ impl Hangar {
                 .label(tr(if s.stopping { "accounts_login_stopping" } else { "accounts_retry" })).disabled(s.stopping)
                 .on_click(cx.listener(|this, _, window, cx| this.stop_sign_in(true, window, cx)))))))
     }
-}
-
-/// Lido uma vez: a tela pergunta a cada quadro, e isso roda na thread da interface.
-fn this_computer() -> Option<&'static str> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| {
-        let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok()? } else { std::fs::read_to_string("/etc/hostname").ok()? };
-        Some(name.trim().to_owned()).filter(|name| !name.is_empty())
-    }).as_deref()
 }
 
 /// O navegador está na frente da pessoa: transmitir a janela para a própria tela não serve para nada.

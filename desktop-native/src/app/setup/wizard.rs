@@ -254,13 +254,13 @@ pub(crate) struct SetupWizard {
     pub(super) link: AccountLink,
     pub(super) phone: Option<PhoneOutcome>,
     account: Option<StepOutcome>,
-    /// Uma conta já entrou: relido a cada quadro da etapa (`sync_account`).
+    /// Uma conta já entrou: relido a cada quadro (`sync_account`).
     pub(super) account_ready: bool,
     pub(super) folders: Option<StepOutcome>,
     pub(super) folder: Folders,
     pub(super) qr: Qr,
-    /// Conta as execuções para o QR: a resposta de um pedido feito antes do `clear_run` não entra na tela.
-    qr_gen: u64,
+    /// Conta as execuções: a resposta de um pedido feito antes do `clear_run` (QR, pastas) não entra na tela.
+    pub(super) run_gen: u64,
     /// A conta Tailscale já respondeu `Running` ao `tailscale status`.
     pub(super) tailscale_running: bool,
     tailscale_checking: bool,
@@ -591,7 +591,7 @@ impl SetupWizard {
             opened_link: None, app_copy: None, connection: None, connect_later: false, resumed_ended: false, viewing: Screen::Choices(Question::Agents), details_open: false, report_open: false, slide: 0,
             slide_at: super::screens::clock(), sliding: false, ring: super::screens::Tween::default(), celebration: super::screens::Celebration::default(),
             install_since: None, link, phone: None, account: None, account_ready: false, folders: None, folder: Folders::default(),
-            qr: Qr::Idle, qr_gen: 0, tailscale_running: false, tailscale_checking: false, ticks: 0,
+            qr: Qr::Idle, run_gen: 0, tailscale_running: false, tailscale_checking: false, ticks: 0,
             last_news: None, stall_shown: false, stopping: None, elevated: None, restart_after_elevated: false, elevated_busy: false, resume_choice: false,
             launched_here: false, poll_gen: 0, https_ack: false,
             focus: cx.focus_handle(), window: window.window_handle(), _subscriptions: subscriptions,
@@ -1144,10 +1144,10 @@ impl SetupWizard {
         (self.check_tail, self.install_tail, self.records) = (None, None, (None, None));
         (self.app_copy, self.connection, self.opened_link, self.connect_later, self.resumed_ended) = (None, None, None, false, false);
         (self.qr, self.tailscale_running, self.phone, self.https_ack, self.report_open) = (Qr::Idle, false, None, false, false);
-        self.qr_gen += 1;
+        self.run_gen += 1;
         (self.link.deferred, self.link.qr_open, self.link.api) = (false, false, None);
-        // A execução nova pode subir outro servidor: as contas e as pastas são relidas dele.
-        (self.account, self.folders, self.folder) = (None, None, Folders::default());
+        // Repetir a instalação não refaz as etapas que a pessoa já fechou; só a lista de pastas é relida do servidor.
+        self.folder = Folders::default();
         self.link.invalidate_local_devices();
         (self.link.machine_pending, self.link.requests, self.link.local_devices) = (false, None, None);
         self.restart_after_elevated = false;
@@ -1157,6 +1157,7 @@ impl SetupWizard {
     fn restart_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         run::clear_state();
         self.clear_run();
+        (self.account, self.folders) = (None, None);
         (self.started, self.polling, self.resume_choice, self.launched_here, self.bootstrap) = (false, false, false, false, None);
         (self.last_news, self.stall_shown, self.install_since) = (None, false, None);
         (self.token, self.vault, self.git_ready) = (None, Vault::default(), false);
@@ -1800,19 +1801,23 @@ impl SetupWizard {
 
     fn follow(&mut self, before: Screen, cx: &mut Context<Self>) {
         let next = flow::follow(self.viewing, before, self.frontier_now());
-        if next != self.viewing { self.go(next, cx); } else { self.want_qr(cx); self.want_connect(false, cx); self.want_slides(cx); self.want_account(cx); self.want_folders(cx); }
+        if next != self.viewing { self.go(next, cx); } else { self.want_screen(false, cx); }
     }
 
     pub(super) fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.viewing = screen;
         if self.failure.is_none() && screen != Screen::Install { self.outbox.clear_sent(); }
-        // A tela 5 pede o QR ao abrir, só depois do fim da instalação (o backend está de pé).
+        self.want_screen(true, cx);
+        cx.notify();
+    }
+
+    /// O que a tela à vista precisa ler, só depois do fim da instalação (o backend está de pé). `entering`: ela acabou de abrir.
+    fn want_screen(&mut self, entering: bool, cx: &mut Context<Self>) {
         self.want_qr(cx);
-        self.want_connect(true, cx);
+        self.want_connect(entering, cx);
         self.want_slides(cx);
         self.want_account(cx);
         self.want_folders(cx);
-        cx.notify();
     }
 
     /// Só pede o código quando ele ainda não foi pedido: Failed e NoAddress esperam o botão da tela. Com o Connect, só
@@ -1851,14 +1856,14 @@ impl SetupWizard {
             Err(why) => { self.qr = Qr::Failed(why); return cx.notify(); }
         };
         self.qr = Qr::Loading;
-        let generation = self.qr_gen;
+        let generation = self.run_gen;
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move { let _ = done.send(phone::load(api, access).await); });
         cx.spawn(async move |this, cx| {
             let loaded = result.await.unwrap_or_else(|_| Err(tr("connection_failed")));
             let _ = this.update(cx, |w, cx| {
                 // Outra execução já limpou o QR (e pode ter pedido o dela): esta resposta é velha.
-                if w.qr_gen != generation { return; }
+                if w.run_gen != generation { return; }
                 // O acesso mudou durante o pedido: o código é do outro; a tela volta a pedir o certo.
                 if w.access != access { w.qr = Qr::Idle; w.want_qr(cx); return cx.notify(); }
                 w.qr = match loaded {
@@ -2250,7 +2255,10 @@ impl SetupWizard {
     /// "Fazer depois" em Sua conta e Suas pastas.
     pub(super) fn skip_step(&mut self, cx: &mut Context<Self>) {
         match self.viewing {
-            Screen::Account => self.account = Some(StepOutcome::Skipped),
+            Screen::Account => {
+                self.account = Some(StepOutcome::Skipped);
+                let _ = self.hangar.update(cx, |hangar, cx| hangar.first_login_leave(cx));
+            }
             Screen::Folders => self.folders = Some(StepOutcome::Skipped),
             _ => return,
         }
@@ -2408,6 +2416,7 @@ impl SetupWizard {
         self.installed = vec!["claude", "codex", "omp", "antigravity"];
         self.agents_touched = true;
         self.precheck = Some(Vec::new());
+        if mode.starts_with("phone") || mode.starts_with("done") { (self.account, self.folders) = (Some(StepOutcome::Done), Some(StepOutcome::Done)); }
         match mode.as_str() {
             "q1" => { self.viewing = Screen::Choices(Question::Agents); }
             "q2" => { self.access = Access::Connect; self.viewing = Screen::Choices(Question::Access); }

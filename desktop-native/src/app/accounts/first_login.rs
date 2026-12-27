@@ -18,10 +18,25 @@ pub(in crate::app) enum FirstLogin {
 
 pub(in crate::app) fn signs_in_here(provider: &str) -> bool { SIGNS_IN_HERE.contains(&provider) }
 
-/// A conta com que o provedor já entrou, se há alguma, pela lista do servidor.
-fn signed_in<'a>(provider: &str, list: &'a [Credential]) -> Option<&'a Credential> {
-    list.iter().filter(|c| c.kind == provider)
-        .find(|c| if provider == "antigravity" { agy_signed(c) } else { c.logged_in() } == Some(true))
+/// Pela lista do servidor: uma conta do provedor já entrou, nenhuma entrou, ou o login não pôde ser conferido.
+fn of_list(provider: &str, list: &[Credential]) -> FirstLogin {
+    let logged = |c: &Credential| if provider == "antigravity" { agy_signed(c) } else { c.logged_in() };
+    let own = || list.iter().filter(|c| c.kind == provider);
+    if let Some(c) = own().find(|c| logged(c) == Some(true)) {
+        return FirstLogin::Connected { plan: c.login.as_ref().and_then(|l| l.plan.clone()).filter(|p| !p.is_empty()) };
+    }
+    match own().find(|c| logged(c).is_none()) {
+        Some(c) if !own().any(|c| logged(c) == Some(false)) =>
+            FirstLogin::Failed(login_unchecked(c.login.as_ref()).unwrap_or_else(|| tr("setup_account_unchecked"))),
+        _ => FirstLogin::SignedOut,
+    }
+}
+
+/// O login que acabou de ser confirmado não some porque a releitura seguinte não conseguiu conferi-lo.
+pub(super) fn keep_confirmed(old: &[Credential], new: &mut [Credential]) {
+    for c in new.iter_mut().filter(|c| c.logged_in().is_none()) {
+        if let Some(known) = old.iter().find(|o| o.id == c.id && o.logged_in() == Some(true)) { c.login = known.login.clone(); }
+    }
 }
 
 /// O login de uma conta nova é na padrão; sem ela na lista, na primeira do provedor.
@@ -52,7 +67,7 @@ impl Hangar {
 
     pub(in crate::app) fn first_login(&self, provider: &str) -> FirstLogin {
         if !signs_in_here(provider) { return FirstLogin::OwnProgram; }
-        if self.first_login_panel_of() == Some(provider) { return FirstLogin::Waiting; }
+        if self.first_login_alive(provider) { return FirstLogin::Waiting; }
         let Some(list) = self.accounts.list.ok() else {
             return self.accounts.list.failed().map_or(FirstLogin::Reading, FirstLogin::Failed);
         };
@@ -60,18 +75,31 @@ impl Hangar {
             if self.accounts.agy.loading { return FirstLogin::Reading; }
             if let Some(error) = self.accounts.agy.failed() { return FirstLogin::Failed(error); }
         }
+        // Só o Antigravity depende da outra lista: a junção copia todas as contas.
+        if provider != "antigravity" { return of_list(provider, list); }
         let agy = self.accounts.agy.ok().map(|l| l.accounts.as_slice()).unwrap_or_default();
-        match signed_in(provider, &antigravity::merge(list, agy)) {
-            Some(c) => FirstLogin::Connected { plan: c.login.as_ref().and_then(|l| l.plan.clone()).filter(|p| !p.is_empty()) },
-            None => FirstLogin::SignedOut,
+        of_list(provider, &antigravity::merge(list, agy))
+    }
+
+    /// Há uma tentativa andando; a que falhou deixa o painel aberto, mas não espera mais ninguém.
+    fn first_login_alive(&self, provider: &str) -> bool {
+        let accounts = &self.accounts;
+        match provider {
+            "claude" => accounts.sign_in.as_ref().is_some_and(SignIn::alive),
+            "codex" => accounts.codex.as_ref().is_some_and(CodexFlow::alive),
+            _ => accounts.antigravity.as_ref().is_some_and(AgyFlow::alive),
         }
     }
 
-    /// De quem é o login aberto agora.
-    pub(in crate::app) fn first_login_panel_of(&self) -> Option<&'static str> {
+    /// Um painel de login está aberto: os outros Entrar esperam ele fechar.
+    pub(in crate::app) fn first_login_open(&self) -> bool {
         let accounts = &self.accounts;
-        if accounts.sign_in.is_some() { Some("claude") } else if accounts.codex.is_some() { Some("codex") }
-            else if accounts.antigravity.is_some() || accounts.terms.is_some() { Some("antigravity") } else { None }
+        accounts.sign_in.is_some() || accounts.codex.is_some() || accounts.antigravity.is_some() || accounts.terms.is_some()
+    }
+
+    /// "Fazer depois": a tentativa aberta fecha no servidor, para não ficar como se ainda esperasse a pessoa.
+    pub(in crate::app) fn first_login_leave(&mut self, cx: &mut Context<Self>) {
+        if self.first_login_open() { self.leave_accounts(); cx.notify(); }
     }
 
     /// Abre o login da conta padrão do provedor.
@@ -104,7 +132,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_of, only_browser, signed_in};
+    use super::{FirstLogin, default_of, keep_confirmed, of_list, only_browser};
     use super::Credential;
     use serde_json::{Value, json};
 
@@ -117,11 +145,24 @@ mod tests {
             {"id": "claude:/h/.claude-b", "tipo": "claude", "nome": "b", "login": {"estado": "ok", "loggedIn": true, "plano": "pro"}},
             {"id": "codex:/h/.codex", "tipo": "codex", "nome": "Codex", "login": {"estado": "erro", "loggedIn": true}},
         ]));
-        assert_eq!(signed_in("claude", &rows).map(|c| c.id.as_str()), Some("claude:/h/.claude-b"));
-        // Leitura que não terminou bem não prova login.
-        assert!(signed_in("codex", &rows).is_none());
+        assert_eq!(of_list("claude", &rows), FirstLogin::Connected { plan: Some("pro".into()) });
+        assert_eq!(of_list("antigravity", &rows), FirstLogin::SignedOut);
+        // Leitura que não terminou bem não prova nem que entrou nem que saiu.
+        assert!(matches!(of_list("codex", &rows), FirstLogin::Failed(_)));
         assert_eq!(default_of("claude", &rows).map(|c| c.id.as_str()), Some("claude:/h/.claude"));
         assert!(default_of("antigravity", &rows).is_none());
+    }
+
+    #[test]
+    fn an_unchecked_reread_does_not_undo_a_confirmed_login() {
+        let row = |logged: Value| list(json!([{"id": "codex:/h/.codex", "tipo": "codex", "nome": "Codex", "login": logged}]));
+        let old = row(json!({"estado": "ok", "loggedIn": true}));
+        let mut late = row(json!({"estado": "indisponivel", "loggedIn": null, "motivo": "prazo"}));
+        keep_confirmed(&old, &mut late);
+        assert_eq!(of_list("codex", &late), FirstLogin::Connected { plan: None });
+        let mut out = row(json!({"estado": "ok", "loggedIn": false}));
+        keep_confirmed(&old, &mut out);
+        assert_eq!(of_list("codex", &out), FirstLogin::SignedOut);
     }
 
     #[test]

@@ -111,9 +111,8 @@ async fn add_roots(api: Api, wanted: Vec<PathBuf>) -> (Vec<(PathBuf, String)>, O
     let mut added = Vec::new();
     for path in wanted {
         let typed = path.to_string_lossy().into_owned();
-        let sent = api.server_send(reqwest::Method::POST, &["fs", "roots"], Some(serde_json::json!({ "path": typed })), 20).await;
-        match sent {
-            Ok(root) => { let listed = root["path"].as_str().unwrap_or(&typed).to_owned(); added.push((path, listed)); }
+        match folder_picker::send_root(&api, &typed).await {
+            Ok(listed) => added.push((path, listed.unwrap_or(typed))),
             Err(Failure { status: Some(409), .. }) => added.push((path, typed)),
             Err(failure) => return (added, Some(folder_picker::add_root_failure(&failure))),
         }
@@ -133,14 +132,15 @@ impl SetupWizard {
             Err(why) => { self.folder.list = Listing::Failed(why); return cx.notify(); }
         };
         self.folder.list = Listing::Reading;
-        let install = self.dest.clone();
+        let (install, generation) = (self.dest.clone(), self.run_gen);
         self.on_runtime(async move {
             let listed = listed_roots(&api).await?;
             tokio::task::spawn_blocking(move || {
                 let found = std::env::home_dir().map(|home| suggestions(&home, &install)).unwrap_or_default();
                 with_listed(found, listed.into_iter().map(|path| read_folder(path, true)).collect())
             }).await.map_err(|e| e.to_string())
-        }, cx, |w, list, cx| {
+        }, cx, move |w, list, cx| {
+            if w.run_gen != generation { return; }
             w.folder.list = match list { Ok(list) => Listing::Ready(list), Err(why) => Listing::Failed(why) };
             cx.notify();
         });
@@ -191,7 +191,9 @@ impl SetupWizard {
         };
         if wanted.is_empty() { return self.folders_done(None, cx); }
         (self.folder.saving, self.folder.error) = (true, None);
-        self.on_runtime(add_roots(api, wanted), cx, |w, (added, error), cx| {
+        let generation = self.run_gen;
+        self.on_runtime(add_roots(api, wanted), cx, move |w, (added, error), cx| {
+            if w.run_gen != generation { return; }
             w.folder.saving = false;
             if let Listing::Ready(list) = &mut w.folder.list {
                 for folder in list.iter_mut().filter(|f| added.iter().any(|(path, _)| *path == f.path)) { folder.listed = true; }
@@ -208,7 +210,8 @@ impl SetupWizard {
     fn folders_done(&mut self, first: Option<String>, cx: &mut Context<Self>) {
         self.folders = Some(StepOutcome::Done);
         if let Some(first) = first { let _ = self.hangar.update(cx, |hangar, cx| hangar.open_new_root(first, cx)); }
-        self.go(flow::next(flow::screens(self.access), Screen::Folders), cx);
+        // Quem já saiu da etapa enquanto gravava fica onde está.
+        if self.viewing == Screen::Folders { self.go(flow::next(flow::screens(self.access), Screen::Folders), cx); } else { cx.notify(); }
     }
 
     fn folder_row(&self, ix: usize, folder: &Folder, cx: &mut Context<Self>) -> Stateful<Div> {
