@@ -51,16 +51,20 @@ fn wheel_step(wheel: f32, ms: f32, distance: f32) -> (f32, f32) {
 fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::Range<usize>, new_ids: &[String], heir: impl Fn(&str) -> Option<usize>) {
     let anchor = list.logical_scroll_top();
     let top = -f32::from(list.scroll_px_offset_for_scrollbar().y);
+    let size = list.bounds_for_item(anchor.item_ix).map(|bounds| bounds.size);
     list.splice(range.clone(), new_ids.len());
     if !range.contains(&anchor.item_ix) { return; }
     // A linha do topo só mudou de índice dentro do trecho: ancora nela. Pixel não serve, porque linha nunca desenhada
     // vale 0 px antes da troca e a altura real depois.
-    let moved = old_ids.get(anchor.item_ix).and_then(|id| {
-        new_ids.iter().position(|new| new == id).map(|at| range.start + at)
-            .or_else(|| heir(id).filter(|at| (range.start..range.start + new_ids.len()).contains(at)))
-    });
-    if let Some(item_ix) = moved {
-        list.scroll_to(ListOffset { item_ix, offset_in_item: anchor.offset_in_item });
+    let id = old_ids.get(anchor.item_ix);
+    if let Some(moved) = id.and_then(|id| new_ids.iter().position(|new| new == id)) {
+        list.scroll_to(ListOffset { item_ix: range.start + moved, offset_in_item: anchor.offset_in_item });
+        return;
+    }
+    // O grupo do topo ganhou o começo dele: cresceu para cima, e a leitura se conta do fim da linha.
+    if let Some(item_ix) = id.and_then(|id| heir(id)).filter(|at| (range.start..range.start + new_ids.len()).contains(at)) {
+        let grown = ListOffset { item_ix, offset_in_item: anchor.offset_in_item };
+        match size { Some(size) => list.scroll_to_grown_item(grown, size), None => list.scroll_to(grown) }
         return;
     }
     // A própria linha foi trocada (prévia virando a resposta gravada): mesma altura, contada do começo do trecho.
@@ -68,17 +72,13 @@ fn splice_keeping_anchor(list: &ListState, old_ids: &[String], range: std::ops::
     list.scroll_to(ListOffset { item_ix: range.start, offset_in_item: px((top - start).max(0.)) });
 }
 
-/// A linha que hoje tem o conteúdo da linha `id`: a página anterior traz o começo do grupo do topo, e o id do grupo é o da
-/// primeira chamada dele.
+/// A linha que hoje tem o conteúdo da linha `id`. O id do grupo é o da primeira chamada, e a página anterior pode trazer
+/// uma mais antiga.
 fn heir_row(items: &[Item], events: &[ChatEvent], id: &str) -> Option<usize> {
     if id.starts_with("tasks-") { return items.iter().position(|item| matches!(item, Item::Tasks { .. })); }
     let event = id.strip_prefix("g-").or_else(|| id.strip_prefix("a-")).unwrap_or(id);
-    let is = |i: usize| events.get(i).is_some_and(|ev| ev.id == event);
-    items.iter().position(|item| match item {
-        Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().any(|t| is(t.call) || t.result.is_some_and(is)),
-        Item::Tool(t) => is(t.call) || t.result.is_some_and(is),
-        _ => false,
-    })
+    let ix = events.iter().position(|ev| ev.id == event)?;
+    items.iter().position(|item| super::find::covers(item, ix))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -191,7 +191,7 @@ impl Hangar {
     /// `row_ids`.
     pub(super) fn splice_rows(&self, range: std::ops::Range<usize>, new_ids: &[String]) {
         splice_keeping_anchor(&self.list_state, &self.row_ids, range, new_ids,
-            |id| heir_row(&self.conversation.items, &self.chat.events, id));
+            |id| heir_row(self.prefix_items(), &self.chat.events, id));
     }
 
     /// Conversa aberta ou recarregada: nasce no fim, sem deslizar.
@@ -307,8 +307,7 @@ impl Hangar {
     }
 
     /// Subindo perto do topo e o servidor tem mais: busca sozinho, sem esperar o botão. Vale para todo caminho que rola
-    /// (gesto, roda, tecla). Fica depois da lista na árvore: antes do layout, linha acima da tela ainda sem medida conta
-    /// 0 px e o meio da conversa passaria por topo.
+    /// (gesto, roda, tecla). Fica depois da lista na árvore por causa do `near_top`.
     pub(super) fn older_watch(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let rising = std::mem::take(&mut self.follow.rising);
         let (view, list) = (cx.weak_entity(), self.list_state.clone());
@@ -428,8 +427,7 @@ impl Hangar {
         self.follow.kick = false;
         let detached = self.follow_detached();
         let now = Instant::now();
-        let wheel_up = self.follow.wheel < 0.;
-        if self.follow.wheel != 0. { self.wheel_frame(now); self.follow.rising |= wheel_up; }
+        if self.follow.wheel != 0. { self.follow.rising |= self.follow.wheel < 0.; self.wheel_frame(now); }
         if self.follow.pinned && self.follow.wheel == 0. { self.spring_frame(now); }
         // O último passo da roda não pede quadro; se ele cruzou a distância da pílula, a conversa redesenha para mostrá-la.
         if self.follow.wheel != 0. || self.follow.pinned && self.distance_from_bottom() > 0.5 || detached != self.follow_detached() {
@@ -558,6 +556,35 @@ mod tests {
         assert_eq!(anchored(&["pedido", "g-c1"], &|id| super::heir_row(&items, &events, id)), (1, px(12.)));
         // Histórico trocado por outro: nada herda a linha, e a tela não vai para o fim.
         assert_eq!(anchored(&["outro", "g-x", "y"], &|id| super::heir_row(&[], &[], id)).0, 0);
+    }
+
+    /// O grupo do topo, aberto, cresce para cima com a página anterior: o que estava na tela fica, com a roda andando ou não.
+    #[gpui::test]
+    fn an_open_group_that_grows_upwards_keeps_the_reading_place(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::{div, list, point, prelude::*, px, size, Context, ListAlignment, ListOffset, ListState, Window};
+        struct Conversation(ListState, Vec<f32>);
+        impl Render for Conversation {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let heights = self.1.clone();
+                list(self.0.clone(), move |ix, _, _| div().h(px(heights[ix])).w_full().into_any_element()).size_full()
+            }
+        }
+        let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cx = cx.add_empty_window();
+        for (wheel, offset) in [(0., 350.), (-20., 330.)] {
+            let state = ListState::new(4, ListAlignment::Bottom, px(300.));
+            state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(50.) });
+            let mut draw = |heights: &[f32]| {
+                let (state, heights) = (state.clone(), heights.to_vec());
+                cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), move |_, cx| cx.new(|_| Conversation(state, heights)).into_any_element());
+            };
+            draw(&[100.; 4]);
+            super::splice_keeping_anchor(&state, &ids(&["g-c2", "a", "b", "c"]), 0..1, &ids(&["x", "y", "g-c1"]), |_| Some(2));
+            state.scroll_by(px(wheel));
+            draw(&[100., 100., 400., 100., 100., 100.]);
+            let top = state.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (2, px(offset)));
+        }
     }
 
     /// A conversa guarda no fim o espaço da pílula de coordenação: rolar até o máximo deixa a última linha acima dele.

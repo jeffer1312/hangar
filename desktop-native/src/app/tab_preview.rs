@@ -195,7 +195,7 @@ pub(super) struct TabPreview {
     _events: Option<tokio::task::JoinHandle<()>>,
 }
 
-/// Só vale depois do layout do quadro.
+/// Só vale depois do layout do quadro: linha acima da tela ainda sem medida conta 0 px, e o meio passaria por topo.
 pub(super) fn near_top(list: &ListState) -> bool { -f32::from(list.scroll_px_offset_for_scrollbar().y) < OLDER_NEAR }
 
 /// A primeira das linhas `held` que continua em `now`, com o lugar dela nas duas. O grupo do topo troca de id quando a
