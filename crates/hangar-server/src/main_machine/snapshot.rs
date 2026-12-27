@@ -18,6 +18,7 @@ use crate::{
     config_sync::{
         bundle::ITEMS,
         entries::{self, Folder, Snapshot},
+        export::codex_registry,
         http::full_context,
         rules,
         source::{Context, read_json},
@@ -98,7 +99,11 @@ impl Signature {
                 vec![settings, claude.join("plugins/installed_plugins.json"), claude.join("plugins/known_marketplaces.json")]
             }
             "claude_env" | "claude_settings" => vec![settings],
-            "codex" => ["AGENTS.md", "config.toml"].map(|name| Path::new(&ctx.roots.codex).join(name)).to_vec(),
+            "codex" => {
+                let mut paths = ["AGENTS.md", "config.toml"].map(|name| Path::new(&ctx.roots.codex).join(name)).to_vec();
+                paths.push(codex_registry(&ctx.roots).ok()?);
+                paths
+            }
             _ => ctx.value_files(item),
         };
         Some(Self { files: paths.into_iter().map(Seen::at).collect(), resets, servers: None })

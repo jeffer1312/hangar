@@ -805,6 +805,59 @@ fn plugins(ctx: &Context, bundle: &mut Bundle, keep: Option<&Vec<String>>) -> Re
     )
 }
 
+/// O registro do que a integração do Hangar levou do Claude daqui para o Codex.
+pub fn codex_registry(roots: &Roots) -> Result<PathBuf, Error> {
+    crate::codex_setup::status::root(Path::new(&roots.home), Path::new(&roots.codex))
+        .map(|work| work.join("estado.json"))
+        .map_err(|error| Error::new("config_sync_unreadable", error.message, json!({})))
+}
+
+/// O que o `config.toml` do Codex tem de cada máquina: o que o Hangar monta do Claude dela e o que o próprio app grava.
+/// Igualado, voltaria ao que era na integração seguinte.
+pub struct CodexLocal(Value);
+
+impl CodexLocal {
+    pub fn read(roots: &Roots) -> Result<Self, Error> {
+        let raw = match hangar_core::fs::read_replaced(&codex_registry(roots)?) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self(json!({}))),
+            raw => raw?,
+        };
+        serde_json::from_slice(&raw).map(Self).map_err(|error| Error::new("config_sync_invalid_json", error.to_string(), json!({})))
+    }
+
+    fn has(&self, key: &str, name: &str) -> bool {
+        self.0[key].get(name).is_some() || key == "mcp_servers" && (name == "node_repl" || MACHINE_MCP.contains(&name))
+    }
+
+    /// Só o que é da pessoa; `None` quando não sobra nada.
+    fn without(&self, key: &str, mut value: Value) -> Option<Value> {
+        let Some(map) = value.as_object_mut() else { return Some(value) };
+        match key {
+            // As variáveis do Codex são as do Claude da máquina, e as dele já são comparadas.
+            "shell_environment_policy" => {
+                map.shift_remove("set");
+            }
+            "mcp_servers" | "agents" => map.retain(|name, _| !self.has(key, name)),
+            _ => return Some(value),
+        }
+        (!map.is_empty()).then_some(value)
+    }
+
+    /// O valor a gravar aqui: o que chegou, com o desta máquina no lugar. Sem `exact`, também os outros servidores MCP daqui.
+    pub fn joined(&self, key: &str, current: &Value, incoming: &Value, exact: bool) -> Value {
+        let mixed = ["shell_environment_policy", "mcp_servers", "agents"].contains(&key);
+        if !mixed || !(incoming.is_object() || incoming.is_null()) {
+            return incoming.clone();
+        }
+        let ours = |name: &str| if key == "shell_environment_policy" { name == "set" } else { self.has(key, name) };
+        let all = |value: &Value| value.as_object().cloned().unwrap_or_default();
+        let mut merged = all(current);
+        merged.retain(|name, _| ours(name) || key == "mcp_servers" && !exact);
+        merged.extend(all(incoming).into_iter().filter(|(name, _)| !ours(name)));
+        if merged.is_empty() { Value::Null } else { Value::Object(merged) }
+    }
+}
+
 fn codex(ctx: &Context, bundle: &mut Bundle, keep: Option<&Vec<String>>) -> Result<Value, Error> {
     const PREFS: &[&str] = &[
         "model",
@@ -864,6 +917,7 @@ fn codex(ctx: &Context, bundle: &mut Bundle, keep: Option<&Vec<String>>) -> Resu
             _ => false,
         }
     }
+    let local = CodexLocal::read(roots)?;
     let mut prefs = json!({});
     for (key, value) in config.as_table().into_iter().flatten() {
         if !PREFS.contains(&key.as_str()) {
@@ -873,14 +927,11 @@ fn codex(ctx: &Context, bundle: &mut Bundle, keep: Option<&Vec<String>>) -> Resu
             bundle.warn("codex", "config_sync_unsupported_value", json!({"key":key}));
             continue;
         }
-        let mut value = serde_json::to_value(value)
+        let value = serde_json::to_value(value)
             .map_err(|e| Error::new("config_sync_invalid_toml", e.to_string(), json!({})))?;
-        if key == "mcp_servers" {
-            if let Some(servers) = value.as_object_mut() {
-                servers.retain(|k, _| !MACHINE_MCP.contains(&k.as_str()));
-            }
+        if let Some(value) = local.without(key, value) {
+            prefs[key] = value;
         }
-        prefs[key] = value;
     }
     let config = canon(&pick(&prefs, keep, "config:"), roots);
     data["hashes"].as_object_mut().unwrap().extend(

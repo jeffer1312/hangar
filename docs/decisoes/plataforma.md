@@ -589,7 +589,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
   comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
-  modelo juntos) e vai no mesmo pacote da chave cadastrada. Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
+  modelo juntos) e vai no mesmo pacote da chave cadastrada. No `config.toml` do Codex, as variáveis de ambiente, o que a
+  integração levou do Claude da máquina e o que o próprio Codex grava (`CodexLocal`) também ficam: não aparecem como diferença nem são trocados ao receber
+  ([motivo](#o-que-o-hangar-põe-no-codex-não-é-diferença-27122026)). Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
   erro levam o nome da entrada e o código. As rotas `/api/main-machine*` são só do dono.
   [Motivo](#máquina-principal-26122026).
 - **Compartilhar sessão: só a porta do convidado (8766, por Funnel 8443 ou pelo site
@@ -1959,6 +1961,27 @@ Limites conhecidos:
 - O valor devolvido chega às contas espelhadas na próxima sessão aberta nelas.
 
 O mock e o plano estão em `docs/mocks/2026-12-27-decidir-diferencas/` e `docs/planos/2026-12-27-decidir-diferencas.md`.
+
+## O que o Hangar põe no Codex não é diferença (27/12/2026)
+
+No primeiro uso da tela de decidir, "Variáveis de ambiente do Codex" terminou em "Isto mudou enquanto era enviado" em duas das
+quatro máquinas. As variáveis do Codex eram as do Claude da mesma máquina, que a integração leva para lá, mais uma do próprio
+Codex. A pessoa tinha deixado algumas variáveis do Claude só numa máquina, então o Codex de cada uma recebia uma lista diferente:
+gravar a da principal durava até a integração seguinte, segundos depois.
+
+- **As variáveis do Codex saem da comparação.** Quem quer uma variável em todas a põe no Claude, que já é comparado, e a integração
+  de cada máquina a leva ao Codex. Comparar só as postas à mão não bastava: a que chegou por uma cópia anterior ficaria como se fosse
+  da pessoa, e mandá-la de volta falharia sempre. O resto da seção (`inherit` e afins) continua sendo comparado.
+- **MCP e agentes são separados por nome, pelo registro da integração** (`~/.hangar/codex-integracao/<conta>/estado.json`). O que a
+  pessoa pôs direto no Codex não está nele e continua sendo comparado.
+- **O `node_repl` é do app do Codex**, com o caminho da instalação e a versão dele.
+- **Receber troca só o resto.** O que é da máquina fica, também ao desfazer.
+
+Limites conhecidos:
+- O lote feito antes desta mudança não devolve as variáveis nem os MCP do Codex, porque o hash guardado nele incluía o que é da máquina.
+- O MCP posto à mão no Codex de uma máquina e vindo do Claude na outra não vai para ela: o pedido falha se não houver outro junto.
+- Com uma máquina em versão anterior, as variáveis ainda aparecem como diferença até ela atualizar.
+- Com a sincronização do Codex desligada depois de já ter rodado, o registro antigo continua valendo: o que ele lista não é comparado.
 
 ## Deixar todas iguais só copia o que falta (27/12/2026)
 

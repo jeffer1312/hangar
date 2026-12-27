@@ -837,6 +837,47 @@ async fn undoing_only_switches_off_what_was_already_installed_and_spares_who_had
     assert_eq!((read(".claude-espelho/settings.json"), read(".claude-espelho/.claude.json")), (json!({"enabledPlugins": {}}), json!({"mcpServers": {}})));
 }
 
+/// Um Codex com o que a integração levou do Claude da máquina (`projected`) e o que a pessoa pôs nele.
+fn codex_with(machine: &Machine, config: &str, projected: Value) {
+    let registry = super::export::codex_registry(&machine.ctx.roots).unwrap();
+    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    std::fs::write(registry, projected.to_string()).unwrap();
+    std::fs::create_dir_all(machine.path(".codex")).unwrap();
+    machine.write(".codex/config.toml", config);
+}
+
+#[test]
+fn what_each_machine_puts_in_its_own_codex_is_not_a_difference() {
+    let (one, other) = (Machine::new(), Machine::new());
+    let mine = "[mcp_servers.meu]\ncommand = \"sh\"\n";
+    let local = "[mcp_servers.x]\nurl = \"https://x.example\"\n[mcp_servers.node_repl]\ncommand = \"/a\"\n[shell_environment_policy.set]\nA = \"1\"\n";
+    codex_with(&one, &format!("{mine}{local}"), json!({"mcp_servers": {"x": {}}}));
+    codex_with(&other, &format!("{mine}[shell_environment_policy.set]\nB = \"2\"\n"), json!({}));
+    let sides = |machine: &Machine| snapshot(&machine.ctx, &["codex"]).sides;
+    assert_eq!(sides(&one).keys().collect::<Vec<_>>(), ["codex/config:mcp_servers"]);
+    assert_eq!(sides(&one), sides(&other));
+    // O mesmo servidor, posto pela pessoa no Codex, é dela.
+    codex_with(&other, &format!("{mine}{local}"), json!({}));
+    assert_ne!(sides(&one), sides(&other));
+}
+
+#[test]
+fn what_arrives_in_codex_keeps_what_this_machine_put_there() {
+    let here = Machine::new();
+    codex_with(&here, "", json!({"mcp_servers": {"x": {}}}));
+    let local = super::export::CodexLocal::read(&here.ctx.roots).unwrap();
+    let policy = "shell_environment_policy";
+    let current = json!({"inherit": "core", "set": {"A": "1"}});
+    assert_eq!(local.joined(policy, &current, &json!({"inherit": "all", "set": {"A": "de lá", "B": "2"}}), false), json!({"inherit": "all", "set": {"A": "1"}}));
+    assert_eq!(local.joined(policy, &current, &Value::Null, true), json!({"set": {"A": "1"}}));
+    assert_eq!(local.joined(policy, &json!({"inherit": "core"}), &Value::Null, true), Value::Null);
+    let current = json!({"x": {"url": "daqui"}, "velho": {}});
+    let arriving = json!({"x": {"url": "de lá"}, "meu": {}});
+    assert_eq!(local.joined("mcp_servers", &current, &arriving, false), json!({"x": {"url": "daqui"}, "velho": {}, "meu": {}}));
+    assert_eq!(local.joined("mcp_servers", &current, &arriving, true), json!({"x": {"url": "daqui"}, "meu": {}}));
+    assert_eq!(local.joined("model", &json!("a"), &json!("b"), false), json!("b"));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_hook_given_back_keeps_the_script_that_is_here_and_brings_the_one_that_is_missing() {

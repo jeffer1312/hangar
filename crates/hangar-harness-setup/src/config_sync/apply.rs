@@ -289,6 +289,7 @@ impl hangar_config_bundle::Services for Services {
         exact: bool,
     ) -> Result<Vec<String>, Error> {
         let mut changed = Vec::new();
+        let local = export::CodexLocal::read(&context.roots)?;
         crate::codex_setup::files::edit_config(
             &self.accounts.env,
             &Path::new(&context.roots.codex).join("config.toml"),
@@ -299,13 +300,7 @@ impl hangar_config_bundle::Services for Services {
                 let incoming = config.as_object().ok_or("configuração Codex não é objeto")?;
                 let mut edits = Vec::new();
                 for (key,value) in incoming {
-                    let value = if key == "mcp_servers" && (value.is_object() || exact) && current[key].is_object() {
-                        let mut merged = current[key].as_object().unwrap().clone();
-                        // Os servidores do Hangar são desta máquina, e o pacote nunca os traz.
-                        merged.retain(|name, _| !exact || export::MACHINE_MCP.contains(&name.as_str()));
-                        merged.extend(value.as_object().into_iter().flatten().map(|(name, server)| (name.clone(), server.clone())));
-                        if merged.is_empty() && value.is_null() { Value::Null } else { Value::Object(merged) }
-                    } else { value.clone() };
+                    let value = local.joined(key, &current[key], value, exact);
                     if current.get(key).unwrap_or(&Value::Null) != &value {
                         changed.push(format!("config:{key}"));
                         edits.push(json!({"keyPath":hangar_core::pycompat::pyjson::dumps(&json!(key),false),"value":value,"mergeStrategy":"replace"}));
