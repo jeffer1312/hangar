@@ -453,6 +453,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   religa até 999 vezes; o `scripts/hangar-server-lookup` e todo
   `sys.executable` gravado usam o caminho real. Hooks, atalhos, `plugin-dir`, skills e `⟦HANGAR⟧`
   gravam `~/.hangar/current` sem resolver o link, e toleram a pasta ausente por um instante.
+- **O servidor de pé sai por `hangar_server::leave`, nunca por `std::process::exit`.** No Unix o `process::exit` roda os
+  encerramentos das bibliotecas com as outras threads vivas, e uma conexão TLS em andamento vira `SIGABRT`
+  ([motivo](#a-parada-limpa-terminava-em-sigabrt-27122026)).
 - **Hooks e atalhos chamam a cópia dos hooks, que a volta de versão não troca.** No pacote, o
   servidor copia a si mesmo para `~/.hangar/bin/hangar-hooks` (`.exe` no Windows) ao gravar os
   hooks, e é ela que os hooks dos agentes e os atalhos `.cmd` do Windows chamam. A versão anterior
@@ -610,6 +613,21 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## A parada limpa terminava em SIGABRT (27/12/2026)
+
+O teste `b25_b26_sigterm_stops_in_order_and_the_next_boot_counts_nothing` falhou uma vez na `main`: o servidor recebeu o
+`SIGTERM` e não saiu com sucesso. Repetir subida e parada no CI, 12 servidores ao mesmo tempo, reproduziu: 5 `SIGABRT`
+em 29 mil vidas com o binário publicado (e nenhum em outras 39 mil, noutra máquina do CI) e 3 em 27 mil com o de
+depuração.
+
+O despejo de memória mostrou a thread principal dentro do `exit` da libc e uma do Tokio no meio de uma negociação TLS,
+em `RAND_bytes` → `tree_jitter_initialize` → `abort`. A `aws-lc` 0.45 registra um encerramento que libera o gerador de
+números aleatórios do processo; a thread que pede o primeiro número depois disso aborta. A parada já estava gravada, então
+a subida seguinte não contava queda, mas o systemd via o serviço cair por sinal.
+
+A saída passou a ser `_exit`, que não roda esses encerramentos. Diário, telemetria e marca de vida são gravados antes, e o
+log não tem buffer. No Windows o `process::exit` chama o `ExitProcess`, que não passa pelo `atexit` do programa.
 
 ## Onde o servidor trava no Linux (27/12/2026)
 
