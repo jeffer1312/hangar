@@ -109,9 +109,9 @@ impl Panel {
         if self.picks.get(entry) == Some(&option) { self.picks.remove(entry); } else { self.picks.insert(entry.to_owned(), option); }
     }
 
-    /// "Marcar todas" de um tipo. A que tem mais de uma saída espera a pessoa escolher.
+    /// "Marcar todas" de um tipo. A que tem mais de uma saída espera a pessoa escolher, e apagar nunca entra.
     fn pick_all(&mut self, differences: &[&Difference], on: bool) {
-        for difference in differences.iter().filter(|difference| difference.options.len() == 1) {
+        for difference in differences.iter().filter(|difference| difference.simple()) {
             if on { self.picks.insert(difference.entry.clone(), 0); } else { self.picks.remove(&difference.entry); }
         }
     }
@@ -212,6 +212,25 @@ impl Hangar {
         self.send_to_machines(async move { rules::sync_differences(&servers, &list).await }, cx);
     }
 
+    /// "Apagar em todas", só depois da confirmação.
+    fn delete_button(&self, difference: &Difference, cx: &mut Context<Self>) -> Option<Button> {
+        let option = difference.options.iter().find(|option| option.keep == Keep::Delete)?;
+        let (entry, name) = (difference.entry.clone(), difference.name.clone());
+        Some(Button::new(SharedString::from(format!("main-machine-delete-{entry}"))).ghost().small().label(option.text.clone()).text_color(theme::muted())
+            .disabled(self.main_machine.panel.busy)
+            .on_click(cx.listener(move |_, _, window, cx| {
+                let (this, entry) = (cx.entity().downgrade(), entry.clone());
+                confirm_deletion(&name, window, cx, move |cx| { let _ = this.update(cx, |this, cx| this.delete_everywhere(&entry, cx)); });
+            })))
+    }
+
+    /// A lista pode ter mudado com a pergunta aberta: vale a opção de agora.
+    fn delete_everywhere(&mut self, entry: &str, cx: &mut Context<Self>) {
+        let option = self.main_machine.differences.iter().find(|difference| difference.entry == entry)
+            .and_then(|difference| difference.options.iter().position(|option| option.keep == Keep::Delete));
+        if let Some(option) = option { self.sync_picked(vec![(entry.to_owned(), option)], cx); }
+    }
+
     fn leave_picked(&mut self, entries: Vec<String>, cx: &mut Context<Self>) {
         let m = &mut self.main_machine;
         if m.panel.busy || m.sample { return; }
@@ -286,12 +305,12 @@ impl Hangar {
                 else { (tr_shared("main_machine_sending", &[]), theme::accent_dim(), theme::accent_text()) };
             vec![press("main-machine-sync", &text, false).role(Role::Status).flex_1().bg(fill).text_color(ink)]
         } else {
-            let single = difference.options.len() == 1;
-            difference.options.iter().enumerate().map(|(index, option)| {
+            let single = difference.simple();
+            difference.options.iter().enumerate().filter(|(_, option)| option.keep != Keep::Delete).map(|(index, option)| {
                 let entry = entry.clone();
                 let el = press(SharedString::from(format!("main-machine-option-{index}")), &option.text, !panel.busy).flex_1();
                 let el = if single { el.bg(stage::accent_fill()).text_color(theme::on_accent()) } else {
-                    el.border_1().border_color(theme::border_strong()).when(option.keep == Keep::Delete, |el| el.text_color(theme::danger_text()))
+                    el.border_1().border_color(theme::border_strong())
                 };
                 el.when(!panel.busy, |el| el.on_click(cx.listener(move |this, _, _, cx| this.sync_picked(vec![(entry.clone(), index)], cx))))
             }).collect()
@@ -307,6 +326,7 @@ impl Hangar {
                     .child(div().id("main-machine-item").role(Role::Status).text_size(px(13.)).text_color(detail.1).whitespace_normal().child(detail.0))))
             .children(failure_lines(difference))
             .child(div().mt(px(14.)).flex().flex_wrap().gap(px(10.)).child(leave).children(buttons))
+            .children(sent.is_none().then(|| self.delete_button(difference, cx)).flatten().map(|button| div().mt(px(8.)).flex().justify_center().child(button)))
     }
 
     /// Por onde a diferença vai: de quem a tem para a principal, e dela para as outras.
@@ -371,7 +391,7 @@ impl Hangar {
     fn difference_group(&self, item: &str, list: &[&Difference], cx: &mut Context<Self>) -> Div {
         let panel = &self.main_machine.panel;
         let label = tr_shared(&format!("shared_config_item_{item}"), &[]);
-        let open: Vec<&Difference> = list.iter().copied().filter(|difference| difference.options.len() == 1 && panel.sent(&difference.entry).is_none()).collect();
+        let open: Vec<&Difference> = list.iter().copied().filter(|difference| difference.simple() && panel.sent(&difference.entry).is_none()).collect();
         let all = !open.is_empty() && open.iter().all(|difference| panel.picks.contains_key(&difference.entry));
         let entries: Vec<String> = open.iter().map(|difference| difference.entry.clone()).collect();
         let rows: Vec<_> = list.iter().map(|difference| self.difference_row(difference, cx)).collect();
@@ -403,7 +423,8 @@ impl Hangar {
             .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(difference.name.clone()))
             .child(div().text_size(px(12.5)).text_color(color).whitespace_normal().child(text));
         let entry = difference.entry.clone();
-        let single = difference.options.len() == 1;
+        let single = difference.simple();
+        let (beside, below) = match sent { Some(_) => (None, None), None if single => (self.delete_button(difference, cx), None), None => (None, self.delete_button(difference, cx)) };
         div().border_t_1().border_color(theme::border()).px(px(13.)).py(px(10.)).flex().flex_col().gap(px(8.))
             .child(div().flex().items_center().gap(px(11.))
                 .map(|el| if done { el.child(chrome::small_icon(IconName::Check, 16., theme::success())) }
@@ -413,13 +434,14 @@ impl Hangar {
                             .accessibility_label(difference.name.clone())
                             .on_click(cx.listener(move |this, _: &bool, _, cx| { this.main_machine.panel.pick(&entry, 0); cx.notify(); })))
                     } else { el })
-                .child(names))
-            .when(!single && sent.is_none(), |el| el.child(div().flex().flex_wrap().gap(px(6.)).children(difference.options.iter().enumerate().map(|(index, option)| {
+                .child(names).children(beside))
+            .when(!single && sent.is_none(), |el| el.child(div().flex().flex_wrap().gap(px(6.)).children(difference.options.iter().enumerate()
+                .filter(|(_, option)| option.keep != Keep::Delete).map(|(index, option)| {
                 let (entry, on) = (entry.clone(), pick == Some(index));
                 Button::new(SharedString::from(format!("main-machine-pick-{entry}-{index}"))).outline().small().label(option.text.clone()).selected(on).aria_selected(on)
-                    .when(option.keep == Keep::Delete, |el| el.text_color(theme::danger_text())).disabled(panel.busy)
+                    .disabled(panel.busy)
                     .on_click(cx.listener(move |this, _, _, cx| { this.main_machine.panel.pick(&entry, index); cx.notify(); }))
-            }).collect::<Vec<_>>())))
+            }).collect::<Vec<_>>()).children(below)))
             .children(failure_lines(difference))
     }
 
@@ -464,6 +486,12 @@ impl Hangar {
 fn confirm_promotion(name: &str, window: &mut Window, cx: &mut App, act: impl Fn(&mut App) + 'static) {
     chrome::confirm_alert(window, cx, tr_shared("main_machine_make_main_confirm_title", &[("machine", name)]), tr_shared("main_machine_make_main_confirm_body", &[]),
         tr_shared("main_machine_make_main", &[]), ButtonVariant::Primary, move |_, cx| { act(cx); true });
+}
+
+/// Apagar alcança todas as máquinas, inclusive as que não estão nesta tela.
+fn confirm_deletion(name: &str, window: &mut Window, cx: &mut App, act: impl Fn(&mut App) + 'static) {
+    chrome::confirm_alert(window, cx, tr_shared("main_machine_delete_confirm_title", &[("name", name)]), tr_shared("main_machine_delete_confirm_body", &[]),
+        tr_shared("main_machine_delete_all", &[]), ButtonVariant::Danger, move |_, cx| { act(cx); true });
 }
 
 /// Se dá para trocar "Receber ajustes", e a frase embaixo. A escolha guarda identificadores: sem o dela, nada mudaria.
@@ -595,9 +623,9 @@ impl Render for RouteView {
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::super::preview;
-    use super::{LOST_AFTER, Panel, Sent, confirm_promotion, receive_state};
+    use super::{LOST_AFTER, Panel, Sent, confirm_deletion, confirm_promotion, receive_state};
     use crate::{api::main_machine as rules, i18n::tr_shared};
-    use ::gpui::{AppContext, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window, div};
+    use ::gpui::{App, AppContext, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window, div};
     use rules::{Keep, SyncState};
     use std::{cell::Cell, rc::Rc};
 
@@ -609,9 +637,11 @@ mod tests {
         let mut panel = Panel::default();
         panel.pick_all(&all, true);
         for difference in &differences {
-            assert_eq!(panel.picks.contains_key(&difference.entry), difference.options.len() == 1, "{}", difference.entry);
+            assert_eq!(panel.picks.contains_key(&difference.entry), difference.simple(), "{}", difference.entry);
+            assert!(panel.picks.get(&difference.entry).is_none_or(|pick| difference.options[*pick].keep != Keep::Delete), "{}", difference.entry);
         }
-        assert!(differences.iter().any(|difference| difference.options.len() > 1), "a amostra tem versões diferentes");
+        assert!(differences.iter().any(|difference| difference.simple() && difference.options.len() > 1), "a amostra tem uma simples que também se apaga");
+        assert!(differences.iter().any(|difference| !difference.simple()), "a amostra tem versões diferentes");
         panel.pick_all(&all, false);
         assert!(panel.picks.is_empty());
     }
@@ -714,13 +744,22 @@ mod tests {
 
     #[::gpui::test]
     fn making_a_machine_the_main_one_waits_for_the_confirmation(cx: &mut TestAppContext) {
+        waits_for_the_confirmation(cx, |window, cx, count| confirm_promotion("Notebook", window, cx, move |_| count.set(count.get() + 1)));
+    }
+
+    #[::gpui::test]
+    fn deleting_on_all_waits_for_the_confirmation(cx: &mut TestAppContext) {
+        waits_for_the_confirmation(cx, |window, cx, count| confirm_deletion("foto", window, cx, move |_| count.set(count.get() + 1)));
+    }
+
+    fn waits_for_the_confirmation(cx: &mut TestAppContext, ask: fn(&mut Window, &mut App, Rc<Cell<u32>>)) {
         cx.update(|cx| { gpui_kit::init(cx); cx.set_reduce_motion(true); });
         let (_, cx) = cx.add_window_view(|window, cx| { let view = cx.new(|_| Host); gpui_kit::component::Root::new(view, window, cx) });
-        let promoted = Rc::new(Cell::new(0));
+        let done = Rc::new(Cell::new(0));
         let draw = |cx: &mut VisualTestContext| { cx.run_until_parked(); cx.update(|window, cx| { let _ = window.draw(cx); }); };
         let open = |cx: &mut VisualTestContext| {
-            let count = promoted.clone();
-            cx.update(|window, cx| confirm_promotion("Notebook", window, cx, move |_| count.set(count.get() + 1)));
+            let count = done.clone();
+            cx.update(|window, cx| ask(window, cx, count));
             draw(cx);
             draw(cx);
         };
@@ -731,12 +770,12 @@ mod tests {
             draw(cx);
         };
         open(cx);
-        assert_eq!(promoted.get(), 0, "abrir a pergunta não troca nada");
+        assert_eq!(done.get(), 0, "abrir a pergunta não faz nada");
         enter(cx);
-        assert_eq!(promoted.get(), 0, "o foco começa no Cancelar");
+        assert_eq!(done.get(), 0, "o foco começa no Cancelar");
         open(cx);
         cx.simulate_keystrokes("right");
         enter(cx);
-        assert_eq!(promoted.get(), 1);
+        assert_eq!(done.get(), 1);
     }
 }

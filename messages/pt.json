@@ -16681,6 +16681,8 @@
   "main_machine_sync": "Sincronizar",
   "main_machine_leave": "Deixar assim",
   "main_machine_delete_all": "Apagar em todas",
+  "main_machine_delete_confirm_title": "Apagar {name} em todas?",
+  "main_machine_delete_confirm_body": "Some da principal e de todas as máquinas que recebem ajustes, com uma cópia de segurança em cada uma.",
   "main_machine_bring_back": "Trazer de volta",
   "main_machine_keep": "Manter",
   "main_machine_version_of": "Versão de {machine}",

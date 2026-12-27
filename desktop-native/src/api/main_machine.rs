@@ -707,9 +707,16 @@ pub(crate) struct Difference {
     pub title: String,
     pub detail: String,
     pub machines: Vec<MachineDifference>,
-    /// Mais de uma: a pessoa escolhe.
+    /// Mais de uma: a pessoa escolhe. Apagar em todas vem por último, e as telas pedem confirmação.
     pub options: Vec<DifferenceOption>,
     pub sync: Option<Sync>,
+}
+
+impl Difference {
+    /// Só tem um caminho além de apagar, o primeiro da lista: é o que "Marcar todas" marca. O apagado numa máquina sempre espera a escolha.
+    pub(crate) fn simple(&self) -> bool {
+        self.options.iter().filter(|option| option.keep != Keep::Delete).count() == 1 && (self.kind != ChangeKind::Gone || self.options.len() == 1)
+    }
 }
 
 fn new_key(item: &str) -> &'static str {
@@ -791,14 +798,15 @@ fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Opti
     };
     let option = |keep: Keep, entry: &ServerEntry, text: String| DifferenceOption { keep, server: entry.id.clone(), text };
     let mut options = Vec::new();
-    if let Some(one) = of(&[Kind::GoneHere, Kind::GoneMain]).into_iter().find(|one| one.can_delete) {
-        options.push(option(Keep::Delete, one.entry, text("main_machine_delete_all")));
-    }
     if let Some(entry) = in_main { options.push(option(Keep::Main, entry, label(Keep::Main, main))); }
     options.extend(versions.iter().map(|(_, same)| {
         let machines: Vec<&str> = same.iter().map(|entry| entry.label.as_str()).collect();
         option(Keep::Here, same[0], label(Keep::Here, &and_list(&machines)))
     }));
+    // Existe num lado e falta no outro: a que só mudou não se apaga por aqui.
+    if let Some(one) = found.iter().find(|one| one.can_delete && one.kind != Kind::Changed) {
+        options.push(option(Keep::Delete, one.entry, text("main_machine_delete_all")));
+    }
 
     let place = if kind == ChangeKind::Gone {
         let mut gone: Vec<&str> = of(&[Kind::GoneHere]).into_iter().map(|one| one.entry.label.as_str()).collect();
@@ -1053,7 +1061,7 @@ mod tests {
         for case in list(&fixtures()["differences"]) {
             let (servers, reads) = setup(&case["machines"]);
             let found: Vec<Value> = differences(&servers, &reads).iter().map(|one| json!({
-                "entry": one.entry, "item": one.item, "label": one.name, "title": one.title, "detail": one.detail,
+                "entry": one.entry, "item": one.item, "label": one.name, "simple": one.simple(), "title": one.title, "detail": one.detail,
                 "kind": match one.kind { ChangeKind::New => "new", ChangeKind::Changed => "changed", ChangeKind::Gone => "gone" },
                 "options": one.options.iter().map(|option| json!([option.keep, option.server, option.text])).collect::<Vec<_>>(),
                 "machines": one.machines.iter().map(|machine| json!([machine.server, kind_name(machine.kind)])).collect::<Vec<_>>(),

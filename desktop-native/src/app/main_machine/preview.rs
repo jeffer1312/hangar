@@ -38,7 +38,7 @@ pub(super) fn troubled() -> Reads {
         json!({"main_known": false, "error": "main_machine_not_linked", "steps": {}}))
 }
 
-/// Uma skill só no PC; `sync`: em que pé está o envio dela.
+/// Uma skill só no PC, com "Apagar em todas" embaixo dos dois botões; `sync`: em que pé está o envio dela.
 pub(super) fn one(sync: Option<&str>) -> (Vec<ServerEntry>, Reads) {
     let row = json!([{"entry": "claude_skills/skills/hooked-ux", "kind": "only_here", "can_delete": true}]);
     let syncs = sync.map_or(json!([]), |state| json!([{"entry": "claude_skills/skills/hooked-ux", "state": state, "code": "config_sync_io"}]));
@@ -52,7 +52,7 @@ pub(super) fn many() -> (Vec<ServerEntry>, Reads) {
         {"entry": "claude_skills/skills/impeccable", "kind": "only_here", "can_delete": true},
         {"entry": "claude_plugins/plugin:caveman", "kind": "changed", "version": "aaaaaaaaaaaa"},
         {"entry": "claude_agents/agents/revisor.md", "kind": "gone_here", "can_delete": true},
-        {"entry": "claude_mcp/figma", "kind": "only_here", "can_delete": true}],
+        {"entry": "claude_mcp/figma", "kind": "only_here"}],
         "conflicts": [{"entry": "claude_instructions/CLAUDE.md", "at": 1, "backup": "~/.hangar/backups/config-sync/1"}]});
     (servers(), reads(true, pc, json!({"differences": [{"entry": "claude_mcp/linear", "kind": "only_main"}]})))
 }

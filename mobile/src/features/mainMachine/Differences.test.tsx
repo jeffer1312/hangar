@@ -138,13 +138,40 @@ it('"Deixar assim" tira a diferença da tela', async () => {
   expect(container.textContent).toBe('');
 });
 
-it('apagado numa máquina: a pessoa escolhe entre apagar em todas e trazer de volta', async () => {
+const eraseLabel = (name: string) => `${m.main_machine_delete_all()}, ${name}`;
+/** Responde "Apagar em todas" na pergunta aberta. */
+async function confirmDeletion(alert: { mock: { calls: Parameters<typeof Alert.alert>[] } }, name: string) {
+  const [title, body, buttons] = alert.mock.calls.at(-1)!;
+  expect([title, body]).toEqual([m.main_machine_delete_confirm_title({ name }), m.main_machine_delete_confirm_body()]);
+  await act(async () => { buttons!.find((one) => one.text === m.main_machine_delete_all())!.onPress!(); await vi.advanceTimersByTimeAsync(0); });
+}
+
+it('apagado numa máquina: a pessoa escolhe entre trazer de volta e apagar em todas, que pede confirmação', async () => {
+  const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
   const calls = fakeNetwork({ casa: { choice }, mesa: { choice, differences: [{ ...skill('velha', 'gone_here'), version: null }] } });
   await render(<Page />);
   expect(container.textContent).toContain(m.main_machine_gone_title({ machine: 'mesa' }));
   expect(button(m.main_machine_bring_back())).toBeDefined();
-  await click(m.main_machine_delete_all());
+  await click(eraseLabel('velha'));
+  expect(calls.filter((call) => call.request.startsWith('POST'))).toEqual([]);
+  await confirmDeletion(alert, 'velha');
   expect(calls.find((call) => call.request.startsWith('POST'))?.body).toEqual({ entries: [{ entry: 'claude_skills/skills/velha', keep: 'delete' }] });
+});
+
+it('só numa máquina também se apaga em todas, e a falha não vira um "Tentar de novo" que mandaria o item às outras', async () => {
+  const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const mesa: FakeMachine = { choice, differences: [skill('velha')] };
+  const calls = fakeNetwork({ casa: { choice }, mesa }, () => {
+    mesa.syncs = [{ id: 'sync-1', entry: 'claude_skills/skills/velha', keep: 'delete', state: 'failed', code: 'config_sync_io' }];
+  });
+  await render(<Page />);
+  await click(eraseLabel('velha'));
+  await confirmDeletion(alert, 'velha');
+  expect(calls.find((call) => call.request.startsWith('POST'))?.body).toEqual({ entries: [{ entry: 'claude_skills/skills/velha', keep: 'delete' }] });
+  expect(container.textContent).toContain(m.main_machine_err_write());
+  expect(button(m.main_machine_retry())).toBeUndefined();
+  expect(button(m.main_machine_sync())).toBeDefined();
+  expect(button(eraseLabel('velha'))).toBeDefined();
 });
 
 it('muitas: "Marcar todas" manda o grupo num pedido só, e a que tem versões diferentes abre para escolher', async () => {
@@ -159,7 +186,8 @@ it('muitas: "Marcar todas" manda o grupo num pedido só, e a que tem versões di
   await click(m.main_machine_sync());
   const posts = calls.filter((call) => call.request.startsWith('POST'));
   expect(posts).toHaveLength(1);
-  expect(posts[0].body.entries.map((one: { entry: string }) => one.entry)).toEqual(['claude_skills/skills/a', 'claude_skills/skills/b']);
+  // Apagar também está nas opções delas, e nunca entra aqui.
+  expect(posts[0].body.entries).toEqual([{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'here' }]);
 });
 
 it('conflito fica na tela até o "Entendi"', async () => {

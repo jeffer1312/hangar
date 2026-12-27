@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import {
-  acknowledgeConflicts, chooseMain, currentMainChoice, leaveDifferences, mainMachineCodeText, mainMachineConflicts, mainMachineDifferences,
+  acknowledgeConflicts, chooseMain, currentMainChoice, isSimpleDifference, leaveDifferences, mainMachineCodeText, mainMachineConflicts, mainMachineDifferences,
   mainChoiceToRemember, mainMachineDoneText, mainMachineEntryName, mainMachineGate, mainMachineProgress, mainMachineTapText, parseMainChoice, parseMainMachine, readMainMachine, settleMainMachine, syncDifferences,
   type MainMachineRead, type MainMachineReads,
 } from './mainMachine';
@@ -24,7 +24,7 @@ interface Fixtures {
   differences: {
     name: string; machines: FixtureMachine[];
     rows: {
-      entry: string; item: string; label: string; kind: string; title: Text; detail: Text; options: [string, string, Text][];
+      entry: string; item: string; label: string; kind: string; simple: boolean; title: Text; detail: Text; options: [string, string, Text][];
       machines: [string, string][]; sync: { state: string; failed: [string, Text, Text][] } | null;
     }[];
   }[];
@@ -79,7 +79,7 @@ describe('shared cases', () => {
   it.each(cases.differences)('differences: $name', ({ machines, rows }) => {
     const [servers, reads] = setup(machines);
     const found = mainMachineDifferences(servers, reads).map((one) => ({
-      entry: one.entry, item: one.item, label: one.name, kind: one.kind, title: one.title, detail: one.detail,
+      entry: one.entry, item: one.item, label: one.name, kind: one.kind, simple: isSimpleDifference(one), title: one.title, detail: one.detail,
       options: one.options.map(({ keep, server, text }) => [keep, server, text]),
       machines: one.machines.map(({ server, kind }) => [server, kind]),
       sync: one.sync && { state: one.sync.state, failed: one.sync.failures.map(({ server, reason, detail }) => [server, reason, detail ?? '']) },

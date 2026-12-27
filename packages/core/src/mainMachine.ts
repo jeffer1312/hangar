@@ -583,7 +583,7 @@ export interface MainMachineDifference {
   title: string;
   detail: string;
   machines: MachineDifference[];
-  /** Mais de uma: a pessoa escolhe. */
+  /** Mais de uma: a pessoa escolhe. Apagar em todas vem por último, e as telas pedem confirmação. */
   options: DifferenceOption[];
   sync: DifferenceSync | null;
 }
@@ -625,6 +625,11 @@ function syncIn(machines: readonly Machine[], entry: string): DifferenceSync | n
   return { failures, state: found.some(({ sync }) => sync.state === 'sending') ? 'sending' : failures.length ? 'failed' : 'done' };
 }
 
+/** Só tem um caminho além de apagar, o primeiro da lista: é o que "Marcar todas" marca. O apagado numa máquina sempre espera a escolha. */
+export function isSimpleDifference({ kind, options }: MainMachineDifference): boolean {
+  return options.filter(({ keep }) => keep !== 'delete').length === 1 && (kind !== 'gone' || options.length === 1);
+}
+
 type Found = MachineDifference & { canDelete: boolean; version: string | null };
 
 /** Quem tem o mesmo conteúdo é uma versão só; sem `version`, cada máquina é a sua. */
@@ -648,11 +653,12 @@ function merged(entry: string, name: string | undefined, found: Found[], main: s
   const single = versions.length + (inMain ? 1 : 0) === 1;
   const text = (keep: 'here' | 'main', machine: string) => kind === 'gone' && keep === 'main' ? m.main_machine_bring_back()
     : !single ? m.main_machine_version_of({ machine }) : kind === 'gone' ? m.main_machine_keep() : m.main_machine_sync();
-  const deletable = gone.find((one) => one.canDelete);
+  // Existe num lado e falta no outro: a que só mudou não se apaga por aqui.
+  const deletable = found.find((one) => one.canDelete && one.kind !== 'changed');
   const options: DifferenceOption[] = [
-    ...(deletable ? [{ keep: 'delete' as const, server: deletable.server, text: m.main_machine_delete_all() }] : []),
     ...(inMain ? [{ keep: 'main' as const, server: inMain.server, text: text('main', main) }] : []),
     ...versions.map((same) => ({ keep: 'here' as const, server: same[0].server, text: text('here', joinList(same.map((one) => one.name))) })),
+    ...(deletable ? [{ keep: 'delete' as const, server: deletable.server, text: m.main_machine_delete_all() }] : []),
   ];
   const label = mainMachineEntryName(entry, name);
   const item = itemOf(entry);

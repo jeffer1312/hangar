@@ -755,6 +755,25 @@ async fn deleting_from_all_erases_on_each_one_and_keeps_a_copy() {
 }
 
 #[tokio::test]
+async fn deleting_what_the_main_machine_does_not_have_erases_it_on_the_others() {
+    let (a, b, c) = three().await;
+    b.teach("da b");
+    c.teach("da c");
+    b.round().await;
+    c.round().await;
+    assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "only_here");
+    assert_eq!(b.tap(SKILL, "delete").await["state"], "done");
+    assert_eq!((a.skill(), b.skill(), c.skill().as_deref()), (None, None, Some("da c")));
+    c.round().await;
+    assert_eq!(c.skill(), None);
+    assert!(found(&b.path(BACKUPS), "da b") && found(&c.path(BACKUPS), "da c"));
+    for machine in [&b, &c] {
+        machine.round().await;
+        assert_eq!((machine.skill(), difference(&machine.view().await, SKILL)), (None, None));
+    }
+}
+
+#[tokio::test]
 async fn what_the_old_main_machine_released_is_not_what_the_new_one_releases() {
     let (a, b, c) = three().await;
     b.teach("da b");

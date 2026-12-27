@@ -23,7 +23,7 @@ Telas disponíveis:
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
-  main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, uma diferença e muitas (sidebar_fixture.py)
+  main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, uma diferença (com Apagar em todas) e muitas (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer e parada no limite (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
 

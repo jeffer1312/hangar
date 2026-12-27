@@ -396,12 +396,11 @@ export function MainButton({ label, look, onPress, compact = false }: { label: s
   </Pressable>;
 }
 
-export function GhostButton({ label, onPress, disabled = false, danger = false }: { label: string; onPress: () => void; disabled?: boolean; danger?: boolean }) {
+export function GhostButton({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
   const c = useSettingsColors();
-  const { theme } = useUnistyles();
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [styles.ghost, { borderColor: c.borderStrong, opacity: disabled ? 0.35 : 1 }, pressed && { backgroundColor: c.hover }]}>
-    <Text style={[styles.ghostText, { color: danger ? theme.tokens.status.error : c.text }]}>{label}</Text>
+    <Text style={[styles.ghostText, { color: c.text }]}>{label}</Text>
   </Pressable>;
 }
 

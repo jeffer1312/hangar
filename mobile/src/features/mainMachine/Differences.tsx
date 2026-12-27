@@ -3,7 +3,7 @@ import { Alert, Pressable, Text, View } from 'react-native';
 import { useReducedMotion, type SharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  configSyncItemLabel, joinList, mainMachineConflicts, mainMachineDifferencesText, mainMachineFailures, mainMachineGate, mainMachineManualText, mainMachineProgress,
+  configSyncItemLabel, isSimpleDifference, joinList, mainMachineConflicts, mainMachineDifferencesText, mainMachineFailures, mainMachineGate, mainMachineManualText, mainMachineProgress,
   type ConfigSyncItem, type MachineProgress, type MainMachineProgress, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -128,7 +128,7 @@ function ItemLine({ card, state }: { card: DifferenceCard; state: CardState }) {
   const { theme } = useUnistyles();
   const { difference, option } = card;
   const done = state === 'done';
-  const text = state === 'sending' ? m.main_machine_sending() : done ? option?.keep === 'delete' ? m.main_machine_all_equal() : m.main_machine_sent_all()
+  const text = state === 'sending' ? m.main_machine_sending() : done ? option?.keep === 'delete' ? m.main_machine_deleted_all() : m.main_machine_sent_all()
     : difference.kind === 'new' ? difference.detail : joinList(difference.machines.map((one) => one.name));
   return <>
     <View style={[styles.itemIcon, { backgroundColor: c.accentDim }]}><Icon name={itemIcon(difference.item)} size={20} color={c.accentText} /></View>
@@ -139,26 +139,48 @@ function ItemLine({ card, state }: { card: DifferenceCard; state: CardState }) {
   </>;
 }
 
+/** "Apagar em todas": mais leve que os outros botões, e só depois de confirmar. */
+function DeleteLink({ card, state }: { card: DifferenceCard; state: CardState }) {
+  const c = useSettingsColors();
+  const { difference } = card;
+  const option = difference.options.find((one) => one.keep === 'delete');
+  if (!option || state === 'sending' || state === 'done') return null;
+  const disabled = state === 'leaving';
+  const confirm = () => Alert.alert(m.main_machine_delete_confirm_title({ name: difference.name }), m.main_machine_delete_confirm_body(), [
+    { text: m.comum_cancelar(), style: 'cancel' },
+    { text: option.text, style: 'destructive', onPress: () => { haptic.selection(); void sendDifferences([{ difference, option }]); } },
+  ]);
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${option.text}, ${difference.name}`} accessibilityState={{ disabled }} disabled={disabled} onPress={confirm}
+    style={[styles.delete, disabled && styles.off]}>
+    <Text style={[styles.small, { color: c.muted }]}>{option.text}</Text>
+  </Pressable>;
+}
+
 /** Os botões de uma diferença. Com mais de uma versão, ou apagada, a pessoa escolhe qual vale. */
 function Choices({ card, state }: { card: DifferenceCard; state: CardState }) {
   const { difference } = card;
   const { options } = difference;
-  const single = options.length === 1 ? options[0] : null;
+  const single = isSimpleDifference(difference) ? options[0] : null;
   const send = (option: (typeof options)[number]) => { haptic.selection(); void sendDifferences([{ difference, option }]); };
-  // "Tentar de novo" repete o que falhou: o envio, ou o "Deixar assim".
-  const again = state === 'failed' ? m.main_machine_retry() : null;
+  // "Tentar de novo" repete o que falhou: o envio, ou o "Deixar assim". Se pode ter sido o "Apagar em todas", este botão mandaria o item às outras.
+  const erasing = card.option ? card.option.keep === 'delete' : options.some((option) => option.keep === 'delete');
+  const again = state === 'failed' && (card.leave || !erasing) ? m.main_machine_retry() : null;
   const leave = <GhostButton label={(card.leave && again) || m.main_machine_leave()} disabled={state !== 'idle' && state !== 'failed'} onPress={() => { haptic.selection(); void ignoreDifferences([difference]); }} />;
   if (state === 'sending' || state === 'done') return <View style={styles.actions}>{leave}
     <MainButton compact label={state === 'done' ? m.main_machine_synced() : m.main_machine_sending()} look={state === 'done' ? 'done' : 'busy'} />
   </View>;
-  if (single) return <View style={styles.actions}>{leave}
-    <MainButton compact label={(!card.leave && again) || single.text} look={state === 'leaving' ? 'off' : 'accent'} onPress={state === 'leaving' ? undefined : () => send(single)} />
+  if (single) return <View style={styles.stack}>
+    <View style={styles.actions}>{leave}
+      <MainButton compact label={(!card.leave && again) || single.text} look={state === 'leaving' ? 'off' : 'accent'} onPress={state === 'leaving' ? undefined : () => send(single)} />
+    </View>
+    <DeleteLink card={card} state={state} />
   </View>;
   return <View style={styles.stack}>
-    {options.map((option) => <View key={`${option.keep}:${option.server}`} style={styles.actions}>
-      <GhostButton label={option.text} danger={option.keep === 'delete'} disabled={state === 'leaving'} onPress={() => send(option)} />
+    {options.filter((option) => option.keep !== 'delete').map((option) => <View key={`${option.keep}:${option.server}`} style={styles.actions}>
+      <GhostButton label={option.text} disabled={state === 'leaving'} onPress={() => send(option)} />
     </View>)}
     <View style={styles.actions}>{leave}</View>
+    <DeleteLink card={card} state={state} />
   </View>;
 }
 
@@ -181,7 +203,7 @@ function DifferencePanel({ card, progress, icons, clock }: { card: DifferenceCar
   </View>;
 }
 
-const selectable = (card: DifferenceCard) => card.difference.kind === 'new' && card.difference.options.length === 1 && (card.state === 'idle' || card.state === 'failed');
+const selectable = (card: DifferenceCard) => card.difference.kind === 'new' && isSimpleDifference(card.difference) && (card.state === 'idle' || card.state === 'failed');
 
 /** Várias: grupos por tipo, as simples marcadas e mandadas juntas, as que pedem escolha abertas uma a uma. */
 function DifferenceList({ cards }: { cards: readonly DifferenceCard[] }) {
@@ -221,6 +243,7 @@ function DifferenceList({ cards }: { cards: readonly DifferenceCard[] }) {
                 : choose ? <Icon name={open === entry ? 'ChevronUp' : 'ChevronDown'} size={18} color={c.faint} /> : null}
             </Pressable>
             {card.state === 'failed' ? <View style={styles.inside}><Failures card={card} /></View> : null}
+            {free ? <DeleteLink card={card} state={card.state} /> : null}
             {choose && open === entry ? <View style={styles.inside}>
               <Text style={[styles.small, { color: c.muted }]}>{card.difference.kind === 'gone' ? `${card.difference.title}. ${card.difference.detail}` : card.difference.detail}</Text>
               <Choices card={card} state={card.state} />
@@ -333,6 +356,8 @@ const styles = StyleSheet.create((theme) => ({
   body: { fontSize: theme.base.text.sm, lineHeight: 21 },
   actions: { flexDirection: 'row', gap: theme.base.space[3] },
   stack: { gap: theme.base.space[2] },
+  delete: { minHeight: 44, alignSelf: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[4] },
+  off: { opacity: 0.35 },
   groupHead: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
   group: { flex: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   checkAll: { minHeight: 44, justifyContent: 'center' },

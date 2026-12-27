@@ -564,7 +564,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   leva o hash esperado, conferido na trava do arquivo. Arquivo ilegível é `Unread`, nunca ausente, e não muda nada.
   [Motivo](#máquina-principal-26122026).
 - **Nada some das outras máquinas sem o toque da pessoa.** O que vai sozinho e sumiu de um lado vira diferença
-  ("Apagar em todas", "Trazer de volta", "Manter"); só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
+  ("Trazer de volta" ou "Manter", e "Apagar em todas"); o que só vai com o toque e existe num lado só também oferece
+  "Apagar em todas". Apagar vem sempre por último, mais leve que os outros botões, pede confirmação e não entra em "Marcar
+  todas". Só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
   é "voltou ao padrão": a preferência redefinida viaja porque `POST /api/config` a registra em `resets`. Principal cuja
   trilha não tem a última marca vista (backup antigo) não traz nada sozinha: o que difere espera a escolha. Principal
   reinstalada (`store_id` novo) recomeça como primeira vez, sem perder a edição que ainda ia ser mandada.
@@ -1832,8 +1834,11 @@ sincronizada ou marcada com "Deixar assim".
   espera o toque é conferido a cada 5 min. O consumo em máquina real ainda não foi medido.
 
 Limites conhecidos:
-- Skill, agente, plugin e hook apagados à mão numa máquina voltam como diferença do tipo "só na outra": a tela oferece mandar de
-  novo ou deixar assim. O servidor aceita apagar em todas, mas o botão só aparece no que vai sozinho.
+- Skill, agente, comando, plugin e hook apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
+  sabe se foi apagado ali ou criado aqui. Por decisão do dono, a tela oferece "Apagar em todas" nos dois casos, junto de
+  "Sincronizar" e "Deixar assim". O que existe nos dois lados com conteúdo diferente não tem esse botão.
+- "Apagar em todas" num plugin desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
+  backup, e se instala de novo pelo marketplace.
 - MCP, ajuste solto do `settings.json`, barra de status e Codex não têm "Apagar em todas" nem no servidor (`can_delete`): o
   espelho das contas não tira delas o que falta no principal, ou outro dono também grava esses arquivos.
 - O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
