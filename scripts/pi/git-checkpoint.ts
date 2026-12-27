@@ -41,7 +41,6 @@ interface Checkpoint extends Repository {
   shadowDir: string
   prompt: string
   createdAt: string
-  legacy: boolean
 }
 interface ActiveSession {
   key: string
@@ -58,17 +57,9 @@ interface CaptureJob {
   reason?: 'transition' | 'loop' | 'deadline'
 }
 
-export function sessionSlug(sessionFile: string | undefined): string {
+function sessionSlug(sessionFile: string | undefined): string {
   if (!sessionFile) return `ephemeral-${process.pid}`
   return path.basename(sessionFile).replace(/[^\w.-]+/g, '_')
-}
-
-function extractText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content.filter((part): part is { type: 'text'; text: string } =>
-    !!part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string')
-    .map(part => part.text).join(' ')
 }
 
 function contained(root: string, target: string): boolean {
@@ -322,16 +313,7 @@ export function createCheckpointExtension(pi: ExtensionAPI, agentContext: AgentC
       if (typeof data.ref !== 'string' || typeof data.prompt !== 'string' || typeof data.createdAt !== 'string') continue
       if (data.version === 2 && typeof data.workTree === 'string' && typeof data.repository === 'string' && typeof data.shadowDir === 'string') {
         views.push({ entryId: entry.id, ref: data.ref, prompt: data.prompt, createdAt: data.createdAt,
-          workTree: data.workTree, repository: data.repository, shadowDir: data.shadowDir, legacy: false })
-      } else if (data.version === undefined && typeof data.entryId === 'string' && agentContext.harness === 'pi') {
-        const file = ctx.sessionManager.getSessionFile()
-        const header = ctx.sessionManager.getHeader()
-        const user = branch.find(item => item.id === data.entryId)
-        if (!file || !header?.cwd || !user || user.type !== 'message' || user.message.role !== 'user') continue
-        const cwd = fs.realpathSync(header.cwd)
-        if (cwd !== fs.realpathSync(ctx.cwd)) continue
-        views.push({ entryId: data.entryId, ref: data.ref, prompt: extractText(user.message.content), createdAt: data.createdAt,
-          workTree: cwd, repository: '', shadowDir: path.join(checkpointRoot, sessionSlug(file)), legacy: true })
+          workTree: data.workTree, repository: data.repository, shadowDir: data.shadowDir })
       }
     }
     return views
@@ -340,7 +322,7 @@ export function createCheckpointExtension(pi: ExtensionAPI, agentContext: AgentC
   async function validateOrigin(checkpoint: Checkpoint, ctx: ExtensionContext): Promise<{ origin: string; repo: Repository }> {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(checkpoint.ref)) throw new Error('Checkpoint sem revisão de código válida')
     const repo = await repositoryAt(fs.realpathSync(ctx.cwd))
-    if (!repo || checkpoint.workTree !== (checkpoint.legacy ? fs.realpathSync(ctx.cwd) : repo.workTree)) {
+    if (!repo || checkpoint.workTree !== repo.workTree) {
       throw new Error('O checkpoint pertence a outro diretório ou projeto')
     }
     const root = fs.realpathSync(checkpointRoot)
@@ -350,14 +332,9 @@ export function createCheckpointExtension(pi: ExtensionAPI, agentContext: AgentC
     const options = { cwd: checkpoint.workTree, shadowDir: origin }
     const bare = (await git(['--git-dir', origin, 'rev-parse', '--is-bare-repository'], { cwd: origin, isolated: true })).toString('utf8').trim()
     if (bare !== 'true') throw new Error('Origem do checkpoint não é um repositório de snapshots')
-    if (checkpoint.legacy) {
-      const owner = (await git(['config', '--get', 'user.name'], options)).toString('utf8').trim()
-      if (owner !== 'pi-code-checkpoint') throw new Error('Não foi possível demonstrar a origem do checkpoint legado')
-    } else {
-      const originData = JSON.parse(fs.readFileSync(path.join(origin, ORIGIN_FILE), 'utf8'))
-      if (originData?.version !== 2 || originData.workTree !== repo.workTree || originData.repository !== repo.repository || checkpoint.repository !== repo.repository) {
-        throw new Error('A origem dos objetos não corresponde ao projeto do checkpoint')
-      }
+    const originData = JSON.parse(fs.readFileSync(path.join(origin, ORIGIN_FILE), 'utf8'))
+    if (originData?.version !== 2 || originData.workTree !== repo.workTree || originData.repository !== repo.repository || checkpoint.repository !== repo.repository) {
+      throw new Error('A origem dos objetos não corresponde ao projeto do checkpoint')
     }
     const type = (await git(['cat-file', '-t', checkpoint.ref], options)).toString('utf8').trim()
     if (type !== 'commit') throw new Error('A referência do checkpoint não é um commit')

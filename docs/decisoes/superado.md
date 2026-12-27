@@ -4,6 +4,27 @@ Estes trechos descrevem como algo **funcionava antes**. Ficam registrados porque
 medição continua valendo como história, mas não descrevem o código de hoje: cada um
 aponta a decisão que o substituiu. Não leia daqui para decidir implementação.
 
+## Suporte a versões antigas do Hangar (até 26/12/2026)
+
+O dono escolheu apagar só o que nenhuma máquina dele usa. A mais antiga estava na 0.1.0.14635 (as outras, da 0.1.0.15279 à
+0.1.0.16956), e a primeira versão com etiqueta que já dispensava cada item é a 0.1.0.14102. O número entre parênteses é a
+contagem de commits em que a dependência acabou.
+
+- **Barra de status do Claude em Node** (12885): [a barra em Node saiu](harnesses.md#a-barra-de-status-em-node-saiu-26122026).
+- **Volta única das sessões sem spec** (7243): depois de um reinício, o servidor lia o `claude-sessions.tsv` do script do
+  tmux-resurrect e reabria pelo Arquivo as sessões abertas antes de 16/10/2026. Quem pular de uma versão anterior as reabre à mão.
+- **Padrões da abertura guardados no desktop** (7705): o app lia `harness-defaults.json` e o mandava ao servidor. O nome do arquivo
+  continua em `appearance.rs`, onde só diz que a instalação é antiga.
+- **Fila gravada antes de 10/10/2026** (5940): ao abrir, confirmava o `/btw` que tinha ficado preso. A confirmação na hora continua.
+- **Manifesto v1 da ponte e registro sem versão do `/rewind`, no Pi** (2132): formatos usados de 04 a 06/09/2026.
+- **Lista de novidades guardada pelo app do PC** (9989): `novidades-pendentes.json`.
+- **Par de fora só em `pair_external`** (6177): o desktop lê a lista `pair_externals`. O servidor ainda manda os dois, porque o
+  celular lê o antigo.
+- **Oito frases de diagnóstico no celular:** o servidor não manda esses códigos à tela desde 20/10/2026. As mensagens ficam, usadas
+  pelo desktop.
+- **Codex aberto pelo lançador em Python** (10823): a lista não reconhece mais o `python … hangar-codex-tui`; num terminal desses
+  ainda aberto, quem identifica a sessão é o processo `codex` filho.
+
 ## Conferência automática da sessão parada (22/12/2026)
 
 (Entrou no #1145 e saiu no mesmo dia → [a sessão chama o dono](plataforma.md#a-sessão-chama-o-dono-e-o-hangar-sabe-qual-conversa-está-à-vista-22122026).)
@@ -445,3 +466,21 @@ As fontes ficam no histórico do git, em `frontend/`.
   medido no 0.177.4, inclusive com lista vazia); o Hangar também passou a recusar.
 - **`int()` do Python no `--tool-output-token-limit` do `codex-tui`.** Aceitava `1_000` e espaço nas pontas; o servidor sempre manda o
   número simples.
+
+## Porta interna de comandos das sessões (até 26/12/2026)
+
+(Saiu com o que só ela usava; quem comanda sessão chama o `RuntimeRegistry` em processo.) O Python que servia as rotas
+públicas mandava ordens ao Rust por uma segunda porta de loopback. O backend em Python acabou em 16/11/2026 e a porta
+continuou abrindo a cada subida, sem ninguém do outro lado.
+
+- **Porta e anúncio.** `POST /runtime/op` (abrir, enviar, fila, controle, fechar, travar a entrada) e `GET /runtime/events`,
+  com segredo, instância e protocolo conferidos. O servidor imprimia `runtime_ready` com a porta na saída padrão, que o
+  supervisor em Python lia. A trava de estacionar só para envio vindo por ela, e a reabertura da sessão estacionada no
+  mesmo caminho, saíram juntas: a porta da sessão (`IngressGates`) e o `route_write` já fazem as duas coisas.
+- **Memória de fatos empurrados** (`FactsStore`, `state.facts`). Guardava, por sequência, os fatos do plugin que o Python
+  mandava. O estado lê o `plugin::Store` direto.
+- **Empréstimo do teclado** (`keyboard_loan`, `keyboard_return`). O Python pedia o pane por até 120 s para digitar nele. Quem
+  segura o pane hoje é a reserva do clique de mod (`PaneOp::Hold`) e a trava do `/clear`.
+- **Comandos internos sem quem mandasse** (`open_terminal`, `reload`, `cwd`, `detach`). Registro antigo com um desses nomes no
+  diário da fila continua legível: o pedido não reconhecido é ignorado na recuperação.
+- **Vista publicada de novo quando o arquivo da sessão gravava a conversa nova.** Só o Python esperava esse segundo aviso.

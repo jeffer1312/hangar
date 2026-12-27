@@ -281,8 +281,6 @@ pub struct ListBridge {
     git_running: Arc<Mutex<std::collections::HashSet<String>>>,
     git_slots: Arc<tokio::sync::Semaphore>,
     epoch: AtomicU64,
-    /// Fatos do estado empurrados pelo Python (`state.facts`), lidos pelo `Monitor`.
-    pub state_facts: Arc<crate::state::facts::FactsStore>,
     /// Registros nativos rebaixados pela lista, lidos também pelo `Monitor`.
     pub demoted: Arc<crate::state::demote::Demoted>,
     /// Último estado de cada `Monitor` vivo: a lista o lê em vez de capturar o pane.
@@ -326,7 +324,7 @@ impl ListBridge {
             discovery: tokio::sync::Mutex::new(None),
             snapshot: tokio::sync::Mutex::new(None), last_good: Mutex::default(), git_running: Arc::default(),
             git_slots: Arc::new(tokio::sync::Semaphore::new(GIT_SLOTS)), epoch: AtomicU64::new(0),
-            state_facts: Arc::default(), demoted, published: Arc::default(), live_jsonl: Mutex::default(),
+            demoted, published: Arc::default(), live_jsonl: Mutex::default(),
             plugin_runtime: std::sync::OnceLock::new(), plugin_projection: Mutex::default(), problems: Mutex::default(), shown: Arc::default(),
             problem_hold_ms: std::sync::atomic::AtomicU64::new(if hangar_core::process::cargo_test_binary() { 0 } else { crate::problem_gate::HOLD.as_millis() as u64 }),
             tick_ms: std::sync::atomic::AtomicU64::new(TICK.as_millis() as u64),

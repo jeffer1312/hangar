@@ -11,7 +11,6 @@ pub mod cli;
 #[cfg(all(test, target_os = "linux"))]
 mod contract;
 pub mod fallen;
-pub mod legacy_restore;
 pub mod opencode_terminal;
 pub mod restore;
 pub mod server;
