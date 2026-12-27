@@ -711,8 +711,7 @@ impl Updater {
         let reach: Vec<Machine> = machines.into_iter().filter(|m| !known_down(m)).collect();
         let all_label = tr_shared("update_all_button", &[("n", &self.update_all_count().to_string())]);
         let app_offer = self.plan().app;
-        // Sem app novo não há o que essa API libere.
-        let app_server = self.app_server().filter(|_| self.offer.is_some());
+        let app_server = self.app_server();
         let waiting_api = app_server.is_some();
         let progress = cx.new(|_| {
             let mut progress = Progress::new(Phase::Review, rows);

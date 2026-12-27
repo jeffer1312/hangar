@@ -1178,6 +1178,8 @@ impl Updater {
     fn not_read(&mut self, reason: String, window: &mut Window, cx: &mut Context<Self>) {
         window.push_notification(Notification::error(tr("app_update_search_failed").replace("{reason}", &reason)).id::<Updater>(), cx);
         self.unread = Some(reason);
+        // Uma falha anterior ficaria na frente deste motivo.
+        self.run = Run::Idle;
         cx.notify();
     }
 
