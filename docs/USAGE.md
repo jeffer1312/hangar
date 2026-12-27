@@ -241,7 +241,7 @@ ou em `backend/.env`):
 | `CP_PORT` | `8765` | porta do backend |
 | `CP_PUBLIC_URL` | — | sobrescreve a URL base do QR (ex: hostname Tailscale) |
 | `CP_TERM_ORIGINS` | — | origens EXTRAS de onde o convidado com login pode abrir o terminal (csv). O dono não precisa: o acesso dele (`?token=`) abre o terminal de qualquer endereço. Vale quando o convidado usa um app servido de um host que não é este backend, nem a `CP_PUBLIC_URL`, nem um peer. |
-| `CP_SCAN_ROOTS` | — | pastas que o seletor "Nova sessão" pode listar (csv) |
+| `CP_SCAN_ROOTS` | — | pastas que o seletor "Nova sessão" pode listar (csv). A escolha feita em Configurações › Pastas de projetos vale no lugar desta |
 
 > Guarda de segurança: com `CP_AUTH_TOKEN=change-me` ele **recusa** subir num bind não-loopback.
 

@@ -51,7 +51,7 @@ pub(super) enum PageScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
-    Servers, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced, Bench,
+    Servers, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, ProjectFolders, Worktrees, Placement, Advanced, Bench,
 }
 
 impl Page {
@@ -59,8 +59,8 @@ impl Page {
     // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
     const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
-        Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
+    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+        Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::ProjectFolders, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
     pub(super) fn scope(self) -> PageScope {
@@ -79,7 +79,7 @@ impl Page {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
             Page::Servers => "servers", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
-            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
+            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::ProjectFolders => "project_folders", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
         }
     }
 
@@ -104,7 +104,7 @@ impl Page {
             Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
             Page::Appearance | Page::ApiKeys | Page::Vault | Page::Notifications => SealArea::Rose,
             Page::Accounts | Page::LimitSwitch | Page::Status | Page::WhatsApp => SealArea::Green,
-            Page::Sessions | Page::Scheduled | Page::Windows | Page::Shortcuts | Page::Attachments | Page::Worktrees | Page::Placement => SealArea::Sky,
+            Page::ProjectFolders | Page::Sessions | Page::Scheduled | Page::Windows | Page::Shortcuts | Page::Attachments | Page::Worktrees | Page::Placement => SealArea::Sky,
             Page::Beta => SealArea::Lime,
         }
     }
@@ -124,7 +124,7 @@ impl Page {
             Page::Orchestration => Glyph::Icon(IconName::Workflow), Page::Harnesses => Glyph::Icon(IconName::SquareTerminal), Page::Voice => Glyph::Icon(IconName::Mic),
             Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
             Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
-            Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
+            Page::ProjectFolders => Glyph::Icon(IconName::Folder), Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
             Page::Bench => Glyph::Icon(IconName::FlaskConical),
         }
     }
@@ -265,6 +265,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("voice_local_cmd", Some("voice_local_cmd_help")), ("voice_max_chars", Some("voice_max_chars_help"))]),
     (Page::Notifications, &[("server_notify_finished", Some("server_notify_finished_help")), ("server_short_turn", Some("server_short_turn_help")),
         ("server_notify_dead", Some("server_notify_dead_help")), ("server_stall", Some("server_stall_help")), ("server_quiet", Some("server_quiet_why"))]),
+    (Page::ProjectFolders, &[("project_folders_listed", Some("project_folders_lead")), ("project_folders_found", None), ("project_folders_type", None)]),
     (Page::Worktrees, &[("worktree_settings_location", Some("worktree_settings_location_help")),
         ("worktree_settings_inactive", Some("worktree_settings_inactive_help")), ("worktree_settings_merged", Some("worktree_settings_merged_help")),
         ("worktree_settings_unchanged", Some("worktree_settings_unchanged_help")), ("worktree_settings_keep", Some("worktree_settings_keep_help"))]),
@@ -276,7 +277,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("server_compact_limit", Some("server_compact_limit_help")),
         ("server_idle_compaction", Some("server_idle_compaction_help")), ("server_idle_compaction_min", Some("server_idle_compaction_min_help")),
         ("server_editor", Some("server_editor_help")),
-        ("server_roots", Some("server_roots_help")), ("server_machine_only", Some("server_machine_only_help")), ("server_env", Some("server_env_help"))]),
+        ("server_machine_only", Some("server_machine_only_help")), ("server_env", Some("server_env_help"))]),
     (Page::Jev, &[("server_jev_key", Some("server_jev_key_help")), ("server_jev_default", Some("server_jev_default_help")),
         ("server_jev_endpoint", Some("server_jev_endpoint_help")), ("server_jev_model", Some("server_jev_model_help")),
         ("server_jev_aux_mode", Some("server_jev_aux_mode_session_help")),
@@ -1171,6 +1172,8 @@ impl Hangar {
             })))
     }
 
+    pub(super) fn settings_server_label(&self, cx: &App) -> String { self.server_scope_context(cx).label }
+
     /// Resumo do servidor conectado e das máquinas elegíveis para troca nas páginas de servidor.
     fn server_scope_context(&self, cx: &App) -> ServerScopeContext {
         // Deriva o servidor ativo da API conectada para não divergir do campo de conexão editado/cancelado ou desconectado.
@@ -1390,6 +1393,7 @@ impl Hangar {
             Page::ResourceCatalog => self.render_resource_catalog(window, cx),
             Page::Orchestration => self.render_orchestration(cx),
             Page::Shortcuts => self.render_shortcuts_page(cx),
+            Page::ProjectFolders => self.render_project_folders(cx),
             Page::Worktrees => self.render_worktree_settings(window, cx),
             Page::Placement => self.render_placement(window, cx),
             Page::Harnesses => self.render_harness(cx),

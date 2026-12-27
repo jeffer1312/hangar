@@ -279,6 +279,8 @@ pub(super) enum FolderPickerEvent {
     RootsLoaded { matched: bool },
     /// Enter na busca com a escolha intacta: quem mostra o seletor segue adiante.
     Submit,
+    /// "Gerenciar pastas", no fim do menu compacto.
+    Manage,
 }
 
 pub(super) struct FolderPicker {
@@ -299,6 +301,9 @@ pub(super) struct FolderPicker {
     pub(super) remember_roots: bool,
     /// "Usar esta pasta" também na raiz: nas pastas de projetos do Sonho a raiz costuma ser a própria escolha.
     pub(super) use_root: bool,
+    /// "Adicionar pasta…" e "Gerenciar pastas" no fim do menu compacto.
+    pub(super) add_row: bool,
+    pub(super) manage_row: bool,
     /// O Enter atual é repetição de tecla segurada: só a primeira pressão escolhe ou segue.
     pub(super) enter_repeat: bool,
     /// Pastas das sessões da máquina, da mais recente, vindas da lista que a janela já recebe.
@@ -373,7 +378,7 @@ impl FolderPicker {
             Err(error) => (true, Some(format!("{} {error}", tr("create_search_preference_failed")))),
         };
         Self {
-            api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, remember_roots: true, use_root: false, enter_repeat: false, recent: Vec::new(),
+            api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, remember_roots: true, use_root: false, add_row: false, manage_row: false, enter_repeat: false, recent: Vec::new(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
             folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None, roots_failure_logged: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
@@ -733,6 +738,23 @@ impl FolderPicker {
         cx.notify();
     }
 
+    /// "Adicionar pasta…" do menu: o seletor do sistema só enxerga este computador; em outra máquina abre o campo do caminho.
+    fn add_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.api.is_loopback() { self.add_from_system(window, cx) } else { self.open_add_root(!self.new_root.open, window, cx) }
+    }
+
+    fn render_folder_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let row = |id: &'static str, icon: IconName, label: String| Button::new(id).ghost().w_full().h(px(34.)).px(px(10.)).disabled(self.locked)
+            .accessibility_label(label.clone())
+            .child(div().w_full().flex().items_center().gap(px(10.)).child(chrome::small_icon(icon, 15., theme::text())).child(div().text_sm().child(label)));
+        self.add_row.then(|| div().flex_shrink_0().pt(px(6.)).border_t_1().border_color(theme::border()).flex().flex_col()
+            .child(row("new-chat-add-folder", IconName::Plus, tr("project_folders_add_menu"))
+                .on_click(cx.listener(|this, _, window, cx| this.add_from_menu(window, cx))))
+            .when(self.new_root.open, |el| el.child(div().px(px(10.)).py(px(8.)).child(self.render_add_root(None, cx).w_full())))
+            .when(self.manage_row, |el| el.child(row("new-chat-manage-folders", IconName::Settings, tr("project_folders_manage"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(FolderPickerEvent::Manage))))))
+    }
+
     /// Por que a última pasta não entrou.
     pub(super) fn refused(&self) -> Option<String> { self.choose_error.clone() }
 
@@ -856,6 +878,7 @@ impl FolderPicker {
                         .on_click(cx.listener(move |this, _, window, cx| this.drill(path.clone(), window, cx)))))))
             // A lista ocupa a altura livre do menu e encolhe até 6rem; janela menor exige seletor em página própria.
             .child(div().flex_basis(rems(22.)).flex_shrink_1().min_h(rems(6.)).relative().flex().flex_col().child(self.render_rows(cx)))
+            .children(self.render_folder_rows(cx))
             .child(div().pt(px(10.)).border_t_1().border_color(theme::border()).flex().items_center().gap_2()
                 .when(self.computer, |el| el.child(Button::new("new-chat-computer-folder").ghost().small().icon(IconName::FolderOpen)
                     .label(tr("create_computer_folder")).loading(self.choosing)
@@ -893,18 +916,19 @@ impl FolderPicker {
         Popover::new("create-add-root-popover").anchor(Anchor::TopLeft).open(self.new_root.open)
             .on_open_change({ let picker = picker.clone(); move |open, window, cx| picker.update(cx, |this, cx| this.open_add_root(*open, window, cx)) })
             .trigger(trigger)
-            .content(move |_, _, cx| picker.update(cx, |this, cx| this.render_add_root(&machine, cx)))
+            .content(move |_, _, cx| picker.update(cx, |this, cx| this.render_add_root(Some(&machine), cx)))
     }
 
-    fn render_add_root(&self, machine: &str, cx: &mut Context<Self>) -> Div {
+    /// `machine`: só no popover do diálogo, que explica onde a pasta entra e oferece o seletor do sistema.
+    fn render_add_root(&self, machine: Option<&str>, cx: &mut Context<Self>) -> Div {
         let ready = !self.new_root.value(cx).is_empty();
         div().w(px(320.)).flex().flex_col().gap(px(10.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("create_add_root")))
-            .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("create_add_root_help").replace("{maquina}", machine)))
+            .when_some(machine, |el, machine| el.child(div().font_weight(FontWeight::SEMIBOLD).child(tr("create_add_root")))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("create_add_root_help").replace("{maquina}", machine))))
             .child(Input::new(&self.new_root.input).small().font_family(theme::MONO).aria_label(tr("create_add_root")))
             .when_some(self.new_root.error.clone(), |el, error| el.child(alert("create-add-root-error", error)))
             .child(div().flex().items_center().gap(px(8.))
-                .when(self.computer, |el| el.child(line_button("create-add-root-browse", cx).small().icon(IconName::Folder)
+                .when(self.computer && machine.is_some(), |el| el.child(line_button("create-add-root-browse", cx).small().icon(IconName::Folder)
                     .label(tr("create_computer_folder")).on_click(cx.listener(|this, _, window, cx| this.browse_root(window, cx)))))
                 .child(div().flex_1())
                 .child(line_button("create-add-root-cancel", cx).small().label(tr("cancel"))

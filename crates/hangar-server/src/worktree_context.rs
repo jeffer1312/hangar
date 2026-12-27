@@ -1,5 +1,5 @@
 use crate::{accounts::environment::AccountEnvironment, routes::AppState, worktree_routes::{Activity, Context}};
-use hangar_workspace::worktrees::Session;
+use hangar_workspace::{project_folders::{self, ProjectFolder, ProjectFolders}, worktrees::Session};
 use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
 
 pub(crate) fn expanded(raw: &str, env: &AccountEnvironment) -> PathBuf {
@@ -26,14 +26,19 @@ pub(crate) fn roots(st: &AppState) -> Result<Vec<String>, &'static str> {
     effective_roots(&config, value.as_str().unwrap_or(""), &st.accounts.env)
 }
 
-/// As pastas que o servidor lista para `saved`: vazio cai no `CP_SCAN_ROOTS` e depois no padrão; só pasta que existe,
-/// no caminho real e sem repetir.
-fn effective_roots(config: &crate::config_sync::runtime::RuntimeConfig, saved: &str, env: &AccountEnvironment) -> Result<Vec<String>, &'static str> {
-    let raw = Some(saved).filter(|raw| !raw.trim().is_empty()).map(str::to_owned)
+/// O texto "a,b" que vale para `saved`: vazio cai no `CP_SCAN_ROOTS` e depois no padrão.
+fn raw_roots(config: &crate::config_sync::runtime::RuntimeConfig, saved: &str, env: &AccountEnvironment) -> Result<String, &'static str> {
+    Ok(Some(saved).filter(|raw| !raw.trim().is_empty()).map(str::to_owned)
         .or(config.settings.value("CP_SCAN_ROOTS").map_err(|_| "configuracao")?)
-        .unwrap_or_else(|| if cfg!(windows) { "~,~/Documents,~/Desktop" } else { "~/pessoal,~/sistemas" }.into());
+        .unwrap_or_else(|| project_folders::default_roots(&env.home)))
+}
+
+fn entries(raw: &str) -> impl Iterator<Item = &str> { raw.split(',').map(str::trim).filter(|entry| !entry.is_empty()) }
+
+/// As pastas que o servidor lista para `saved`: só pasta que existe, no caminho real e sem repetir.
+fn effective_roots(config: &crate::config_sync::runtime::RuntimeConfig, saved: &str, env: &AccountEnvironment) -> Result<Vec<String>, &'static str> {
     let mut roots = Vec::new();
-    for entry in raw.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+    for entry in entries(&raw_roots(config, saved, env)?) {
         let path = hangar_workspace::real(&expanded(entry, env));
         let text = path.to_string_lossy().into_owned();
         if path.is_dir() && !roots.contains(&text) { roots.push(text); }
@@ -61,12 +66,43 @@ pub(crate) fn add_root(st: &AppState, typed: &str) -> Result<String, RootRefusal
     config.update_scan_roots(|saved| {
         let listed = effective_roots(&config, saved, env).map_err(RootRefusal::Config)?;
         if listed.contains(&path) { return Err(RootRefusal::Listed); }
-        let mut kept: Vec<String> = saved.split(',').map(str::trim).filter(|entry| !entry.is_empty()).map(str::to_owned).collect();
+        let mut kept: Vec<String> = entries(saved).map(str::to_owned).collect();
         // Raiz real com vírgula não cabe na string: gravada, viraria duas pastas que não existem.
         if kept.is_empty() { kept = listed.into_iter().filter(|root| !root.contains(',')).collect(); }
         kept.push(path.clone());
         Ok((kept.join(","), path))
     }).map_err(|_| RootRefusal::Config("gravacao"))?
+}
+
+/// Tira do `scan_roots` a pasta de `entry`, exista ela ou não; a que já não está na lista não é erro.
+pub(crate) fn remove_root(st: &AppState, entry: &str) -> Result<(), &'static str> {
+    let env = &st.accounts.env;
+    let path = hangar_workspace::real(&expanded(entry.trim(), env));
+    let config = crate::config_sync::runtime::RuntimeConfig::from_state(st).map_err(|_| "configuracao")?;
+    config.update_scan_roots(|saved| {
+        let raw = raw_roots(&config, saved, env)?;
+        let kept: Vec<&str> = entries(&raw).filter(|entry| hangar_workspace::real(&expanded(entry, env)) != path).collect();
+        // Vazio voltaria ao padrão do servidor; a vírgula guarda a lista sem pasta nenhuma.
+        Ok((if kept.is_empty() { ",".to_owned() } else { kept.join(",") }, ()))
+    }).map_err(|_| "gravacao")?
+}
+
+/// As pastas da lista, inclusive as que sumiram do disco, e as da home que parecem guardar projetos e ainda não estão nela.
+pub(crate) fn project_folders(st: &AppState) -> Result<ProjectFolders, &'static str> {
+    let env = &st.accounts.env;
+    let home = hangar_workspace::real(&env.home);
+    let config = crate::config_sync::runtime::RuntimeConfig::from_state(st).map_err(|_| "configuracao")?;
+    let mut listed: Vec<ProjectFolder> = Vec::new();
+    for entry in entries(&raw_roots(&config, config.get("scan_roots").as_str().unwrap_or(""), env)?) {
+        let folder = ProjectFolder::new(Some(entry), project_folders::summary(hangar_workspace::real(&expanded(entry, env))), &home);
+        if !listed.iter().any(|known| known.path == folder.path) { listed.push(folder); }
+    }
+    let install = hangar_core::install_root::root(&env.home).map(|root| hangar_workspace::real(&root));
+    let found = project_folders::suggestions(&home, install.as_deref()).into_iter().filter(|(_, likely)| *likely)
+        .map(|(folder, _)| ProjectFolder::new(None, folder, &home))
+        .filter(|folder| !folder.path.contains(',') && !listed.iter().any(|known| known.path == folder.path))
+        .take(project_folders::MAX_SUGGESTIONS).collect();
+    Ok(ProjectFolders { listed, found })
 }
 
 /// A janela de "pasta recente": a lista de worktrees e os fatos do balanceamento.

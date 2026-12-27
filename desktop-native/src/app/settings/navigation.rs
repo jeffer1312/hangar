@@ -1,6 +1,6 @@
 use super::*;
 
-const PROJECTS: (&str, &[Page]) = ("settings_group_projects", &[Page::Sessions, Page::Placement, Page::Worktrees, Page::Attachments]);
+const PROJECTS: (&str, &[Page]) = ("settings_group_projects", &[Page::ProjectFolders, Page::Sessions, Page::Placement, Page::Worktrees, Page::Attachments]);
 const AGENTS: (&str, &[Page]) = ("settings_group_agents", &[Page::Assistant, Page::Memory, Page::Harnesses, Page::Scheduled, Page::Orchestration, Page::Windows, Page::Jev, Page::Bench]);
 const GROUPS: &[(&str, &[Page])] = &[
     ("settings_group_preferences", &[Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts, Page::Voice]),
@@ -48,6 +48,7 @@ impl Shown {
 pub(super) fn nav_anchor(page: Page) -> Option<&'static str> {
     use crate::tour::anchors;
     Some(match page {
+        Page::ProjectFolders => anchors::PROJECT_FOLDERS,
         Page::Scheduled => anchors::SCHEDULED_TASKS,
         Page::ResourceCatalog => anchors::RESOURCE_CATALOG,
         Page::LimitSwitch => anchors::LIMIT_SWITCH,
@@ -257,12 +258,15 @@ pub(super) fn group_container(
         let mixed = !non_server.is_empty() && !only_server.is_empty();
         let mut items = div().flex().flex_col().gap(px(1.)).pt(px(3.));
         if mixed {
-            let first_scope = non_server[0].scope();
-            items = items
-                .child(scope_subheading(first_scope, None, server_label, false))
-                .children(non_server.into_iter().map(|page| render_item(page, cx)))
-                .child(scope_subheading(PageScope::Server, server_dot, server_label, true))
-                .children(only_server.into_iter().map(|page| render_item(page, cx)));
+            // O bloco da primeira página do grupo vem na frente, senão ela apareceria no meio.
+            let server_first = block.pages[0].scope() == PageScope::Server;
+            let mut parts = [(non_server[0].scope(), non_server), (PageScope::Server, only_server)];
+            if server_first { parts.reverse(); }
+            for (n, (scope, pages)) in parts.into_iter().enumerate() {
+                items = items
+                    .child(scope_subheading(scope, server_dot.filter(|_| scope == PageScope::Server), server_label, n > 0))
+                    .children(pages.into_iter().map(|page| render_item(page, cx)));
+            }
         } else {
             items = items.children(block.pages.iter().copied().map(|page| render_item(page, cx)));
         }

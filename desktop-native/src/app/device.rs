@@ -381,6 +381,7 @@ impl Hangar {
             Page::ResourceCatalog => self.load_resource_catalog(cx),
             Page::Orchestration => self.orchestration_opened(cx),
             Page::Scheduled => self.scheduled_opened(cx),
+            Page::ProjectFolders => self.project_folders_opened(cx),
             Page::Worktrees => self.worktree_settings_opened(cx),
             Page::Placement => self.placement_opened(cx),
             Page::Sessions => self.auto_hide_opened(cx),

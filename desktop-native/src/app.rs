@@ -122,6 +122,7 @@ mod model_mention;
 pub(crate) use model_mention::{render_group_title as mention_model_title, row_face as mention_model_row, tag as model_tag};
 mod server_config;
 mod scheduled;
+mod project_folders_page;
 mod worktree_settings;
 mod limit_switch;
 mod company;
@@ -749,6 +750,7 @@ enum Payload {
     ServerConfig(server_config::ServerConfigReply),
     Scheduled(scheduled::Reply),
     Tickets(mission::Reply),
+    ProjectFolders(u64, project_folders_page::FoldersReply),
     WorktreeSettings(worktree_settings::WorktreeSettingsReply),
     Guests(guests::GuestsReply),
     Connect(connect::ConnectReply),
@@ -1642,6 +1644,7 @@ pub struct Hangar {
     server_config: server_config::ServerConfig,
     compact_limit: compact_limit::CompactLimit,
     scheduled: scheduled::Scheduled,
+    folders_page: project_folders_page::FoldersPage,
     worktree_settings: worktree_settings::WorktreeSettings,
     limit_switch: limit_switch::LimitSwitchSettings,
     placement: placement::PlacementSettings,
@@ -2066,7 +2069,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
@@ -4224,6 +4227,7 @@ impl Hangar {
             Payload::Orchestration(reply) => { self.receive_orchestration(reply, cx); return; }
             Payload::Shortcuts(reply) => { self.receive_shortcuts(reply, window, cx); return; }
             Payload::Harness(reply) => { self.receive_harness(reply, cx); return; }
+            Payload::ProjectFolders(connection, reply) => { self.receive_project_folders(connection, reply, window, cx); return; }
             Payload::WorktreeSettings(reply) => { self.receive_worktree_settings(reply, window, cx); return; }
             Payload::Scheduled(reply) => { self.receive_scheduled(reply, window, cx); return; }
             Payload::Tickets(reply) => { self.receive_tickets(reply, window, cx); return; }
@@ -12484,6 +12488,7 @@ impl Hangar {
             self.settings_ui.engines_news = Some(note);
             return;
         }
+        if note.anchor == crate::tour::anchors::PROJECT_FOLDERS { self.open_settings(settings::Page::ProjectFolders, window, cx); }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }

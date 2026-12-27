@@ -2246,10 +2246,40 @@ export function makeDir(root: string, path: string | null, name: string, server?
   return server ? apiFetchForServer<FsEntry>(server, '/api/fs/mkdir', init, 20_000) : apiFetch<FsEntry>('/api/fs/mkdir', init);
 }
 
-// Acrescenta `path` às pastas mapeadas (`scan_roots`) da máquina: o servidor confere a pasta, grava e devolve a aba
+// Acrescenta `path` às pastas de projetos (`scan_roots`) da máquina: o servidor confere a pasta, grava e devolve a aba
 // nova, no caminho real. 409 = já listada, 404 = não existe, 400 = vírgula; servidor antigo responde 405.
 export function addRootForServer(server: Server, path: string): Promise<FsRoot> {
   return apiFetchForServer<FsRoot>(server, '/api/fs/roots', { method: 'POST', body: JSON.stringify({ path }) }, 20_000);
+}
+
+/** Uma pasta da página "Pastas de projetos". `entry` é o texto gravado, por onde ela sai da lista. */
+export interface ProjectFolder {
+  entry: string;
+  path: string;
+  shown: string;   // o caminho com `~` no lugar da home do servidor
+  name: string;
+  exists: boolean;
+  folders: number;
+  repos: number;
+  own: boolean;   // a própria pasta é um projeto
+}
+export interface ProjectFolders { listed: ProjectFolder[]; found: ProjectFolder[] }
+
+export function projectFoldersForServer(server: Server, signal?: AbortSignal): Promise<ProjectFolders> {
+  return apiFetchForServer(server, '/api/fs/project-folders', { signal: comTeto(signal, 30_000) });
+}
+
+// Tira a pasta da lista; no disco nada muda.
+export function removeRootForServer(server: Server, entry: string): Promise<{ ok: boolean }> {
+  return apiFetchForServer(server, `/api/fs/roots?entry=${encodeURIComponent(entry)}`, { method: 'DELETE' }, 20_000);
+}
+
+export interface FolderList { path: string; entries: { name: string; path: string; is_dir: boolean; is_git?: boolean }[] }
+
+/** O que há numa pasta qualquer da home do servidor (`~` é a home), fora da lista de pastas de projetos. */
+export function listFolderForServer(server: Server, path: string, signal?: AbortSignal): Promise<FolderList> {
+  const query = new URLSearchParams({ path, max_entries: '500' });
+  return apiFetchForServer(server, `/api/fs/list?${query}`, { signal: comTeto(signal, 15_000) });
 }
 
 export interface ArchiveEntry {

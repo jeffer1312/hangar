@@ -4,18 +4,9 @@ use super::flow::{self, Screen, Status, StepOutcome};
 use super::screens::{muted_line, pill_outline, step_row, step_text};
 use super::wizard::SetupWizard;
 use crate::api::{Api, Failure};
-use std::cmp::Reverse;
+use super::super::project_folders_page::contents;
+use hangar_workspace::project_folders::{self, MAX_SUGGESTIONS, Summary};
 use std::path::Path;
-
-/// Nomes que quase sempre guardam projetos, em minúsculas.
-const PROJECT_NAMES: [&str; 18] = ["projetos", "projects", "projeto", "project", "dev", "code", "codigo", "código", "src", "source", "repos", "git", "github",
-    "workspace", "sistemas", "work", "trabalho", "developer"];
-const DOCUMENT_NAMES: [&str; 2] = ["documentos", "documents"];
-/// Pastas que o macOS só deixa ler depois de perguntar à pessoa: a sugestão não vale um pedido de permissão.
-const MAC_PROTECTED: [&str; 3] = ["documents", "desktop", "downloads"];
-const MAX_FOLDERS: usize = 6;
-/// Numa pasta enorme a contagem é só uma dica.
-const MAX_ENTRIES: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Folder {
@@ -25,7 +16,7 @@ pub(super) struct Folder {
     /// A própria pasta é um projeto.
     own: bool,
     pub(super) on: bool,
-    /// O servidor já a mostra: fica marcada, e tirar é em Pastas mapeadas.
+    /// O servidor já a mostra: fica marcada, e tirar é em Configurações › Pastas de projetos.
     listed: bool,
 }
 
@@ -41,38 +32,9 @@ impl Folders {
     pub(super) fn ready(&self) -> bool { !self.saving && matches!(&self.list, Listing::Ready(list) if list.iter().any(|f| f.on)) }
 }
 
-fn visible_folders(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir).into_iter().flatten().flatten().take(MAX_ENTRIES)
-        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.')).map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
-}
+fn read_folder(path: PathBuf, on: bool) -> Folder { with_mark((project_folders::summary(path), on)) }
 
-fn lower_name(path: &Path) -> String { path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default() }
-
-fn read_folder(path: PathBuf, on: bool) -> Folder {
-    let inside = visible_folders(&path);
-    let repos = inside.iter().filter(|p| p.join(".git").exists()).count();
-    Folder { own: path.join(".git").exists(), folders: inside.len(), repos, path, on, listed: false }
-}
-
-/// As pastas da home que parecem guardar projetos, já marcadas, e Documentos, para marcar à mão. `install`: a cópia do
-/// próprio Hangar, que não é projeto da pessoa.
-fn suggestions(home: &Path, install: &Path) -> Vec<Folder> {
-    let protected = |path: &Path| cfg!(target_os = "macos") && MAC_PROTECTED.contains(&lower_name(path).as_str());
-    let mut found = Vec::new();
-    for path in visible_folders(home).into_iter().filter(|p| p != install && !protected(p)) {
-        let name = lower_name(&path);
-        let documents = DOCUMENT_NAMES.contains(&name.as_str());
-        if documents {
-            found.extend(visible_folders(&path).into_iter().filter(|p| PROJECT_NAMES.contains(&lower_name(p).as_str())).map(|p| read_folder(p, true)));
-        }
-        let folder = read_folder(path, false);
-        let projects = PROJECT_NAMES.contains(&name.as_str()) || folder.own || folder.repos > 0;
-        if projects || documents { found.push(Folder { on: projects, ..folder }); }
-    }
-    found.sort_by_key(|f| (Reverse(f.on), Reverse(f.repos), f.path.clone()));
-    found.truncate(MAX_FOLDERS);
-    found
-}
+fn with_mark((Summary { path, folders, repos, own }, on): (Summary, bool)) -> Folder { Folder { path, folders, repos, own, on, listed: false } }
 
 /// As que o servidor já mostra vêm na frente, marcadas e travadas.
 fn with_listed(found: Vec<Folder>, listed: Vec<Folder>) -> Vec<Folder> {
@@ -89,10 +51,7 @@ fn short(path: &Path) -> String {
 }
 
 fn detail(folder: &Folder) -> String {
-    let count = match folder.folders { _ if folder.own => tr("setup_folders_own"), 0 => tr("setup_folders_empty"), 1 => tr("setup_folders_one"),
-        n => tr("setup_folders_many").replace("{n}", &n.to_string()) };
-    let git = if folder.own || folder.repos == 0 { String::new() } else { tr("setup_folders_git").replace("{n}", &folder.repos.to_string()) };
-    format!("{} · {count}{git}", short(&folder.path))
+    format!("{} · {}", short(&folder.path), contents(folder.folders, folder.repos, folder.own))
 }
 
 fn folder_badge() -> Div {
@@ -136,7 +95,8 @@ impl SetupWizard {
         self.on_runtime(async move {
             let listed = listed_roots(&api).await?;
             tokio::task::spawn_blocking(move || {
-                let found = std::env::home_dir().map(|home| suggestions(&home, &install)).unwrap_or_default();
+                let found = std::env::home_dir().map(|home| project_folders::suggestions(&home, Some(&install))).unwrap_or_default()
+                    .into_iter().take(MAX_SUGGESTIONS).map(with_mark).collect();
                 with_listed(found, listed.into_iter().map(|path| read_folder(path, true)).collect())
             }).await.map_err(|e| e.to_string())
         }, cx, move |w, list, cx| {
@@ -257,44 +217,7 @@ impl SetupWizard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Folder, suggestions, with_listed};
-    use std::path::{Path, PathBuf};
-
-    struct Home(PathBuf);
-    impl Home {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("hangar-folders-step-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-        fn with(self, folders: &[&str]) -> Self {
-            for folder in folders { std::fs::create_dir_all(self.0.join(folder)).unwrap(); }
-            self
-        }
-    }
-    impl Drop for Home { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-
-    fn names(home: &Path, list: &[Folder]) -> Vec<(String, bool)> {
-        list.iter().map(|f| (f.path.strip_prefix(home).unwrap().to_string_lossy().replace('\\', "/"), f.on)).collect()
-    }
-
-    #[test]
-    fn project_folders_come_marked_and_the_rest_of_the_home_stays_out() {
-        let home = Home::new("found").with(&["Projetos/site/.git", "Projetos/api/.git", "Projetos/notas", "Clientes/loja/.git", "Downloads/fotos", ".cache/x/.git",
-            "hangar/.git"]);
-        let list = suggestions(&home.0, &home.0.join("hangar"));
-        assert_eq!(names(&home.0, &list), vec![("Projetos".into(), true), ("Clientes".into(), true)]);
-        assert_eq!((list[0].folders, list[0].repos), (3, 2));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn documents_is_offered_unmarked_and_a_project_folder_inside_it_is_found() {
-        let home = Home::new("documents").with(&["Documentos/GitHub/app/.git", "Documentos/contas"]);
-        let list = suggestions(&home.0, Path::new("/nada"));
-        assert_eq!(names(&home.0, &list), vec![("Documentos/GitHub".into(), true), ("Documentos".into(), false)]);
-    }
+    use super::{Folder, with_listed};
 
     #[test]
     fn what_the_server_already_shows_comes_first_and_is_not_repeated() {

@@ -52,6 +52,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'company': return { title: m.mobile_tour_tip_company_title(), body: m.mobile_tour_tip_company_body() };
     case 'visual-card': return { title: m.mobile_tour_tip_visual_title(), body: m.mobile_tour_tip_visual_body() };    case 'company-invites': return { title: m.native_tour_tip_company_invites_title(), body: m.mobile_tour_tip_company_invites_body() };
     case 'pair-access': return { title: m.native_tour_tip_pair_access_title(), body: m.mobile_tour_tip_pair_access_body() };
+    case 'project-folders': return { title: m.native_tour_tip_project_folders_title(), body: m.native_tour_tip_project_folders_body() };
     case 'webhooks': return { title: m.mobile_tour_tip_webhooks_title(), body: m.mobile_tour_tip_webhooks_body() };
     case 'main-machine': return { title: m.mobile_tour_tip_main_machine_title(), body: m.mobile_tour_tip_main_machine_body() };
     case 'scheduled-badge': return { title: m.mobile_tour_tip_scheduled_badge_title(), body: m.mobile_tour_tip_scheduled_badge_body() };

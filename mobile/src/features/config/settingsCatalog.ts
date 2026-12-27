@@ -17,6 +17,8 @@ export type SettingsPageEntry = {
   scope: PageScope;
   anchor?: string;
   title: () => string;
+  /** O que a página faz, no lugar de onde ela vale. */
+  hint?: () => string;
   rows: Array<() => string>;
 };
 
@@ -140,6 +142,8 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/notifications', page: 'notifications', scope: 'server', title: m.native_settings_page_notifications, rows: [] },
   { route: '/config/shortcuts', page: 'shortcuts', scope: 'server', title: m.native_settings_page_shortcuts, rows: [] },
   { route: '/config/attachments', page: 'attachments', scope: 'server', title: m.native_settings_page_attachments, rows: [] },
+  { route: '/config/project-folders', page: 'project_folders', scope: 'server', anchor: 'settings-project-folders', title: m.native_settings_page_project_folders,
+    hint: m.mobile_project_folders_hint, rows: [m.native_project_folders_add, m.native_project_folders_listed, m.native_project_folders_type] },
   { route: '/config/worktrees', page: 'worktrees', scope: 'server', title: m.worktrees_titulo, rows: [] },
   { route: '/config/placement', page: 'placement', scope: 'server', title: m.native_settings_page_placement,
     rows: [m.native_placement_when, m.native_placement_limits, m.native_placement_projects, m.native_placement_schedules, m.native_placement_clone] },

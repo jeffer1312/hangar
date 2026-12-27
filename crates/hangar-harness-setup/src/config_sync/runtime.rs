@@ -45,7 +45,7 @@ impl RuntimeConfig {
         Self::from_snapshot(env,Arc::new(snapshot))
     }
     pub fn from_snapshot(env: AccountEnvironment,settings:Arc<SettingsSnapshot>)->Result<Self,String> {
-        let defaults=super::runtime_defaults::load(&settings)?;
+        let defaults=super::runtime_defaults::load(&settings,&env.home)?;
         Ok(Self {path:env.claude_base.join("runtime-config.json"),env,settings,defaults})
     }
     pub fn from_state(state:&(impl SettingsSource+?Sized))->Result<Self,String> {
