@@ -94,8 +94,8 @@ fn inventory(items: Vec<Value>) -> Result<Value, Error> {
     Ok(Value::Object(out))
 }
 /// Os instalados destes catálogos. O catálogo recusado não responde, e o registro ainda diz com que nome o plugin
-/// está nele: sem isso o já instalado passaria por ausente, com o nome do Claude. Outro catálogo da mesma origem que
-/// respondeu com o plugin vale mais que o registro.
+/// está nele: sem isso o já instalado passaria por ausente, com o nome do Claude. Se o nome é outro, o catálogo da mesma
+/// origem que respondeu com o plugin vale mais que o registro.
 async fn listed(
     a: &mut impl Actions,
     marketplaces: &[String],
@@ -108,12 +108,12 @@ async fn listed(
     let source = |name: &str| {
         selection::origin(market.get(name).unwrap_or(&Value::Null), false, paths.home).ok().flatten()
     };
-    for id in object(previous)?.values().filter_map(|v| v.get("id_codex").and_then(Value::as_str)) {
+    for (claude, id) in object(previous)?.iter().filter_map(|(claude, v)| Some((claude, v.get("id_codex")?.as_str()?))) {
         let Some((plugin, name)) = id.rsplit_once('@') else { continue };
         let answered = |other: &String| {
             other.rsplit_once('@').is_some_and(|(other, from)| other == plugin && source(from) == source(name))
         };
-        if found.refused.iter().any(|refused| refused == name) && !object(&out)?.keys().any(answered) {
+        if found.refused.iter().any(|refused| refused == name) && (id == claude || !object(&out)?.keys().any(answered)) {
             out[id] = json!({"pluginId":id});
         }
     }

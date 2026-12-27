@@ -139,6 +139,30 @@ async fn a_twin_marketplace_that_answers_wins_over_the_refused_name() {
     machine.cli.close().await.unwrap();
 }
 
+/// Com o mesmo nome nas duas CLIs não há dúvida de qual é: trocar para o gêmeo ligaria o plugin em dobro.
+#[tokio::test]
+async fn a_refused_marketplace_with_the_claude_name_is_not_replaced_by_its_twin() {
+    let machine = machine();
+    let (home, codex) = (machine.root.path().join("home"), machine.root.path().join("codex"));
+    std::fs::write(home.join(".claude/settings.json"), json!({"enabledPlugins": {"kept@broken": true}}).to_string()).unwrap();
+    std::fs::write(home.join(".claude/plugins/known_marketplaces.json"), json!({
+        "broken": {"source": {"source": "git", "url": "https://example.test/good.git"}},
+    }).to_string()).unwrap();
+    let market = |name: &str| format!("[marketplaces.{name}]\nsource_type = \"git\"\nsource = \"https://example.test/good.git\"\n");
+    std::fs::write(codex.join("config.toml"), market("good-codex") + &market("broken")).unwrap();
+    let mut registry = json!({"plugins": {
+        "kept@broken": {"path": home.to_string_lossy(), "versao": "1", "origem": "broken", "id_codex": "kept@broken"},
+    }});
+    let state = State::new(json!({"erros": [], "avisos": [], "progresso": null}));
+
+    let backups = machine.root.path().join("backups");
+    let mut actions = Listing::new(&machine.cli);
+    plugin_sync::run(&Paths { home: &home, codex: &codex, backups: &backups }, &mut registry, &state, true, &mut actions).await.unwrap();
+
+    assert_eq!((actions.upgraded, actions.added), (vec!["broken".to_owned()], vec!["kept@broken".to_owned()]));
+    machine.cli.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn every_marketplace_refused_is_a_failure() {
     let machine = machine();
