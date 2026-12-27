@@ -1669,7 +1669,6 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 Effect::Diag { event,code } => {
                     if let Some(policy) = &engine.policy { policy.diag.report(event.event(),&target.name,&code,event.reason()); }
                 }
-                Effect::Stop { .. } => { closed.store(true,Ordering::Release); },
                 Effect::Redeliver { operation_id,text } => {
                     let queue = queue.clone(); let receipt = receipt.clone(); let generation = target.generation; let sample = clock(start);
                     let transcript = engine.transcript_of(&target);
@@ -2535,13 +2534,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     Job::Policy { request_id,kind,conversation,result } => {
                         match result {
                             Ok(payload) => {
-                                // O Python só religa quando o arquivo da sessão já tem a conversa da vista: a
-                                // conversa nova gravada sai de novo na vista, para a religação acontecer agora.
                                 let current = engine.view()["conversation"].clone();
                                 let conversation = conversation.is_some_and(|value|!value.is_null() && value == current);
-                                if kind == "session.patch_meta" && payload["updated"] == true && conversation && durable_view["conversation"] == current {
-                                    publish(&events,&target,&mut revision,"view",durable_view.clone());
-                                }
                                 // Recusado como velho: Fast de outra thread e thread já trocada são esperados (só log);
                                 // a conversa ATUAL recusada deixa o arquivo para trás e aparece como problema.
                                 if kind == "session.patch_meta" && payload["stale"] == true {

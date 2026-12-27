@@ -5,8 +5,8 @@ pub use hangar_claude_engine::model::{
     no_answer, pane_missing, stale,
 };
 
-/// O pane não respondeu à operação (multiplexador, pane trocado, teclado emprestado ao Python, prazo
-/// vencido na caixa do executor). O código vai nos parâmetros, para o log; o app recebe o mesmo
+/// O pane não respondeu à operação (multiplexador, pane trocado, prazo vencido na caixa do
+/// executor). O código vai nos parâmetros, para o log; o app recebe o mesmo
 /// `erro_mod_clique_sem_resposta`.
 pub fn pane_failed(code: &str) -> ModsError {
     let mut error = no_answer();

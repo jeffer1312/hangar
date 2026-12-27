@@ -275,7 +275,7 @@ pub const TERMINAL_RELAUNCH:&str = "codex_terminal_relaunch";
 pub const TERMINAL_UNSUPPORTED:&str = "codex_terminal_unsupported";
 
 fn relaunches(kind:OperationKind) -> bool {
-    matches!(kind,OperationKind::Restart | OperationKind::Reload | OperationKind::SetPermissionMode | OperationKind::OpenTerminal)
+    matches!(kind,OperationKind::Restart | OperationKind::SetPermissionMode)
 }
 
 /// O que o Codex com terminal executa pelo app-server adotado; nada de proxy de método arbitrário.
@@ -1778,7 +1778,7 @@ impl Engine {
     pub fn command(&mut self,command:RuntimeCommand,clock:ClockSample) -> Result<Vec<Effect>,RuntimeError> {
         self.clock = clock;
         // Reiniciar é a saída de um turno que nunca fecha e de um processo caído: vale trabalhando e morto.
-        if self.headless && matches!(command.kind,OperationKind::Restart | OperationKind::Reload) {
+        if self.headless && command.kind == OperationKind::Restart {
             return Ok(vec![Effect::Respawn { operation_id:command.operation_id,reason:"restart".into(),patch:Value::Null,reply:json!({}) }]);
         }
         // O processo com terminal é da TUI: o que depende de relançá-lo nunca sai daqui.
@@ -2066,12 +2066,6 @@ impl Engine {
                 self.policy("session.patch_meta",json!({"permission_mode":mode}),&mut effects);
                 effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"current":mode}) });
             }
-            OperationKind::OpenTerminal => {
-                if !self.idle() { return Err(error("aguarde a sessão ficar ociosa antes de mudar o sandbox ou o modo")); }
-                return Err(RuntimeError::new("lifecycle_required","operação exige a barreira de lifecycle sob a mesma posse"));
-            }
-            OperationKind::Cwd => effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:self.metadata["cwd"].clone() }),
-            OperationKind::Detach => effects.push(Effect::Stop { reason:"detach".into() }),
             _ => return Err(error("operação não suportada pelo Codex")),
         }
         self.changed(&mut effects,true);
