@@ -9,7 +9,7 @@ async fn wait<T>(signal:&mut watch::Receiver<bool>,future:impl Future<Output=Res
  tokio::select!{biased;_=cancellation::stopped(signal)=>Err(interrupted()),result=future=>result}
 }
 impl plugin_sync::Actions for Actions<'_>{
- async fn installed(&mut self)->Result<Vec<Value>,Error>{wait(&mut self.cancel,self.inner.installed()).await}
+ async fn installed(&mut self,marketplaces:&[String])->Result<super::native_cli::Installed,Error>{wait(&mut self.cancel,self.inner.installed(marketplaces)).await}
  async fn detect(&mut self)->Result<Vec<Value>,Error>{wait(&mut self.cancel,self.inner.detect()).await}
  async fn import(&mut self,items:Vec<Value>)->Result<Value,Error>{wait(&mut self.cancel,self.inner.import(items)).await}
  async fn upgrade(&mut self,market:&str)->Result<Value,Error>{wait(&mut self.cancel,self.inner.upgrade(market)).await}
