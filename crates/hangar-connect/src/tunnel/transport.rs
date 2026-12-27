@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep_until, Instant};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::http::{header, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::WebSocketStream;
@@ -154,6 +155,26 @@ impl fmt::Display for TransportError {
 }
 
 impl std::error::Error for TransportError {}
+
+impl TransportError {
+    /// A rede ou a VPS está fora. Quem respondeu recusando fica de fora, e o proxy sempre: cada tentativa leva a
+    /// senha dele.
+    pub fn is_outage(&self) -> bool {
+        match self {
+            Self::Tcp(_) | Self::Timeout => true,
+            // Certificado ou configuração recusados chegam nestes tipos; o resto é a conexão caindo.
+            Self::Tls(e) => !matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::Other),
+            // 5xx é o proxy da VPS sem o `frps` atrás dele.
+            Self::WebSocket(tungstenite::Error::Http(response)) => response.status().is_server_error(),
+            // Conexão que cai no meio do aperto de mão.
+            Self::WebSocket(e) => {
+                matches!(e, tungstenite::Error::Io(_) | tungstenite::Error::Protocol(ProtocolError::HandshakeIncomplete))
+            }
+            Self::Direct { cause, .. } => cause.is_outage(),
+            Self::Proxy(_) | Self::ProxyThenDirect { .. } | Self::TooManyStreams | Self::Mux(_) => false,
+        }
+    }
+}
 
 /// Primeiro proxy do ambiente que dá para usar para chegar a `target`; o que não dá vira aviso e passa a
 /// vez à variável seguinte. Nunca impede a subida: sem nenhum que sirva, a conexão é direta, e o erro traz a
@@ -722,6 +743,32 @@ mod tests {
 
     /// Teto generoso: só estoura se o código travar.
     const CEILING: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn only_a_missing_server_counts_as_an_outage() {
+        let http = |status: u16| {
+            let response = tungstenite::http::Response::builder().status(status).body(None).unwrap();
+            TransportError::WebSocket(tungstenite::Error::Http(Box::new(response)))
+        };
+        let io = |kind: io::ErrorKind| io::Error::from(kind);
+        let direct = |cause| TransportError::Direct { ignored_proxy: "HTTPS_PROXY", cause: Box::new(cause) };
+        for outage in [
+            TransportError::Timeout,
+            TransportError::Tcp(io(io::ErrorKind::ConnectionRefused)),
+            TransportError::Tls(io(io::ErrorKind::UnexpectedEof)),
+            http(502),
+            direct(TransportError::Timeout),
+        ] {
+            assert!(outage.is_outage(), "{outage:?}");
+        }
+        let by_proxy = TransportError::ProxyThenDirect {
+            proxy: Box::new(TransportError::Proxy("407".to_owned())),
+            direct: Box::new(TransportError::Timeout),
+        };
+        for refusal in [TransportError::Tls(io(io::ErrorKind::InvalidData)), http(403), http(429), direct(http(403)), by_proxy] {
+            assert!(!refusal.is_outage(), "{refusal:?}");
+        }
+    }
 
     async fn ws_pair() -> (WebSocketStream<DuplexStream>, WebSocketStream<DuplexStream>) {
         let (a, b) = tokio::io::duplex(64 * 1024);
