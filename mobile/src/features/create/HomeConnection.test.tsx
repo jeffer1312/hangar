@@ -94,7 +94,7 @@ import Home from '../../../app/index';
 import { useServers } from '../../stores/servers';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
-import { _resetCarriedForTests } from './NewConversation';
+import { _resetCarriedForTests } from './useDictatedField';
 import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const initialGetLocale = getLocale;

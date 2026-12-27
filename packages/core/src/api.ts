@@ -1029,7 +1029,7 @@ export async function transcribeDictationForServer(
   s: Server,
   file: File,
   estilo?: string,
-): Promise<{ text: string; raw?: string; aviso?: string | null }> {
+): Promise<{ text: string; raw?: string; aviso?: string | null; estilo_aplicado?: string }> {
   const qs = estilo ? `?estilo=${encodeURIComponent(estilo)}` : '';
   const res = await apiFetchRes(`/api/dictation/transcribe${qs}`, {
     method: 'POST',
@@ -1041,7 +1041,7 @@ export async function transcribeDictationForServer(
     signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   }, s);
   if (!res.ok) throw await failureWithCode(res);
-  return res.json() as Promise<{ text: string; raw?: string; aviso?: string | null }>;
+  return res.json() as Promise<{ text: string; raw?: string; aviso?: string | null; estilo_aplicado?: string }>;
 }
 
 /** Teto de um pedaço do ditado: dezenas de segundos de fala, sem organização. */

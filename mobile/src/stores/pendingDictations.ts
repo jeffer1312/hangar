@@ -4,8 +4,8 @@ import { registrarDiag } from '@hangar/core';
 import { prefs } from './prefs';
 import type { DraftAttachment } from './drafts';
 
-// Falas gravadas que não têm dono em outro lugar: as das telas sem sessão até virarem texto ou mensagem, a gravação em
-// curso, e a apagada de uma conversa enquanto o Desfazer vale. Os arquivos são de `features/ditado/dictationAudio.ts`: este
+// Falas gravadas que não têm dono em outro lugar: as das telas sem sessão até virarem texto (na nova conversa, até a mensagem
+// sair), a gravação em curso, e a apagada de uma conversa enquanto o Desfazer vale. Os arquivos são de `features/ditado/dictationAudio.ts`: este
 // módulo é lido por testes que não carregam o sistema de arquivos.
 const KEY = 'dictation.pending.v1';
 const UNREADABLE_KEY = 'dictation.unreadable.v1';
@@ -25,6 +25,8 @@ const itemSchema = z.object({
   durationMs: z.number().nonnegative().optional(),
   /** A transcrição não achou fala: fica guardado, mas não vai sozinho na mensagem. */
   silent: z.boolean().optional(),
+  /** O texto já está no campo: o áudio fica para ouvir e tirar até a mensagem sair, e não vai nela como anexo. */
+  delivered: z.boolean().optional(),
   /** Gravação em curso: fica escondida até acabar ou até o app reabrir. */
   recording: z.boolean().optional(),
   /** De qual conversa é, nas telas de sessão: o nome dela pode passar a ser de outra. */
@@ -105,7 +107,10 @@ export function forgetDictations(ids: readonly string[]): void {
 
 /** Os que esperam nesta tela, do mais antigo ao mais novo. */
 export const waitingDictations = ({ items, busy, discarded }: State, screen: string) =>
-  items.filter((x) => x.screen === screen && !x.recording && !busy.has(x.id) && !discarded.has(x.id));
+  items.filter((x) => x.screen === screen && !x.recording && !x.delivered && !busy.has(x.id) && !discarded.has(x.id));
+
+/** Os áudios desta tela cujo texto já está no campo. */
+export const deliveredDictations = ({ items }: Pick<State, 'items'>, screen: string) => items.filter((x) => x.screen === screen && x.delivered);
 
 /** O último apagado desta tela que o Desfazer ainda traz de volta. */
 export const lastDiscarded = ({ items, discarded }: State, screen: string): PendingDictation | undefined =>
