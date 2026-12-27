@@ -122,7 +122,7 @@ impl Hangar {
         for s in self.servers.iter().filter(|s| is_own(s)) {
             let key = servers::norm(&s.address);
             let list = if self.is_active_key(&key) { Some(&self.sessions) } else { self.remote.get(&key).map(|l| &l.sessions) };
-            seen.extend(list.into_iter().flatten().map(|x| (key.clone(), x.name.clone(), x.outside_pairs().into_owned())).filter(|(_, _, p)| !p.is_empty()));
+            seen.extend(list.into_iter().flatten().map(|x| (key.clone(), x.name.clone(), x.outside_pairs().to_vec())).filter(|(_, _, p)| !p.is_empty()));
         }
         if self.external_seen.as_ref() == Some(&seen) { return; }
         self.external_seen = Some(seen);

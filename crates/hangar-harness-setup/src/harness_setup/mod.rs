@@ -136,7 +136,7 @@ pub fn sync_startup(service: &AccountService) {
             if let Err(errors) = hooks::sync_installers(service, &names) {
                 tracing::warn!(code = "harness_startup_hooks_failed", ?errors, "hooks do Claude não conferidos na subida");
             }
-            claude_statusline::reconcile(&service.env);
+            claude_statusline::reconcile(service);
         });
         // Cada conta Codex grava apenas o próprio `hooks.json`.
         scope.spawn(|| {
@@ -296,6 +296,10 @@ mod tests {
             r#"{"statusLine":{"type":"command","command":"'/usr/bin/node' '/h/.hangar/current/scripts/omniroute-statusline.js'"}}"#,
         )
         .unwrap();
+        // Conta fora da pasta principal, com a barra apontando para o script Node que saiu.
+        let extra_claude = home.join(".claude-work");
+        std::fs::create_dir_all(&extra_claude).unwrap();
+        std::fs::copy(home.join(".claude/settings.json"), extra_claude.join("settings.json")).unwrap();
         std::fs::write(
             home.join(".claude/CLAUDE.md"),
             "<!-- claude-pocket:sessoes-irmas:start -->\nbloco\n<!-- claude-pocket:sessoes-irmas:end -->\n",
@@ -332,16 +336,19 @@ mod tests {
         let env = AccountEnvironment::from_pairs([
             ("HOME", home.to_string_lossy().into_owned()),
             ("PATH", bin.to_string_lossy().into_owned()),
+            ("CP_CLAUDE_CONFIG_DIRS", format!("work:{}", extra_claude.display())),
         ]);
         let service = AccountService::new(env);
         sync_startup(&service);
 
-        let claude: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude/settings.json")).unwrap()).unwrap();
-        assert!(claude["hooks"]["Stop"].is_array(), "hooks do Claude gravados");
-        assert!(
-            claude["statusLine"]["command"].as_str().is_some_and(|c| c.contains("claude-statusline")),
-            "statusline do Claude reconciliada sem conflito com hooks: {claude}",
-        );
+        for account in [home.join(".claude"), extra_claude] {
+            let claude: Value = serde_json::from_str(&std::fs::read_to_string(account.join("settings.json")).unwrap()).unwrap();
+            assert!(claude["hooks"]["Stop"].is_array(), "hooks do Claude gravados: {}", account.display());
+            assert!(
+                claude["statusLine"]["command"].as_str().is_some_and(|c| c.contains("claude-statusline")),
+                "statusline do Claude reconciliada sem conflito com hooks: {claude}",
+            );
+        }
         assert!(home.join(".codex/hooks.json").is_file(), "hooks da conta Codex padrão gravados");
         assert!(extra_codex.join("hooks.json").is_file(), "hooks da conta Codex adicional gravados");
         let kimi_cfg = std::fs::read_to_string(kimi.join("config.toml")).unwrap();

@@ -91,7 +91,7 @@ fn ungroup(row: &mut SessionInfo, subagents: &[SessionInfo]) {
     let Some(peers) = row.pair_peers.as_mut() else { return };
     let before = peers.len();
     peers.retain(|peer| !subagents.iter().any(|subagent| subagent.name == *peer));
-    if peers.len() == before || !peers.is_empty() || row.pair_external.is_some() || row.pair_externals.as_ref().is_some_and(|pairs| !pairs.is_empty()) { return; }
+    if peers.len() == before || !peers.is_empty() || !row.outside_pairs().is_empty() { return; }
     (row.pair_peers, row.pair_gid, row.pair_task) = (None, None, None);
     (row.pair_tag, row.pair_owner, row.pair_lead) = (None, None, None);
 }

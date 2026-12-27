@@ -262,7 +262,7 @@ fn cleanup_legacy_files(state_path: &Path, had_commands: bool) {
     }
 }
 
-/// Normaliza um estado já carregado (migra v1->v2, enxuga recibos e confirma comandos locais antigos).
+/// Normaliza um estado já carregado (migra v1->v2 e enxuga recibos).
 fn normalize_state(mut state: State) -> io::Result<(State, bool)> {
     let mut migrated = state.version == 1;
     if migrated {
@@ -280,8 +280,6 @@ fn normalize_state(mut state: State) -> io::Result<(State, bool)> {
         migrated |= shrink_receipt_payload(&mut receipt.payload);
     }
     if !needs_terminal_recovery(&state) {
-        migrated |= confirm_answered_commands(&mut state);
-        migrated |= confirm_side_questions(&mut state);
         migrated |= state.compact_inner();
     }
     Ok((state, migrated))
@@ -1343,40 +1341,14 @@ fn confirmed_row_for_operation(state: &State, id: &str) -> bool {
 
 /// Pergunta lateral (`/hangar-btw`, `/btw`): o plugin responde no painel e nada entra no transcript,
 /// então só a operação ACEITA dela confirma a entrada; despacho em curso ou incerto não confirma nada.
-fn confirm_side_question(state:&mut State,op_id:&str)->bool {
+fn confirm_side_question(state:&mut State,op_id:&str) {
     let Some(entry) = state.operations.get(op_id).filter(|op|op.status == Status::Accepted).and_then(|op|op.entry_id.clone())
-        else { return false };
+        else { return };
     let side = state.rows.iter().find(|row|row_id(row) == entry).is_some_and(|row| {
         row["confirmed"] != true && row["papel"] != "assistant"
             && row["text"].as_str().and_then(|text|text.split_whitespace().next()).is_some_and(|c|c == "/hangar-btw" || c == "/btw")
     });
     if side { confirm_row(state,&entry); }
-    side
-}
-
-/// Na leitura: perguntas laterais já aceitas que ficaram presas antes desta regra.
-fn confirm_side_questions(state:&mut State)->bool {
-    let accepted:Vec<String> = state.operations.iter().filter(|(key,op)|!key.starts_with(CALL_PREFIX) && op.status == Status::Accepted)
-        .map(|(key,_)|key.clone()).collect();
-    accepted.iter().fold(false,|changed,id|confirm_side_question(state,id) || changed)
-}
-
-/// Fila gravada antes de a resposta local confirmar o comando: a entrada `/x` entregue seguida
-/// logo de uma resposta local que nomeia o mesmo `/x` é a mesma prova, só que já no disco.
-fn confirm_answered_commands(state:&mut State)->bool {
-    let answered:Vec<String> = state.rows.windows(2).filter(|pair| {
-        let (entry,answer) = (&pair[0],&pair[1]);
-        let gap = answer["ts"].as_f64().unwrap_or(f64::MAX) - entry["ts"].as_f64().unwrap_or(0.0);
-        let Some(command) = entry["text"].as_str().and_then(|text|text.split_whitespace().next()).filter(|c|c.starts_with('/') && c.len() > 1)
-            else { return false };
-        // Só a resposta que começa pelo próprio comando ("/btw isn't available…"); aviso local qualquer não prova nada.
-        let names = answer["text"].as_str().and_then(|text|text.trim_start().strip_prefix(command))
-            .is_some_and(|rest|rest.is_empty() || rest.starts_with(char::is_whitespace));
-        entry["confirmed"] != true && entry["papel"] != "assistant" && entry["delivered"] == true && entry["desistiu"] != true
-            && answer["papel"] == "assistant" && (0.0..=10.0).contains(&gap) && names
-    }).map(|pair|row_id(&pair[0]).to_owned()).collect();
-    for id in &answered { confirm_row(state,id); }
-    !answered.is_empty()
 }
 
 /// A trava só sai quando a dona deixou de ser incerta e nenhuma outra da conversa resta.

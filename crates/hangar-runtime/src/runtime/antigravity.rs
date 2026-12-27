@@ -881,7 +881,7 @@ impl Engine {
                 let params = json!({"sessionId":self.conversation,"modeId":mode});
                 self.send(Some(operation_id.clone()),None,Call::SetMode(wanted),"session/set_mode",params,&mut effects);
             }
-            K::Restart | K::Reload => effects.push(Effect::Respawn { operation_id:operation_id.clone(),reason:"restart".into(),patch:Value::Null,reply:json!({}) }),
+            K::Restart => effects.push(Effect::Respawn { operation_id:operation_id.clone(),reason:"restart".into(),patch:Value::Null,reply:json!({}) }),
             // A compactação do agy é o comando de barra dele, mandado como mensagem.
             K::Compact => {
                 if !self.commands.iter().any(|c|c == "compact") { return Err(unsupported()); }
