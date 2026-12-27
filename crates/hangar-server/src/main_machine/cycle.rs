@@ -45,7 +45,7 @@ const REMEMBER_MS: i64 = 10 * 60 * 1000;
 
 const NO_IDENTIFIER: &str = "main_machine_no_identifier";
 const NOT_LINKED: &str = "main_machine_not_linked";
-const OUTDATED: &str = "main_machine_outdated";
+pub(super) const OUTDATED: &str = "main_machine_outdated";
 const TOKEN_REFUSED: &str = "main_machine_token_refused";
 pub(super) const OFFLINE: &str = "main_machine_main_offline";
 const UNREACHABLE: &str = "main_machine_main_unreachable";
@@ -72,6 +72,9 @@ pub(super) struct Remote {
     version: String,
     pub(super) snapshot: Snapshot,
     pub(super) released: BTreeMap<Entry, Release>,
+    /// Ela sabe desfazer; uma anterior não diz nada.
+    #[serde(default)]
+    undo: bool,
     /// Os lotes que ela já desfez.
     #[serde(default)]
     undone: Vec<String>,
@@ -350,10 +353,12 @@ async fn fetch(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory, rea
         && let Some(remote) = &memory.remote
     {
         let undone = serde_json::from_value::<Vec<String>>(reply["undone"].clone()).unwrap_or_default();
-        if undone == remote.undone {
+        // A atualização dela não muda a revisão.
+        let undo = reply["undo"] == true;
+        if undone == remote.undone && undo == remote.undo {
             return Ok(remote.clone());
         }
-        let remote = Arc::new(Remote::clone(remote).without_undone(undone));
+        let remote = Arc::new(Remote { undo, ..Remote::clone(remote).without_undone(undone) });
         memory.remote = Some(remote.clone());
         return Ok(remote);
     }
@@ -559,6 +564,8 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         names,
         about,
         plain,
+        main_plain: remote.snapshot.plain.clone(),
+        undoes: remote.undo,
         synced_at: shown(st, main).synced_at,
         ..Live::default()
     };

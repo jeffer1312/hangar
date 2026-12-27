@@ -86,6 +86,10 @@ struct Live {
     about: BTreeMap<Entry, String>,
     /// O hash daqui sem a permissão de execução, onde ele é outro.
     plain: BTreeMap<Entry, String>,
+    /// O mesmo, do que a principal tem.
+    main_plain: BTreeMap<Entry, String>,
+    /// A principal sabe desfazer: só a uma assim vai uma ordem com lote.
+    undoes: bool,
     synced_at: i64,
 }
 
@@ -346,7 +350,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     };
     let batches = if follows || role == Some(Role::Main) { undo::batches(st, &state)? } else { Vec::new() };
     let named = |entry: &Entry| entry.starts_with("api_keys/");
-    let mut names = live.names;
+    let mut names = live.names.clone();
     let unreturned = batches.iter().flat_map(|(batch, _)| undo::failures(batch).map(|(entry, _)| entry));
     if live.failures.keys().chain(state.conflicts.keys()).chain(unreturned).any(named) {
         names.extend(key_names(st));
@@ -373,7 +377,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     }).collect();
     let differences: Vec<Value> = live.differences.iter().map(|found| {
         let mut row = row(&found.entry);
-        differences::describe(&mut row, found, &live.plain);
+        differences::describe(&mut row, found, &live);
         if let Some(about) = live.about.get(&found.entry) {
             row.insert("about".into(), json!(about));
         }

@@ -278,25 +278,28 @@ fn rank(record: &Record) -> u8 {
 pub(super) fn start(st: &Arc<AppState>, batch: &str) -> io::Result<bool> {
     let home = &st.accounts.env.home;
     let state = load_state(home)?;
-    if state.undoing.contains(batch) {
-        return Ok(true);
-    }
-    let undone = state.closed(batch);
     let store = store(st, &state)?;
-    if !undone && load_batch(home, batch)?.is_none_or(|batch| batch.expired || batch.store != store) {
-        return Ok(false);
-    }
-    let again = undone && reopen(home, batch, passing)?;
-    update_state(home, |state| {
-        if !state.closed(batch) {
-            state.undoing.insert(batch.to_owned());
-        } else if undone && !state.undoing.contains(batch) {
+    // Conferido e aceito na mesma trava que a limpeza dos vencidos pega: aceito, o lote já não vence.
+    let accepted = update_state(home, |state| -> io::Result<bool> {
+        if state.undoing.contains(batch) {
+            return Ok(true);
+        }
+        if state.closed(batch) {
+            let again = reopen(home, batch, passing)?;
             state.ask_again(batch);
             if again {
                 state.reopen(batch);
             }
+        } else if load_batch(home, batch)?.is_some_and(|batch| !batch.expired && batch.store == store) {
+            state.undoing.insert(batch.to_owned());
+        } else {
+            return Ok(false);
         }
-    })?;
+        Ok(true)
+    })??;
+    if !accepted {
+        return Ok(false);
+    }
     st.main_machine.wake();
     st.main_machine.touch();
     Ok(true)
@@ -305,27 +308,25 @@ pub(super) fn start(st: &Arc<AppState>, batch: &str) -> io::Result<bool> {
 /// Numa que segue: os lotes que a principal `of` desfez e esta máquina ainda não, e os que lá pediram de novo.
 pub(super) async fn learn(st: &Arc<AppState>, of: &str, undone: &[String], asked: &BTreeMap<String, u64>) -> io::Result<()> {
     let (of, undone, asked) = (of.to_owned(), undone.to_vec(), asked.clone());
+    if undone.is_empty() {
+        return Ok(());
+    }
     blocking(st, move |st| {
         let home = &st.accounts.env.home;
-        let state = load_state(home)?;
-        let (mut new, mut heard) = (Vec::new(), Vec::new());
-        for id in undone {
-            let told = asked.get(&id).filter(|told| state.asked.get(&id) < Some(*told)).copied();
-            if (state.closed(&id) && told.is_none()) || state.main_store != of || load_batch(home, &id)?.is_none_or(|batch| batch.store != of) {
-                continue;
+        // Na mesma trava que a limpeza dos vencidos pega, como em `start`.
+        update_state(home, |state| -> io::Result<()> {
+            for id in undone {
+                let told = asked.get(&id).filter(|told| state.asked.get(&id) < Some(*told)).copied();
+                if (state.closed(&id) && told.is_none()) || state.main_store != of || load_batch(home, &id)?.is_none_or(|batch| batch.store != of) {
+                    continue;
+                }
+                if !state.closed(&id) || (!state.undoing.contains(&id) && reopen(home, &id, passing)?) {
+                    state.reopen(&id);
+                }
+                state.asked.extend(told.map(|told| (id, told)));
             }
-            if !state.closed(&id) || (!state.undoing.contains(&id) && reopen(home, &id, passing)?) {
-                new.push(id.clone());
-            }
-            heard.extend(told.map(|told| (id, told)));
-        }
-        if new.is_empty() && heard.is_empty() {
-            return Ok(());
-        }
-        update_state(home, |state| {
-            new.iter().for_each(|id| state.reopen(id));
-            state.asked.extend(heard);
-        })
+            Ok(())
+        })?
     }).await
 }
 
@@ -406,6 +407,16 @@ async fn revert(st: &Arc<AppState>, id: &str) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Marca que a volta de `entry` está trocando o que há no lugar dela, para um reinício a retomar.
+fn restoring(st: &AppState, batch: &str, entry: &str, now: bool) -> io::Result<()> {
+    let marked = edit_batch(&st.accounts.env.home, batch, |batch| {
+        if let Some(content) = batch.record_mut(entry).and_then(|record| record.content.as_mut()) {
+            content.restoring = now;
+        }
+    });
+    marked.map(drop)
+}
+
 async fn give_back(st: &Arc<AppState>, batch: &str, record: &Record) -> Result<(), Failure> {
     let Some(content) = record.content.clone() else { return Ok(()) };
     let entry = record.entry.clone();
@@ -437,25 +448,26 @@ async fn give_back(st: &Arc<AppState>, batch: &str, record: &Record) -> Result<(
         if content.before.is_some() && backup.is_none() {
             return Err(MISSING.into());
         }
-        let (batch, name) = (batch.to_owned(), entry.clone());
-        let marked = blocking(st, move |st| {
-            edit_batch(&st.accounts.env.home, &batch, |batch| {
-                if let Some(content) = batch.record_mut(&name).and_then(|record| record.content.as_mut()) {
-                    content.restoring = true;
-                }
-            })
-        });
-        marked.await.map_err(local)?;
+        let at = PathBuf::from(at);
+        let (batch, name, lot) = (batch.to_owned(), entry.clone(), batch.to_owned());
         let still = {
             let entry = entry.clone();
+            // A marca só entra na vez da gravação: sem a vez, nada saiu do lugar.
             move |st: &Arc<AppState>| match current(st, &full_context(st), &entry) {
-                Ok(seen) if seen == now => Ok(()),
+                Ok(seen) if seen == now => restoring(st, &lot, &entry, true).map_err(Error::from),
                 Ok(_) => Err(Error::new(CHANGED, "a entrada mudou enquanto a volta esperava a vez", json!({}))),
                 Err(_) => Err(Error::new(UNREADABLE, "entrada ilegível", json!({}))),
             }
         };
-        let moved = put_back(st.clone(), entry, at.into(), backup, PATIENCE, still).await;
+        let moved = put_back(st.clone(), entry, at.clone(), backup, PATIENCE, still).await;
         st.main_machine.remeasure();
+        if moved.is_err() {
+            // O que estava no lugar continua lá: não há volta para retomar.
+            let cleared = blocking(st, move |st| if at.symlink_metadata().is_ok() { restoring(st, &batch, &name, false) } else { Ok(()) });
+            if let Err(error) = cleared.await {
+                super::unavailable(&error);
+            }
+        }
         return moved.map_err(|error| error.code.into());
     }
     let mut bundle = match (&content.before, content.pack) {
@@ -485,8 +497,7 @@ async fn give_back(st: &Arc<AppState>, batch: &str, record: &Record) -> Result<(
 /// Depois de saber da principal `of` o que foi desfeito, o que venceu sai do disco.
 pub(super) async fn tidy(st: &Arc<AppState>, of: String) {
     let pruned = blocking(st, move |st| {
-        let home = &st.accounts.env.home;
-        prune(home, now_ms(), &of, &load_state(home)?)
+        prune(&st.accounts.env.home, now_ms(), &of)
     });
     if let Err(error) = pruned.await {
         super::unavailable(&error);
@@ -598,6 +609,47 @@ mod tests {
         drop(guard);
         assert_eq!(giving.await.unwrap_err().code, CHANGED);
         assert_eq!(std::fs::read_to_string(home.path().join(FILE)).unwrap(), "gravado por outra máquina");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_that_never_got_its_turn_is_not_taken_for_an_interrupted_one() {
+        let _test = TESTS.lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let st = machine(home.path());
+        save(home.path(), FILE, "do lote");
+        save(home.path(), "guardado/SKILL.md", "de antes");
+        let content = Content {
+            before: Some("o hash de antes".into()),
+            left: current(&st, &full_context(&st), SKILL).unwrap().into_iter().collect(),
+            place: Some(text(&home.path().join(".claude/skills/x"))),
+            backup: Some(text(&home.path().join("guardado"))),
+            ..Content::default()
+        };
+        note(home.path(), "l1", 1, "", &State::default(), [&SKILL.to_owned()]).unwrap();
+        edit_batch(home.path(), "l1", |batch| batch.record_mut(SKILL).unwrap().content = Some(content)).unwrap().unwrap();
+        let guard = APPLYING.lock().await;
+        assert_eq!(give_back(&st, "l1", &noted_in(home.path(), SKILL)).await.unwrap_err().code, BUSY);
+        drop(guard);
+        // A pessoa apagou a skill enquanto isso.
+        std::fs::remove_dir_all(home.path().join(".claude/skills/x")).unwrap();
+        assert_eq!(give_back(&st, "l1", &noted_in(home.path(), SKILL)).await.unwrap_err().code, CHANGED);
+        assert!(!home.path().join(FILE).exists());
+    }
+
+    #[tokio::test]
+    async fn a_batch_that_expired_is_not_accepted_and_an_accepted_one_does_not_expire() {
+        let home = tempfile::tempdir().unwrap();
+        let st = machine(home.path());
+        update_state(home.path(), |state| state.main_store = "a".into()).unwrap();
+        for id in ["aceito", "velho"] {
+            note(home.path(), id, 1, "a", &State::default(), [&SKILL.to_owned()]).unwrap();
+        }
+        assert!(start(&st, "aceito").unwrap());
+        // Muito depois do prazo dos dois.
+        prune(home.path(), i64::MAX, "a").unwrap();
+        assert!(!load_batch(home.path(), "aceito").unwrap().unwrap().expired);
+        assert!(load_batch(home.path(), "velho").unwrap().unwrap().expired && !start(&st, "velho").unwrap());
+        assert!(!load_state(home.path()).unwrap().undoing.contains("velho"));
     }
 
     #[tokio::test]

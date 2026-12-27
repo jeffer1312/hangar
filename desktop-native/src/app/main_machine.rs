@@ -33,9 +33,7 @@ pub(super) struct MainMachine {
     panel: differences::Panel,
     /// A tela de decidir. Fica guardada fechada: as escolhas marcadas e o que está andando moram nela.
     decider: Option<Entity<decide::Decider>>,
-    /// O que cada item faz, já no idioma da tela.
-    translated: HashMap<String, String>,
-    translating: bool,
+    abouts: decide::Abouts,
     chooser: Option<WeakEntity<Chooser>>,
     /// A escolha está sendo gravada: uma leitura do meio do caminho mostraria a de antes.
     saving: bool,

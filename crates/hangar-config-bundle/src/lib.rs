@@ -21,6 +21,19 @@ use crate::{
 
 pub use hangar_core::path_markers as paths;
 
+/// O nome da conta e o que saiu dela: o caminho no arquivo e o valor.
+pub type TakenFromAccount = (String, Vec<(Vec<String>, Value)>);
+
+/// O que uma limpeza das contas fez.
+#[derive(Debug, Default)]
+pub struct ErasedFromAccounts {
+    pub taken: Vec<TakenFromAccount>,
+    /// As que não se leem: ficam como estão, com o motivo, e não impedem.
+    pub unread: Vec<String>,
+    /// As que têm o valor e não deram para mexer agora, com o motivo.
+    pub blocked: Vec<String>,
+}
+
 /// Serviços vivos do destino; formatos e escritas pertencem ao motor.
 pub trait Services: Sized + Send {
     fn new(context: &Context) -> Self;
@@ -46,8 +59,10 @@ pub trait Services: Sized + Send {
     /// O `statusLine` do Hangar como esta máquina o grava; `None` mantém a barra que já está aqui.
     fn status_line_command(&self) -> Option<String>;
     /// Tira das contas espelhadas o que está saindo do principal, onde o valor é o mesmo. `file` é o nome do arquivo na pasta
-    /// da conta, e cada item, o caminho dentro dele. `spared` ficam de fora. Devolve as contas em que não deu, com o motivo.
-    fn erase_from_accounts(&self, context: &Context, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>) -> Vec<String>;
+    /// da conta, e cada item, o caminho dentro dele. `spared` ficam de fora.
+    fn erase_from_accounts(&self, context: &Context, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>) -> ErasedFromAccounts;
+    /// Devolve às contas o que `erase_from_accounts` tirou, onde a chave continua ausente.
+    fn give_back_to_accounts(&self, context: &Context, file: &str, taken: &[TakenFromAccount]);
     /// `null` em `config` tira a chave. `exact`: a lista de servidores fica como veio, sem juntar com a daqui.
     fn edit_codex(
         &self,

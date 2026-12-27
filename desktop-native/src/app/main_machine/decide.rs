@@ -90,12 +90,16 @@ impl Run {
         let moving: Vec<String> = self.sent.iter().zip(&syncs).filter(|(sent, sync)| sent.fate == Fate::Going && sync.as_ref().is_some_and(|sync| sync.state == SyncState::Sending))
             .map(|(sent, _)| sent.server.clone()).collect();
         // Quem acabou de subir ainda não lista nada: isso não é fim nem envio perdido.
-        let blind = rules::comparing(servers, reads);
+        let comparing = rules::comparing(servers, reads);
+        let answers = |server: &str| matches!(reads.get(server), Some(rules::Read::Ok(_)));
         let (busy, mut changed) = (self.busy, false);
         for (sent, sync) in self.sent.iter_mut().zip(syncs) {
             let state = sync.as_ref().map(|sync| sync.state);
             let differs: Vec<&MachineDifference> = differences.iter().filter(|difference| difference.entry == sent.entry).flat_map(|difference| &difference.machines)
                 .filter(|machine| sent.changes.contains(&machine.server)).collect();
+            let blind = comparing.iter().any(|server| *server == sent.server || sent.changes.contains(server));
+            // Das que o pedido muda, as que não têm como dizer agora se ainda veem a diferença.
+            let silent: Vec<&ServerEntry> = servers.iter().filter(|entry| sent.changes.contains(&entry.id) && (!answers(&entry.id) || comparing.contains(&entry.id))).collect();
             let fate = if sent.fate == Fate::Done {
                 // A principal terminou, mas outra máquina ainda aplica, falhou ou voltou a mostrar a diferença.
                 if state == Some(SyncState::Failed) { Fate::Failed(sync.map(|sync| sync.failures).unwrap_or_default()) }
@@ -111,14 +115,14 @@ impl Run {
                 else if busy || state == Some(SyncState::Sending) || moving.contains(&sent.server) {
                     (sent.active, sent.lost) = (now, None);
                     continue;
-                } else if !blind && state.is_none() && matches!(reads.get(&sent.server), Some(rules::Read::Ok(_))) {
+                } else if !blind && state.is_none() && answers(&sent.server) && (silent.is_empty() || !differs.is_empty()) {
                     if now.saturating_sub(*sent.lost.get_or_insert(now)) < LOST_AFTER { continue; }
-                    // Quem viu a diferença responde e não a vê mais: terminou antes de o servidor reiniciar.
+                    // Todas as que o pedido muda respondem e não veem mais a diferença: terminou antes de o servidor reiniciar.
                     if differs.is_empty() { Fate::Done } else { Fate::Lost }
                 } else {
                     sent.lost = None;
                     if now.saturating_sub(sent.active) < APPLY_FOR { continue; }
-                    Fate::Failed(unreached(servers, reads, &sent.server, &differs))
+                    Fate::Failed(unreached(servers, &sent.server, if answers(&sent.server) { &differs[..] } else { &[] }, &silent))
                 };
             sent.fate = fate;
             changed = true;
@@ -179,12 +183,12 @@ impl Run {
     }
 }
 
-/// Quem não terminou no prazo: a que desligou, ou as que ainda veem a diferença.
-fn unreached(servers: &[ServerEntry], reads: &Reads, server: &str, differs: &[&MachineDifference]) -> Vec<MachineFailure> {
+/// Quem não terminou no prazo: as que ainda veem a diferença e as que não responderam. Sem nenhuma, a que recebeu o pedido.
+fn unreached(servers: &[ServerEntry], server: &str, differs: &[&MachineDifference], silent: &[&ServerEntry]) -> Vec<MachineFailure> {
     let failure = |server: &str, name: &str, key: &str| MachineFailure { server: server.to_owned(), name: name.to_owned(), reason: tr_shared(key, &[]), detail: String::new() };
-    if !differs.is_empty() && matches!(reads.get(server), Some(rules::Read::Ok(_))) {
-        return differs.iter().map(|machine| failure(&machine.server, &machine.name, "main_machine_err_main_unreachable")).collect();
-    }
+    let found: Vec<MachineFailure> = differs.iter().map(|machine| failure(&machine.server, &machine.name, "main_machine_err_main_unreachable"))
+        .chain(silent.iter().map(|entry| failure(&entry.id, &entry.label, "main_machine_err_no_answer"))).collect();
+    if !found.is_empty() { return found; }
     let name = servers.iter().find(|entry| entry.id == server).map(|entry| entry.label.as_str()).unwrap_or_default();
     vec![failure(server, name, "main_machine_err_no_answer")]
 }
@@ -214,6 +218,25 @@ impl Undo {
         batch.failures.retain(|failure| !self.stale.contains_key(&failure.machine.server));
         batch.state = BatchState::Undoing;
         batch
+    }
+}
+
+/// O que cada item faz, no idioma da tela: descrição original → traduzida.
+#[derive(Default)]
+pub(super) struct Abouts { english: bool, known: HashMap<String, String>, asking: bool }
+
+impl Abouts {
+    /// Noutro idioma, o que se tinha não serve.
+    fn speak(&mut self, english: bool) {
+        if self.english != english { (self.english, self.known) = (english, HashMap::new()); }
+    }
+
+    /// `false`: pedido no idioma de antes, e fica de fora.
+    fn arrived(&mut self, english: bool, texts: Option<HashMap<String, String>>) -> bool {
+        self.asking = false;
+        if self.english != english { return false; }
+        self.known.extend(texts.unwrap_or_default());
+        true
     }
 }
 
@@ -374,7 +397,9 @@ impl Decider {
 
     fn hear_at(&mut self, servers: &[ServerEntry], reads: &Reads, differences: &[Difference], tiles: Vec<Tile>, now: Duration, cx: &mut Context<Self>) -> bool {
         let main = rules::main_name(servers, reads);
-        let blind = rules::comparing(servers, reads);
+        // Só conta quem está nos cartões: outra que nunca compara os prenderia na tela.
+        let blind = rules::comparing(servers, reads).iter()
+            .any(|server| self.cards.iter().flat_map(|card| &card.items).any(|item| item.changed_by(TaskPath::Ignore).contains(server)));
         let mut cards = rules::decision_cards(differences, &main);
         if blind && cards.is_empty() { cards = self.cards.to_vec(); }
         let cannot_undo = rules::cannot_undo(servers, reads);
@@ -1229,25 +1254,29 @@ impl Hangar {
     fn translate_abouts(&mut self, cx: &mut Context<Self>) {
         let m = &mut self.main_machine;
         let Some(view) = m.decider.clone() else { return };
-        view.update(cx, |decider, cx| decider.translate(&m.translated, cx));
+        let english = crate::i18n::english();
+        m.abouts.speak(english);
+        view.update(cx, |decider, cx| decider.translate(&m.abouts.known, cx));
         if m.sample { return; }
-        let texts: BTreeSet<String> = m.differences.iter().filter_map(|difference| difference.about.clone()).filter(|about| !m.translated.contains_key(about)).collect();
+        let texts: BTreeSet<String> = m.differences.iter().filter_map(|difference| difference.about.clone()).filter(|about| !m.abouts.known.contains_key(about)).collect();
         let on = |server: &str| matches!(m.reads.get(server), Some(rules::Read::Ok(_)));
         let main = m.progress.iter().flat_map(|progress| &progress.machines).find(|machine| machine.role == MachineRole::Main && on(&machine.server)).map(|machine| machine.server.clone());
         let Some(entry) = self.servers.iter().find(|entry| Some(&entry.id) == main.as_ref()).or_else(|| self.servers.iter().find(|entry| on(&entry.id))).cloned() else { return };
-        if texts.is_empty() || m.translating { return; }
-        m.translating = true;
-        let job = self.runtime.spawn(async move { rules::translate(&entry, texts.into_iter().collect()).await });
+        if texts.is_empty() || m.abouts.asking { return; }
+        m.abouts.asking = true;
+        let job = self.runtime.spawn(async move { rules::translate(&entry, texts.into_iter().collect(), english).await });
         cx.spawn(async move |this, cx| {
             let translated = job.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
                 let m = &mut this.main_machine;
-                m.translating = false;
-                m.translated.extend(translated.unwrap_or_default());
-                view.update(cx, |decider, cx| decider.translate(&m.translated, cx));
+                m.abouts.speak(crate::i18n::english());
+                if m.abouts.arrived(english, translated) { view.update(cx, |decider, cx| decider.translate(&m.abouts.known, cx)); } else { this.retranslate_abouts(cx); }
             });
         }).detach();
     }
+
+    /// O idioma mudou: com a tela aberta, as descrições mudam junto; fechada, na próxima abertura.
+    pub(in crate::app) fn retranslate_abouts(&mut self, cx: &mut Context<Self>) { if self.deciding(cx) { self.translate_abouts(cx); } }
 
     /// Só "deixar": sem resumo e sem lote, e a tela fecha.
     fn leave_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1450,21 +1479,75 @@ mod tests {
         assert_eq!(hear(&preview::pending(true), 6), (false, false, 0), "a diferença reapareceu");
     }
 
+    const SKILL: &str = "claude_skills/skills/a";
+
+    fn can_undo() -> Value { json!({"can_undo": true}) }
+
+    /// Uma máquina que só vê diferente a `SKILL`.
+    fn row(kind: &str, version: Option<&str>) -> Value { json!({"can_undo": true, "differences": [{"entry": SKILL, "kind": kind, "version": version}]}) }
+
+    fn finished() -> Value { json!({"can_undo": true, "syncs": [{"id": "1", "entry": SKILL, "state": "done"}]}) }
+
+    /// A escolha de uma skill só, com o pedido já aceito.
+    fn one_choice(pc: Value, vps: Value, decision: Decision) -> Run {
+        let (servers, before) = (preview::servers(), preview::fleet(true, can_undo(), pc, vps));
+        let cards = rules::decision_cards(&rules::differences(&servers, &before), "Notebook");
+        let choices = Choices { items: HashMap::from([(SKILL.to_owned(), decision)]), ..Default::default() };
+        let tasks = rules::decision_tasks(&cards, &choices);
+        let mut run = Run::new(Some(BATCH.into()), rules::decision_summary(&cards, &choices), &cards, &tasks, &before, START);
+        run.answered(&tasks, Vec::new());
+        run
+    }
+
+    /// A versão do PC vale também para o VPS, que tinha outra.
+    fn replaced_on_both() -> Run { one_choice(row("changed", Some("aaaaaaaaaaaa")), row("changed", Some("bbbbbbbbbbbb")), Decision::There(Some("pc".into()))) }
+
+    #[test]
+    fn a_forgotten_send_waits_for_every_machine_it_changes() {
+        let mut run = replaced_on_both();
+        // O PC reiniciou e não vê mais a diferença; o VPS caiu antes de aplicar.
+        let mut reads = preview::fleet(true, can_undo(), can_undo(), can_undo());
+        reads.insert("vps".into(), rules::Read::Offline);
+        for now in [START, LOST_AFTER, LOST_AFTER * 2] { heard(&mut run, &reads, now); }
+        assert!(!run.over(), "o VPS não confirmou");
+        heard(&mut run, &reads, APPLY_FOR);
+        assert!(run.over() && run.failed());
+        assert_eq!(run.troubled(), BTreeSet::from(["vps"]));
+
+        let (mut run, back) = (replaced_on_both(), preview::fleet(true, can_undo(), can_undo(), can_undo()));
+        for now in [START, LOST_AFTER] { heard(&mut run, &back, now); }
+        assert!(run.over() && !run.failed(), "as duas respondem sem a diferença");
+    }
+
+    #[test]
+    fn only_a_machine_the_choice_changes_is_waited_for_while_it_compares() {
+        let comparing = || preview::fleet(true, can_undo(), finished(), json!({"can_undo": true, "compared": false}));
+        let mut run = one_choice(row("only_here", Some("aaaaaaaaaaaa")), can_undo(), Decision::Bring);
+        heard(&mut run, &comparing(), START);
+        assert!(run.over() && !run.failed(), "o VPS não entra nesta escolha");
+        let mut run = replaced_on_both();
+        heard(&mut run, &comparing(), START);
+        assert!(!run.over(), "o VPS ainda não disse se aplicou");
+    }
+
+    #[test]
+    fn descriptions_belong_to_the_language_they_were_asked_in() {
+        let (mut abouts, texts) = (Abouts::default(), |text: &str| Some(HashMap::from([("original".to_owned(), text.to_owned())])));
+        abouts.speak(false);
+        assert!(abouts.arrived(false, texts("em português")));
+        abouts.speak(true);
+        assert!(abouts.known.is_empty(), "a tela mudou para o inglês");
+        assert!(!abouts.arrived(false, texts("em português")) && abouts.known.is_empty(), "a resposta atrasada não volta ao português");
+        assert!(abouts.arrived(true, texts("in English")));
+        assert_eq!(abouts.known["original"], "in English");
+    }
+
     #[test]
     fn a_machine_the_choice_does_not_change_does_not_hold_the_end() {
-        const SKILL: &str = "claude_skills/skills/a";
-        let can_undo = || json!({"can_undo": true});
-        let row = |kind: &str, version: Option<&str>| json!({"can_undo": true, "differences": [{"entry": SKILL, "kind": kind, "version": version}]});
         // O PC recebe o pedido e termina; o VPS fica como `after`.
         let end = |pc: Value, vps: Value, decision: Decision, after: Value| {
-            let (servers, before) = (preview::servers(), preview::fleet(true, can_undo(), pc, vps));
-            let cards = rules::decision_cards(&rules::differences(&servers, &before), "Notebook");
-            let choices = Choices { items: HashMap::from([(SKILL.to_owned(), decision)]), ..Default::default() };
-            let tasks = rules::decision_tasks(&cards, &choices);
-            let mut run = Run::new(Some(BATCH.into()), rules::decision_summary(&cards, &choices), &cards, &tasks, &before, START);
-            run.answered(&tasks, Vec::new());
-            let done = json!({"can_undo": true, "syncs": [{"id": "1", "entry": SKILL, "state": "done"}]});
-            heard(&mut run, &preview::fleet(true, can_undo(), done, after), START);
+            let mut run = one_choice(pc, vps, decision);
+            heard(&mut run, &preview::fleet(true, can_undo(), finished(), after), START);
             (run.over(), run.failed())
         };
         let own = || row("changed", Some("bbbbbbbbbbbb"));
@@ -1801,6 +1884,9 @@ mod tests {
         assert!(!told(&view, &preview::pc_restarted(preview::sent(["done"; 3])), START, cx), "quem acabou de subir ainda não comparou");
         assert_eq!(effects(&view, cx), [(Effect::Stay, 90)]);
         assert!(told(&view, &preview::sent(["done"; 3]), START, cx));
+        assert!(!told(&view, &preview::fleet(true, can_undo(), row("only_here", Some("aaaaaaaaaaaa")), can_undo()), START, cx));
+        let other = preview::fleet(true, can_undo(), can_undo(), json!({"can_undo": true, "compared": false}));
+        assert!(told(&view, &other, START, cx), "a que ainda compara não estava nos cartões");
     }
 
     #[::gpui::test]

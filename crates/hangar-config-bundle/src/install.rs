@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use hangar_core::pycompat::truthy;
 
 use crate::{
-    Services,
-    apply::Apply,
+    Services, TakenFromAccount,
+    apply::{ACCOUNTS_FAILED, Apply},
     bundle::{Error, Outcome, reason},
     files, source as export,
 };
@@ -194,16 +194,25 @@ impl<S: Services> Apply<S> {
                 continue;
             }
             self.context.emit(json!({"phase":"install","item":item,"entry":key}));
-            // As contas antes do programa: depois de uma queda no meio, o plugin ainda consta aqui e a ordem passa por elas de novo.
+            // As contas antes do programa: depois de uma queda no meio, o plugin ainda consta aqui, e o espelho o repõe nelas.
             let value = settings["enabledPlugins"].get(plugin).cloned();
             let gone: Vec<_> = value.map(|value| (vec!["enabledPlugins".to_owned(), plugin.to_owned()], value)).into_iter().collect();
-            self.clean_accounts(item, "settings.json", &gone);
+            let taken = match self.take_from_accounts("settings.json", &gone) {
+                Ok(taken) => taken,
+                Err(reason) => {
+                    self.fail_plugin(&mut failed, key, ACCOUNTS_FAILED, Some(reason));
+                    continue;
+                }
+            };
             let (ok, detail) = if self.bundle.installed {
                 (true, String::new())
             } else {
                 let command = ["plugin", "uninstall", "--keep-data", "-s", "user", "--", plugin].map(str::to_owned);
                 run(std::iter::once(program.clone()).chain(command).collect()).await
             };
+            if !ok {
+                self.return_plugin(plugin, &taken);
+            }
             if !ok && detail.contains("unknown option") {
                 // Sem a opção, a pasta de dados do plugin iria junto, e ela não está no backup.
                 self.fail_plugin(&mut failed, key, "config_sync_claude_outdated", None);
@@ -214,17 +223,30 @@ impl<S: Services> Apply<S> {
                 self.fail_plugin(&mut failed, key, "config_sync_plugin_failed", detail);
                 continue;
             }
-            files::edit_json(&Path::new(&self.context.roots.claude).join("settings.json"), &self.backups, |settings| {
+            let edited = files::edit_json(&Path::new(&self.context.roots.claude).join("settings.json"), &self.backups, |settings| {
                 if let Some(enabled) = settings.get_mut("enabledPlugins").and_then(Value::as_object_mut) {
                     enabled.shift_remove(plugin);
                 }
                 Ok(())
-            })?;
+            });
+            if let Err(error) = edited {
+                self.return_plugin(plugin, &taken);
+                return Err(error);
+            }
             self.clean_accounts(item, "settings.json", &gone);
             self.settle(&format!("{item}/{key}"), Outcome::Applied { stored: None, received: None, replaced: true });
             self.changed(item, key);
         }
         Ok(())
+    }
+
+    /// O plugin não saiu do principal: volta às contas. O programa pode tê-lo tirado dos ajustes antes de falhar, e aí não
+    /// volta.
+    fn return_plugin(&self, plugin: &str, taken: &[TakenFromAccount]) {
+        let settings = export::read_json(&Path::new(&self.context.roots.claude).join("settings.json"));
+        if settings.map_or(true, |settings| settings["enabledPlugins"].get(plugin).is_some()) {
+            self.give_back_to_accounts("settings.json", taken);
+        }
     }
 
     fn fail_plugin(&mut self, failed: &mut BTreeSet<String>, key: String, code: &str, detail: Option<String>) {

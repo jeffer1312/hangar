@@ -33,8 +33,9 @@ export interface MainMachineView {
   failures: (EntryRow & { code: string })[];
   /** `reason`: `both`, `first`, `release` ou `delete`. */
   conflicts: (EntryRow & { at: number; backup: string; reason: string })[];
-  /** `about`: o que ela faz, no idioma de quem a escreveu. `version` igual em duas máquinas: o mesmo conteúdo. `null`: não existe nela, ou o servidor não disse. */
-  differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean; version: string | null; about?: string })[];
+  /** `about`: o que ela faz, no idioma de quem a escreveu. `version` igual em duas máquinas: o mesmo conteúdo. `null`: não existe nela, ou o servidor não disse.
+   *  `mainVersion`: a da principal na mesma comparação. */
+  differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean; version: string | null; mainVersion: string | null; about?: string })[];
   syncs: { id: string; entry: string; state: 'sending' | 'done' | 'failed'; code?: string; detail?: string }[];
   /** Já se comparou com a principal desde que o servidor subiu. Antes disso, lista vazia não quer dizer tudo igual. */
   compared: boolean;
@@ -107,6 +108,7 @@ export function parseMainMachine(data: unknown): MainMachineView | null {
         reason: typeof row.reason === 'string' ? row.reason : 'both' } : null),
     differences: rows(data.differences, (row) => KINDS.includes(row.kind)
       ? { ...named(row), kind: row.kind as DifferenceKind, canDelete: row.can_delete === true, version: typeof row.version === 'string' ? row.version : null,
+        mainVersion: typeof row.main_version === 'string' ? row.main_version : null,
         ...(typeof row.about === 'string' && row.about ? { about: row.about } : {}) } : null),
     syncs: rows(data.syncs, (row) => typeof row.id === 'string' && (row.state === 'sending' || row.state === 'done' || row.state === 'failed')
       ? { id: row.id, entry: row.entry as string, state: row.state, ...(typeof row.code === 'string' ? { code: row.code } : {}),
@@ -604,7 +606,7 @@ export function mainMachineDoneText(progress: Pick<MainMachineProgress, 'machine
 
 // ---- Diferenças ----
 
-export interface MachineDifference { server: string; name: string; kind: DifferenceKind; canDelete: boolean; version: string | null }
+export interface MachineDifference { server: string; name: string; kind: DifferenceKind; canDelete: boolean; version: string | null; mainVersion: string | null }
 export interface MainMachineDifference {
   entry: string;
   /** O item da configuração (`claude_skills`, …): agrupa a lista. */
@@ -664,11 +666,11 @@ export function mainMachineDifferences(servers: readonly Server[], reads: MainMa
   const machines = machinesOf(servers, reads);
   const entries = new Map<string, { name?: string; about?: string; found: MachineDifference[] }>();
   for (const { server, view } of machines) {
-    for (const { entry, name, about, kind, canDelete, version } of view?.differences ?? []) {
+    for (const { entry, name, about, kind, canDelete, version, mainVersion } of view?.differences ?? []) {
       const row: { name?: string; about?: string; found: MachineDifference[] } = entries.get(entry) ?? { found: [] };
       row.name ??= name;
       row.about ??= about;
-      row.found.push({ server: server.id, name: server.label, kind, canDelete, version });
+      row.found.push({ server: server.id, name: server.label, kind, canDelete, version, mainVersion });
       entries.set(entry, row);
     }
   }
@@ -937,14 +939,16 @@ export const newDecisionBatch = (): string => `${Date.now().toString(36)}${Math.
 
 export interface DecisionReply { reads: MainMachineReads; failed: (MachineFailure & { entries: string[] })[] }
 
-interface DecisionPost { path: DecisionTask['path']; entries: (string | (SendTask['entries'][number] & { missing?: true; version?: string }))[] }
+interface DecisionPost { path: DecisionTask['path']; entries: (string | (SendTask['entries'][number] & { missing?: true; version?: string; main_version?: string }))[] }
 
-/** Com lote, cópia e troca vão num pedido só, cada entrada com a versão que a pessoa viu na máquina: a que mudou depois é recusada. */
+/** Com lote, cópia e troca vão num pedido só, cada entrada com as versões que a pessoa viu, na máquina e na principal: a que mudou
+ *  depois é recusada. */
 function joinedPosts(server: string, tasks: readonly DecisionTask[], cards: readonly DecisionCard[]): DecisionPost[] {
-  const seen = new Map(cards.flatMap(({ items }) => items).map(({ difference }) => [difference.entry, difference.machines.find((one) => one.server === server)?.version]));
+  const seen = new Map(cards.flatMap(({ items }) => items).map(({ difference }) => [difference.entry, difference.machines.find((one) => one.server === server)]));
   const entries = tasks.flatMap((task) => (task.path === 'ignore' ? [] : task.entries.map((one) => {
-    const version = seen.get(one.entry);
-    return { ...one, ...(task.path === 'copy' ? { missing: true as const } : {}), ...(version ? { version } : {}) };
+    const shown = seen.get(one.entry);
+    return { ...one, ...(task.path === 'copy' ? { missing: true as const } : {}), ...(shown?.version ? { version: shown.version } : {}),
+      ...(shown?.mainVersion ? { main_version: shown.mainVersion } : {}) };
   })));
   return [...(entries.length ? [{ path: 'sync' as const, entries }] : []), ...tasks.filter((task) => task.path === 'ignore')];
 }

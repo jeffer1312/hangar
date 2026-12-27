@@ -316,24 +316,32 @@ export interface TapState {
   lost: boolean;
 }
 
-/** Como está cada entrada mandada por aqui. */
+/** Como está cada entrada mandada por aqui. Só conta quem ela muda: as outras, e as que saíram da lista do app, não seguram o fim. */
 export function tapStates(list: readonly Server[], reads: MainMachineReads, taps: MainMachineState['taps'], now = Date.now()): Record<string, TapState> {
-  const listed = new Map(mainMachineDifferences(list, reads).map((one) => [one.entry, one]));
-  const compared = Object.values(reads).every((read) => read.state !== 'ok' || read.view.compared);
   const stateOf = (tap: DifferenceTap): TapState => {
     const { entry } = tap.difference;
     const at = (state: TapState['state'], failures: readonly MachineFailure[] = [], lost = false): TapState => ({ state, failures, lost });
     if (tap.pending) return at('sending');
     if (!tap.server) return tap.failed.length ? at('failed', tap.failed) : at('done');
-    const waits = listed.get(entry)?.machines.some((one) => tap.waits.includes(one.server));
     const sync = mainMachineSync(list, reads, entry);
     const failures = failuresOf(list, reads, entry, sync, tap);
     if (failures.length) return at('failed', failures);
-    // Fora da lista só porque a máquina caiu, ou com alguma que ainda não comparou, não é enviado: espera a confirmação.
-    if (!waits) return at(compared && sync?.state !== 'sending' && (sync || equalIn(reads, tap.server, entry)) ? 'done' : 'sending');
-    // Mandada e ainda na lista: outra máquina vai aplicar na volta dela. Passado o prazo, a que responde sem saber do envio o
-    // perdeu, porque o servidor só o guarda na memória.
-    return compared && sync?.state !== 'sending' && now - lastActive(tap) >= APPLY_MS && reads[tap.server]?.state === 'ok' ? at('failed', [], true) : at('sending');
+    if (sync?.state === 'sending') return at('sending');
+    const affected = list.filter(({ id }) => id === tap.server || tap.waits.includes(id));
+    const open = affected.filter(({ id }) => !equalIn(reads, id, entry));
+    // Fora da lista só porque a máquina caiu não é feito. Com o envio confirmado, a desligada recebe quando ligar; sem ele, porque
+    // o servidor só o guarda na memória, cada uma precisa confirmar.
+    const pending = sync ? open.filter(({ id }) => reads[id]?.state === 'ok') : open;
+    if (!pending.length && (sync || affected.some(({ id }) => id === tap.server))) return at('done');
+    if (now - lastActive(tap) < APPLY_MS) return at('sending');
+    // Passado o prazo, quem responde e ainda vê a diferença perdeu o envio; das outras, não se sabe.
+    const silent = pending.flatMap((server): MachineFailure[] => {
+      const read = reads[server.id];
+      if (read?.state === 'ok' && read.view.compared) return [];
+      const reason = read?.state === 'ok' ? m.main_machine_err_main_unreachable() : read?.state === 'offline' ? m.main_machine_later() : m.main_machine_err_no_answer();
+      return [{ server: server.id, name: server.label, reason }];
+    });
+    return at('failed', silent, !pending.length || silent.length < pending.length);
   };
   return Object.fromEntries(Object.entries(taps).map(([entry, tap]) => [entry, stateOf(tap)]));
 }

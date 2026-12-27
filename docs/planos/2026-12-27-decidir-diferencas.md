@@ -63,6 +63,7 @@ Item que não dá para apagar (`can_delete: false`) fica em "Deixar só lá" qua
 11. **Desfazer pega a mesma trava das ordens** (`ordering`), e ordem de lote já desfeito é recusada com `main_machine_batch_undone`, em quem manda e na principal. Trocar a principal encerra os lotes: `batches` fica vazio e o Desfazer some.
 12. **O diário vencido só se limpa depois de ler `undone` da principal.** Lote desfeito que a máquina já não guarda aparece em `failures` com `main_machine_undo_expired`.
 13. **Um pedido só por máquina.** Com lote, o app manda um pedido só por máquina, em `/sync`, com `missing` no que é cópia e `version` com o que a tela mostrou; versão que mudou depois falha com `config_sync_item_changed`. Sem lote, continuam os dois pedidos de antes.
+14. **A versão da principal também é a que a tela mostrou** (`main_version`): mudou desde então, a entrada falha com `config_sync_item_changed`.
 
 ## Contrato dos apps
 
@@ -78,10 +79,23 @@ Função pura, igual em `packages/core/src/mainMachine.ts` e `desktop-native/src
 
 ## Divisão
 
-- **Servidor:** `crates/`, `docs/server-api.md`.
-- **Celular e core:** `packages/core/`, `mobile/`.
-- **Computador:** `desktop-native/`.
-- Textos em `messages/*.json` já estão prontos (`main_machine_decide_*`); faltou algum, avise no relato em vez de criar repetido. Texto que ficou sem uso sai no fim.
+### Task 1: Servidor (`crates/`, `docs/server-api.md`)
+
+- [x] **Step 1: Lote e diário** — `batch`, estado de antes por entrada, `about`, `can_undo`, `batches` e `compared` na visão
+- [x] **Step 2: Desfazer** — rota, anúncio às outras, conferência do hash, retomada e nova tentativa
+- [x] **Step 3: Apagar alcança as contas** — e `can_delete` ampliado
+
+### Task 2: Celular e core (`packages/core/`, `mobile/`)
+
+- [x] **Step 1: Regra pura e casos comuns** — cartões, escolhas, resumo e pedidos em `mainMachine.fixtures.json`
+- [x] **Step 2: Tela** — cartões, resumo, andamento, Desfazer e o cartão em Máquinas
+
+### Task 3: Computador (`desktop-native/`)
+
+- [x] **Step 1: A mesma regra em Rust** — com os mesmos casos
+- [x] **Step 2: Tela** — a mesma do celular, no formato do computador
+
+Textos em `messages/*.json` já estão prontos (`main_machine_decide_*`); faltou algum, avise no relato em vez de criar repetido. Texto que ficou sem uso sai no fim.
 
 ## Limites da execução
 

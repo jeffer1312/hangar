@@ -166,9 +166,9 @@ impl Machine {
 
     async fn send(&self, path: &str, batch: Option<&str>, picks: &[(&str, &str)]) -> Value {
         let view = self.view().await;
-        // Num lote, a versão que a tela mostrou vai junto.
+        // Num lote, as versões que a tela mostrou dos dois lados vão junto.
         let entries: Vec<Value> = picks.iter().map(|(entry, keep)| match batch.and_then(|_| difference(&view, entry)) {
-            Some(shown) if path == SYNC => json!({"entry": entry, "keep": keep, "version": shown["version"]}),
+            Some(shown) if path == SYNC => json!({"entry": entry, "keep": keep, "version": shown["version"], "main_version": shown["main_version"]}),
             _ => json!({"entry": entry, "keep": keep}),
         }).collect();
         let mut body = json!({"entries": entries});
@@ -353,11 +353,21 @@ fn difference(view: &Value, entry: &str) -> Option<Value> {
 /// O caminho até `to` por um intermediário, que chama `before` com a rota de cada pedido antes de repassá-lo; com `false`,
 /// o pedido não chega lá.
 async fn through(to: SocketAddr, before: impl Fn(&str) -> bool + Clone + Send + Sync + 'static) -> (SocketAddr, Running) {
+    between(to, before, |_, reply| reply).await
+}
+
+/// Como `through`, e cada resposta volta como `after` a deixar.
+async fn between(
+    to: SocketAddr,
+    before: impl Fn(&str) -> bool + Clone + Send + Sync + 'static,
+    after: impl Fn(&str, Vec<u8>) -> Vec<u8> + Clone + Send + Sync + 'static,
+) -> (SocketAddr, Running) {
     let forward = move |request: axum::extract::Request| {
-        let before = before.clone();
+        let (before, after) = (before.clone(), after.clone());
         async move {
             let (parts, body) = request.into_parts();
-            if !before(parts.uri.path()) {
+            let path = parts.uri.path().to_owned();
+            if !before(&path) {
                 return (reqwest::StatusCode::SERVICE_UNAVAILABLE, [("content-type", "application/json")], Default::default());
             }
             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
@@ -370,7 +380,7 @@ async fn through(to: SocketAddr, before: impl Fn(&str) -> bool + Clone + Send + 
                 .await
                 .unwrap();
             let status = sent.status();
-            (status, [("content-type", "application/json")], sent.bytes().await.unwrap())
+            (status, [("content-type", "application/json")], after(&path, sent.bytes().await.unwrap().to_vec()))
         }
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -789,7 +799,7 @@ async fn a_skill_of_one_machine_goes_to_the_others_only_with_a_tap() {
     let shown = difference(&b.view().await, SKILL).unwrap();
     let version = shown["version"].as_str().unwrap();
     assert_eq!(version.len(), 12);
-    assert_eq!(shown, json!({"entry": SKILL, "kind": "only_here", "name": "x", "can_delete": true, "version": version, "about": "1"}));
+    assert_eq!(shown, json!({"entry": SKILL, "kind": "only_here", "name": "x", "can_delete": true, "version": version, "main_version": null, "about": "1"}));
     // O mesmo conteúdo em outra máquina tem a mesma versão, e outro conteúdo, outra.
     for (text, same) in [("1", true), ("2", false)] {
         c.teach(text);
@@ -1015,7 +1025,9 @@ async fn a_tap_that_cannot_be_done_says_why_and_changes_nothing() {
     a.st.main_machine.remeasure();
     b.round().await;
     let bar = "claude_hooks/statusLine";
-    assert_eq!(difference(&b.view().await, bar).unwrap(), json!({"entry": bar, "kind": "only_main", "name": "statusLine", "can_delete": false, "version": null}));
+    let shown = difference(&b.view().await, bar).unwrap();
+    assert_eq!(shown["main_version"].as_str().map(str::len), Some(12));
+    assert_eq!(shown, json!({"entry": bar, "kind": "only_main", "name": "statusLine", "can_delete": false, "version": null, "main_version": shown["main_version"]}));
     assert_eq!(b.tap(bar, "delete").await["code"], "config_sync_entry_unsupported");
     assert_eq!(b.tap(SKILL, "here").await["code"], "main_machine_no_difference");
     assert_eq!(std::fs::read_to_string(a.path(".claude/settings.json")).unwrap(), settings);
@@ -1124,10 +1136,10 @@ async fn a_hook_only_for_who_lacks_it_waits_for_the_script_chosen_in_the_same_re
     b.hook();
     b.round().await;
     let view = b.view().await;
-    let version = |entry: &str| difference(&view, entry).unwrap()["version"].clone();
+    let shown = |entry: &str, field: &str| difference(&view, entry).unwrap()[field].clone();
     let entries = json!([
-        {"entry": HOOK, "keep": "here", "missing": true, "version": version(HOOK)},
-        {"entry": SKILL, "keep": "main", "version": version(SKILL)},
+        {"entry": HOOK, "keep": "here", "missing": true, "version": shown(HOOK, "version")},
+        {"entry": SKILL, "keep": "main", "version": shown(SKILL, "version"), "main_version": shown(SKILL, "main_version")},
     ]);
     let (status, reply) = b.ask(Method::POST, SYNC, Some(json!({"entries": entries, "batch": BATCH}))).await;
     assert_eq!(status, 200, "{reply}");
@@ -1146,12 +1158,13 @@ async fn what_changed_here_after_the_person_saw_it_is_neither_sent_nor_replaced_
             b.teach(text);
         }
         b.round().await;
-        let version = difference(&b.view().await, SKILL).unwrap()["version"].clone();
+        let shown = difference(&b.view().await, SKILL).unwrap();
+        let version = &shown["version"];
         assert_eq!(version.is_null(), before.is_none());
         b.teach("editada depois");
         for keep in picks {
             // Quem não tinha a entrada não manda versão.
-            let mut entry = json!({"entry": SKILL, "keep": keep, "missing": before.is_none()});
+            let mut entry = json!({"entry": SKILL, "keep": keep, "missing": before.is_none(), "main_version": shown["main_version"]});
             if !version.is_null() {
                 entry["version"] = version.clone();
             }
@@ -1164,6 +1177,63 @@ async fn what_changed_here_after_the_person_saw_it_is_neither_sent_nor_replaced_
         }
         assert_eq!((&a.view().await["batches"], &b.view().await["batches"]), (&json!([]), &json!([])));
     }
+}
+
+#[tokio::test]
+async fn what_changed_in_the_main_machine_after_the_person_saw_it_is_neither_kept_nor_replaced_nor_erased() {
+    for (before, picks) in [(Some("vista"), &["delete", "main", "here"][..]), (None, &["here"][..])] {
+        let (a, b) = pair().await;
+        b.teach("de b");
+        if let Some(text) = before {
+            a.teach(text);
+        }
+        b.round().await;
+        let shown = difference(&b.view().await, SKILL).unwrap();
+        assert_eq!(shown["main_version"].is_null(), before.is_none());
+        a.teach("editada depois");
+        // A comparação já viu a versão nova quando o pedido chega; quem decidiu, não.
+        b.round().await;
+        for keep in picks {
+            // A versão que a principal não tinha não vai no pedido.
+            let mut entry = json!({"entry": SKILL, "keep": keep, "version": shown["version"]});
+            if before.is_some() {
+                entry["main_version"] = shown["main_version"].clone();
+            }
+            let (status, reply) = b.ask(Method::POST, SYNC, Some(json!({"entries": [entry], "batch": BATCH}))).await;
+            assert_eq!(status, 200, "{reply}");
+            let row = b.ended(&reply["id"], &[(SKILL, *keep)]).await.remove(0);
+            assert_eq!((&row["state"], &row["code"]), (&json!("failed"), &json!("config_sync_item_changed")), "{keep}");
+            b.round().await;
+            assert_eq!((a.skill().as_deref(), b.skill().as_deref()), (Some("editada depois"), Some("de b")), "{keep}");
+        }
+        assert_eq!((&a.view().await["batches"], &b.view().await["batches"]), (&json!([]), &json!([])));
+    }
+}
+
+#[tokio::test]
+async fn a_main_machine_that_cannot_undo_is_asked_to_update_before_anything_is_written() {
+    let (a, b) = pair().await;
+    // Uma principal anterior responde o mesmo, sem dizer que sabe desfazer.
+    let older = |path: &str, reply: Vec<u8>| {
+        if path != "/api/main-machine/entries" {
+            return reply;
+        }
+        let mut reply: Value = serde_json::from_slice(&reply).unwrap();
+        reply.as_object_mut().unwrap().remove("undo");
+        reply.to_string().into_bytes()
+    };
+    let (address, _between) = between(a.address, |_| true, older).await;
+    b.knows(&[("a", address)]);
+    b.teach("1");
+    b.round().await;
+    let row = b.finish(SYNC, Some(BATCH), &[(SKILL, "here")]).await.remove(0);
+    assert_eq!((&row["state"], &row["code"]), (&json!("failed"), &json!("main_machine_outdated")));
+    assert_eq!((a.skill(), &b.view().await["batches"]), (None, &json!([])));
+    // Ela foi atualizada, e nada mais mudou nela.
+    b.knows(&[("a", a.address)]);
+    b.round().await;
+    b.confirm(SYNC, &[(SKILL, "here")]).await;
+    assert_eq!(a.skill().as_deref(), Some("1"));
 }
 
 #[cfg(unix)]
@@ -1475,14 +1545,37 @@ async fn the_others_wait_while_the_main_machine_gives_back_and_a_restart_in_the_
 }
 
 #[tokio::test]
-async fn a_machine_that_cannot_undo_does_not_receive_what_a_batch_released() {
+async fn a_machine_that_cannot_undo_does_not_receive_what_a_batch_replaces() {
     let (a, b) = pair().await;
     b.teach("1");
     b.round().await;
-    b.confirm(COPY, &[(SKILL, "here")]).await;
+    b.confirm(SYNC, &[(SKILL, "here")]).await;
     let released = async |undo: &str| a.ask(Method::GET, &format!("/api/main-machine/entries?machine=b&revision={undo}"), None).await.1["released"].clone();
     assert_eq!(released("").await, json!({}));
     assert_eq!(released("&undo=1").await[SKILL]["batch"], BATCH);
+}
+
+#[tokio::test]
+async fn a_copy_of_a_batch_does_not_replace_the_edited_rule_of_a_machine_that_cannot_undo() {
+    use hangar_main_machine::{MainView, Release, Side, Sides, State, plan};
+    let (a, b) = pair().await;
+    a.edit("0");
+    b.round().await;
+    std::fs::remove_file(a.path(".claude/rules/a.md")).unwrap();
+    b.round().await;
+    b.confirm(COPY, &[(RULE, "here")]).await;
+    let sent = a.ask(Method::GET, "/api/main-machine/entries?machine=c&revision=", None).await.1;
+    let there: Sides = serde_json::from_value(sent["snapshot"]["sides"].clone()).unwrap();
+    let released: std::collections::BTreeMap<String, Release> = serde_json::from_value(sent["released"].clone()).unwrap();
+    // A máquina que estava desligada: acertada com a versão de antes da remoção, e com a regra editada desde então.
+    let mut state = State::default();
+    state.agree(RULE, "h0".into(), "h0".into());
+    let here = Sides::from([(RULE.to_owned(), Side::Present("h2".into()))]);
+    let replaced = |released: &std::collections::BTreeMap<String, Release>| {
+        plan(&here, &MainView { sides: &there, released }, &state).conflicts.iter().any(|entry| entry == RULE)
+    };
+    assert!(replaced(&Default::default()), "sem a liberação, a daqui daria lugar à da principal");
+    assert!(!replaced(&released));
 }
 
 #[tokio::test]

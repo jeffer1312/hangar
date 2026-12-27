@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::{
     Standing, blocking,
     cycle::FRAGILE,
-    differences::{self, JOB_UNKNOWN, Keep, Order, Shown, Wanted},
+    differences::{self, JOB_UNKNOWN, Keep, Order, Seen as SeenVersions, Wanted},
     now_ms, publish, settle_choice, snapshot, unavailable,
     undo::{self, UNDONE},
     view,
@@ -120,6 +120,9 @@ struct TappedEntry {
     /// A `version` que a diferença mostrou nesta máquina; ausente quando ela não tinha a entrada.
     #[serde(default)]
     version: Option<String>,
+    /// A `main_version` que ela mostrou; ausente quando a principal não tinha a entrada.
+    #[serde(default)]
+    main_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -190,11 +193,12 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
             let standing = taking_part(st).await?;
             // A principal não mostra diferenças, e o app sem lote não diz a versão: neles, a falta dela não diz nada.
             let told = !copy && tapped.batch.is_some() && standing.role != Role::Main;
-            let wanted = tapped.entries.into_iter().map(|TappedEntry { entry, keep, missing, version }| {
-                let shown = (told || version.is_some()).then_some(version);
-                (entry, (Wanted { keep, missing: copy || missing }, shown))
+            let shown = |version: Option<String>| (told || version.is_some()).then_some(version);
+            let wanted = tapped.entries.into_iter().map(|TappedEntry { entry, keep, missing, version, main_version }| {
+                let seen = SeenVersions { here: shown(version), main: shown(main_version) };
+                (entry, (Wanted { keep, missing: copy || missing }, seen))
             });
-            let wanted: BTreeMap<Entry, (Wanted, Shown)> = wanted.collect();
+            let wanted: BTreeMap<Entry, (Wanted, SeenVersions)> = wanted.collect();
             Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted, tapped.batch)})))
         }
         IGNORE => {
@@ -311,13 +315,14 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     let published = blocking(st, publish).await.map_err(|error| unreadable(&error))?;
     drop(settled);
     let mut published = published.ok_or_else(busy)?;
-    // Sem saber desfazer, ela aplicaria algo que depois não teria volta.
+    // Sem saber desfazer, ela apagaria ou trocaria algo que depois não teria volta. A cópia só para quem não tem segue: sem
+    // ela, a versão de lá, mudada nos dois lados, daria lugar à da principal.
     if asked("undo") != "1" {
-        published.released.retain(|_, release| release.batch.is_none());
+        published.released.retain(|_, release| release.batch.is_none() || release.missing);
     }
     let reply = if published.revision == revision {
         // O `PeerClient` trata 304 como recusa.
-        json!({"same": true, "undone": published.undone, "choice": choice})
+        json!({"same": true, "undo": true, "undone": published.undone, "choice": choice})
     } else {
         json!({
             "store_id": published.store_id,
@@ -326,6 +331,7 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
             "version": st.main_machine.version,
             "snapshot": published.snapshot,
             "released": published.released,
+            "undo": true,
             "undone": published.undone,
             "asked": published.asked,
             "choice": choice,

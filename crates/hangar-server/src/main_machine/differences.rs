@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Standing, blocking,
+    Live, Standing, blocking,
     cycle::{self, CHANGED, FAILED, FRAGILE, MISSING, OFFLINE, Remote, SOON, Stop},
     lock, now_ms,
     routes::{COPY_ORDER, HEAVY, NOT_MAIN, OLDER},
@@ -61,8 +61,14 @@ pub(super) struct Wanted {
     pub missing: bool,
 }
 
-/// O que a tela mostrava desta máquina quando a pessoa decidiu; `Some(None)`: a entrada não existia aqui. `None`: não disse.
-pub(super) type Shown = Option<Option<String>>;
+/// A versão de um lado que a tela mostrava quando a pessoa decidiu; `Some(None)`: ele não tinha a entrada. `None`: não disse.
+type Shown = Option<Option<String>>;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Seen {
+    pub here: Shown,
+    pub main: Shown,
+}
 
 /// A confirmação de que um pedido saiu e, ao apagar, as versões que a pessoa viu.
 #[derive(Clone, Debug)]
@@ -242,7 +248,7 @@ pub(super) fn forget(st: &AppState, entries: &[Entry]) {
 }
 
 /// Começa os toques e devolve o id deles na hora; o andamento sai no estado.
-pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, (Wanted, Shown)>, batch: Option<String>) -> String {
+pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, (Wanted, Seen)>, batch: Option<String>) -> String {
     let id = hangar_core::ids::random_hex(8);
     for (entry, (Wanted { keep, .. }, _)) in &wanted {
         begin(st, entry, id.clone(), *keep, Phase::Sending);
@@ -250,29 +256,31 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
     let (st, answer) = (st.clone(), id.clone());
     tokio::spawn(async move {
         // Em ordem de nome: a chave de API chega antes do serviço que aponta para ela.
-        let mut wanted: Vec<(Entry, (Wanted, Shown))> = wanted.into_iter().collect();
+        let mut wanted: Vec<(Entry, (Wanted, Seen))> = wanted.into_iter().collect();
         wanted.sort_by_key(|(entry, _)| !brings(entry));
         // A chave do mesmo pedido pode trocar o segredo do serviço antes da vez dele: a versão vista é a de antes dela.
         let mut early = BTreeMap::new();
-        for (entry, (_, shown)) in &mut wanted {
+        for (entry, (_, seen)) in &mut wanted {
             if entry.starts_with("hangar_prefs/service:") {
-                early.insert(entry.clone(), unchanged(&st, entry, shown.take()).await);
+                let Seen { here, main } = std::mem::take(seen);
+                let same = unchanged(&st, entry, here).await;
+                early.insert(entry.clone(), same.and_then(|()| main_unchanged(&st, &standing, entry, &main)));
             }
         }
-        for (entry, (wanted, shown)) in wanted {
+        for (entry, (wanted, seen)) in wanted {
             if wanted.keep == Keep::Here && leans(&entry) {
                 arrived(&st, &id).await;
             }
             let same = match early.remove(&entry) {
                 Some(checked) => checked,
-                None => unchanged(&st, &entry, shown).await,
+                None => unchanged(&st, &entry, seen.here.clone()).await,
             };
             let taken = if let Err(failure) = same {
                 Err(failure)
             } else if standing.role == Role::Main {
                 own(&st, &entry, wanted, batch.clone()).await.map(Phase::Done)
             } else {
-                ask(&st, &standing, &id, &entry, wanted, batch.clone()).await
+                ask(&st, &standing, &id, &entry, wanted, seen, batch.clone()).await
             };
             turn(&st, &entry, &id, taken.unwrap_or_else(Phase::Failed));
         }
@@ -296,6 +304,18 @@ async fn unchanged(st: &Arc<AppState>, entry: &str, shown: Shown) -> Result<(), 
         })
     });
     if now.await.map_err(local)?? == shown { Ok(()) } else { Err(CHANGED.into()) }
+}
+
+/// O mesmo, do que a última comparação viu na principal. A diferença que já acabou fica com quem faz a ordem.
+fn main_unchanged(st: &AppState, standing: &Standing, entry: &str, shown: &Shown) -> Result<(), Failure> {
+    let live = cycle::shown(st, &standing.choice.main);
+    let found = live.differences.iter().find(|found| found.entry == entry);
+    if found.is_none_or(|found| is_shown(entry, found.main.as_ref(), &live.main_plain, shown)) { Ok(()) } else { Err(CHANGED.into()) }
+}
+
+/// `hash` é da versão que a tela mostrou, ou o pedido não disse qual era.
+fn is_shown(entry: &str, hash: Option<&String>, plain: &BTreeMap<Entry, String>, shown: &Shown) -> bool {
+    shown.as_ref().is_none_or(|shown| hash.map(|hash| version(entry, hash, plain)) == *shown)
 }
 
 /// O toque dado na própria principal: a versão que vale é a dela.
@@ -451,11 +471,21 @@ pub(super) struct Order {
 }
 
 /// Numa que segue: manda a ordem à principal e espera ela terminar.
-async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wanted: Wanted, batch: Option<String>) -> Result<Phase, Failure> {
+async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wanted: Wanted, seen: Seen, batch: Option<String>) -> Result<Phase, Failure> {
     let Wanted { keep, missing } = wanted;
     let main = &standing.choice.main;
     let live = cycle::shown(st, main);
     let shown = live.differences.into_iter().find(|found| found.entry == entry).ok_or(NO_DIFFERENCE)?;
+    // A ordem leva o que a pessoa viu, e não o que uma comparação de depois dela encontrou.
+    if !is_shown(entry, shown.main.as_ref(), &live.main_plain, &seen.main)
+        || keep == Keep::Delete && !is_shown(entry, shown.here.as_ref(), &live.plain, &seen.here)
+    {
+        return Err(CHANGED.into());
+    }
+    // Ela gravaria sem guardar o que havia antes.
+    if batch.is_some() && !live.undoes {
+        return Err(cycle::OUTDATED.into());
+    }
     match keep {
         // O outro lado ganhou uma versão própria depois da leitura da tela.
         _ if missing && shown.here.is_some() && shown.main.is_some() => return Err(CHANGED.into()),
@@ -786,11 +816,12 @@ fn version(entry: &str, hash: &str, plain: &BTreeMap<Entry, String>) -> String {
 }
 
 /// O que cada diferença diz às telas além da entrada.
-pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, plain: &BTreeMap<Entry, String>) {
+pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, live: &Live) {
     row.insert("kind".into(), json!(found.kind));
     row.insert("can_delete".into(), json!(can_delete(&found.entry)));
-    let version = found.here.as_ref().map(|hash| version(&found.entry, hash, plain));
-    row.insert("version".into(), json!(version));
+    for (name, hash, plain) in [("version", &found.here, &live.plain), ("main_version", &found.main, &live.main_plain)] {
+        row.insert(name.into(), json!(hash.as_ref().map(|hash| version(&found.entry, hash, plain))));
+    }
     if let Some(name) = readable(&found.entry) {
         row.entry("name").or_insert_with(|| json!(name));
     }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use hangar_core::fs::{atomic_write, chmod, lock_file_with_parent, read_replaced, remove_tree};
 use serde::{Deserialize, Serialize};
 
-use crate::state::{Entry, Settlement, State, state_path};
+use crate::state::{Entry, Settlement, State, state_path, update_state};
 
 const KEPT: usize = 5;
 const KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -195,11 +195,15 @@ pub fn write_pack(home: &Path, id: &str, raw: &[u8]) -> io::Result<String> {
 }
 
 /// Limpa os que venceram e os de outra principal. Só depois de saber dela quais foram desfeitos: o que ainda está em
-/// `state.undoing` precisa do que guardou.
-pub fn prune(home: &Path, now: i64, store: &str, state: &State) -> io::Result<()> {
+/// `undoing` precisa do que guardou. Sob a trava do estado, como quem aceita desfazer: um lote não vence depois de aceito.
+pub fn prune(home: &Path, now: i64, store: &str) -> io::Result<()> {
     if !root(home).exists() {
         return Ok(());
     }
+    update_state(home, |state| expire(home, now, store, state))?
+}
+
+fn expire(home: &Path, now: i64, store: &str, state: &State) -> io::Result<()> {
     let _lock = lock(home)?;
     for id in folders(home)? {
         if load_batch(home, &id)?.is_none_or(|batch| batch.store != store) {
@@ -221,21 +225,25 @@ pub fn prune(home: &Path, now: i64, store: &str, state: &State) -> io::Result<()
             remove_tree(&folder)?;
             continue;
         }
-        if batch.expired {
-            continue;
-        }
-        let packs: Vec<String> = batch.records.iter().filter_map(|record| record.content.as_ref()?.pack.clone()).collect();
-        batch.expired = true;
-        batch.records.retain(|record| record.content.is_some());
-        for record in &mut batch.records {
-            record.content = None;
-        }
-        save(home, &batch)?;
-        for pack in packs {
-            match std::fs::remove_file(folder.join(pack)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
+        if !batch.expired {
+            batch.expired = true;
+            batch.records.retain(|record| record.content.is_some());
+            for record in &mut batch.records {
+                record.content = None;
             }
+            save(home, &batch)?;
+        }
+        remove_packs(&folder)?;
+    }
+    Ok(())
+}
+
+/// Todos os da pasta: a gravação recusada deixa um que nenhum registro cita, e uma queda, os de um lote já vencido.
+fn remove_packs(folder: &Path) -> io::Result<()> {
+    for file in std::fs::read_dir(folder)? {
+        let path = file?.path();
+        if path.extension().is_some_and(|extension| extension == "pack") {
+            std::fs::remove_file(path)?;
         }
     }
     Ok(())
@@ -312,19 +320,26 @@ mod tests {
         for n in 0..7 {
             noted(home.path(), &format!("l{n}"), n);
         }
-        let mut now = state();
-        now.undoing.insert("l0".into());
-        prune(home.path(), 10, "a", &now).unwrap();
+        // A gravação do lote foi recusada, e nenhum registro cita o pacote dela.
+        write_pack(home.path(), "l1", b"orfao").unwrap();
+        update_state(home.path(), |now| now.undoing.insert("l0".into())).unwrap();
+        prune(home.path(), 10, "a").unwrap();
         assert_eq!(packs(home.path(), "l0"), 1, "o que está sendo desfeito ainda precisa dele");
         assert_eq!((packs(home.path(), "l1"), packs(home.path(), "l2")), (0, 1));
         let old = load_batch(home.path(), "l1").unwrap().unwrap();
         assert!(old.expired && old.record(RULE).is_some());
-        now.undoing.clear();
-        now.undone.push("l2".into());
-        prune(home.path(), KEPT_MS + 5, "a", &now).unwrap();
+        // Uma queda entre marcar o lote como vencido e apagar o que ele guardava.
+        write_pack(home.path(), "l1", b"segredo").unwrap();
+        prune(home.path(), 10, "a").unwrap();
+        assert_eq!(packs(home.path(), "l1"), 0);
+        update_state(home.path(), |now| {
+            now.undoing.clear();
+            now.undone.push("l2".into());
+        }).unwrap();
+        prune(home.path(), KEPT_MS + 5, "a").unwrap();
         assert!(load_batch(home.path(), "l2").unwrap().is_none(), "desfeito e vencido não diz mais nada");
         assert_eq!((packs(home.path(), "l3"), packs(home.path(), "l6")), (0, 1));
-        prune(home.path(), 10, "b", &state()).unwrap();
+        prune(home.path(), 10, "b").unwrap();
         assert!(list_batches(home.path()).unwrap().is_empty(), "os lotes eram de outra principal");
     }
 

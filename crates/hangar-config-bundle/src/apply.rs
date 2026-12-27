@@ -10,11 +10,18 @@ use hangar_core::pycompat::truthy;
 use hangar_harness_hooks::status_line;
 
 use crate::{
-    Services,
+    ErasedFromAccounts, Services, TakenFromAccount,
     bundle::{Blob, Bundle, Error, Expected, Fingerprint, Outcome, hash, reason, warning},
     files, paths, rules,
     source::{self as export, Context, MACHINE_MCP, OWNED_SETTINGS},
 };
+
+/// Uma conta não deixou tirar dela o que ia sair do principal.
+pub(crate) const ACCOUNTS_FAILED: &str = "config_sync_item_failed";
+
+fn listed(accounts: &[String]) -> String {
+    accounts.join("; ").chars().take(200).collect()
+}
 
 pub struct Apply<S> {
     pub context: Context,
@@ -550,7 +557,11 @@ impl<S: Services> Apply<S> {
         let file = if item == "claude_mcp" { ".claude.json" } else { "settings.json" };
         let mut outcomes = Vec::new();
         let mut gone = Vec::new();
-        files::edit_json(path, &self.backups, |settings| {
+        let mut taken = Vec::new();
+        let mut busy = None;
+        let edited = files::edit_json(path, &self.backups, |settings| {
+            // O arquivo mudou no meio e a decisão recomeça: o que já saiu das contas volta antes.
+            self.give_back_to_accounts(file, &std::mem::take(&mut taken));
             outcomes.clear();
             gone.clear();
             for key in keys {
@@ -565,12 +576,23 @@ impl<S: Services> Apply<S> {
                 let applied = Outcome::Applied { stored: None, received: None, replaced: before.is_some() };
                 outcomes.push((key.clone(), refused.unwrap_or(applied)));
             }
-            // As contas antes do principal: depois de uma queda aqui, ele ainda tem o valor, e apagar de novo passa por elas.
-            if !gone.is_empty() {
-                self.services.erase_from_accounts(&self.context, file, &gone, &self.bundle.spared);
-            }
+            // As contas antes do principal: depois de uma queda aqui, ele ainda tem o valor, e o espelho o repõe nelas.
+            taken = self.take_from_accounts(file, &gone).map_err(|reason| {
+                busy = Some(reason);
+                Error::new(ACCOUNTS_FAILED, "conta ocupada", json!({}))
+            })?;
             Ok(())
-        })?;
+        });
+        if let Err(error) = edited {
+            self.give_back_to_accounts(file, &taken);
+            let Some(reason) = busy else { return Err(error) };
+            for (key, outcome) in outcomes {
+                let erasing = matches!(outcome, Outcome::Applied { replaced: true, .. });
+                let failed = Outcome::Refused { code: ACCOUNTS_FAILED.to_owned(), detail: Some(reason.clone()) };
+                self.settle(&format!("{item}/{key}"), if erasing { failed } else { outcome });
+            }
+            return Ok(());
+        }
         self.clean_accounts(item, file, &gone);
         for (key, outcome) in outcomes {
             if matches!(outcome, Outcome::Applied { replaced: true, .. }) {
@@ -580,14 +602,32 @@ impl<S: Services> Apply<S> {
         }
         Ok(())
     }
+    /// Tira das contas antes do principal, tudo ou nada: com uma delas ocupada, as outras recebem de volta. `Err`: o motivo.
+    pub(crate) fn take_from_accounts(&self, file: &str, gone: &[(Vec<String>, Value)]) -> Result<Vec<TakenFromAccount>, String> {
+        if gone.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ErasedFromAccounts { taken, blocked, .. } = self.services.erase_from_accounts(&self.context, file, gone, &self.bundle.spared);
+        if blocked.is_empty() {
+            return Ok(taken);
+        }
+        self.give_back_to_accounts(file, &taken);
+        Err(listed(&blocked))
+    }
+    pub(crate) fn give_back_to_accounts(&self, file: &str, taken: &[TakenFromAccount]) {
+        if !taken.is_empty() {
+            self.services.give_back_to_accounts(&self.context, file, taken);
+        }
+    }
     /// Com o principal já sem os valores: uma sessão que abriu no meio pode tê-los copiado de volta.
     pub(crate) fn clean_accounts(&mut self, item: &str, file: &str, gone: &[(Vec<String>, Value)]) {
         if gone.is_empty() {
             return;
         }
-        let missed = self.services.erase_from_accounts(&self.context, file, gone, &self.bundle.spared);
+        let ErasedFromAccounts { unread, blocked, .. } = self.services.erase_from_accounts(&self.context, file, gone, &self.bundle.spared);
+        let missed = [unread, blocked].concat();
         if !missed.is_empty() {
-            self.warn(item, "config_sync_after_failed", json!({"step":"accounts","error":missed.join("; ").chars().take(200).collect::<String>()}));
+            self.warn(item, "config_sync_after_failed", json!({"step":"accounts","error":listed(&missed)}));
         }
     }
     fn hooks(&mut self) -> Result<(), Error> {

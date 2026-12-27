@@ -372,12 +372,12 @@ describe('network', () => {
     expect(await readMainMachine(plain)).toEqual({ state: 'offline' });
   });
 
-  const skill = (name: string, kind: string, version?: string) => ({ entry: `claude_skills/skills/${name}`, kind, version });
+  const skill = (name: string, kind: string, version?: string, main_version?: string) => ({ entry: `claude_skills/skills/${name}`, kind, version, main_version });
 
   it('asks each machine once, with all of its entries', async () => {
     const [servers, reads] = setup([
       { server: 'casa', read: view('casa') },
-      { server: 'mesa', read: view('mesa', { differences: [skill('a', 'only_here', 'a1'), skill('b', 'only_main'), skill('d', 'changed', 'd1')], conflicts: [{ entry: 'claude_agents/x', at: 5, backup: '/b' }] }) },
+      { server: 'mesa', read: view('mesa', { differences: [skill('a', 'only_here', 'a1'), skill('b', 'only_main', undefined, 'b0'), skill('d', 'changed', 'd1', 'd0')], conflicts: [{ entry: 'claude_agents/x', at: 5, backup: '/b' }] }) },
       { server: 'torre', read: view('torre', { differences: [skill('b', 'only_main'), skill('c', 'only_here')] }) },
     ]);
     replies['torre POST /api/main-machine/differences/sync'] = [503, { detail: { code: 'config_sync_busy', params: {}, msg: 'x' } }];
@@ -387,8 +387,8 @@ describe('network', () => {
     expect(requests('casa')).toEqual([]);
     expect(requests('mesa')).toEqual(['POST /api/main-machine/differences/sync', 'GET /api/main-machine']);
     expect(to('mesa')[0].body).toEqual({ batch: 'lote1', entries: [
-      { entry: 'claude_skills/skills/a', keep: 'here', missing: true, version: 'a1' }, { entry: 'claude_skills/skills/b', keep: 'main', missing: true },
-      { entry: 'claude_skills/skills/d', keep: 'main', version: 'd1' },
+      { entry: 'claude_skills/skills/a', keep: 'here', missing: true, version: 'a1' }, { entry: 'claude_skills/skills/b', keep: 'main', missing: true, main_version: 'b0' },
+      { entry: 'claude_skills/skills/d', keep: 'main', version: 'd1', main_version: 'd0' },
     ] });
     expect(to('torre')[0].body).toEqual({ batch: 'lote1', entries: [{ entry: 'claude_skills/skills/c', keep: 'here', missing: true }] });
     expect(reply.failed).toEqual([{ server: 'torre', name: 'torre', reason: messages.main_machine_tap_busy(), entries: ['claude_skills/skills/c'] }]);

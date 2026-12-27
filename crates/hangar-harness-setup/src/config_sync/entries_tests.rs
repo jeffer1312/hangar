@@ -48,6 +48,12 @@ impl Machine {
     fn text(&self, path: &str) -> String {
         std::fs::read_to_string(self.path(path)).unwrap()
     }
+    /// Uma conta do Hangar com este `settings.json`.
+    fn account(&self, name: &str, settings: &Value) {
+        std::fs::create_dir_all(self.path(&format!(".claude-{name}"))).unwrap();
+        self.write(&format!(".claude-{name}/.hangar-conta"), "");
+        self.write(&format!(".claude-{name}/settings.json"), settings);
+    }
     fn note(&self, changes: Value, remove: &[&str]) {
         let remove = remove.iter().map(|key| (*key).to_owned()).collect();
         note_resets(self.home.path(), &self.ctx.preferences, changes.as_object().unwrap(), &remove).unwrap();
@@ -492,6 +498,45 @@ async fn erasing_a_setting_also_takes_it_from_the_accounts_that_have_the_same_va
     assert_eq!((read(".claude-propria/settings.json"), read(".claude-propria/.claude.json")), own);
 }
 
+#[tokio::test]
+async fn a_busy_account_leaves_the_setting_everywhere_until_it_is_free() {
+    let here = Machine::new();
+    let settings = json!({"env": {"A": "1", "B": "2"}});
+    here.write(".claude/settings.json", &settings);
+    here.account("livre", &settings);
+    here.account("ocupada", &settings);
+    std::fs::create_dir_all(here.path(".claude-quebrada")).unwrap();
+    here.write(".claude-quebrada/.hangar-conta", "");
+    here.write(".claude-quebrada/settings.json", "quebrado");
+    let all = [".claude", ".claude-livre", ".claude-ocupada"].map(|folder| format!("{folder}/settings.json"));
+    let now = || all.clone().map(|path| read_json(&here.path(&path)).unwrap());
+    // Uma sessão da conta está com o arquivo dela.
+    let held = here.path(".claude-ocupada/settings.json.lock");
+    std::fs::create_dir(&held).unwrap();
+    let Outcome::Refused { code, detail: Some(detail) } = tap(&here, None, "claude_env/A", None).await else { panic!("apagou") };
+    assert!(code == "config_sync_item_failed" && detail.starts_with("ocupada: "), "{code} {detail}");
+    assert_eq!(now(), [(); 3].map(|()| settings.clone()));
+    std::fs::remove_dir(&held).unwrap();
+    assert!(erased(&tap(&here, None, "claude_env/A", None).await), "a conta ilegível não impede");
+    assert_eq!(now(), [(); 3].map(|()| json!({"env": {"B": "2"}})));
+    assert_eq!(here.text(".claude-quebrada/settings.json"), "quebrado");
+}
+
+#[tokio::test]
+async fn the_accounts_get_the_setting_back_when_the_main_file_is_not_written() {
+    let here = Machine::new();
+    let settings = json!({"env": {"A": "1"}});
+    here.write(".claude/settings.json", &settings);
+    here.account("igual", &settings);
+    // Um arquivo no lugar da pasta de backup: a gravação para depois de as contas já terem sido limpas.
+    std::fs::create_dir_all(here.path(".hangar/config-sync/backups")).unwrap();
+    here.write(".hangar/config-sync/backups/prova", "");
+    assert_eq!(tap(&here, None, "claude_env/A", None).await, Outcome::refused("config_sync_item_failed"));
+    for folder in [".claude", ".claude-igual"] {
+        assert_eq!(read_json(&here.path(&format!("{folder}/settings.json"))).unwrap(), settings, "{folder}");
+    }
+}
+
 #[test]
 fn what_an_entry_does_is_short_and_without_credentials() {
     let here = Machine::new();
@@ -570,7 +615,9 @@ esac
 async fn an_old_claude_that_would_erase_the_plugin_data_does_not_uninstall() {
     let here = Machine::new();
     std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
-    here.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}}));
+    let settings = json!({"enabledPlugins": {"bom@loja": true}});
+    here.write(".claude/settings.json", &settings);
+    here.account("igual", &settings);
     here.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
     let (claude, ran) = (here.path("claude"), here.path("desinstalou"));
     let script = format!(
@@ -584,6 +631,7 @@ if [ "$3" = --keep-data ]; then echo "error: unknown option '--keep-data'" >&2; 
     let plugin = "claude_plugins/plugin:bom@loja";
     assert_eq!(tap(&here, None, plugin, Some(&claude)).await, Outcome::refused("config_sync_claude_outdated"));
     assert!(!ran.exists() && hash_here(&here, plugin).is_some());
+    assert_eq!(read_json(&here.path(".claude-igual/settings.json")).unwrap(), settings, "a conta continua com o plugin que ficou");
 }
 
 #[cfg(unix)]

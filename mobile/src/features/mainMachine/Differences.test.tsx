@@ -17,7 +17,7 @@ vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
 
 import { Alert } from 'react-native';
-import { joinList } from '@hangar/core';
+import { joinList, parseMainMachine } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { prefs } from '../../stores/prefs';
 import { useServers } from '../../stores/servers';
@@ -211,6 +211,32 @@ it('a diferença que surge em quem não a mostrava na hora de confirmar não seg
   await click(m.main_machine_continue());
   await click(m.main_machine_decide_confirm());
   await tick(1_000);
+  expect(container.textContent).toContain(m.main_machine_decide_did_change_one());
+});
+
+it('quem ainda não comparou só segura o "Pronto" do que muda nela, e a máquina que saiu do app não segura nada', async () => {
+  useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')] });
+  useMainMachine.setState({ reads: { velha: { state: 'ok', view: parseMainMachine({ machine: 'velha', compared: false })! } } });
+  await bringOne({ casa: { choice }, mesa: { choice }, sala: { choice, compared: false } });
+  expect(container.textContent).toContain(m.main_machine_decide_did_enter_one());
+});
+
+it('quem recebeu o pedido esqueceu dele: a que caiu sem confirmar não conta como feita, e no prazo a linha diz', async () => {
+  useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')] });
+  const mesa: FakeMachine = { choice, differences: [skill('c', 'changed')] };
+  const machines: Record<string, FakeMachine> = { casa: { choice }, mesa, sala: { choice, differences: [skill('c', 'changed')] } };
+  fakeNetwork(machines, () => { mesa.differences = []; delete machines.sala; });
+  await render(<Page />);
+  await click(m.main_machine_decide_open());
+  await pick(m.main_machine_decide_different_one(), m.main_machine_decide_use_there());
+  await click(m.main_machine_continue());
+  await click(m.main_machine_decide_confirm());
+  await tick(1_000);
+  expect(button(m.main_machine_decide_doing())).toBeDefined();
+  await act(async () => { await vi.advanceTimersByTimeAsync(92_000); });
+  expect(container.textContent).toContain(`sala: ${m.main_machine_later()}`);
+  machines.sala = { choice };
+  await tick(5_000);
   expect(container.textContent).toContain(m.main_machine_decide_did_change_one());
 });
 

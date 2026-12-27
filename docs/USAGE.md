@@ -1666,7 +1666,8 @@ recebe nem manda nada. Ligando de novo, vale o que está na principal.
 forem iguais, o Hangar mostra um cartão para cada tipo de coisa e pergunta o que fazer. Nada é copiado antes de você confirmar:
 
 - **O que a principal não tem:** **Deixar só lá** (já vem marcado), **Trazer para todas** ou **Apagar de lá**.
-- **O que só a principal tem:** **Mandar para as outras** (já vem marcado) ou **Não mandar**.
+- **O que só a principal tem:** **Mandar para as outras** (já vem marcado) ou **Não mandar**. O que foi apagado em outra máquina
+  já vem em **Não mandar**.
 - **O que existe em mais de uma e não é igual:** usar a da principal (já vem marcado), **Usar a de lá** ou **Cada uma com a sua**.
 
 **Ver quais** abre a lista, com o que cada coisa faz, e ali dá para escolher item por item. Em seguida, **Vai acontecer isto** resume
@@ -1674,7 +1675,9 @@ tudo antes de fazer. Máquina desligada recebe quando ligar.
 
 **Desfazer.** No fim, e depois em **Configurações → Máquinas**, **Desfazer** devolve todas as máquinas ao que eram antes daquela
 mudança, também a que estiver desligada, quando ligar. O que você tiver mudado depois não é tocado, e aparece na lista do que não
-voltou. O Hangar guarda as cinco últimas mudanças por sete dias. Só funciona com todas as máquinas atualizadas.
+voltou. Um plugin apagado é instalado de novo, e pode vir em versão mais nova. O Hangar guarda as cinco últimas mudanças por sete
+dias. Se uma máquina ficar desligada enquanto você desfaz mais de 50 mudanças, ela não desfaz as mais antigas. Só funciona com todas
+as máquinas atualizadas.
 
 **Decidir depois** fecha a tela sem mudar nada. O aviso **Falta decidir** continua em Configurações, e **Ver e decidir**, em
 **Máquinas**, abre de novo. O que você mandou deixar como está só volta a aparecer se mudar.

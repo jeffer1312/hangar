@@ -61,6 +61,8 @@ struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: 
 struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, kind: Kind, #[serde(default)] can_delete: bool,
     /// Igual em duas máquinas: o mesmo conteúdo. `None`: não existe nela, ou o servidor não disse.
     #[serde(default)] version: Option<String>,
+    /// A da principal nesta comparação; `None`: ela não tem.
+    #[serde(default)] main_version: Option<String>,
     /// O que ela faz; ausente quando a máquina não sabe dizer.
     #[serde(default)] about: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -717,7 +719,15 @@ pub(crate) fn pending_text() -> String { text("main_machine_decide_pending") }
 // ---- Diferenças ----
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MachineDifference { pub server: String, pub name: String, pub kind: Kind, pub can_delete: bool, pub version: Option<String> }
+pub(crate) struct MachineDifference {
+    pub server: String,
+    pub name: String,
+    pub kind: Kind,
+    pub can_delete: bool,
+    pub version: Option<String>,
+    /// A da principal quando esta máquina comparou.
+    main_version: Option<String>,
+}
 
 /// O envio de uma entrada, visto em todas as máquinas.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -809,7 +819,7 @@ pub(crate) fn differences(servers: &[ServerEntry], reads: &Reads) -> Vec<Differe
             *name = name.or(row.name.as_deref());
             *about = about.or(row.about.as_deref().filter(|about| !about.is_empty()));
             found.push(MachineDifference { server: machine.entry.id.clone(), name: machine.entry.label.clone(), kind: row.kind, can_delete: row.can_delete,
-                version: row.version.clone() });
+                version: row.version.clone(), main_version: row.main_version.clone() });
         }
     }
     entries.into_iter().map(|(entry, (name, about, machines_with))| Difference {
@@ -1043,11 +1053,9 @@ pub(crate) fn decision_tasks(cards: &[DecisionCard], choices: &Choices) -> Vec<D
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DecisionRequest { server: String, path: TaskPath, rows: Vec<Value>, tasks: Vec<usize> }
 
-/// Com lote, a cópia e a troca da mesma máquina vão num pedido só, com a versão que a tela mostrou nela. Sem lote há um Hangar
-/// anterior, que só entende os pedidos separados.
+/// Com lote, a cópia e a troca da mesma máquina vão num pedido só, com as versões dela e da principal que a tela mostrou.
+/// Sem lote há um Hangar anterior, que só entende os pedidos separados.
 pub(crate) fn decision_requests(cards: &[DecisionCard], tasks: &[DecisionTask], batch: bool) -> Vec<DecisionRequest> {
-    let shown = |entry: &str, server: &str| cards.iter().flat_map(|card| &card.items).find(|item| item.entry == entry)
-        .and_then(|item| item.seen.iter().find(|one| one.server == server)?.version.clone());
     let mut requests: Vec<DecisionRequest> = Vec::new();
     for (index, task) in tasks.iter().enumerate() {
         let joined = batch && task.path != TaskPath::Ignore;
@@ -1055,7 +1063,11 @@ pub(crate) fn decision_requests(cards: &[DecisionCard], tasks: &[DecisionTask], 
             let Some(keep) = keep else { return json!(entry) };
             let mut row = json!({"entry": entry, "keep": keep});
             if joined && task.path == TaskPath::Copy { row["missing"] = json!(true); }
-            if joined && let Some(version) = shown(entry, &task.server) { row["version"] = json!(version); }
+            let shown = cards.iter().filter(|_| joined).flat_map(|card| &card.items).find(|item| item.entry == *entry)
+                .and_then(|item| item.seen.iter().find(|one| one.server == task.server));
+            for (key, version) in shown.into_iter().flat_map(|one| [("version", &one.version), ("main_version", &one.main_version)]) {
+                if let Some(version) = version { row[key] = json!(version); }
+            }
             row
         }).collect();
         let path = if joined { TaskPath::Sync } else { task.path };
@@ -1195,9 +1207,10 @@ pub(crate) fn cannot_undo(servers: &[ServerEntry], reads: &Reads) -> Vec<String>
         .map(|machine| machine.entry.label.clone()).collect()
 }
 
-/// Alguma ligada ainda não comparou: o que falta na leitura dela não quer dizer que terminou.
-pub(crate) fn comparing(servers: &[ServerEntry], reads: &Reads) -> bool {
-    involved(servers, reads).is_some_and(|(_, machines)| machines.iter().any(|machine| machine.view.is_some_and(|view| !view.compared)))
+/// As ligadas que ainda não compararam: o que falta na leitura delas não quer dizer que terminou.
+pub(crate) fn comparing(servers: &[ServerEntry], reads: &Reads) -> Vec<String> {
+    involved(servers, reads).into_iter().flat_map(|(_, machines)| machines).filter(|machine| machine.view.is_some_and(|view| !view.compared))
+        .map(|machine| machine.entry.id.clone()).collect()
 }
 
 /// O que mudou depois, ou já não tem cópia, não volta nem pedindo de novo.
@@ -1345,8 +1358,8 @@ pub(crate) fn new_batch() -> Option<String> {
 }
 
 /// Descrição original e a que veio no idioma da tela. `None`: a máquina não traduziu, e vale o original.
-pub(crate) async fn translate(entry: &ServerEntry, texts: Vec<String>) -> Option<HashMap<String, String>> {
-    let lang = if crate::i18n::english() { "en" } else { "pt" };
+pub(crate) async fn translate(entry: &ServerEntry, texts: Vec<String>, english: bool) -> Option<HashMap<String, String>> {
+    let lang = if english { "en" } else { "pt" };
     let reply = api_of(entry).ok()?.server_send(Method::POST, &["config-sync", "translate"], Some(json!({"texts": texts, "lang": lang})), 300).await
         .inspect_err(|error| crate::log_line(&format!("main_machine: descrições não traduzidas ({:?})", error.status))).ok()?;
     let translated = reply["texts"].as_array()?;
@@ -1625,9 +1638,9 @@ mod tests {
     #[test]
     fn a_machine_that_just_started_has_nothing_to_prove_yet() {
         let seen = |extra: Value| { let (servers, reads) = fleet("casa", &json!({"mesa": []}), &extra); comparing(&servers, &reads) };
-        assert!(!seen(json!({})), "o servidor antigo não diz");
-        assert!(!seen(json!({"mesa": {"compared": true}})));
-        assert!(seen(json!({"mesa": {"compared": false}})));
+        assert!(seen(json!({})).is_empty(), "o servidor antigo não diz");
+        assert!(seen(json!({"mesa": {"compared": true}})).is_empty());
+        assert_eq!(seen(json!({"mesa": {"compared": false}})), ["mesa"]);
         let state = |extra: Value| {
             let (servers, reads) = fleet("casa", &json!({"mesa": []}), &extra);
             progress(&servers, &reads, None, &[]).machines.into_iter().find(|machine| machine.server == "mesa").unwrap().state
@@ -1825,9 +1838,11 @@ mod tests {
 
     #[test]
     fn with_a_batch_a_machine_gets_one_request_with_what_the_screen_showed() {
-        let row = |name: &str, kind: &str, version: Option<&str>| json!({"entry": format!("claude_skills/skills/{name}"), "kind": kind, "version": version});
-        let (servers, reads) = fleet("casa", &json!({"mesa": [row("a", "only_here", Some("aaaaaaaaaaaa")), row("b", "only_main", None),
-            row("c", "changed", Some("cccccccccccc")), row("d", "only_here", Some("dddddddddddd"))]}), &json!({}));
+        let row = |name: &str, kind: &str, version: Option<&str>, main: Option<&str>| {
+            json!({"entry": format!("claude_skills/skills/{name}"), "kind": kind, "version": version, "main_version": main})
+        };
+        let (servers, reads) = fleet("casa", &json!({"mesa": [row("a", "only_here", Some("aaaaaaaaaaaa"), None), row("b", "only_main", None, Some("bbbbbbbbbbbb")),
+            row("c", "changed", Some("cccccccccccc"), Some("eeeeeeeeeeee")), row("d", "only_here", Some("dddddddddddd"), None)]}), &json!({}));
         let cards = decision_cards(&differences(&servers, &reads), "casa");
         let choices = Choices { items: HashMap::from([("claude_skills/skills/a".to_owned(), Decision::Bring)]), ..Default::default() };
         let tasks = decision_tasks(&cards, &choices);
@@ -1835,8 +1850,8 @@ mod tests {
         assert_eq!(requests(true), [
             (TaskPath::Sync, json!([
                 {"entry": "claude_skills/skills/a", "keep": "here", "missing": true, "version": "aaaaaaaaaaaa"},
-                {"entry": "claude_skills/skills/b", "keep": "main", "missing": true},
-                {"entry": "claude_skills/skills/c", "keep": "main", "version": "cccccccccccc"},
+                {"entry": "claude_skills/skills/b", "keep": "main", "missing": true, "main_version": "bbbbbbbbbbbb"},
+                {"entry": "claude_skills/skills/c", "keep": "main", "version": "cccccccccccc", "main_version": "eeeeeeeeeeee"},
             ]), vec![0, 1]),
             (TaskPath::Ignore, json!(["claude_skills/skills/d"]), vec![2]),
         ]);
