@@ -13467,6 +13467,8 @@
   "native_machine_move_here_outdated": "atualize esta máquina para usar",
   "native_tour_tip_machine_move_title": "Continuar em outra máquina",
   "native_tour_tip_machine_move_body": "A linha mostra a ida da sessão para a outra máquina. Quando termina, a conversa abre lá, com a branch e as mudanças; se falhar, ela continua aqui.",
+  "native_tour_tip_main_machine_title": "Suas máquinas estão diferentes",
+  "native_tour_tip_main_machine_body": "O número são as coisas que só uma das suas máquinas tem, como uma skill nova. Clique para ver e mandar para as outras.",
   "native_tour_tip_filter_chips_title": "Filtre pela etiqueta",
   "native_tour_tip_filter_chips_body": "Clique num chip para ver só as sessões daquele grupo ou daquela máquina. Clique de novo para limpar.",
   "native_tour_tip_tabs_title": "Abas no navegador",

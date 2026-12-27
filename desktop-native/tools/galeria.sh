@@ -23,6 +23,7 @@ Telas disponíveis:
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
+  main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, uma diferença e muitas (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer e parada no limite (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
 
@@ -38,7 +39,7 @@ Variáveis de ambiente:
   GALERIA_MONITOR     Monitor alvo (padrão: primeiro monitor com scale 1)
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280; dictation: 964, a do mock)
-  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480; transcription-models: 860)
+  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480; transcription-models: 860; main-machine: 960)
   GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat, sidebar, dictation e transcription-models)
 EOF
 }
@@ -660,6 +661,18 @@ run_sidebar() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
+run_main_machine() {
+    # O mock é a janela de 1280 × 960: na padrão, o palco do diálogo encolhe.
+    [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=960
+    local fixture_args=() specs=() st
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    # A prévia abre 3 s depois de o app subir.
+    for st in choose selected sending done failed difference many; do
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-conversas' HANGAR_NATIVE_PREVIEW=main-machine-$st|4200")
+    done
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 run_dictation() {
     # O mock é a janela sem a lista de sessões: com a navegação em abas, ela tem a mesma largura de conversa e painel.
     [[ -n ${GALERIA_WIDTH:-} ]] || WIN_W=964
@@ -807,9 +820,10 @@ case "$SCREEN" in
     costs) run_costs ;;
     new-chat) run_new_chat ;;
     sidebar) run_sidebar ;;
+    main-machine) run_main_machine ;;
     dictation) run_dictation ;;
     transcription-models) run_transcription_models ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, dictation, transcription-models)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, main-machine, dictation, transcription-models)" >&2
         exit 2 ;;
 esac

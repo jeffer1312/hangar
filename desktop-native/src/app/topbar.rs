@@ -189,14 +189,23 @@ impl Hangar {
                 .accessibility_label(format!("{}: {label}", tr("ring_account")))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_top_usage_card(cx)))
         });
+        // Algo difere entre as máquinas: a contagem fica na engrenagem, e o clique leva direto a Máquinas.
+        let differing = self.machine_differences();
+        let gear_page = if differing > 0 { settings::Page::Servers } else { settings::Page::Appearance };
+        let gear_label = if differing > 0 { format!("{}. {}", tr("settings"), crate::api::main_machine::differences_text(differing)) } else { tr("settings") };
         let gear = Button::new("topbar-settings").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
             .icon(chrome::small_icon(IconName::Settings, 16., theme::muted())).size(px(28.)).rounded(px(6.)).selected(settings_open)
-            .accessibility_label(tr("settings")).tooltip_with_action(tr("settings_open"), &OpenSettings, None)
-            .on_click(cx.listener(|this, _, window, cx| {
+            .accessibility_label(gear_label).tooltip_with_action(tr("settings_open"), &OpenSettings, None)
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if this.settings.is_some() && !this.settings_live() { this.close_settings(window, cx) }
-                else { this.open_settings(settings::Page::Appearance, window, cx) }
+                else { this.open_settings(gear_page, window, cx) }
             }));
+        let gear = div().relative().child(gear).when(differing > 0, |el| popup::anchor(el, crate::tour::anchors::MACHINE_DIFFERENCES)
+            .child(div().absolute().left(px(18.)).top(px(-2.)).h(px(17.)).min_w(px(17.)).px(px(4.)).rounded_full().bg(theme::warning())
+                .shadow(vec![BoxShadow { color: theme::background(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.5), inset: false }])
+                .flex().items_center().justify_center().text_size(px(11.)).line_height(px(17.)).font_weight(FontWeight::BOLD).text_color(theme::raised())
+                .child(if differing > 99 { "99+".to_owned() } else { differing.to_string() })));
         let tours = self.render_tours_button(cx);
         let voice = self.render_voice_pill(cx);
         let presence = self.render_presence_button(cx);

@@ -16,6 +16,7 @@ mod session_cache;
 mod session_tabs;
 mod manual_order;
 mod machine_order;
+mod main_machine;
 mod row_pieces;
 mod row_motion;
 pub(crate) use row_pieces::{flash_look, scheduled_mark};
@@ -1650,6 +1651,7 @@ pub struct Hangar {
     devices: devices::Devices,
     shared: shared_config::SharedConfig,
     machines: machines::Machines,
+    main_machine: main_machine::MainMachine,
     // Custos e Estatísticas de uso: página própria por cima da janela, fora das Configurações.
     costs: costs::Costs,
     worktrees: worktrees::Worktrees,
@@ -1956,6 +1958,7 @@ impl Hangar {
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
+                        n if n.starts_with("main-machine-") => this.main_machine_preview(n, window, cx),
                         "company-pair" => this.company_pair_preview(None, window, cx),
                         "company-pair-folder" => this.company_pair_preview(Some(create::Menu::Folder), window, cx),
                         "company-pair-model" => this.company_pair_preview(Some(create::Menu::Model), window, cx),
@@ -2058,7 +2061,7 @@ impl Hangar {
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
-            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
+            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
@@ -2343,8 +2346,7 @@ impl Hangar {
         if self.connection != connection || !self.post_connect.consume(connection) { return; }
         self.sync_tour_progress();
         if self.active_invite() { return; }
-        self.ask_consent(machines::Consent::AutoReport, window, cx);
-        self.ask_consent(machines::Consent::Telemetry, window, cx);
+        self.ask_main_machine(window, cx);
         self.send_crash_telemetry();
         self.send_settings_snapshot(false, cx);
         // Importa na conexão, sem depender de abrir novamente a tela onde o padrão foi marcado.

@@ -305,21 +305,21 @@ Status: ready-for-agent
 - Modify: `desktop-native/src/app.rs` (`run_post_connect`), `desktop-native/src/app/{machines.rs,topbar.rs,settings.rs,settings/navigation.rs}`,
   `desktop-native/src/tour/{anchors.rs,steps.rs}`, `desktop-native/tools/galeria.sh`
 
-- [ ] **Step 1: Ordem da abertura** — a pergunta vem antes do relatório automático e da telemetria, que esperam ela fechar.
-- [ ] **Step 2: Diálogo** — 600 px, `popup::dialog` sem X, `keyboard(false)`, `overlay_closable(false)`; lista, etapas e botão com os textos
+- [x] **Step 1: Ordem da abertura** — a pergunta vem antes do relatório automático e da telemetria, que esperam ela fechar.
+- [x] **Step 2: Diálogo** — 600 px, `popup::dialog` sem X, `keyboard(false)`, `overlay_closable(false)`; lista, etapas e botão com os textos
   do mock. Escolhida a principal, os círculos das outras viram checks marcados e o botão conta quantas ("Ligar 3 máquinas"; nenhuma:
   "Usar só o Notebook"). Tocar na principal volta à escolha dela. Foco começa na lista; setas e Enter escolhem; leitor de tela anuncia a etapa.
-- [ ] **Step 3: Palco** — `connect_mark` no alto, máquinas, linhas e anéis em `canvas`, ícones que viajam pela curva. Tempos e curvas do mock,
+- [x] **Step 3: Palco** — `connect_mark` no alto, máquinas, linhas e anéis em `canvas`, ícones que viajam pela curva. Tempos e curvas do mock,
   tirados de `motion.rs`. O ícone só parte quando a etapa começa de verdade e o ✓ só entra com a confirmação; duração mínima de 700 ms por etapa.
   Com movimento reduzido, estados finais sem viagem. GPUI não escala `div`: animar tamanho e posição.
-- [ ] **Step 4: Demora e falha** — passados 20 s, "Continuar" libera e o resto segue sozinho. Máquina que falhou fica com aviso e motivo no lugar do ✓.
-- [ ] **Step 5: Máquinas** — selo "Principal", "Ajustes em dia", "N diferenças"; painel da diferença com o palco pequeno, "Sincronizar" e "Deixar assim";
+- [x] **Step 4: Demora e falha** — passados 20 s, "Continuar" libera e o resto segue sozinho. Máquina que falhou fica com aviso e motivo no lugar do ✓.
+- [x] **Step 5: Máquinas** — selo "Principal", "Ajustes em dia", "N diferenças"; painel da diferença com o palco pequeno, "Sincronizar" e "Deixar assim";
   "Tornar principal" e "Receber ajustes da principal" no detalhe da máquina. Muitas diferenças: grupos por tipo com "Marcar todas". Versões diferentes: escolher qual vale.
   Conflito e item apagado aparecem ali, o apagado com os dois botões da tabela.
-- [ ] **Step 6: Aviso na engrenagem** — número de diferenças no botão Configurações (`topbar-settings`) e em Máquinas na navegação; com ele, o clique abre Máquinas (`Page::Servers`) em vez de Aparência.
-- [ ] **Step 7: Galeria** — estados `choose`, `selected`, `sending`, `done`, `failed`, `difference`, `many`, com dados falsos.
+- [x] **Step 6: Aviso na engrenagem** — número de diferenças no botão Configurações (`topbar-settings`) e em Máquinas na navegação; com ele, o clique abre Máquinas (`Page::Servers`) em vez de Aparência.
+- [x] **Step 7: Galeria** — estados `choose`, `selected`, `sending`, `done`, `failed`, `difference`, `many`, com dados falsos.
 - [ ] **Step 8: Folha mock × app (verificação manual)** — compila; só com o pedido do dono.
-- [ ] **Step 9: Commit** — `feat(desktop): choose the main machine and see what differs`.
+- [x] **Step 9: Commit** — `feat(desktop): choose the main machine and see what differs`.
 
 ### Task 7: Expo
 

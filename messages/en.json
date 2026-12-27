@@ -13467,6 +13467,8 @@
   "native_machine_move_here_outdated": "update this machine to use it",
   "native_tour_tip_machine_move_title": "Continue on another machine",
   "native_tour_tip_machine_move_body": "The row shows the session moving to the other machine. When it ends, the conversation opens there with the branch and the changes; if it fails, it stays here.",
+  "native_tour_tip_main_machine_title": "Your machines differ",
+  "native_tour_tip_main_machine_body": "The number counts what only one of your machines has, like a new skill. Click to see it and send it to the others.",
   "native_tour_tip_filter_chips_title": "Filter by tag",
   "native_tour_tip_filter_chips_body": "Click a chip to see only that group’s or that machine’s sessions. Click again to clear.",
   "native_tour_tip_tabs_title": "Tabs in the browser",

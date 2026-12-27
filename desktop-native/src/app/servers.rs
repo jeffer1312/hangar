@@ -533,6 +533,7 @@ impl Hangar {
         self.persist_servers();
         self.start_remote_lists(cx);
         self.sync_updater(cx);
+        self.main_machine_changed(cx);
     }
 
     /// O servidor desta máquina (loopback), ativo ou não.
