@@ -1084,7 +1084,10 @@ async fn enter_machine(api: &Api, machine: &ConnectMachine, server: &str, waitin
     let body = json!({"device_name": name, "verifier": secret.verifier()});
     let ticket = api.server_send(reqwest::Method::POST, &["connect", "machines", &machine.machine_id, "ticket"], Some(body), 20).await
         .map_err(|error| if api::route_missing(&error) { tr("connect_computer_server_old").replace("{name}", server) } else { failure_text(&error) })?;
-    super::sign_in::entered(super::sign_in::new_client()?.enter_with_ticket(machine, &name, None, &secret, &ticket, waiting).await).await
+    // 401 aqui é a máquina recusando o bilhete, não a senha da conta, que ninguém digitou.
+    let entry = super::sign_in::new_client()?.enter_with_ticket(machine, &name, None, &secret, &ticket, waiting).await
+        .map_err(|error| if error.status() == Some(401) { tr_shared("connect_error_refused", &[]) } else { super::sign_in::failure_text(&error, false) })?;
+    Ok(super::sign_in::entered(entry).await)
 }
 
 impl Hangar {
@@ -1762,7 +1765,8 @@ impl Hangar {
         }
         let group_title = |key: &str| div().flex_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr(key));
         if !groups.apps.is_empty() {
-            let unused = unused_for_30_days(&groups.apps, super::side::now_seconds() as u64);
+            // Sem a conta lida, os celulares dela estão nesta lista: a limpeza em massa os levaria junto.
+            let unused = if machines.is_some() { unused_for_30_days(&groups.apps, super::side::now_seconds() as u64) } else { Vec::new() };
             let prune = (!unused.is_empty()).then(|| {
                 let count = unused.len();
                 Button::new("connect-local-prune").outline().xsmall().flex_shrink_0().label(tr("connect_local_prune").replace("{n}", &count.to_string()))
@@ -1878,11 +1882,11 @@ impl Hangar {
             || link.is_some_and(|link| matches!(link.stage.as_str(), "requesting" | "waiting_approval"));
         let removing = self.connect.removing.as_deref() == Some(id);
         let mut legend = machine_legend(machine, in_app, now);
-        if adding && !in_app { legend.push(said(tr("connect_computer_adding"))); }
+        if adding && !machine.added { legend.push(said(tr("connect_computer_adding"))); }
         if removing { legend.push(said(tr("connect_computer_removing"))); }
         let failed = link.filter(|link| link.stage == "failed").and_then(|link| link.message.clone());
         // A ligação que falhou depois de a máquina entrar no app se repete pelo mesmo botão.
-        let relink = in_app && !machine.added && failed.is_some();
+        let relink = in_app && !machine.added && (failed.is_some() || self.connect.link_error.is_some());
         let can_add = (!in_app || relink) && machine.online && !adding && self.connect.linking.is_none();
         let look = RowLook { id: machine.machine_id.clone(), name: machine.name.clone(), badge: None, legend,
             error: error_of(&self.connect.remove_error, id).or(failed) };
