@@ -117,6 +117,14 @@ pub(super) fn device_name() -> String { format!("Hangar desktop {}", super::invi
 
 type Client = Arc<ConnectClient<ReqwestTransport>>;
 
+/// A credencial com o identificador da máquina, quando ela respondeu. 401 aqui é a máquina recusando o bilhete, não a
+/// senha da conta.
+pub(super) async fn entered(result: Result<MachineEntry, hangar_connect_client::Error>) -> Result<(MachineEntry, Option<String>), String> {
+    let entry = result.map_err(|error| if error.status() == Some(401) { tr_shared("connect_error_refused", &[]) } else { failure_text(&error, false) })?;
+    let machine_id = api::route::machine_id_at(&entry.base_url, &entry.token).await;
+    Ok((entry, machine_id))
+}
+
 pub(super) fn new_client() -> Result<Client, String> {
     ReqwestTransport::new(reqwest::Client::builder()).map(|transport| Arc::new(ConnectClient::new(transport).on_warning(crate::log_line)))
         .map_err(|error| failure_text(&error, false))
@@ -667,13 +675,8 @@ impl Hangar {
                 async move {
                     let (pending, id) = (tx.clone(), machine.machine_id.clone());
                     let notify = id.clone();
-                    let result = match client.add_machine(session, machine, name, Some(install_id.as_str()), move || { let _ = pending.try_send(Reply::Pending(notify)); }).await {
-                        Ok(entry) => {
-                            let machine_id = api::route::machine_id_at(&entry.base_url, &entry.token).await;
-                            Ok((entry, machine_id))
-                        }
-                        Err(error) => Err(failure_text(&error, false)),
-                    };
+                    let result = entered(client.add_machine(session, machine, name, Some(install_id.as_str()),
+                        move || { let _ = pending.try_send(Reply::Pending(notify)); }).await).await;
                     let _ = tx.send(Reply::Entered(id, result)).await;
                 }
             });

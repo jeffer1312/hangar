@@ -710,9 +710,9 @@ async fn a_machine_key_alone_never_gets_past_the_card() {
     assert_eq!(w.b.store.list()[0].status, Status::Pending);
 }
 
-/// O aparelho do dono liga dois computadores pelo Connect; a credencial que nasce disso cai com o acesso dele.
+/// O aparelho do dono liga dois computadores pelo Connect, e tirar o acesso dele não separa os dois.
 #[tokio::test]
-async fn a_device_links_through_connect_and_its_revocation_takes_the_credential() {
+async fn a_device_links_through_connect_and_its_revocation_keeps_the_link() {
     let w = world().await;
     w.account.preapproved.store(true, Ordering::Relaxed);
     let (id, device) = w.a.store.enroll("aparelho").unwrap();
@@ -726,10 +726,8 @@ async fn a_device_links_through_connect_and_its_revocation_takes_the_credential(
     assert_eq!(link(w.a.connect).bearer_auth(&device).send().await.unwrap().status(), 202);
     wait_stage(&w.a, "pc-b", "linked").await;
     let back = peers_of(&w.b)["pc-a"]["token"].as_str().unwrap().to_owned();
-    assert!(w.a.store.verify(back.as_bytes()).is_some());
     w.a.store.remove(&id).unwrap();
-    assert!(w.a.store.verify(back.as_bytes()).is_none());
-    assert!(w.a.store.enroll_by("tarde demais", Some(&id)).is_err(), "revogado no meio não deixa credencial");
+    assert!(w.a.store.verify(back.as_bytes()).is_some());
 }
 
 /// O app entra em B com o bilhete que A pediu à conta: a credencial é dele, e a chave de A não sai.

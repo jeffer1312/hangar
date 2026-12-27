@@ -532,11 +532,11 @@ async fn app_ticket(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     }
 }
 
-/// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui entra na cascata dele.
+/// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra
+/// máquina da conta, nunca a ele, e por isso não cai com ele.
 async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
-    let by = req.extensions().get::<DeviceCaller>().map(|device| device.id.clone());
     let server_id = st.current_server_id();
     if server_id.is_empty() {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_no_identity", "esta máquina não tem identificador");
@@ -555,7 +555,7 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         return error(&headers, StatusCode::CONFLICT, "peers_other_address", "essa máquina já está em outro endereço");
     }
     drop(book);
-    let linker = PeerLinker { linked, devices: st.connect_devices.clone(), server_id, links: st.connect_supervisor.peer_links().clone(), by,
+    let linker = PeerLinker { linked, devices: st.connect_devices.clone(), server_id, links: st.connect_supervisor.peer_links().clone(),
         save: Arc::new(move |entry: &Value| store.put_from(entry, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
             ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
         })) };

@@ -627,8 +627,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nem rota do Connect. Cookie de login só autoriza
   `GET`/`HEAD` e, em https, só o `__Host-cp_token`: máquinas do Connect dividem o mesmo site.
   Aparelho aprovado adiciona outro computador da conta sem a senha do dono: `POST /api/connect/machines/{id}/ticket`
-  dá ao app o bilhete para uma credencial própria lá, e `POST /api/connect/peers/{id}/link` liga os dois
-  computadores com `approved_by` no aparelho, que leva junto a credencial emitida aqui
+  dá ao app o bilhete para uma credencial própria lá, e `POST /api/connect/peers/{id}/link` liga os dois computadores
   ([motivo](#aparelho-aprovado-adiciona-computador-da-conta-27122026)).
   Evidência em
   [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026)
@@ -9344,7 +9343,8 @@ Não testado: renovação, a CA de produção e um nome que dependa só do curin
 O dono pediu a remoção da trava: os computadores são dele, e exigir estar em casa anula o Connect. O aparelho
 aprovado já abre sessão com terminal naquele computador, então a recusa não protegia nada a mais.
 
-- **A cascata substitui a recusa.** A credencial emitida na ligação leva `approved_by` do aparelho e cai com ele.
+- **A ligação não cai com o aparelho que a pediu.** A credencial emitida vai direto à outra máquina, no endereço que a
+  conta informa, e o aparelho nunca a recebe. Presa a ele por `approved_by`, tirar um app velho separaria os computadores.
 - **O botão não punha a máquina no app.** Só ligava um computador ao outro, e a lista dizia "no seu app" para quem o
   servidor conhecia. Agora o app resgata o bilhete com segredo próprio e guarda a credencial dele; "no seu app" sai só
   da lista do app.
@@ -9399,7 +9399,8 @@ preciso informar a máquina" e "o convidado tem que entrar também".
   dele. O servidor e o `hangar-connect` o usam por cima.
 - **Aparelhos desta máquina continuam com tela própria no nativo.** Os aprovados aqui sem vínculo de conta
   e os pedidos pendentes de app antigo (`GET /api/connect/devices`, sem `account_device`) se aprovam,
-  recusam e perdem o acesso ali; os que vieram pela conta ficam em "Aparelhos da conta".
+  recusam e perdem o acesso ali, junto do app que entrou por outro computador da conta; os outros que vieram pela conta
+  ficam em "Aparelhos da conta".
 
 Não testado de ponta a ponta antes do merge: o serviço publicado e o login real da convidada pelo celular.
 
