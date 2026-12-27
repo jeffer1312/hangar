@@ -246,11 +246,6 @@ impl Machine {
     }
 }
 
-/// Um endereço em que ninguém atende.
-async fn closed() -> SocketAddr {
-    tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
-}
-
 /// `a` é a principal; `b` e `c` seguem.
 async fn three() -> (Machine, Machine, Machine) {
     let (a, b, c) = (Machine::new("a").await, Machine::new("b").await, Machine::new("c").await);
@@ -362,13 +357,13 @@ async fn the_main_one_wins_when_both_changed_and_the_other_text_goes_to_the_back
 #[tokio::test]
 async fn an_edit_made_with_the_main_machine_off_goes_when_it_returns() {
     let (a, b) = pair().await;
-    b.knows(&[("a", closed().await)]);
+    b.knows(&[("a", crate::refused_address())]);
     b.round().await;
     assert_eq!(b.view().await["error"], "main_machine_main_unreachable", "nunca a alcançou");
     b.knows(&[("a", a.address)]);
     a.edit("1");
     b.round().await;
-    b.knows(&[("a", closed().await)]);
+    b.knows(&[("a", crate::refused_address())]);
     b.edit("2");
     b.round().await;
     let view = b.view().await;
@@ -440,7 +435,7 @@ async fn a_machine_that_was_off_when_the_main_one_changed_finds_the_new_one() {
     a.edit("1");
     b.round().await;
     c.round().await;
-    let off = closed().await;
+    let off = crate::refused_address();
     a.knows(&[("b", b.address), ("c", off)]);
     b.knows(&[("a", a.address), ("c", off)]);
     b.choose("b", &[]).await;
@@ -728,7 +723,7 @@ async fn a_skill_of_one_machine_goes_to_the_others_only_with_a_tap() {
     std::fs::remove_dir_all(c.path(".claude/skills/x")).unwrap();
     c.st.main_machine.remeasure();
     // A terceira está desligada na hora do toque.
-    c.knows(&[("a", closed().await)]);
+    c.knows(&[("a", crate::refused_address())]);
     assert_eq!(b.tap(SKILL, "here").await["state"], "done");
     c.round().await;
     assert_eq!((a.skill().as_deref(), c.skill()), (Some("1"), None));
@@ -749,7 +744,7 @@ async fn copying_what_is_missing_keeps_the_version_of_a_machine_that_was_off() {
     for machine in [&b, &c] {
         machine.round().await;
     }
-    c.knows(&[("a", closed().await)]);
+    c.knows(&[("a", crate::refused_address())]);
     assert_eq!(b.copy_missing(SKILL).await["state"], "done");
     c.knows(&[("a", a.address)]);
     c.round().await;
