@@ -65,21 +65,23 @@ export function ComposerBox({ focused, children, field, below, footer, recording
     // Sem piso o Yoga espreme a caixa e o recorte do vidro come o Enviar; com ele, quem cede altura são os mods.
     // O piso cabe no teto da doca: o que falta sai dos trechos de cima e de baixo, nunca do campo nem dos botões.
     const gap = theme.base.space[1];
-    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + (recording ? recordingHeight(lastMinute) : FIELD_MIN_HEIGHT)
-      + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
+    const fieldMin = recording ? recordingHeight(lastMinute) : FIELD_MIN_HEIGHT;
+    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + fieldMin + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
     const wanted = Math.min(aboveHeight, sectionMin) + Math.min(belowHeight, sectionMin);
     const room = Math.max(0, dockCap(availableHeight ?? height) - fixed);
     const scale = wanted > room ? room / wanted : 1;
     const aboveMin = Math.min(aboveHeight, sectionMin) * scale;
     const belowMin = Math.min(belowHeight, sectionMin) * scale;
     const minHeight = fixed + aboveMin + belowMin;
+    // O Yoga não encolhe o campo quando o trecho de cima já está no piso: sem este teto, texto longo com anexo cobre os botões.
+    const fieldMax = Math.max(fieldMin, dockCap(availableHeight ?? height) - minHeight + fieldMin);
     return <Glass variant="chrome" style={[styles.box, styles.splitBox, { minHeight }, border]}>
       <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
         {children}
       </ScrollView>
       {aboveHeight > 0 ? <View style={styles.sectionGap} /> : null}
-      {field}
+      <View testID="composer-field" style={[styles.fieldSlot, { minHeight: fieldMin, maxHeight: fieldMax }]}>{field}</View>
       {belowHeight > 0 ? <View style={styles.sectionGap} /> : null}
       <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: belowMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setBelowHeight(h)}>
@@ -245,6 +247,7 @@ const styles = StyleSheet.create((theme) => ({
   boxFooter: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
   splitBox: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3] },
   section: { gap: theme.base.space[1] },
+  fieldSlot: { flexShrink: 1 },
   sectionGap: { height: theme.base.space[1] },
   splitFooter: { paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
   inputWrap: { flexShrink: 1, minHeight: FIELD_MIN_HEIGHT, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
