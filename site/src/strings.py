@@ -159,8 +159,8 @@ T = {
  'h_s3': ('Escolha pasta, agente e modelo. As sessões que você já tinha abertas no terminal aparecem sozinhas.', 'Pick a folder, agent and model. Sessions you already had open in the terminal show up on their own.'),
  'd_h2': ('Baixe o Hangar', 'Download Hangar'),
  'd_p': ('Grátis e open source. Baixe o app e abra: no Linux e no Windows, ele mesmo instala o servidor e o que faltar. No macOS, use o comando mais abaixo.', 'Free and open source. Download the app and open it: on Linux and Windows it installs the server and anything missing by itself. On macOS, use the command below.'),
- 'd_alt': (f'Outros Linux com glibc 2.39+: <a href="{NATIVE}/Hangar-linux-x86_64.rpm">.rpm</a> (Fedora 40+) ou <a href="{NATIVE}/Hangar-linux-x86_64.tar.gz">.tar.gz</a> (rode o install-linux.sh dentro dele). Notas e .sha256 na <a href="{RELEASE_PAGE}">página da release</a>.',
-           f'Other Linux with glibc 2.39+: <a href="{NATIVE}/Hangar-linux-x86_64.rpm">.rpm</a> (Fedora 40+) or <a href="{NATIVE}/Hangar-linux-x86_64.tar.gz">.tar.gz</a> (run the install-linux.sh inside it). Notes and .sha256 on the <a href="{RELEASE_PAGE}">release page</a>.'),
+ 'd_alt': (f'No Linux, os três pacotes pedem glibc 2.39+. No .tar.gz, extraia e rode o install-linux.sh que está dentro. Notas e .sha256 na <a href="{RELEASE_PAGE}">página da release</a>.',
+           f'On Linux, all three packages need glibc 2.39+. For the .tar.gz, extract it and run the install-linux.sh inside. Notes and .sha256 on the <a href="{RELEASE_PAGE}">release page</a>.'),
  'd_cli': ('No macOS, ou se preferir o terminal', 'On macOS, or if you prefer the terminal'),
  'd_cli_p': ('Um comando instala o servidor e o app. No macOS, o .zip sozinho só conecta a um Hangar que já roda em outra máquina.', 'One command installs the server and the app. On macOS, the .zip alone only connects to a Hangar already running on another machine.'),
  'tutorials': ('Tutoriais', 'Tutorials'),
@@ -233,8 +233,11 @@ SMALL = {  # 'i': ícone Lucide
 }
 
 DOWNLOADS = [  # (plataforma, nome pt/en, arquitetura pt/en, arquivo pt/en, destino)
-    ("linux", ("Linux", "Linux"), ("Ubuntu 24.04+ e Debian 13+ · .deb", "Ubuntu 24.04+ and Debian 13+ · .deb"),
+    ("linux", ("Ubuntu e Debian", "Ubuntu and Debian"), ("Linux · Ubuntu 24.04+ ou Debian 13+ · .deb", "Linux · Ubuntu 24.04+ or Debian 13+ · .deb"),
      ("Hangar-linux-x86_64.deb",) * 2, f"{NATIVE}/Hangar-linux-x86_64.deb"),
+    ("linux", ("Fedora", "Fedora"), ("Linux · Fedora 40+ · .rpm",) * 2, ("Hangar-linux-x86_64.rpm",) * 2, f"{NATIVE}/Hangar-linux-x86_64.rpm"),
+    ("linux", ("Arch e outros", "Arch and others"), ("Linux · Arch, CachyOS, Manjaro… · .tar.gz",) * 2,
+     ("Hangar-linux-x86_64.tar.gz",) * 2, f"{NATIVE}/Hangar-linux-x86_64.tar.gz"),
     ("windows", ("Windows", "Windows"), ("x64 · .exe",) * 2, ("Hangar-windows-x86_64.exe",) * 2, f"{NATIVE}/Hangar-windows-x86_64.exe"),
     ("macos", ("macOS", "macOS"), ("Apple Silicon · .zip",) * 2, ("Hangar-macos-aarch64.zip",) * 2, f"{NATIVE}/Hangar-macos-aarch64.zip"),
     ("macos", ("macOS", "macOS"), ("Intel · .zip",) * 2, ("Hangar-macos-x86_64.zip",) * 2, f"{NATIVE}/Hangar-macos-x86_64.zip"),
