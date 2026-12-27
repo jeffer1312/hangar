@@ -29,8 +29,10 @@ pub(super) fn unanswered(error: &Failure) -> bool { error.status.is_none() && (e
 
 impl Clip {
     fn at(self, key: &SessionKey) -> Self {
-        if let Some(kept) = &self.kept && kept.record().key() != *key {
-            kept.set(|record| *record = super::keep::Record { silent: record.silent, ..super::keep::Record::at(key, None) });
+        if let Some(kept) = &self.kept && let old = kept.record() && old.key() != *key {
+            // Na mesma máquina é a mesma conversa com outro nome ou transcript.
+            let life = old.life.filter(|_| old.server == key.server);
+            kept.set(|record| *record = super::keep::Record { silent: old.silent, ..super::keep::Record::at(key, life) });
         }
         self
     }
@@ -283,12 +285,29 @@ impl Hangar {
             && !matches!(self.delivery.outcome(key), Some(crate::delivery::SendOutcome::Uncertain))
             && !(creating && **key == new_chat_key())).cloned().collect();
         for key in keys {
-            let Some(list) = self.attachments.get_mut(&key) else { continue };
-            let voices: Vec<Clip> = list.extract_if(.., |attachment| attachment.voice.is_some()).filter_map(|attachment| attachment.voice).collect();
-            if voices.is_empty() { continue; }
-            if list.is_empty() { self.attachments.remove(&key); }
-            for voice in voices { self.dictation.hold(key.clone(), voice); }
+            self.unattach_voices(&key, &key);
         }
+    }
+
+    /// As falas nos anexos de `from` esperam em `to`.
+    pub(in crate::app) fn unattach_voices(&mut self, from: &SessionKey, to: &SessionKey) {
+        let Some(list) = self.attachments.get_mut(from) else { return };
+        let voices: Vec<Clip> = list.extract_if(.., |attachment| attachment.voice.is_some()).filter_map(|attachment| attachment.voice).collect();
+        if list.is_empty() && !voices.is_empty() { self.attachments.remove(from); }
+        for voice in voices { self.dictation.hold(to.clone(), voice); }
+    }
+
+    /// A conversa mudou de nome ou de transcript fora da tela: as falas dela vão junto. Encerrada, esperam a tela de nova
+    /// conversa abrir, porque uma religação some da lista por um instante.
+    pub(super) fn follow_waiting(&mut self) {
+        if self.dictation.waiting.is_empty() { return; }
+        let (shown, new_chat) = (self.composer_key(), new_chat_key());
+        let moves: Vec<(SessionKey, SessionKey)> = self.dictation.waiting.iter().filter(|(key, _)| Some(*key) != shown.as_ref()).filter_map(|(key, waiting)| {
+            let life = waiting.voices.first()?.kept.as_ref().and_then(|kept| kept.record().life);
+            let now = self.found_key(&super::keep::Record::at(key, life), 0)?;
+            (now != *key && (now != new_chat || shown.as_ref() == Some(&now))).then(|| (key.clone(), now))
+        }).collect();
+        for (from, to) in moves { self.dictation.move_voices(&from, &to); }
     }
 
     /// Procura as falas dos apps que fecharam e as põe no campo de cada uma, esperando a lista da máquina dela.
@@ -331,7 +350,7 @@ impl Hangar {
         // Antes do histórico a chave leva a vida; depois de religar a máquina a vida é outra e o transcript é o mesmo.
         let life = record.life.as_deref().or_else(|| key.jsonl.strip_prefix("opening:"));
         let session = same_session(&key, life, list.clone()).or_else(|| list.clone().find(|session| session.jsonl.as_deref() == Some(key.jsonl.as_str())));
-        Some(session.and_then(|session| SessionKey::for_open_chat(&key.server, session)).unwrap_or_else(new_chat_key))
+        match session { Some(session) => SessionKey::for_open_chat(&key.server, session), None => Some(new_chat_key()) }
     }
 
     fn place_found(&mut self, speech: Found, tick: u32, ids: &mut std::ops::RangeFrom<u64>, window: &mut Window, cx: &mut Context<Self>) -> Option<Found> {
@@ -528,7 +547,13 @@ mod tests {
         fail(&mut state, &new_chat);
         state.move_voices(&new_chat, &x);
         assert!(state.sendable(&x) && !state.sendable(&new_chat));
-        assert_eq!(reopen(state, worker, base.path()).iter().map(Record::key).collect::<Vec<_>>(), [x]);
+        // A outra sessão mudou de nome: a vida continua a dela, para a próxima mudança também a achar.
+        let (y, renamed) = (key("y"), key("z"));
+        speak(&mut state, &y);
+        fail(&mut state, &y);
+        state.move_voices(&y, &renamed);
+        let records = reopen(state, worker, base.path());
+        assert_eq!(records.iter().map(|record| (record.key(), record.life.as_deref())).collect::<Vec<_>>(), [(x, None), (renamed, Some("k:1"))]);
     }
 
     #[test]

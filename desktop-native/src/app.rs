@@ -5637,7 +5637,10 @@ impl Hangar {
         if self.selected.is_none() {
             let text = self.composer.read(cx).value().to_string();
             // O Enter chega aqui com a conversa anterior ainda nascendo: o que ela limpar ao nascer não pode incluir isto.
-            if self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating) { return; }
+            if self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating) {
+                window.push_notification(Notification::info(tr_shared("nova_conversa_criando", &[])), cx);
+                return;
+            }
             self.attach_voices(&create::new_chat_key());
             let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter()
                 .map(|a| (a.name.clone(), a.bytes.clone(), a.image.is_some() || composer::image_format(&a.name).is_some(), a.voice.as_ref().map(|voice| dictation::voice_request(voice.seconds())))).collect::<Vec<_>>())

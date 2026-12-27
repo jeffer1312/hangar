@@ -416,8 +416,8 @@ pub(super) enum CreateReply {
     /// Passo da criação em voo; `None` é consulta que falhou, e o passo anterior fica.
     Step(u64, Option<String>),
     Created(u64, Result<Opened, String>),
-    /// Seleção, o texto do campo, a mensagem que saiu (com os caminhos dos anexos) e a entrega dela.
-    CreatedWithInput(u64, u64, String, String, Result<Delivery, Failure>, Result<Opened, String>),
+    /// Seleção, o texto do campo, a mensagem que saiu, os anexos que subiram, na ordem dela, e a entrega.
+    CreatedWithInput(u64, u64, String, String, Vec<Uploaded>, Result<Delivery, Failure>, Result<Opened, String>),
     /// O catálogo de modelos e o último modelo e esforço lembrados para a chave dele.
     /// O catálogo, o modelo e esforço a pré-escolher e o padrão marcado do harness (modelo, esforço, permissão).
     Models(u64, Result<Value, Failure>, (String, String), Result<Option<(String, String, String)>, Failure>),
@@ -1889,12 +1889,13 @@ impl NewSession {
             match (first, opened) {
                 (Some(FirstMessage { selection, text, refs, files, .. }), Ok(mut opened)) => {
                     // Os anexos sobem pela rota do servidor, na sessão que acabou de nascer; um que falhe segura a mensagem.
-                    let mut uploads = Vec::new();
+                    let (mut uploads, mut saved) = (Vec::new(), Vec::new());
                     let mut failed = None;
                     let mut gaps = Vec::new();
                     for (file, bytes, image, voice) in files {
                         match born.upload(&opened.session.name, &file, composer::mime_for(&file), bytes.to_vec()).await {
                             Ok(up) => {
+                                saved.push(up.clone());
                                 if let Some(gap) = up.note { gaps.push(format!("{file}: {}", gap.shown())); }
                                 uploads.push((image, super::sent_upload(up, voice)));
                             }
@@ -1909,7 +1910,7 @@ impl NewSession {
                         let gaps = gaps.join(" ");
                         opened.warning = Some(match opened.warning.take() { Some(warning) => format!("{warning} {gaps}"), None => gaps });
                     }
-                    send(CreateReply::CreatedWithInput(seq, selection, text, message, result, Ok(opened))).await;
+                    send(CreateReply::CreatedWithInput(seq, selection, text, message, saved, result, Ok(opened))).await;
                 }
                 (_, opened) => send(CreateReply::Created(seq, opened)).await,
             }
@@ -2141,7 +2142,7 @@ impl NewSession {
                 if seq != self.create_seq || !self.creating { return None; }
                 if let Some(step) = step { self.step = step; }
             }
-            CreateReply::Created(seq, result) | CreateReply::CreatedWithInput(seq, _, _, _, _, result) => {
+            CreateReply::Created(seq, result) | CreateReply::CreatedWithInput(seq, _, _, _, _, _, result) => {
                 if seq != self.create_seq || !self.creating { return None; }
                 let resumed = self.resuming;
                 (self.creating, self.resuming, self.started, self.clock) = (false, false, None, None);
@@ -4315,9 +4316,10 @@ impl Hangar {
         let Some(entity) = self.new_session_views().into_iter().find(|d| d.entity_id() == dialog) else { return };
         let compact = entity.read(cx).compact;
         let first = match &reply {
-            CreateReply::CreatedWithInput(_, selection, text, message, result, _) => Some((*selection, text.clone(), message.clone(), result.clone())),
+            CreateReply::CreatedWithInput(_, selection, text, message, _, result, _) => Some((*selection, text.clone(), message.clone(), result.clone())),
             _ => None,
         };
+        let saved = if let CreateReply::CreatedWithInput(_, _, _, _, saved, ..) = &reply { saved.clone() } else { Vec::new() };
         let finished = matches!(&reply, CreateReply::Created(..) | CreateReply::CreatedWithInput(..));
         let Some(Opened { session, notes, warning }) = entity.update(cx, |d, cx| d.receive(reply, window, cx)) else {
             // A conta relida depois do Enviar barrado está logada: o Enviar da tela sem sessão vai de novo.
@@ -4373,7 +4375,9 @@ impl Hangar {
             if result.is_err() { self.delivery.mark_history(&key, text.clone()); }
             self.receive_sent(key.clone(), message.clone(), text.clone(), result.clone(), window, cx);
             // Não entregues, os anexos da tela sem sessão ficam no campo da sessão nova, para mandar de novo.
-            if result.is_err() && let Some(list) = self.attachments.remove(&new_chat_key()) {
+            if result.is_err() && let Some(mut list) = self.attachments.remove(&new_chat_key()) {
+                // Pelo caminho, a mensagem incerta que aparecer na conversa os tira do campo.
+                for (attachment, up) in list.iter_mut().zip(saved) { attachment.state = AttachState::Uploaded(up); }
                 self.attachments.entry(key).or_default().extend(list);
             }
         }
@@ -4383,6 +4387,8 @@ impl Hangar {
                 if let Some(image) = attachment.image { release_image(image, window, cx); }
             }
         }
+        // A fala segue a conversa que nasceu; os outros anexos ficam na tela de nova conversa.
+        if unkeyed.is_some() && let Some(key) = SessionKey::for_open_chat(&server, &session) { self.unattach_voices(&new_chat_key(), &key); }
         let home = if compact { self.new_chat.take() } else {
             self.new_session = None;
             window.close_dialog(cx);

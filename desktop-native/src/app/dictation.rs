@@ -615,7 +615,8 @@ pub(super) struct Dictation {
     /// As falas sem texto, pelo campo em que esperam.
     waiting: HashMap<SessionKey, voices::Waiting>,
     /// A fala à espera que o pedido em curso repete.
-    retrying: Option<u64>,    /// As que ainda repetem, depois da que está em curso.
+    retrying: Option<u64>,
+    /// As que ainda repetem, depois da que está em curso.
     again: std::collections::VecDeque<u64>,
     /// O texto está no campo do Assistente, que só vive na memória: a fala fica até a mensagem sair.
     assistant_spoken: Vec<Clip>,
@@ -908,6 +909,7 @@ impl Hangar {
     pub(super) fn check_dictation_owner(&mut self, cx: &mut Context<Self>) -> u64 {
         self.follow_dictation_target();
         self.return_voices(cx);
+        self.follow_waiting();
         self.settle_assistant_speech(cx);
         // Ditado começado na prévia da aba segue dela enquanto ela estiver aberta: a sessão aberta não o corta.
         let owner = match self.tab_preview_dictation_owner(cx) {
@@ -1712,6 +1714,8 @@ impl Hangar {
                         return;
                     }
                     Self::insert_into_field(&field, &text, window, cx);
+                    // Virou texto: sair da tela não a devolve como fala à espera.
+                    self.dictation.home = None;
                     if let Some(kept) = self.dictation.kept.take() {
                         // O pedido da Bancada é salvo no servidor, e a resposta de uma pergunta tem a fala nos anexos da sessão.
                         if self.assistant_dictation_field().as_ref() == Some(&field) {

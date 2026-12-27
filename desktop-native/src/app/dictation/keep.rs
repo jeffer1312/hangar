@@ -138,7 +138,7 @@ impl Keep {
 fn stem() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis());
-    format!("{at:015}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+    format!("{at:015}-{}-{:06}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Criar a pasta e travá-la são dois passos: sem isto outro app a acharia solta no meio deles.
