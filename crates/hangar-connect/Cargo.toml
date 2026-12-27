@@ -24,7 +24,7 @@ percent-encoding.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
-tokio-util = { workspace = true, features = ["compat"] }
+tokio-util = { workspace = true, features = ["compat", "io"] }
 yamux.workspace = true
 axum = { workspace = true }
 base64 = "=0.23.1"
