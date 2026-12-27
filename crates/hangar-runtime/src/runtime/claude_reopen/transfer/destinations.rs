@@ -617,6 +617,14 @@ impl RuntimeRegistry {
         if !known {
             return Err(error("session_transfer_invalid_model_choice"));
         }
+        // Os modos do OpenCode têm os mesmos nomes e níveis dos do Antigravity.
+        let mode = map_to_antigravity_permission(canonical);
+        // Antes de conferir a origem: esta espera daria tempo de um turno começar depois da conferência.
+        let meta = json!({"cwd": current.spec.cwd, "model": request.model, "effort": request.effort, "permission_mode": mode.name()});
+        let conversation = crate::runtime::opencode_launch::create_conversation(&client, &meta).await.map_err(|failure| {
+            tracing::warn!(session = %name, code = %failure.code, "o OpenCode não criou a conversa; nada foi trocado");
+            error("session_transfer_native_unavailable")
+        })?;
         let handoff = request.when_idle && self.handoff_held(name);
         let held = handoff || self.limit_held(name);
         self.transfer_queue_empty(name, &current.spec.key, held).await?;
@@ -627,10 +635,7 @@ impl RuntimeRegistry {
         }
 
         let surface = target_surface(current.spec.surface, AgentProvider::OpenCode);
-        // Os modos do OpenCode têm os mesmos nomes e níveis dos do Antigravity.
-        let mode = map_to_antigravity_permission(canonical);
         let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
-        let conversation = crate::runtime::opencode_launch::new_conversation();
         let mirror = crate::runtime::opencode_launch::mirror_path(&env.home, &conversation);
 
         let mut next = current.spec.clone();
