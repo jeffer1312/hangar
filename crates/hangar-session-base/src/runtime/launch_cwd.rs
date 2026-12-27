@@ -19,10 +19,13 @@ pub fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError> {
         Err(error) => return Err(RuntimeError::new("session_cwd_unreadable",
             &format!("a pasta da sessão não pôde ser aberta ({:?}): {cwd}", error.kind()))),
     }
-    let worktree = meta["key"].as_str()
-        .and_then(|key| crate::session_open::record::read(home, key).ok().flatten()).and_then(|spec| spec.worktree);
+    let spec = meta["key"].as_str().and_then(|key| crate::session_open::record::read(home, key).ok().flatten());
+    let by_hand = spec.as_ref().filter(|spec| spec.cwd == cwd).and_then(|spec| spec.cwd_origin.clone())
+        .filter(|origin| Path::new(origin).is_dir());
+    let worktree = spec.and_then(|spec| spec.worktree);
     let origin = meta["worktree_origin"].as_str().filter(|origin| !origin.is_empty()).map(str::to_owned)
         .or_else(|| worktree.as_ref().and_then(|w| w.origin.clone()).filter(|origin| !origin.is_empty()))
+        .or(by_hand)
         .or_else(|| recovered_origin(home, cwd, worktree.as_ref().and_then(|w| w.base.as_deref())));
     let Some(origin) = origin.as_deref().filter(|origin| Path::new(origin).is_dir()) else {
         let detail = match origin {
@@ -162,6 +165,63 @@ mod tests {
         let origin = |key: &str| record::read(home.path(), key).unwrap().unwrap().worktree.unwrap().origin;
         assert_eq!(origin(&alive).as_deref().map(Path::new), Some(main.as_path()));
         assert_eq!(origin(&gone), None);
+    }
+
+    /// Worktree criada à mão: a origem fica no registro ao abrir a sessão, ou na subida para a que já estava
+    /// aberta, sobrevive à regravação com a pasta já apagada e é onde o processo sobe.
+    #[test]
+    fn a_worktree_made_by_hand_goes_back_to_its_repo() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let tree = home.path().join("tmp/app-PM-6");
+        std::fs::create_dir_all(main.join(".git/worktrees/PM-6")).unwrap();
+        for at_startup in [false, true] {
+            std::fs::write(main.join(".git/worktrees/PM-6/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+            std::fs::create_dir_all(&tree).unwrap();
+            std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/PM-6").display())).unwrap();
+            let key = if at_startup { "e6" } else { "e7" }.repeat(16);
+            spec(home.path(), &key, &tree, Value::Null);
+            let opened = record::read(home.path(), &key).unwrap().unwrap();
+            if at_startup { assert_eq!(record::fill_worktree_origins(home.path()), 1); } else { record::write(home.path(), &opened).unwrap(); }
+            // `git worktree remove`: some a pasta e o repositório deixa de listá-la.
+            std::fs::remove_dir_all(&tree).unwrap();
+            std::fs::remove_file(main.join(".git/worktrees/PM-6/gitdir")).unwrap();
+            record::write(home.path(), &opened).unwrap();
+            assert_eq!(resolve(home.path(), &json!({"cwd": tree, "key": key})).unwrap(), main, "na subida: {at_startup}");
+        }
+    }
+
+    /// O ponteiro `.git` sozinho não prova nada: um convidado o escreve na pasta dele apontando para o repositório do dono.
+    #[test]
+    fn a_folder_the_repo_does_not_list_gets_no_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("dono/app")).to_owned();
+        std::fs::create_dir_all(main.join(".git/worktrees/x")).unwrap();
+        let fake = home.path().join("convidado/x");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::write(fake.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/x").display())).unwrap();
+        let key = "e8".repeat(16);
+        spec(home.path(), &key, &fake, Value::Null);
+        record::write(home.path(), &record::read(home.path(), &key).unwrap().unwrap()).unwrap();
+        assert_eq!(record::fill_worktree_origins(home.path()), 0);
+        std::fs::remove_dir_all(&fake).unwrap();
+        assert_eq!(resolve(home.path(), &json!({"cwd": fake, "key": key})).unwrap_err().code, "launch_cwd_missing");
+    }
+
+    /// Outra pasta no lugar da worktree não herda a origem dela.
+    #[test]
+    fn a_new_folder_at_the_same_path_drops_the_old_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let cwd = home.path().join("tmp/app");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let key = "e9".repeat(16);
+        spec(home.path(), &key, &cwd, Value::Null);
+        let mut opened = record::read(home.path(), &key).unwrap().unwrap();
+        opened.cwd_origin = Some(main.to_str().unwrap().into());
+        std::fs::write(record::dir(home.path()).join(format!("{key}.json")), serde_json::to_vec(&opened).unwrap()).unwrap();
+        record::write(home.path(), &opened).unwrap();
+        assert_eq!(record::read(home.path(), &key).unwrap().unwrap().cwd_origin, None);
     }
 
     #[test]

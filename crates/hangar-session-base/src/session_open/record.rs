@@ -38,18 +38,19 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     }
     // O Arquivo reabre a mesma conversa com outra chave, inclusive depois de desligar a beta.
     remember_privacy(home, &spec.key, spec.conversation.as_deref())?;
+    let main = if spec.worktree.is_none() { hangar_workspace::worktrees::linked_main(&spec.cwd) } else { None };
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let recorded = read(home, &spec.key).unwrap_or_else(|error| {
         // Sem a releitura, o que só o disco guarda (descrição, continuar sozinho) sai com o spec recebido.
         tracing::warn!(code = "session_spec_reread_failed", key = %spec.key, %error, "registro da sessão ilegível ao regravar");
         None
     });
+    let mut spec = spec.clone();
     // O spec remontado (troca de agente, sidecar) não sabe da tarefa agendada que abriu a sessão.
-    let kept;
-    let spec = match recorded.as_ref().and_then(|r| r.scheduled_task.clone()) {
-        Some(task) if spec.scheduled_task.is_none() => { kept = SessionSpec { scheduled_task: Some(task), ..spec.clone() }; &kept }
-        _ => spec,
-    };
+    if spec.scheduled_task.is_none() { spec.scheduled_task = recorded.as_ref().and_then(|r| r.scheduled_task.clone()); }
+    // Com a worktree já apagada, vale a origem gravada enquanto ela existia; outra pasta no mesmo caminho não a herda.
+    spec.cwd_origin = main.or_else(|| recorded.as_ref().filter(|r| r.cwd == spec.cwd && !Path::new(&r.cwd).exists())
+        .and_then(|r| r.cwd_origin.clone()));
     match recorded {
         Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description
             || recorded.description_auto_done != spec.description_auto_done => {
@@ -59,9 +60,9 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
                 spec.description_suggestion.clone()
             };
             write_at(home, &path, &SessionSpec { auto_continue_off: recorded.auto_continue_off, description: recorded.description,
-                description_auto_done: recorded.description_auto_done, description_suggestion, ..spec.clone() })
+                description_auto_done: recorded.description_auto_done, description_suggestion, ..spec })
         }
-        _ => write_at(home, &path, spec),
+        _ => write_at(home, &path, &spec),
     }
 }
 
@@ -126,23 +127,29 @@ pub fn all(home: &Path) -> Vec<SessionSpec> {
     }).collect()
 }
 
-/// Sessão aberta antes de `worktree.origin`: com a worktree ainda no disco, a origem sai do git dela e fica
-/// gravada para quando ela for apagada. Devolve quantas ganharam a origem.
+/// Sessão aberta antes de `worktree.origin` ou de `cwd_origin`: com a worktree ainda no disco, a origem sai do
+/// git dela e fica gravada para quando ela for apagada. Devolve quantas ganharam a origem.
 pub fn fill_worktree_origins(home: &Path) -> usize {
+    let missing = |spec: &SessionSpec| spec.worktree.as_ref().map_or(spec.cwd_origin.is_none(), |w| w.origin.is_none());
     let mut filled = 0;
-    for spec in all(home) {
-        let Some(worktree) = spec.worktree.as_ref().filter(|w| w.origin.is_none()) else { continue };
-        let tree = worktree.path.clone().unwrap_or_else(|| spec.cwd.clone());
-        if !Path::new(&tree).is_dir() { continue; }
-        let main = hangar_workspace::worktrees::main_repo_of(&tree);
-        if main == tree { continue; }
+    for spec in all(home).into_iter().filter(missing) {
+        let tree = spec.worktree.as_ref().and_then(|w| w.path.as_ref()).unwrap_or(&spec.cwd);
+        if !Path::new(tree).is_dir() { continue; }
+        let main = if spec.worktree.is_some() {
+            Some(hangar_workspace::worktrees::main_repo_of(tree)).filter(|main| main != tree)
+        } else {
+            hangar_workspace::worktrees::linked_main(tree)
+        };
+        let Some(main) = main else { continue };
         // A trava só na gravação, relendo: a varredura não segura as outras escritas do registro.
         let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         let written = path(home, &spec.key).and_then(|path| {
-            let Some(mut spec) = read(home, &spec.key)? else { return Ok(false) };
-            let Some(worktree) = spec.worktree.as_mut().filter(|w| w.origin.is_none()) else { return Ok(false) };
-            worktree.origin = Some(main);
-            write_at(home, &path, &spec).map(|()| true)
+            let Some(mut current) = read(home, &spec.key)?.filter(|now| missing(now) && now.cwd == spec.cwd) else { return Ok(false) };
+            match current.worktree.as_mut() {
+                Some(worktree) => worktree.origin = Some(main),
+                None => current.cwd_origin = Some(main),
+            }
+            write_at(home, &path, &current).map(|()| true)
         });
         match written {
             Ok(true) => filled += 1,
@@ -340,7 +347,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         code_mode: meta["code_mode"] == true,
         read_only: meta["read_only"] == true, worktree: None, creator: None, created_at,
         conversation: text(meta, "session_id"),
-        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, cwd_origin: None,
         description: None, description_suggestion: None, description_auto_done: false,
         // O sidecar guarda o settings da conversa: a sessão sem hooks continua sem hooks reconstruída por ele.
         hooks_off: meta["claude_settings"]["disableAllHooks"] == true,
@@ -385,7 +392,7 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         permission_mode: text(&meta, "permission_mode").as_deref().and_then(PermissionMode::codex),
         subagent_model: None, customizations: None, jev: meta["jev"] == true, code_mode: false, read_only: meta["read_only"] == true,
         worktree: None, creator: None, created_at: created(&codex_path), conversation: text(&meta, "thread_id"),
-        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, cwd_origin: None,
         description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         // A bancada não continua sozinha, também remontada do sidecar sem registro.
         auto_continue_off: bench_env.is_some(),

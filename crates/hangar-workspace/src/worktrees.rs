@@ -155,6 +155,18 @@ pub fn main_repo_of(root: &str) -> String {
     root.to_owned()
 }
 
+/// O repositório principal de `tree`, só quando `tree` é a raiz de uma worktree e ele a lista: o ponteiro `.git`
+/// da pasta, sozinho, pode ter sido escrito por qualquer um. Submódulo e repositório bare ficam sem resposta.
+pub fn linked_main(tree: &str) -> Option<String> {
+    let main = main_repo_of(tree);
+    let real = std::fs::canonicalize(tree).ok();
+    let listed = main != tree && worktree_paths(&main).iter().any(|path| {
+        let path = Path::new(path);
+        same_path(path, &normpath(Path::new(tree))) || (real.is_some() && std::fs::canonicalize(path).ok() == real)
+    });
+    listed.then_some(main)
+}
+
 /// `(pasta de administração, worktree)` de `.git/worktrees/*`, na ordem do nome.
 fn admin_entries(main: &str) -> Vec<(PathBuf, String)> {
     let Ok(dir) = std::fs::read_dir(Path::new(main).join(".git").join("worktrees")) else {

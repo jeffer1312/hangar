@@ -6058,7 +6058,7 @@ mod tests {
             permission_mode: Some(crate::session_open::PermissionMode::BypassPermissions),
             subagent_model: None, customizations: None, jev: true, code_mode: false, read_only: false,
             worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
-            rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+            rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, cwd_origin: None,
             description: None, description_suggestion: None, description_auto_done: false,
             hooks_off: false, auto_continue_off: false, scheduled_task: None, bench_env: None, bench_isolation: None,
         };
