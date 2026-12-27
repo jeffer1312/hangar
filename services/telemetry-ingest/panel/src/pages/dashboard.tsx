@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { HttpError, api, isUnauthorized, useConnect, useLive, useSummary } from "@/lib/api";
+import { api, isUnauthorized, useConnect, useLive, useSummary } from "@/lib/api";
 import { connectView } from "@/lib/connect";
 import { derive } from "@/lib/derive";
 import { compact, fmt } from "@/lib/format";
@@ -185,7 +185,7 @@ export function Dashboard({ email }: { email: string }) {
 
   const tabs = TABS.filter(t => t.id !== "speed" || !d || d.speed.length > 0);
   // Só o dono do painel lê o Connect: para outra conta a página não existe.
-  const noConnect = connectQuery.error instanceof HttpError && connectQuery.error.code === "connect_forbidden";
+  const noConnect = connectQuery.off === "connect_forbidden";
   const pages = (t: TabId) => SECTIONS.filter(s => s.tab === t && (s.id !== "connect" || !noConnect));
   // Velocidade sem medida no período sai do menu; quem estava nela cai no Início.
   const page = tabs.some(t => pages(t.id).some(s => s.id === asked)) ? asked : "overview";

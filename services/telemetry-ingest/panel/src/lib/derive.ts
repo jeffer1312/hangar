@@ -203,7 +203,7 @@ export function derive(data: Summary) {
     tools: [...tools].sort((x, y) => y[1].value - x[1].value),
     models, minutes, surfaces, speed, usage, health,
     settingGroups: [...settingGroups].filter(([, cards]) => cards.length),
-    droppedRecords: droppedOf("records"), droppedSteps: droppedOf("trail"),
+    recordsCut: cut, droppedRecords: droppedOf("records"), droppedSteps: droppedOf("trail"),
     // A mesma conta no cartão da Visão geral, no título de Problemas e na aba: as falhas com detalhe; receptor antigo fica com os contadores.
     // Receptor antigo sem o total: com a lista cortada, a soma dela ficaria abaixo do real, então vale a conta dos contadores.
     failCount: !data.records.length ? failTotal : data.records_count_total ?? (cut ? failTotal : data.records.reduce((s, r) => s + r.count, 0)),

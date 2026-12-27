@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Bot, Check, ChevronRight, DoorOpen, MessageSquare, Mic, Plus, Server, Smartphone, TriangleAlert, X, type LucideIcon } from "lucide-react";
-import { Block, Empty, Group, Section, useQ, matches, type Mood } from "@/components/kit";
+import { Block, Empty, Group, QueryScope, Section, useQ, matches, type Mood } from "@/components/kit";
 import { Columns } from "@/components/charts";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AgentLogo } from "@/lib/agents";
@@ -278,7 +278,7 @@ export function Speed({ data, d, page }: { data: Summary; d: Derived; page: stri
   const outer = useQ();
   const q = matches(outer, sectionText(s)) ? "" : outer;
   const wanted = page ? PAGE_EVENTS[page] : null;
-  const families = speedFamilies(data.speed ?? [], system).filter(f => !wanted || wanted.includes(f.event)).filter(f => !q || matches(q, TEXT[f.event].title + " " + TEXT[f.event].explain + " " + f.event));
+  const families = speedFamilies(data.speed ?? [], system).filter(f => !wanted || wanted.includes(f.event)).filter(f => !q || matches(q, TEXT[f.event].title + " " + TEXT[f.event].explain + " " + f.event + " " + sectionText(section(pageOf(f.event)))));
   const others = page && page !== "speed-other" ? [] : d.speed.filter(c => !SPEED_EVENTS.includes(c.event));
   if (q && !families.length && !others.length) return null;
   const split = families.filter(f => f.split), whole = families.filter(f => !f.split);
@@ -313,7 +313,7 @@ export function Speed({ data, d, page }: { data: Summary; d: Derived; page: stri
       )}
       {page === "speed-other" && !others.length ? <Empty>Nenhum outro tempo medido no período.</Empty> : null}
       {others.length ? (
-        <Group title={page ? "Cada duração" : "Outros tempos"}>
+        <QueryScope value={matches(q, sectionText(section("speed-other"))) ? "" : q}><Group title={page ? "Cada duração" : "Outros tempos"}>
           {others.map(c => {
             const median = quantileBucket(new Map(c.bars.map(b => [b.key, b.value])), 0.5);
             return (
@@ -329,7 +329,7 @@ export function Speed({ data, d, page }: { data: Summary; d: Derived; page: stri
               </Block>
             );
           })}
-        </Group>
+        </Group></QueryScope>
       ) : null}
       <p className="sr-only">{fmt.format(families.reduce((n, f) => n + f.cards.reduce((m, c) => m + c.total, 0), 0))} medidas no bloco.</p>
     </Section>

@@ -54,12 +54,12 @@ export function Env({ data }: { data: Summary }) {
 
 export function Health({ data, d }: { data: Summary; d: Derived }) {
   // A parada chega como falha com detalhe; o contador antigo dela não sai mais das máquinas.
-  const s = section("health"), stops = data.records.filter(r => r.event === "health.server_exit").reduce((n, r) => n + r.count, 0);
-  const whole = data.records.length > 0 && (data.records_total ?? data.records.length) <= data.records.length;
+  const unexpected = (r: Summary["records"][number]) => r.event === "health.server_exit" || (r.event === "health.server_stop" && r.fields?.causa === "unknown");
+  const s = section("health"), stops = data.records.filter(unexpected).reduce((n, r) => n + r.count, 0), whole = data.records.length > 0 && !d.recordsCut;
   return (
     <Section id={s.id}
       mood={stops ? "warn" : whole ? "ok" : undefined}
-      lead={stops ? <><b>Nem sempre.</b> Ele parou de repente <b>{quantity(stops, "vez", "vezes")}</b> no período; o motivo de cada parada está em Falhas.</> : whole ? <><b>Sim.</b> Nenhuma parada inesperada no período.</> : undefined}>
+      lead={stops ? <><b>Nem sempre.</b> Ele parou de repente {d.recordsCut ? "pelo menos " : ""}<b>{quantity(stops, "vez", "vezes")}</b> no período; o motivo de cada parada está em Falhas.</> : whole ? <><b>Sim.</b> Nenhuma parada inesperada no período.</> : undefined}>
       {d.health.length ? <ShareTable title="O que o servidor registrou" cards={d.health} unit={["vez", "vezes"]} /> : <Block title={s.name}><Empty>Nenhum registro do servidor no período.</Empty></Block>}
     </Section>
   );

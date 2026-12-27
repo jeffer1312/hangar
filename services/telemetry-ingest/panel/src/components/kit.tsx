@@ -16,6 +16,8 @@ const VersionContext = createContext(0);
 export const DataVersion = VersionContext.Provider;
 export const useQ = () => useContext(QueryContext);
 export const QueryScope = QueryContext.Provider;
+// Há busca, mesmo na seção que casou pelo nome e por isso mostra tudo: os blocos dela também contam como achado.
+const SearchingContext = createContext(false);
 export const matches = (q: string, text: string) => !q || text.toLowerCase().includes(q);
 
 // A explicação fica a um toque, para o dado aparecer primeiro.
@@ -42,7 +44,7 @@ export function Section({ id, lead, mood, aside, children }: { id: string; lead?
   const [Face, said, tint] = MOOD[mood ?? "ok"];
   const q = useQ();
   return (
-    <QueryScope value={matches(q, sectionText(s)) ? "" : q}>
+    <SearchingContext.Provider value={!!q}><QueryScope value={matches(q, sectionText(s)) ? "" : q}>
       <section id={"s-" + id} data-section={id} aria-labelledby={"h-" + id} className="scroll-mt-20 space-y-4" style={{ "--hue": s.hue } as React.CSSProperties}>
         <header className="flex items-start gap-3.5 pt-1 pb-1">
           {mood ? <span role="img" aria-label={said} className={cn("mt-0.5 grid size-10 shrink-0 place-items-center rounded-full", tint)}><Face className="size-5" strokeWidth={2.25} /></span> : null}
@@ -54,7 +56,7 @@ export function Section({ id, lead, mood, aside, children }: { id: string; lead?
         </header>
         <Guard version={useContext(VersionContext)}>{children}</Guard>
       </section>
-    </QueryScope>
+    </QueryScope></SearchingContext.Provider>
   );
 }
 
@@ -63,13 +65,13 @@ type BlockProps<T> = {
   items?: T[]; text?: (item: T) => string; children: ReactNode | ((shown: T[]) => ReactNode);
 };
 export function Block<T>({ title, explain, action, className, id, flush, items, text, children }: BlockProps<T>) {
-  const outer = useQ();
+  const outer = useQ(), searching = useContext(SearchingContext);
   const q = matches(outer, title) ? "" : outer;
   const shown = items && text && q ? items.filter(i => matches(q, text(i))) : items ?? [];
   if (q && (!items || !shown.length)) return null;
   return (
     <QueryScope value={q}>
-      <div id={id} data-block data-hits={outer ? Math.max(1, q ? shown.length : 1) : undefined}
+      <div id={id} data-block data-hits={searching ? Math.max(1, q ? shown.length : 1) : undefined}
         className={cn("flex min-w-0 flex-col gap-3 rounded-xl border bg-card", flush ? "gap-0 overflow-hidden" : "p-4 sm:p-5", className)}>
         <div className={cn("flex items-start gap-3", flush && "px-4 pt-4 pb-3 sm:px-5 sm:pt-5")}>
           <div className="min-w-0 flex-1">

@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { ArrowRight, CalendarX, CircleCheck, Info } from "lucide-react";
 import { BarList, Block, Empty, Num, Section } from "@/components/kit";
 import { Figures } from "@/components/figures";
-import { HttpError, useConnect, useWider } from "@/lib/api";
+import { useConnect, useWider } from "@/lib/api";
 import { DailyArea } from "@/components/charts";
 import { byFailRate, failRate, periodChange } from "@/lib/compare";
 import { connectView, nameLabel, outcome } from "@/lib/connect";
@@ -35,7 +35,6 @@ function tasksOf(data: Summary, d: Derived, speed: SpeedCard[], connect: Connect
       note: who ? "Quem mais aparece: " + nameLabel(who.name) + ", " + lowerFirst(outcome(who.outcome)[0]) + ", " + quantity(who.count, "vez", "vezes") + " em 7 dias." : "", act: "Ver quem foi" } : null,
     active.length ? { id: "problems", now: true, title: <><b>{quantity(active.length, "erro", "erros")}</b> {active.length === 1 ? "continua acontecendo" : "continuam acontecendo"}</>,
       note: "O que atinge mais gente: “" + headline(active[0]) + "”, em " + quantity(active[0].machines, "máquina", "máquinas") + ".", act: "Ver os erros" }
-      // Receptor antigo só conta: não dá para dizer o que ainda acontece.
       : !data.records.length && d.failCount ? { id: "problems", now: false, title: <><b>{quantity(d.failCount, "falha", "falhas")}</b> no período</>, note: "Sem o detalhe de quando foi a última.", act: "Ver as falhas" } : null,
     tool && use ? { id: "top", now: false, title: <>{TOOLS[tool]?.[0] ?? tool} falha em <b>{pct0.format(use.failed / use.value)}</b> das vezes</>,
       note: fmt.format(use.failed) + " de " + quantity(use.value, "uso", "usos") + "." + (tools.length > 1 ? " Mais " + quantity(tools.length - 1, "ferramenta falha", "ferramentas falham") + " bastante." : ""), act: "Ver ferramentas" } : null,
@@ -117,13 +116,15 @@ function Acceptance({ data }: { data: Summary }) {
 export function Overview({ data, d }: { data: Summary; d: Derived }) {
   const s = section("overview"), a = data.active;
   const speed = useMemo(() => speedFamilies(data.speed ?? [], "all").flatMap(f => f.cards), [data]);
-  const connect = useConnect(), code = connect.error instanceof HttpError ? connect.error.code : undefined;
-  // Connect desligado ou de outra conta não faz falta; os outros erros deixam a resposta incompleta.
-  const connectLost = !connect.data && connect.isError && code !== "connect_off" && code !== "connect_forbidden";
+  const connect = useConnect();
+  // Receptor antigo só conta as falhas, sem dizer quais ainda acontecem.
+  const blind = !data.records.length && d.failCount > 0;
   const tasks = tasksOf(data, d, speed, connect.data), wider = useWider(data.days), accept = acceptance(data);
   const change = useMemo(() => {
     const w = wider?.period.batches ? derive(wider) : null, first = wider?.daily[0]?.day;
-    return { messages: w && periodChange(w.sourceDays.map(r => ({ day: r.day, value: r.total })), data.days, first), fails: w && periodChange(w.failCountDaily, data.days, first) };
+    // Lista cortada: a série de falhas só tem os contadores, que não somam o mesmo que o cartão.
+    return { messages: w && periodChange(w.sourceDays.map(r => ({ day: r.day, value: r.total })), data.days, first),
+      fails: w && !w.recordsCut ? periodChange(w.failCountDaily, data.days, first) : null };
   }, [wider, data.days]);
   if (!data.period.batches) {
     return (
@@ -162,7 +163,8 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
   ].filter(Boolean);
   const now = tasks.filter(t => t.now), later = tasks.filter(t => !t.now);
   const lead = now.length ? <><b>Funcionando, com {quantity(now.length, "coisa", "coisas")} para olhar agora.</b>{later.length ? (later.length === 1 ? " Outra pode" : " Outras " + fmt.format(later.length) + " podem") + " esperar." : ""}</>
-    : connectLost ? <><b>Nada urgente no que deu para ler.</b> O Connect não respondeu, então as tentativas de entrada ficaram de fora.</>
+    : connect.lost ? <><b>Nada urgente no que deu para ler.</b> O Connect não respondeu, então as tentativas de entrada podem estar faltando.</>
+    : blind ? <><b>Houve falhas no período.</b> Os dados não dizem se ainda acontecem.</>
     : connect.isPending ? undefined
     : later.length ? <><b>Está tudo bem.</b> {quantity(later.length, "coisa pode", "coisas podem")} ser vista{later.length === 1 ? "" : "s"} quando der.</> : <><b>Está tudo bem.</b> Nada precisa de você agora.</>;
   const quick = speed.filter(c => c.verdict === "ok").sort((a, b) => b.total - a.total)[0];
@@ -174,7 +176,7 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
     accept.send ? <><b>{pct0.format(accept.share)} das máquinas</b> aceitam mandar dados.</> : null,
   ].filter(x => x !== null);
   return (
-    <Section id={s.id} lead={lead} mood={now.length || connectLost ? "warn" : lead ? "ok" : undefined}>
+    <Section id={s.id} lead={lead} mood={now.length || connect.lost || blind ? "warn" : lead ? "ok" : undefined}>
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <div className="grid gap-4">
           {now.length ? <Tasks title="Para olhar agora" explain="O que está falhando neste momento. Toque para abrir a página." tasks={now} /> : null}

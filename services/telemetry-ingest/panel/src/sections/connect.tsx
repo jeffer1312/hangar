@@ -182,14 +182,14 @@ export function Connect() {
   const q = useQ();
   const o = query.data;
   const v = o ? connectView(o, Date.now()) : null;
-  const code = query.error instanceof HttpError ? query.error.code ?? "" : "";
+  const code = query.off ?? (query.error instanceof HttpError ? query.error.code ?? "" : "");
   const worst = v?.groups[0];
   return (
     <Section id={s.id}
       mood={!v ? undefined : v.fails24h ? "bad" : worst ? "warn" : "ok"}
       lead={worst ? <><b>Nem todo mundo.</b> Quem mais teve problema foi <b>{nameLabel(worst.name)}</b>: {lowerFirst(outcome(worst.outcome)[0])}, {quantity(worst.count, "vez", "vezes")} em 7 dias, a última {since(worst.last)}.</> : v ? <><b>Sim.</b> Nenhuma falha de entrada nos últimos 7 dias.</> : undefined}>
       {!o || !v ? (
-        query.isError ? <ErrorBox message={ERRORS[code] ?? "Não foi possível ler o Connect."} detail={(query.error as Error).message} onRetry={() => query.refetch()} /> : (
+        query.off || query.lost ? <ErrorBox message={ERRORS[code] ?? "Não foi possível ler o Connect."} detail={query.error?.message} onRetry={() => query.refetch()} /> : (
           <div className="space-y-4" aria-label="Carregando o Connect">
             <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">{Array.from({ length: 4 }, (_, i) => <div key={i} className="h-[112px] animate-pulse rounded-xl border bg-card" />)}</div>
             <BlockSkeleton rows={5} />
