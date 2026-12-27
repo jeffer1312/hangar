@@ -778,7 +778,7 @@ export function decisionSummary(cards: readonly DecisionCard[], choices: Decisio
   });
 }
 
-/** Um pedido a uma máquina; `path` é o fim da rota em `/api/main-machine/differences/`. */
+/** Um pedido a uma máquina; `path` é o fim da rota das diferenças. */
 export type DecisionTask = SendTask | LeaveTask;
 interface SendTask { server: string; path: 'copy' | 'sync'; entries: { entry: string; keep: DifferenceKeep }[] }
 interface LeaveTask { server: string; path: 'ignore'; entries: string[] }
