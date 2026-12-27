@@ -457,11 +457,12 @@ impl Decider {
         cx.notify();
     }
 
-    fn begin_undo(&mut self, batch: String, cx: &mut Context<Self>) {
+    /// `seen`: o lote na última leitura. A tela fechada não o guarda, e a falha de antes não pode encerrar o pedido novo.
+    fn begin_undo(&mut self, batch: String, seen: Option<Batch>, cx: &mut Context<Self>) {
         let now = self.clock(cx).now;
         let at = self.now();
-        let mut undo = Undo { batch, busy: true, at, stale: self.batch.as_ref().map(|seen| seen.again.clone()).unwrap_or_default() };
-        self.batch = self.batch.take().map(|seen| undo.awaited(seen, at));
+        let mut undo = Undo { batch, busy: true, at, stale: seen.as_ref().map(|seen| seen.again.clone()).unwrap_or_default() };
+        self.batch = seen.map(|seen| undo.awaited(seen, at));
         (self.undo, self.undo_error) = (Some(undo), None);
         self.go_to(Step::Undoing, now);
         cx.notify();
@@ -1115,7 +1116,8 @@ impl Decider {
             _ => { self.tell(&preview::decided(23, 0, Some("applied")), now, cx); }
         }
         if state == "finished" { return; }
-        self.begin_undo(preview::BATCH.to_owned(), cx);
+        let seen = self.batch.clone();
+        self.begin_undo(preview::BATCH.to_owned(), seen, cx);
         if let Some(undo) = &mut self.undo { undo.busy = false; }
         let batch = match state { "undone" => "undone", "unreturned" => "partial", _ => "undoing" };
         self.tell(&preview::decided(23, 0, Some(batch)), now, cx);
@@ -1301,8 +1303,9 @@ impl Hangar {
         let m = &mut self.main_machine;
         let Some(view) = m.decider.clone().filter(|view| !m.panel.busy() && !m.sample && !view.read(cx).working()) else { return };
         m.wait_for_reply();
-        view.update(cx, |decider, cx| decider.begin_undo(batch.clone(), cx));
         let (servers, reads) = (self.servers.clone(), self.main_machine.reads.clone());
+        let seen = rules::batch(&servers, &reads, Some(&batch));
+        view.update(cx, |decider, cx| decider.begin_undo(batch.clone(), seen, cx));
         let job = self.runtime.spawn(async move { rules::undo_batch(&servers, &reads, &batch).await });
         cx.spawn(async move |this, cx| {
             let reply = job.await.unwrap_or_else(|_| Err(tr_shared("main_machine_tap_failed", &[])));
@@ -1744,7 +1747,8 @@ mod tests {
         let unfinished = preview::decided(23, 0, Some("unfinished"));
         told(&view, &unfinished, START, cx);
         let again = |cx: &mut VisualTestContext| view.update(cx, |decider, cx| {
-            decider.begin_undo(BATCH.to_owned(), cx);
+            let seen = decider.batch.clone();
+            decider.begin_undo(BATCH.to_owned(), seen, cx);
             let undo = decider.undo.as_mut().unwrap();
             undo.busy = false;
             undo.at
@@ -1760,6 +1764,24 @@ mod tests {
         let at = again(cx);
         told(&view, &unfinished, at + APPLY_FOR, cx);
         assert_eq!((step(&view, cx), title(&view, cx)), (Step::Undone, text("main_machine_decide_undo_partial")), "o prazo passou");
+    }
+
+    #[::gpui::test]
+    fn undoing_again_from_the_machines_page_waits_too(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let view = open("", cx);
+        let unfinished = preview::decided(23, 0, Some("unfinished"));
+        assert_eq!((step(&view, cx), view.read_with(cx, |decider, _| decider.batch.clone())), (Step::Choose, None));
+        let at = view.update(cx, |decider, cx| {
+            decider.begin_undo(BATCH.to_owned(), rules::batch(&preview::servers(), &unfinished, Some(BATCH)), cx);
+            let undo = decider.undo.as_mut().unwrap();
+            undo.busy = false;
+            undo.at
+        });
+        told(&view, &unfinished, at, cx);
+        assert_eq!(step(&view, cx), Step::Undoing, "a falha de antes não encerra o pedido novo");
+        told(&view, &preview::decided(23, 0, Some("undone")), at, cx);
+        assert_eq!((step(&view, cx), title(&view, cx)), (Step::Undone, text("main_machine_decide_undone")));
     }
 
     #[::gpui::test]

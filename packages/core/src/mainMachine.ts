@@ -1010,13 +1010,15 @@ export function mainMachineBatch(servers: readonly Server[], reads: MainMachineR
   const { at } = batch;
   if (batch.state === 'applied') return { id: batch.id, at, state: 'applied', later: [], waiting: [], undoable: true, retry: [], failures: [] };
   const found = machines.flatMap(({ server, view }) => (view?.batches ?? []).filter((one) => one.id === batch.id).map((one) => ({ server, one })));
-  const failures = found.filter(({ server }) => !again.includes(server.id)).flatMap(({ server, one }) => one.failures.map(({ entry, name, code, detail }) => ({
+  const retry = found.filter(({ one }) => one.failures.some(({ code }) => !FINAL_UNDO.includes(code))).map(({ server }) => server.id);
+  // Quem já não mostra a falha respondeu, mesmo que a leitura em que mudou tenha se perdido.
+  const stalled = retry.filter((server) => again.includes(server));
+  const failures = found.filter(({ server }) => !stalled.includes(server.id)).flatMap(({ server, one }) => one.failures.map(({ entry, name, code, detail }) => ({
     ...failureOf(server, code === 'config_sync_item_changed' ? m.main_machine_decide_undo_changed() : mainMachineTapText(code)), ...(detail ? { detail: detailText(code, detail) } : {}), entry, label: mainMachineEntryName(entry, name),
   })));
-  const waiting = found.filter(({ server, one }) => again.includes(server.id) || one.state === 'applied' || one.state === 'undoing').map(({ server }) => server.label);
+  const waiting = found.filter(({ server, one }) => stalled.includes(server.id) || one.state === 'applied' || one.state === 'undoing').map(({ server }) => server.label);
   const state = waiting.length ? 'undoing'
     : failures.length || found.some(({ one }) => one.state === 'partial') ? 'partial' : 'undone';
-  const retry = found.filter(({ one }) => one.failures.some(({ code }) => !FINAL_UNDO.includes(code))).map(({ server }) => server.id);
   return {
     id: batch.id, at, state, failures, waiting, retry, undoable: retry.length > 0,
     later: machines.filter(({ read }) => read?.state === 'offline').map(({ server }) => server.label),

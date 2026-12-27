@@ -202,6 +202,8 @@ describe('undo', () => {
     const [servers, reads] = decided({ mesa: [] }, 'casa', { casa: batch('undone'), mesa: batch('partial', { failures }) });
     expect(mainMachineBatch(servers, reads)).toMatchObject({ state: 'partial', retry: ['mesa'] });
     expect(mainMachineBatch(servers, reads, 'novo', ['mesa'])).toMatchObject({ state: 'undoing', waiting: ['mesa'], failures: [] });
+    const [others, after] = decided({ mesa: [] }, 'casa', { casa: batch('undone'), mesa: batch('undone') });
+    expect(mainMachineBatch(others, after, 'novo', ['mesa'])).toMatchObject({ state: 'undone', waiting: [] });
   });
 
   it('is not offered while a machine that is on cannot undo', () => {
