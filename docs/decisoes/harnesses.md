@@ -165,7 +165,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
   depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
   O id da conversa nova é sempre o que o OpenCode escolhe (`create_conversation`, na abertura e na troca de agente), nunca um
-  gerado aqui: com id de outro formato, o servidor dele recusa o modelo grátis como limite esgotado. Ver
+  gerado aqui: com id de outro formato, o servidor dele recusa o modelo grátis como limite esgotado. A exceção é a conversa que
+  sumiu antes da primeira mensagem: ela é recriada com o id já gravado no arquivo da sessão. Ver
   [O id da conversa é do OpenCode](#o-id-da-conversa-é-do-opencode-27122026).
   O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos, conectar provedor),
   fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado

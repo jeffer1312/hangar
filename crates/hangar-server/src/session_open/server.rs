@@ -185,6 +185,11 @@ impl ServerHost {
         Self { st, env, terminal, mux }
     }
 
+    fn opencode_hub(&self) -> Result<Arc<hangar_opencode::events::Hub>, OpenError> {
+        self.st.state.runtime.get().map(|runtime| runtime.opencode_hub())
+            .ok_or_else(|| OpenError::new(503, "opencode_service_failed", "o servidor ainda está subindo; tente de novo em instantes"))
+    }
+
     fn lives(&self) -> crate::share::life::Lives {
         crate::share::life::Lives::new(Arc::new(crate::share::life::MuxProbe::new(self.terminal.program.clone(), self.env.home.clone())), Arc::default())
     }
@@ -428,19 +433,13 @@ impl OpenHost for ServerHost {
 
     fn opencode_check(&self) -> BoxFuture<'_, Result<(), OpenError>> {
         Box::pin(async move {
-            let Some(runtime) = self.st.state.runtime.get() else {
-                return Err(OpenError::new(503, "opencode_service_failed", "o servidor ainda está subindo; tente de novo em instantes"));
-            };
-            runtime.opencode_hub().check().await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))
+            self.opencode_hub()?.check().await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))
         })
     }
 
     fn opencode_conversation<'a>(&'a self, spec: &'a super::SessionSpec) -> BoxFuture<'a, Result<String, OpenError>> {
         Box::pin(async move {
-            let Some(runtime) = self.st.state.runtime.get() else {
-                return Err(OpenError::new(503, "opencode_service_failed", "o servidor ainda está subindo; tente de novo em instantes"));
-            };
-            let client = runtime.opencode_hub().client(true).await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))?
+            let client = self.opencode_hub()?.client(true).await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))?
                 .ok_or_else(|| OpenError::new(409, "opencode_service_failed", "o serviço do OpenCode não respondeu"))?;
             crate::runtime::opencode_launch::create_conversation(&client, &super::opencode::sidecar(spec)).await
                 .map_err(|error| OpenError::new(409, "opencode_conversation_failed", error.message))

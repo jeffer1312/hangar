@@ -1181,6 +1181,7 @@ async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prom
             id.to_owned()
         }
         None => {
+            diary.step("criar_conversa");
             let created = host.opencode_conversation(spec).await?;
             // O serviço pode ter demorado a subir, e um terminal com este nome nascido no meio não é desta sessão.
             name_still_free(host, spec, diary).await?;
