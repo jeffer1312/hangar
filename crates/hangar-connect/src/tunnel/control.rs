@@ -139,7 +139,12 @@ async fn session(
     };
     // Só o Pong sem erro prova a sessão: com o plugin recusando o batimento o login ainda passa, e
     // zerar a espera aí refaria o login a cada segundo.
-    match control.serve(reader, sites, stop, work).await {
+    let ended = tokio::select! {
+        ended = control.serve(reader, sites, stop, work) => ended,
+        // Fora do `serve`: um envio preso não pode segurar este prazo.
+        () = mux.silent_for(SILENCE_DEADLINE) => Ended::down("nada chegou do servidor do túnel em 30 s"),
+    };
+    match ended {
         Ended::Down { cause, .. } => Ended::Down { cause, healthy: control.ponged },
         other => other,
     }
@@ -250,9 +255,6 @@ impl Control<'_> {
                 _ = ping.tick() => self.send(&Msg::Ping(Ping::default())).await,
                 () = sleep_until(last_pong + PONG_DEADLINE) => {
                     Err("o servidor do túnel parou de responder ao batimento".to_owned())
-                }
-                () = self.mux.silent_for(SILENCE_DEADLINE) => {
-                    Err("nada chegou do servidor do túnel em 30 s".to_owned())
                 }
                 () = wait_until(due) => self.resend_due().await,
                 changed = sites.changed() => match changed {
