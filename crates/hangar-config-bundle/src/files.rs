@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 pub use hangar_core::fs::chmod;
@@ -30,11 +30,14 @@ pub fn write_file(path: &Path, blob: &Blob) -> Result<(), Error> {
     Ok(())
 }
 pub fn backup_target(path: &Path, roots: &Roots, backups: &Path) -> Result<PathBuf, Error> {
-    let absolute = std::path::absolute(path)?;
+    #[cfg(test)]
+    publication_race(path);
+    let absolute = hangar_core::fs::without_verbatim(std::path::absolute(path)?);
+    // Sem prefixo de disco nem raiz: com eles, o `join` sairia da pasta de backup.
     let rel = absolute
         .strip_prefix(&roots.home)
         .map(Path::to_path_buf)
-        .unwrap_or_else(|_| absolute.components().skip(1).collect());
+        .unwrap_or_else(|_| absolute.components().filter(|part| matches!(part, Component::Normal(_))).collect());
     let target = backups.join("files").join(rel);
     std::fs::create_dir_all(target.parent().unwrap())?;
     chmod(backups, 0o700)?;
@@ -110,14 +113,18 @@ fn current(path: &Path) -> Result<Option<BTreeMap<String, (Vec<u8>, u32)>>, Erro
     }
     Ok(Some(found))
 }
+/// `own_file`: a origem tem um arquivo próprio, e o link daqui sai mesmo levando ao mesmo conteúdo.
 pub fn write_entry(
     dest: &Path,
     kind: &str,
     files: &BTreeMap<String, Blob>,
+    own_file: bool,
     roots: &Roots,
     backups: &Path,
 ) -> Result<(bool, Option<PathBuf>), Error> {
-    if let Some(current) = current(dest)? {
+    if !(own_file && dest.is_symlink())
+        && let Some(current) = current(dest)?
+    {
         if current.len() == files.len()
             && files.iter().all(|(rel, b)| {
                 current.get(rel).is_some_and(|(bytes, permissions)| {
@@ -199,6 +206,11 @@ pub fn write_entry(
         return Err(error);
     }
     Ok((true, link))
+}
+
+/// Tira a entrada do lugar e a guarda no backup.
+pub fn remove_entry(dest: &Path, roots: &Roots, backups: &Path) -> Result<(), Error> {
+    move_path(dest, &backup_target(dest, roots, backups)?)
 }
 
 fn optional_read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
@@ -314,6 +326,17 @@ fn replace_checked(
     link: Option<&Path>,
 ) -> Result<(), Error> {
     #[cfg(test)]
+    publication_race(target);
+    hangar_core::fs_replace::replace(source, target, expected, link).map_err(|error| {
+        match error {
+            hangar_core::fs_replace::Error::Io(error) => error.into(),
+            error => Error::new("config_sync_changed", error.to_string(), json!({})),
+        }
+    })
+}
+/// O que uma prova faz entre a conferência do arquivo e a troca dele.
+#[cfg(test)]
+fn publication_race(target: &Path) {
     PUBLICATION_RACE.with(|race| {
         let callback = {
             let mut race = race.borrow_mut();
@@ -327,12 +350,6 @@ fn replace_checked(
             callback();
         }
     });
-    hangar_core::fs_replace::replace(source, target, expected, link).map_err(|error| {
-        match error {
-            hangar_core::fs_replace::Error::Io(error) => error.into(),
-            error => Error::new("config_sync_changed", error.to_string(), json!({})),
-        }
-    })
 }
 #[cfg(test)]
 thread_local! {
@@ -358,4 +375,20 @@ pub(super) fn with_publication_race<R>(
     });
     let _reset = Reset;
     action()
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn the_backup_of_a_verbatim_path_or_of_another_drive_stays_in_the_backup_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let text = home.path().display().to_string();
+        let roots = Roots { home: text.clone(), claude: text.clone(), codex: text.clone(), hangar: text.clone() };
+        let backups = home.path().join("backups");
+        let target = |path: &str| backup_target(Path::new(path), &roots, &backups).unwrap();
+        assert_eq!(target(&format!(r"\\?\{text}\notas\a.md")), backups.join(r"files\notas\a.md"));
+        assert_eq!(target(r"Z:\notas\a.md"), backups.join(r"files\notas\a.md"));
+    }
 }

@@ -290,6 +290,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "linha-ao-vivo" => Some(live_line::render),
         "modelo-com-arroba" => Some(model_mention::render),
         "modelos-transcricao" => Some(transcription_models::render),
+        "maquina-principal" => Some(crate::app::main_machine::news::render),
         _ => None,
     }
 }

@@ -200,6 +200,8 @@ pub struct AppState {
     pub placement_reservations: Arc<crate::placement::context::Reservations>,
     /// Cache em memória + disco da frota de máquinas do dono.
     pub fleet: Arc<crate::fleet::Fleet>,
+    /// A máquina principal: o papel desta e o andamento da rodada com ela.
+    pub main_machine: Arc<crate::main_machine::MainMachine>,
     /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
     /// O Assistente: o banco e o token de cada rodada em curso (`/mcp/assistant/`).
@@ -399,6 +401,7 @@ impl AppState {
             connect_devices,
             connect_supervisor,
             fleet: Arc::default(),
+            main_machine: Arc::default(),
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
@@ -591,6 +594,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.memory_state()));
     let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.memory_state()));
     let _hide_children = crate::AbortOnDrop(crate::hide_children::spawn(state.clone()));
+    let _main_machine = crate::AbortOnDrop(crate::main_machine::cycle::spawn(state.clone()));
     let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.memory_state()));
     let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.memory_state()));
     let _memory_habits = crate::AbortOnDrop(crate::memory::habits::spawn(state.memory_state()));
@@ -1334,6 +1338,14 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/hide-children", axum::routing::get(crate::hide_children::handle).put(crate::hide_children::handle))
+        .route("/api/main-machine", axum::routing::get(crate::main_machine::routes::handle).put(crate::main_machine::routes::handle))
+        .route("/api/main-machine/conflicts/seen", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/entries", get(crate::main_machine::routes::handle))
+        .route("/api/main-machine/deposit", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/wake", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy", get(crate::main_machine::routes::handle).post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/sync", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/ignore", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
         // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/themes", axum::routing::get(crate::themes_routes::collection).post(crate::themes_routes::collection))
@@ -1470,6 +1482,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .fallback(without_route)
         .with_state(state.clone())
         .merge(owner_share_router(&state, pair))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::main_machine::routes::notice_writes))
         .layer(axum::middleware::from_fn(request_auth))
         .layer(axum::middleware::from_fn_with_state(state.clone(),crate::engines::cors_layer))
 }

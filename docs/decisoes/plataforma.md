@@ -554,6 +554,32 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Caminho vira marcador `⟦HOME⟧`/`⟦CLAUDE⟧`/`⟦CODEX⟧`/`⟦HANGAR⟧` (nunca `{HOME}`); quem envia vence;
   hooks e skills do Hangar, MCP `hangar`, credenciais e o login do `.claude.json` são sempre do
   destino. Regras e motivo em [plataforma.md](#configuração-compartilhada-leva-o-conteúdo-o-destino-resolve-caminho-e-programa).
+- **Máquina principal: quem a segue decide, comparando com o último acerto, e nunca pelo relógio.**
+  A decisão pura é do `crates/hangar-main-machine` (`follow` e `plan`); `main_machine/` do servidor lê, transporta e
+  mostra. A escolha (principal, separadas e carimbo) é uma só, repassada por todas a todas, e vence a mais nova. Cada
+  máquina fala só com a principal, a cada 60 s ou quando ela avisa; a separada não recebe nem manda, e esquece o acerto. A
+  base é, por entrada, o par de hashes (o daqui e o da principal) do último acerto, e só anda com o que foi relido depois
+  de gravar. Mudou só de um lado: vale esse. Mudou dos dois, ou já diferia na primeira vez: vale a principal, o daqui vai
+  para `~/.hangar/config-sync/backups/` e o conflito fica no estado até o "Entendi". Toda gravação, aqui e na principal,
+  leva o hash esperado, conferido na trava do arquivo. Arquivo ilegível é `Unread`, nunca ausente, e não muda nada.
+  [Motivo](#máquina-principal-26122026).
+- **Nada some das outras máquinas sem o toque da pessoa.** O que vai sozinho e sumiu de um lado vira diferença
+  ("Trazer de volta" ou "Manter", e "Apagar em todas"); o que só vai com o toque e existe num lado só também oferece
+  "Apagar em todas". Apagar vem sempre por último, mais leve que os outros botões, pede confirmação e não entra em "Marcar
+  todas". Só a liberação sem hash apaga, com cópia no backup antes. Ausente nunca
+  é "voltou ao padrão": a preferência redefinida viaja porque `POST /api/config` a registra em `resets`. Principal cuja
+  trilha não tem a última marca vista (backup antigo) não traz nada sozinha: o que difere espera a escolha. Principal
+  reinstalada (`store_id` novo) recomeça como primeira vez, sem perder a edição que ainda ia ser mandada.
+  [Motivo](#máquina-principal-26122026).
+- **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
+  As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
+  numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
+  máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar assim" vale
+  até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
+  comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
+  modelo juntos) e vai no mesmo pacote da chave cadastrada. Valor de segredo só por `send_secret`/`send_heavy`: estado, log e
+  erro levam o nome da entrada e o código. As rotas `/api/main-machine*` são só do dono.
+  [Motivo](#máquina-principal-26122026).
 - **Compartilhar sessão: só a porta do convidado (8766, por Funnel 8443 ou pelo site
   `<máquina>--guest.<conta>.hangar.dev.br` do Connect) vai à internet, ela é do Rust e recusa o
   token do dono.** Convites, chaves, porteiro e Funnel moram em `crates/hangar-server/src/share/`;
@@ -1774,6 +1800,63 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Máquina principal (26/12/2026)
+
+Pedido do dono: quem usa mais de uma máquina escolhe uma principal, e ajustes, chaves de API e regras mudados em qualquer
+uma valem em todas. A cópia manual existia desde 25/09/2026, mas dependia de lembrar de fazê-la, e "quem envia vence" apagava
+a mudança feita no destino. Decisões dele: editar em qualquer máquina vale em todas; skill, plugin, hook e MCP só vão quando
+ele manda; a escolha aparece ao abrir o app; na mesma tela, a máquina desmarcada fica separada; a diferença avisa até ser
+sincronizada ou marcada com "Deixar assim".
+
+- **Uma estrela, e quem decide é a ponta.** Cada máquina só precisa alcançar a principal. A conta fica de um lado só: duas
+  máquinas nunca decidem a mesma entrada ao mesmo tempo. Principal desligada é espera, não falha.
+- **Hash no lugar de relógio.** Data de arquivo muda com cópia, `git checkout` e relógio errado. O carimbo só existe na escolha
+  da principal, e nasce acima de todo carimbo já visto, para um relógio atrasado não perder a escolha recém-feita.
+- **A base são dois hashes.** O destino pode gravar diferente do que recebeu (versão sem um campo novo, Windows sem a
+  permissão de execução, caminho de programa trocado). Com um hash só, isso pareceria edição e as duas ficariam se mandando
+  a mesma coisa.
+- **Sumir não apaga.** Abrir uma sessão já recria o `runtime-config.json` com um campo só; lido como "voltou ao padrão", isso
+  limparia as outras máquinas. O mesmo vale para principal reinstalada e leitura que falhou.
+- **A trilha descobre a volta no tempo.** O `counter` de um backup restaurado alcança de novo o número de antes. Cada passo
+  leva uma marca aleatória, e quem segue confere se a última que viu está entre as 1000 guardadas. Máquina que ficou mais
+  passos que isso sem falar com a principal também confere tudo à mão. Só o que vai sozinho gasta passos: um log dentro da
+  pasta de uma skill esgotaria a trilha.
+- **Um serviço, uma entrada.** Endereço, chave e modelo em entradas soltas podiam terminar com o endereço de uma máquina e a
+  chave de outra, isto é, a chave de um provedor mandada a outro.
+- **A mesma chave com dois ids.** Cada máquina criou o cadastro de chaves com um id aleatório. Na primeira vez, quem segue
+  adota o id da principal para a chave igual em provedor, endereço e segredo; sem isso, cada chave apareceria em dobro.
+- **Um arquivo de ajuste, uma entrada.** `session-options.json` e `session-auto-hide.json` viajam inteiros (`options` e
+  `auto_hide`). Com uma entrada por campo, trazer ou apagar um só recriava o arquivo com o padrão nos outros, e a rodada
+  seguinte espalhava esse padrão como se fosse escolha.
+- **Versões diferentes.** Preferência que um dos lados não conhece fica retida. `worktrees`, `placement`, `options` e
+  `auto_hide` vindos de versão mais antiga que a da principal são recusados: ela apagaria os campos que não conhece.
+- **O que roda código espera a pessoa.** Hook e MCP executam programa, e instalar plugin leva minutos. Por isso o toque vai por
+  rota própria (`heavy`), que responde na hora e guarda o andamento. Hook ou MCP cujo script é outro no destino é recusado
+  com o caminho do script, e volta a valer quando o script chega. O script que não tem entrada própria só existe para a
+  comparação enquanto um hook ou MCP da máquina o usa: gravado antes do hook, a conferência não o achava e a linha terminava
+  em falha com tudo no lugar. Por isso cada máquina diz quais scripts cada hook, MCP e barra de status leva, e o que só um lado
+  tem fica sem linha própria enquanto todos os que o usam diferirem (na lista, a caminho ou em "Deixar assim"). O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
+  `enabledPlugins` é gravado no fim.
+- **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e o que
+  espera o toque é conferido a cada 5 min. Medido em
+  27/12/2026 num notebook Linux, com 17 mil arquivos de skills e regras (995 MB): parado, a principal usou 36 ms de CPU por
+  minuto e a que recebe 39, contra 33 sem principal escolhida, e cerca de 123 MB de memória contra 109. O primeiro acerto levou 2,8 s.
+
+Limites conhecidos:
+- Skill, agente, comando, plugin, hook e variável de ambiente apagados à mão numa máquina voltam como diferença do tipo "só na outra": o servidor não
+  sabe se foi apagado ali ou criado aqui. Por decisão do dono, a tela oferece "Apagar em todas" nos dois casos, junto de
+  "Sincronizar" e "Deixar assim". O que existe nos dois lados com conteúdo diferente não tem esse botão.
+- "Apagar em todas" num plugin desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
+  backup, e se instala de novo pelo marketplace.
+- MCP, ajuste solto do `settings.json`, barra de status e Codex não têm "Apagar em todas" nem no servidor (`can_delete`): o
+  espelho das contas não tira delas o que falta no principal, ou outro dono também grava esses arquivos.
+- Script em "Deixar assim" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
+  está no destino, ele chega, mas a linha dele diz que falhou.
+- O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
+
+Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
+sobe duas e três máquinas de verdade em pastas temporárias e só troca a rede entre elas.
 
 ## Organização que falha no ditado em pedaços (26/12/2026)
 
@@ -5457,6 +5540,10 @@ os itens já gravados e acrescenta o aviso correspondente ao relatório. Os test
 `config_sync`, `config_apply_http` e pós-aplicar usam as capturas da implementação Python
 removida. A transferência de atalhos, último consumidor Python dos marcadores, passou ao Rust
 em 13/11/2026 (crate `hangar-shortcut-transfer`), e os utilitários Python saíram com ela.
+
+**Só manual vale para o que espera o toque (26/12/2026):** ajustes do Hangar, chaves de API e regras pessoais seguem a
+[máquina principal](#máquina-principal-26122026) sozinhos. A tela de copiar continua, para levar qualquer item, as contas e a
+aparência incluídas, de uma máquina a outra na hora.
 
 (25/09/2026, pedido do usuário.) Levar a configuração de uma máquina para outras, só manual.
 Decisões dele, que o desenho não pode amolecer: quem envia vence; segredos vão (variáveis `env`,
@@ -10389,6 +10476,11 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   (argon2) e entrada só por convite de uso único; a primeira conta nasce pelo `telemetry-ingest
   set-user`, com a senha na entrada padrão. Ficou no lugar do Grafana que estava no plano: um serviço a
   menos na VPS e a mesma tela no PC e no celular.
+- **Resumo do painel pronto desde a subida (27/12/2026).** A cópia de 7, 30 e 90 dias só existe em memória,
+  e quem abria o painel depois de publicar esperava o banco (3,4 a 4 s em 09/12). A subida monta os três
+  períodos, um de cada vez, e essa cópia só passa a ser refeita a cada pacote depois que alguém a pede. As
+  versões publicadas entram na resposta, fora da cópia, porque na subida o GitHub ainda não foi lido. O
+  banco tinha 207 MB e 480 mil contadores: a espera vem das consultas, não do tamanho.
 - **Opt-out com aviso, e nenhum contador antes da resposta.** (Substituída em 30/11/2026: ver
   "Ligada por padrão, com cartão informativo".) O padrão é ligado, mas `consent: null`
   não conta nem grava contador. A subida já cria o `~/.hangar/telemetry.json` com `consent: null` e

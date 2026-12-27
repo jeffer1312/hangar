@@ -58,6 +58,7 @@ members = [
     "hangar-limit-switch",
     "hangar-local-server",
     "hangar-machine-move",
+    "hangar-main-machine",
     "hangar-managed-binary",
     "hangar-mcp-stdio",
     "hangar-memory",
@@ -157,6 +158,7 @@ hangar-search-hits = { path = "hangar-search-hits" }
 hangar-pane-list = { path = "hangar-pane-list" }
 hangar-claude-engine = { path = "hangar-claude-engine" }
 hangar-config-bundle = { path = "hangar-config-bundle" }
+hangar-main-machine = { path = "hangar-main-machine" }
 hangar-workspace = { path = "hangar-workspace" }
 tar = { version = "=0.4.46", default-features = false }
 hangar-harness-hooks = { path = "hangar-harness-hooks" }

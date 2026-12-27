@@ -12,11 +12,15 @@ export type MachineView = 'edit' | 'connection' | 'discover' | 'remote' | 'advan
 export const MachineGroup = ({ children }: { children: ReactNode }) => <SectionCard>{children}</SectionCard>;
 
 export function MachineRow({ title, accessibilityLabel, value, description, onPress, disabled, danger, action, selected, expanded, valueTone, checked, leading,
-  meta, metaLabel, badge }: {
+  meta, metaLabel, badge, trailing, tint = false }: {
   title: string;
   /** Linha desenhada sob o título (legenda com ícones); `metaLabel` é o mesmo texto para o leitor de tela. */
   meta?: ReactNode;
   metaLabel?: string;
+  /** Peça à direita, no lugar do valor (pílula de estado); o texto dela vai em `metaLabel`. */
+  trailing?: ReactNode;
+  /** Linha que pede a atenção da pessoa. */
+  tint?: boolean;
   /** Marca de aviso ao lado do título (aparelhos de teste). */
   badge?: string;
   /** Ícone à esquerda do texto (logo de serviço, avatar). */
@@ -48,11 +52,12 @@ export function MachineRow({ title, accessibilityLabel, value, description, onPr
       {description ? <Text selectable={!onPress} style={[rowStyles.description, { color: c.muted }]}>{description}</Text> : null}
     </View>
     {value ? <Text style={[rowStyles.value, { color: valueTone === 'accent' ? c.accent : valueTone ? theme.tokens.status[valueTone] : c.muted }]}>{value}</Text> : null}
+    {trailing}
     {selected ? <Icon name="Check" size={18} color={c.accent} />
       // Valor em destaque já é a ação ("Adicionar"): a seta repetiria o convite.
       : onPress && !action && checked === undefined && valueTone !== 'accent' ? <Icon name="ChevronRight" size={17} color={c.faint} /> : null}
   </>;
-  const style = [rowStyles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }];
+  const style = [rowStyles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }, tint && { backgroundColor: c.accentDim }];
   return onPress ? <Pressable accessibilityRole={checked === undefined ? 'button' : 'switch'} accessibilityLabel={accessibilityLabel ?? title}
     // No interruptor o estado já é lido pelo `checked`; o texto só vale enquanto ele é `mixed`.
     // A legenda (no ar, cidade) vai no valor, que o leitor sempre lê; a dica ele pode omitir.

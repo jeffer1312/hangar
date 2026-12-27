@@ -1,6 +1,6 @@
 //! Aplicação ordenada; erros são por item, e todo arquivo substituído tem recuperação.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -11,8 +11,8 @@ use hangar_harness_hooks::status_line;
 
 use crate::{
     Services,
-    bundle::{Blob, Bundle, Error, warning},
-    files, paths,
+    bundle::{Blob, Bundle, Error, Expected, Fingerprint, Outcome, hash, reason, warning},
+    files, paths, rules,
     source::{self as export, Context, MACHINE_MCP, OWNED_SETTINGS},
 };
 
@@ -23,6 +23,9 @@ pub struct Apply<S> {
     pub report: serde_json::Map<String, Value>,
     pub programs: BTreeMap<String, String>,
     pub services: S,
+    /// `Some` só no caminho sozinho: entrada fora da lista, ou que já não tem o hash esperado, não é gravada.
+    pub expected: Option<Expected>,
+    pub outcomes: BTreeMap<String, Outcome>,
 }
 impl<S: Services> Apply<S> {
     pub fn new(
@@ -32,6 +35,15 @@ impl<S: Services> Apply<S> {
         programs: BTreeMap<String, String>,
     ) -> Self {
         let services = S::new(&context);
+        Self::with_services(context, bundle, stamp, programs, services)
+    }
+    pub fn with_services(
+        context: Context,
+        bundle: Bundle,
+        stamp: &str,
+        programs: BTreeMap<String, String>,
+        services: S,
+    ) -> Self {
         let backups = Path::new(&context.roots.home)
             .join(".hangar/config-sync/backups")
             .join(stamp);
@@ -42,7 +54,32 @@ impl<S: Services> Apply<S> {
             report: Default::default(),
             programs,
             services,
+            expected: None,
+            outcomes: Default::default(),
         }
+    }
+    /// O motivo de não gravar a entrada, conferido com o hash de agora (`current` traz as formas dele).
+    pub fn verdict(&self, entry: &str, current: &[Option<&str>]) -> Option<Outcome> {
+        match self.expected.as_ref()?.get(entry) {
+            None => Some(Outcome::refused("config_sync_unexpected_entry")),
+            Some(expected) if current.contains(&expected.as_deref()) => None,
+            Some(_) => Some(Outcome::Stale),
+        }
+    }
+    /// `verdict` da entrada de arquivos, que vale com ou sem a permissão de execução.
+    pub fn verdict_of(&self, entry: &str, now: Option<&Fingerprint>) -> Option<Outcome> {
+        match now {
+            Some(print) => self.verdict(entry, &[Some(print.full.as_str()), Some(print.plain.as_str())]),
+            None => self.verdict(entry, &[None]),
+        }
+    }
+    pub fn settle(&mut self, entry: &str, outcome: Outcome) {
+        if self.expected.is_some() {
+            self.outcomes.insert(entry.to_owned(), outcome);
+        }
+    }
+    fn removed(&self, item: &str) -> Vec<String> {
+        self.bundle.removed.get(item).into_iter().flatten().cloned().collect()
     }
     pub fn result(&mut self, item: &str) -> &mut Value {
         self.report.entry(item).or_insert_with(||json!({"status":"same","changed":[],"warnings":self.bundle.warnings.get(item).cloned().unwrap_or_else(||json!([]))}))
@@ -81,9 +118,10 @@ impl<S: Services> Apply<S> {
         dest: &Path,
         kind: &str,
         files: BTreeMap<String, Blob>,
+        own_file: bool,
     ) -> Result<bool, Error> {
         let (changed, link) =
-            files::write_entry(dest, kind, &files, &self.context.roots, &self.backups)?;
+            files::write_entry(dest, kind, &files, own_file, &self.context.roots, &self.backups)?;
         if let Some(link) = link {
             self.warn(
                 item,
@@ -96,47 +134,51 @@ impl<S: Services> Apply<S> {
     fn directory(&mut self, item: &str) -> Result<(), Error> {
         let data = self.bundle.items[item].clone();
         let roots = self.context.roots.clone();
+        let claude = Path::new(&roots.claude);
         let skills = if item == "claude_skills" {
             export::own_skills(&roots)?
         } else {
             Default::default()
         };
         let hooks = export::own_hooks(&roots);
-        let allowed: &[&str] = match item {
-            "claude_instructions" => &["rules", ""],
-            "claude_skills" => &["skills"],
-            "claude_agents" => &["agents", "commands", "output-styles"],
-            "claude_hooks" => &["hooks"],
-            _ => &[],
-        };
-        let entries: BTreeMap<_, _> = data["entries"].as_object().into_iter().flatten().collect();
+        let mut entries: Vec<_> = data["entries"].as_object().into_iter().flatten().collect();
+        // O alvo entra antes do link que leva a ele.
+        entries.sort_by_key(|(name, entry)| (entry["link"].is_string(), *name));
         for (name, entry) in entries {
-            let (folder, base) = name.rsplit_once('/').unwrap_or(("", name));
-            let Some(rels) = entry["files"]
+            let full = format!("{item}/{name}");
+            let rels = entry["files"]
                 .as_array()
                 .and_then(|files| files.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-            else {
+                .filter(|rels| !rels.iter().any(|rel| escapes(rel)));
+            let (Some((folder, base)), Some(rels)) = (folder_entry(item, name), rels) else {
                 self.warn(item, "config_sync_invalid_entry", json!({"entry":name}));
+                self.settle(&full, Outcome::refused("config_sync_invalid_entry"));
                 continue;
             };
-            if !allowed.contains(&folder)
-                || name.contains('\\')
-                || base.is_empty()
-                || [".", ".."].contains(&base)
-                || (folder.is_empty() && !base.ends_with(".md"))
-                || escapes(name)
-                || rels.iter().any(|r| escapes(r))
-            {
-                self.warn(item, "config_sync_invalid_entry", json!({"entry":name}));
-                continue;
-            }
             if folder == "skills" && skills.contains(base) {
                 self.warn(item, "config_sync_hangar_skill_kept", json!({"entry":name}));
+                self.settle(&full, Outcome::refused("config_sync_hangar_skill_kept"));
                 continue;
             }
             if folder == "hooks" && hooks.contains(base) {
                 continue;
             }
+            let rule = item == rules::ITEM && name.ends_with(".md");
+            // O pacote traz também o conteúdo: Hangar anterior não conhece `link` e grava a cópia, como sempre.
+            let link = entry["link"]
+                .as_str()
+                .filter(|target| rule && target != name && target.ends_with(".md") && folder_entry(item, target).is_some())
+                .map(|target| (target, claude.join(target)));
+            let Some(before) = self.current(item, name, &full) else { continue };
+            let dest = claude.join(name);
+            let cycle = link.as_ref().is_some_and(|(_, at)| rules::leads_to(Path::new(&roots.home), claude, at, &dest));
+            if self.expected.is_some() && link.as_ref().is_some_and(|(_, at)| cycle || !at.is_file()) {
+                let code = if cycle { "config_sync_link_cycle" } else { "config_sync_link_target_missing" };
+                self.settle(&full, Outcome::refused(code));
+                continue;
+            }
+            // Só quem manda `plain` diz quais regras são link: de um Hangar anterior, o link daqui fica.
+            let own_file = rule && link.is_none() && entry["plain"].is_string();
             let text: Vec<_> = entry["text"]
                 .as_array()
                 .into_iter()
@@ -144,6 +186,7 @@ impl<S: Services> Apply<S> {
                 .filter_map(Value::as_str)
                 .collect();
             let mut files = BTreeMap::new();
+            let mut marked = BTreeMap::new();
             for rel in rels {
                 let member = format!(
                     "files/{item}/{name}{}",
@@ -154,23 +197,245 @@ impl<S: Services> Apply<S> {
                     }
                 );
                 files.insert(rel.to_owned(), self.blob(&member, text.contains(&rel))?);
+                if self.expected.is_some() && link.is_none() {
+                    marked.insert(rel.to_owned(), self.blob(&member, false)?);
+                }
             }
-            if self.write(
-                item,
-                name,
-                &Path::new(&roots.claude).join(name),
-                entry["kind"].as_str().unwrap_or("dir"),
-                files,
-            )? {
+            if data["exec_unknown"] == true {
+                keep_exec(&dest, &mut files);
+            }
+            let kind = entry["kind"].as_str().unwrap_or("dir");
+            let mut lost = true;
+            let changed = match &link {
+                Some((target, at)) if at.is_file() && !cycle => {
+                    // A cópia igual ao alvo vira o link sem perder nada.
+                    lost = std::fs::read(&dest).ok() != std::fs::read(at).ok();
+                    self.link_rule(item, name, target)?
+                }
+                _ if rule => self.write_rule(item, name, dest, kind, files, own_file)?,
+                _ => self.write(item, name, &dest, kind, files, false)?,
+            };
+            if changed {
                 self.changed(item, name);
             }
+            if self.expected.is_some() {
+                let received = match &link {
+                    Some((target, _)) => Some(Fingerprint::link(target)),
+                    None if rule && rules::is_root(name) => marked.get("").and_then(rules::fingerprint),
+                    None => Some(Fingerprint::of(&marked)),
+                };
+                let stored = S::fingerprint(&self.context, item, name)?;
+                let plain = self.context.exec_unknown || data["exec_unknown"] == true;
+                let pick = |print: Option<Fingerprint>| print.map(|p| p.pick(plain).to_owned());
+                let (stored, received, before) = (pick(stored), pick(received), pick(before));
+                let replaced = lost && before.is_some() && before != stored;
+                self.settle(&full, Outcome::Applied { stored, received, replaced });
+            }
+        }
+        // Os eventos moram no `settings.json`: quem os apaga é `hooks`.
+        for name in self.removed(item).into_iter().filter(|name| !name.starts_with(EVENT)) {
+            let full = format!("{item}/{name}");
+            if folder_entry(item, &name).is_none() {
+                self.settle(&full, Outcome::refused("config_sync_invalid_entry"));
+                continue;
+            }
+            let Some(before) = self.current(item, &name, &full) else { continue };
+            if before.is_some() {
+                self.remove_folder_entry(item, &name)?;
+                self.changed(item, name);
+            }
+            self.settle(&full, Outcome::Applied { stored: None, received: None, replaced: before.is_some() });
         }
         Ok(())
     }
-    fn references(&mut self, item: &str) -> Result<(), Error> {
+    /// O impresso da entrada agora; `None` quando ela não pode ser gravada, com o motivo já anotado.
+    fn current(&mut self, item: &str, name: &str, full: &str) -> Option<Option<Fingerprint>> {
+        if self.expected.is_none() {
+            return Some(None);
+        }
+        let (before, refused) = match S::fingerprint(&self.context, item, name) {
+            Ok(before) => {
+                let refused = self.verdict_of(full, before.as_ref());
+                (before, refused)
+            }
+            Err(error) => (None, Some(Outcome::refused(error.code))),
+        };
+        match refused {
+            Some(outcome) => {
+                self.settle(full, outcome);
+                None
+            }
+            None => Some(before),
+        }
+    }
+    fn write_rule(
+        &mut self,
+        item: &str,
+        name: &str,
+        dest: PathBuf,
+        kind: &str,
+        mut files: BTreeMap<String, Blob>,
+        own_file: bool,
+    ) -> Result<bool, Error> {
+        let claude = PathBuf::from(&self.context.roots.claude);
+        let home = PathBuf::from(&self.context.roots.home);
+        let dest = rules::destination(&claude, dest);
+        if rules::is_root(name)
+            && let Some(blob) = files.get_mut("")
+            && let Ok(text) = std::str::from_utf8(&blob.data)
+        {
+            let here = std::fs::read_to_string(&dest).unwrap_or_default();
+            // O bloco pode ter chegado noutro arquivo: o daqui continua no `CLAUDE.md`.
+            let main = std::fs::read_to_string(claude.join("CLAUDE.md")).unwrap_or_default();
+            let own = rules::block(&here).or_else(|| rules::block(text).and_then(|_| rules::block(&main)));
+            let text = rules::with_block(text, own);
+            blob.data = text.into_bytes();
+        }
+        // Antes de gravar: depois disso nenhuma leitura refaz a cópia por cima do que chegou.
+        if own_file {
+            rules::forget_copy(&home, name)?;
+        }
+        let changed = self.write(item, name, &dest, kind, files, own_file)?;
+        rules::refresh_copies(&home, &claude)?;
+        Ok(changed)
+    }
+    /// Deixa `name` como link para outra regra que já está aqui.
+    fn link_rule(&mut self, item: &str, name: &str, target_name: &str) -> Result<bool, Error> {
+        let claude = PathBuf::from(&self.context.roots.claude);
+        let home = PathBuf::from(&self.context.roots.home);
+        let (dest, target) = (claude.join(name), claude.join(target_name));
+        let print = Fingerprint::link(target_name);
+        if S::fingerprint(&self.context, item, name).ok().flatten() == Some(print) {
+            rules::refresh_copies(&home, &claude)?;
+            return Ok(false);
+        }
+        let own = std::fs::read_to_string(&dest).ok().and_then(|text| rules::block(&text).map(str::to_owned));
+        let kept = if dest.is_symlink() || dest.exists() {
+            let kept = files::backup_target(&dest, &self.context.roots, &self.backups)?;
+            files::move_path(&dest, &kept)?;
+            Some(kept)
+        } else {
+            None
+        };
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if let Err(denied) = rules::link(name, &dest, target_name, &target) {
+            if let Err(error) = rules::copy_link(&home, name, &dest, target_name, &target) {
+                if let Some(kept) = kept {
+                    files::move_path(&kept, &dest)?;
+                }
+                return Err(error);
+            }
+            self.warn(
+                item,
+                "config_sync_link_copied",
+                json!({"entry":name,"target":target_name,"error":denied.to_string()}),
+            );
+        }
+        // O bloco que estava no arquivo trocado pelo link passa para o alvo.
+        if let Some(own) = own
+            && let Ok(text) = std::fs::read_to_string(&target)
+            && rules::block(&text).is_none()
+        {
+            let blob = Blob { data: rules::with_block(&text, Some(&own)).into_bytes(), mode: files::mode(&target)? };
+            files::write_file(&rules::destination(&claude, target), &blob)?;
+            rules::refresh_copies(&home, &claude)?;
+        }
+        Ok(true)
+    }
+    fn remove_folder_entry(&mut self, item: &str, name: &str) -> Result<(), Error> {
+        let claude = PathBuf::from(&self.context.roots.claude);
+        let dest = claude.join(name);
+        let own = (item == rules::ITEM && rules::is_root(name) && !dest.is_symlink())
+            .then(|| std::fs::read_to_string(&dest).ok())
+            .flatten()
+            .and_then(|text| rules::block(&text).map(str::to_owned));
+        files::remove_entry(&dest, &self.context.roots, &self.backups)?;
+        // O bloco do Hangar não é da regra apagada.
+        if let Some(own) = own {
+            files::write_file(&dest, &Blob { data: rules::with_block("", Some(&own)).into_bytes(), mode: 0o644 })?;
+        }
+        Ok(())
+    }
+    /// Um item `chave → valor`: a conferência do hash e a gravação acontecem na mesma trava do dono.
+    fn values(&mut self, item: &str, data_key: &str) -> Result<(), Error> {
+        let roots = self.context.roots.clone();
+        let incoming: BTreeMap<String, Value> = self.bundle.items[item]
+            .get(data_key)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let removed = self.removed(item);
+        let shared = self.expected.is_some();
+        let mut changed = Vec::new();
+        let mut outcomes = Vec::new();
+        self.services.edit_values(&self.context, &self.bundle, item, &mut |current| {
+            changed.clear();
+            outcomes.clear();
+            let mut next = current.clone();
+            let of = |value: &Value| hash(&export::canon(value, &roots));
+            for (key, marked) in &incoming {
+                let full = format!("{item}/{key}");
+                let before = current.get(key).map(of);
+                if let Some(refused) = self.verdict(&full, &[before.as_deref()]) {
+                    outcomes.push((full, refused));
+                    continue;
+                }
+                let value = export::uncanon(marked, &roots);
+                match self.services.accept_value(&self.context, item, key, value, &next, shared) {
+                    Err(code) => outcomes.push((full, Outcome::refused(code))),
+                    Ok(value) => {
+                        let stored = of(&value);
+                        let replaced = before.as_ref().is_some_and(|before| *before != stored);
+                        if next.get(key) != Some(&value) {
+                            changed.push(key.clone());
+                            next.insert(key.clone(), value);
+                        }
+                        outcomes.push((full, Outcome::Applied { stored: Some(stored), received: Some(hash(marked)), replaced }));
+                    }
+                }
+            }
+            for key in &removed {
+                let full = format!("{item}/{key}");
+                let before = current.get(key).map(of);
+                let refused = self.verdict(&full, &[before.as_deref()]);
+                if refused.is_none() && next.shift_remove(key).is_some() {
+                    changed.push(key.clone());
+                }
+                outcomes.push((full, refused.unwrap_or(Outcome::Applied { stored: None, received: None, replaced: before.is_some() })));
+            }
+            if !changed.is_empty() {
+                for path in self.context.value_files(item) {
+                    if path.exists() {
+                        std::fs::copy(&path, files::backup_target(&path, &roots, &self.backups)?)?;
+                    }
+                }
+                *current = next;
+            }
+            Ok(())
+        })?;
+        for key in changed {
+            self.changed(item, key);
+        }
+        for (entry, outcome) in outcomes {
+            if !shared && let Outcome::Refused { code, .. } = &outcome {
+                let key = entry.split_once('/').map_or("", |(_, key)| key);
+                self.warn(item, "config_sync_pref_rejected", json!({"key":key,"error":code}));
+            }
+            self.settle(&entry, outcome);
+        }
+        Ok(())
+    }
+    /// Os scripts que vêm junto de quem os usa. `false`: um deles difere do que há aqui, e ninguém pediu para trocá-lo; as
+    /// entradas são recusadas e nada delas é gravado.
+    fn references(&mut self, item: &str) -> Result<bool, Error> {
         let data = self.bundle.items[item].clone();
         let roots = self.context.roots.clone();
         let refs: BTreeMap<_, _> = data["refs"].as_object().into_iter().flatten().collect();
+        let mut scripts = Vec::new();
         for (marked, reference) in refs {
             let local = PathBuf::from(paths::resolve(marked, &roots));
             if marked.starts_with("⟦HANGAR⟧") {
@@ -204,11 +469,39 @@ impl<S: Services> Apply<S> {
                     .ok_or_else(|| Error::invalid("referência sem membro"))?,
                 truthy(&reference["text"]),
             )?;
-            if self.write(item, marked, &local, "file", [(String::new(), blob)].into())? {
+            scripts.push((marked, local, blob));
+        }
+        if let Some(expected) = &self.expected {
+            let kept = scripts.iter().find(|(marked, local, blob)| {
+                // Pedido por si, o script já foi conferido com o hash que a pessoa viu.
+                let asked = matches!(expected.get(&format!("{item}/ref:{marked}")), Some(Some(_)));
+                !asked
+                    && match std::fs::read(local) {
+                        Ok(data) => data != blob.data,
+                        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                    }
+            });
+            if let Some((marked, ..)) = kept {
+                self.refuse_script(item, marked);
+                return Ok(false);
+            }
+        }
+        for (marked, local, blob) in scripts {
+            if self.write(item, marked, &local, "file", [(String::new(), blob)].into(), false)? {
                 self.changed(item, local.to_string_lossy().into_owned());
             }
         }
-        Ok(())
+        Ok(true)
+    }
+    /// Recusa tudo o que foi pedido do item por causa de um script que fica como está aqui.
+    pub fn refuse_script(&mut self, item: &str, marked: &str) {
+        let path = marked.replace("⟦CLAUDE⟧", "~/.claude").replace("⟦CODEX⟧", "~/.codex").replace("⟦HOME⟧", "~");
+        let detail = reason(&path, &[]);
+        let asked = self.expected.iter().flat_map(BTreeMap::keys).filter(|entry| entry.split_once('/').is_some_and(|(of, _)| of == item));
+        let pending: Vec<String> = asked.filter(|entry| !self.outcomes.contains_key(*entry)).cloned().collect();
+        for entry in pending {
+            self.settle(&entry, Outcome::Refused { code: "config_sync_script_differs".to_owned(), detail: detail.clone() });
+        }
     }
     pub(crate) fn fix_commands(&mut self, item: &str, value: &mut Value, place: &str) {
         // A barra do Hangar viaja na forma de antes; o destino que tem o subcomando grava o dele.
@@ -262,6 +555,43 @@ impl<S: Services> Apply<S> {
         }
         Ok(())
     }
+    /// Tira do `settings.json` as entradas que a liberação manda apagar, conferidas na mesma trava. O objeto que as
+    /// continha fica, mesmo vazio: o espelho das contas não tira delas o que falta no principal.
+    fn erase_settings(
+        &mut self,
+        item: &str,
+        keys: &[String],
+        read: impl Fn(&Value, &str) -> Option<Value>,
+        take: impl Fn(&mut Value, &str),
+    ) -> Result<(), Error> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let roots = self.context.roots.clone();
+        let path = Path::new(&roots.claude).join("settings.json");
+        let mut outcomes = Vec::new();
+        files::edit_json(&path, &self.backups, |settings| {
+            outcomes.clear();
+            for key in keys {
+                let entry = format!("{item}/{key}");
+                let before = read(settings, key).map(|value| hash(&export::canon(&value, &roots)));
+                let refused = self.verdict(&entry, &[before.as_deref()]);
+                if refused.is_none() && before.is_some() {
+                    take(settings, key);
+                }
+                let applied = Outcome::Applied { stored: None, received: None, replaced: before.is_some() };
+                outcomes.push((key.clone(), refused.unwrap_or(applied)));
+            }
+            Ok(())
+        })?;
+        for (key, outcome) in outcomes {
+            if matches!(outcome, Outcome::Applied { replaced: true, .. }) {
+                self.changed(item, key.as_str());
+            }
+            self.settle(&format!("{item}/{key}"), outcome);
+        }
+        Ok(())
+    }
     fn hooks(&mut self) -> Result<(), Error> {
         let item = "claude_hooks";
         let data = self.bundle.items[item].clone();
@@ -285,7 +615,9 @@ impl<S: Services> Apply<S> {
             return Err(Error::invalid("grupos de hooks inválidos no pacote"));
         }
         self.directory(item)?;
-        self.references(item)?;
+        if !self.references(item)? {
+            return Ok(());
+        }
         for (event, groups) in incoming.as_object_mut().into_iter().flatten() {
             for group in groups.as_array_mut().into_iter().flatten() {
                 for hook in group["hooks"].as_array_mut().into_iter().flatten() {
@@ -301,7 +633,14 @@ impl<S: Services> Apply<S> {
             self.fix_commands(item, status, "statusLine");
         }
         // Sem o comando desta máquina a barra ficaria no script Node, que não existe mais: a de cá fica.
-        let status = status.filter(|status| !status["command"].as_str().is_some_and(status_line::is_legacy));
+        let status = status.filter(|status| {
+            let gone = status["command"].as_str().is_some_and(status_line::is_legacy);
+            if gone {
+                self.settle(&format!("{item}/statusLine"), Outcome::refused("config_sync_item_failed"));
+                self.warn(item, "config_sync_item_failed", json!({"error":"statusLine"}));
+            }
+            !gone
+        });
         let mut changed = Vec::new();
         let mut replaced = Vec::new();
         files::edit_json(
@@ -376,6 +715,46 @@ impl<S: Services> Apply<S> {
             .as_array_mut()
             .unwrap()
             .extend(replaced);
+        let events: Vec<String> = self.removed(item).into_iter().filter(|key| key.starts_with(EVENT)).collect();
+        let groups = |settings: &Value, key: &str, hangar: bool| {
+            let groups = export::split_hooks(&settings["hooks"][&key[EVENT.len()..]], &own, hangar, S::is_own_hook);
+            groups.as_array().is_some_and(|groups| !groups.is_empty()).then_some(groups)
+        };
+        self.erase_settings(item, &events, |settings, key| groups(settings, key, false), |settings, key| {
+            // Os hooks do Hangar no mesmo evento ficam.
+            let kept = groups(settings, key, true);
+            let Some(hooks) = settings["hooks"].as_object_mut() else { return };
+            match kept {
+                Some(kept) => hooks.insert(key[EVENT.len()..].to_owned(), kept),
+                None => hooks.shift_remove(&key[EVENT.len()..]),
+            };
+        })
+    }
+    /// Os plugins ligados e as origens deles no `settings.json`, menos os de `except`.
+    pub(crate) fn plugin_settings(&mut self, except: &BTreeSet<String>) -> Result<(), Error> {
+        let item = "claude_plugins";
+        let data = self.bundle.items[item].clone();
+        let roots = self.context.roots.clone();
+        let mut changed = Vec::new();
+        files::edit_json(&Path::new(&roots.claude).join("settings.json"), &self.backups, |current| {
+            changed.clear();
+            for (key, prefix) in [("enabledPlugins", "plugin:"), ("extraKnownMarketplaces", "marketplace:")] {
+                let mut incoming = export::uncanon(&data[key], &roots);
+                if let Some(incoming) = incoming.as_object_mut() {
+                    incoming.retain(|name, _| !except.contains(&format!("{prefix}{name}")));
+                }
+                if incoming.as_object().is_some_and(|m| !m.is_empty()) {
+                    if !current[key].is_object() {
+                        current[key] = json!({});
+                    }
+                    merge(&mut current[key], &incoming, prefix, &mut changed);
+                }
+            }
+            Ok(())
+        })?;
+        for key in changed {
+            self.changed(item, key);
+        }
         Ok(())
     }
     pub fn apply_item(&mut self, item: &str) -> Result<(), Error> {
@@ -385,13 +764,15 @@ impl<S: Services> Apply<S> {
         match item {
             "claude_instructions" | "claude_skills" | "claude_agents" => self.directory(item),
             "claude_hooks" => self.hooks(),
-            "claude_env" => self.merge_at(
-                item,
-                &settings,
-                Some("env"),
-                export::uncanon(&data["env"], &roots),
-                "",
-            ),
+            "claude_env" => {
+                self.merge_at(item, &settings, Some("env"), export::uncanon(&data["env"], &roots), "")?;
+                let removed = self.removed(item);
+                self.erase_settings(item, &removed, |settings, key| settings["env"].get(key).cloned(), |settings, key| {
+                    if let Some(env) = settings["env"].as_object_mut() {
+                        env.shift_remove(key);
+                    }
+                })
+            }
             "claude_settings" => {
                 let mut incoming = export::uncanon(&data["settings"], &roots);
                 if let Some(map) = incoming.as_object_mut() {
@@ -399,15 +780,21 @@ impl<S: Services> Apply<S> {
                 }
                 self.merge_at(item, &settings, None, incoming, "")
             }
-            "engines" => self.merge_at(
-                item,
-                &self.context.engines.clone(),
-                None,
-                export::uncanon(&data["engines"], &roots),
-                "",
-            ),
+            "engines" => self.values(item, "engines"),
+            "api_keys" => {
+                // Na cópia manual as máquinas podem nunca ter acertado os ids: a mesma chave não entra duas vezes.
+                if self.expected.is_none()
+                    && let Some(keys) = data["values"].as_object()
+                {
+                    self.context.owners()?.adopt_key_ids(keys)?;
+                }
+                self.values(item, "values")
+            }
+            "hangar_settings" => self.values(item, "values"),
             "claude_mcp" => {
-                self.references(item)?;
+                if !self.references(item)? {
+                    return Ok(());
+                }
                 let mut incoming = export::uncanon(&data["servers"], &roots);
                 if let Some(map) = incoming.as_object_mut() {
                     map.retain(|k, _| !MACHINE_MCP.contains(&k.as_str()));
@@ -419,25 +806,9 @@ impl<S: Services> Apply<S> {
                 self.merge_at(item, &claude_json, Some("mcpServers"), incoming, "")
             }
             "claude_plugins" => {
-                let mut changed = Vec::new();
-                files::edit_json(&settings, &self.backups, |current| {
-                    changed.clear();
-                    for (key, prefix) in [
-                        ("enabledPlugins", "plugin:"),
-                        ("extraKnownMarketplaces", "marketplace:"),
-                    ] {
-                        let incoming = export::uncanon(&data[key], &roots);
-                        if incoming.as_object().is_some_and(|m| !m.is_empty()) {
-                            if !current[key].is_object() {
-                                current[key] = json!({});
-                            }
-                            merge(&mut current[key], &incoming, prefix, &mut changed);
-                        }
-                    }
-                    Ok(())
-                })?;
-                for key in changed {
-                    self.changed(item, key);
+                // Conferido entrada por entrada, o plugin só conta como ligado depois de instalado (`install_plugins_with`).
+                if self.expected.is_none() {
+                    self.plugin_settings(&BTreeSet::new())?;
                 }
                 if !self.programs.contains_key("claude") {
                     self.warn(
@@ -464,6 +835,7 @@ impl<S: Services> Apply<S> {
                         &Path::new(&roots.codex).join("AGENTS.md"),
                         "file",
                         [(String::new(), blob)].into(),
+                        false,
                     )? {
                         self.changed(item, "AGENTS.md");
                     }
@@ -499,30 +871,51 @@ impl<S: Services> Apply<S> {
     fn preferences(&mut self) -> Result<(), Error> {
         S::apply_preferences(self)?;
         let item = "hangar_prefs";
-        if let Some(value) = self.bundle.items[item].get("placement").cloned() {
+        for key in self.removed(item) {
+            if ["placement", "worktrees"].contains(&key.as_str()) {
+                self.remove_preference_file(item, &key)?;
+            }
+        }
+        // O padrão de quem não tem o arquivo só vale na cópia manual: no caminho sozinho, o arquivo sumiu de lá depois da decisão.
+        let sent = |key: &str| {
+            let data = &self.bundle.items[item];
+            let absent = data["defaults"].as_array().is_some_and(|keys| keys.iter().any(|sent| sent == key));
+            data.get(key).filter(|_| self.expected.is_none() || !absent).cloned()
+        };
+        let (placement, worktrees) = (sent("placement"), sent("worktrees"));
+        if let Some(value) = placement {
             self.placement(item, value)?;
         }
-        if let Some(settings) = self.bundle.items[item].get("worktrees") {
+        if let Some(settings) = worktrees {
             use hangar_workspace::worktree_settings::{self, WorktreeSettings};
             let roots = self.context.worktree_roots();
             let home = self.context.worktree_home.clone();
             // Como as outras preferências: recusada aqui não desfaz as que já foram gravadas.
             let parsed =
-                serde_json::from_value::<WorktreeSettings>(export::uncanon(settings, &roots))
+                serde_json::from_value::<WorktreeSettings>(export::uncanon(&settings, &roots))
                     .map_err(|e| e.to_string())
                     .and_then(|s| s.location_path(&home).map(|_| s).map_err(|e| e.to_string()));
+            let entry = "hangar_prefs/worktrees";
+            let received = hash(&settings);
             let settings = match parsed {
                 Ok(settings) => settings,
                 Err(error) => {
                     self.warn(item, "config_sync_pref_rejected",
                         json!({"key":"worktrees","error":error.chars().take(200).collect::<String>()}));
+                    self.settle(entry, Outcome::refused("config_sync_pref_rejected"));
                     return Ok(());
                 }
             };
             let path = home.join(".hangar/worktree-settings.json");
+            let print = |value: &WorktreeSettings| hash(&export::canon(&json!(value), &roots));
+            let mut before = None;
+            let mut refused = None;
             let changed = worktree_settings::locked(&path, || {
                 let current = WorktreeSettings::load_at(&path)?;
-                if current == settings {
+                // Sem arquivo vale o padrão, mas a entrada não existe: gravar o padrão que veio a cria.
+                before = path.exists().then(|| print(&current));
+                refused = self.verdict(entry, &[before.as_deref()]);
+                if refused.is_some() || current == settings && (self.expected.is_none() || before.is_some()) {
                     return Ok(false);
                 }
                 if path.exists() {
@@ -538,12 +931,54 @@ impl<S: Services> Apply<S> {
             if changed {
                 self.changed(item, "worktrees");
             }
+            let stored = Some(print(&settings));
+            let replaced = before.is_some() && before != stored;
+            self.settle(entry, refused.unwrap_or(Outcome::Applied { stored, received: Some(received), replaced }));
         }
+        Ok(())
+    }
+    /// `worktrees` e `placement` são um arquivo cada: apagar é tirar o arquivo, com a cópia no backup.
+    fn remove_preference_file(&mut self, item: &str, key: &str) -> Result<(), Error> {
+        if key == "worktrees" {
+            let path = self.context.worktree_home.join(".hangar/worktree-settings.json");
+            let mut outcome = Ok(());
+            hangar_workspace::worktree_settings::locked(&path, || {
+                outcome = self.remove_locked_file(item, key, &path, worktrees_hash);
+                Ok(())
+            })
+            .map_err(|e| Error::new("config_sync_runtime_failed", e.to_string(), json!({})))?;
+            return outcome;
+        }
+        let home = PathBuf::from(&self.context.roots.home);
+        let _lock = hangar_placement::store::lock(&home)?;
+        self.remove_locked_file(item, key, &hangar_placement::store::path(&home), placement_hash)
+    }
+    /// Com a trava do arquivo na mão de quem chama.
+    fn remove_locked_file(
+        &mut self,
+        item: &str,
+        key: &str,
+        path: &Path,
+        hash_of: fn(&Context) -> Result<Option<String>, Error>,
+    ) -> Result<(), Error> {
+        let entry = format!("{item}/{key}");
+        let before = hash_of(&self.context)?;
+        if let Some(refused) = self.verdict(&entry, &[before.as_deref()]) {
+            self.settle(&entry, refused);
+            return Ok(());
+        }
+        if before.is_some() {
+            files::remove_entry(path, &self.context.roots, &self.backups)?;
+            self.changed(item, key);
+        }
+        self.settle(&entry, Outcome::Applied { stored: None, received: None, replaced: before.is_some() });
         Ok(())
     }
     /// As regras do balanceamento, iguais em todas as máquinas; recusada só avisa, como as outras preferências.
     fn placement(&mut self, item: &str, value: Value) -> Result<(), Error> {
         use hangar_placement::{PlacementConfig, store};
+        let entry = "hangar_prefs/placement";
+        let received = hash(&value);
         let home = std::path::PathBuf::from(&self.context.roots.home);
         let parsed = serde_json::from_value::<PlacementConfig>(value)
             .map_err(|e| e.to_string())
@@ -558,23 +993,36 @@ impl<S: Services> Apply<S> {
                 Err(error) => {
                     self.warn(item, "config_sync_pref_rejected",
                     json!({"key":"placement","error":error.chars().take(200).collect::<String>()}));
+                    self.settle(entry, Outcome::refused("config_sync_pref_rejected"));
                     return Ok(());
                 }
             };
-        // Destino ilegível também é trocado: a cópia de segurança guarda o que estava lá.
-        if store::load(&home).is_ok_and(|current| current == config) {
+        // A mesma trava da rota: a edição salva no meio da conferência não some.
+        let _lock = store::lock(&home)?;
+        let before = if self.expected.is_some() { placement_hash(&self.context)? } else { None };
+        if let Some(refused) = self.verdict(entry, &[before.as_deref()]) {
+            self.settle(entry, refused);
             return Ok(());
         }
+        let stored = Some(hash(&json!(config)));
+        let replaced = before.is_some() && before != stored;
+        let outcome = Outcome::Applied { stored, received: Some(received), replaced };
+        // Destino ilegível também é trocado: a cópia de segurança guarda o que estava lá.
         let path = store::path(&home);
+        if store::load(&home).is_ok_and(|current| current == config) && (self.expected.is_none() || path.exists()) {
+            self.settle(entry, outcome);
+            return Ok(());
+        }
         if path.exists() {
             std::fs::copy(
                 &path,
                 files::backup_target(&path, &self.context.roots, &self.backups)?,
             )?;
         }
-        store::save(&home, &config)
+        store::write(&home, &config)
             .map_err(|e| Error::new("config_sync_runtime_failed", format!("{e:?}"), json!({})))?;
         self.changed(item, "placement");
+        self.settle(entry, outcome);
         Ok(())
     }
     fn appearance(&mut self) -> Result<(), Error> {
@@ -604,6 +1052,7 @@ impl<S: Services> Apply<S> {
                         &folder.join(name),
                         "file",
                         [(String::new(), blob)].into(),
+                        false,
                     )?;
                 }
                 if image_changed {
@@ -652,6 +1101,66 @@ impl<S: Services> Apply<S> {
     }
     pub fn report(&self) -> Value {
         json!({"items":self.report,"backup":if self.backups.exists(){self.backups.to_string_lossy().into_owned()}else{String::new()}})
+    }
+}
+/// O hash das preferências de worktrees; sem arquivo a entrada não existe, embora o padrão valha.
+pub fn worktrees_hash(context: &Context) -> Result<Option<String>, Error> {
+    let path = context.worktree_home.join(".hangar/worktree-settings.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let settings = hangar_workspace::worktree_settings::WorktreeSettings::load_at(&path)
+        .map_err(|e| Error::new("config_sync_invalid_json", e.to_string(), json!({})))?;
+    Ok(Some(hash(&export::canon(&json!(settings), &context.worktree_roots()))))
+}
+pub fn placement_hash(context: &Context) -> Result<Option<String>, Error> {
+    let home = Path::new(&context.roots.home);
+    if !hangar_placement::store::path(home).exists() {
+        return Ok(None);
+    }
+    let config = hangar_placement::store::load(home)
+        .map_err(|e| Error::new("config_sync_invalid_json", e.to_string(), json!({})))?;
+    Ok(Some(hash(&json!(config))))
+}
+/// Os hooks de um evento, no `settings.json`.
+const EVENT: &str = "hooks:";
+
+/// A liberação "apagar" vale para esta entrada. Ficam de fora o que o espelho das contas não tira delas (ajustes soltos
+/// e MCP), a barra do Claude, que o Hangar também grava, o Codex, e o que só acompanha outra entrada.
+pub fn can_delete(entry: &str) -> bool {
+    let Some((item, key)) = entry.split_once('/') else { return false };
+    match item {
+        "claude_instructions" | "claude_skills" | "claude_agents" | "claude_env" => true,
+        "engines" | "api_keys" | "hangar_prefs" | "hangar_settings" => true,
+        "claude_hooks" => key.starts_with(EVENT) || folder_entry(item, key).is_some(),
+        "claude_plugins" => key.starts_with("plugin:"),
+        _ => false,
+    }
+}
+/// A pasta e o nome de uma entrada de arquivos, quando ela pode existir no item.
+fn folder_entry<'a>(item: &str, name: &'a str) -> Option<(&'a str, &'a str)> {
+    let allowed: &[&str] = match item {
+        "claude_instructions" => &["rules", ""],
+        "claude_skills" => &["skills"],
+        "claude_agents" => &["agents", "commands", "output-styles"],
+        "claude_hooks" => &["hooks"],
+        _ => &[],
+    };
+    let (folder, base) = name.rsplit_once('/').unwrap_or(("", name));
+    (allowed.contains(&folder)
+        && !base.is_empty()
+        && ![".", ".."].contains(&base)
+        && (!folder.is_empty() || base.ends_with(".md"))
+        && !escapes(name))
+    .then_some((folder, base))
+}
+/// O pacote veio de quem não enxerga a permissão de execução: a que o arquivo já tem aqui fica.
+fn keep_exec(dest: &Path, files: &mut BTreeMap<String, Blob>) {
+    for (rel, blob) in files {
+        let path = if rel.is_empty() { dest.to_owned() } else { dest.join(rel) };
+        if let Ok(mode) = files::mode(&path) {
+            blob.mode |= mode & 0o111;
+        }
     }
 }
 pub fn escapes(path: &str) -> bool {
