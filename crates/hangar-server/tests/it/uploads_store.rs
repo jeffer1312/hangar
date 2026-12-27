@@ -72,11 +72,15 @@ async fn replace_swaps_the_content_at_the_same_path_and_never_revives_a_removed_
     let name = path.file_name().unwrap().to_str().unwrap();
     let sent = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     fs::File::options().write(true).open(&path).unwrap().set_modified(sent).unwrap();
-    store.replace("project", "session", name, block(b"menor")).await.unwrap();
+    let source = fs::metadata(&path).unwrap();
+    store.replace("project", "session", name, &source, block(b"menor")).await.unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"menor");
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), sent, "a data é a do envio");
+    // Arquivo editado enquanto o conteúdo novo era feito: fica a edição.
+    store.replace("project", "session", name, &source, block(b"velho")).await.unwrap_err();
+    assert_eq!(fs::read(&path).unwrap(), b"menor");
     fs::remove_file(&path).unwrap();
-    let error = store.replace("project", "session", name, block(b"menor")).await.unwrap_err();
+    let error = store.replace("project", "session", name, &source, block(b"menor")).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 0, "sobrou temporário");
 }

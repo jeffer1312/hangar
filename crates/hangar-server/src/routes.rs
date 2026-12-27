@@ -1925,6 +1925,12 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         match who(&st, peer, &req).await { Ok((_, caller)) => caller, Err(e) => return crate::auth::unavailable(e) }
     } else { None };
     if matches!(&caller, Some(Caller::Owner)) || (uploads && session_ok(&caller)) {
+        // A borda dá o teto do vídeo antes de saber quem pede; ele é só do dono.
+        let req = if uploads && !matches!(&caller, Some(Caller::Owner)) {
+            let cap = crate::http_body_limit::MAX_BYTES;
+            if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() { return declared_too_large(req, cap); }
+            req.map(|body| Body::new(http_body_util::Limited::new(body, cap)))
+        } else { req };
         let upload_epoch = crate::telemetry_hooks::upload_epoch(&st, &req, caller.as_ref());
         let headers = req.headers().clone();
         let path = req.uri().path().to_owned();

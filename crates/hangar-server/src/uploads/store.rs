@@ -793,14 +793,18 @@ impl UploadStore {
     }
 
     /// Troca o conteúdo de um anexo que já existe, sem mudar o caminho que a conversa cita. Quem está lendo o
-    /// arquivo termina de ler o antigo.
-    pub async fn replace<S>(&self, project: &str, session: &str, filename: &str, stream: S) -> io::Result<()>
+    /// arquivo termina de ler o antigo. `source` é o arquivo de que o conteúdo novo saiu: se ele mudou, nada é trocado.
+    pub async fn replace<S>(&self, project: &str, session: &str, filename: &str, source: &fs::Metadata, stream: S) -> io::Result<()>
     where S: Stream<Item = io::Result<Bytes>> {
         upload_filename(filename)?;
         let mut partial = self.receive(project, session, filename, None, stream).await?;
         // Anexo podado no meio não volta. A data é a do envio: dela saem a retenção, a ordem da galeria e a janela do
         // `Fallback`.
-        let sent = partial.directory.open_file(filename, false)?.metadata()?.modified()?;
+        let current = partial.directory.open_file(filename, false)?.metadata()?;
+        let sent = current.modified()?;
+        if current.len() != source.len() || sent != source.modified()? {
+            return Err(io::Error::other("o anexo mudou durante a troca"));
+        }
         partial.file.as_ref().unwrap().set_modified(sent)?;
         partial.directory.verify()?;
         if !partial.directory.owns_temporary(&partial.name, &partial.identity) {

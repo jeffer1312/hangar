@@ -156,21 +156,20 @@ async fn publish(
 }
 
 async fn duration_of(src: &str) -> f64 {
-    let probe = run(
-        "ffprobe",
-        &args(&[
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            src,
-        ]),
-        30,
-    )
-    .await;
-    probe
+    probe_seconds(&["-show_entries", "format=duration"], src).await
+}
+
+/// A duração só da imagem: a do arquivo é a da faixa mais longa, e esconderia um vídeo cortado com o som inteiro.
+async fn picture_duration_of(src: &str) -> f64 {
+    probe_seconds(&["-select_streams", "v:0", "-show_entries", "stream=duration"], src).await
+}
+
+async fn probe_seconds(entries: &[&str], src: &str) -> f64 {
+    let mut values = vec!["-v", "error"];
+    values.extend_from_slice(entries);
+    values.extend_from_slice(&["-of", "default=noprint_wrappers=1:nokey=1", src]);
+    run("ffprobe", &args(&values), 30)
+        .await
         .and_then(|v| String::from_utf8(v).ok())
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -338,7 +337,7 @@ const COMPACT_TIMEOUT_S: u64 = 2 * 60 * 60;
 fn compact_args(src: &str, dest: &str, size: u64) -> Vec<String> {
     args(&[
         // Duas threads: roda em segundo plano, numa máquina que está trabalhando.
-        "-nostdin", "-y", "-threads", "2", "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
+        "-nostdin", "-y", "-xerror", "-threads", "2", "-i", src, "-map", "0:v:0", "-map", "0:a?",
         "-vf", "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
         "-fpsmax", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-threads", "2",
         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-fs", &size.to_string(), dest,
@@ -350,7 +349,8 @@ fn compact_args(src: &str, dest: &str, size: u64) -> Vec<String> {
 async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &str, path: &Path) -> Result<(), &'static str> {
     let name = path.file_name().and_then(|s| s.to_str()).ok_or("upload_compact_unreadable")?;
     let _turn = COMPACTING.lock().await;
-    let size = tokio::fs::metadata(path).await.map_err(|_| "upload_compact_unreadable")?.len();
+    let source = tokio::fs::metadata(path).await.map_err(|_| "upload_compact_unreadable")?;
+    let size = source.len();
     // Sobra de um servidor encerrado no meio.
     match crate::accounts::storage::remove_tree(scratch) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err("upload_compact_scratch"),
@@ -359,7 +359,9 @@ async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &s
     let _owned = crate::accounts::storage::NewDirectory::create(scratch).map_err(|_| "upload_compact_scratch")?;
     let src = store.resolve(project, session, name).map_err(|_| "upload_compact_unreadable")?;
     let src = src.to_string_lossy().into_owned();
-    let before = duration_of(&src).await;
+    // O resultado existe duas vezes por um instante: na pasta de trabalho e no cofre.
+    if hangar_terminal_launch::free_mib(scratch).is_some_and(|free| free < (size >> 20) * 2 + 1024) { return Err("upload_compact_no_space") }
+    let before = picture_duration_of(&src).await;
     if before == 0.0 { return Err("upload_compact_no_duration") }
     let dest = scratch.join(format!("compact.{}", extension(name)));
     let dest_text = dest.to_string_lossy().into_owned();
@@ -367,9 +369,9 @@ async fn compact(scratch: &Path, store: &UploadStore, project: &str, session: &s
     let compacted = tokio::fs::metadata(&dest).await.map_err(|_| "upload_compact_failed")?.len();
     // O corte do `-fs` para um pouco antes do tamanho pedido.
     if compacted >= size / 10 * 9 { return Ok(()) }
-    if (before - duration_of(&dest_text).await).abs() > 2.0 { return Err("upload_compact_truncated") }
+    if (before - picture_duration_of(&dest_text).await).abs() > 2.0 { return Err("upload_compact_truncated") }
     let stream = file_stream(&dest).await.map_err(|_| "upload_compact_failed")?;
-    store.replace(project, session, name, stream).await.map_err(|_| "upload_compact_replace")
+    store.replace(project, session, name, &source, stream).await.map_err(|_| "upload_compact_replace")
 }
 
 /// O áudio do vídeo, no perfil de vídeo; falha vira texto vazio e o anexo segue.
