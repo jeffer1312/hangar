@@ -75,6 +75,9 @@ Fim da lista com espaço interno: `StateInner::max_scroll_offset` (`src/elements
 baixo, como o layout, a roda e a barra de rolagem já faziam. Sem ele, quem rola até `max_offset_for_scrollbar` parava
 antes do fim, com a última linha dentro do espaço reservado.
 
+Linha que cresce por cima: `ListState::scroll_to_grown_item` (`src/elements/list.rs`) conta a posição a partir do fim da
+linha e a resolve no mesmo layout que a mede. Até lá a linha guarda a altura antiga, para a roda não sair dela.
+
 ## Passagem para o gpui 0.3.0 (gpui-pre 0.3.12 → gpui 0.3.0)
 
 - Desfoque de fundo, adaptado: a cena passou a dar ordem às camadas só quando a mais externa fecha (`push_layer` sem

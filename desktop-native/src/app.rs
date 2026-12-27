@@ -11782,6 +11782,7 @@ impl Hangar {
                         .children(self.render_jump_pill(cx))
                         .children(coord_float)
                         .child(self.rail_watch())
+                        .child(self.older_watch(cx))
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);
                     self.sync_question_dock(window, cx);
