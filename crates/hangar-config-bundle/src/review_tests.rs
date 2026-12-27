@@ -272,6 +272,7 @@ fn what_returns_from_another_disk_is_copied_whole_before_the_current_one_leaves(
     std::fs::remove_file(&stuck).unwrap();
     back().unwrap();
     assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("de antes".to_owned(), "ref: main".to_owned()));
+    assert_eq!(read(from.join(".git/HEAD")), "ref: main", "o repositório passa pelo backup, onde a retomada o acha");
     let left: Vec<_> = std::fs::read_dir(at.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(left, ["x"], "nada sobra ao lado");
 }

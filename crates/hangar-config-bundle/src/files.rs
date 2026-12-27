@@ -253,14 +253,8 @@ pub fn put_back(at: &Path, from: &Path, roots: &Roots, backups: &Path) -> Result
     let (Some(parent), Some(stored)) = (at.parent(), from.parent()) else { return Err(Error::invalid("entrada sem pasta")) };
     std::fs::create_dir_all(parent)?;
     let staging = tempfile::Builder::new().prefix(".hangar-config-").tempdir_in(parent)?;
-    // Noutro disco, a cópia fica pronta ao lado de `at` antes de o que está lá sair; a do backup continua onde está.
     let ready = staging.path().join("volta");
-    let from = if same_disk(stored, staging.path())? {
-        from
-    } else {
-        copy_tree(from, &ready)?;
-        ready.as_path()
-    };
+    let same = same_disk(stored, staging.path())?;
     let mut done = Vec::new();
     let mut move_one = |now: PathBuf, to: PathBuf| -> Result<(), Error> {
         move_path(&now, &to)?;
@@ -276,10 +270,13 @@ pub fn put_back(at: &Path, from: &Path, roots: &Roots, backups: &Path) -> Result
                 }
             }
         }
+        // Noutro disco, a cópia fica pronta ao lado de `at` antes de o que está lá sair. As pastas de cima já estão no
+        // backup: numa queda, a retomada as acha ali.
+        if !same { copy_tree(from, &ready)?; }
         if at.symlink_metadata().is_ok() {
             move_one(at.to_owned(), backup_target(at, roots, backups)?)?;
         }
-        move_path(from, at)
+        move_path(if same { from } else { &ready }, at)
     })();
     let Err(error) = outcome else { return Ok(()) };
     let error = rolled_back(done, error);

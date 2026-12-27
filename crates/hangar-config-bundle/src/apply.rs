@@ -584,6 +584,12 @@ impl<S: Services> Apply<S> {
             Ok(())
         });
         if let Err(error) = edited {
+            // A troca pode falhar já com o arquivo novo no lugar: o que saiu do principal não volta às contas.
+            if let Ok(now) = export::read_json(path) {
+                for (_, values) in &mut taken {
+                    values.retain(|(at, _)| at.iter().try_fold(&now, |found, key| found.get(key)).is_some());
+                }
+            }
             self.give_back_to_accounts(file, &taken);
             let Some(reason) = busy else { return Err(error) };
             for (key, outcome) in outcomes {

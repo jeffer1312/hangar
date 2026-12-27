@@ -58,7 +58,7 @@ Item que não dá para apagar (`can_delete: false`) fica em "Deixar só lá" qua
 7. **Primeiro contato aplica as liberações de lote**: copiar, só o que falta; apagar, só o `seen`. As sem lote continuam marcadas como vistas.
 8. **Só "deixar" não vira lote para desfazer:** sem efeito, o Continuar conclui, sem tela de Desfazer. Máquina que estava desligada pergunta de novo quando ligar; é outra diferença.
 9. **O que só vai com o toque e já teve acerto (`base`) também distingue apagado de nunca visto:** `gone_here` e `gone_main` valem para ele. Sem acerto, fica `only_main` e `only_here`.
-10. **Quem segue declara que sabe desfazer** ao pedir `entries` (parâmetro `undo=1`), e a principal só entrega liberação de lote a quem declara. Se alguma máquina ligada e envolvida não tem `can_undo`, o app avisa no resumo e manda tudo sem `batch`,
+10. **Quem segue declara que sabe desfazer** ao pedir `entries` (parâmetro `undo=1`), e a principal só entrega liberação de lote a quem declara, menos a cópia do que vai sozinho, que protege a versão de quem já tem. Se alguma máquina ligada e envolvida não tem `can_undo`, o app avisa no resumo e manda tudo sem `batch`,
     sem oferecer Desfazer. Máquina desligada não esconde o Desfazer: o fim diz que ela volta quando ligar.
 11. **Desfazer pega a mesma trava das ordens** (`ordering`), e ordem de lote já desfeito é recusada com `main_machine_batch_undone`, em quem manda e na principal. Trocar a principal encerra os lotes: `batches` fica vazio e o Desfazer some.
 12. **O diário vencido só se limpa depois de ler `undone` da principal.** Lote desfeito que a máquina já não guarda aparece em `failures` com `main_machine_undo_expired`.

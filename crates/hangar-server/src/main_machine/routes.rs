@@ -315,10 +315,10 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     let published = blocking(st, publish).await.map_err(|error| unreadable(&error))?;
     drop(settled);
     let mut published = published.ok_or_else(busy)?;
-    // Sem saber desfazer, ela apagaria ou trocaria algo que depois não teria volta. A cópia só para quem não tem segue: sem
-    // ela, a versão de lá, mudada nos dois lados, daria lugar à da principal.
+    // Sem saber desfazer, ela apagaria ou trocaria algo que depois não teria volta. No que vai sozinho, a cópia só para quem
+    // não tem segue: sem ela, a versão de lá, mudada nos dois lados, daria lugar à da principal.
     if asked("undo") != "1" {
-        published.released.retain(|_, release| release.batch.is_none() || release.missing);
+        published.released.retain(|entry, release| release.batch.is_none() || (release.missing && is_automatic(entry)));
     }
     let reply = if published.revision == revision {
         // O `PeerClient` trata 304 como recusa.

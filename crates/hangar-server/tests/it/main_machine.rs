@@ -1545,14 +1545,16 @@ async fn the_others_wait_while_the_main_machine_gives_back_and_a_restart_in_the_
 }
 
 #[tokio::test]
-async fn a_machine_that_cannot_undo_does_not_receive_what_a_batch_replaces() {
-    let (a, b) = pair().await;
-    b.teach("1");
-    b.round().await;
-    b.confirm(SYNC, &[(SKILL, "here")]).await;
-    let released = async |undo: &str| a.ask(Method::GET, &format!("/api/main-machine/entries?machine=b&revision={undo}"), None).await.1["released"].clone();
-    assert_eq!(released("").await, json!({}));
-    assert_eq!(released("&undo=1").await[SKILL]["batch"], BATCH);
+async fn a_machine_that_cannot_undo_does_not_receive_the_skill_of_a_batch() {
+    for path in [SYNC, COPY] {
+        let (a, b) = pair().await;
+        b.teach("1");
+        b.round().await;
+        b.confirm(path, &[(SKILL, "here")]).await;
+        let released = async |undo: &str| a.ask(Method::GET, &format!("/api/main-machine/entries?machine=b&revision={undo}"), None).await.1["released"].clone();
+        assert_eq!(released("").await, json!({}), "{path}");
+        assert_eq!(released("&undo=1").await[SKILL]["batch"], BATCH, "{path}");
+    }
 }
 
 #[tokio::test]
