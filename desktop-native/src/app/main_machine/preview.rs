@@ -23,7 +23,7 @@ fn read(id: &str, chosen: bool, extra: Value) -> (String, rules::Read) {
 /// As três ligadas, com o que cada uma tem de diferente, e a quarta desligada.
 fn reads(chosen: bool, pc: Value, vps: Value) -> Reads { fleet(chosen, json!({}), pc, vps) }
 
-fn fleet(chosen: bool, main: Value, pc: Value, vps: Value) -> Reads {
+pub(super) fn fleet(chosen: bool, main: Value, pc: Value, vps: Value) -> Reads {
     Reads::from([read("notebook", chosen, main), read("pc", chosen, pc), read("vps", chosen, vps), ("office".to_owned(), rules::Read::Offline)])
 }
 

@@ -33,7 +33,7 @@ export function useJustEqual(): ReadonlySet<string> {
   const taps = useMainMachine((s) => s.taps);
   return useMemo(() => {
     const states = tapStates(servers, reads, taps);
-    return new Set(Object.values(taps).flatMap(({ server, difference }) => (server && states[difference.entry]?.state === 'done' ? difference.machines.map((one) => one.server) : [])));
+    return new Set(Object.values(taps).flatMap(({ server, difference, waits }) => (server && states[difference.entry]?.state === 'done' ? waits : [])));
   }, [servers, reads, taps]);
 }
 

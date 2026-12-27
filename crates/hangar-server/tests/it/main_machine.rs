@@ -165,7 +165,12 @@ impl Machine {
     }
 
     async fn send(&self, path: &str, batch: Option<&str>, picks: &[(&str, &str)]) -> Value {
-        let entries: Vec<Value> = picks.iter().map(|(entry, keep)| json!({"entry": entry, "keep": keep})).collect();
+        let view = self.view().await;
+        // Num lote, a versão que a tela mostrou vai junto.
+        let entries: Vec<Value> = picks.iter().map(|(entry, keep)| match batch.and_then(|_| difference(&view, entry)) {
+            Some(shown) if path == SYNC => json!({"entry": entry, "keep": keep, "version": shown["version"]}),
+            _ => json!({"entry": entry, "keep": keep}),
+        }).collect();
         let mut body = json!({"entries": entries});
         if let Some(batch) = batch {
             body["batch"] = json!(batch);
@@ -238,13 +243,18 @@ impl Machine {
     }
 
     async fn finish(&self, path: &str, batch: Option<&str>, picks: &[(&str, &str)]) -> Vec<Value> {
-        let mut changes = self.st.main_machine.changes();
         let reply = self.send(path, batch, picks).await;
+        self.ended(&reply["id"], picks).await
+    }
+
+    /// Vai até o fim do pedido `id`.
+    async fn ended(&self, id: &Value, picks: &[(&str, &str)]) -> Vec<Value> {
+        let mut changes = self.st.main_machine.changes();
         let finished = async {
             loop {
                 changes.borrow_and_update();
                 let view = self.view().await;
-                let rows: Vec<Value> = view["syncs"].as_array().unwrap().iter().filter(|row| row["id"] == reply["id"]).cloned().collect();
+                let rows: Vec<Value> = view["syncs"].as_array().unwrap().iter().filter(|row| row["id"] == *id).cloned().collect();
                 assert_eq!(rows.len(), picks.len());
                 for (entry, keep) in picks {
                     assert!(rows.iter().any(|row| row["entry"] == *entry && row["keep"] == *keep), "{rows:?}");
@@ -1009,7 +1019,7 @@ async fn a_tap_that_cannot_be_done_says_why_and_changes_nothing() {
     assert_eq!(b.tap(bar, "delete").await["code"], "config_sync_entry_unsupported");
     assert_eq!(b.tap(SKILL, "here").await["code"], "main_machine_no_difference");
     assert_eq!(std::fs::read_to_string(a.path(".claude/settings.json")).unwrap(), settings);
-    for entries in [json!([]), json!([{"entry": "claude_accounts/x", "keep": "here"}]), json!([{"entry": SKILL, "keep": "outro"}])] {
+    for entries in [json!([]), json!([{"entry": "claude_accounts/x", "keep": "here"}]), json!([{"entry": SKILL, "keep": "outro"}]), json!([{"entry": SKILL, "keep": "delete", "missing": true}])] {
         let (status, refused) = b.ask(Method::POST, SYNC, Some(json!({"entries": entries}))).await;
         assert_eq!((status, &refused["detail"]["code"]), (422, &json!("main_machine_invalid")), "{entries}");
     }
@@ -1103,6 +1113,57 @@ async fn a_hook_goes_with_the_script_chosen_in_the_same_tap() {
     assert!(rows.iter().all(|row| row["state"] == "done"), "{rows:?}");
     assert_eq!((a.skill().as_deref(), b.skill().as_deref()), (Some("da principal"), Some("da principal")));
     assert!(a.hooked());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_only_for_who_lacks_it_waits_for_the_script_chosen_in_the_same_request() {
+    let (a, b) = pair().await;
+    a.teach("da principal");
+    b.teach("da b");
+    b.hook();
+    b.round().await;
+    let view = b.view().await;
+    let version = |entry: &str| difference(&view, entry).unwrap()["version"].clone();
+    let entries = json!([
+        {"entry": HOOK, "keep": "here", "missing": true, "version": version(HOOK)},
+        {"entry": SKILL, "keep": "main", "version": version(SKILL)},
+    ]);
+    let (status, reply) = b.ask(Method::POST, SYNC, Some(json!({"entries": entries, "batch": BATCH}))).await;
+    assert_eq!(status, 200, "{reply}");
+    let rows = b.ended(&reply["id"], &[(HOOK, "here"), (SKILL, "main")]).await;
+    assert!(rows.iter().all(|row| row["state"] == "done"), "{rows:?}");
+    assert_eq!((a.skill().as_deref(), b.skill().as_deref()), (Some("da principal"), Some("da principal")));
+    assert!(a.hooked());
+}
+
+#[tokio::test]
+async fn what_changed_here_after_the_person_saw_it_is_neither_sent_nor_replaced_nor_erased() {
+    for (before, picks) in [(Some("vista"), &["delete", "main", "here"][..]), (None, &["main"][..])] {
+        let (a, b) = pair().await;
+        a.teach("da principal");
+        if let Some(text) = before {
+            b.teach(text);
+        }
+        b.round().await;
+        let version = difference(&b.view().await, SKILL).unwrap()["version"].clone();
+        assert_eq!(version.is_null(), before.is_none());
+        b.teach("editada depois");
+        for keep in picks {
+            // Quem não tinha a entrada não manda versão.
+            let mut entry = json!({"entry": SKILL, "keep": keep, "missing": before.is_none()});
+            if !version.is_null() {
+                entry["version"] = version.clone();
+            }
+            let (status, reply) = b.ask(Method::POST, SYNC, Some(json!({"entries": [entry], "batch": BATCH}))).await;
+            assert_eq!(status, 200, "{reply}");
+            let row = b.ended(&reply["id"], &[(SKILL, *keep)]).await.remove(0);
+            assert_eq!((&row["state"], &row["code"]), (&json!("failed"), &json!("config_sync_item_changed")), "{keep}");
+            b.round().await;
+            assert_eq!((a.skill().as_deref(), b.skill().as_deref()), (Some("da principal"), Some("editada depois")), "{keep}");
+        }
+        assert_eq!((&a.view().await["batches"], &b.view().await["batches"]), (&json!([]), &json!([])));
+    }
 }
 
 #[cfg(unix)]

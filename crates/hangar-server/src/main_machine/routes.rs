@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::{
     Standing, blocking,
     cycle::FRAGILE,
-    differences::{self, JOB_UNKNOWN, Keep, Order, Wanted},
+    differences::{self, JOB_UNKNOWN, Keep, Order, Shown, Wanted},
     now_ms, publish, settle_choice, snapshot, unavailable,
     undo::{self, UNDONE},
     view,
@@ -114,6 +114,12 @@ struct Tapped {
 struct TappedEntry {
     entry: Entry,
     keep: Keep,
+    /// Só para quem não tem, como em `differences/copy`.
+    #[serde(default)]
+    missing: bool,
+    /// A `version` que a diferença mostrou nesta máquina; ausente quando ela não tinha a entrada.
+    #[serde(default)]
+    version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -172,9 +178,9 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
         COPY_ORDER => heavy(st, request, true).await,
         HEAVY => job(st, query.as_deref()).await,
         SYNC | COPY => {
-            let missing = path == COPY;
+            let copy = path == COPY;
             let tapped: Tapped = body(request).await?;
-            if missing && tapped.entries.iter().any(|tapped| tapped.keep == Keep::Delete) {
+            if tapped.entries.iter().any(|tapped| (copy || tapped.missing) && tapped.keep == Keep::Delete) {
                 return Err(invalid());
             }
             if tapped.entries.is_empty() || !tapped.entries.iter().all(|tapped| snapshot::travels(&tapped.entry)) {
@@ -182,8 +188,13 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
             }
             named(tapped.batch.as_deref())?;
             let standing = taking_part(st).await?;
-            let wanted: BTreeMap<Entry, Wanted> =
-                tapped.entries.into_iter().map(|TappedEntry { entry, keep }| (entry, Wanted { keep, missing })).collect();
+            // A principal não mostra diferenças, e o app sem lote não diz a versão: neles, a falta dela não diz nada.
+            let told = !copy && tapped.batch.is_some() && standing.role != Role::Main;
+            let wanted = tapped.entries.into_iter().map(|TappedEntry { entry, keep, missing, version }| {
+                let shown = (told || version.is_some()).then_some(version);
+                (entry, (Wanted { keep, missing: copy || missing }, shown))
+            });
+            let wanted: BTreeMap<Entry, (Wanted, Shown)> = wanted.collect();
             Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted, tapped.batch)})))
         }
         IGNORE => {

@@ -4,8 +4,8 @@ use super::*;
 use super::differences::{card, icon_box, not_received, press};
 use super::stage::{self, Badge, Curve, Node, Spot, Stroke, mix};
 use crate::motion::MAIN_MACHINE_GLIDE as GLIDE;
-use rules::{Batch, BatchState, CardKind, Choices, Decision, DecisionCard, DecisionItem, DecisionTask, Difference, Effect, EffectLine, Group, Keep, SyncState, TaskPath};
-use std::{collections::BTreeSet, rc::Rc};
+use rules::{Batch, BatchState, CardKind, Choices, Decision, DecisionCard, DecisionItem, DecisionTask, Difference, Effect, EffectLine, Group, Keep, MachineDifference, SyncState, TaskPath};
+use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 /// O servidor guarda os envios só na memória: reiniciado, ele os esquece. A folga é a volta em que o fim de um envio chega
 /// antes de a diferença sair da lista.
@@ -33,6 +33,8 @@ struct Sent {
     /// A máquina que recebeu o pedido.
     server: String,
     keep: Keep,
+    /// As que o pedido muda. A que não listava a diferença, ou fica com a versão própria, não segura o fim.
+    changes: Vec<String>,
     fate: Fate,
     lost: Option<Duration>,
     /// A última vez em que ele, ou outro da mesma máquina, estava andando.
@@ -54,13 +56,15 @@ pub(super) struct Run {
 }
 
 impl Run {
-    fn new(batch: Option<String>, lines: Vec<EffectLine>, tasks: &[DecisionTask], reads: &Reads, now: Duration) -> Self {
+    /// `cards`: os que a pessoa viu ao confirmar.
+    fn new(batch: Option<String>, lines: Vec<EffectLine>, cards: &[DecisionCard], tasks: &[DecisionTask], reads: &Reads, now: Duration) -> Self {
         let group = |entry: &str| lines.iter().flat_map(|line| &line.items).find(|(known, ..)| known == entry).map_or(Group::Other, |(_, group, _)| *group);
         let mut sent = Vec::new();
         for task in tasks {
             for (entry, keep) in &task.entries {
                 let Some(keep) = *keep else { continue };
-                sent.push(Sent { entry: entry.clone(), group: group(entry), server: task.server.clone(), keep, fate: Fate::Going, lost: None, active: now,
+                let changes = cards.iter().flat_map(|card| &card.items).find(|item| item.entry == *entry).map(|item| item.changed_by(task.path)).unwrap_or_default();
+                sent.push(Sent { entry: entry.clone(), group: group(entry), server: task.server.clone(), keep, changes, fate: Fate::Going, lost: None, active: now,
                     old: rules::failed_syncs(reads, entry) });
             }
         }
@@ -90,17 +94,18 @@ impl Run {
         let (busy, mut changed) = (self.busy, false);
         for (sent, sync) in self.sent.iter_mut().zip(syncs) {
             let state = sync.as_ref().map(|sync| sync.state);
-            let differs = differences.iter().find(|difference| difference.entry == sent.entry);
+            let differs: Vec<&MachineDifference> = differences.iter().filter(|difference| difference.entry == sent.entry).flat_map(|difference| &difference.machines)
+                .filter(|machine| sent.changes.contains(&machine.server)).collect();
             let fate = if sent.fate == Fate::Done {
                 // A principal terminou, mas outra máquina ainda aplica, falhou ou voltou a mostrar a diferença.
                 if state == Some(SyncState::Failed) { Fate::Failed(sync.map(|sync| sync.failures).unwrap_or_default()) }
-                else if state == Some(SyncState::Sending) || differs.is_some() {
+                else if state == Some(SyncState::Sending) || !differs.is_empty() {
                     (sent.active, sent.lost) = (now, None);
                     Fate::Going
                 } else { continue }
             }
                 // Só com a confirmação: fora da lista porque a máquina caiu não é feito. A que falhou ainda pode terminar bem.
-                else if !blind && differs.is_none() && state == Some(SyncState::Done) { Fate::Done }
+                else if !blind && differs.is_empty() && state == Some(SyncState::Done) { Fate::Done }
                 else if sent.fate != Fate::Going { continue }
                 else if state == Some(SyncState::Failed) { Fate::Failed(sync.map(|sync| sync.failures).unwrap_or_default()) }
                 else if busy || state == Some(SyncState::Sending) || moving.contains(&sent.server) {
@@ -109,11 +114,11 @@ impl Run {
                 } else if !blind && state.is_none() && matches!(reads.get(&sent.server), Some(rules::Read::Ok(_))) {
                     if now.saturating_sub(*sent.lost.get_or_insert(now)) < LOST_AFTER { continue; }
                     // Quem viu a diferença responde e não a vê mais: terminou antes de o servidor reiniciar.
-                    if differs.is_none() { Fate::Done } else { Fate::Lost }
+                    if differs.is_empty() { Fate::Done } else { Fate::Lost }
                 } else {
                     sent.lost = None;
                     if now.saturating_sub(sent.active) < APPLY_FOR { continue; }
-                    Fate::Failed(unreached(servers, reads, &sent.server, differs))
+                    Fate::Failed(unreached(servers, reads, &sent.server, &differs))
                 };
             sent.fate = fate;
             changed = true;
@@ -175,15 +180,13 @@ impl Run {
 }
 
 /// Quem não terminou no prazo: a que desligou, ou as que ainda veem a diferença.
-fn unreached(servers: &[ServerEntry], reads: &Reads, server: &str, differs: Option<&Difference>) -> Vec<MachineFailure> {
+fn unreached(servers: &[ServerEntry], reads: &Reads, server: &str, differs: &[&MachineDifference]) -> Vec<MachineFailure> {
     let failure = |server: &str, name: &str, key: &str| MachineFailure { server: server.to_owned(), name: name.to_owned(), reason: tr_shared(key, &[]), detail: String::new() };
-    match differs.filter(|_| matches!(reads.get(server), Some(rules::Read::Ok(_)))) {
-        Some(difference) => difference.machines.iter().map(|machine| failure(&machine.server, &machine.name, "main_machine_err_main_unreachable")).collect(),
-        None => {
-            let name = servers.iter().find(|entry| entry.id == server).map(|entry| entry.label.as_str()).unwrap_or_default();
-            vec![failure(server, name, "main_machine_err_no_answer")]
-        }
+    if !differs.is_empty() && matches!(reads.get(server), Some(rules::Read::Ok(_))) {
+        return differs.iter().map(|machine| failure(&machine.server, &machine.name, "main_machine_err_main_unreachable")).collect();
     }
+    let name = servers.iter().find(|entry| entry.id == server).map(|entry| entry.label.as_str()).unwrap_or_default();
+    vec![failure(server, name, "main_machine_err_no_answer")]
 }
 
 /// Os três primeiros nomes: um lote inteiro encheria a tela.
@@ -194,7 +197,25 @@ fn few(names: &[&str]) -> String {
 }
 
 /// O Desfazer que a pessoa pediu.
-struct Undo { batch: String, busy: bool, at: Duration }
+struct Undo {
+    batch: String,
+    busy: bool,
+    at: Duration,
+    /// O que já tinha falhado em cada máquina quando ele foi pedido de novo.
+    stale: BTreeMap<String, Vec<rules::EntryFailure>>,
+}
+
+impl Undo {
+    /// A máquina que ainda mostra a falha de antes não soube do pedido novo: até mudar, ou até o prazo, ela conta como esperando.
+    fn awaited(&mut self, mut batch: Batch, now: Duration) -> Batch {
+        self.stale.retain(|server, failures| batch.again.get(server) == Some(&*failures));
+        if self.stale.is_empty() || now.saturating_sub(self.at) >= APPLY_FOR { return batch; }
+        batch.waiting.extend(self.stale.values().filter_map(|failures| Some(failures.first()?.machine.name.clone())));
+        batch.failures.retain(|failure| !self.stale.contains_key(&failure.machine.server));
+        batch.state = BatchState::Undoing;
+        batch
+    }
+}
 
 // ---- A tela ----
 
@@ -361,7 +382,8 @@ impl Decider {
         if *self.cards != cards { self.cards = Rc::new(cards); }
         (self.tiles, self.main, self.cannot_undo) = (tiles, main, cannot_undo);
         let id = self.undo.as_ref().map(|undo| undo.batch.clone()).or_else(|| Some(self.ended.as_ref()?.id.clone())).or_else(|| self.run.as_ref()?.batch.clone());
-        let batch = id.and_then(|id| rules::batch(servers, reads, Some(&id)));
+        let batch = id.and_then(|id| rules::batch(servers, reads, Some(&id)))
+            .map(|batch| match &mut self.undo { Some(undo) => undo.awaited(batch, now), None => batch });
         changed |= self.batch != batch;
         self.batch = batch;
         // Quem desfez depois de "Desfeito" aparecer muda o que a tela diz.
@@ -415,9 +437,14 @@ impl Decider {
         }
     }
 
+    /// Os cartões e as escolhas que valem: no resumo, os que a pessoa leu.
+    fn basis(&self) -> (&Rc<Vec<DecisionCard>>, &Choices) {
+        self.frozen.as_ref().map_or((&self.cards, &self.choices), |(cards, choices)| (cards, choices))
+    }
+
     /// O que a pessoa decidiu, para mandar.
     fn decided(&self) -> (Vec<EffectLine>, Vec<DecisionTask>) {
-        let (cards, choices) = self.frozen.as_ref().map_or((&self.cards, &self.choices), |(cards, choices)| (cards, choices));
+        let (cards, choices) = self.basis();
         (rules::decision_summary(cards, choices), rules::decision_tasks(cards, choices))
     }
 
@@ -432,7 +459,10 @@ impl Decider {
 
     fn begin_undo(&mut self, batch: String, cx: &mut Context<Self>) {
         let now = self.clock(cx).now;
-        (self.undo, self.undo_error) = (Some(Undo { batch, busy: true, at: self.now() }), None);
+        let at = self.now();
+        let mut undo = Undo { batch, busy: true, at, stale: self.batch.as_ref().map(|seen| seen.again.clone()).unwrap_or_default() };
+        self.batch = self.batch.take().map(|seen| undo.awaited(seen, at));
+        (self.undo, self.undo_error) = (Some(undo), None);
         self.go_to(Step::Undoing, now);
         cx.notify();
     }
@@ -541,6 +571,7 @@ impl Decider {
     pub(super) fn texts(&self, step: Step) -> (String, String) {
         let text = |key: &str| tr_shared(key, &[]);
         let pair = |title: &str, body: &str| (text(title), text(body));
+        let returns = |later: &[String]| tr_shared("main_machine_decide_undone_later", &[("machines", and_list(later).as_str())]);
         match step {
             Step::Choose => {
                 let missing = self.cards.iter().any(|card| matches!(card.kind, CardKind::Missing(_)));
@@ -560,10 +591,11 @@ impl Decider {
                 (text("main_machine_decide_done"), if body.is_empty() { text("main_machine_decide_done_body_final") } else { body.join(" ") })
             }
             Step::Undone => match &self.ended {
-                Some(batch) if batch.state == BatchState::Partial || !batch.failures.is_empty() => pair("main_machine_decide_undo_partial", "main_machine_decide_partial_body"),
-                Some(batch) if !batch.later.is_empty() => {
-                    (text("main_machine_decide_undone"), tr_shared("main_machine_decide_undone_later", &[("machines", and_list(&batch.later).as_str())]))
+                Some(batch) if batch.state == BatchState::Partial || !batch.failures.is_empty() => {
+                    let (title, body) = pair("main_machine_decide_undo_partial", "main_machine_decide_partial_body");
+                    (title, if batch.later.is_empty() { body } else { format!("{body} {}", returns(&batch.later)) })
                 }
+                Some(batch) if !batch.later.is_empty() => (text("main_machine_decide_undone"), returns(&batch.later)),
                 _ => pair("main_machine_decide_undone", "main_machine_decide_undone_body"),
             },
         }
@@ -1059,7 +1091,7 @@ impl Decider {
     /// Confirma o que está marcado, com os pedidos aceitos na hora.
     fn confirm_sample(&mut self, cx: &mut Context<Self>) {
         let (lines, tasks) = self.decided();
-        let mut run = Run::new(Some(preview::BATCH.to_owned()), lines, &tasks, &Reads::new(), Duration::ZERO);
+        let mut run = Run::new(Some(preview::BATCH.to_owned()), lines, self.basis().0, &tasks, &Reads::new(), Duration::ZERO);
         run.answered(&tasks, Vec::new());
         self.begin(run, cx);
     }
@@ -1218,8 +1250,8 @@ impl Hangar {
     /// Só "deixar": sem resumo e sem lote, e a tela fecha.
     fn leave_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.main_machine.decider.clone().filter(|_| !self.main_machine.panel.busy() && !self.main_machine.sample) else { return };
-        let (_, tasks) = view.read(cx).decided();
-        self.send_tasks(tasks, None, cx);
+        let (cards, tasks) = { let decider = view.read(cx); (decider.basis().0.clone(), decider.decided().1) };
+        self.send_tasks(&cards, tasks, None, cx);
         view.update(cx, |decider, cx| { decider.choices = Choices::default(); decider.close(window, cx); });
     }
 
@@ -1227,18 +1259,19 @@ impl Hangar {
         let m = &self.main_machine;
         let Some(view) = m.decider.clone().filter(|_| !m.panel.busy() && !m.sample) else { return };
         if view.read(cx).step != Step::Summary { return; }
+        let cards = view.read(cx).basis().0.clone();
         let (lines, tasks) = view.read(cx).decided();
         let batch = rules::cannot_undo(&self.servers, &m.reads).is_empty().then(rules::new_batch).flatten();
-        let run = Run::new(batch.clone(), lines, &tasks, &m.reads, view.read(cx).now());
+        let run = Run::new(batch.clone(), lines, &cards, &tasks, &m.reads, view.read(cx).now());
         view.update(cx, |decider, cx| decider.begin(run, cx));
-        self.send_tasks(tasks, batch, cx);
+        self.send_tasks(&cards, tasks, batch, cx);
     }
 
-    /// Os pedidos seguem mesmo com a tela fechada.
-    fn send_tasks(&mut self, tasks: Vec<DecisionTask>, batch: Option<String>, cx: &mut Context<Self>) {
+    /// Os pedidos seguem mesmo com a tela fechada. `cards`: os que a pessoa viu, de onde sai a versão de cada máquina.
+    fn send_tasks(&mut self, cards: &[DecisionCard], tasks: Vec<DecisionTask>, batch: Option<String>, cx: &mut Context<Self>) {
         self.main_machine.wait_for_reply();
-        let (servers, sent) = (self.servers.clone(), tasks.clone());
-        let job = self.runtime.spawn(async move { rules::send_decisions(&servers, &sent, batch.as_deref()).await });
+        let (servers, requests) = (self.servers.clone(), rules::decision_requests(cards, &tasks, batch.is_some()));
+        let job = self.runtime.spawn(async move { rules::send_decisions(&servers, &requests, batch.as_deref()).await });
         cx.spawn(async move |this, cx| {
             let reply = job.await.ok();
             let _ = this.update(cx, |this, cx| {
@@ -1372,7 +1405,7 @@ mod tests {
         let cards = rules::decision_cards(&rules::differences(&servers, &preview::pending(true)), "Notebook");
         let choices = Choices { cards: HashMap::from([(CardKind::Missing(Group::Plugins), Decision::Delete)]), items: HashMap::from([(FALAR.to_owned(), Decision::Bring)]) };
         let tasks = rules::decision_tasks(&cards, &choices);
-        (Run::new(Some(BATCH.into()), rules::decision_summary(&cards, &choices), &tasks, reads, START), tasks)
+        (Run::new(Some(BATCH.into()), rules::decision_summary(&cards, &choices), &cards, &tasks, reads, START), tasks)
     }
 
     fn accepted(reads: &Reads) -> Run {
@@ -1412,6 +1445,31 @@ mod tests {
         assert_eq!(hear(&preview::decided(20, 3, None), 4), (true, true, 19), "a que terminava falhou");
         assert_eq!(hear(&preview::decided(23, 0, None), 5), (true, false, 22));
         assert_eq!(hear(&preview::pending(true), 6), (false, false, 0), "a diferença reapareceu");
+    }
+
+    #[test]
+    fn a_machine_the_choice_does_not_change_does_not_hold_the_end() {
+        const SKILL: &str = "claude_skills/skills/a";
+        let can_undo = || json!({"can_undo": true});
+        let row = |kind: &str, version: Option<&str>| json!({"can_undo": true, "differences": [{"entry": SKILL, "kind": kind, "version": version}]});
+        // O PC recebe o pedido e termina; o VPS fica como `after`.
+        let end = |pc: Value, vps: Value, decision: Decision, after: Value| {
+            let (servers, before) = (preview::servers(), preview::fleet(true, can_undo(), pc, vps));
+            let cards = rules::decision_cards(&rules::differences(&servers, &before), "Notebook");
+            let choices = Choices { items: HashMap::from([(SKILL.to_owned(), decision)]), ..Default::default() };
+            let tasks = rules::decision_tasks(&cards, &choices);
+            let mut run = Run::new(Some(BATCH.into()), rules::decision_summary(&cards, &choices), &cards, &tasks, &before, START);
+            run.answered(&tasks, Vec::new());
+            let done = json!({"can_undo": true, "syncs": [{"id": "1", "entry": SKILL, "state": "done"}]});
+            heard(&mut run, &preview::fleet(true, can_undo(), done, after), START);
+            (run.over(), run.failed())
+        };
+        let own = || row("changed", Some("bbbbbbbbbbbb"));
+        assert_eq!(end(row("gone_here", None), own(), Decision::Send, own()), (true, false), "o PC apagou, e o VPS tem a versão dele");
+        let from_pc = Decision::There(Some("pc".into()));
+        assert_eq!(end(row("changed", Some("aaaaaaaaaaaa")), can_undo(), from_pc, own()), (true, false), "o VPS tinha deixado como está");
+        let lacks = || row("only_main", None);
+        assert_eq!(end(lacks(), lacks(), Decision::Send, lacks()), (false, false), "o VPS também recebe, e ainda falta");
     }
 
     #[test]
@@ -1657,6 +1715,8 @@ mod tests {
 
         let view = open("unreturned", cx);
         assert_eq!((step(&view, cx), title(&view, cx)), (Step::Undone, text("main_machine_decide_undo_partial")));
+        let body = view.read_with(cx, |decider, _| decider.texts(Step::Undone).1);
+        assert!(body.starts_with(&text("main_machine_decide_partial_body")) && body.contains("Escritório"), "a desligada também é dita: {body}");
         assert!(!shown("main-machine-decide-second", cx));
         told(&view, &preview::decided(23, 0, Some("unfinished")), START, cx);
         assert!(shown("main-machine-decide-second", cx), "ainda dá para pedir de novo");
@@ -1675,6 +1735,31 @@ mod tests {
         told(&view, &reads, start + APPLY_FOR, cx);
         assert_eq!(step(&view, cx), Step::Undone);
         assert!(view.read_with(cx, |decider, _| decider.texts(Step::Undone).1).contains("PC de casa"));
+    }
+
+    #[::gpui::test]
+    fn asking_to_undo_again_does_not_end_on_the_failure_of_before(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        let view = open("unreturned", cx);
+        let unfinished = preview::decided(23, 0, Some("unfinished"));
+        told(&view, &unfinished, START, cx);
+        let again = |cx: &mut VisualTestContext| view.update(cx, |decider, cx| {
+            decider.begin_undo(BATCH.to_owned(), cx);
+            let undo = decider.undo.as_mut().unwrap();
+            undo.busy = false;
+            undo.at
+        });
+        let at = again(cx);
+        told(&view, &unfinished, at, cx);
+        assert_eq!(step(&view, cx), Step::Undoing, "o PC ainda não soube do pedido");
+        told(&view, &preview::decided(23, 0, Some("undoing")), at, cx);
+        assert_eq!(step(&view, cx), Step::Undoing);
+        told(&view, &unfinished, at, cx);
+        assert_eq!((step(&view, cx), title(&view, cx)), (Step::Undone, text("main_machine_decide_undo_partial")), "tentou e falhou de novo");
+
+        let at = again(cx);
+        told(&view, &unfinished, at + APPLY_FOR, cx);
+        assert_eq!((step(&view, cx), title(&view, cx)), (Step::Undone, text("main_machine_decide_undo_partial")), "o prazo passou");
     }
 
     #[::gpui::test]

@@ -61,6 +61,9 @@ pub(super) struct Wanted {
     pub missing: bool,
 }
 
+/// O que a tela mostrava desta máquina quando a pessoa decidiu; `Some(None)`: a entrada não existia aqui. `None`: não disse.
+pub(super) type Shown = Option<Option<String>>;
+
 /// A confirmação de que um pedido saiu e, ao apagar, as versões que a pessoa viu.
 #[derive(Clone, Debug)]
 pub(super) struct Origin {
@@ -239,21 +242,34 @@ pub(super) fn forget(st: &AppState, entries: &[Entry]) {
 }
 
 /// Começa os toques e devolve o id deles na hora; o andamento sai no estado.
-pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, Wanted>, batch: Option<String>) -> String {
+pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, (Wanted, Shown)>, batch: Option<String>) -> String {
     let id = hangar_core::ids::random_hex(8);
-    for (entry, Wanted { keep, .. }) in &wanted {
+    for (entry, (Wanted { keep, .. }, _)) in &wanted {
         begin(st, entry, id.clone(), *keep, Phase::Sending);
     }
     let (st, answer) = (st.clone(), id.clone());
     tokio::spawn(async move {
         // Em ordem de nome: a chave de API chega antes do serviço que aponta para ela.
-        let mut wanted: Vec<(Entry, Wanted)> = wanted.into_iter().collect();
+        let mut wanted: Vec<(Entry, (Wanted, Shown))> = wanted.into_iter().collect();
         wanted.sort_by_key(|(entry, _)| !brings(entry));
-        for (entry, wanted) in wanted {
+        // A chave do mesmo pedido pode trocar o segredo do serviço antes da vez dele: a versão vista é a de antes dela.
+        let mut early = BTreeMap::new();
+        for (entry, (_, shown)) in &mut wanted {
+            if entry.starts_with("hangar_prefs/service:") {
+                early.insert(entry.clone(), unchanged(&st, entry, shown.take()).await);
+            }
+        }
+        for (entry, (wanted, shown)) in wanted {
             if wanted.keep == Keep::Here && leans(&entry) {
                 arrived(&st, &id).await;
             }
-            let taken = if standing.role == Role::Main {
+            let same = match early.remove(&entry) {
+                Some(checked) => checked,
+                None => unchanged(&st, &entry, shown).await,
+            };
+            let taken = if let Err(failure) = same {
+                Err(failure)
+            } else if standing.role == Role::Main {
                 own(&st, &entry, wanted, batch.clone()).await.map(Phase::Done)
             } else {
                 ask(&st, &standing, &id, &entry, wanted, batch.clone()).await
@@ -264,6 +280,22 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
         st.main_machine.wake();
     });
     answer
+}
+
+/// Ninguém decidiu sobre outra versão além da que a tela mostrou.
+async fn unchanged(st: &Arc<AppState>, entry: &str, shown: Shown) -> Result<(), Failure> {
+    let Some(shown) = shown else { return Ok(()) };
+    let name = entry.to_owned();
+    let now = blocking(st, move |st| {
+        let now = snapshot::fresh(st);
+        Ok(match now.sides.get(&name) {
+            Some(Side::Present(hash)) => Ok(Some(version(&name, hash, &now.plain))),
+            Some(Side::Retained) => Ok(None),
+            None if !now.unread.contains_key(name.split('/').next().unwrap_or("")) => Ok(None),
+            Some(Side::Unread) | None => Err(Failure::from("config_sync_unreadable")),
+        })
+    });
+    if now.await.map_err(local)?? == shown { Ok(()) } else { Err(CHANGED.into()) }
 }
 
 /// O toque dado na própria principal: a versão que vale é a dela.
@@ -747,13 +779,17 @@ fn released_content(entry: &str, bundle: &Bundle, remote: &Remote) -> bool {
     matches!(remote.snapshot.sides.get(entry), Some(Side::Present(hash)) if sent == Some(hash.as_str()))
 }
 
+/// A versão como a tela a recebe. `plain`: o hash sem a permissão de execução, que o Windows não enxerga; com ela, o mesmo
+/// conteúdo teria duas versões.
+fn version(entry: &str, hash: &str, plain: &BTreeMap<Entry, String>) -> String {
+    plain.get(entry).map_or(hash, String::as_str).chars().take(12).collect()
+}
+
 /// O que cada diferença diz às telas além da entrada.
-///
-/// `plain`: o hash sem a permissão de execução, que o Windows não enxerga; com ela, o mesmo conteúdo teria duas versões.
 pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, plain: &BTreeMap<Entry, String>) {
     row.insert("kind".into(), json!(found.kind));
     row.insert("can_delete".into(), json!(can_delete(&found.entry)));
-    let version = found.here.as_ref().map(|hash| plain.get(&found.entry).unwrap_or(hash).chars().take(12).collect::<String>());
+    let version = found.here.as_ref().map(|hash| version(&found.entry, hash, plain));
     row.insert("version".into(), json!(version));
     if let Some(name) = readable(&found.entry) {
         row.entry("name").or_insert_with(|| json!(name));

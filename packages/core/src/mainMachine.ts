@@ -924,19 +924,12 @@ export function mainMachineFailures(servers: readonly Server[], reads: MainMachi
 /** O que cada máquina respondeu, para juntar às leituras, e as que não aceitaram. */
 export interface MainMachineReply { reads: MainMachineReads; failed: MachineFailure[] }
 
-async function toEach<T>(servers: readonly Server[], picks: readonly (T & { server: string })[],
-  ask: (server: Server, picks: T[]) => Promise<MainMachineRead | null>): Promise<MainMachineReply> {
-  const reads: Record<string, MainMachineRead> = {};
-  const failed: MachineFailure[] = [];
+/** Todas ao mesmo tempo, cada uma só com o que é dela. */
+async function toEach<T extends { server: string }>(servers: readonly Server[], picks: readonly T[], ask: (server: Server, mine: T[]) => Promise<void>): Promise<void> {
   await Promise.all(servers.map(async (server) => {
     const mine = picks.filter((pick) => pick.server === server.id);
-    if (!mine.length) return;
-    try {
-      const read = await ask(server, mine);
-      if (read) reads[server.id] = read;
-    } catch (error) { failed.push(failureOf(server, reasonOf(error, mainMachineTapText))); }
+    if (mine.length) await ask(server, mine);
   }));
-  return { reads, failed };
 }
 
 /** Só letras e números, até 32: é o nome da pasta que cada máquina guarda. */
@@ -944,21 +937,32 @@ export const newDecisionBatch = (): string => `${Date.now().toString(36)}${Math.
 
 export interface DecisionReply { reads: MainMachineReads; failed: (MachineFailure & { entries: string[] })[] }
 
-/** Manda tudo de uma confirmação; o andamento sai em `mainMachineSync`. Sem `batch`, não dá para desfazer. */
-export async function sendDecision(servers: readonly Server[], tasks: readonly DecisionTask[], batch: string | null): Promise<DecisionReply> {
+interface DecisionPost { path: DecisionTask['path']; entries: (string | (SendTask['entries'][number] & { missing?: true; version?: string }))[] }
+
+/** Com lote, cópia e troca vão num pedido só, cada entrada com a versão que a pessoa viu na máquina: a que mudou depois é recusada. */
+function joinedPosts(server: string, tasks: readonly DecisionTask[], cards: readonly DecisionCard[]): DecisionPost[] {
+  const seen = new Map(cards.flatMap(({ items }) => items).map(({ difference }) => [difference.entry, difference.machines.find((one) => one.server === server)?.version]));
+  const entries = tasks.flatMap((task) => (task.path === 'ignore' ? [] : task.entries.map((one) => {
+    const version = seen.get(one.entry);
+    return { ...one, ...(task.path === 'copy' ? { missing: true as const } : {}), ...(version ? { version } : {}) };
+  })));
+  return [...(entries.length ? [{ path: 'sync' as const, entries }] : []), ...tasks.filter((task) => task.path === 'ignore')];
+}
+
+/** Manda tudo de uma confirmação; o andamento sai em `mainMachineSync`. Sem `batch`, não dá para desfazer. `cards`: os que a pessoa confirmou. */
+export async function sendDecision(servers: readonly Server[], tasks: readonly DecisionTask[], batch: string | null, cards: readonly DecisionCard[]): Promise<DecisionReply> {
   const reads: Record<string, MainMachineRead> = {};
   const failed: DecisionReply['failed'] = [];
-  await Promise.all(servers.map(async (server) => {
-    const mine = tasks.filter((task) => task.server === server.id);
-    if (!mine.length) return;
-    await Promise.all(mine.map(async ({ path, entries }) => {
+  await toEach(servers, tasks, async (server, mine) => {
+    const posts: readonly DecisionPost[] = batch ? joinedPosts(server.id, mine, cards) : mine;
+    await Promise.all(posts.map(async ({ path, entries }) => {
       try { await request(server, `/differences/${path}`, send('POST', { entries, ...(batch ? { batch } : {}) })); }
       catch (error) { failed.push({ ...failureOf(server, reasonOf(error, mainMachineTapText)), entries: entries.map((one) => (typeof one === 'string' ? one : one.entry)) }); }
     }));
     // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
     const read = await readMainMachine(server);
     if (read.state === 'ok') reads[server.id] = read;
-  }));
+  });
   return { reads, failed };
 }
 
@@ -988,30 +992,34 @@ export interface MainMachineBatch {
   waiting: string[];
   /** Pedir o Desfazer muda alguma coisa: ainda não foi pedido, ou parte falhou por um motivo que passa. */
   undoable: boolean;
+  /** Os servidores com falha que passa: são eles que tentam de novo. */
+  retry: string[];
   failures: (MachineFailure & { entry: string; label: string })[];
 }
 
 /** Falhas do Desfazer que outra tentativa não resolve. */
 const FINAL_UNDO = ['config_sync_item_changed', 'main_machine_undo_expired'];
 
-/** Uma confirmação vista em todas as máquinas; sem `id`, a última. `null`: a principal não a guarda mais, ou não dá para desfazer. */
-export function mainMachineBatch(servers: readonly Server[], reads: MainMachineReads, id?: string): MainMachineBatch | null {
+/** Uma confirmação vista em todas as máquinas; sem `id`, a última. `null`: a principal não a guarda mais, ou não dá para desfazer.
+ *  `again`: os servidores que vão tentar de novo e ainda mostram a falha da vez anterior. */
+export function mainMachineBatch(servers: readonly Server[], reads: MainMachineReads, id?: string, again: readonly string[] = []): MainMachineBatch | null {
   const seen = involved(servers, reads);
   const batch = seen?.main?.view?.batches.find((one) => id === undefined || one.id === id);
   if (!seen || !batch || mainMachineCannotUndo(servers, reads).length) return null;
   const { machines } = seen;
   const { at } = batch;
-  if (batch.state === 'applied') return { id: batch.id, at, state: 'applied', later: [], waiting: [], undoable: true, failures: [] };
+  if (batch.state === 'applied') return { id: batch.id, at, state: 'applied', later: [], waiting: [], undoable: true, retry: [], failures: [] };
   const found = machines.flatMap(({ server, view }) => (view?.batches ?? []).filter((one) => one.id === batch.id).map((one) => ({ server, one })));
-  const failures = found.flatMap(({ server, one }) => one.failures.map(({ entry, name, code, detail }) => ({
+  const failures = found.filter(({ server }) => !again.includes(server.id)).flatMap(({ server, one }) => one.failures.map(({ entry, name, code, detail }) => ({
     ...failureOf(server, code === 'config_sync_item_changed' ? m.main_machine_decide_undo_changed() : mainMachineTapText(code)), ...(detail ? { detail: detailText(code, detail) } : {}), entry, label: mainMachineEntryName(entry, name),
   })));
-  const waiting = found.filter(({ one }) => one.state === 'applied' || one.state === 'undoing').map(({ server }) => server.label);
+  const waiting = found.filter(({ server, one }) => again.includes(server.id) || one.state === 'applied' || one.state === 'undoing').map(({ server }) => server.label);
   const state = waiting.length ? 'undoing'
     : failures.length || found.some(({ one }) => one.state === 'partial') ? 'partial' : 'undone';
+  const retry = found.filter(({ one }) => one.failures.some(({ code }) => !FINAL_UNDO.includes(code))).map(({ server }) => server.id);
   return {
-    id: batch.id, at, state, failures, waiting, later: machines.filter(({ read }) => read?.state === 'offline').map(({ server }) => server.label),
-    undoable: found.some(({ one }) => one.failures.some(({ code }) => !FINAL_UNDO.includes(code))),
+    id: batch.id, at, state, failures, waiting, retry, undoable: retry.length > 0,
+    later: machines.filter(({ read }) => read?.state === 'offline').map(({ server }) => server.label),
   };
 }
 
@@ -1029,6 +1037,12 @@ export async function undoMainMachine(servers: readonly Server[], reads: MainMac
 }
 
 /** "Entendi": o conflito novo que chegou depois da leitura continua na tela. */
-export function acknowledgeConflicts(servers: readonly Server[], conflicts: readonly MainMachineConflict[]): Promise<MainMachineReply> {
-  return toEach(servers, conflicts, async (server, mine) => ({ state: 'ok', view: await call(server, '/conflicts/seen', send('POST', { seen: mine.map(({ entry, at }) => ({ entry, at })) })) }));
+export async function acknowledgeConflicts(servers: readonly Server[], conflicts: readonly MainMachineConflict[]): Promise<MainMachineReply> {
+  const reads: Record<string, MainMachineRead> = {};
+  const failed: MachineFailure[] = [];
+  await toEach(servers, conflicts, async (server, mine) => {
+    try { reads[server.id] = { state: 'ok', view: await call(server, '/conflicts/seen', send('POST', { seen: mine.map(({ entry, at }) => ({ entry, at })) })) }; }
+    catch (error) { failed.push(failureOf(server, reasonOf(error, mainMachineTapText))); }
+  });
+  return { reads, failed };
 }

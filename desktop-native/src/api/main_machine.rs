@@ -857,12 +857,17 @@ pub(crate) struct DecisionItem {
     /// A quem pedir a versão da principal e o apagar, e todas as que veem a diferença.
     main_at: Option<String>,
     delete_at: Option<String>,
-    seen_by: Vec<String>,
+    seen: Vec<MachineDifference>,
 }
 
 impl DecisionItem {
     /// As máquinas que têm o que a principal não tem, ou tem diferente.
     pub(crate) fn holders(&self) -> Vec<&str> { self.versions.iter().flat_map(|version| version.names.iter().map(String::as_str)).collect() }
+
+    /// As máquinas que o pedido muda. A cópia só vai a quem não tem: a versão própria de outra fica como está.
+    pub(crate) fn changed_by(&self, path: TaskPath) -> Vec<String> {
+        self.seen.iter().filter(|one| path != TaskPath::Copy || one.kind != Kind::Changed).map(|one| one.server.clone()).collect()
+    }
 
     /// A escolha tocada, como ela se chama agora: quem tem a mesma versão pode ter mudado de ordem. A que deixou de existir não faz nada.
     fn settled(&self, wanted: &Decision) -> Decision {
@@ -925,7 +930,7 @@ fn decision_item(difference: &Difference) -> (CardKind, DecisionItem) {
     (kind, DecisionItem {
         entry: difference.entry.clone(), item: difference.item.clone(), name: difference.name.clone(), about: difference.about.clone(), options, initial,
         failed: difference.sync.as_ref().filter(|sync| sync.state == SyncState::Failed).map(|sync| sync.failures.clone()).unwrap_or_default(),
-        main_at, delete_at: deletable, seen_by: difference.machines.iter().map(|one| one.server.clone()).collect(), versions,
+        main_at, delete_at: deletable, seen: difference.machines.clone(), versions,
     })
 }
 
@@ -1022,7 +1027,7 @@ pub(crate) fn decision_tasks(cards: &[DecisionCard], choices: &Choices) -> Vec<D
     let holder = |item: &DecisionItem| item.versions.first().and_then(|version| version.servers.first().cloned());
     for (card, item) in cards.iter().flat_map(|card| card.items.iter().map(move |item| (card, item))) {
         let (path, keep, servers) = match card.decided(item, choices) {
-            Decision::Leave => (TaskPath::Ignore, None, item.seen_by.clone()),
+            Decision::Leave => (TaskPath::Ignore, None, item.changed_by(TaskPath::Ignore)),
             Decision::Bring => (TaskPath::Copy, Some(Keep::Here), holder(item).into_iter().collect()),
             Decision::Send => (TaskPath::Copy, Some(Keep::Main), item.main_at.clone().into_iter().collect()),
             Decision::Main => (TaskPath::Sync, Some(Keep::Main), item.main_at.clone().into_iter().collect()),
@@ -1032,6 +1037,34 @@ pub(crate) fn decision_tasks(cards: &[DecisionCard], choices: &Choices) -> Vec<D
         for server in servers { tasks.entry((path, server)).or_default().push((item.entry.clone(), keep)); }
     }
     tasks.into_iter().map(|((path, server), entries)| DecisionTask { server, path, entries }).collect()
+}
+
+/// O que vai pela rede; `tasks`: a posição das decisões que ele leva.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecisionRequest { server: String, path: TaskPath, rows: Vec<Value>, tasks: Vec<usize> }
+
+/// Com lote, a cópia e a troca da mesma máquina vão num pedido só, com a versão que a tela mostrou nela. Sem lote há um Hangar
+/// anterior, que só entende os pedidos separados.
+pub(crate) fn decision_requests(cards: &[DecisionCard], tasks: &[DecisionTask], batch: bool) -> Vec<DecisionRequest> {
+    let shown = |entry: &str, server: &str| cards.iter().flat_map(|card| &card.items).find(|item| item.entry == entry)
+        .and_then(|item| item.seen.iter().find(|one| one.server == server)?.version.clone());
+    let mut requests: Vec<DecisionRequest> = Vec::new();
+    for (index, task) in tasks.iter().enumerate() {
+        let joined = batch && task.path != TaskPath::Ignore;
+        let rows: Vec<Value> = task.entries.iter().map(|(entry, keep)| {
+            let Some(keep) = keep else { return json!(entry) };
+            let mut row = json!({"entry": entry, "keep": keep});
+            if joined && task.path == TaskPath::Copy { row["missing"] = json!(true); }
+            if joined && let Some(version) = shown(entry, &task.server) { row["version"] = json!(version); }
+            row
+        }).collect();
+        let path = if joined { TaskPath::Sync } else { task.path };
+        match requests.iter_mut().find(|request| joined && request.path == path && request.server == task.server) {
+            Some(request) => { request.rows.extend(rows); request.tasks.push(index); }
+            None => requests.push(DecisionRequest { server: task.server.clone(), path, rows, tasks: vec![index] }),
+        }
+    }
+    requests
 }
 
 // ---- Os textos dela ----
@@ -1181,6 +1214,8 @@ pub(crate) struct Batch {
     /// Ligadas que ainda não desfizeram.
     pub waiting: Vec<String>,
     pub failures: Vec<EntryFailure>,
+    /// O que falhou nas máquinas em que pedir de novo ainda resolve, pelo servidor.
+    pub again: BTreeMap<String, Vec<EntryFailure>>,
     /// Pedir para desfazer ainda muda algo.
     pub undoable: bool,
 }
@@ -1190,15 +1225,19 @@ pub(crate) fn batch(servers: &[ServerEntry], reads: &Reads, id: Option<&str>) ->
     let (choice, machines) = involved(servers, reads)?;
     let row = machines.iter().find(|machine| machine.id == choice.main)?.view?.batches.iter().find(|row| id.is_none_or(|id| row.id == id))?;
     if !cannot_undo(servers, reads).is_empty() { return None; }
-    let mut batch = Batch { id: row.id.clone(), at: row.at, state: BatchState::Applied, later: Vec::new(), waiting: Vec::new(), failures: Vec::new(), undoable: true };
+    let mut batch = Batch { id: row.id.clone(), at: row.at, state: BatchState::Applied, later: Vec::new(), waiting: Vec::new(), failures: Vec::new(), again: BTreeMap::new(),
+        undoable: true };
     if row.state == BatchState::Applied { return Some(batch); }
     let found: Vec<(&ServerEntry, &BatchRow)> = machines.iter()
         .flat_map(|machine| machine.view.into_iter().flat_map(|view| &view.batches).filter(move |one| one.id == row.id).map(move |one| (machine.entry, one))).collect();
-    batch.failures = found.iter().flat_map(|(entry, one)| one.failures.iter().map(move |failure| entry_failure(entry, failure, undo_text))).collect();
+    let failed = |entry: &ServerEntry, one: &BatchRow| one.failures.iter().map(|failure| entry_failure(entry, failure, undo_text)).collect::<Vec<_>>();
+    batch.failures = found.iter().flat_map(|(entry, one)| failed(entry, one)).collect();
+    batch.again = found.iter().filter(|(_, one)| one.state == BatchState::Partial && one.failures.iter().any(retriable))
+        .map(|(entry, one)| (entry.id.clone(), failed(entry, one))).collect();
     batch.waiting = found.iter().filter(|(_, one)| matches!(one.state, BatchState::Applied | BatchState::Undoing)).map(|(entry, _)| entry.label.clone()).collect();
     batch.state = if !batch.waiting.is_empty() { BatchState::Undoing }
         else if !batch.failures.is_empty() || found.iter().any(|(_, one)| one.state == BatchState::Partial) { BatchState::Partial } else { BatchState::Undone };
-    batch.undoable = batch.state == BatchState::Partial && found.iter().any(|(_, one)| one.failures.iter().any(retriable));
+    batch.undoable = batch.state == BatchState::Partial && !batch.again.is_empty();
     batch.later = machines.iter().filter(|machine| machine.read == Some(&Read::Offline)).map(|machine| machine.entry.label.clone()).collect();
     Some(batch)
 }
@@ -1262,35 +1301,37 @@ pub(crate) fn conflicts(servers: &[ServerEntry], reads: &Reads) -> Vec<Conflict>
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reply { pub reads: Reads, pub failed: Vec<MachineFailure> }
 
-/// O que as máquinas responderam às decisões; em `failed`, a posição do pedido que não foi aceito.
+/// O que as máquinas responderam às decisões; em `failed`, a posição de cada decisão que não foi aceita.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Decided { pub reads: Reads, pub failed: Vec<(usize, MachineFailure)> }
 
-async fn decide_one(entry: &ServerEntry, task: &DecisionTask, batch: Option<&str>) -> Result<Option<Read>, Failure> {
-    let path = match task.path { TaskPath::Copy => "copy", TaskPath::Sync => "sync", TaskPath::Ignore => "ignore" };
-    let rows: Vec<Value> = task.entries.iter().map(|(entry, keep)| keep.map_or_else(|| json!(entry), |keep| json!({"entry": entry, "keep": keep}))).collect();
-    let mut body = json!({"entries": rows});
+async fn decide_one(entry: &ServerEntry, request: &DecisionRequest, batch: Option<&str>) -> Result<Option<Read>, Failure> {
+    let path = match request.path { TaskPath::Copy => "copy", TaskPath::Sync => "sync", TaskPath::Ignore => "ignore" };
+    let mut body = json!({"entries": request.rows});
     if let Some(batch) = batch { body["batch"] = json!(batch); }
     let reply = ask(entry, Method::POST, &["differences", path], body).await?;
-    if task.path == TaskPath::Ignore { return parse(reply).map(|view| Some(Read::Ok(Box::new(view)))); }
+    if request.path == TaskPath::Ignore { return parse(reply).map(|view| Some(Read::Ok(Box::new(view)))); }
     // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
     Ok(Some(read_one(entry).await).filter(|read| read.view().is_some()))
 }
 
 /// Manda as decisões, cada pedido à máquina dele. O andamento sai em `sync_of`; o `Ignore` já volta feito.
-pub(crate) async fn send_decisions(servers: &[ServerEntry], tasks: &[DecisionTask], batch: Option<&str>) -> Decided {
+pub(crate) async fn send_decisions(servers: &[ServerEntry], requests: &[DecisionRequest], batch: Option<&str>) -> Decided {
     let (mut sent, mut jobs) = (Vec::new(), Vec::new());
-    for (index, task) in tasks.iter().enumerate() {
-        let Some(entry) = servers.iter().find(|entry| entry.id == task.server) else { continue };
-        sent.push((index, entry));
-        jobs.push(decide_one(entry, task, batch));
+    for request in requests {
+        let Some(entry) = servers.iter().find(|entry| entry.id == request.server) else { continue };
+        sent.push((request, entry));
+        jobs.push(decide_one(entry, request, batch));
     }
     let mut decided = Decided::default();
     // De trás para a frente: a resposta do `Ignore` pode ser de antes de o envio da mesma máquina começar.
-    for ((index, entry), result) in sent.into_iter().zip(join_all(jobs).await).rev() {
+    for ((request, entry), result) in sent.into_iter().zip(join_all(jobs).await).rev() {
         match result {
             Ok(read) => decided.reads.extend(read.map(|read| (entry.id.clone(), read))),
-            Err(error) => decided.failed.push((index, MachineFailure::new(entry, reason_with(&error, tap_text)))),
+            Err(error) => {
+                let failure = MachineFailure::new(entry, reason_with(&error, tap_text));
+                decided.failed.extend(request.tasks.iter().map(|index| (*index, failure.clone())));
+            }
         }
     }
     decided
@@ -1782,26 +1823,52 @@ mod tests {
         assert_eq!(read_one(&gone).await, Read::Offline);
     }
 
+    #[test]
+    fn with_a_batch_a_machine_gets_one_request_with_what_the_screen_showed() {
+        let row = |name: &str, kind: &str, version: Option<&str>| json!({"entry": format!("claude_skills/skills/{name}"), "kind": kind, "version": version});
+        let (servers, reads) = fleet("casa", &json!({"mesa": [row("a", "only_here", Some("aaaaaaaaaaaa")), row("b", "only_main", None),
+            row("c", "changed", Some("cccccccccccc")), row("d", "only_here", Some("dddddddddddd"))]}), &json!({}));
+        let cards = decision_cards(&differences(&servers, &reads), "casa");
+        let choices = Choices { items: HashMap::from([("claude_skills/skills/a".to_owned(), Decision::Bring)]), ..Default::default() };
+        let tasks = decision_tasks(&cards, &choices);
+        let requests = |batch: bool| decision_requests(&cards, &tasks, batch).into_iter().map(|request| (request.path, json!(request.rows), request.tasks)).collect::<Vec<_>>();
+        assert_eq!(requests(true), [
+            (TaskPath::Sync, json!([
+                {"entry": "claude_skills/skills/a", "keep": "here", "missing": true, "version": "aaaaaaaaaaaa"},
+                {"entry": "claude_skills/skills/b", "keep": "main", "missing": true},
+                {"entry": "claude_skills/skills/c", "keep": "main", "version": "cccccccccccc"},
+            ]), vec![0, 1]),
+            (TaskPath::Ignore, json!(["claude_skills/skills/d"]), vec![2]),
+        ]);
+        assert_eq!(requests(false), [
+            (TaskPath::Copy, json!([{"entry": "claude_skills/skills/a", "keep": "here"}, {"entry": "claude_skills/skills/b", "keep": "main"}]), vec![0]),
+            (TaskPath::Sync, json!([{"entry": "claude_skills/skills/c", "keep": "main"}]), vec![1]),
+            (TaskPath::Ignore, json!(["claude_skills/skills/d"]), vec![2]),
+        ]);
+    }
+
     #[tokio::test]
     async fn each_request_goes_to_its_machine_with_the_batch() {
-        let mesa = Fake::start("mesa", view("mesa"), vec![("POST /api/main-machine/differences/copy", "200 OK", json!({"id": "1"}))]).await;
+        let mesa = Fake::start("mesa", view("mesa"), vec![("POST /api/main-machine/differences/sync", "200 OK", json!({"id": "1"}))]).await;
         let torre = Fake::start("torre", view("torre"), vec![("POST /api/main-machine/differences/sync", "503 Service Unavailable", refusal("config_sync_busy"))]).await;
         let servers = [mesa.entry.clone(), torre.entry.clone()];
         let task = |server: &str, path: TaskPath, entries: &[(&str, Option<Keep>)]| DecisionTask { server: server.into(), path,
             entries: entries.iter().map(|(entry, keep)| ((*entry).to_owned(), *keep)).collect() };
         let tasks = [task("mesa", TaskPath::Copy, &[("claude_skills/skills/a", Some(Keep::Here)), ("claude_skills/skills/b", Some(Keep::Main))]),
+            task("torre", TaskPath::Copy, &[("claude_skills/skills/e", Some(Keep::Main))]),
             task("torre", TaskPath::Sync, &[("claude_skills/skills/c", Some(Keep::Delete))]), task("torre", TaskPath::Ignore, &[("claude_skills/skills/d", None)])];
-        let reply = send_decisions(&servers, &tasks, Some("lote1")).await;
+        let reply = send_decisions(&servers, &decision_requests(&[], &tasks, true), Some("lote1")).await;
         assert_eq!(mesa.sent(), [
-            ("POST /api/main-machine/differences/copy".to_owned(),
-                json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here"}, {"entry": "claude_skills/skills/b", "keep": "main"}], "batch": "lote1"})),
+            ("POST /api/main-machine/differences/sync".to_owned(), json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here", "missing": true},
+                {"entry": "claude_skills/skills/b", "keep": "main", "missing": true}], "batch": "lote1"})),
             ("GET /api/main-machine".to_owned(), Value::Null),
         ]);
         assert!(torre.sent().contains(&("POST /api/main-machine/differences/ignore".to_owned(), json!({"entries": ["claude_skills/skills/d"], "batch": "lote1"}))));
-        assert_eq!(reply.failed, [(1, MachineFailure::new(&torre.entry, text("main_machine_tap_busy")))], "só o pedido recusado");
+        let busy = MachineFailure::new(&torre.entry, text("main_machine_tap_busy"));
+        assert_eq!(reply.failed, [(1, busy.clone()), (2, busy)], "tudo o que ia no pedido recusado, e só isso");
         assert!(reply.reads.contains_key("mesa") && reply.reads.contains_key("torre"));
 
-        send_decisions(&servers, &tasks[2..], None).await;
+        send_decisions(&servers, &decision_requests(&[], &tasks[3..], false), None).await;
         assert_eq!(torre.sent().last().unwrap().1, json!({"entries": ["claude_skills/skills/d"]}), "sem lote, nada para desfazer");
     }
 

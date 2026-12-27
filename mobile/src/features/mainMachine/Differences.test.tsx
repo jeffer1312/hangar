@@ -107,7 +107,7 @@ it('trazer para todas: confere o resumo, faz, e o Desfazer devolve tudo pela pri
   let batch = '';
   const calls = fakeNetwork({ casa, mesa }, (_machine, path, body) => {
     batch = body.batch;
-    if (path.endsWith('/copy')) mesa.syncs = [{ id: 's', entry: skill('falar').entry, keep: 'here', state: 'sending' }];
+    if (path.endsWith('/sync')) mesa.syncs = [{ id: 's', entry: skill('falar').entry, keep: 'here', state: 'sending' }];
     if (path.endsWith('/undo')) { casa.batches = [batchOf(batch, 'undoing')]; mesa.batches = [batchOf(batch)]; }
   });
   await render(<Page />);
@@ -118,7 +118,7 @@ it('trazer para todas: confere o resumo, faz, e o Desfazer devolve tudo pela pri
   expect(posted(calls)).toEqual([]);
   await click(m.main_machine_decide_confirm());
   expect(batch).toMatch(/^[a-z0-9]{1,32}$/);
-  expect(posted(calls)).toEqual([{ machine: 'mesa', path: 'differences/copy', batch, entries: [{ entry: skill('falar').entry, keep: 'here' }] }]);
+  expect(posted(calls)).toEqual([{ machine: 'mesa', path: 'differences/sync', batch, entries: [{ entry: skill('falar').entry, keep: 'here', missing: true, version: 'falar' }] }]);
   expect(button(m.main_machine_decide_doing())).toBeDefined();
   mesa.syncs = [{ id: 's', entry: skill('falar').entry, keep: 'here', state: 'done' }];
   mesa.differences = [];
@@ -165,16 +165,72 @@ async function bringOne(machines: Record<string, FakeMachine>, onUndo: (batch: s
 it('só diz "Pronto" quando as outras aplicaram, e volta atrás se a diferença reaparece', async () => {
   useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')] });
   const { entry } = skill('falar');
+  const mesa: FakeMachine = { choice };
   const sala: FakeMachine = { choice, syncs: [{ id: 'r', entry, keep: 'main', state: 'sending' }] };
-  await bringOne({ casa: { choice }, mesa: { choice }, sala });
+  await bringOne({ casa: { choice }, mesa, sala });
   expect(button(m.main_machine_decide_doing())).toBeDefined();
   sala.syncs = [{ id: 'r', entry, keep: 'main', state: 'done' }];
   await tick(1_000);
   expect(container.textContent).toContain(m.main_machine_decide_did_enter_one());
-  sala.syncs = [];
-  sala.differences = [skill('falar', 'only_main')];
+  mesa.syncs = [];
+  mesa.differences = [skill('falar')];
   await tick(5_000);
   expect(button(m.main_machine_decide_doing())).toBeDefined();
+});
+
+it('mandar de volta termina mesmo com outra máquina na versão própria dela', async () => {
+  useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')] });
+  const { entry } = skill('velha');
+  const sala: FakeMachine = { choice, differences: [skill('velha', 'gone_here', { version: null })] };
+  fakeNetwork({ casa: { choice }, mesa: { choice, differences: [skill('velha', 'changed')] }, sala }, () => {
+    sala.differences = [];
+    sala.syncs = [{ id: 's', entry, keep: 'main', state: 'done' }];
+  });
+  await render(<Page />);
+  await click(m.main_machine_decide_open());
+  await pick(m.main_machine_decide_from_main_one({ main: 'casa' }), m.main_machine_decide_send());
+  await click(m.main_machine_continue());
+  await click(m.main_machine_decide_confirm());
+  await tick(1_000);
+  expect(container.textContent).toContain(m.main_machine_decide_did_enter_one());
+});
+
+it('a diferença que surge em quem não a mostrava na hora de confirmar não segura o "Pronto"', async () => {
+  useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa'), fakeServer('sala')] });
+  const { entry } = skill('c');
+  const mesa: FakeMachine = { choice };
+  const sala: FakeMachine = { choice, differences: [skill('c', 'changed')] };
+  fakeNetwork({ casa: { choice }, mesa, sala }, () => {
+    sala.differences = [];
+    sala.syncs = [{ id: 's', entry, keep: 'here', state: 'done' }];
+    mesa.differences = [skill('c', 'changed', { version: 'mesa' })];
+  });
+  await render(<Page />);
+  await click(m.main_machine_decide_open());
+  await pick(m.main_machine_decide_different_one(), m.main_machine_decide_use_there());
+  await click(m.main_machine_continue());
+  await click(m.main_machine_decide_confirm());
+  await tick(1_000);
+  expect(container.textContent).toContain(m.main_machine_decide_did_change_one());
+});
+
+it('Desfazer de novo espera a máquina que falhou, e só mostra a falha desta vez', async () => {
+  const failed = batchOf('lote1', 'partial', [{ entry: skill('falar').entry, code: 'config_sync_io' }]);
+  const casa: FakeMachine = { choice, batches: [batchOf('lote1', 'undone')] };
+  const mesa: FakeMachine = { choice, batches: [failed] };
+  fakeNetwork({ casa, mesa }, () => {});
+  await render(<Page />);
+  expect(container.textContent).toContain(m.main_machine_err_write());
+  await click(m.main_machine_decide_undo());
+  await tick(2_000);
+  expect(container.textContent).toContain(m.main_machine_decide_undoing());
+  expect(container.textContent).not.toContain(m.main_machine_err_write());
+  mesa.batches = [batchOf('lote1', 'undoing')];
+  await tick(1_000);
+  mesa.batches = [failed];
+  await tick(1_000);
+  expect(container.textContent).toContain(m.main_machine_decide_undo_partial());
+  expect(container.textContent).toContain(m.main_machine_err_write());
 });
 
 it('com máquina desligada, o fim diz que ela recebe quando ligar', async () => {
@@ -225,7 +281,7 @@ it('o que chega com o resumo aberto não entra no que se confirma, e continua pa
   await tick(5_000);
   expect(container.textContent).toContain(m.main_machine_decide_will_enter_one());
   await click(m.main_machine_decide_confirm());
-  expect(posted(calls)).toMatchObject([{ path: 'differences/copy', entries: [{ entry: skill('falar').entry, keep: 'here' }] }]);
+  expect(posted(calls)).toMatchObject([{ path: 'differences/sync', entries: [{ entry: skill('falar').entry, keep: 'here' }] }]);
   await tick(1_000);
   await click(m.main_machine_decide_finish());
   expect(container.textContent).toContain(m.main_machine_decide_pending());
@@ -283,8 +339,7 @@ it('a escolha do item vence a do cartão, e a descrição aparece mesmo sem trad
   await click(m.main_machine_continue());
   await click(m.main_machine_decide_confirm());
   expect(posted(calls).filter((one) => one.path.startsWith('differences/')).map(({ path, entries }) => [path, entries])).toEqual([
-    ['differences/copy', [{ entry: skill('falar').entry, keep: 'here' }]],
-    ['differences/sync', [{ entry: skill('foto').entry, keep: 'delete' }]],
+    ['differences/sync', [{ entry: skill('falar').entry, keep: 'here', missing: true, version: 'falar' }, { entry: skill('foto').entry, keep: 'delete', version: 'foto' }]],
   ]);
 });
 

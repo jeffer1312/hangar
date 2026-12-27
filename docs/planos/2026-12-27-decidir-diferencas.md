@@ -62,6 +62,7 @@ Item que não dá para apagar (`can_delete: false`) fica em "Deixar só lá" qua
     sem oferecer Desfazer. Máquina desligada não esconde o Desfazer: o fim diz que ela volta quando ligar.
 11. **Desfazer pega a mesma trava das ordens** (`ordering`), e ordem de lote já desfeito é recusada com `main_machine_batch_undone`, em quem manda e na principal. Trocar a principal encerra os lotes: `batches` fica vazio e o Desfazer some.
 12. **O diário vencido só se limpa depois de ler `undone` da principal.** Lote desfeito que a máquina já não guarda aparece em `failures` com `main_machine_undo_expired`.
+13. **Um pedido só por máquina.** Com lote, o app manda um pedido só por máquina, em `/sync`, com `missing` no que é cópia e `version` com o que a tela mostrou; versão que mudou depois falha com `config_sync_item_changed`. Sem lote, continuam os dois pedidos de antes.
 
 ## Contrato dos apps
 

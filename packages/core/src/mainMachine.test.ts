@@ -186,7 +186,7 @@ describe('undo', () => {
   const seen = (casa: object, mesa: object) => mainMachineBatch(...decided({ mesa: [] }, 'casa', { casa, mesa }));
 
   it('is the newest the main still keeps', () => {
-    expect(seen(batch('applied'), batch('applied'))).toEqual({ id: 'novo', at: 9, state: 'applied', later: [], waiting: [], undoable: true, failures: [] });
+    expect(seen(batch('applied'), batch('applied'))).toEqual({ id: 'novo', at: 9, state: 'applied', later: [], waiting: [], undoable: true, retry: [], failures: [] });
     expect(seen({ batches: [] }, batch('applied'))).toBeNull();
     expect(mainMachineBatch(...decided({ mesa: [] }, 'casa', { casa: batch('applied') }), 'velho')?.at).toBe(3);
   });
@@ -195,6 +195,13 @@ describe('undo', () => {
     expect(seen(batch('undone'), batch('applied'))?.waiting).toEqual(['mesa']);
     const failures = ['config_sync_item_changed', 'main_machine_undo_expired'].map((code) => ({ entry: 'claude_skills/skills/foto', code }));
     expect(seen(batch('undone'), batch('partial', { failures }))).toMatchObject({ state: 'partial', undoable: false });
+  });
+
+  it('asked again, waits for who failed instead of repeating the old failure', () => {
+    const failures = [{ entry: 'claude_skills/skills/foto', code: 'config_sync_io' }];
+    const [servers, reads] = decided({ mesa: [] }, 'casa', { casa: batch('undone'), mesa: batch('partial', { failures }) });
+    expect(mainMachineBatch(servers, reads)).toMatchObject({ state: 'partial', retry: ['mesa'] });
+    expect(mainMachineBatch(servers, reads, 'novo', ['mesa'])).toMatchObject({ state: 'undoing', waiting: ['mesa'], failures: [] });
   });
 
   it('is not offered while a machine that is on cannot undo', () => {
@@ -363,28 +370,38 @@ describe('network', () => {
     expect(await readMainMachine(plain)).toEqual({ state: 'offline' });
   });
 
-  const skill = (name: string, kind: string) => ({ entry: `claude_skills/skills/${name}`, kind });
+  const skill = (name: string, kind: string, version?: string) => ({ entry: `claude_skills/skills/${name}`, kind, version });
 
   it('asks each machine once, with all of its entries', async () => {
     const [servers, reads] = setup([
       { server: 'casa', read: view('casa') },
-      { server: 'mesa', read: view('mesa', { differences: [skill('a', 'only_here'), skill('b', 'only_main')], conflicts: [{ entry: 'claude_agents/x', at: 5, backup: '/b' }] }) },
+      { server: 'mesa', read: view('mesa', { differences: [skill('a', 'only_here', 'a1'), skill('b', 'only_main'), skill('d', 'changed', 'd1')], conflicts: [{ entry: 'claude_agents/x', at: 5, backup: '/b' }] }) },
       { server: 'torre', read: view('torre', { differences: [skill('b', 'only_main'), skill('c', 'only_here')] }) },
     ]);
-    replies['torre POST /api/main-machine/differences/copy'] = [503, { detail: { code: 'config_sync_busy', params: {}, msg: 'x' } }];
+    replies['torre POST /api/main-machine/differences/sync'] = [503, { detail: { code: 'config_sync_busy', params: {}, msg: 'x' } }];
     const cards = decisionCards(mainMachineDifferences(servers, reads), 'casa');
     const tasks = decisionTasks(cards, { cards: {}, items: { [skill('a', '').entry]: 'bring', [skill('c', '').entry]: 'bring' } });
-    const reply = await sendDecision(servers, tasks, 'lote1');
+    const reply = await sendDecision(servers, tasks, 'lote1', cards);
     expect(requests('casa')).toEqual([]);
-    expect(requests('mesa')).toEqual(['POST /api/main-machine/differences/copy', 'GET /api/main-machine']);
-    expect(to('mesa')[0].body).toEqual({ batch: 'lote1', entries: [{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'main' }] });
-    expect(to('torre')[0].body).toEqual({ batch: 'lote1', entries: [{ entry: 'claude_skills/skills/c', keep: 'here' }] });
+    expect(requests('mesa')).toEqual(['POST /api/main-machine/differences/sync', 'GET /api/main-machine']);
+    expect(to('mesa')[0].body).toEqual({ batch: 'lote1', entries: [
+      { entry: 'claude_skills/skills/a', keep: 'here', missing: true, version: 'a1' }, { entry: 'claude_skills/skills/b', keep: 'main', missing: true },
+      { entry: 'claude_skills/skills/d', keep: 'main', version: 'd1' },
+    ] });
+    expect(to('torre')[0].body).toEqual({ batch: 'lote1', entries: [{ entry: 'claude_skills/skills/c', keep: 'here', missing: true }] });
     expect(reply.failed).toEqual([{ server: 'torre', name: 'torre', reason: messages.main_machine_tap_busy(), entries: ['claude_skills/skills/c'] }]);
 
     calls = [];
-    const left = await sendDecision(servers, decisionTasks(cards, { cards: { from_main: 'leave' }, items: {} }), null);
+    await sendDecision(servers, tasks, null, cards);
+    expect(to('mesa').filter((call) => call.body).map(({ request, body }) => [request, body]).sort()).toEqual([
+      ['POST /api/main-machine/differences/copy', { entries: [{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'main' }] }],
+      ['POST /api/main-machine/differences/sync', { entries: [{ entry: 'claude_skills/skills/d', keep: 'main' }] }],
+    ]);
+
+    calls = [];
+    const left = await sendDecision(servers, decisionTasks(cards, { cards: { from_main: 'leave', different: 'leave' }, items: {} }), null, cards);
     expect(calls.filter((call) => call.body).map(({ host, request, body }) => [host, request, body]).sort()).toEqual([
-      ['mesa.test', 'POST /api/main-machine/differences/ignore', { entries: ['claude_skills/skills/a', 'claude_skills/skills/b'] }],
+      ['mesa.test', 'POST /api/main-machine/differences/ignore', { entries: ['claude_skills/skills/a', 'claude_skills/skills/b', 'claude_skills/skills/d'] }],
       ['torre.test', 'POST /api/main-machine/differences/ignore', { entries: ['claude_skills/skills/c', 'claude_skills/skills/b'] }],
     ]);
     expect(Object.keys(left.reads).sort()).toEqual(['mesa', 'torre']);

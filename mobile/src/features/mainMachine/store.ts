@@ -21,6 +21,8 @@ export interface DifferenceTap {
   pending: boolean;
   /** A quem foi pedido; vazio no que fica como está, que vai a todas as que o veem. */
   server: string;
+  /** As máquinas que saem da lista quando ele termina. */
+  waits: readonly string[];
   /** Quem recusou o pedido. */
   failed: readonly MachineFailure[];
 }
@@ -34,7 +36,8 @@ export interface DecisionRun {
   /** O que viaja: o tipo e de onde sai; sem `server`, da principal. */
   cargo: readonly { group: DifferenceGroup; server: string }[];
 }
-export interface DecisionUndo { batch: string; at: number; pending: boolean; error: string }
+/** `again`: os servidores que tentam de novo e ainda não deram notícia desta vez. */
+export interface DecisionUndo { batch: string; at: number; pending: boolean; error: string; again: readonly string[] }
 
 interface MainMachineState {
   reads: MainMachineReads;
@@ -88,6 +91,12 @@ function carried(next: MainMachineRead, before: MainMachineRead | undefined): Ma
   return { state: 'ok', view: { ...next.view, differences: differences.length ? differences : before.view.differences, syncs: syncs.length ? syncs : before.view.syncs } };
 }
 
+/** O lote como a máquina o mostra mudou desde a leitura anterior: ela já ouviu o pedido novo. */
+function answeredAgain(undo: DecisionUndo, before: MainMachineRead | undefined, next: MainMachineRead): boolean {
+  const row = (read: MainMachineRead | undefined) => (read?.state === 'ok' ? JSON.stringify(read.view.batches.find((one) => one.id === undo.batch)) : null);
+  return row(before) !== null && row(next) !== null && row(before) !== row(next);
+}
+
 /** `steady`: uma falta de resposta no meio do envio não vira "desligada". */
 function put(id: string, next: MainMachineRead, steady = false): void {
   const was = get().remembered;
@@ -98,9 +107,10 @@ function put(id: string, next: MainMachineRead, steady = false): void {
     const stale = next.state === 'ok' && !!known && (next.view.choice?.stamp ?? 0) < known.stamp;
     if (stale || (steady && next.state === 'offline' && before?.state === 'ok')) return state;
     const reads = { ...state.reads, [id]: carried(next, before) };
+    const undo = state.undo?.again.includes(id) && answeredAgain(state.undo, before, next) ? { ...state.undo, again: state.undo.again.filter((one) => one !== id) } : state.undo;
     const remembered = mainChoiceToRemember(servers(), reads, state.remembered);
     // Toda leitura traz a escolha num objeto novo: só a que mudou conta, em disco e na tela.
-    return { reads, taps: stillMoving(withoutOutdated(state.taps, reads), id, next), remembered: JSON.stringify(remembered) === JSON.stringify(state.remembered) ? state.remembered : remembered };
+    return { reads, undo, taps: stillMoving(withoutOutdated(state.taps, reads), id, next), remembered: JSON.stringify(remembered) === JSON.stringify(state.remembered) ? state.remembered : remembered };
   });
   const { remembered } = get();
   if (remembered !== was) prefs.set(CHOICE_KEY, JSON.stringify(remembered));
@@ -315,12 +325,12 @@ export function tapStates(list: readonly Server[], reads: MainMachineReads, taps
     const at = (state: TapState['state'], failures: readonly MachineFailure[] = [], lost = false): TapState => ({ state, failures, lost });
     if (tap.pending) return at('sending');
     if (!tap.server) return tap.failed.length ? at('failed', tap.failed) : at('done');
-    const current = listed.get(entry);
-    const sync = current ? current.sync : mainMachineSync(list, reads, entry);
+    const waits = listed.get(entry)?.machines.some((one) => tap.waits.includes(one.server));
+    const sync = mainMachineSync(list, reads, entry);
     const failures = failuresOf(list, reads, entry, sync, tap);
     if (failures.length) return at('failed', failures);
     // Fora da lista só porque a máquina caiu, ou com alguma que ainda não comparou, não é enviado: espera a confirmação.
-    if (!current) return at(compared && sync?.state !== 'sending' && (sync || equalIn(reads, tap.server, entry)) ? 'done' : 'sending');
+    if (!waits) return at(compared && sync?.state !== 'sending' && (sync || equalIn(reads, tap.server, entry)) ? 'done' : 'sending');
     // Mandada e ainda na lista: outra máquina vai aplicar na volta dela. Passado o prazo, a que responde sem saber do envio o
     // perdeu, porque o servidor só o guarda na memória.
     return compared && sync?.state !== 'sending' && now - lastActive(tap) >= APPLY_MS && reads[tap.server]?.state === 'ok' ? at('failed', [], true) : at('sending');
@@ -378,11 +388,11 @@ export async function runDecision(cards: readonly DecisionCard[], choices: Decis
   const { reads } = get();
   const list = servers();
   const tasks = decisionTasks(cards, choices);
-  const sent = tasks.flatMap((task) => (task.path === 'ignore' ? [] : task.entries.map((one) => ({ ...one, server: task.server }))));
+  const sent = tasks.flatMap((task) => (task.path === 'ignore' ? [] : task.entries.map((one) => ({ ...one, server: task.server, copy: task.path === 'copy' }))));
   // Só deixar como está: não há andamento para mostrar, só a falha.
   if (!sent.length) {
     set({ stayFailed: [] });
-    const { reads: fresh, failed } = await sendDecision(list, tasks, null);
+    const { reads: fresh, failed } = await sendDecision(list, tasks, null, cards);
     absorb(fresh, {});
     set((state) => ({ stayFailed: failed, ...(failed.length || state.choices !== choices ? {} : { choices: NO_CHOICES }) }));
     return;
@@ -394,12 +404,16 @@ export async function runDecision(cards: readonly DecisionCard[], choices: Decis
     const one = { group: differenceGroup(entry.split('/', 1)[0]), server: keep === 'here' ? server : '' };
     return [`${one.group}:${one.server}`, one];
   }));
-  const serverOf = new Map(sent.map(({ entry, server }) => [entry, server]));
+  const asked = new Map(sent.map((one) => [one.entry, one]));
   const run: DecisionRun = { at, batch, lines: decisionSummary(cards, choices), cargo: [...cargo.values()] };
-  const taps: Record<string, DifferenceTap> = Object.fromEntries(cards.flatMap(({ items }) => items).map(({ difference }) =>
-    [difference.entry, { difference, at, pending: true, server: serverOf.get(difference.entry) ?? '', failed: [] }]));
+  const taps: Record<string, DifferenceTap> = Object.fromEntries(cards.flatMap(({ items }) => items).map(({ difference }) => {
+    const one = asked.get(difference.entry);
+    // A cópia não troca quem já tem outra versão: essa continua diferente.
+    const waits = difference.machines.filter(({ kind }) => !one?.copy || kind !== 'changed').map(({ server }) => server);
+    return [difference.entry, { difference, at, pending: true, server: one?.server ?? '', waits, failed: [] }];
+  }));
   set({ run, taps, undo: null, stayFailed: [], choices: NO_CHOICES });
-  const reply = await sendDecision(list, tasks, batch);
+  const reply = await sendDecision(list, tasks, batch, cards);
   absorb(reply.reads, {});
   if (get().run !== run) return;
   set((state) => ({ taps: Object.fromEntries(Object.entries(state.taps).map(([entry, tap]) =>
@@ -439,9 +453,10 @@ export function runProgress(run: DecisionRun, states: Readonly<Record<string, Ta
 
 export type UndoState = 'undoing' | 'undone' | 'partial' | 'failed';
 /** O lote do que está em curso; sem nada em curso, o último que a principal guarda. */
-export function batchOf(list: readonly Server[], reads: MainMachineReads, run: DecisionRun | null, undo: DecisionUndo | null): MainMachineBatch | null {
+export function batchOf(list: readonly Server[], reads: MainMachineReads, run: DecisionRun | null, undo: DecisionUndo | null, now = Date.now()): MainMachineBatch | null {
   const id = undo?.batch ?? run?.batch;
-  return run && !id ? null : mainMachineBatch(list, reads, id ?? undefined);
+  // Passado o prazo sem notícia, vale a falha que a máquina mostra.
+  return run && !id ? null : mainMachineBatch(list, reads, id ?? undefined, undo && now - undo.at < APPLY_MS ? undo.again : []);
 }
 
 /** Em que pé está o Desfazer pedido aqui, ou o que outro aparelho pediu do que foi confirmado aqui. Passado o prazo, a que não confirmou
@@ -470,11 +485,13 @@ function cleared(): Pick<MainMachineState, 'run' | 'taps' | 'undo'> {
 
 export async function undoDecision(batch: string): Promise<void> {
   if (get().undo?.pending) return;
-  const undo: DecisionUndo = { batch, at: Date.now(), pending: true, error: '' };
-  set({ undo });
-  const reply = await undoMainMachine(servers(), get().reads, batch);
-  absorb(reply.reads, {});
-  if (get().undo === undo) set({ undo: { ...undo, pending: false, error: reply.error } });
+  const at = Date.now();
+  const { reads } = get();
+  set({ undo: { batch, at, pending: true, error: '', again: mainMachineBatch(servers(), reads, batch)?.retry ?? [] } });
+  const { reads: fresh, error } = await undoMainMachine(servers(), reads, batch);
+  absorb(fresh, {});
+  // Recusado, ninguém tenta de novo: a falha de antes continua valendo.
+  set(({ undo }) => (undo?.at === at ? { undo: { ...undo, pending: false, error, again: error ? [] : undo.again } } : {}));
 }
 
 /** Desde quando algo ainda anda, para ler mais vezes; `null`: nada. */
