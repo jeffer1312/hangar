@@ -16667,7 +16667,7 @@
   "main_machine_group_failed_many": "{count} não foram",
   "main_machine_group_progress": "{done} de {total}",
   "main_machine_name_codex_mcp": "Servidores MCP do Codex",
-  "main_machine_name_codex_env": "Variáveis de ambiente do Codex",
+  "main_machine_name_codex_env": "Regras de ambiente do Codex",
   "main_machine_decide_title": "Achei coisas que não estão em {main}",
   "main_machine_decide_title_other": "Suas máquinas não estão iguais",
   "main_machine_decide_body": "Nada disso foi copiado ainda. Diga o que fazer com cada tipo.",

@@ -1981,6 +1981,7 @@ Limites conhecidos:
 - O lote feito antes desta mudança não devolve as variáveis nem os MCP do Codex, porque o hash guardado nele incluía o que é da máquina.
 - O MCP posto à mão no Codex de uma máquina e vindo do Claude na outra não vai para ela: o pedido falha se não houver outro junto.
 - Com uma máquina em versão anterior, as variáveis ainda aparecem como diferença até ela atualizar.
+- Com a sincronização do Codex desligada depois de já ter rodado, o registro antigo continua valendo: o que ele lista não é comparado.
 
 ## Deixar todas iguais só copia o que falta (27/12/2026)
 

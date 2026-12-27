@@ -16667,7 +16667,7 @@
   "main_machine_group_failed_many": "{count} didn't go",
   "main_machine_group_progress": "{done} of {total}",
   "main_machine_name_codex_mcp": "Codex MCP servers",
-  "main_machine_name_codex_env": "Codex environment variables",
+  "main_machine_name_codex_env": "Codex environment rules",
   "main_machine_decide_title": "Found things that {main} does not have",
   "main_machine_decide_title_other": "Your machines are not the same",
   "main_machine_decide_body": "None of this was copied yet. Say what to do with each type.",
