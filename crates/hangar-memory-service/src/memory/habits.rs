@@ -244,7 +244,7 @@ impl Reader {
             let start = if known.path == reading.cursor.path && known.offset <= size { known.offset } else { 0 };
             history::each_dated_event(&request, start, |ts, event| {
                 reading.see(ts, &event);
-                true
+                !reading.internal
             })?;
             if reading.internal { return Err(Error::NotFound); }
             reading.cursor.offset = reading.anchor.unwrap_or(start);

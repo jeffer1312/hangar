@@ -90,8 +90,8 @@ enum Kind {
     /// `longer`: os outros caminhos pedidos que começam por este. Onde um deles casa, este não conta.
     /// `path`: o caminho pedido, que também vale escrito como link `file://` com `%XX` (o Antigravity escreve assim).
     Cited { escaped: String, longer: Vec<String>, path: String },
-    /// `relative`: só existe para nome sem pasta.
-    Mentions { name: String, suffix: String, relative: Option<regex::Regex> },
+    /// `bare`: nome sem pasta, que também se procura em caminho relativo (`relative`, montada só se for usada).
+    Mentions { name: String, suffix: String, bare: bool, relative: OnceCell<Option<regex::Regex>> },
 }
 
 /// Uma pergunta à conversa e o que já achou nela (`found`). A `key` diz quando duas perguntas são a mesma.
@@ -132,7 +132,7 @@ impl Query {
                 found.seen = true;
                 found.folders.extend(line.cwd().filter(|s| !s.is_empty()).map(str::to_owned));
             }
-            Kind::Mentions { name, suffix, relative } => {
+            Kind::Mentions { name, suffix, bare, relative } => {
                 if !text.contains(name.as_str()) {
                     return None;
                 }
@@ -161,7 +161,8 @@ impl Query {
                         }
                     }
                 }
-                if let Some(relative) = relative {
+                let pattern = || regex::Regex::new(&format!(r"(?:[\p{{L}}\p{{N}}_.-]+/)+{}", regex::escape(name))).ok();
+                if *bare && let Some(relative) = relative.get_or_init(pattern) {
                     for hit in relative.find_iter(text) {
                         let prefix = &text[..hit.start()];
                         if prefix
@@ -189,10 +190,11 @@ impl Query {
 /// mais nova à mais antiga, ou com `None`, pelo simples fato de ter sido citado.
 pub type Enough<'a> = &'a dyn Fn(&str, Option<&str>) -> bool;
 
-const ANCHOR: u64 = 64;
+/// As linhas do Claude terminam quase iguais: a folga alcança o `uuid` e o horário, que mudam em cada uma.
+const ANCHOR: u64 = 4096;
 // ponytail: ao encher, esvazia tudo; passando de 64 conversas com citação ao mesmo tempo, despejar uma por vez.
 const MAX_FILES: usize = 64;
-const MAX_QUERIES: usize = 512;
+const MAX_QUERIES: usize = 2048;
 
 #[cfg(unix)]
 type FileId = (u64, u64);
@@ -278,7 +280,7 @@ fn resume(path: &Path, file: &File, meta: &std::fs::Metadata, queries: Vec<Query
                 query.found = found.clone();
                 *span
             });
-            Search { query, known, low: known.map(|span| span.low), tail: Found::default(), partial: Found::default(), settled: false }
+            Search { query, known, low: known.map_or(meta.len(), |span| span.low), tail: Found::default(), partial: Found::default(), settled: false }
         })
         .collect();
     (slot.generation, searches)
@@ -293,13 +295,14 @@ fn store(path: &Path, generation: u64, end: u64, anchor: Vec<u8>, read: Vec<(Str
         slot.checked = end;
         slot.anchor = anchor;
     }
+    // Antes de gravar: o pedido não apaga as próprias perguntas.
+    if slot.queries.len() + read.len() > MAX_QUERIES {
+        slot.queries.clear();
+    }
     for (key, span, found) in read {
         // Outro pedido pode ter lido mais com a mesma pergunta: fica o dele.
         if slot.queries.get(&key).is_some_and(|(kept, _)| kept.high - kept.low >= span.high - span.low) {
             continue;
-        }
-        if slot.queries.len() >= MAX_QUERIES && !slot.queries.contains_key(&key) {
-            slot.queries.clear();
         }
         slot.queries.insert(key, (span, found));
     }
@@ -310,8 +313,8 @@ struct Search {
     query: Query,
     /// O trecho que ela já tinha lido.
     known: Option<Span>,
-    /// Até onde ela desceu; `None` antes da primeira linha.
-    low: Option<u64>,
+    /// Até onde ela desceu.
+    low: u64,
     /// O que entrou na conversa depois de `known`.
     tail: Found,
     /// A última linha ainda sem `\n` (escrita em curso): entra só nesta resposta e é relida inteira depois.
@@ -325,43 +328,50 @@ impl Search {
         if self.known.is_some_and(|known| at > known.high) {
             return Some(at);
         }
-        (!self.settled).then(|| self.low.map_or(at, |low| low.min(at))).filter(|next| *next > 0)
+        (!self.settled).then(|| self.low.min(at)).filter(|next| *next > 0)
     }
     /// O começo do trecho que ela ainda pode precisar.
     fn floor(&self, at: u64) -> Option<u64> {
         self.next(at)?;
-        Some(if self.settled || self.low == Some(0) { self.known.map_or(0, |known| known.high) } else { 0 })
+        Some(if self.settled || self.low == 0 { self.known.map_or(0, |known| known.high) } else { 0 })
     }
-    /// A linha `[start, end)` com o que ela responde.
-    fn take(&mut self, start: u64, end: u64, whole: bool, hit: Option<Found>, enough: Enough<'_>) {
-        if !whole {
-            self.partial = hit.unwrap_or_default();
-            self.settled = self.answered(enough);
-            return;
-        }
-        let tail = self.known.is_some_and(|known| start >= known.high);
-        if !tail {
-            if self.settled || self.low.is_some_and(|low| end > low) {
-                return;
-            }
-            self.low = Some(start);
+    fn is_new(&self, start: u64) -> bool {
+        self.known.is_some_and(|known| start >= known.high)
+    }
+    /// Se a linha `[start, end)` ainda interessa.
+    fn wants(&self, start: u64, end: u64, whole: bool) -> bool {
+        !whole || self.is_new(start) || (!self.settled && end <= self.low)
+    }
+    /// Uma linha que interessa e o que ela responde.
+    fn take(&mut self, start: u64, whole: bool, hit: Option<Found>, enough: Enough<'_>) {
+        let new = self.is_new(start);
+        if whole && !new {
+            self.low = start;
         }
         let Some(hit) = hit else { return };
-        // A mesma pasta não é perguntada de novo a cada linha que cita o caminho.
-        let news = !self.all().any(|found| found.seen && hit.folders.iter().all(|folder| found.folders.contains(folder)));
-        let found = if tail { &mut self.tail } else { &mut self.query.found };
-        found.after(hit);
-        if news && !self.settled {
-            self.settled = self.answered(enough);
+        // Só o que ainda não foi perguntado: o caminho pode ser citado em centenas de linhas da mesma pasta.
+        if !self.settled && let Kind::Cited { path, .. } = &self.query.kind {
+            let first = !self.all().any(|found| found.seen);
+            let asked = |folder: &String| self.all().any(|found| found.folders.contains(folder));
+            self.settled = first && enough(path, None) || hit.folders.iter().any(|folder| !asked(folder) && enough(path, Some(folder)));
         }
+        let found = if !whole {
+            &mut self.partial
+        } else if new {
+            &mut self.tail
+        } else {
+            &mut self.query.found
+        };
+        found.after(hit);
     }
     fn all(&self) -> impl Iterator<Item = &Found> {
         [&self.partial, &self.tail, &self.query.found].into_iter()
     }
+    /// Se o que já estava guardado basta.
     fn answered(&self, enough: Enough<'_>) -> bool {
         let Kind::Cited { path, .. } = &self.query.kind else { return false };
-        self.all().any(|found| found.seen)
-            && (enough(path, None) || self.all().flat_map(|found| found.folders.iter()).any(|folder| enough(path, Some(folder))))
+        let found = &self.query.found;
+        found.seen && (enough(path, None) || found.folders.iter().any(|folder| enough(path, Some(folder))))
     }
 }
 
@@ -500,23 +510,26 @@ fn scan(source: Transcript<'_>, mut queries: Vec<Query>, enough: Enough<'_>) -> 
             .flatten();
         let text = any.is_none_or(|any| any.is_match(bytes)).then(|| String::from_utf8_lossy(bytes));
         let line = text.as_deref().map(Line::new);
-        for search in &mut searches {
+        for search in searches.iter_mut().filter(|search| search.wants(start, next, whole)) {
             let hit = line.as_ref().and_then(|line| search.query.line(line));
-            search.take(start, next, whole, hit, enough);
+            search.take(start, whole, hit, enough);
         }
         at = start;
     }
     let mut read = Vec::new();
     let queries = searches
         .into_iter()
-        .map(|Search { mut query, known, low, tail, partial, .. }| {
+        .map(|Search { mut query, known, low, tail, partial, settled }| {
             query.found.then(tail);
-            let span = Span { low: low.unwrap_or(end), high: end };
+            let span = Span { low: low.min(end), high: end };
             if !failed && known != Some(span) {
                 query.found.trim();
                 read.push((query.key.clone(), span, query.found.clone()));
             }
             query.found.then(partial);
+            if settled && query.unless.is_some() {
+                query.found = Found::default();
+            }
             query
         })
         .collect();
@@ -527,14 +540,9 @@ fn scan(source: Transcript<'_>, mut queries: Vec<Query>, enough: Enough<'_>) -> 
     }
     queries
 }
-/// Todas as pastas de quem citou cada caminho, da mais nova à mais antiga.
-pub fn cwds(jsonl: Transcript<'_>, needles: &[String]) -> Value {
-    trace(jsonl, needles, &[], &|_, _| false).0
-}
-
 /// Uma leitura da conversa para tudo o que o pedido pergunta: as pastas de quem citou cada caminho de `cited`,
 /// da mais nova à mais antiga, e, na ordem pedida, as menções de cada caminho de `mentioned`. Do caminho que
-/// `enough` deu por respondido, as pastas param ali e as menções não servem.
+/// `enough` deu por respondido, as pastas param ali e as menções podem vir vazias.
 pub fn trace(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String], enough: Enough<'_>) -> (Value, Vec<Value>) {
     // A linha é JSON cru: caminho do Windows aparece com a contrabarra dobrada (`C:\\Users\\x.png`). Procura-se a
     // forma escapada de cada caminho e o achado volta com o caminho original.
@@ -707,12 +715,10 @@ fn mentions(path: &str) -> Option<Query> {
         return None;
     }
     let name = tail.rsplit('/').next().unwrap().to_owned();
-    let relative = (!tail.contains('/'))
-        .then(|| regex::Regex::new(&format!(r"(?:[\p{{L}}\p{{N}}_.-]+/)+{}", regex::escape(&name))).ok())
-        .flatten();
+    let bare = !tail.contains('/');
     Some(Query {
         key: format!("mentions\0{tail}"),
-        kind: Kind::Mentions { suffix: format!("/{tail}"), name, relative },
+        kind: Kind::Mentions { suffix: format!("/{tail}"), name, bare, relative: OnceCell::new() },
         unless: None,
         found: Found::default(),
     })
@@ -838,7 +844,7 @@ fn not_found() -> crate::WorkspaceError {
 
 #[cfg(test)]
 mod tests {
-    use super::{READ, Transcript, cwds, resolve, trace};
+    use super::{READ, Transcript, resolve, trace};
     use serde_json::{Value, json};
     use std::{io::Write, path::Path};
 
@@ -866,6 +872,10 @@ mod tests {
         let found = cwds(Transcript::File(path), needles);
         assert_eq!(found, cwds(Transcript::Rows(&rows(path)), needles), "diferente da leitura completa");
         found
+    }
+    /// Todas as pastas de quem citou cada caminho, da mais nova à mais antiga.
+    fn cwds(jsonl: Transcript<'_>, needles: &[String]) -> Value {
+        trace(jsonl, needles, &[], &|_, _| false).0
     }
     fn elsewhere_many(jsonl: Transcript<'_>, paths: &[String]) -> Vec<Value> {
         trace(jsonl, &[], paths, &|_, _| false).1

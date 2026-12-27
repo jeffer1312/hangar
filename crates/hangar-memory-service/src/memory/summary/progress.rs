@@ -65,14 +65,6 @@ impl Position {
     }
 }
 
-/// Um evento que entrou no lote: a linha dele, quantos havia antes e de onde relê-lo.
-#[derive(Clone, Copy)]
-pub(super) struct Mark {
-    pub at: u64,
-    pub before: usize,
-    pub anchor: u64,
-}
-
 /// O que a última leitura deixou pronto até `position`, que fica uma janela do `--resume` antes do fim dela.
 #[derive(Clone)]
 pub(super) struct Progress {
@@ -82,14 +74,13 @@ pub(super) struct Progress {
     pub since: f64,
     pub resumed: u64,
     pub position: Position,
-    /// O cursor ficou antes de `position`: o lote continua de `kept`, sem procurá-lo de novo.
-    pub passed: bool,
+    /// Onde a releitura começa: o que vem antes de `position` só refaz o estado do filtro do `--resume` e do leitor.
+    pub from: u64,
+    /// O lote até `position`; `None` enquanto o cursor não ficou antes dela.
+    pub kept: Option<Kept>,
     /// O cursor não está no arquivo até `position`.
     pub missing: bool,
-    pub kept: Kept,
-    pub marks: Vec<Mark>,
     pub boundary: bool,
-    pub internal: bool,
     /// O cursor que o lote deixa quando é gravado e de onde relê-lo.
     pub next: Option<(String, u64)>,
 }

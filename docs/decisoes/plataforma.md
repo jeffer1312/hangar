@@ -900,7 +900,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   exige snapshot, digest e fronteira verificados. Escrita nova fora da raiz entra por aqui,
   nunca afrouxando o `/files/write`.
 - **Quem lê o transcript inteiro continua de onde parou, e nunca do byte 0 a cada pedido ou volta.** A prova de que o
-  arquivo só cresceu é o fim do que já foi lido (4 KB; 64 bytes nas citações), não o hash do prefixo. Artefatos: índice em memória.
+  arquivo só cresceu são os últimos 4 KB já lidos, não o hash do prefixo. Artefatos: índice em memória.
   Citações: a leitura vai do fim para o começo, para quando a pasta de quem citou já tem o arquivo e tira citação e menções
   da mesma passada. Resumo da memória: o lote pela metade fica só em memória, com o texto; no disco
   (`memory/positions/<chave>`) vai só a posição do último evento já resumido, para nada lido e não resumido se perder num
@@ -11967,10 +11967,12 @@ O servidor desta máquina lia em média 21 MB/s do disco: 57,05 GB em 45 min 51 
   transcript de 107 MB, um pedido leu 213,6 MB. A resposta usa a pasta mais nova de quem citou, então a leitura passou a ir do fim
   para o começo e a parar nela. A citação que só resolve na pasta da sessão, sem que ninguém de lá a tenha citado, continua
   exigindo a conversa inteira: uma pasta mais antiga ainda poderia ganhar. Caminho que não existe lê tudo uma vez por vida do
-  servidor, e depois só o que entrou.
+  servidor, e depois só o que entrou. Conversa sem `cwd` nas linhas (Codex) também lê tudo na primeira vez de cada caminho.
 - **Resumo da memória.** A cada 30 s, conversa alterada era lida do último evento resumido até o fim, e do byte 0 depois de um
   reinício. Resultado de ferramenta e imagem não enchem o lote: numa sessão, 73,9 MB eram relidos a cada volta. O
-  `--resume` obriga a rever 60 s de conversa antes do ponto (`REWRITE_WINDOW_S`), e é isso que se relê hoje.
+  ponto de parada fica 60 s de conversa (`REWRITE_WINDOW_S`) antes do fim lido, e a releitura começa outros 60 s antes dele: o
+  filtro do `--resume` só descarta a cópia de quem viu o original, e o Pi só entrega a pergunta ao ler a linha seguinte. O que
+  vem antes do ponto refaz esse estado e não entra de novo no lote.
 
 **Limites.** Escapa a edição no meio do arquivo que preserve o fim conferido e venha junto de linhas novas: vale o índice antigo até o
 servidor reiniciar. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão

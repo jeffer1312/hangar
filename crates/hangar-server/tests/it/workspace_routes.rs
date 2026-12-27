@@ -1637,7 +1637,7 @@ fn task3_external_citation_rows_do_not_panic() {
     runner.run(&".{0,256}",|text| {
         let rows=vec![json!({"cwd":"/fixture","text":text}).to_string()];
         let needles=vec![text.clone(),"config.json".into(),"config.json.bak".into()];
-        let value=hangar_workspace::citations::cwds(hangar_workspace::citations::Transcript::Rows(&rows),&needles);
+        let value=hangar_workspace::citations::trace(hangar_workspace::citations::Transcript::Rows(&rows),&needles,&[],&|_,_|false).0;
         prop_assert!(value.is_object());
         Ok(())
     }).unwrap();

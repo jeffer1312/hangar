@@ -22,7 +22,7 @@ use hangar_memory::{
 };
 use serde_json::{Value, json};
 
-use self::progress::{Mark, Position, Progress};
+use self::progress::{Position, Progress};
 use super::{Scope, scope, transcript_info};
 use crate::host::{Host, MemoryState, Writer, WriterCall, WriterConfig};
 use crate::host::uptime;
@@ -2256,6 +2256,14 @@ thread_local! {
     static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Uma linha com evento e de onde relê-la: uma janela do filtro do `--resume` antes. O filtro precisa dos
+/// originais para descartar as cópias, e o Pi só entrega a pergunta ao ler a linha seguinte.
+#[derive(Clone, Copy)]
+struct Line {
+    at: u64,
+    from: u64,
+}
+
 struct Reading {
     /// Tamanho do arquivo no fechamento: o que vem depois só serve para achar a posição já resumida.
     until: Option<u64>,
@@ -2266,16 +2274,22 @@ struct Reading {
     /// Compactação vista antes do começo desta leitura e as vistas nela, pela linha.
     boundary: bool,
     compacted: Vec<(u64, bool)>,
-    /// Linha em que a posição já resumida apareceu e de onde relê-la.
-    found: Option<(u64, u64)>,
-    marks: Vec<Mark>,
-    /// Linhas lidas na última janela do filtro do `--resume` e a última que ficou antes dela.
-    recent: std::collections::VecDeque<(f64, u64)>,
-    anchor: u64,
+    /// Linha em que a posição já resumida apareceu.
+    found: Option<Line>,
+    /// Linha de cada evento que entrou no lote e quantos havia antes dele.
+    marks: Vec<(u64, usize)>,
+    /// De onde reler o último evento do lote.
+    last: Option<u64>,
+    /// Onde a leitura anterior parou: os eventos antes daqui já foram vistos.
+    done: Line,
+    line: Line,
+    /// Linhas da última janela e a última que ficou antes dela.
+    recent: std::collections::VecDeque<(f64, Line)>,
+    anchor: Line,
 }
 
 impl Reading {
-    fn new(prefixes: Vec<String>, since: f64, resumed: u64, until: Option<u64>, from: u64) -> Self {
+    fn new(prefixes: Vec<String>, since: f64, resumed: u64, until: Option<u64>, done: Line) -> Self {
         Self {
             until,
             prefixes,
@@ -2286,8 +2300,11 @@ impl Reading {
             compacted: Vec::new(),
             found: None,
             marks: Vec::new(),
+            last: None,
+            done,
+            line: Line { at: u64::MAX, from: done.from },
             recent: Default::default(),
-            anchor: from,
+            anchor: Line { at: done.from, from: done.from },
         }
     }
 
@@ -2295,22 +2312,29 @@ impl Reading {
         if !ts.is_finite() || event.queued_ts.is_some() {
             return;
         }
-        // A releitura começa uma janela antes: o filtro do `--resume` precisa das linhas dela.
         if let Some(at) = event.offset {
-            self.recent.push_back((ts, at));
             while self.recent.front().is_some_and(|(old, _)| *old < ts - history::REWRITE_WINDOW_S) {
-                self.anchor = self.recent.pop_front().map_or(self.anchor, |(_, at)| at);
+                self.anchor = self.recent.pop_front().map_or(self.anchor, |(_, line)| line);
+            }
+            // Dois eventos da mesma linha se releem do mesmo ponto, também quando o primeiro já saiu da janela.
+            if self.line.at != at {
+                self.line = Line { at, from: self.anchor.at };
+            }
+            self.recent.push_back((ts, self.line));
+            if at < self.done.at {
+                return;
             }
         }
         // Evento sem linha própria sai do que ainda não terminou: nunca fica como já lido.
-        let at = event.offset.unwrap_or(u64::MAX);
+        let line = Line { at: event.offset.unwrap_or(u64::MAX), from: self.line.from };
         let (waiting, before) = (batch.waiting(), batch.count());
-        self.see(batch, ts, at, &event);
+        self.see(batch, ts, line.at, &event);
         if waiting && !batch.waiting() {
-            self.found = Some((at, self.anchor));
+            self.found = Some(line);
         }
         if batch.count() > before {
-            self.marks.push(Mark { at, before, anchor: self.anchor });
+            self.marks.push((line.at, before));
+            self.last = Some(line.from);
         }
     }
 
@@ -2358,35 +2382,34 @@ impl Reading {
         self.compacted.last().map_or(self.boundary, |(_, ended)| *ended)
     }
 
-    /// O que a próxima leitura pode dar por lido.
+    /// Até onde a próxima leitura pode dar por lido. Reler a janela anterior não faz o ponto voltar.
+    fn stop(&self) -> Line {
+        if self.anchor.at > self.done.at { self.anchor } else { self.done }
+    }
+
+    /// O que a próxima leitura não refaz.
     fn progress(self, batch: &Capture, cursor: Option<String>, position: Position) -> Progress {
         let at = position.at;
-        let passed = self.found.map_or(!batch.waiting(), |(line, _)| line < at);
-        let kept = self.marks.iter().find(|mark| mark.at >= at).map_or(batch.count(), |mark| mark.before);
+        let passed = self.found.map_or(!batch.waiting(), |line| line.at < at);
+        let count = self.marks.iter().find(|(line, _)| *line >= at).map_or(batch.count(), |(_, before)| *before);
         Progress {
             key: batch.key().to_owned(),
             cursor,
             since: self.since,
             resumed: self.resumed,
-            passed,
+            from: self.stop().from,
+            kept: passed.then(|| batch.keep(count)),
             missing: batch.waiting(),
-            kept: batch.keep(if passed { kept } else { 0 }),
             boundary: self.boundary_before(at),
-            internal: self.internal,
-            next: batch.last().map(str::to_owned).zip(self.marks.last().map(|mark| mark.anchor)),
-            marks: self.marks.into_iter().filter(|mark| passed && mark.at < at).collect(),
+            next: batch.last().map(str::to_owned).zip(self.last),
             position,
         }
     }
 }
 
-/// Lê de `from` até o fim do arquivo ou até o lote encher: o que vem depois dele é da volta seguinte.
-fn scan(
-    batch: &mut Capture,
-    request: &history::HistoryRequest,
-    reading: &mut Reading,
-    from: u64,
-) -> Result<(), Error> {
+/// Lê até o fim do arquivo ou até o lote encher: o que vem depois dele é da volta seguinte.
+fn scan(batch: &mut Capture, request: &history::HistoryRequest, reading: &mut Reading) -> Result<(), Error> {
+    let from = reading.done.from;
     let _end = history::each_dated_event(request, from, |ts, event| {
         reading.observe(batch, ts, event);
         !batch.full() && !reading.internal
@@ -2408,11 +2431,13 @@ fn read_events(
     resumed: u64,
     until: Option<u64>,
 ) -> Result<bool, Error> {
+    const START: Line = Line { at: 0, from: 0 };
     let info = transcript_info(row);
+    let new = |until, done| Reading::new(host.internal_prefixes(), since, resumed, until, done);
     if row.transfer_id.is_some() {
         let events = host.published_history(home, &row.name, &info)?.ok_or(Error::UnknownProject)?;
         // O histórico composto junta arquivos, e a posição nele não é a do arquivo fechado.
-        let mut reading = Reading::new(host.internal_prefixes(), since, resumed, None, 0);
+        let mut reading = new(None, START);
         for event in events {
             reading.observe(batch, event.ts.unwrap_or(since), event);
         }
@@ -2422,42 +2447,39 @@ fn read_events(
     let file = request.jsonl.as_path();
     let key = batch.key().to_owned();
     let cursor = batch.cursor().map(str::to_owned);
-    let known = progress::of(file, &key);
-    // Conversa do próprio Hangar: nunca haverá o que ler nela.
-    if known.as_ref().is_some_and(|known| known.internal) {
-        return Err(Error::NotFound);
-    }
-    let same = |known: &&Progress| {
-        // O lote guardado pode ter o que veio depois do fechamento.
-        until.is_none() && known.cursor == cursor && known.since == since && known.resumed == resumed
-    };
     let mut searched = false;
-    let mut reading = Reading::new(host.internal_prefixes(), since, resumed, until, 0);
-    if let Some(known) = known.as_ref().filter(same) {
-        reading.anchor = known.position.at;
-        reading.boundary = known.boundary;
-        reading.marks.clone_from(&known.marks);
-        searched = known.missing;
-        if known.passed {
-            batch.restore(known.kept.clone());
+    let mut reading = match (progress::of(file, &key), &cursor) {
+        // Lendo até o fechamento, o lote guardado poderia ter o que veio depois dele.
+        (Some(known), _) if until.is_none() && known.cursor == cursor && known.since == since && known.resumed == resumed => {
+            searched = known.missing;
+            if let Some(kept) = known.kept {
+                batch.restore(kept);
+            }
+            let mut reading = new(until, Line { at: known.position.at, from: known.from });
+            reading.boundary = known.boundary;
+            reading.last = known.next.map(|(_, from)| from);
+            reading
         }
-    } else if let Some(cursor) = &cursor {
-        reading.anchor = known
-            .and_then(|known| known.next)
-            .filter(|(next, _)| next == cursor)
-            .map(|(_, at)| at)
-            .or_else(|| Position::read(directory, &key).filter(|saved| saved.holds(file)).map(|saved| saved.at))
-            .unwrap_or(0);
-    }
-    let from = reading.anchor;
-    scan(batch, &request, &mut reading, from)?;
+        (known, Some(cursor)) => {
+            let from = known
+                .and_then(|known| known.next)
+                .filter(|(next, _)| next == cursor)
+                .map(|(_, from)| from)
+                .or_else(|| Position::read(directory, &key).filter(|saved| saved.holds(file)).map(|saved| saved.at))
+                .unwrap_or(0);
+            new(until, Line { at: from, from })
+        }
+        _ => new(until, START),
+    };
+    let from = reading.done.from;
+    scan(batch, &request, &mut reading)?;
     // A posição já não está depois do ponto lembrado: procura no arquivo inteiro.
     if from > 0 && batch.waiting() && !searched {
-        reading = Reading::new(host.internal_prefixes(), since, resumed, until, 0);
-        scan(batch, &request, &mut reading, 0)?;
+        reading = new(until, START);
+        scan(batch, &request, &mut reading)?;
     }
     let saved = match reading.found {
-        Some((_, at)) => Position::new(file, at).map_err(Error::from).and_then(|found| found.save(directory, &key)),
+        Some(line) => Position::new(file, line.from).map_err(Error::from).and_then(|found| found.save(directory, &key)),
         None if batch.waiting() => Position::remove(directory, &key),
         None => Ok(()),
     };
@@ -2467,11 +2489,12 @@ fn read_events(
     }
     let (internal, boundary) = (reading.internal, reading.boundary());
     if until.is_none() {
-        match Position::new(file, reading.anchor) {
+        match Position::new(file, reading.stop().at) {
             Ok(position) => progress::set(request.jsonl.clone(), reading.progress(batch, cursor, position)),
             Err(_) => progress::forget(file),
         }
     }
+    // Conversa do próprio Hangar: nunca haverá o que ler nela.
     if internal {
         return Err(Error::NotFound);
     }
@@ -2911,11 +2934,15 @@ mod tests {
 
     impl Talk {
         fn new() -> Self {
+            Self::of("claude")
+        }
+
+        fn of(provider: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("claude.jsonl");
+            let path = dir.path().join("conversa.jsonl");
             Self {
                 host: TestHost::new(dir.path()),
-                row: serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path})).unwrap(),
+                row: serde_json::from_value(json!({"name":"tema","provider":provider,"jsonl":path})).unwrap(),
                 path,
                 dir,
             }
@@ -2977,7 +3004,7 @@ mod tests {
         talk.append(&(Talk::tools(301, 5) + &Talk::line("b", 306, "pedido b")));
         let (grown, read) = talk.read();
         // As linhas da última janela do filtro do `--resume` são relidas; as outras, não.
-        assert!(read < talk.size() - before + 10_000, "leu {read} de {}", talk.size());
+        assert!(read < talk.size() - before + 20_000, "leu {read} de {}", talk.size());
         talk.restart();
         let (whole, read) = talk.read();
         assert_eq!(read, talk.size());
@@ -3050,6 +3077,28 @@ mod tests {
         }
         let input = talk.read().0.input();
         assert!(["pedido c", "pedido d", "pedido e"].iter().all(|text| input.matches(text).count() == 1));
+    }
+
+    /// O Pi só entrega a pergunta ao ler a linha seguinte: o ponto de parada cai entre as duas.
+    #[test]
+    fn a_question_held_until_the_next_line_stays_in_the_batch() {
+        let (continued, whole) = (Talk::of("pi"), Talk::of("pi"));
+        let mut second = 0;
+        // Resposta logo depois da pergunta e resposta que demorou mais que a janela.
+        for (turn, wait) in [10, 200, 5, 90, 30].into_iter().enumerate() {
+            for (role, pause) in [("user", 300), ("assistant", wait)] {
+                second += pause;
+                let time = format!("2026-01-01T00:{:02}:{:02}Z", second / 60, second % 60);
+                let line = json!({"type":"message","id":format!("{role}{turn}"),"timestamp":time,
+                    "message":{"role":role,"content":[{"type":"text","text":format!("fala {role} {turn}")}]}});
+                continued.append(&format!("{line}\n"));
+                whole.append(&format!("{line}\n"));
+                whole.restart();
+                let input = continued.read().0.input();
+                assert_eq!(input, whole.read().0.input(), "{role} {turn}");
+                assert!(input.contains(&format!("fala {role} {turn}")) && input.contains("fala user 0"));
+            }
+        }
     }
 
     #[test]
