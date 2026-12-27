@@ -18,13 +18,16 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
+use tokio::time::{sleep_until, Instant};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::http::{header, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use tokio_util::either::Either;
+use tokio_util::io::InspectReader;
 
 /// Stream da sessão; o aberto por este lado segura uma vaga do `Opener` até ser solto.
 #[derive(Debug)]
@@ -152,6 +155,25 @@ impl fmt::Display for TransportError {
 }
 
 impl std::error::Error for TransportError {}
+
+impl TransportError {
+    /// A rede ou a VPS está fora. Quem respondeu recusando fica de fora, e o proxy sempre: cada tentativa leva a
+    /// senha dele.
+    pub fn is_outage(&self) -> bool {
+        match self {
+            // Certificado errado entra aqui: sem internet, é o roteador que responde no lugar do servidor.
+            Self::Tcp(_) | Self::Tls(_) | Self::Timeout => true,
+            // 5xx é o proxy da VPS sem o `frps` atrás dele.
+            Self::WebSocket(tungstenite::Error::Http(response)) => response.status().is_server_error(),
+            // Conexão que cai no meio do aperto de mão.
+            Self::WebSocket(e) => {
+                matches!(e, tungstenite::Error::Io(_) | tungstenite::Error::Protocol(ProtocolError::HandshakeIncomplete))
+            }
+            Self::Direct { cause, .. } => cause.is_outage(),
+            Self::Proxy(_) | Self::ProxyThenDirect { .. } | Self::TooManyStreams | Self::Mux(_) => false,
+        }
+    }
+}
 
 /// Primeiro proxy do ambiente que dá para usar para chegar a `target`; o que não dá vira aviso e passa a
 /// vez à variável seguinte. Nunca impede a subida: sem nenhum que sirva, a conexão é direta, e o erro traz a
@@ -558,6 +580,8 @@ impl Opener {
 /// Soltar o `Mux` fecha a conexão.
 pub struct Mux {
     opener: Opener,
+    /// Quando chegou o último byte, de qualquer stream.
+    heard: watch::Receiver<Instant>,
     driver: JoinHandle<()>,
 }
 
@@ -585,6 +609,10 @@ impl Mux {
     {
         let mut config = yamux::Config::default();
         config.set_max_num_streams(MAX_STREAMS).set_max_connection_receive_window(Some(MAX_RECEIVE_WINDOW));
+        let (heard_tx, heard) = watch::channel(Instant::now());
+        let io = InspectReader::new(io, move |_: &[u8]| {
+            heard_tx.send_replace(Instant::now());
+        });
         let connection = yamux::Connection::new(io.compat(), config, mode);
         let (requests_tx, requests) = mpsc::unbounded_channel();
         let (down_tx, down) = watch::channel(None);
@@ -593,7 +621,7 @@ impl Mux {
             down_tx.send_replace(Some(cause));
         });
         let opener = Opener { requests: requests_tx, slots: Arc::new(Semaphore::new(OPEN_LIMIT)), down };
-        Self { opener, driver }
+        Self { opener, heard, driver }
     }
 
     pub fn opener(&self) -> Opener {
@@ -607,6 +635,17 @@ impl Mux {
     /// Espera a sessão cair e devolve o motivo.
     pub async fn closed(&self) -> String {
         self.opener.closed().await
+    }
+
+    /// Espera a conexão passar `limit` sem receber nenhum byte.
+    pub async fn silent_for(&self, limit: Duration) {
+        loop {
+            let due = *self.heard.borrow() + limit;
+            if Instant::now() >= due {
+                return;
+            }
+            sleep_until(due).await;
+        }
     }
 }
 
@@ -703,6 +742,32 @@ mod tests {
 
     /// Teto generoso: só estoura se o código travar.
     const CEILING: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn only_a_missing_server_counts_as_an_outage() {
+        let http = |status: u16| {
+            let response = tungstenite::http::Response::builder().status(status).body(None).unwrap();
+            TransportError::WebSocket(tungstenite::Error::Http(Box::new(response)))
+        };
+        let io = |kind: io::ErrorKind| io::Error::from(kind);
+        let direct = |cause| TransportError::Direct { ignored_proxy: "HTTPS_PROXY", cause: Box::new(cause) };
+        for outage in [
+            TransportError::Timeout,
+            TransportError::Tcp(io(io::ErrorKind::ConnectionRefused)),
+            TransportError::Tls(io(io::ErrorKind::InvalidData)),
+            http(502),
+            direct(TransportError::Timeout),
+        ] {
+            assert!(outage.is_outage(), "{outage:?}");
+        }
+        let by_proxy = TransportError::ProxyThenDirect {
+            proxy: Box::new(TransportError::Proxy("407".to_owned())),
+            direct: Box::new(TransportError::Timeout),
+        };
+        for refusal in [http(403), http(429), direct(http(403)), by_proxy] {
+            assert!(!refusal.is_outage(), "{refusal:?}");
+        }
+    }
 
     async fn ws_pair() -> (WebSocketStream<DuplexStream>, WebSocketStream<DuplexStream>) {
         let (a, b) = tokio::io::duplex(64 * 1024);
