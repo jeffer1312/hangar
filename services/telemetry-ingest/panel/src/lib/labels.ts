@@ -209,6 +209,7 @@ export const HEALTH_CODES: Record<string, string> = {
   headless_processo_caiu: "O processo da sessão sem terminal terminou sozinho.",
   headless_caiu: "O processo da sessão sem terminal terminou sozinho.",
   server_exit: "O servidor do Hangar parou.",
+  server_stalled: "O servidor do Hangar parou de responder ao sistema.",
   psmux_direct_off: "A lista das sessões deixou de ler o psmux direto e voltou a abrir o tmux.exe.",
   erro_criacao_sessao: "A sessão pedida não pôde ser criada.",
   server_stopped: "O servidor do Hangar foi parado por fora do Hangar.",

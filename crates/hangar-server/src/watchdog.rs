@@ -71,8 +71,8 @@ impl Verdict {
 
 /// Com `WatchdogSec`, o systemd religa quem parar de avisar. Depois da carência o aviso só sai
 /// enquanto as provas respondem no prazo, tolerando `failures - 1` rodadas falhas seguidas: um
-/// relógio solto seguiria avisando com o servidor travado.
-pub async fn notify_alive(notifier: hangar_boot::notify::Notifier, every: Duration, probes: Vec<(&'static str, Probe)>, policy: Policy) {
+/// relógio solto seguiria avisando com o servidor travado. `sent` ouve cada aviso que saiu.
+pub async fn notify_alive(notifier: hangar_boot::notify::Notifier, every: Duration, probes: Vec<(&'static str, Probe)>, policy: Policy, sent: impl Fn()) {
     let limit = TIMEOUT.min(every);
     let mut rounds = Rounds::new(policy, std::time::Instant::now());
     let diary_pending = Arc::new(AtomicBool::new(false));
@@ -89,8 +89,11 @@ pub async fn notify_alive(notifier: hangar_boot::notify::Notifier, every: Durati
                 "provas de vida atrasadas em rodadas seguidas; o aviso ao systemd não sai e ele religa pelo prazo"),
             Verdict::Grace | Verdict::Passed => {}
         }
-        if verdict.sends() && let Err(error) = notifier.send("WATCHDOG=1") {
-            tracing::warn!(code = "systemd_watchdog_send_failed", kind = ?error.kind(), "aviso de vida ao systemd não saiu");
+        if verdict.sends() {
+            match notifier.send("WATCHDOG=1") {
+                Ok(_) => sent(),
+                Err(error) => tracing::warn!(code = "systemd_watchdog_send_failed", kind = ?error.kind(), "aviso de vida ao systemd não saiu"),
+            }
         }
         // Depois do aviso, e numa thread própria: disco lento não atrasa o aviso nem a rodada, e o pool
         // bloqueante pode ser justamente a prova que travou.
@@ -317,13 +320,13 @@ mod tests {
         let every = Duration::from_millis(20);
         // Sem carência e retendo na primeira falha: o componente preso nunca avisa.
         let strict = Policy { grace: Duration::ZERO, failures: 1 };
-        let wedged = tokio::spawn(notify_alive(notifier.clone(), every, vec![("preso", fixed(None))], strict));
+        let wedged = tokio::spawn(notify_alive(notifier.clone(), every, vec![("preso", fixed(None))], strict, || ()));
         tokio::time::sleep(Duration::from_millis(300)).await;
         wedged.abort();
         let mut buffer = [0u8; 64];
         assert!(socket.recv(&mut buffer).is_err(), "componente preso não pode mandar WATCHDOG=1");
         // Na carência o aviso sai mesmo com a prova presa.
-        let early = tokio::spawn(notify_alive(notifier.clone(), every, vec![("preso", fixed(None))], Policy::SERVER));
+        let early = tokio::spawn(notify_alive(notifier.clone(), every, vec![("preso", fixed(None))], Policy::SERVER, || ()));
         let reader = socket.try_clone().unwrap();
         reader.set_nonblocking(false).unwrap();
         reader.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -333,10 +336,12 @@ mod tests {
         assert_eq!(read, b"WATCHDOG=1");
         socket.set_nonblocking(true).unwrap();
         while socket.recv(&mut buffer).is_ok() {}
-        let healthy = tokio::spawn(notify_alive(notifier, every, vec![("ok", fixed(Some(true)))], strict));
+        let (beats, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let healthy = tokio::spawn(notify_alive(notifier, every, vec![("ok", fixed(Some(true)))], strict, move || { let _ = beats.send(()); }));
         socket.set_nonblocking(false).unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let read = tokio::task::spawn_blocking(move || { let n = socket.recv(&mut buffer).unwrap(); buffer[..n].to_vec() }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(10), heard.recv()).await, Ok(Some(())), "o aviso que saiu foi ouvido");
         healthy.abort();
         assert_eq!(read, b"WATCHDOG=1");
     }
