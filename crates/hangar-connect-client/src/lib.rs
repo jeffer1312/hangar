@@ -32,6 +32,6 @@ pub use orgs::{
     CreatedOrgSessionInvite, NewOrgSessionInvite, OrgAvatar, OrgAvatarSaved, OrgInfo, OrgJoinInvite, OrgMember, OrgMembersResponse,
     OrgProfile, OrgProfilePatch, OrgSessionInvite, OrgSessionInviteLink, OrgSessionInvitesResponse, OrgSummary,
 };
-pub use redeem::MachineEntry;
+pub use redeem::{EntrySecret, MachineEntry};
 pub use sync_login::VaultServer;
 pub use transport::{Method, ReqwestTransport, Request, Response, Transport};
