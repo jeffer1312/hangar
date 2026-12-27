@@ -1,10 +1,8 @@
 //! Conversões compartilhadas pelos leitores de custos, com a semântica do Python.
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Timelike, Weekday};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::sync::OnceLock;
 
 pub const LOCAL_OFFSET_S: i32 = -3 * 3600;
 
@@ -150,39 +148,14 @@ pub fn normalized_number(text: &str) -> Option<String> {
     let chars: Vec<char> = text.trim_matches(char::is_whitespace).chars().collect();
     let mut result = String::with_capacity(text.len());
     for (index, c) in chars.iter().copied().enumerate() {
-        if c == '_' {
-            if index == 0 || decimal_digit(chars[index - 1]).is_none()
-                || chars.get(index + 1).and_then(|c| decimal_digit(*c)).is_none() {
-                return None;
-            }
-        } else if let Some(digit) = decimal_digit(c) {
-            result.push(char::from(b'0' + digit));
-        } else {
+        if c != '_' {
             result.push(c);
+        } else if index == 0 || !chars[index - 1].is_ascii_digit()
+            || !chars.get(index + 1).is_some_and(char::is_ascii_digit) {
+            return None;
         }
     }
     Some(result)
-}
-
-fn decimal_digit(c: char) -> Option<u8> {
-    if c.is_ascii() {
-        return c.to_digit(10).map(|digit| digit as u8);
-    }
-    static DECIMAL: OnceLock<Regex> = OnceLock::new();
-    let regex = DECIMAL.get_or_init(|| Regex::new(r"^\p{Nd}$").unwrap());
-    let mut buffer = [0; 4];
-    if !regex.is_match(c.encode_utf8(&mut buffer)) {
-        return None;
-    }
-    let mut first = c as u32;
-    // Blocos decimais Unicode têm dez dígitos; estilos adjacentes repetem a sequência.
-    while let Some(previous) = char::from_u32(first - 1) {
-        if !regex.is_match(previous.encode_utf8(&mut buffer)) {
-            break;
-        }
-        first -= 1;
-    }
-    Some(((c as u32 - first) % 10) as u8)
 }
 
 pub fn char_len(s: &str) -> usize {
