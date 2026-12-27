@@ -2,7 +2,7 @@
 // filtro/ordenação multi-máquina com detecção de nomes repetidos, inserção/reconciliação de chips e
 // fatiamento da bolha enviada para renderizar chips inline clicáveis.
 import type { AssistantSessionMention } from './assistant';
-import type { State } from './types';
+import type { Provider, State } from './types';
 
 export interface SessionMentionCandidate {
   /** Alvo canônico relativo à máquina hospedeira: `nome` (local) ou `server_id::nome` (remota). */
@@ -11,6 +11,8 @@ export interface SessionMentionCandidate {
   /** Identificador da máquina (`server_id`); `null` quando é a máquina hospedeira/dona. */
   machine: string | null;
   machineLabel: string;
+  /** O agente da marca (`agentGlyph`); ausente, a linha mostra a marca do Hangar. */
+  agent?: Provider;
   /** `server.id` do app, para abrir a sessão e resolver identidade. */
   serverId: string;
   state: State;
@@ -61,6 +63,15 @@ function isAfterMentionBoundary(text: string, index: number): boolean {
 /** Remove acentos e normaliza para minúsculas para busca tolerante. */
 function foldText(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+/** Onde `query` casa em `text`, para o destaque da lista; `null` quando casou por outro campo. */
+export function matchRange(text: string, query: string): [start: number, end: number] | null {
+  const needle = foldText(query.trim());
+  const hay = foldText(text);
+  // Acento decomposto muda o comprimento ao normalizar, e as posições deixam de valer.
+  const start = needle && hay.length === text.length ? hay.indexOf(needle) : -1;
+  return start < 0 ? null : [start, start + needle.length];
 }
 
 /**

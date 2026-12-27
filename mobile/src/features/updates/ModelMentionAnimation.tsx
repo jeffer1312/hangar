@@ -95,7 +95,7 @@ export function ModelMentionAnimation({ width }: { width: number }) {
 const styles = StyleSheet.create((theme) => ({
   // Altura da lista aberta, com o conteúdo no pé: ela cresce para cima e o cartão não pula.
   stage: {
-    minHeight: 272, justifyContent: 'flex-end', gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.md,
+    minHeight: 288, justifyContent: 'flex-end', gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.md,
     borderCurve: 'continuous', borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.6), overflow: 'hidden',
   },
   field: { padding: theme.base.space[3], fontSize: theme.base.text.base, color: theme.tokens.text.primary },

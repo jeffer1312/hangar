@@ -2386,7 +2386,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
       popup={<>
         <SessionMentionSuggest {...mentions.list} />
-        <SlashSuggest matches={suggestions} onPick={pickSlash}
+        <SlashSuggest matches={suggestions} query={slashQuery ?? ''} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
       </>}>
         <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />

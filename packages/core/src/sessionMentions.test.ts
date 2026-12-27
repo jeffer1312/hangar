@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  matchRange,
   expandMentionsForLegacyServer,
   filterSessionMentions,
   insertSessionMention,
@@ -21,6 +22,15 @@ const cand = (over: Partial<SessionMentionCandidate> & { name: string; target: s
 });
 
 describe('sessionMentions', () => {
+  it('acha o trecho digitado no nome, sem ligar para acento e maiúscula', () => {
+    const name = 'Correção-voz';
+    const range = matchRange(name, 'correcao')!;
+    expect(name.slice(...range)).toBe('Correção');
+    expect(matchRange(name, 'notebook')).toBeNull();
+    expect(matchRange(name, ' ')).toBeNull();
+    expect(matchRange('Correção'.normalize('NFD'), 'cao')).toBeNull();
+  });
+
   it('detecta @ sob o cursor e ignora e-mails', () => {
     expect(mentionQueryAt('@', 1)).toEqual({ start: 0, end: 1, query: '' });
     expect(mentionQueryAt('manda pra @han', 14)).toEqual({ start: 10, end: 14, query: 'han' });

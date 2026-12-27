@@ -521,7 +521,7 @@ export function NewConversation({
       {/* Campo em cima, na largura toda; anexo, microfone, chip do provider e Enviar na linha de baixo. */}
       <ComposerBox focused={focused} underBox={theme.base.space[2]} popup={<>
         <SessionMentionSuggest {...mentions.list} />
-        <SlashSuggest matches={suggestions} onPick={pickSlash}
+        <SlashSuggest matches={suggestions} query={slashQuery ?? ''} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
       </>} footer={(
         <ComposerActions attach={{ onPress: () => setAttachMenuOpen(true), disabled: busy || dictation.gravando }}

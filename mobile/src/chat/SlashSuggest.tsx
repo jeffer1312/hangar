@@ -2,12 +2,13 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { CommandInfo } from '@hangar/core';
 import { commandDescription } from './CommandSheet';
-import { SuggestCard } from './SuggestCard';
+import { SuggestCard, SuggestRow, SuggestTile } from './SuggestCard';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Sugestões enquanto a linha é só `/nome`, no `popup` da caixa.
-export function SlashSuggest({ matches, onPick, error, onRetry }: {
+export function SlashSuggest({ matches, query, onPick, error, onRetry }: {
   matches: CommandInfo[];
+  query: string;
   onPick: (c: CommandInfo) => void;
   // Lista que não carregou: sem isto o `/` só não sugeria nada, e o erro ficava só na folha.
   error?: string;
@@ -34,17 +35,8 @@ export function SlashSuggest({ matches, onPick, error, onRetry }: {
       {matches.map((c) => {
         const desc = commandDescription(c);
         return (
-          <Pressable
-            key={`${c.source}:${c.name}`}
-            onPress={() => onPick(c)}
-            style={({ pressed }) => [styles.row, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-            accessibilityRole="button"
-            accessibilityLabel={c.display}
-            accessibilityHint={desc ?? undefined}
-          >
-            <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{c.display}</Text>
-            {desc ? <Text style={[styles.desc, { color: theme.tokens.text.muted }]} numberOfLines={1}>{desc}</Text> : null}
-          </Pressable>
+          <SuggestRow key={`${c.source}:${c.name}`} tile={<SuggestTile><Text style={[styles.mark, { color: theme.tokens.text.secondary }]}>/</Text></SuggestTile>}
+            title={c.display} query={query} mono subtitle={desc} onPress={() => onPick(c)} label={c.display} hint={desc ?? undefined} />
         );
       })}
     </SuggestCard>
@@ -52,15 +44,7 @@ export function SlashSuggest({ matches, onPick, error, onRetry }: {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  row: {
-    minHeight: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[2],
-    borderRadius: theme.base.radius.md,
-    paddingHorizontal: theme.base.space[2],
-  },
-  name: { flexShrink: 0, maxWidth: '60%', fontSize: theme.base.text.sm, fontFamily: theme.base.fontMono },
+  mark: { fontSize: theme.base.text.sm, fontFamily: theme.base.fontMono },
   desc: { flex: 1, fontSize: theme.base.text.xs },
   errorRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[2] },
   retry: { minHeight: 44, justifyContent: 'center' },
