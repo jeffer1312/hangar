@@ -446,7 +446,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   e `TimeoutStartSec=300` só quando o manifesto da versão diz `boot: direct` e o lançador é igual ao
   `hangar-server` dela; o resto fica `Type=simple`. O servidor avisa pronto quando a porta pública
   atende, antes de preparar as sessões; o `WATCHDOG=1` sai sempre nos 180 s seguintes e depois só é
-  retido na quarta rodada de provas falha seguida. Se a unit de notify cair numa versão que sobe pelo
+  retido na quarta rodada de provas falha seguida. Quando ele fica 50 s sem sair, uma thread fora do
+  runtime grava onde o servidor está preso (`crates/hangar-stall-trace`), sem mudar o aviso nem o prazo
+  ([motivo](#onde-o-servidor-trava-no-linux-27122026)). Se a unit de notify cair numa versão que sobe pelo
   Python (volta da atualização), o lançador avisa pronto e desliga o watchdog. A tarefa do Windows
   religa até 999 vezes; o `scripts/hangar-server-lookup` e todo
   `sys.executable` gravado usam o caminho real. Hooks, atalhos, `plugin-dir`, skills e `⟦HANGAR⟧`
@@ -608,6 +610,27 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Onde o servidor trava no Linux (27/12/2026)
+
+Na telemetria de 21 a 27/12/2026, o systemd encerrou o servidor 43 vezes por falta de aviso, em 3 máquinas de Linux, sem
+nada que dissesse onde ele estava: a tarefa que avisa mora no runtime que travou, e o diário dela também parava.
+
+O despejo de memória de uma dessas quedas (26/12, versão 16956) mostrou uma thread do Tokio executando e as outras
+esperando. Enquanto essa thread não larga a tarefa, ninguém atende relógio nem rede, então nem o aviso sai. Ela estava em
+`codex_setup/skills.rs` (`reconcile`), comparando a mesma skill em `~/.claude/skills` e `~/.agents/skills` com as duas
+pastas inteiras carregadas na memória; ali a skill tinha 10 GB. Vale para essa queda; as outras não têm despejo.
+
+Daí o registro `server_stalled`: uma thread comum mede o tempo desde o último aviso e, com 50 s dos 60 do prazo, olha as
+threads do runtime por 1 s, pede a pilha de cada uma por `SIGURG` e grava a da mais ocupada, só em endereços do próprio
+binário. O aviso, a carência e a tolerância não mudaram. Um registro por parada. As threads de `spawn_blocking` têm o mesmo
+nome das que atendem o runtime: com ele todo parado e uma leitura longa em andamento, a mais ocupada pode ser a da leitura.
+O log local traz as três primeiras, com quanto cada uma executou ou esperou o disco.
+
+**Ler o endereço.** O binário publicado não tem símbolos. Com o `hangar-server` da mesma versão, o lugar sai dos textos
+de pânico da função que contém o endereço: `objdump -d` nela, e cada `lea` para `.data.rel.ro` aponta um
+`Location` (arquivo e linha). O arquivo da versão some do CI em cerca de um dia; a pasta `~/.hangar/versions` das máquinas
+guarda as últimas. Binário de uma versão vizinha serve se um deslocamento único casar as chamadas da pilha.
 
 ## Porta do front e página antiga depois da retirada da tela (26/12/2026)
 

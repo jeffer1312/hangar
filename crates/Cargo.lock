@@ -3062,6 +3062,7 @@ dependencies = [
  "hangar-shortcut-transfer",
  "hangar-sidecar-prune",
  "hangar-speech",
+ "hangar-stall-trace",
  "hangar-status",
  "hangar-telemetry",
  "hangar-telemetry-marks",
@@ -3281,6 +3282,18 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "hangar-stall-trace"
+version = "0.1.0"
+dependencies = [
+ "hangar-telemetry",
+ "hangar-telemetry-marks",
+ "hangar-usage-diary",
+ "libc",
  "tokio",
  "tracing",
 ]

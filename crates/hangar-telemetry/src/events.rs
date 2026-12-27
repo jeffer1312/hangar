@@ -888,7 +888,7 @@ pub enum Kind {
     Number,
     /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
-    /// Quadro da queda nativa do iPhone, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
+    /// Quadro da queda nativa do iPhone ou do servidor travado, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
     Frame,
 }
 
@@ -1067,6 +1067,8 @@ pub const HEALTH: &[Health] = &[
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
             "serve_failed", "panic", "os_reboot", "launcher_gone", "launch_wait_failed", "none"] },
+    Health { code: "server_stalled", event: "health.server_stalled", description: "O servidor do Hangar parou de responder ao sistema.",
+        causes: &["thread_running", "thread_disk", "all_waiting", "threads_unread"] },
     Health { code: "erro_criacao_sessao", event: "health.session_open", description: "A sessão pedida não pôde ser criada.",
         causes: &["name_invalid", "headless_provider_unsupported", "headless_read_only", "omp_profile_invalid",
             "permission_mode_invalid", "fast_unsupported", "ultrafast_refused", "branch_name_missing", "root_not_allowed",
