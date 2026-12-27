@@ -1361,7 +1361,7 @@ async fn an_undone_copy_leaves_every_machine_as_it_was_also_the_ones_that_were_o
     for machine in [&a, &b, &c] {
         assert_eq!(machine.batch().await, ("applied".to_owned(), vec![]));
     }
-    c.knows(&[("a", closed().await)]);
+    c.knows(&[("a", crate::refused_address())]);
     a.undo().await;
     assert_eq!((a.skill(), a.batch().await), (None, ("undone".to_owned(), vec![])));
     b.round().await;
@@ -1833,7 +1833,7 @@ async fn an_empty_list_after_a_restart_says_that_nothing_was_compared_yet() {
     b.round().await;
     assert_eq!(b.view().await["compared"], true);
     let b = b.restarted("b").await;
-    b.knows(&[("a", closed().await)]);
+    b.knows(&[("a", crate::refused_address())]);
     // Sem alcançar a principal, a rodada não compara nada.
     b.round().await;
     let view = b.view().await;
@@ -1842,7 +1842,7 @@ async fn an_empty_list_after_a_restart_says_that_nothing_was_compared_yet() {
     b.round().await;
     let view = b.view().await;
     assert_eq!((&view["compared"], kinds(&view)), (&json!(true), vec![(SKILL, "only_here")]));
-    b.knows(&[("a", closed().await)]);
+    b.knows(&[("a", crate::refused_address())]);
     b.round().await;
     assert_eq!(b.view().await["compared"], true, "a principal fora do ar não apaga o que já se comparou");
     b.knows(&[("a", a.address)]);
