@@ -17,7 +17,7 @@ use super::transport::{Mux, MuxStream};
 use super::work::send;
 use super::Dialer;
 
-/// O que o `frps` falso recebeu, na ordem. Ping fica de fora: chega a cada 30 s e só atrapalharia.
+/// O que o `frps` falso recebeu, na ordem. Ping fica de fora: chega o tempo todo e só atrapalharia.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Seen {
     Login(codec::Login),
