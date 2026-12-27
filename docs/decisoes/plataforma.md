@@ -10389,6 +10389,11 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   (argon2) e entrada só por convite de uso único; a primeira conta nasce pelo `telemetry-ingest
   set-user`, com a senha na entrada padrão. Ficou no lugar do Grafana que estava no plano: um serviço a
   menos na VPS e a mesma tela no PC e no celular.
+- **Resumo do painel pronto desde a subida (27/12/2026).** A cópia de 7, 30 e 90 dias só existe em memória,
+  e quem abria o painel depois de publicar esperava o banco (3,4 a 4 s em 09/12). A subida monta os três
+  períodos, um de cada vez, e essa cópia só passa a ser refeita a cada pacote depois que alguém a pede. As
+  versões publicadas entram na resposta, fora da cópia, porque na subida o GitHub ainda não foi lido. O
+  banco tinha 207 MB e 480 mil contadores: a espera vem das consultas, não do tamanho.
 - **Opt-out com aviso, e nenhum contador antes da resposta.** (Substituída em 30/11/2026: ver
   "Ligada por padrão, com cartão informativo".) O padrão é ligado, mas `consent: null`
   não conta nem grava contador. A subida já cria o `~/.hangar/telemetry.json` com `consent: null` e
