@@ -13,8 +13,8 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, discardAttempt, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber, dictationVoice, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, sameLifeOwner, segmentsOf, setVoiceAside, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, recoverHeldAudios, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, organizingDictations, placeAfterSwap, type ConversationDraft, type DictatedText, type DraftAttachment, type DictationDraft } from '../stores/drafts';
-import { chatScreen, dictationAttachment, fileIsHeld, forgetDictations, lastDiscarded, newDictationId, reportPending, usePendingDictations, waitingDictations } from '../stores/pendingDictations';
+import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber, dictationVoice, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, localVoices, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, sameLifeOwner, segmentsOf, setVoiceAside, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withHeldAudios, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, recoverHeldAudios, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, organizingDictations, placeAfterSwap, type ConversationDraft, type DictatedText, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { chatScreen, dictationAttachment, forgetDictations, lastDiscarded, newDictationId, reportPending, usePendingDictations, waitingDictations } from '../stores/pendingDictations';
 import { voiceToSend } from '../stores/voiceRequest';
 import { useServers } from '../stores/servers';
 import { useAgentModels } from '../stores/agentModels';
@@ -514,7 +514,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const untouched = textRef.current.trim() === sent.trim();
     const next = untouched ? textRef.current : joinDrafts(textRef.current, sent);
     try {
-      const latest = readDraft(origin.serverId, origin.name);
+      const stored = readDraft(origin.serverId, origin.name);
+      const latest = stored && withHeldAudios(stored);
       if (!latest?.submission || (latest.submission.status !== 'rejected' && latest.submission.status !== 'unknown')) return;
       const value = { ...latest, text: next, revision: latest.revision + 1, submission: null,
         ...(untouched ? {} : spansFor(next, recoveredSegments(latest, sent, next))) };
@@ -624,7 +625,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [recoverable, persistDraft, origin, setPendingAttachments]);
 
   const handleDiscardDraft = useCallback(() => {
-    const alone = (recoverable?.attachments ?? []).filter((a) => !attachmentsRef.current.some((c) => c.uri === a.uri));
+    const alone = [...recoverable?.attachments ?? [], ...localVoices(recoverable ?? {})].filter((a) => !attachmentsRef.current.some((c) => c.uri === a.uri));
     const spoken = alone.filter((a) => a.voiceId);
     const ids = spoken.map((a) => a.voiceId!);
     // A fala apagada volta pelo Desfazer, como anexo da mensagem desta conversa. Guardada antes de sair do rascunho.
@@ -645,7 +646,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
     for (const id of ids) discardDictation(id);
     for (const a of alone) if (!a.voiceId) dropCopy(a.uri);
-    for (const { uri } of recoverable?.recordings ?? []) if (uri && !fileIsHeld(uri)) dropCopy(uri);
     setRecoverable(null);
   }, [origin, recoverable, voiceOwner]);
 

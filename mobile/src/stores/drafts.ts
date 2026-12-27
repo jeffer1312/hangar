@@ -272,6 +272,13 @@ export function recoverHeldAudios(serverId: string, name: string): void {
   if (draft?.submission?.held) writeDraft(serverId, name, withHeldAudios(draft));
 }
 
+/** As falas que só existem no aparelho, como anexos: descartado o texto delas, é assim que o Desfazer as devolve. */
+export const localVoices = ({ recordings = [], dictations }: Dictations): DraftAttachment[] => recordings.flatMap(({ id, uri }) => {
+  if (!uri) return [];
+  const extension = uri.split('.').pop();
+  return [{ uri, name: `ditado.${extension}`, mime: `audio/${extension}`, kind: 'file', voiceId: id, durationMs: dictations?.find((d) => d.id === id)?.durationMs }];
+});
+
 // Envio incerto que chegou: o aviso sai junto com o que a falha devolveu ao campo e ninguém mexeu.
 export function deliveredDraft(draft: ConversationDraft): ConversationDraft {
   const sent = draft.submission;
