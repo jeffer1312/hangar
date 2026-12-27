@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Keyboard } from 'react-native';
 import {
   formataErro, insertSessionMention, mentionQueryAt, modelMentionGroups, modelRefFrom, modelRefSpans, removeSessionMention, searchFiles,
   type ModelMention, type RankedSessionMention,
@@ -10,6 +11,16 @@ import { useServers } from '../stores/servers';
 import { useSessionMentionCandidates, type FileMentionState } from './SessionMentionSuggest';
 
 type SessionDraftRef = Extract<DraftContextRef, { kind: 'session' }>;
+/** Se a pessoa está escrevendo no campo: só então as sugestões cobrem a conversa. O voltar do Android fecha o teclado sem tirar o foco. */
+export function useWriting(): [writing: boolean, setWriting: (on: boolean) => void] {
+  const [writing, setWriting] = useState(false);
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidHide', () => setWriting(false));
+    return () => sub.remove();
+  }, []);
+  return [writing, setWriting];
+}
+
 const NO_FILES: FileMentionState = { paths: [], loading: false, error: '' };
 
 const heldSessions = (refsKey: string) => contextRefsSnapshot(refsKey)

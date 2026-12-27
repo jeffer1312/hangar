@@ -4,7 +4,7 @@ import {
   composeWithContextRefs, sanitizeSessionName, sendInputForServer, transitionFirstConversation, uniqueSessionName,
 } from '@hangar/core';
 import type {
-  ChatEvent, ContextRef, CreateSessionBody, FirstConversationAttempt, FirstConversationEvent, Server, SessionInfo,
+  ChatEvent, CreateSessionBody, FirstConversationAttempt, FirstConversationEvent, Server, SessionInfo,
 } from '@hangar/core';
 import { contextRefsKey, holdMentionRefs, reconcileSessionContextRefs, refsSeenFrom, type DraftContextRef } from './contextRefs';
 import { prefs } from './prefs';

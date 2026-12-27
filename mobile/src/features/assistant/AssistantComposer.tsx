@@ -9,6 +9,7 @@ import {
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput } from '../../chat/ComposerField';
 import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { SessionMentionSuggest, SessionMentionTray, useSessionMentionCandidates } from '../../chat/SessionMentionSuggest';
+import { useWriting } from '../../chat/useFieldMentions';
 import { AttachSheet } from '../../ui/AttachSheet';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments } from '../attachments/composerAttachments';
@@ -66,6 +67,7 @@ export function AssistantComposer({ server, sending, onSend }: {
   const [attachOpen, setAttachOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [writing, setWriting] = useWriting();
   const styleLabel = useDictationStyleLabel(server);
   // Vai ao rascunho da máquina em que a fala começou, com a tela fechada ou noutra máquina. Removida no meio, ela não volta a
   // ter rascunho.
@@ -108,15 +110,15 @@ export function AssistantComposer({ server, sending, onSend }: {
     <ComposerDock style={styles.dock}>
       <ComposerBox focused={focused} recording={dictation.gravando} lastMinute={dictation.limit?.lastMinute}
         underBox={theme.base.space[2]}
-        popup={<SessionMentionSuggest query={mentionMatch?.query ?? null} sessions={mentionSessions}
+        popup={!writing || !mentionMatch || dictation.gravando ? null : <SessionMentionSuggest query={mentionMatch.query} sessions={mentionSessions}
           loading={mentionsLoading} offlineMachines={offlineMachines} onPickSession={pickMention} />}
-        field={<ComposerInput value={text} onChangeText={(v) => { setText(v); setCursor(v.length); }}
+        field={<ComposerInput value={text} onChangeText={(v) => { setWriting(true); setText(v); setCursor(v.length); }}
           onSelectionChange={(e) => {
             const sel = e.nativeEvent.selection;
             setCursor(sel.start === sel.end ? sel.end : -1);
           }}
           placeholder={m.assistant_placeholder()} accessibilityLabel={m.assistant_placeholder()}
-          editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          editable={!sending} onFocus={() => { setFocused(true); setWriting(true); }} onBlur={() => { setFocused(false); setWriting(false); }}
           recording={dictation.gravando} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
             if (sending || dictation.gravando) return;

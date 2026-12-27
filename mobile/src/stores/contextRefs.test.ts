@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ContextRef, ModelRef, QuoteRef } from '@hangar/core';
 import {
-  addContextRef, addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, _forgetCarriedMentionsForTests, newChatTrayKey, openNewChatTray, refsSeenFrom, reconcileSessionContextRefs, removeContextRef, removeSentContextRefs, setContextRefComment,
+  addContextRef, addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, _forgetCarriedMentionsForTests, openNewChatTray, refsSeenFrom, reconcileSessionContextRefs, removeContextRef, removeSentContextRefs, saveNewChatTray, setContextRefComment,
   useContextRefs,
 } from './contextRefs';
 
@@ -78,20 +78,27 @@ describe('contextRefs (app)', () => {
   });
 
   it('a bandeja da conversa nova volta com o app reaberto, e cada tela aberta tem a sua', () => {
-    const [home, create] = [newChatTrayKey('home'), newChatTrayKey('create')];
+    const [home, create] = ['home', 'create'];
     const tokens = (tray: string) => contextRefsSnapshot(tray).map((r) => ('token' in r ? r.token : r.kind));
     const closeHome = openNewChatTray(home);
     addSessionContextRef(home, { kind: 'session', target: 'pc-a::api', name: 'api', machine: 'pc-a', machineLabel: 'PC A', token: '@api', comment: '', serverId: 'a' });
+    saveNewChatTray(home);
     closeHome();
     _forgetCarriedMentionsForTests();
     openNewChatTray(home);
     expect(tokens(home)).toEqual(['@api']);
     const closeCreate = openNewChatTray(create);
     reconcileSessionContextRefs(create, '');
+    saveNewChatTray(create);
     closeCreate();
     expect(tokens(home)).toEqual(['@api']);
-    openNewChatTray(create);
+    openNewChatTray(create)();
     expect(tokens(create)).toEqual([]);
+    // Quem voltou à inicial e continuou escrevendo grava a dela de novo.
+    saveNewChatTray(home);
+    _forgetCarriedMentionsForTests();
+    openNewChatTray(create);
+    expect(tokens(create)).toEqual(['@api']);
   });
 
   it('modelo com o mesmo nome no texto é um só, e sai quando o nome sai', () => {

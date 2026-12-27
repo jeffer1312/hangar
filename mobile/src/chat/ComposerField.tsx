@@ -22,6 +22,8 @@ type Popup = { node: ReactNode; bottom: number; overlap: number };
 const PopupHost = createContext<((popup: Popup | null) => void) | null>(null);
 const POPUP_GAP = 6;
 const POPUP_MIN_HEIGHT = 200;
+// O título e uma linha: com texto longo numa tela baixa, o campo rola antes para a lista caber.
+const POPUP_ROOM = 104;
 
 // A lista de sugestões é desenhada aqui, e não na caixa: o vidro recorta o que sai dele, e o Android não rola uma lista
 // que passa dos limites de quem a contém. `above` fica fora da área medida, mas a lista pode cobri-lo.
@@ -89,7 +91,8 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
   const [footerHeight, setFooterHeight] = useState(0);
   const [boxHeight, setBoxHeight] = useState(0);
   const [sectionHeight, setSectionHeight] = useState(0);
-  const overlap = field === undefined ? Math.max(0, above - theme.base.space[3]) : sectionHeight;
+  const [scrolled, setScrolled] = useState(0);
+  const overlap = field === undefined ? Math.max(0, above - theme.base.space[3] - scrolled) : sectionHeight;
   const host = useContext(PopupHost);
   const measureBox = (e: LayoutChangeEvent) => setBoxHeight(e.nativeEvent.layout.height);
   useLayoutEffect(() => {
@@ -111,7 +114,9 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
     const belowMin = Math.min(belowHeight, sectionMin) * scale;
     const minHeight = fixed + aboveMin + belowMin;
     // O Yoga não encolhe o campo quando o trecho de cima já está no piso: sem este teto, texto longo com anexo cobre os botões.
-    const fieldMax = Math.max(fieldMin, dockCap(availableHeight ?? height) - minHeight + fieldMin);
+    const available = availableHeight ?? height;
+    const boxMax = popup ? Math.min(dockCap(available), available - POPUP_ROOM - 2 * POPUP_GAP - underBox) : dockCap(available);
+    const fieldMax = Math.max(fieldMin, boxMax - minHeight + fieldMin);
     return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, styles.splitBox, { minHeight }, border]}>
       <ScrollView testID="composer-above" onLayout={(e) => setSectionHeight(e.nativeEvent.layout.height)} style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
@@ -128,7 +133,7 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
     </Glass></>;
   }
   return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, border]}>
-    <ScrollView style={styles.boxScroll} contentContainerStyle={footer ? styles.boxContentAbove : styles.boxContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+    <ScrollView style={styles.boxScroll} scrollEventThrottle={32} onScroll={(e) => setScrolled(e.nativeEvent.contentOffset.y)} contentContainerStyle={footer ? styles.boxContentAbove : styles.boxContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
       {children}
     </ScrollView>
     {footer ? <View style={styles.boxFooter}>{footer}</View> : null}

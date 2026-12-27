@@ -25,7 +25,6 @@ export function contextRefsKey(serverId: string | undefined, name: string | unde
 
 // A bandeja da conversa nova acompanha o texto do campo dela (`useDictatedField`): uma por tela aberta, e a última mexida
 // vai ao disco e abre na próxima.
-const NEW_CHAT_TRAY = 'new-chat';
 const NEW_CHAT_KEY = 'create.refs.v1';
 
 function storedMentions(): DraftContextRef[] {
@@ -36,15 +35,15 @@ function storedMentions(): DraftContextRef[] {
 }
 let carried: readonly DraftContextRef[] | null = null;
 
-function carry(refs: readonly DraftContextRef[]) {
+export function saveNewChatTray(key: string) {
+  const refs = contextRefsSnapshot(key);
+  if (refs === carried) return;
   carried = refs;
   try {
     if (refs.length) prefs.set(NEW_CHAT_KEY, JSON.stringify(refs));
     else prefs.remove(NEW_CHAT_KEY);
   } catch { /* sem disco, a bandeja vale até o app fechar */ }
 }
-
-export const newChatTrayKey = (screen: string) => `${NEW_CHAT_TRAY}${screen}`;
 
 /** Abre a bandeja da tela com as menções que o texto levado para ela tinha; devolve como fechá-la. */
 export function openNewChatTray(key: string): () => void {
@@ -79,7 +78,6 @@ function set(key: string, next: (refs: DraftContextRef[]) => DraftContextRef[]) 
     else delete drafts[key];
     return { drafts };
   });
-  if (key.startsWith(NEW_CHAT_TRAY)) carry(contextRefsSnapshot(key));
 }
 
 export function addContextRef(key: string, ref: ContextRef) {

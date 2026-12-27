@@ -41,7 +41,7 @@ import { SessionSettingsButton } from './SessionSettings';
 import { SideQuestionSheet } from './SideQuestionSheet';
 import { SlashSuggest } from './SlashSuggest';
 import { SessionMentionSuggest } from './SessionMentionSuggest';
-import { useFieldMentions } from './useFieldMentions';
+import { useFieldMentions, useWriting } from './useFieldMentions';
 import { QueuePanel } from './QueuePanel';
 import { useReducedMotion } from 'react-native-reanimated';
 import { flightRoute } from './SendFlight';
@@ -701,6 +701,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const [autoN, setAutoN] = useState<number | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [focado, setFocado] = useState(false);
+  const [writing, setWriting] = useWriting();
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const styleServer = useServers((s) => s.servers.find((x) => x.id === origin.serverId) ?? null);
   const supportsDelivery = deliveryProvider(provider);
@@ -1938,6 +1939,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const slashQuery = slashToken?.query ?? null;
   const { commands, error: commandsError, retry: retryCommands } = useSessionCommands(serverId, name, provider, commandSheetOpen || slashQuery !== null);
   const suggestions = useMemo(() => slashMatches(commands ?? [], slashQuery), [commands, slashQuery]);
+  const slashListed = slashQuery !== null && (suggestions.length > 0 || !!commandsError);
 
   const replaceText = useCallback((next: string, cursor = next.length) => {
     textRef.current = next;
@@ -2204,7 +2206,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       accessible
       accessibilityLabel={m.composer_mensagem()}
       value={text}
-      onChangeText={handleInputChangeText}
+      onChangeText={(value) => { if (!ignoreDismissChangesRef.current) setWriting(true); handleInputChangeText(value); }}
       placeholder={busyVoice && !repeating ? m.composer_transcrevendo_audio()
         : subagent ? m.subagent_composer()
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
@@ -2214,8 +2216,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         setSelection(undefined);
         setCaret(e.nativeEvent.selection);
       }}
-      onFocus={() => { ignoreDismissChangesRef.current = false; setFocado(true); }}
-      onBlur={() => setFocado(false)}
+      onFocus={() => { ignoreDismissChangesRef.current = false; setFocado(true); setWriting(true); }}
+      onBlur={() => { setFocado(false); setWriting(false); }}
       onPaste={handlePaste}
       recording={gravando}
       rms={rms}
@@ -2384,7 +2386,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   return (
     <>
     <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
-      popup={<>
+      popup={!writing || gravando || (mentions.list.query === null && !slashListed) ? null : <>
         <SessionMentionSuggest {...mentions.list} />
         <SlashSuggest matches={suggestions} query={slashQuery ?? ''} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />

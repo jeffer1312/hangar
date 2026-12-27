@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import Animated, { Easing, FadeInDown, FadeOutDown, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { matchRange } from '@hangar/core';
+import { accountMatchRange } from '@hangar/core';
 import { HangarMark } from '../ui/HangarMark';
 import { hasProviderMark, providerColor, ProviderGlyph } from '../ui/ProviderGlyph';
 
@@ -34,7 +34,7 @@ export function SuggestCard({ label, children }: { label: string; children: Reac
 /** O texto com o trecho digitado em destaque. */
 export function Highlighted({ text, query }: { text: string; query: string }) {
   const { theme } = useUnistyles();
-  const range = matchRange(text, query);
+  const range = accountMatchRange(text, query);
   if (!range) return text;
   return <>
     {text.slice(0, range[0])}

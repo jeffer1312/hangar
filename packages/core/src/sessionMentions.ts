@@ -65,15 +65,6 @@ function foldText(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-/** Onde `query` casa em `text`, para o destaque da lista; `null` quando casou por outro campo. */
-export function matchRange(text: string, query: string): [start: number, end: number] | null {
-  const needle = foldText(query.trim());
-  const hay = foldText(text);
-  // Acento decomposto muda o comprimento ao normalizar, e as posições deixam de valer.
-  const start = needle && hay.length === text.length ? hay.indexOf(needle) : -1;
-  return start < 0 ? null : [start, start + needle.length];
-}
-
 /**
  * Extrai `@consulta` imediatamente antes do cursor (`cursor` em unidades UTF-16).
  * E-mails (`eu@empresa.com`) e `@` precedido de caractere de palavra não abrem o popup;
