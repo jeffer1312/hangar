@@ -45,8 +45,8 @@ Achados médios e baixos das revisões por Task que entraram na `feat/parte4` se
 - ~~`/select` no Codex sem terminal responde 500~~: corrigido em `427eb0d5d` (a rota do terminal
   só vale para `claude`; resultado incerto vira 409 `erro_sem_confirmacao_resposta`), provado com
   a prova real (Step 27, Codex sem terminal).
-- Codex 0.159.3 mudou o rodapé do `/permissions` (`enter select · esc back`);
-  `codex_permissions.py` não reconhece e responde 409 `erro_permissao_picker`.
+- ~~Codex 0.159.3 mudou o rodapé do `/permissions` (`enter select · esc back`)~~: corrigido em 27/12/2026, ver
+  [harnesses.md](../../decisoes/harnesses.md#rodapé-do-permissions-do-codex-27122026).
 - Codex com terminal com menu de aprovação na TUI fica `working` na lista e no chat: o Python só
   lê `menu_codex` antes de existir thread (estado do Codex é da parte 5).
 
