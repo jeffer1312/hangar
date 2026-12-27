@@ -263,6 +263,18 @@ struct Published {
 }
 
 fn publish(st: &Arc<AppState>) -> io::Result<Published> {
+    let home = &st.accounts.env.home;
+    // Uma ordem que termina entre as duas leituras daria o arquivo de antes com a liberação de agora, e quem segue a recusaria.
+    loop {
+        let released = load_state(home)?.released;
+        if let Some(published) = publish_with(st, &released)? {
+            return Ok(published);
+        }
+    }
+}
+
+/// `None`: `released` já não é o que vale.
+fn publish_with(st: &Arc<AppState>, released: &BTreeMap<Entry, Release>) -> io::Result<Option<Published>> {
     let (snapshot, changes) = snapshot::read_counted(st);
     let whole = sha256_hex(&serde_json::to_vec(&snapshot)?);
     // A trilha alcança poucos passos: um log dentro da pasta de uma skill não pode gastá-los.
@@ -272,17 +284,20 @@ fn publish(st: &Arc<AppState>) -> io::Result<Published> {
     alone.unread.retain(|entry, _| is_automatic(entry));
     let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &alone))?);
     update_state(&st.accounts.env.home, |state| {
+        if state.released != *released {
+            return None;
+        }
         if state.store_id.is_empty() {
             state.become_main(|| random_hex(16));
         }
         state.count(&view);
-        Published {
+        Some(Published {
             store_id: state.store_id.clone(),
             trail: state.trail.clone(),
             revision: format!("{}:{}:{}:{changes}:{whole}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
             snapshot,
             released: state.released.clone(),
-        }
+        })
     })
 }
 
