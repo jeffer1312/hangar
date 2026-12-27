@@ -51,6 +51,7 @@ pub mod query;
 pub mod scrub;
 pub mod secrets;
 pub mod session_dirs;
+pub mod shared_reading;
 pub mod queue_row;
 pub mod runtime_reply;
 pub mod startup;
