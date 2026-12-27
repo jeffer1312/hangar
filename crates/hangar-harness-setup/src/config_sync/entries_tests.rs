@@ -564,6 +564,7 @@ async fn a_marketplace_asked_by_itself_arrives_even_out_of_the_settings() {
     assert_eq!(hash_here(&here, loja), hash_here(&main, loja));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     const HOOK: &str = "claude_hooks/hooks:Stop";

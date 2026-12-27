@@ -282,6 +282,7 @@ fn publish_with(st: &Arc<AppState>, released: &BTreeMap<Entry, Release>) -> io::
     alone.sides.retain(|entry, _| is_automatic(entry));
     alone.plain.retain(|entry, _| is_automatic(entry));
     alone.unread.retain(|entry, _| is_automatic(entry));
+    alone.carries.clear();
     let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &alone))?);
     update_state(&st.accounts.env.home, |state| {
         if state.released != *released {

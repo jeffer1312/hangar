@@ -1060,6 +1060,11 @@ async fn what_waits_for_a_tap_does_not_spend_the_trail() {
         a.teach(text);
         b.round().await;
     }
+    #[cfg(unix)]
+    {
+        a.hook();
+        b.round().await;
+    }
     assert_eq!(steps(), before);
     assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "only_main", "e a mudança chega mesmo assim");
     a.edit("1");

@@ -1833,8 +1833,8 @@ sincronizada ou marcada com "Deixar assim".
   rota própria (`heavy`), que responde na hora e guarda o andamento. Hook ou MCP cujo script é outro no destino é recusado
   com o caminho do script, e volta a valer quando o script chega. O script que não tem entrada própria só existe para a
   comparação enquanto um hook ou MCP da máquina o usa: gravado antes do hook, a conferência não o achava e a linha terminava
-  em falha com tudo no lugar. Por isso cada máquina diz quais scripts cada hook leva, e o que só um lado tem fica sem linha
-  própria enquanto quem o leva estiver na lista. O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
+  em falha com tudo no lugar. Por isso cada máquina diz quais scripts cada hook, MCP e barra de status leva, e o que só um lado
+  tem fica sem linha própria enquanto todos os que o usam diferirem (na lista, a caminho ou em "Deixar assim"). O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
   `enabledPlugins` é gravado no fim.
 - **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e o que
   espera o toque é conferido a cada 5 min. O consumo em máquina real ainda não foi medido.
@@ -1847,6 +1847,8 @@ Limites conhecidos:
   backup, e se instala de novo pelo marketplace.
 - MCP, ajuste solto do `settings.json`, barra de status e Codex não têm "Apagar em todas" nem no servidor (`can_delete`): o
   espelho das contas não tira delas o que falta no principal, ou outro dono também grava esses arquivos.
+- Script em "Deixar assim" continua com linha própria, para a pessoa poder voltar atrás. Tocado junto com o hook que ainda não
+  está no destino, ele chega, mas a linha dele diz que falhou.
 - O padrão de sessão preso a uma conta do proxy não viaja, porque as contas são de cada máquina.
 
 Provas: `crates/hangar-main-machine/src/plan.rs` tem um teste por linha da decisão; `crates/hangar-server/tests/it/main_machine.rs`
