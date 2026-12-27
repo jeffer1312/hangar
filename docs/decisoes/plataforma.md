@@ -642,7 +642,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   em `~/.hangar/guest-accounts.json` (crate `hangar-guest-accounts`, rotas `/api/guest-accounts` do
   dono), fora da configuração compartilhada; o login delas não depende da Sincronização e faz uma
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
-  conta toda. `sync-vault.json` e `/api/sync/guests` ficam como estão. Evidência em
+  conta toda. `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
+  ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
   mostra só pessoas (`account`, `display_name`, `role`, `online`/`offline`), nunca máquinas nem

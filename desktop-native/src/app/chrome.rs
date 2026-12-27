@@ -1,5 +1,5 @@
 // Peças visuais repetidas entre compositor, lista e painel: a medida de cada uma é a do web.
-use gpui_kit::{component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, button::*}, prelude::FluentBuilder, *};
+use gpui_kit::{component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, button::*, input::{Input, InputState}}, prelude::FluentBuilder, *};
 use gpui_kit::assets::IconName;
 use crate::theme;
 use crate::appearance::{self, SurfaceMaterial};
@@ -32,6 +32,15 @@ pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.g
 
 /// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
 pub(crate) fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
+
+pub(super) fn input_field(label: String, input: &Entity<InputState>, saving: bool) -> Div {
+    labeled_field(label.clone(), Input::new(input).disabled(saving).aria_label(label))
+}
+
+/// O rótulo em cima do campo; a miniatura da novidade `email-do-connect` passa um campo desenhado.
+pub(crate) fn labeled_field(label: String, input: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(px(6.)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)).child(input)
+}
 
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);

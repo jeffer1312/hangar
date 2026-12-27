@@ -395,7 +395,6 @@ impl Hangar {
             // As origens do terminal moram no Avançado do detalhe e usam o rascunho do servidor.
             Page::Servers => { self.machines_opened(cx); self.server_config_opened(page, cx); }
             Page::Windows => self.computer_opened(cx),
-            Page::Sync => self.sync_opened(cx),
             Page::Guests => self.guests_opened(cx),
             Page::Connect => self.connect_opened(cx),
             Page::Webhooks => self.webhooks_opened(cx),

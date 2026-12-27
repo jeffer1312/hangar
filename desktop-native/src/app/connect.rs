@@ -816,14 +816,14 @@ pub(super) fn email_step_view<T: 'static>(step: &EmailStep, has_email: bool, act
     match &step.sent {
         None => {
             let ready = looks_like_email(&step.email.read(cx).value()) && !step.password.read(cx).value().is_empty();
-            email_form_step(has_email, super::sync::sync_field(tr_shared("connect_email", &[]), &step.email, busy),
-                super::sync::sync_field(tr_shared("connect_email_current_password", &[]), &step.password, busy), step.error.clone(), busy, ready,
+            email_form_step(has_email, chrome::input_field(tr_shared("connect_email", &[]), &step.email, busy),
+                chrome::input_field(tr_shared("connect_email_current_password", &[]), &step.password, busy), step.error.clone(), busy, ready,
                 Button::new("connect-email-send").on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))),
                 Button::new("connect-email-cancel").on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
         }
         Some((email, _)) => {
             let ready = email_code(&step.code.read(cx).value()).is_some();
-            email_code_step(email, super::sync::sync_field(tr_shared("connect_email_code", &[]), &step.code, busy), step.error.clone(), busy, ready,
+            email_code_step(email, chrome::input_field(tr_shared("connect_email_code", &[]), &step.code, busy), step.error.clone(), busy, ready,
                 Button::new("connect-email-confirm").on_click(cx.listener(move |this, _, _, cx| confirm(this, cx))),
                 Button::new("connect-email-resend").on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))),
                 Button::new("connect-email-later").on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
@@ -889,12 +889,12 @@ pub(super) fn link_form_fields(form: &LinkForm, create: bool, saving: bool, cx: 
     let preview = address_preview(&form.machine.read(cx).value().to_string(), &account_value);
     let account_label = tr_shared(if create { "connect_account_name" } else { "connect_reset_login" }, &[]);
     div().flex().flex_col().gap_3()
-        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(account_label, &form.account, saving))
+        .child(div().flex().flex_col().gap_1().child(chrome::input_field(account_label, &form.account, saving))
             .when(show_preview, |el| el.child(hint(tr("connect_address_preview").replace("{address}", &preview)))))
-        .when(create, |el| el.child(super::sync::sync_field(tr_shared("connect_email", &[]), &form.email, saving)))
-        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_password"), &form.password, saving))
+        .when(create, |el| el.child(chrome::input_field(tr_shared("connect_email", &[]), &form.email, saving)))
+        .child(div().flex().flex_col().gap_1().child(chrome::input_field(tr("connect_password"), &form.password, saving))
             .when(create, |el| el.child(hint(tr("connect_password_hint")))))
-        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_machine_name"), &form.machine, saving))
+        .child(div().flex().flex_col().gap_1().child(chrome::input_field(tr("connect_machine_name"), &form.machine, saving))
             .child(hint(tr("connect_machine_hint"))))
 }
 

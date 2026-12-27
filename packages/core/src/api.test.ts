@@ -16,7 +16,7 @@ import { createLoopForServer, createSessionForServer, getSessionDefaultsForServe
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { createApiKey } from './apiKeys';
 import { mensagemDeErro, formataErro } from './errosApi';
-import { getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
+import { getSyncSetupForServer, getNewChatCommandsForServer } from './api';
 import { fetchSessionsForServer, getSessions, openSessionsStream, probeServerResponse } from './api';
 import { scanDirForServer, listClaudeConfigsForServer } from './api';
 import { answerQuestions, closePluginPane, inputPluginField, interrupt, isInputRefusal, openEventStreamForServer, pressPluginButton, selectOptionForServer, sendInputForServer, showPluginPane, skipQuestion, submitSelected, submitSelectedForServer } from './api';
@@ -163,21 +163,17 @@ it('timeout apresentado como AbortError pelo navegador marca offline sem confund
   await expect(probeServerResponse(server, '/api/alcance', { signal: timedOut.signal })).rejects.toBe(abort);
   expect(estaDesligado(server.id)).toBe(true);
 });
-it('configura sincronização no servidor escolhido sem trocar nem apagar o servidor ativo', async () => {
+it('lê a sincronização no servidor escolhido sem trocar nem apagar o servidor ativo', async () => {
   const b = { id: 'b', label: 'B', baseUrl: 'https://b.test', token: 'token-b' };
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'));
   await getSyncSetupForServer(b);
-  await setupSyncForServer(b);
-  await disableSyncForServer(b);
-  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-    'https://b.test/api/sync/setup', 'https://b.test/api/sync/setup', 'https://b.test/api/sync/setup/disable',
-  ]);
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['https://b.test/api/sync/setup']);
   for (const [, init] of fetchMock.mock.calls) {
     expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer token-b' }));
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   }
   fetchMock.mockResolvedValue(new Response('{}', { status: 401 }));
-  await expect(disableSyncForServer(b)).rejects.toThrow();
+  await expect(getSyncSetupForServer(b)).rejects.toThrow();
   expect(onUnauthorizedSpy).not.toHaveBeenCalled();
 });
 it('lista do `/` da conversa por nascer vai à máquina escolhida, só com as escolhas feitas', async () => {

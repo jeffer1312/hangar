@@ -471,6 +471,19 @@ O que fica, e por quê:
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
 
+## A tela Sincronização saiu dos apps (27/12/2026)
+
+O dono abriu a página no celular, não entendeu para que servia e a confundiu com a máquina principal. Ela guardava a lista de
+máquinas numa conta com usuário e senha, para recuperá-la em outro aparelho. Quem mantinha a lista em dia era a tela web:
+desde a [retirada dela](#a-tela-web-foi-removida-25122026), o cadastro pelo desktop gravava só a máquina ativa, nenhum app
+acrescentava as outras e o celular nem criava a conta. O Hangar Connect já traz os computadores da conta para o aparelho novo.
+
+- **Saiu:** a página dos dois apps, a entrada na busca e na voz, os textos e as chamadas de cadastrar, ligar e desligar.
+- **Fica no servidor:** `/api/sync/*` e o `sync-vault.json`. O login do convidado e o por endereço usam as mesmas rotas,
+  "Contas antigas" em Convidados lê `GET /api/sync/setup`, e app já instalado ainda mostra a página.
+- **Limite aceito:** quem ligou a sincronização pela tela só a desliga pela rota (comando no `docs/USAGE.md`), e com ela
+  desligada as contas antigas de convidado não aparecem para trazer ao Connect.
+
 ## O que só a web usava saiu do servidor e do core (26/12/2026)
 
 **Web push.** Saíram o envio (`push/webpush.rs`), as inscrições, as chaves VAPID, o `vapid-setup` dos instaladores e a
