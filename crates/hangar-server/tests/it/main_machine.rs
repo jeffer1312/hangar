@@ -123,12 +123,24 @@ impl Machine {
         self.tap_all(&[(entry, keep)]).await.remove(0)
     }
 
-    /// Várias num toque só; as linhas saem em ordem de nome.
-    async fn tap_all(&self, picks: &[(&str, &str)]) -> Vec<Value> {
-        let mut changes = self.st.main_machine.changes();
+    /// Só o toque, sem esperar o fim.
+    async fn send_all(&self, picks: &[(&str, &str)]) -> Value {
         let entries: Vec<Value> = picks.iter().map(|(entry, keep)| json!({"entry": entry, "keep": keep})).collect();
         let (status, reply) = self.ask(Method::POST, SYNC, Some(json!({"entries": entries}))).await;
         assert_eq!(status, 200, "{reply}");
+        reply
+    }
+
+    #[cfg(unix)]
+    async fn progress(&self, entry: &str) -> Value {
+        let view = self.view().await;
+        view["syncs"].as_array().unwrap().iter().find(|row| row["entry"] == entry).unwrap()["state"].clone()
+    }
+
+    /// Várias num toque só; as linhas saem em ordem de nome.
+    async fn tap_all(&self, picks: &[(&str, &str)]) -> Vec<Value> {
+        let mut changes = self.st.main_machine.changes();
+        let reply = self.send_all(picks).await;
         let finished = async {
             loop {
                 changes.borrow_and_update();
@@ -227,13 +239,16 @@ fn difference(view: &Value, entry: &str) -> Option<Value> {
     view["differences"].as_array().unwrap().iter().find(|row| row["entry"] == entry).cloned()
 }
 
-/// O caminho até `to` por um intermediário, que chama `before` com a rota de cada pedido antes de repassá-lo.
-async fn through(to: SocketAddr, before: impl Fn(&str) + Clone + Send + Sync + 'static) -> (SocketAddr, Running) {
+/// O caminho até `to` por um intermediário, que chama `before` com a rota de cada pedido antes de repassá-lo; com `false`,
+/// o pedido não chega lá.
+async fn through(to: SocketAddr, before: impl Fn(&str) -> bool + Clone + Send + Sync + 'static) -> (SocketAddr, Running) {
     let forward = move |request: axum::extract::Request| {
         let before = before.clone();
         async move {
             let (parts, body) = request.into_parts();
-            before(parts.uri.path());
+            if !before(parts.uri.path()) {
+                return (reqwest::StatusCode::SERVICE_UNAVAILABLE, [("content-type", "application/json")], Default::default());
+            }
             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
             let sent = reqwest::Client::new()
                 .request(parts.method, format!("http://{to}{}", parts.uri))
@@ -550,6 +565,7 @@ async fn an_edit_in_the_middle_of_a_round_is_not_lost() {
             if path == route && !done.swap(true, Ordering::SeqCst) {
                 std::fs::write(&rule, "escrita no meio").unwrap();
             }
+            true
         })
         .await;
         b.knows(&[("a", address)]);
@@ -793,6 +809,7 @@ async fn a_release_that_never_fits_ends_as_a_failure() {
         if path == "/api/config-sync/bundle" {
             std::fs::write(&skill, format!("edição {}", edits.fetch_add(1, Ordering::SeqCst))).unwrap();
         }
+        true
     })
     .await;
     b.knows(&[("a", address)]);
@@ -835,6 +852,50 @@ async fn a_hook_goes_with_the_script_chosen_in_the_same_tap() {
     assert!(rows.iter().all(|row| row["state"] == "done"), "{rows:?}");
     assert_eq!((a.skill().as_deref(), b.skill().as_deref()), (Some("da principal"), Some("da principal")));
     assert!(a.hooked());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_goes_without_the_script_when_the_round_does_not_reach_the_main_machine() {
+    let (a, b) = pair().await;
+    a.teach("da principal");
+    b.hook();
+    b.round().await;
+    let (address, _between) = through(a.address, |path| path != "/api/main-machine/entries").await;
+    b.knows(&[("a", address)]);
+    b.send_all(&[(HOOK, "here"), (SKILL, "main")]).await;
+    let sent = async {
+        while b.progress(HOOK).await == "sending" {
+            b.round().await;
+        }
+    };
+    tokio::time::timeout(LIMIT, sent).await.expect("o hook ficou esperando");
+    assert_eq!((b.progress(HOOK).await, b.progress(SKILL).await), (json!("done"), json!("sending")));
+    assert!(a.hooked());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_does_not_wait_for_what_brings_no_script() {
+    let (a, b) = pair().await;
+    std::fs::write(a.path(".claude/settings.json"), json!({"env": {"COR": "azul"}}).to_string()).unwrap();
+    a.st.main_machine.remeasure();
+    b.hook();
+    b.round().await;
+    let mut changes = b.st.main_machine.changes();
+    b.send_all(&[("claude_env/COR", "main"), (HOOK, "here")]).await;
+    // Sem rodada nenhuma: a variável fica liberada e não aplicada.
+    let sent = async {
+        loop {
+            changes.borrow_and_update();
+            if b.progress(HOOK).await != "sending" {
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    };
+    tokio::time::timeout(LIMIT, sent).await.expect("o hook ficou esperando");
+    assert_eq!((b.progress(HOOK).await, b.progress("claude_env/COR").await), (json!("done"), json!("sending")));
 }
 
 #[cfg(unix)]

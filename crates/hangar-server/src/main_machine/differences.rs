@@ -35,6 +35,8 @@ const NO_DIFFERENCE: &str = "main_machine_no_difference";
 pub(super) const JOB_UNKNOWN: &str = "main_machine_job_unknown";
 /// Uma instalação de plugin em andamento leva minutos, e a ordem espera a vez dela.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
+/// Quanto o hook espera os scripts do mesmo toque; sem eles, a principal o recusa se o script de lá for outro.
+const ARRIVAL: Duration = Duration::from_secs(60);
 /// Quanto a principal segura a pergunta sobre uma ordem em andamento; menos que o prazo de quem pergunta.
 const HOLD: Duration = Duration::from_secs(5);
 /// Quantas vezes a mesma liberação encontra outra coisa, com a principal parada, antes de virar falha.
@@ -167,24 +169,42 @@ pub(super) fn readable(entry: &str) -> Option<&str> {
     }
 }
 
-/// A entrada usa scripts que são de outras: vai depois delas, ou seria recusada por um que ainda está a caminho.
-fn leans(entry: &str) -> bool {
-    matches!(entry.split_once('/'), Some(("claude_hooks" | "claude_mcp", key)) if !key.starts_with("ref:") && !key.starts_with("hooks/"))
+/// A entrada pode ser o script de um hook ou de um MCP: vai antes de tudo, ou eles seriam recusados por um que ainda está a caminho.
+fn brings(entry: &str) -> bool {
+    match entry.split_once('/') {
+        Some(("claude_skills" | "claude_agents", _)) => true,
+        Some(("claude_hooks" | "claude_mcp", key)) => key.starts_with("ref:") || key.starts_with("hooks/"),
+        _ => false,
+    }
 }
 
-/// Espera a rodada daqui aplicar o que a principal já liberou deste lote: o hook leva junto o script como está aqui.
+/// A entrada usa scripts que são de outras.
+fn leans(entry: &str) -> bool {
+    matches!(entry.split_once('/'), Some(("claude_hooks" | "claude_mcp", _))) && !brings(entry)
+}
+
+/// Espera a rodada daqui aplicar os scripts que a principal já liberou deste lote: o hook leva junto o script como está aqui.
 async fn arrived(st: &Arc<AppState>, id: &str) {
     let mut changes = st.main_machine.changes();
+    let coming = || {
+        let taps = lock(&st.main_machine.taps);
+        taps.iter().any(|(entry, tap)| tap.id == id && brings(entry) && matches!(tap.phase, Phase::Released(_)))
+    };
+    if !coming() {
+        return;
+    }
+    // A principal acabou de responder: só conta a rodada que parar daqui em diante.
+    lock(&st.main_machine.live).error = None;
     st.main_machine.wake();
-    let coming = || lock(&st.main_machine.taps).values().any(|tap| tap.id == id && matches!(tap.phase, Phase::Released(_)));
+    let stopped = || lock(&st.main_machine.live).error.is_some_and(|cause| cause != BUSY);
     let applied = async {
-        while coming() {
+        while coming() && !stopped() {
             if changes.changed().await.is_err() {
                 break;
             }
         }
     };
-    let _ = tokio::time::timeout(PATIENCE, applied).await;
+    let _ = tokio::time::timeout(ARRIVAL, applied).await;
 }
 
 /// Começa os toques e devolve o id deles na hora; o andamento sai no estado.
@@ -197,7 +217,7 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
     tokio::spawn(async move {
         // Em ordem de nome: a chave de API chega antes do serviço que aponta para ela.
         let mut wanted: Vec<(Entry, Keep)> = wanted.into_iter().collect();
-        wanted.sort_by_key(|(entry, _)| leans(entry));
+        wanted.sort_by_key(|(entry, _)| !brings(entry));
         for (entry, keep) in wanted {
             if keep == Keep::Here && leans(&entry) {
                 arrived(&st, &id).await;
@@ -492,7 +512,7 @@ pub(super) async fn apply_released(
         unavailable(&error);
     }
     let mut ordered: Vec<_> = releases.iter().collect();
-    ordered.sort_by_key(|(entry, ..)| leans(entry));
+    ordered.sort_by_key(|(entry, ..)| !brings(entry));
     // Um script desta rodada ficou para a próxima.
     let mut coming = false;
     for (entry, action, number) in ordered {
@@ -621,9 +641,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_uses_a_script_goes_after_what_can_bring_it() {
-        let mut all = ["claude_hooks/hooks:Stop", "claude_hooks/hooks/a.sh", "claude_hooks/ref:x", "claude_mcp/m", "claude_mcp/ref:y", "claude_skills/skills/x"];
-        all.sort_by_key(|entry| leans(entry));
-        assert_eq!(all[4..], ["claude_hooks/hooks:Stop", "claude_mcp/m"]);
+    fn what_uses_a_script_goes_after_what_can_bring_it_and_before_the_plugins() {
+        let mut all = ["claude_hooks/hooks:Stop", "claude_hooks/hooks/a.sh", "claude_hooks/ref:x", "claude_mcp/m", "claude_mcp/ref:y", "claude_plugins/plugin:p@l", "claude_skills/skills/x"];
+        all.sort_by_key(|entry| !brings(entry));
+        assert_eq!(all[4..], ["claude_hooks/hooks:Stop", "claude_mcp/m", "claude_plugins/plugin:p@l"]);
     }
 }
