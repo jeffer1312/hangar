@@ -9,12 +9,11 @@ import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon } from '../../src/ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const KEYS = ['automations', 'mostrar_pensamento', 'traduzir_pensamento', COMPACT_LIMIT_KEY, 'compactar_parada', 'compactar_parada_min_mil', 'editor'];
-// Do bloco só leitura, o que Servidores já mostra não se repete aqui.
-const READ_IN_MACHINES = ['port', 'lan_bind_ip', 'server_id', 'public_url', 'terminal_origem_ok'];
+const KEYS = ['automations', 'mostrar_pensamento', COMPACT_LIMIT_KEY, 'compactar_parada', 'compactar_parada_min_mil', 'editor'];
+// Do bloco só leitura, o que Servidores já mostra não se repete aqui. `traducao_pensamento` só vem de servidor antigo.
+const READ_HIDDEN = ['port', 'lan_bind_ip', 'server_id', 'public_url', 'terminal_origem_ok', 'traducao_pensamento'];
 const READ_LABELS: Record<string, () => string> = {
   terminal_panel: m.native_server_read_terminal_panel,
-  traducao_pensamento: m.native_server_read_traducao_pensamento,
   versao: m.native_server_read_versao,
 };
 // Códigos de descrição do `.env`; código fora daqui não vira texto nenhum e a linha fica só com o nome.
@@ -94,7 +93,7 @@ function Roots({ cfg }: { cfg: ServerConfig }) {
 function ReadOnly({ cfg }: { cfg: ServerConfig }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  const rows = Object.entries(cfg.read).filter(([k]) => !READ_IN_MACHINES.includes(k));
+  const rows = Object.entries(cfg.read).filter(([k]) => !READ_HIDDEN.includes(k));
   if (!rows.length) return null;
   return (
     <>

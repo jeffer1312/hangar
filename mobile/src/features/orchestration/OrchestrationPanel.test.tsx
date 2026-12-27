@@ -58,7 +58,7 @@ beforeEach(() => {
   useServers.setState({ ready: true, servers: [server, { ...server, id: 'a', baseUrl: 'http://a:8765' }], activeId: 'a' });
   _resetSessionsForTests();
   useSessions.setState({ byServerRecord: {} });
-  configureApi({ getBaseUrl: () => 'http://a:8765', getToken: () => 'token-a', onUnauthorized: vi.fn(), origin: null, createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 1 }) as never });
+  configureApi({ getBaseUrl: () => 'http://a:8765', getToken: () => 'token-a', onUnauthorized: vi.fn(), origin: null, createEventSource: () => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 1 }) as never });
   fetcher = vi.fn().mockResolvedValue(reply(panelFixture())); vi.stubGlobal('fetch', fetcher);
 });
 afterEach(async () => { await act(async () => root.unmount()); _resetSessionsForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });

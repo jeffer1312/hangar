@@ -51,7 +51,7 @@ beforeEach(() => {
     getToken: () => 'wrong-active-token',
     onUnauthorized: vi.fn(),
     origin: null,
-    createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }),
+    createEventSource: () => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }),
   });
   esquecerRota(server.id);
 });

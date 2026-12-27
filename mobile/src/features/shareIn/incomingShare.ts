@@ -29,9 +29,10 @@ export async function readIncomingShare(): Promise<IncomingShare | null> {
   // No iOS o valor já é o arquivo. Resolver abre pela rede cada link que veio junto: só o Android, que ainda precisa da cópia, resolve.
   const resolved: ResolvedSharePayload[] = raw.some((p) => isFile(p) && !p.value.startsWith('file:'))
     ? await getResolvedSharedPayloadsAsync() : [];
-  const files = raw.flatMap((p, i): PickedAttachment[] => {
+  const files = raw.flatMap((p): PickedAttachment[] => {
     if (!isFile(p)) return [];
-    const full = resolved[i];
+    // Pelo endereço, não pela posição: outro compartilhamento pode ter chegado entre as duas leituras.
+    const full = resolved.find((r) => r.value === p.value);
     const uri = fileUri(full?.contentUri ?? p.value);
     // O Android devolve o endereço da cópia mesmo quando ela falhou.
     const file = uri.startsWith('file://') ? new File(uri) : null;

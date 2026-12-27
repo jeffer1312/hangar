@@ -34,7 +34,6 @@ const LIST: Field[] = [
     kind: { t: 'number', suffix: m.native_server_seconds } },
   { key: 'automations', label: m.native_server_automations, help: m.native_server_automations_help, icon: 'Zap', kind: TOGGLE },
   { key: 'mostrar_pensamento', label: m.native_server_thinking, help: m.native_server_thinking_help, icon: 'Eye', kind: TOGGLE },
-  { key: 'traduzir_pensamento', label: m.native_server_translate_thinking, help: m.native_server_translate_thinking_help, icon: 'Languages', kind: TOGGLE },
   { key: COMPACT_LIMIT_KEY, label: m.native_server_compact_limit, help: m.native_server_compact_limit_help, icon: 'Gauge', kind: { t: 'compact-limit' } },
   { key: 'compactar_parada', label: m.native_server_idle_compaction, help: m.native_server_idle_compaction_help, icon: 'Hourglass', kind: TOGGLE },
   { key: 'compactar_parada_min_mil', label: m.native_server_idle_compaction_min, help: m.native_server_idle_compaction_min_help, icon: 'Hash',

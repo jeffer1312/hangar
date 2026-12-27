@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { dictationCeilingMs, getConfig, getConfigForServer, patchConfig, patchConfigForServer, ehEstilo, registrarDiag } from '@hangar/core';
+import { dictationCeilingMs, getConfigForServer, patchConfigForServer, ehEstilo, registrarDiag } from '@hangar/core';
 import type { EstiloDitado, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -21,7 +21,7 @@ interface DitadoEstiloState {
   _zerarParaTeste: () => void;
 }
 
-function createDictationStyleStore(server?: Server | null) {
+function createDictationStyleStore(server: Server | null) {
   let target = server;
   let escritas = 0;
   let carregando: Promise<void> | null = null;
@@ -48,11 +48,11 @@ function createDictationStyleStore(server?: Server | null) {
     revalidar: async () => {
       if (target === null) return;
       if (carregando) return carregando;
-      const server = target ? { ...target } : undefined;
+      const server = { ...target };
       const escritasNoInicio = escritas;
       const ceilingWritesAtStart = ceilingWrites;
       set({ falhou: false });
-      carregando = (server ? getConfigForServer(server) : getConfig())
+      carregando = getConfigForServer(server)
         .then((cfg) => {
           const v = cfg.campos?.ditado_estilo?.valor;
           set(readCeiling(cfg.campos, ceilingWritesAtStart));
@@ -70,10 +70,10 @@ function createDictationStyleStore(server?: Server | null) {
     // Relido a cada gravação: o teto pode ter mudado na tela de Voz, e a pílula não precisa piscar por isso.
     refreshCeiling: async () => {
       if (target === null) return;
-      const server = target ? { ...target } : undefined;
+      const server = { ...target };
       const writesAtStart = ceilingWrites;
       try {
-        const cfg = await (server ? getConfigForServer(server) : getConfig());
+        const cfg = await getConfigForServer(server);
         set(readCeiling(cfg.campos, writesAtStart));
       } catch (e) {
         // Sem leitura fica o último teto conhecido; o ditado não espera a config.
@@ -84,10 +84,10 @@ function createDictationStyleStore(server?: Server | null) {
 
     saveCeiling: async (minutes: number) => {
       if (target === null) throw new Error(m.chat_servidor_removido());
-      const server = target ? { ...target } : undefined;
+      const server = { ...target };
       const mine = ++ceilingWrites;
       set({ ceilingMs: minutes * 60_000 });
-      const patch = () => (server ? patchConfigForServer(server, { dictation_max_minutes: minutes }) : patchConfig({ dictation_max_minutes: minutes }));
+      const patch = () => patchConfigForServer(server, { dictation_max_minutes: minutes });
       // Uma por vez: a recusa da última volta ao que as anteriores confirmaram, não a um valor ainda em voo.
       const saving = ceilingSaving ? ceilingSaving.then(patch, patch) : patch();
       ceilingSaving = saving;
@@ -104,13 +104,13 @@ function createDictationStyleStore(server?: Server | null) {
 
     trocar: async (novo: EstiloDitado) => {
       if (target === null) throw new Error(m.chat_servidor_removido());
-      const server = target ? { ...target } : undefined;
+      const server = { ...target };
       const antes = get().valor;
       const wasReady = get().pronto;
       const minha = ++escritas;
       set({ valor: novo });
       try {
-        await (server ? patchConfigForServer(server, { ditado_estilo: novo }) : patchConfig({ ditado_estilo: novo }));
+        await patchConfigForServer(server, { ditado_estilo: novo });
         set({ pronto: true, falhou: false });
       } catch (e) {
         if (escritas === minha) {
@@ -133,12 +133,10 @@ function createDictationStyleStore(server?: Server | null) {
   return { store, updateServer: (server: Server) => { target = server; } };
 }
 
-export const useDitadoEstiloStore = createDictationStyleStore().store;
 const unavailable = createDictationStyleStore(null).store;
 const stores = new Map<string, ReturnType<typeof createDictationStyleStore>>();
 
-export function dictationStyleStore(server?: Server | null) {
-  if (server === undefined) return useDitadoEstiloStore;
+export function dictationStyleStore(server: Server | null) {
   if (server === null || server.removed) return unavailable;
   let entry = stores.get(server.id);
   if (!entry) {

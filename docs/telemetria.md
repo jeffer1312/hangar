@@ -254,7 +254,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `sidebar_group` | `none`, `project`, `machine` | PC |
 | `session_order` | `auto`, `manual`: a ordem das sessões automática ou escolhida à mão | PC, celular |
 | `list_group` | `none`, `server`, `project` | celular |
-| `list_organize` | `sessions`, `conversations` | celular |
+| `list_organize` | `sessions`, `conversations` | celular, só versões antigas: a opção saiu em 26/12/2026 |
 | `home_screen` | `sessions`, `new_conversation` | celular |
 | `tablet_bar` | `left`, `bottom`, `top` | só tablet |
 | `language` | `system`, `pt`, `en` | PC, celular |
