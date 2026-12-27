@@ -264,14 +264,14 @@ function Ring({ ring, beats, at }: { ring: number; beats: number; at: Point }) {
   return <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={1.4} animatedProps={props} />;
 }
 
-function Packet({ icon, curve, delay, short }: { icon: IconName; curve: Curve; delay: number; short: boolean }) {
+function Packet({ icon, curve, delay, short, duration = 1000 }: { icon: IconName; curve: Curve; delay: number; short: boolean; duration?: number }) {
   const { theme } = useUnistyles();
   const accent = theme.tokens.accent.base;
   const time = useSharedValue(0);
   useEffect(() => {
-    time.value = withDelay(delay, withTiming(1, { duration: 1000, easing: Easing.linear }));
+    time.value = withDelay(delay, withTiming(1, { duration, easing: Easing.linear }));
     return () => cancelAnimation(time);
-  }, [delay, time]);
+  }, [delay, duration, time]);
   const anim = useAnimatedStyle(() => {
     const s = time.value;
     const at = pointAt(curve, IN_OUT(clamp(s / 0.8)) * (short ? 0.5 : 1));
@@ -337,7 +337,8 @@ function TileLight() {
   </View>;
 }
 
-function Tile({ icon, lit, children }: { icon: IconName; lit: boolean; children?: ReactNode }) {
+/** `steady`: já nasce acesa, sem a entrada. */
+function Tile({ icon, lit, steady = false, children }: { icon: IconName; lit: boolean; steady?: boolean; children?: ReactNode }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const { elevated, surface } = theme.tokens.bg;
@@ -346,7 +347,7 @@ function Tile({ icon, lit, children }: { icon: IconName; lit: boolean; children?
       <LinearGradient colors={[misturar(elevated, theme.tokens.text.primary, 0.05), misturar(surface, elevated, 0.5)]}
         style={[StyleSheet.absoluteFill, styles.tile, { borderWidth: 1, borderColor: theme.tokens.border.strong }]} />
     </View>
-    <Reveal on={lit} from={1} duration={400} delay={80} style={StyleSheet.absoluteFill}><TileLight /></Reveal>
+    {steady ? <TileLight /> : <Reveal on={lit} from={1} duration={400} delay={80} style={StyleSheet.absoluteFill}><TileLight /></Reveal>}
     {children}
     <Icon name={icon} size={25} color={lit ? theme.ink.onAccent : c.text} />
   </View>;
@@ -394,103 +395,120 @@ function MarkArc({ arc, order, clock, phase }: { arc: (typeof CONNECT_MARK_ARCS)
   </Animated.View>;
 }
 
-// ---- Palco pequeno da diferença ----
+// ---- Palco de decidir ----
 
-const MINI_HEIGHT = 150;
-const MINI_Y = 84;
-/** Quanto dura cada trecho do caminho; quem mostra "Sincronizada" espera todos. */
-export const LEG_MS = 950;
+// Tempos e medidas do mock aprovado (docs/mocks/2026-12-27-decidir-diferencas/mock.html, `?m=mob`).
+export const DECIDE_HEIGHT = 150;
+const DECIDE_Y = 82;
+const DECIDE_SIZE = 0.86;
+/** Do palco da escolha para o compacto. */
+export const SHRINK_MS = 700;
+const FLIGHT_MS = 560;
+const SECOND_LEG_MS = 500;
+/** Uma viagem inteira: de onde está, à principal e às outras. */
+export const TRIP_MS = SECOND_LEG_MS + FLIGHT_MS + 140;
+/** No teto o ícone para, para um envio parado não animar para sempre. */
+const MAX_TRIPS = 30;
 
-export type MiniState = 'idle' | 'sending' | 'done';
-export interface MiniStop { id: string; name: string; icon: IconName; main: boolean }
+export interface DecideStop { id: string; name: string; icon: IconName; badge: StageBadge }
+/** `from`: a parada de onde sai; sem ela, da principal. */
+export interface DecideCargo { icon: IconName; from: string | null }
 
-/** Quanto dura uma viagem de ponta a ponta. */
-export const lapMs = (stops: number): number => 150 + (stops - 1) * LEG_MS;
-
-/** A viagem de agora. No teto ela para na última, para um envio parado não animar para sempre. */
-function useLap(on: boolean, ms: number, max: number): number {
+function useTrip(on: boolean): number {
   const still = useReducedMotion();
-  const [lap, setLap] = useState(0);
+  const [trip, setTrip] = useState(1);
   useEffect(() => {
-    if (!on || still || max < 2) return;
-    const timer = setInterval(() => setLap((now) => Math.min(now + 1, max - 1)), ms);
-    return () => { clearInterval(timer); setLap(0); };
-  }, [on, still, ms, max]);
-  return lap;
+    if (!on || still) return;
+    const timer = setInterval(() => setTrip((now) => Math.min(now + 1, MAX_TRIPS + 1)), TRIP_MS);
+    return () => { clearInterval(timer); setTrip(1); };
+  }, [on, still]);
+  return on && !still && trip <= MAX_TRIPS ? trip : 0;
 }
 
-/** O item saindo de onde está, passando pela principal e chegando às outras. Com mais de uma viagem, cada uma leva um dos `icons`;
- *  `back`: também há o que trazer no sentido contrário. */
-export function MiniStage({ stops, icons, state, width, clock, laps = 1, back = false }: {
-  stops: readonly MiniStop[]; icons: readonly IconName[]; state: MiniState; width: number; clock: SharedValue<number>; laps?: number; back?: boolean;
+/** O arco entre a principal e uma máquina ao lado dela. */
+function arc(main: Point, to: Point): Curve {
+  'worklet';
+  const side = to.x < main.x ? -1 : 1;
+  const p = { x: main.x + side * 31, y: main.y - 4 }, q = { x: to.x - side * 31, y: to.y - 4 };
+  return [p, { x: p.x + side * 16, y: p.y - 20 }, { x: q.x - side * 16, y: q.y - 20 }, q];
+}
+
+/** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. */
+export function DecideStage({ main, others, cargo, moving, width, shrink }: {
+  main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>;
 }) {
   const { theme } = useUnistyles();
-  const edge = stops.length > 2 ? 0.15 : 0.25;
-  const at = stops.map((_, index) => ({ x: (stops.length > 1 ? edge + ((1 - 2 * edge) * index) / (stops.length - 1) : 0.5) * width, y: MINI_Y }));
-  const gap = stops.length > 1 ? at[1].x - at[0].x : width;
-  const legs = at.slice(1).map((to, index): Curve => {
-    const from = at[index];
-    return [{ x: from.x + 30, y: from.y }, { x: from.x + 50, y: from.y - 34 }, { x: to.x - 50, y: to.y - 34 }, { x: to.x - 30, y: to.y }];
-  });
-  const sending = state === 'sending';
-  const lap = useLap(sending, lapMs(stops.length), laps);
-  const reversed = back && lap % 2 === 1;
-  const turn = (index: number, count: number) => (reversed ? count - 1 - index : index);
-  const trip = sending ? lap + 1 : 0;
-  return <View style={{ width, height: MINI_HEIGHT }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
-    <Svg width={width} height={MINI_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
-      {legs.map((leg, index) => <Leg key={stops[index + 1].id} curve={leg} to={at[reversed ? index : index + 1]} state={state} delay={150 + index * LEG_MS}
-        trip={trip} start={150 + turn(index, legs.length) * LEG_MS} clock={clock} />)}
+  const trip = useTrip(moving && cargo.length > 0);
+  const [before, ...after] = stagePlaces([{ role: 'main' }, ...others.map(() => ({ role: 'receives' as const }))], width).map((place) => place.to);
+  const alone = others.length < 2;
+  const hub = { x: width * (alone ? 0.7 : 0.5), y: DECIDE_Y };
+  const spots = others.map((_, index): Point => ({ x: width * (alone ? 0.3 : index ? 0.8 : 0.2), y: DECIDE_Y }));
+  const load = trip ? cargo[(trip - 1) % cargo.length] : null;
+  const source = load ? others.findIndex((stop) => stop.id === load.from) : -1;
+  // O segundo trecho sai da principal quando o primeiro chega nela.
+  const start = source < 0 ? 0 : SECOND_LEG_MS;
+  const gap = width * (alone ? 0.4 : 0.3);
+  return <View style={{ width, height: DECIDE_HEIGHT }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
+    <FadingMark shrink={shrink} left={(width - MARK_SIZE) / 2} />
+    <Svg width={width} height={STAGE_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
+      {others.map((stop, index) => <Link key={stop.id} from={[before, after[index]]} to={[hub, spots[index]]} shrink={shrink} />)}
     </Svg>
-    {stops.map((stop, index) => <MiniNode key={stop.id} stop={stop} at={at[index]} gap={gap} done={state === 'done'} order={index} trip={trip} turn={turn(index, stops.length)} ring={theme.tokens.bg.base} />)}
-    <Flights legs={reversed ? legs.map(([a, b, c, d]): Curve => [d, c, b, a]).reverse() : legs} icon={icons[lap % icons.length]} trip={trip} />
+    {others.map((stop, index) => <DecideNode key={stop.id} stop={stop} from={after[index]} to={spots[index]} gap={gap} order={index + 1} shrink={shrink} ring={theme.tokens.bg.base}
+      trip={load && index !== source ? trip : 0} arrives={start + FLIGHT_MS * 0.8} />)}
+    <DecideNode stop={main} lit from={before} to={hub} gap={gap} order={0} shrink={shrink} ring={theme.tokens.bg.base} trip={load && source >= 0 ? trip : 0} arrives={FLIGHT_MS * 0.8} />
+    {load ? <Flight key={trip} icon={load.icon} first={source < 0 ? null : arc(hub, spots[source])} rest={spots.filter((_, index) => index !== source).map((spot) => arc(hub, spot))} start={start} /> : null}
   </View>;
 }
 
-function Flights({ legs, icon, trip }: { legs: readonly Curve[]; icon: IconName; trip: number }) {
-  const still = useReducedMotion();
-  if (still || !trip) return null;
-  return <>{legs.map((leg, index) => <Packet key={`${trip}:${index}`} icon={icon} curve={leg} delay={150 + index * LEG_MS} short={false} />)}</>;
-}
-
-function Leg({ curve, to, state, delay, trip, start, clock }: {
-  curve: Curve; to: Point; state: MiniState; delay: number; trip: number; start: number; clock: SharedValue<number>;
-}) {
-  const { theme } = useUnistyles();
-  const c = useSettingsColors();
-  const d = pathOf(curve);
-  const length = lengthOf(curve);
-  const draw = useTo(state === 'idle' ? 0 : 1, 800, delay, IN_OUT);
-  const lead = start / 1000 + 0.75;
-  const time = usePulse(trip, lead + 0.9);
-  const { x, y } = to;
-  const ring = useAnimatedProps(() => {
-    const u = (time.value - lead) / 0.9;
-    return { d: circle(x, y, 30 + OUT(clamp(u)) * 40), strokeOpacity: u > 0 && u < 1 ? (1 - u) * 0.7 : 0 };
-  });
-  const dotted = useAnimatedProps(() => ({ strokeDashoffset: flow(clock.value) }));
-  const solid = useAnimatedProps(() => ({ strokeDashoffset: WHOLE - length * draw.value, strokeOpacity: draw.value > 0.002 ? 1 : 0 }));
+function Flight({ icon, first, rest, start }: { icon: IconName; first: Curve | null; rest: readonly Curve[]; start: number }) {
   return <>
-    <AnimatedPath d={d} stroke={c.accentText} strokeOpacity={0.5} strokeWidth={1.8} strokeDasharray={DASH} animatedProps={dotted} />
-    <AnimatedPath d={d} stroke={theme.tokens.accent.base} strokeWidth={2.6} strokeDasharray={[WHOLE, WHOLE]} animatedProps={solid} />
-    <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={1} animatedProps={ring} />
+    {first ? <Packet icon={icon} curve={[first[3], first[2], first[1], first[0]]} delay={0} short={false} duration={FLIGHT_MS} /> : null}
+    {rest.map((curve, index) => <Packet key={index} icon={icon} curve={curve} delay={start} short={false} duration={FLIGHT_MS} />)}
   </>;
 }
 
-function MiniNode({ stop, at, gap, done, order, trip, turn, ring }: {
-  stop: MiniStop; at: Point; gap: number; done: boolean; order: number; trip: number; turn: number; ring: string;
+function FadingMark({ shrink, left }: { shrink: SharedValue<number>; left: number }) {
+  const { theme } = useUnistyles();
+  const anim = useAnimatedStyle(() => ({ opacity: 1 - clamp(shrink.value * 2.4) }));
+  return <Animated.View style={[styles.mark, { position: 'absolute', top: MARK_TOP, left }, anim]}>
+    <Svg width={MARK_SIZE} height={MARK_SIZE} viewBox="0 0 200 200" fill="none" stroke={theme.tokens.accent.base} strokeWidth={13} strokeLinecap="round">
+      {CONNECT_MARK_ARCS.map(({ d }) => <Path key={d} d={d} />)}
+    </Svg>
+  </Animated.View>;
+}
+
+function Link({ from, to, shrink }: { from: readonly [Point, Point]; to: readonly [Point, Point]; shrink: SharedValue<number> }) {
+  const { theme } = useUnistyles();
+  const open = drop({ x: from[0].x, y: from[0].y + 28 }, { x: from[1].x, y: from[1].y - 28 });
+  const small = arc(to[0], to[1]);
+  const props = useAnimatedProps(() => {
+    const at = (index: number): Point => ({ x: mix(open[index].x, small[index].x, shrink.value), y: mix(open[index].y, small[index].y, shrink.value) });
+    return { d: pathOf([at(0), at(1), at(2), at(3)]) };
+  });
+  return <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={2.6} animatedProps={props} />;
+}
+
+function DecideNode({ stop, lit = false, from, to, gap, order, shrink, ring, trip, arrives }: {
+  stop: DecideStop; lit?: boolean; from: Point; to: Point; gap: number; order: number; shrink: SharedValue<number>; ring: string;
+  /** A viagem que chega aqui; zero, nenhuma. */
+  trip: number; arrives: number;
 }) {
   const c = useSettingsColors();
-  const label = Math.min(150, gap - 4);
-  const lead = 0.15 + ((turn - 1) * LEG_MS) / 1000;
-  const time = usePulse(turn ? trip : 0, lead + 1.4);
-  const { x, y } = at;
-  const anim = useAnimatedStyle(() => ({ transform: [{ translateX: x }, { translateY: y }, { scale: 1 + 0.09 * bump((time.value - lead - 0.72) / 0.34) }] }));
-  const flash = useAnimatedStyle(() => ({ opacity: 0.8 * bump((time.value - lead - 0.7) / 0.7) }));
+  const lead = arrives / 1000;
+  const time = usePulse(trip, lead + 0.4);
+  const label = Math.min(150, gap / DECIDE_SIZE - 4);
+  const anim = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: mix(from.x, to.x, shrink.value) }, { translateY: mix(from.y, to.y, shrink.value) },
+      { scale: mix(1, DECIDE_SIZE, shrink.value) * (1 + 0.07 * bump((time.value - lead) / 0.35)) },
+    ],
+  }));
+  // Na escolha o nome da principal fica ao lado dela; aqui, embaixo como os outros.
+  const name = useAnimatedStyle(() => ({ opacity: lit ? clamp(shrink.value * 2 - 1) : 1 }));
   return <Animated.View style={[styles.node, anim]}>
-    <Tile icon={stop.icon} lit={stop.main}><Animated.View style={[StyleSheet.absoluteFill, flash]}><TileLight /></Animated.View></Tile>
-    <Text numberOfLines={1} style={[styles.under, { color: c.text, width: label, left: (TILE - label) / 2 }]}>{stop.name}</Text>
-    {done ? <NodeBadge kind="ok" delay={order * 100} ring={ring} /> : null}
+    <Tile icon={stop.icon} lit={lit} steady={lit} />
+    <Animated.Text numberOfLines={1} style={[styles.under, { color: c.text, width: label, left: (TILE - label) / 2 }, name]}>{stop.name}</Animated.Text>
+    {stop.badge ? <NodeBadge kind={stop.badge} delay={order * 100} ring={ring} /> : null}
   </Animated.View>;
 }
 

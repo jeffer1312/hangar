@@ -4,6 +4,7 @@ pub mod cycle;
 mod differences;
 pub mod routes;
 mod snapshot;
+mod undo;
 
 use std::{
     collections::BTreeMap,
@@ -12,7 +13,7 @@ use std::{
 };
 
 use hangar_core::ids::{random_hex, sha256_hex};
-use hangar_main_machine::{Choice, Difference, Entry, Release, Role, is_automatic, load_choice, load_state, receive_choice, rename, update_state};
+use hangar_main_machine::{Choice, Difference, Entry, Release, ReleaseAction, Role, State, clear_batches, is_automatic, load_choice, load_state, receive_choice, rename, update_state};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 
@@ -71,12 +72,18 @@ fn steps<'a>(sending: &[Entry], waiting: impl IntoIterator<Item = &'a Entry>, fa
 struct Live {
     /// De qual principal isto fala; de outra, não vale.
     main: String,
+    /// Uma comparação com ela já terminou desde a subida: antes disso, lista vazia não quer dizer que está tudo igual.
+    compared: bool,
     steps: Steps,
     error: Option<&'static str>,
     failures: BTreeMap<Entry, String>,
     differences: Vec<Difference>,
+    /// As liberações desta rodada que ainda não chegaram à vez delas: já saíram das diferenças e ainda não estão aqui.
+    pending: Vec<(Entry, ReleaseAction, u64)>,
     /// Os nomes das chaves de API dos dois lados.
     names: BTreeMap<Entry, String>,
+    /// O que cada entrada faz; o que esta máquina diz vale mais que o da principal.
+    about: BTreeMap<Entry, String>,
     /// O hash daqui sem a permissão de execução, onde ele é outro.
     plain: BTreeMap<Entry, String>,
     synced_at: i64,
@@ -92,6 +99,8 @@ pub struct MainMachine {
     taps: Mutex<differences::Taps>,
     /// Na principal, uma ordem por vez: a gravação e a liberação são um passo só.
     ordering: tokio::sync::Mutex<()>,
+    /// Na principal, uma entrada de lote já gravada e ainda sem a liberação: ninguém pode vê-la assim.
+    settling: tokio::sync::Mutex<()>,
     /// Quem a tem na mão está numa rodada; só há uma por vez.
     memory: tokio::sync::Mutex<cycle::Memory>,
     wake: Notify,
@@ -108,6 +117,7 @@ impl Default for MainMachine {
             live: Mutex::default(),
             taps: Mutex::default(),
             ordering: tokio::sync::Mutex::default(),
+            settling: tokio::sync::Mutex::default(),
             memory: tokio::sync::Mutex::default(),
             wake: Notify::new(),
             relay: Notify::new(),
@@ -195,12 +205,17 @@ fn settle_choice(st: &Arc<AppState>, write: impl FnOnce(&str) -> io::Result<Choi
                 state.become_main(|| random_hex(16));
             } else if was == Some(Role::Main) {
                 state.released.clear();
+                state.end_batches();
             }
             // Na entrada e na saída: uma rodada no meio da troca pode regravar o acerto depois de esquecido.
             if now == Role::Apart || was == Some(Role::Apart) {
                 state.leave_main();
             }
         })?;
+        // O que sobrar é de outra principal, e a limpeza de cada rodada o tira.
+        if let Err(error) = clear_batches(home) {
+            unavailable(&error);
+        }
     }
     announce_choice(st);
     Ok(choice)
@@ -260,21 +275,29 @@ struct Published {
     revision: String,
     snapshot: Snapshot,
     released: BTreeMap<Entry, Release>,
+    /// Os lotes desfeitos, para quem estava desligado também desfazer.
+    undone: Vec<String>,
+    /// Quantas vezes a pessoa pediu cada um deles de novo.
+    asked: BTreeMap<String, u64>,
 }
 
-fn publish(st: &Arc<AppState>) -> io::Result<Published> {
+/// `None`: ela está devolvendo o que tinha antes de um lote, e o que se lê agora não é nem o de antes nem o de depois.
+fn publish(st: &Arc<AppState>) -> io::Result<Option<Published>> {
     let home = &st.accounts.env.home;
     // Uma ordem que termina entre as duas leituras daria o arquivo de antes com a liberação de agora, e quem segue a recusaria.
     loop {
-        let released = load_state(home)?.released;
-        if let Some(published) = publish_with(st, &released)? {
-            return Ok(published);
+        let state = load_state(home)?;
+        if !state.undoing.is_empty() {
+            return Ok(None);
+        }
+        if let Some(published) = publish_with(st, &state)? {
+            return Ok(Some(published));
         }
     }
 }
 
-/// `None`: `released` já não é o que vale.
-fn publish_with(st: &Arc<AppState>, released: &BTreeMap<Entry, Release>) -> io::Result<Option<Published>> {
+/// `None`: `before` já não é o que vale.
+fn publish_with(st: &Arc<AppState>, before: &State) -> io::Result<Option<Published>> {
     let (snapshot, changes) = snapshot::read_counted(st);
     let whole = sha256_hex(&serde_json::to_vec(&snapshot)?);
     // A trilha alcança poucos passos: um log dentro da pasta de uma skill não pode gastá-los.
@@ -283,9 +306,10 @@ fn publish_with(st: &Arc<AppState>, released: &BTreeMap<Entry, Release>) -> io::
     alone.plain.retain(|entry, _| is_automatic(entry));
     alone.unread.retain(|entry, _| is_automatic(entry));
     alone.carries.clear();
+    alone.about.clear();
     let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &alone))?);
     update_state(&st.accounts.env.home, |state| {
-        if state.released != *released {
+        if state.released != before.released || state.undone != before.undone || state.asked != before.asked || !state.undoing.is_empty() {
             return None;
         }
         if state.store_id.is_empty() {
@@ -298,6 +322,8 @@ fn publish_with(st: &Arc<AppState>, released: &BTreeMap<Entry, Release>) -> io::
             revision: format!("{}:{}:{}:{changes}:{whole}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
             snapshot,
             released: state.released.clone(),
+            undone: state.undone.clone(),
+            asked: state.asked.clone(),
         })
     })
 }
@@ -312,14 +338,17 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     let live = if choice.is_some_and(|choice| choice.main == live.main) && role != Some(Role::Apart) { live } else { Live::default() };
     let known = live.error != Some(cycle::UNKNOWN)
         && choice.is_some_and(|choice| role == Some(Role::Main) || st.peers.base_url(&choice.main).is_some());
-    let synced_at = if role == Some(Role::Follower) && choice.is_some_and(|choice| choice.main == state.main) {
+    let follows = role == Some(Role::Follower) && choice.is_some_and(|choice| choice.main == state.main);
+    let synced_at = if follows {
         Some(live.synced_at.max(state.synced_at)).filter(|at| *at > 0)
     } else {
         None
     };
+    let batches = if follows || role == Some(Role::Main) { undo::batches(st, &state)? } else { Vec::new() };
     let named = |entry: &Entry| entry.starts_with("api_keys/");
     let mut names = live.names;
-    if live.failures.keys().chain(state.conflicts.keys()).any(named) {
+    let unreturned = batches.iter().flat_map(|(batch, _)| undo::failures(batch).map(|(entry, _)| entry));
+    if live.failures.keys().chain(state.conflicts.keys()).chain(unreturned).any(named) {
         names.extend(key_names(st));
     }
     let row = |entry: &Entry| {
@@ -345,7 +374,29 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     let differences: Vec<Value> = live.differences.iter().map(|found| {
         let mut row = row(&found.entry);
         differences::describe(&mut row, found, &live.plain);
+        if let Some(about) = live.about.get(&found.entry) {
+            row.insert("about".into(), json!(about));
+        }
         Value::Object(row)
+    }).collect();
+    let batches: Vec<Value> = batches.iter().map(|(batch, now)| {
+        let failures = undo::failures(batch).map(|(entry, failed)| {
+            let mut row = row(entry);
+            if let Some(name) = differences::readable(entry) {
+                row.entry("name").or_insert_with(|| json!(name));
+            }
+            row.extend(failed.as_object().cloned().unwrap_or_default());
+            Value::Object(row)
+        });
+        json!({"id": batch.id, "at": batch.at, "state": now, "failures": failures.collect::<Vec<_>>()})
+    }).collect();
+    let syncs: Vec<Value> = differences::rows(st, &live.pending).into_iter().map(|mut row| {
+        let entry = row["entry"].as_str().unwrap_or("");
+        let name = names.get(entry).cloned().or_else(|| differences::readable(entry).map(str::to_owned));
+        if let Some(name) = name {
+            row["name"] = json!(name);
+        }
+        row
     }).collect();
     let steps: Map<String, Value> = STEPS
         .into_iter()
@@ -362,7 +413,10 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         "failures": failures,
         "conflicts": conflicts,
         "differences": differences,
-        "syncs": differences::rows(st),
+        "can_undo": true,
+        "batches": batches,
+        "syncs": syncs,
+        "compared": role != Some(Role::Follower) || live.compared,
     }))
 }
 

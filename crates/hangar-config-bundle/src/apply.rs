@@ -241,7 +241,7 @@ impl<S: Services> Apply<S> {
             }
             let Some(before) = self.current(item, &name, &full) else { continue };
             if before.is_some() {
-                self.remove_folder_entry(item, &name)?;
+                remove_folder_entry(&self.context, &self.backups, item, &name)?;
                 self.changed(item, name);
             }
             self.settle(&full, Outcome::Applied { stored: None, received: None, replaced: before.is_some() });
@@ -344,20 +344,6 @@ impl<S: Services> Apply<S> {
         }
         Ok(true)
     }
-    fn remove_folder_entry(&mut self, item: &str, name: &str) -> Result<(), Error> {
-        let claude = PathBuf::from(&self.context.roots.claude);
-        let dest = claude.join(name);
-        let own = (item == rules::ITEM && rules::is_root(name) && !dest.is_symlink())
-            .then(|| std::fs::read_to_string(&dest).ok())
-            .flatten()
-            .and_then(|text| rules::block(&text).map(str::to_owned));
-        files::remove_entry(&dest, &self.context.roots, &self.backups)?;
-        // O bloco do Hangar não é da regra apagada.
-        if let Some(own) = own {
-            files::write_file(&dest, &Blob { data: rules::with_block("", Some(&own)).into_bytes(), mode: 0o644 })?;
-        }
-        Ok(())
-    }
     /// Um item `chave → valor`: a conferência do hash e a gravação acontecem na mesma trava do dono.
     fn values(&mut self, item: &str, data_key: &str) -> Result<(), Error> {
         let roots = self.context.roots.clone();
@@ -430,7 +416,7 @@ impl<S: Services> Apply<S> {
         Ok(())
     }
     /// Os scripts que vêm junto de quem os usa. `false`: um deles difere do que há aqui, e ninguém pediu para trocá-lo; as
-    /// entradas são recusadas e nada delas é gravado.
+    /// entradas são recusadas e nada delas é gravado. Desfazendo, o que há aqui fica: cada script volta pela entrada dele.
     fn references(&mut self, item: &str) -> Result<bool, Error> {
         let data = self.bundle.items[item].clone();
         let roots = self.context.roots.clone();
@@ -449,17 +435,7 @@ impl<S: Services> Apply<S> {
                 }
                 continue;
             }
-            let rest = marked
-                .split_once('⟧')
-                .map(|(_, r)| r)
-                .unwrap_or(marked)
-                .replace('\\', "/");
-            if !["⟦CLAUDE⟧", "⟦CODEX⟧", "⟦HOME⟧"]
-                .iter()
-                .any(|p| marked.starts_with(p))
-                || rest.split('/').any(|p| p == "..")
-                || export::never_ref(marked)
-            {
+            if !portable_ref(marked) {
                 self.warn(item, "config_sync_invalid_entry", json!({"entry":marked}));
                 continue;
             }
@@ -471,7 +447,9 @@ impl<S: Services> Apply<S> {
             )?;
             scripts.push((marked, local, blob));
         }
-        if let Some(expected) = &self.expected {
+        if self.bundle.restoring {
+            scripts.retain(|(_, local, _)| local.symlink_metadata().is_err());
+        } else if let Some(expected) = &self.expected {
             let kept = scripts.iter().find(|(marked, local, blob)| {
                 // Pedido por si, o script já foi conferido com o hash que a pessoa viu.
                 let asked = matches!(expected.get(&format!("{item}/ref:{marked}")), Some(Some(_)));
@@ -555,12 +533,13 @@ impl<S: Services> Apply<S> {
         }
         Ok(())
     }
-    /// Tira do `settings.json` as entradas que a liberação manda apagar, conferidas na mesma trava. O objeto que as
-    /// continha fica, mesmo vazio: o espelho das contas não tira delas o que falta no principal.
-    fn erase_settings(
+    /// Tira de `path` as entradas que a liberação manda apagar, conferidas na mesma trava. O objeto que as continha fica,
+    /// mesmo vazio: o espelho das contas não tira delas o que falta no principal.
+    fn erase_json(
         &mut self,
         item: &str,
         keys: &[String],
+        path: &Path,
         read: impl Fn(&Value, &str) -> Option<Value>,
         take: impl Fn(&mut Value, &str),
     ) -> Result<(), Error> {
@@ -568,22 +547,31 @@ impl<S: Services> Apply<S> {
             return Ok(());
         }
         let roots = self.context.roots.clone();
-        let path = Path::new(&roots.claude).join("settings.json");
+        let file = if item == "claude_mcp" { ".claude.json" } else { "settings.json" };
         let mut outcomes = Vec::new();
-        files::edit_json(&path, &self.backups, |settings| {
+        let mut gone = Vec::new();
+        files::edit_json(path, &self.backups, |settings| {
             outcomes.clear();
+            gone.clear();
             for key in keys {
                 let entry = format!("{item}/{key}");
-                let before = read(settings, key).map(|value| hash(&export::canon(&value, &roots)));
+                let value = read(settings, key);
+                let before = value.as_ref().map(|value| hash(&export::canon(value, &roots)));
                 let refused = self.verdict(&entry, &[before.as_deref()]);
                 if refused.is_none() && before.is_some() {
+                    gone.extend(mirrored(&entry).map(|(_, path)| path).zip(value));
                     take(settings, key);
                 }
                 let applied = Outcome::Applied { stored: None, received: None, replaced: before.is_some() };
                 outcomes.push((key.clone(), refused.unwrap_or(applied)));
             }
+            // As contas antes do principal: depois de uma queda aqui, ele ainda tem o valor, e apagar de novo passa por elas.
+            if !gone.is_empty() {
+                self.services.erase_from_accounts(&self.context, file, &gone, &self.bundle.spared);
+            }
             Ok(())
         })?;
+        self.clean_accounts(item, file, &gone);
         for (key, outcome) in outcomes {
             if matches!(outcome, Outcome::Applied { replaced: true, .. }) {
                 self.changed(item, key.as_str());
@@ -591,6 +579,16 @@ impl<S: Services> Apply<S> {
             self.settle(&format!("{item}/{key}"), outcome);
         }
         Ok(())
+    }
+    /// Com o principal já sem os valores: uma sessão que abriu no meio pode tê-los copiado de volta.
+    pub(crate) fn clean_accounts(&mut self, item: &str, file: &str, gone: &[(Vec<String>, Value)]) {
+        if gone.is_empty() {
+            return;
+        }
+        let missed = self.services.erase_from_accounts(&self.context, file, gone, &self.bundle.spared);
+        if !missed.is_empty() {
+            self.warn(item, "config_sync_after_failed", json!({"step":"accounts","error":missed.join("; ").chars().take(200).collect::<String>()}));
+        }
     }
     fn hooks(&mut self) -> Result<(), Error> {
         let item = "claude_hooks";
@@ -720,7 +718,8 @@ impl<S: Services> Apply<S> {
             let groups = export::split_hooks(&settings["hooks"][&key[EVENT.len()..]], &own, hangar, S::is_own_hook);
             groups.as_array().is_some_and(|groups| !groups.is_empty()).then_some(groups)
         };
-        self.erase_settings(item, &events, |settings, key| groups(settings, key, false), |settings, key| {
+        let path = Path::new(&roots.claude).join("settings.json");
+        self.erase_json(item, &events, &path, |settings, key| groups(settings, key, false), |settings, key| {
             // Os hooks do Hangar no mesmo evento ficam.
             let kept = groups(settings, key, true);
             let Some(hooks) = settings["hooks"].as_object_mut() else { return };
@@ -728,7 +727,9 @@ impl<S: Services> Apply<S> {
                 Some(kept) => hooks.insert(key[EVENT.len()..].to_owned(), kept),
                 None => hooks.shift_remove(&key[EVENT.len()..]),
             };
-        })
+        })?;
+        let status: Vec<String> = self.removed(item).into_iter().filter(|key| key == "statusLine" && self.bundle.restoring).collect();
+        self.erase_json(item, &status, &path, |settings, key| settings.get(key).cloned(), shift)
     }
     /// Os plugins ligados e as origens deles no `settings.json`, menos os de `except`.
     pub(crate) fn plugin_settings(&mut self, except: &BTreeSet<String>) -> Result<(), Error> {
@@ -767,7 +768,7 @@ impl<S: Services> Apply<S> {
             "claude_env" => {
                 self.merge_at(item, &settings, Some("env"), export::uncanon(&data["env"], &roots), "")?;
                 let removed = self.removed(item);
-                self.erase_settings(item, &removed, |settings, key| settings["env"].get(key).cloned(), |settings, key| {
+                self.erase_json(item, &removed, &settings, |settings, key| settings["env"].get(key).cloned(), |settings, key| {
                     if let Some(env) = settings["env"].as_object_mut() {
                         env.shift_remove(key);
                     }
@@ -778,7 +779,9 @@ impl<S: Services> Apply<S> {
                 if let Some(map) = incoming.as_object_mut() {
                     map.retain(|k, _| !OWNED_SETTINGS.contains(&k.as_str()));
                 }
-                self.merge_at(item, &settings, None, incoming, "")
+                self.merge_at(item, &settings, None, incoming, "")?;
+                let removed: Vec<String> = self.removed(item).into_iter().filter(|key| !OWNED_SETTINGS.contains(&key.as_str())).collect();
+                self.erase_json(item, &removed, &settings, |settings, key| settings.get(key).cloned(), shift)
             }
             "engines" => self.values(item, "engines"),
             "api_keys" => {
@@ -803,7 +806,13 @@ impl<S: Services> Apply<S> {
                     }
                 }
                 let claude_json = self.context.claude_json.clone();
-                self.merge_at(item, &claude_json, Some("mcpServers"), incoming, "")
+                self.merge_at(item, &claude_json, Some("mcpServers"), incoming, "")?;
+                let removed: Vec<String> = self.removed(item).into_iter().filter(|key| !MACHINE_MCP.contains(&key.as_str())).collect();
+                self.erase_json(item, &removed, &claude_json, |claude, key| claude["mcpServers"].get(key).cloned(), |claude, key| {
+                    if let Some(servers) = claude["mcpServers"].as_object_mut() {
+                        servers.shift_remove(key);
+                    }
+                })
             }
             "claude_plugins" => {
                 // Conferido entrada por entrada, o plugin só conta como ligado depois de instalado (`install_plugins_with`).
@@ -1125,8 +1134,29 @@ pub fn placement_hash(context: &Context) -> Result<Option<String>, Error> {
 /// Os hooks de um evento, no `settings.json`.
 const EVENT: &str = "hooks:";
 
-/// A liberação "apagar" vale para esta entrada. Ficam de fora o que o espelho das contas não tira delas (ajustes soltos
-/// e MCP), a barra do Claude, que o Hangar também grava, o Codex, e o que só acompanha outra entrada.
+/// Onde a cópia de cada conta guarda o valor da entrada: o arquivo na pasta dela e o caminho dentro dele. `None`: o espelho
+/// leva o objeto inteiro, ou a entrada não vai às contas.
+pub fn mirrored(entry: &str) -> Option<(&'static str, Vec<String>)> {
+    let (item, key) = entry.split_once('/')?;
+    let (file, parent) = match item {
+        "claude_env" => ("settings.json", Some("env")),
+        "claude_plugins" if key.starts_with("plugin:") => ("settings.json", Some("enabledPlugins")),
+        "claude_mcp" if !key.starts_with(REF) => (".claude.json", Some("mcpServers")),
+        "claude_settings" => ("settings.json", None),
+        "claude_hooks" if key == "statusLine" => ("settings.json", None),
+        _ => return None,
+    };
+    let name = key.strip_prefix("plugin:").filter(|_| item == "claude_plugins").unwrap_or(key);
+    Some((file, parent.into_iter().chain([name]).map(str::to_owned).collect()))
+}
+fn shift(settings: &mut Value, key: &str) {
+    if let Some(settings) = settings.as_object_mut() {
+        settings.shift_remove(key);
+    }
+}
+
+/// A liberação "apagar" vale para esta entrada. Ficam de fora o que o Hangar também grava (a barra do Claude, os servidores
+/// dele), o Codex, e o que só acompanha outra entrada.
 pub fn can_delete(entry: &str) -> bool {
     let Some((item, key)) = entry.split_once('/') else { return false };
     match item {
@@ -1134,8 +1164,82 @@ pub fn can_delete(entry: &str) -> bool {
         "engines" | "api_keys" | "hangar_prefs" | "hangar_settings" => true,
         "claude_hooks" => key.starts_with(EVENT) || folder_entry(item, key).is_some(),
         "claude_plugins" => key.starts_with("plugin:"),
+        "claude_mcp" => !key.starts_with(REF) && !MACHINE_MCP.contains(&key),
+        "claude_settings" => !OWNED_SETTINGS.contains(&key),
         _ => false,
     }
+}
+const REF: &str = "ref:";
+/// O script que acompanha um hook ou um MCP pode ser gravado e tirado daqui.
+fn portable_ref(marked: &str) -> bool {
+    let rest = marked.split_once('⟧').map_or(marked, |(_, rest)| rest).replace('\\', "/");
+    ["⟦CLAUDE⟧", "⟦CODEX⟧", "⟦HOME⟧"].iter().any(|root| marked.starts_with(root))
+        && !rest.split('/').any(|part| part == "..")
+        && !export::never_ref(marked)
+}
+/// Onde fica, nesta máquina, a entrada que é um arquivo ou uma pasta; `None` para o que é valor dentro de um arquivo.
+pub fn place(roots: &paths::Roots, entry: &str) -> Option<PathBuf> {
+    let (item, key) = entry.split_once('/')?;
+    if let Some(marked) = key.strip_prefix(REF) {
+        return portable_ref(marked).then(|| PathBuf::from(paths::resolve(marked, roots)));
+    }
+    if entry == "codex/AGENTS.md" {
+        return Some(Path::new(&roots.codex).join(key));
+    }
+    folder_entry(item, key).map(|_| Path::new(&roots.claude).join(key))
+}
+/// O arquivo que a aplicação de `bundle` vai trocar ou tirar: a regra que é link para fora do conjunto é gravada no alvo.
+pub fn landing(roots: &paths::Roots, entry: &str, bundle: &Bundle) -> Option<PathBuf> {
+    let at = place(roots, entry)?;
+    let (item, key) = entry.split_once('/')?;
+    let link = bundle.items.get(item).is_some_and(|data| data["entries"][key]["link"].is_string());
+    let erased = bundle.removed.get(item).is_some_and(|keys| keys.contains(key));
+    Some(if item == rules::ITEM && !link && !erased { rules::destination(Path::new(&roots.claude), at) } else { at })
+}
+/// Desfazer uma entrada que é arquivo ou pasta: `from`, o que a gravação pôs no backup, volta para `at`; sem ele, o que está
+/// em `at` sai. Sem conferência: quem chama já viu que o que está aqui é o que o lote deixou.
+pub fn put_back(context: &Context, backups: &Path, entry: &str, at: &Path, from: Option<&Path>) -> Result<(), Error> {
+    let Some((item, key)) = entry.split_once('/') else { return Err(Error::invalid("entrada sem item")) };
+    let roots = &context.roots;
+    if let Some(from) = from {
+        files::put_back(at, from, roots, backups)?;
+    } else if at.symlink_metadata().is_ok() {
+        if folder_entry(item, key).is_some() {
+            remove_folder_entry(context, backups, item, key)?;
+        } else {
+            files::remove_entry(at, roots, backups)?;
+        }
+        // A pasta criada só para o script contaria como uma skill vazia.
+        if key.starts_with(REF) {
+            let kept = [&roots.home, &roots.claude, &roots.codex].map(Path::new);
+            let mut folder = at.parent();
+            while let Some(empty) = folder.filter(|folder| folder.starts_with(kept[0]) && !kept.contains(folder)) {
+                if std::fs::remove_dir(empty).is_err() {
+                    break;
+                }
+                folder = empty.parent();
+            }
+        }
+    }
+    if item == rules::ITEM {
+        let home = Path::new(&roots.home);
+        rules::forget_copy(home, key)?;
+        rules::refresh_copies(home, Path::new(&roots.claude))?;
+    }
+    Ok(())
+}
+fn remove_folder_entry(context: &Context, backups: &Path, item: &str, name: &str) -> Result<(), Error> {
+    let dest = Path::new(&context.roots.claude).join(name);
+    let own = (item == rules::ITEM && rules::is_root(name) && !dest.is_symlink())
+        .then(|| std::fs::read_to_string(&dest).ok())
+        .flatten()
+        .and_then(|text| rules::block(&text).map(str::to_owned));
+    files::remove_entry(&dest, &context.roots, backups)?;
+    // O bloco do Hangar não é da regra apagada.
+    if let Some(own) = own {
+        files::write_file(&dest, &Blob { data: rules::with_block("", Some(&own)).into_bytes(), mode: 0o644 })?;
+    }
+    Ok(())
 }
 /// A pasta e o nome de uma entrada de arquivos, quando ela pode existir no item.
 fn folder_entry<'a>(item: &str, name: &'a str) -> Option<(&'a str, &'a str)> {

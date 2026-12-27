@@ -45,11 +45,16 @@ pub trait Services: Sized + Send {
     fn fingerprint(context: &Context, item: &str, name: &str) -> Result<Option<Fingerprint>, Error>;
     /// O `statusLine` do Hangar como esta máquina o grava; `None` mantém a barra que já está aqui.
     fn status_line_command(&self) -> Option<String>;
+    /// Tira das contas espelhadas o que está saindo do principal, onde o valor é o mesmo. `file` é o nome do arquivo na pasta
+    /// da conta, e cada item, o caminho dentro dele. `spared` ficam de fora. Devolve as contas em que não deu, com o motivo.
+    fn erase_from_accounts(&self, context: &Context, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>) -> Vec<String>;
+    /// `null` em `config` tira a chave. `exact`: a lista de servidores fica como veio, sem juntar com a daqui.
     fn edit_codex(
         &self,
         context: &Context,
         backups: &Path,
         config: &Value,
+        exact: bool,
     ) -> impl Future<Output = Result<Vec<String>, Error>> + Send;
 }
 

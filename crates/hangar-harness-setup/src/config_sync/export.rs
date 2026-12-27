@@ -5,7 +5,7 @@ use super::{
     entries,
     paths::{self, HEAVY_DIRS, PROGRAMS, Roots},
 };
-pub use hangar_config_bundle::source::{Context, OWNED_SETTINGS, MACHINE_MCP, ACCOUNT_SKIPPED, NATIVE_LOCAL, OWN_HOOKS, read_json, canon, uncanon, own_skills, own_hooks, installed_for_user, never_ref, background_name};
+pub use hangar_config_bundle::source::{Context, OWNED_SETTINGS, MACHINE_MCP, ACCOUNT_SKIPPED, NATIVE_LOCAL, OWN_HOOKS, read_json, canon, uncanon, own_skills, own_hooks, installed_for_user, already_installed, marketplace_hash, never_ref, background_name};
 use hangar_config_bundle::{rules, source::{optional_names, read_names}};
 use serde_json::{Value, json};
 use std::{
@@ -241,6 +241,9 @@ pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
 impl Members {
     pub(super) fn names(&self) -> impl Iterator<Item = &String> {
         self.found.keys().chain(&self.broken)
+    }
+    pub(super) fn about(&self, name: &str) -> Option<String> {
+        super::describe::about(&describe(self.found.get(name)?))
     }
     /// O impresso da entrada como ela conta na comparação; o que não dá para ler inteiro é erro.
     pub(super) fn fingerprint(&self, ctx: &Context, item: &str, name: &str) -> Result<Option<Fingerprint>, Error> {
@@ -989,6 +992,8 @@ mod review_tests {
         // Tem os tokens de convidado de cada máquina e a chave do cofre de cada convidado.
         assert!(never_ref("⟦HOME⟧/.hangar/guest-accounts.json"));
         assert!(never_ref("⟦HOME⟧/x/../.hangar/guest-accounts.json"));
+        // O diário dos lotes guarda chave de API.
+        assert!(never_ref("⟦HOME⟧/.hangar/main-machine/undo/lote/x.pack"));
     }
     #[test]
     fn listing_failure_is_not_an_empty_directory() {

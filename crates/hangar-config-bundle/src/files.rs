@@ -29,16 +29,20 @@ pub fn write_file(path: &Path, blob: &Blob) -> Result<(), Error> {
     hangar_core::fs::replace(file.path(), path)?;
     Ok(())
 }
-pub fn backup_target(path: &Path, roots: &Roots, backups: &Path) -> Result<PathBuf, Error> {
-    #[cfg(test)]
-    publication_race(path);
+/// Onde a cópia de `path` fica dentro de `backups`.
+pub fn backup_path(path: &Path, roots: &Roots, backups: &Path) -> std::io::Result<PathBuf> {
     let absolute = hangar_core::fs::without_verbatim(std::path::absolute(path)?);
     // Sem prefixo de disco nem raiz: com eles, o `join` sairia da pasta de backup.
     let rel = absolute
         .strip_prefix(&roots.home)
         .map(Path::to_path_buf)
         .unwrap_or_else(|_| absolute.components().filter(|part| matches!(part, Component::Normal(_))).collect());
-    let target = backups.join("files").join(rel);
+    Ok(backups.join("files").join(rel))
+}
+pub fn backup_target(path: &Path, roots: &Roots, backups: &Path) -> Result<PathBuf, Error> {
+    #[cfg(test)]
+    publication_race(path);
+    let target = backup_path(path, roots, backups)?;
     std::fs::create_dir_all(target.parent().unwrap())?;
     chmod(backups, 0o700)?;
     Ok(target)
@@ -193,24 +197,58 @@ pub fn write_entry(
         }
         Ok(())
     })();
-    if let Err(error) = outcome {
-        for (now, back) in done.into_iter().rev() {
-            if let Err(rollback) = move_path(&now, &back) {
-                return Err(Error::new(
-                    "config_sync_rollback_failed",
-                    format!("{error}; restauração falhou: {rollback}"),
-                    json!({}),
-                ));
-            }
-        }
-        return Err(error);
+    match outcome {
+        Ok(()) => Ok((true, link)),
+        Err(error) => Err(rolled_back(done, error)),
     }
-    Ok((true, link))
+}
+/// A gravação parou no meio: o que já saiu do lugar volta, do último movimento ao primeiro.
+fn rolled_back(done: Vec<(PathBuf, PathBuf)>, error: Error) -> Error {
+    for (now, back) in done.into_iter().rev() {
+        if let Err(rollback) = move_path(&now, &back) {
+            return Error::new(
+                "config_sync_rollback_failed",
+                format!("{error}; restauração falhou: {rollback}"),
+                json!({}),
+            );
+        }
+    }
+    error
 }
 
 /// Tira a entrada do lugar e a guarda no backup.
 pub fn remove_entry(dest: &Path, roots: &Roots, backups: &Path) -> Result<(), Error> {
     move_path(dest, &backup_target(dest, roots, backups)?)
+}
+
+/// Devolve ao lugar o que a gravação tinha posto no backup, inteiro. O que está lá agora vai para `backups`, menos as pastas
+/// que a cópia de antes deixou para trás ao sair (`.git`, dependências).
+pub fn put_back(at: &Path, from: &Path, roots: &Roots, backups: &Path) -> Result<(), Error> {
+    let folder = |path: &Path| path.is_dir() && !path.is_symlink();
+    let mut done = Vec::new();
+    let mut move_one = |now: PathBuf, to: PathBuf| -> Result<(), Error> {
+        move_path(&now, &to)?;
+        done.push((to, now));
+        Ok(())
+    };
+    let outcome = (|| -> Result<(), Error> {
+        if folder(at) && folder(from) {
+            for name in HEAVY_DIRS {
+                let (now, back) = (at.join(name), from.join(name));
+                if now.symlink_metadata().is_ok() && back.symlink_metadata().is_err() {
+                    move_one(now, back)?;
+                }
+            }
+        }
+        if at.symlink_metadata().is_ok() {
+            move_one(at.to_owned(), backup_target(at, roots, backups)?)?;
+        }
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        move_path(from, at)
+    })();
+    outcome.map_err(|error| rolled_back(done, error))
 }
 
 fn optional_read(path: &Path) -> Result<Option<Vec<u8>>, Error> {

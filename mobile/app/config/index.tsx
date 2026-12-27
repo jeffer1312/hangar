@@ -5,7 +5,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Constants from 'expo-constants';
 import { Stack, useIsFocused, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { mainMachineEqualText } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Screen } from '../../src/ui/Screen';
 import { haptic } from '../../src/ui/haptics';
@@ -95,7 +94,7 @@ export default function ConfigIndex() {
   function renderGroupRow(id: Group, index: number) {
     const pages = groupPages(id, available);
     const badge = id === 'system' ? newBadge : id === 'integrations' && !whatsappSeen ? m.native_settings_nav_new()
-      : id === 'machines' && unequal ? mainMachineEqualText(false) : undefined;
+      : id === 'machines' && unequal ? m.main_machine_decide_pending() : undefined;
     const dot = id === 'system' ? statusDot : undefined;
     const row = (
       <SettingsCategoryRow

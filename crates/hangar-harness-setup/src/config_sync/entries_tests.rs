@@ -453,27 +453,66 @@ async fn erasing_a_setting_takes_only_what_was_asked() {
     let hooks = json!({"Stop": [hook("echo meu"), hangar], "SessionEnd": [hook("echo fim")]});
     here.write(".claude/settings.json", json!({"env": {"A": "1", "B": "2"}, "hooks": hooks, "model": "opus"}));
     std::fs::write(&here.ctx.claude_json, json!({"mcpServers": {"x": {"command": "sh"}}}).to_string()).unwrap();
-    for entry in ["claude_env/A", "claude_env/B", "claude_hooks/hooks:Stop", "claude_hooks/hooks:SessionEnd"] {
+    for entry in ["claude_env/A", "claude_env/B", "claude_hooks/hooks:Stop", "claude_hooks/hooks:SessionEnd", "claude_settings/model", "claude_mcp/x"] {
         assert!(can_delete(entry));
         let outcome = tap(&here, None, entry, None).await;
         assert!(erased(&outcome), "{entry}: {outcome:?}");
         assert_eq!(hash_here(&here, entry), None);
     }
     let settings = read_json(&here.path(".claude/settings.json")).unwrap();
-    assert_eq!(settings, json!({"env": {}, "hooks": {"Stop": [hangar]}, "model": "opus"}));
-    for entry in ["claude_settings/model", "claude_mcp/x"] {
-        assert!(!can_delete(entry) && hash_here(&here, entry).is_some());
-        assert_eq!(tap(&here, None, entry, None).await, Outcome::refused("config_sync_entry_unsupported"));
-        assert!(hash_here(&here, entry).is_some());
+    assert_eq!(settings, json!({"env": {}, "hooks": {"Stop": [hangar]}}));
+    assert_eq!(read_json(&here.ctx.claude_json).unwrap(), json!({"mcpServers": {}}));
+    std::fs::create_dir_all(here.path(".codex")).unwrap();
+    here.write(".codex/AGENTS.md", "regra");
+    assert_eq!(tap(&here, None, "codex/AGENTS.md", None).await, Outcome::refused("config_sync_entry_unsupported"));
+    assert_eq!(here.text(".codex/AGENTS.md"), "regra");
+}
+
+#[tokio::test]
+async fn erasing_a_setting_also_takes_it_from_the_accounts_that_have_the_same_value() {
+    let here = Machine::new();
+    let (settings, claude) = (".claude/settings.json", json!({"mcpServers": {"x": {"command": "sh"}}}));
+    here.write(settings, json!({"env": {"A": "1", "B": "2"}, "model": "opus"}));
+    std::fs::write(&here.ctx.claude_json, claude.to_string()).unwrap();
+    for name in ["igual", "propria"] {
+        std::fs::create_dir_all(here.path(&format!(".claude-{name}"))).unwrap();
+        here.write(&format!(".claude-{name}/.hangar-conta"), "");
     }
+    here.write(".claude-igual/settings.json", json!({"env": {"A": "1", "B": "2"}, "model": "opus"}));
+    here.write(".claude-igual/.claude.json", &claude);
+    let own = (json!({"env": {"A": "outro"}, "model": "sonnet"}), json!({"mcpServers": {"x": {"command": "zsh"}}}));
+    here.write(".claude-propria/settings.json", &own.0);
+    here.write(".claude-propria/.claude.json", &own.1);
+    for entry in ["claude_env/A", "claude_settings/model", "claude_mcp/x"] {
+        assert!(erased(&tap(&here, None, entry, None).await), "{entry}");
+    }
+    let read = |path: &str| read_json(&here.path(path)).unwrap();
+    assert_eq!(read(".claude-igual/settings.json"), json!({"env": {"B": "2"}}));
+    assert_eq!(read(".claude-igual/.claude.json"), json!({"mcpServers": {}}));
+    assert_eq!((read(".claude-propria/settings.json"), read(".claude-propria/.claude.json")), own);
+}
+
+#[test]
+fn what_an_entry_does_is_short_and_without_credentials() {
+    let here = Machine::new();
+    std::fs::create_dir_all(here.path(".claude/skills/x")).unwrap();
+    let long = "Faz uma coisa comprida. ".repeat(20);
+    here.write(".claude/skills/x/SKILL.md", format!("---\ndescription: {long}\n---\ncorpo"));
+    here.write(".claude/rules/a.md", &format!("# Usa a chave {}-fixture-abcdefghijklmnop", "sk"));
+    here.write(".claude/rules/b.md", "");
+    let found = snapshot(&here.ctx, &["claude_skills", "claude_instructions"]).about;
+    let about = &found["claude_skills/skills/x"];
+    assert!(about.starts_with("Faz uma coisa comprida.") && about.chars().count() <= 140, "{about}");
+    assert!(!found[RULE].contains("abcdefghijklmnop"), "{}", found[RULE]);
+    assert!(!found.contains_key("claude_instructions/rules/b.md"), "quem não diz nada fica sem");
 }
 
 #[test]
 fn only_what_every_machine_can_erase_offers_to_delete() {
-    for entry in ["engines/x", RULE, "claude_skills/skills/x", "claude_agents/agents/x.md", "claude_hooks/hooks/x.sh", "claude_plugins/plugin:x@y"] {
+    for entry in ["engines/x", RULE, "claude_skills/skills/x", "claude_agents/agents/x.md", "claude_hooks/hooks/x.sh", "claude_plugins/plugin:x@y", "claude_mcp/x", "claude_settings/model"] {
         assert!(can_delete(entry), "{entry}");
     }
-    for entry in ["codex/AGENTS.md", "claude_hooks/statusLine", "claude_hooks/ref:~/x.sh", "claude_plugins/marketplace:y", "claude_accounts/x", "x"] {
+    for entry in ["codex/AGENTS.md", "claude_hooks/statusLine", "claude_hooks/ref:~/x.sh", "claude_plugins/marketplace:y", "claude_mcp/ref:~/x.sh", "claude_settings/env", "claude_accounts/x", "x"] {
         assert!(!can_delete(entry), "{entry}");
     }
 }
@@ -522,7 +561,7 @@ esac
     let enabled = || read_json(&here.path(".claude/settings.json")).unwrap()["enabledPlugins"].clone();
     assert_eq!(enabled(), json!({"bom@loja": true}));
     assert!(erased(&tap(&here, None, good, Some(&claude)).await));
-    assert_eq!((enabled(), hash_here(&here, good)), (json!({"bom@loja": false}), None));
+    assert_eq!((enabled(), hash_here(&here, good)), (json!({}), None));
     assert_eq!(read_json(&here.path(registry)).unwrap(), project);
 }
 
@@ -670,4 +709,106 @@ async fn a_hook_does_not_replace_a_script_that_differs_or_was_left_as_it_is() {
     let fresh = Machine::new();
     assert!(applied(&tap(&fresh, Some(&main), hook, None).await));
     assert_eq!(fresh.text(script), "da principal");
+}
+
+/// Desfaz o que chegou em `entry`, que antes não existia aqui; `seen` é o que quem pede viu na entrada.
+#[cfg(unix)]
+async fn undo(here: &Machine, entry: &str, seen: Option<String>, claude: &Path, change: impl FnOnce(&mut Bundle)) -> Outcome {
+    let mut bundle = Bundle { restoring: true, ..Bundle::default() };
+    bundle.remove(entry);
+    change(&mut bundle);
+    let programs = [("claude".to_owned(), claude.display().to_string())].into();
+    run_entries(Apply::new(here.ctx.clone(), bundle, "volta", programs), [(entry.to_owned(), seen)].into()).await.unwrap().outcomes[entry].clone()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_changed_while_the_undo_waited_its_turn_stays() {
+    let here = Machine::new();
+    std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
+    let shop = json!({"loja": {"source": {"source": "github", "repo": "dona/loja"}}});
+    here.write(".claude/plugins/known_marketplaces.json", &shop);
+    here.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "echo meu"}]}]});
+    let settings = json!({"env": {"A": "1"}, "model": "opus", "hooks": hooks, "enabledPlugins": {"bom@loja": true}});
+    here.write(".claude/settings.json", &settings);
+    here.write(".claude.json", json!({"mcpServers": {"x": {"command": "sh"}}}));
+    let (claude, ran) = (here.path("claude"), here.path("rodou"));
+    hangar_core::terminal_process::write_test_executable(&claude, format!("#!/bin/sh\n: > '{}'\n", ran.display()));
+    let entries = ["claude_env/A", "claude_settings/model", "claude_mcp/x", "claude_hooks/hooks:Stop", "claude_plugins/plugin:bom@loja", "claude_plugins/marketplace:loja"];
+    for entry in entries {
+        for seen in [Some("outro".to_owned()), None] {
+            assert_eq!(undo(&here, entry, seen, &claude, |_| {}).await, Outcome::Stale, "{entry}");
+        }
+    }
+    assert_eq!(read_json(&here.path(".claude/settings.json")).unwrap(), settings);
+    assert!(hash_here(&here, "claude_mcp/x").is_some() && !ran.exists());
+    for entry in &entries[..4] {
+        assert!(erased(&undo(&here, entry, hash_here(&here, entry), &claude, |_| {}).await), "{entry}");
+    }
+    // A loja que nenhum plugin usa não está no retrato, e ainda assim só sai se for a que o lote deixou.
+    here.write(".claude/settings.json", json!({}));
+    here.write(".claude/plugins/installed_plugins.json", json!({"plugins": {}}));
+    let loja = "claude_plugins/marketplace:loja";
+    assert_eq!(hash_here(&here, loja), None);
+    assert_eq!(undo(&here, loja, Some("outra".to_owned()), &claude, |_| {}).await, Outcome::Stale);
+    assert!(!ran.exists());
+    let seen = super::export::marketplace_hash(&here.ctx.roots, "loja").unwrap();
+    assert!(erased(&undo(&here, loja, seen, &claude, |_| {}).await) && ran.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn undoing_only_switches_off_what_was_already_installed_and_spares_who_had_it() {
+    let here = Machine::new();
+    std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
+    let on = json!({"enabledPlugins": {"bom@loja": true}});
+    here.write(".claude/settings.json", &on);
+    here.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
+    here.write(".claude/plugins/known_marketplaces.json", json!({"loja": {"source": {"source": "github", "repo": "dona/loja"}}}));
+    here.write(".claude.json", json!({"mcpServers": {"x": {"command": "sh"}}}));
+    for name in ["dona", "espelho"] {
+        std::fs::create_dir_all(here.path(&format!(".claude-{name}"))).unwrap();
+        here.write(&format!(".claude-{name}/.hangar-conta"), "");
+        here.write(&format!(".claude-{name}/settings.json"), &on);
+        here.write(&format!(".claude-{name}/.claude.json"), json!({"mcpServers": {"x": {"command": "sh"}}}));
+    }
+    let (claude, ran) = (here.path("claude"), here.path("rodou"));
+    hangar_core::terminal_process::write_test_executable(&claude, format!("#!/bin/sh\n: > '{}'\n", ran.display()));
+    let (plugin, server) = ("claude_plugins/plugin:bom@loja", "claude_mcp/x");
+    for entry in [plugin, server] {
+        let outcome = undo(&here, entry, hash_here(&here, entry), &claude, |bundle| {
+            (bundle.installed, bundle.spared) = (true, ["dona".to_owned()].into());
+        });
+        assert!(erased(&outcome.await), "{entry}");
+    }
+    assert!(!ran.exists(), "o plugin que já estava instalado não sai");
+    let read = |path: &str| read_json(&here.path(path)).unwrap();
+    assert_eq!((read(".claude/settings.json"), read(".claude.json")), (json!({"enabledPlugins": {}}), json!({"mcpServers": {}})));
+    assert_eq!((read(".claude-dona/settings.json"), read(".claude-dona/.claude.json")), (on, json!({"mcpServers": {"x": {"command": "sh"}}})));
+    assert_eq!((read(".claude-espelho/settings.json"), read(".claude-espelho/.claude.json")), (json!({"enabledPlugins": {}}), json!({"mcpServers": {}})));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_given_back_keeps_the_script_that_is_here_and_brings_the_one_that_is_missing() {
+    let here = Machine::new();
+    std::fs::create_dir_all(here.path("bin")).unwrap();
+    let hook = "claude_hooks/hooks:Stop";
+    let group = |name: &str| json!({"hooks": [{"type": "command", "command": here.path(&format!("bin/{name}.sh")).display().to_string()}]});
+    let before = json!({"hooks": {"Stop": [group("fica"), group("falta")]}});
+    here.write(".claude/settings.json", &before);
+    for name in ["fica", "falta"] {
+        here.write(&format!("bin/{name}.sh"), "de antes");
+    }
+    let mut bundle = super::entries::keep(&here.ctx, hook).unwrap();
+    bundle.restoring = true;
+    here.write("bin/fica.sh", "editado depois");
+    std::fs::remove_file(here.path("bin/falta.sh")).unwrap();
+    here.write(".claude/settings.json", json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo do lote"}]}]}}));
+    let expected = [(hook.to_owned(), hash_here(&here, hook))].into();
+    let outcome = run_entries(Apply::new(here.ctx.clone(), bundle, "volta", Default::default()), expected).await.unwrap().outcomes[hook].clone();
+    assert!(applied(&outcome), "{outcome:?}");
+    assert_eq!(read_json(&here.path(".claude/settings.json")).unwrap(), before);
+    assert_eq!((here.text("bin/fica.sh").as_str(), here.text("bin/falta.sh").as_str()), ("editado depois", "de antes"));
 }

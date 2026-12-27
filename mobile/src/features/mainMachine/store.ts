@@ -1,16 +1,17 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import {
-  acknowledgeConflicts, chooseMain, currentMainChoice, leaveDifferences, mainChoiceToRemember, mainMachineDifferences, mainMachineFailures, mainMachineGate, mainMachineSync,
-  MAIN_MACHINE_STEPS, ownUpdatableServers, parseMainChoice, readMainMachine, registrarDiag, settleMainMachine, syncDifferences, type DifferenceOption, type DifferenceSync, type MachineFailure, type MainChoice,
-  type MainMachineConflict, type MainMachineDifference, type MainMachineProgress, type MainMachineRead, type MainMachineReads, type MainMachineStepState,
+  acknowledgeConflicts, chooseMain, currentMainChoice, decisionSummary, decisionTasks, differenceGroup, joinList, mainChoiceToRemember, mainMachineBatch, mainMachineCannotUndo, mainMachineDifferences,
+  mainMachineFailures, mainMachineGate, mainMachineSync, MAIN_MACHINE_STEPS, newDecisionBatch, NO_CHOICES, ownUpdatableServers, parseMainChoice, readMainMachine, registrarDiag, sendDecision, settleMainMachine,
+  undoMainMachine, type DecisionCard, type DecisionChoice, type DecisionChoices, type DecisionKind, type DecisionLine, type DifferenceGroup, type DifferenceSync, type MachineFailure, type MainChoice,
+  type MainMachineBatch, type MainMachineConflict, type MainMachineDifference, type MainMachineProgress, type MainMachineRead, type MainMachineReads, type MainMachineStepState,
   type MainMachineSteps, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { prefs } from '../../stores/prefs';
 import { useServers } from '../../stores/servers';
 
-/** O toque numa diferença: fica aqui para o andamento e o resultado continuarem depois de sair da página. */
+/** O pedido de uma entrada: fica aqui para o andamento e o resultado continuarem depois de sair da tela. */
 export interface DifferenceTap {
   difference: MainMachineDifference;
   at: number;
@@ -18,13 +19,22 @@ export interface DifferenceTap {
   active?: number;
   /** O pedido ainda não voltou. */
   pending: boolean;
-  /** "Deixar como está". */
-  leave: boolean;
-  /** Que opção foi mandada; vazio em "Deixar como está". */
-  option: DifferenceOption | null;
+  /** A quem foi pedido; vazio no que fica como está, que vai a todas as que o veem. */
+  server: string;
   /** Quem recusou o pedido. */
   failed: readonly MachineFailure[];
 }
+
+/** O que está sendo feito, do Confirmar ao Concluir. */
+export interface DecisionRun {
+  at: number;
+  /** Vazio: alguma máquina ligada não sabe desfazer, ou nada muda. */
+  batch: string | null;
+  lines: readonly DecisionLine[];
+  /** O que viaja: o tipo e de onde sai; sem `server`, da principal. */
+  cargo: readonly { group: DifferenceGroup; server: string }[];
+}
+export interface DecisionUndo { batch: string; at: number; pending: boolean; error: string }
 
 interface MainMachineState {
   reads: MainMachineReads;
@@ -42,7 +52,15 @@ interface MainMachineState {
   saving: boolean;
   /** A escolha feita no detalhe de uma máquina (`page`) não gravou. */
   saveFailed: { page: string; list: readonly MachineFailure[] } | null;
+  /** A tela de decidir: logo depois da escolha da principal, por cima dela, ou aberta em Máquinas. */
+  deciding: 'gate' | 'page' | null;
+  /** O que já foi marcado e ainda não confirmado. */
+  choices: DecisionChoices;
+  run: DecisionRun | null;
+  undo: DecisionUndo | null;
   taps: Readonly<Record<string, DifferenceTap>>;
+  /** Quem recusou uma confirmação que só deixava como está: a tela já fechou, e a página Máquinas diz. */
+  stayFailed: readonly MachineFailure[];
   seenFailed: readonly MachineFailure[];
 }
 
@@ -51,7 +69,8 @@ function savedChoice(): MainChoice | null {
   try { return parseMainChoice(JSON.parse(prefs.getString(CHOICE_KEY) ?? 'null')); } catch { return null; }
 }
 
-const EMPTY: Omit<MainMachineState, 'remembered'> = { reads: {}, failed: [], asking: false, checked: false, pending: false, skipped: false, saving: false, saveFailed: null, taps: {}, seenFailed: [] };
+const EMPTY: Omit<MainMachineState, 'remembered'> = { reads: {}, failed: [], asking: false, checked: false, pending: false, skipped: false, saving: false, saveFailed: null,
+  deciding: null, choices: NO_CHOICES, run: null, undo: null, taps: {}, stayFailed: [], seenFailed: [] };
 export const useMainMachine = create<MainMachineState>(() => ({ ...EMPTY, remembered: savedChoice() }));
 const get = useMainMachine.getState;
 const set = useMainMachine.setState;
@@ -62,6 +81,13 @@ const machinesKey = (list: readonly Server[]) => ownUpdatableServers(list).map((
 
 const choiceOf = (read: MainMachineRead | undefined): MainChoice | null => (read?.state === 'ok' ? read.view.choice : null);
 
+/** A que reiniciou ainda não comparou e responde com as listas vazias: valem as que se conhecia, até ela comparar. */
+function carried(next: MainMachineRead, before: MainMachineRead | undefined): MainMachineRead {
+  if (next.state !== 'ok' || next.view.compared || before?.state !== 'ok' || next.view.choice?.main !== before.view.choice?.main) return next;
+  const { differences, syncs } = next.view;
+  return { state: 'ok', view: { ...next.view, differences: differences.length ? differences : before.view.differences, syncs: syncs.length ? syncs : before.view.syncs } };
+}
+
 /** `steady`: uma falta de resposta no meio do envio não vira "desligada". */
 function put(id: string, next: MainMachineRead, steady = false): void {
   const was = get().remembered;
@@ -71,7 +97,7 @@ function put(id: string, next: MainMachineRead, steady = false): void {
     const known = choiceOf(before);
     const stale = next.state === 'ok' && !!known && (next.view.choice?.stamp ?? 0) < known.stamp;
     if (stale || (steady && next.state === 'offline' && before?.state === 'ok')) return state;
-    const reads = { ...state.reads, [id]: next };
+    const reads = { ...state.reads, [id]: carried(next, before) };
     const remembered = mainChoiceToRemember(servers(), reads, state.remembered);
     // Toda leitura traz a escolha num objeto novo: só a que mudou conta, em disco e na tela.
     return { reads, taps: stillMoving(withoutOutdated(state.taps, reads), id, next), remembered: JSON.stringify(remembered) === JSON.stringify(state.remembered) ? state.remembered : remembered };
@@ -183,11 +209,25 @@ async function ask(): Promise<void> {
 /** Seguir sem escolha, depois de falhar ao gravar mais de uma vez. */
 export const skipMainMachine = () => set({ skipped: true });
 
-/** Fecha a pergunta e solta as da abertura que esperavam por ela. */
-export function closeMainMachine(): void {
-  set({ asking: false });
+/** Solta as perguntas da abertura que esperavam por esta. */
+function release(): void {
   answered?.();
   answered = null;
+}
+
+/** Fecha a pergunta. `decide`: a de decidir as diferenças entra no lugar, e as da abertura esperam também por ela. */
+export function closeMainMachine(decide = false): void {
+  set({ asking: false, ...(decide ? { deciding: 'gate' as const } : {}) });
+  if (!decide) release();
+}
+
+/** O que já foi desfeito não volta à tela: ela abre no que falta decidir. */
+export const openDecision = () => set({ deciding: 'page', ...(ended(undoNow().undone) ? cleared() : {}) });
+
+/** O que terminou sai da memória; o que ainda anda continua, e a página Máquinas o mostra. */
+export function closeDecision(): void {
+  set({ deciding: null, ...(decisionMoving() ? {} : cleared()) });
+  release();
 }
 
 /** Entrega a escolha em vigor a quem não a tem. */
@@ -259,36 +299,33 @@ export function nextPace(pace: Pace, progress: Pick<MainMachineProgress, 'machin
 /** Passa da volta de um minuto das máquinas: depois disso a diferença que ainda está na lista volta a pedir o toque. */
 const APPLY_MS = 90_000;
 
-export type CardState = 'idle' | 'leaving' | 'sending' | 'done' | 'failed';
-export interface DifferenceCard { difference: MainMachineDifference; state: CardState; option: DifferenceOption | null; failures: readonly MachineFailure[];
-  /** O que falhou foi "Deixar como está": tentar de novo não pode mandar o item às outras. */
-  leave: boolean;
+export interface TapState {
+  state: 'sending' | 'done' | 'failed';
+  failures: readonly MachineFailure[];
   /** A máquina reiniciou no meio do envio e não sabe dele. */
-  lost: boolean }
+  lost: boolean;
+}
 
-/** As diferenças de agora e as mandadas por aqui que já saíram da lista, com o andamento de cada uma. */
-export function differenceCards(list: readonly Server[], reads: MainMachineReads, taps: Readonly<Record<string, DifferenceTap>>, now = Date.now()): DifferenceCard[] {
-  const current = mainMachineDifferences(list, reads);
-  const card = (difference: MainMachineDifference, listed: boolean): DifferenceCard => {
-    const { entry } = difference;
-    const tap = taps[entry];
-    const base = { difference, option: tap?.option ?? null, leave: !!tap?.leave, lost: false };
-    if (tap?.pending) return { ...base, state: tap.leave ? 'leaving' : 'sending', failures: [] };
-    const sync = listed ? difference.sync : mainMachineSync(list, reads, entry);
+/** Como está cada entrada mandada por aqui. */
+export function tapStates(list: readonly Server[], reads: MainMachineReads, taps: MainMachineState['taps'], now = Date.now()): Record<string, TapState> {
+  const listed = new Map(mainMachineDifferences(list, reads).map((one) => [one.entry, one]));
+  const compared = Object.values(reads).every((read) => read.state !== 'ok' || read.view.compared);
+  const stateOf = (tap: DifferenceTap): TapState => {
+    const { entry } = tap.difference;
+    const at = (state: TapState['state'], failures: readonly MachineFailure[] = [], lost = false): TapState => ({ state, failures, lost });
+    if (tap.pending) return at('sending');
+    if (!tap.server) return tap.failed.length ? at('failed', tap.failed) : at('done');
+    const current = listed.get(entry);
+    const sync = current ? current.sync : mainMachineSync(list, reads, entry);
     const failures = failuresOf(list, reads, entry, sync, tap);
-    if (failures.length) return { ...base, state: 'failed', failures };
-    // Mandada e ainda na lista: outra máquina vai aplicar na volta dela.
-    if (sync?.state === 'sending' || (listed && tap && now - lastActive(tap) < APPLY_MS)) return { ...base, state: 'sending', failures: [] };
-    const server = tap?.option?.server ?? '';
-    // Fora da lista só porque a máquina caiu não é enviado: espera a confirmação dela.
-    if (!listed) return { ...base, state: sync || equalIn(reads, server, entry) ? 'done' : 'sending', failures: [] };
-    // O prazo passou e ela responde sem saber do envio, que o servidor só guarda na memória.
-    if (tap && !sync && reads[server]?.state === 'ok') return { ...base, state: 'failed', failures: [], lost: true };
-    return { ...base, state: 'idle', failures: [] };
+    if (failures.length) return at('failed', failures);
+    // Fora da lista só porque a máquina caiu, ou com alguma que ainda não comparou, não é enviado: espera a confirmação.
+    if (!current) return at(compared && sync?.state !== 'sending' && (sync || equalIn(reads, tap.server, entry)) ? 'done' : 'sending');
+    // Mandada e ainda na lista: outra máquina vai aplicar na volta dela. Passado o prazo, a que responde sem saber do envio o
+    // perdeu, porque o servidor só o guarda na memória.
+    return compared && sync?.state !== 'sending' && now - lastActive(tap) >= APPLY_MS && reads[tap.server]?.state === 'ok' ? at('failed', [], true) : at('sending');
   };
-  const entries = new Set(current.map((one) => one.entry));
-  return [...current.map((one) => card(one, true)), ...Object.values(taps).filter((tap) => !tap.leave && !entries.has(tap.difference.entry)).map((tap) => card(tap.difference, false))]
-    .sort((a, b) => (a.difference.entry < b.difference.entry ? -1 : 1));
+  return Object.fromEntries(Object.entries(taps).map(([entry, tap]) => [entry, stateOf(tap)]));
 }
 
 const lastActive = (tap: DifferenceTap): number => tap.active ?? tap.at;
@@ -296,20 +333,20 @@ const lastActive = (tap: DifferenceTap): number => tap.active ?? tap.at;
 /** Centenas de uma vez passam do prazo: enquanto a máquina ainda envia, as da fila dela não se dão por perdidas. */
 function stillMoving(taps: MainMachineState['taps'], server: string, read: MainMachineRead, now = Date.now()): MainMachineState['taps'] {
   if (read.state !== 'ok' || !read.view.syncs.some((sync) => sync.state === 'sending')) return taps;
-  const waits = (tap: DifferenceTap) => tap.option?.server === server && now - lastActive(tap) < APPLY_MS;
+  const waits = (tap: DifferenceTap) => tap.server === server && now - lastActive(tap) < APPLY_MS;
   return Object.fromEntries(Object.entries(taps).map(([entry, tap]) => [entry, waits(tap) ? { ...tap, active: now } : tap]));
 }
 
 /** A máquina respondeu e já não vê a diferença. */
 const equalIn = (reads: MainMachineReads, server: string, entry: string): boolean => {
   const read = reads[server];
-  return read?.state === 'ok' && !read.view.differences.some((one) => one.entry === entry);
+  return read?.state === 'ok' && read.view.compared && !read.view.differences.some((one) => one.entry === entry);
 };
 
-function failuresOf(list: readonly Server[], reads: MainMachineReads, entry: string, sync: DifferenceSync | null, tap: DifferenceTap | undefined): readonly MachineFailure[] {
-  if (tap?.failed.length) return tap.failed;
+function failuresOf(list: readonly Server[], reads: MainMachineReads, entry: string, sync: DifferenceSync | null, tap: DifferenceTap): readonly MachineFailure[] {
+  if (tap.failed.length) return tap.failed;
   if (sync?.state === 'failed') return sync.failures;
-  return tap ? mainMachineFailures(list, reads).filter((one) => one.entry === entry) : [];
+  return mainMachineFailures(list, reads).filter((one) => one.entry === entry);
 }
 
 /** A falha de um toque sai quando quem falhou responde já sem a diferença: não há mais o que tentar. */
@@ -326,51 +363,141 @@ function withoutOutdated(taps: MainMachineState['taps'], reads: MainMachineReads
 /** Sem notícia do envio depois disso, a página para de perguntar a cada segundo. */
 const SENDING_FOR_MS = 60_000;
 
-/** De quanto em quanto tempo a página Máquinas relê: mais vezes enquanto algo está indo. */
-export function pageReadMs(progress: Pick<MainMachineProgress, 'machines'>, cards: readonly DifferenceCard[], now = Date.now()): number {
-  const { taps } = get();
-  const recent = (card: DifferenceCard) => now - (taps[card.difference.entry]?.at ?? now) < SENDING_FOR_MS;
-  return cards.some((card) => card.state === 'sending' && recent(card)) || progress.machines.some((machine) => machine.state === 'sending') ? 1_000 : 5_000;
+/** De quanto em quanto tempo a página Máquinas relê: mais vezes enquanto algo está indo. `since`: quando começou o que ainda anda aqui. */
+export function pageReadMs(progress: Pick<MainMachineProgress, 'machines'>, since: number | null, now = Date.now()): number {
+  return (since !== null && now - since < SENDING_FOR_MS) || progress.machines.some((machine) => machine.state === 'sending') ? 1_000 : 5_000;
 }
 
-function mark(differences: readonly MainMachineDifference[], tap: (difference: MainMachineDifference) => DifferenceTap | null): void {
-  set((state) => {
-    const taps = { ...state.taps };
-    for (const difference of differences) {
-      const next = tap(difference);
-      if (next) taps[difference.entry] = next; else delete taps[difference.entry];
+// ---- Decidir ----
+
+export const pickCard = (kind: DecisionKind, choice: DecisionChoice) => set(({ choices }) => ({ choices: { ...choices, cards: { ...choices.cards, [kind]: choice } } }));
+export const pickItem = (entry: string, choice: DecisionChoice) => set(({ choices }) => ({ choices: { ...choices, items: { ...choices.items, [entry]: choice } } }));
+
+/** Faz o que foi marcado nos cartões, como a pessoa os viu ao confirmar. */
+export async function runDecision(cards: readonly DecisionCard[], choices: DecisionChoices): Promise<void> {
+  const { reads } = get();
+  const list = servers();
+  const tasks = decisionTasks(cards, choices);
+  const sent = tasks.flatMap((task) => (task.path === 'ignore' ? [] : task.entries.map((one) => ({ ...one, server: task.server }))));
+  // Só deixar como está: não há andamento para mostrar, só a falha.
+  if (!sent.length) {
+    set({ stayFailed: [] });
+    const { reads: fresh, failed } = await sendDecision(list, tasks, null);
+    absorb(fresh, {});
+    set((state) => ({ stayFailed: failed, ...(failed.length || state.choices !== choices ? {} : { choices: NO_CHOICES }) }));
+    return;
+  }
+  const at = Date.now();
+  // Com um Hangar que não sabe desfazer, um lote seria uma promessa que ele não cumpre.
+  const batch = mainMachineCannotUndo(list, reads).length ? null : newDecisionBatch();
+  const cargo = new Map(sent.filter(({ keep }) => keep !== 'delete').map(({ entry, keep, server }) => {
+    const one = { group: differenceGroup(entry.split('/', 1)[0]), server: keep === 'here' ? server : '' };
+    return [`${one.group}:${one.server}`, one];
+  }));
+  const serverOf = new Map(sent.map(({ entry, server }) => [entry, server]));
+  const run: DecisionRun = { at, batch, lines: decisionSummary(cards, choices), cargo: [...cargo.values()] };
+  const taps: Record<string, DifferenceTap> = Object.fromEntries(cards.flatMap(({ items }) => items).map(({ difference }) =>
+    [difference.entry, { difference, at, pending: true, server: serverOf.get(difference.entry) ?? '', failed: [] }]));
+  set({ run, taps, undo: null, stayFailed: [], choices: NO_CHOICES });
+  const reply = await sendDecision(list, tasks, batch);
+  absorb(reply.reads, {});
+  if (get().run !== run) return;
+  set((state) => ({ taps: Object.fromEntries(Object.entries(state.taps).map(([entry, tap]) =>
+    [entry, { ...tap, pending: false, failed: reply.failed.filter((one) => one.entries.includes(entry)) }])) }));
+}
+
+export interface LineProgress { line: DecisionLine; state: TapState['state']; done: number; failures: string[] }
+export interface RunProgress { state: TapState['state']; lines: LineProgress[] }
+
+/** Até quantos a falha chama pelo nome; acima disto, diz quantos foram. */
+const NAMED_FAILURES = 3;
+
+/** O motivo aparece uma vez, com tudo o que falhou por ele. */
+function failureTexts(line: DecisionLine, states: Readonly<Record<string, TapState>>): string[] {
+  const reasons = new Map<string, string[]>();
+  const add = (reason: string, name: string) => reasons.set(reason, [...(reasons.get(reason) ?? []), name]);
+  const lost: string[] = [];
+  for (const { difference: { entry, name } } of line.items) {
+    const now = states[entry];
+    if (now?.lost) lost.push(m.main_machine_send_lost({ name }));
+    for (const { name: machine, reason, detail } of now?.failures ?? []) {
+      add([line.effect === 'enter' ? m.main_machine_not_received({ machine, reason }) : `${machine}: ${reason}`, detail].filter(Boolean).join('\n'), name);
     }
-    return { taps };
+  }
+  return [...lost, ...[...reasons].map(([reason, names]) => (names.length > NAMED_FAILURES ? `${m.main_machine_group_failed_many({ count: names.length })}. ${reason}` : `${joinList(names)}. ${reason}`))];
+}
+
+/** O andamento por linha. A entrada que já saiu da memória terminou. */
+export function runProgress(run: DecisionRun, states: Readonly<Record<string, TapState>>): RunProgress {
+  const joined = (all: readonly TapState['state'][]) => (['sending', 'failed'] as const).find((state) => all.includes(state)) ?? 'done';
+  const lines = run.lines.map((line): LineProgress => {
+    const all = line.items.map(({ difference }) => states[difference.entry]?.state ?? 'done');
+    return { line, state: joined(all), done: all.filter((state) => state === 'done').length, failures: failureTexts(line, states) };
   });
+  return { state: joined(lines.map((line) => line.state)), lines };
 }
 
-/** Uma ou várias, cada uma com a opção escolhida. */
-export async function sendDifferences(picks: readonly { difference: MainMachineDifference; option: DifferenceOption }[]): Promise<void> {
-  const optionOf = new Map(picks.map(({ difference, option }) => [difference.entry, option]));
-  const list = picks.map(({ difference }) => difference);
-  const at = Date.now();
-  const base = (difference: MainMachineDifference) => ({ difference, at, leave: false, option: optionOf.get(difference.entry) ?? null });
-  mark(list, (difference) => ({ ...base(difference), pending: true, failed: [] }));
-  const reply = await syncDifferences(servers(), picks.map(({ difference, option }) => ({ entry: difference.entry, option })));
+export type UndoState = 'undoing' | 'undone' | 'partial' | 'failed';
+/** O lote do que está em curso; sem nada em curso, o último que a principal guarda. */
+export function batchOf(list: readonly Server[], reads: MainMachineReads, run: DecisionRun | null, undo: DecisionUndo | null): MainMachineBatch | null {
+  const id = undo?.batch ?? run?.batch;
+  return run && !id ? null : mainMachineBatch(list, reads, id ?? undefined);
+}
+
+/** Em que pé está o Desfazer pedido aqui, ou o que outro aparelho pediu do que foi confirmado aqui. Passado o prazo, a que não confirmou
+ *  desfaz quando voltar a falar com a principal. */
+export function undoState(run: DecisionRun | null, undo: DecisionUndo | null, seen: MainMachineBatch | null, now = Date.now()): { undone: UndoState | null; batch: MainMachineBatch | null } {
+  if (undo?.pending) return { undone: 'undoing', batch: seen };
+  const late = !!undo && now - undo.at >= APPLY_MS;
+  const batch: MainMachineBatch | null = late && seen?.state === 'undoing'
+    ? { ...seen, state: seen.failures.length ? 'partial' : 'undone', later: [...seen.later, ...seen.waiting], waiting: [] } : seen;
+  if (batch && batch.state !== 'applied' && (undo || run)) return { undone: batch.state, batch };
+  // Sem o lote, ou com ele ainda aplicado, o pedido foi aceito e falta chegar a notícia.
+  return { undone: !undo ? null : undo.error || late ? 'failed' : 'undoing', batch };
+}
+const ended = (undone: UndoState | null): boolean => undone === 'undone' || undone === 'partial';
+
+function undoNow() {
+  const { run, undo, reads } = get();
+  return undoState(run, undo, batchOf(servers(), reads, run, undo));
+}
+
+/** O Desfazer que alguma ainda não confirmou fica: é pelo prazo dele que a página diz quem faltou. */
+function cleared(): Pick<MainMachineState, 'run' | 'taps' | 'undo'> {
+  const { run, undo, reads } = get();
+  return { run: null, taps: {}, undo: batchOf(servers(), reads, run, undo)?.state === 'undoing' ? undo : null };
+}
+
+export async function undoDecision(batch: string): Promise<void> {
+  if (get().undo?.pending) return;
+  const undo: DecisionUndo = { batch, at: Date.now(), pending: true, error: '' };
+  set({ undo });
+  const reply = await undoMainMachine(servers(), get().reads, batch);
   absorb(reply.reads, {});
-  mark(list, (difference) => ({ ...base(difference), pending: false, failed: reply.failed.filter((one) => one.server === optionOf.get(difference.entry)?.server) }));
+  if (get().undo === undo) set({ undo: { ...undo, pending: false, error: reply.error } });
 }
 
-export async function ignoreDifferences(list: readonly MainMachineDifference[]): Promise<void> {
-  const at = Date.now();
-  mark(list, (difference) => ({ difference, at, leave: true, option: null, pending: true, failed: [] }));
-  const reply = await leaveDifferences(servers(), list);
-  absorb(reply.reads, {});
-  mark(list, (difference) => {
-    const failed = reply.failed.filter((one) => difference.machines.some((machine) => machine.server === one.server));
-    return failed.length ? { difference, at, leave: true, option: null, pending: false, failed } : null;
-  });
+/** Desde quando algo ainda anda, para ler mais vezes; `null`: nada. */
+export function movingSince(run: DecisionRun | null, progress: RunProgress | null, undo: DecisionUndo | null, undone: UndoState | null): number | null {
+  if (undo && undone === 'undoing') return undo.at;
+  // Desfeito, o que voltou à lista não é um envio que falta chegar.
+  return run && progress?.state === 'sending' && (!undone || undone === 'failed') ? run.at : null;
 }
 
-/** Ao sair da página, o que terminou não volta: a lista já diz que está igual. */
+function decisionMoving(): boolean {
+  const { run, taps, undo, reads } = get();
+  return movingSince(run, run && runProgress(run, tapStates(servers(), reads, taps)), undo, undoNow().undone) !== null;
+}
+
+/** Ao sair da página, o que terminou bem não volta: a lista já diz como ficou. */
 export function forgetDone(): void {
-  const done = differenceCards(servers(), get().reads, get().taps).filter((card) => card.state === 'done').map((card) => card.difference);
-  if (done.length) mark(done, () => null);
+  const { run, taps, undo, reads, deciding } = get();
+  if (deciding) return;
+  set({ stayFailed: [] });
+  if (decisionMoving()) return;
+  const failed = !!run && !ended(undoNow().undone) && runProgress(run, tapStates(servers(), reads, taps)).state === 'failed';
+  const next = cleared();
+  set({ ...(failed ? {} : { run: next.run, taps: next.taps }), ...(undo?.error ? {} : { undo: next.undo }) });
 }
 
 export async function seenConflicts(conflicts: readonly MainMachineConflict[]): Promise<void> {
@@ -380,7 +507,7 @@ export async function seenConflicts(conflicts: readonly MainMachineConflict[]): 
   set({ seenFailed: reply.failed });
 }
 
-/** Falta igualar alguma: o selo em Configurações e na linha Máquinas. */
+/** Falta decidir alguma: o selo em Configurações e na linha Máquinas. */
 export function useUnequal(): boolean {
   const list = useServers((s) => s.servers);
   // Só o sim ou não: as telas cobertas não se redesenham a cada leitura.

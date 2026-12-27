@@ -33,9 +33,23 @@ export interface MainMachineView {
   failures: (EntryRow & { code: string })[];
   /** `reason`: `both`, `first`, `release` ou `delete`. */
   conflicts: (EntryRow & { at: number; backup: string; reason: string })[];
-  /** `version` igual em duas máquinas: o mesmo conteúdo. `null`: não existe nela, ou o servidor não disse. */
-  differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean; version: string | null })[];
+  /** `about`: o que ela faz, no idioma de quem a escreveu. `version` igual em duas máquinas: o mesmo conteúdo. `null`: não existe nela, ou o servidor não disse. */
+  differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean; version: string | null; about?: string })[];
   syncs: { id: string; entry: string; state: 'sending' | 'done' | 'failed'; code?: string; detail?: string }[];
+  /** Já se comparou com a principal desde que o servidor subiu. Antes disso, lista vazia não quer dizer tudo igual. */
+  compared: boolean;
+  /** O Hangar dela sabe desfazer uma confirmação. */
+  canUndo: boolean;
+  /** Do mais novo ao mais velho. */
+  batches: BatchRow[];
+}
+
+/** O que uma máquina fez, ou desfez, de tudo o que saiu de uma confirmação. */
+export interface BatchRow {
+  id: string;
+  at: number;
+  state: 'applied' | 'undoing' | 'undone' | 'partial';
+  failures: (EntryRow & { code: string; detail?: string })[];
 }
 
 export type MainMachineRead =
@@ -48,6 +62,7 @@ export type MainMachineReads = Readonly<Record<string, MainMachineRead>>;
 type Fields = Record<string, unknown>;
 const object = (value: unknown): value is Fields => !!value && typeof value === 'object' && !Array.isArray(value);
 const KINDS: readonly unknown[] = ['only_here', 'only_main', 'changed', 'gone_here', 'gone_main'];
+const BATCH_STATES: readonly unknown[] = ['applied', 'undoing', 'undone', 'partial'];
 
 /** A escolha como veio da rede ou do disco; `null`: não é uma. */
 export function parseMainChoice(value: unknown): MainChoice | null {
@@ -69,6 +84,12 @@ function rows<T>(value: unknown, parse: (row: Fields) => T | null): T[] {
 }
 const named = (row: Fields): EntryRow => ({ entry: row.entry as string, ...(typeof row.name === 'string' ? { name: row.name } : {}) });
 
+function batchRows(value: unknown): BatchRow[] {
+  return (Array.isArray(value) ? value : []).flatMap((row: unknown) => object(row) && typeof row.id === 'string' && typeof row.at === 'number' && BATCH_STATES.includes(row.state)
+    ? [{ id: row.id, at: row.at, state: row.state as BatchRow['state'], failures: rows(row.failures, (one) => typeof one.code === 'string'
+      ? { ...named(one), code: one.code, ...(typeof one.detail === 'string' ? { detail: one.detail } : {}) } : null) }] : []);
+}
+
 export function parseMainMachine(data: unknown): MainMachineView | null {
   if (!object(data) || typeof data.machine !== 'string') return null;
   const choice = data.choice == null ? null : parseMainChoice(data.choice);
@@ -85,10 +106,14 @@ export function parseMainMachine(data: unknown): MainMachineView | null {
       ? { ...named(row), at: row.at, backup: typeof row.backup === 'string' ? row.backup : '',
         reason: typeof row.reason === 'string' ? row.reason : 'both' } : null),
     differences: rows(data.differences, (row) => KINDS.includes(row.kind)
-      ? { ...named(row), kind: row.kind as DifferenceKind, canDelete: row.can_delete === true, version: typeof row.version === 'string' ? row.version : null } : null),
+      ? { ...named(row), kind: row.kind as DifferenceKind, canDelete: row.can_delete === true, version: typeof row.version === 'string' ? row.version : null,
+        ...(typeof row.about === 'string' && row.about ? { about: row.about } : {}) } : null),
     syncs: rows(data.syncs, (row) => typeof row.id === 'string' && (row.state === 'sending' || row.state === 'done' || row.state === 'failed')
       ? { id: row.id, entry: row.entry as string, state: row.state, ...(typeof row.code === 'string' ? { code: row.code } : {}),
         ...(typeof row.detail === 'string' ? { detail: row.detail } : {}) } : null),
+    compared: data.compared !== false,
+    canUndo: data.can_undo === true,
+    batches: batchRows(data.batches),
   };
 }
 
@@ -110,6 +135,8 @@ const CODES: Record<string, () => string> = {
   main_machine_invalid: m.main_machine_err_invalid,
   main_machine_older_version: m.main_machine_err_older,
   main_machine_no_difference: m.main_machine_err_same,
+  main_machine_batch_undone: m.main_machine_decide_already_undone,
+  main_machine_undo_expired: m.main_machine_decide_undo_expired,
   config_sync_busy: m.main_machine_err_busy,
   config_sync_failed: m.main_machine_err_failed,
   config_sync_item_failed: m.main_machine_err_failed,
@@ -443,7 +470,7 @@ function receiving(view: MainMachineView, choice: MainChoice, failure: MachineFa
   const states = Object.values(view.steps);
   if (states.includes('sending')) return { state: 'sending', reason: '' };
   if (states.includes('failed')) return { state: 'failed', reason: mainMachineCodeText(view.failures[0]?.code ?? '') };
-  return { state: states.includes('waiting') ? 'waiting' : 'done', reason: '' };
+  return { state: states.includes('waiting') || !view.compared ? 'waiting' : 'done', reason: '' };
 }
 
 function machineProgress(machine: Machine, choice: MainChoice, failed: readonly MachineFailure[]): MachineProgress {
@@ -575,45 +602,21 @@ export function mainMachineDoneText(progress: Pick<MainMachineProgress, 'machine
   return later.length === 1 ? m.main_machine_done_later_one({ machine: later[0] }) : m.main_machine_done_later_many({ machines: joinList(later) });
 }
 
-export const mainMachineEqualText = (equal: boolean): string => (equal ? m.main_machine_all_equal() : m.main_machine_unequal());
-
 // ---- Diferenças ----
 
-/** Um botão da diferença: a quem mandar o pedido e o que fica valendo em todas. */
-export interface DifferenceOption { keep: DifferenceKeep; server: string; text: string;
-  /** Só copia para quem não tem: outra versão, mesmo a de uma máquina desligada, fica como está. */
-  missing: boolean }
-export interface MachineDifference { server: string; name: string; kind: DifferenceKind }
+export interface MachineDifference { server: string; name: string; kind: DifferenceKind; canDelete: boolean; version: string | null }
 export interface MainMachineDifference {
   entry: string;
   /** O item da configuração (`claude_skills`, …): agrupa a lista. */
   item: string;
   name: string;
+  /** O que ela faz; vazio quando ninguém disse. */
+  about: string;
   kind: 'new' | 'changed' | 'gone';
-  title: string;
-  detail: string;
   machines: MachineDifference[];
-  /** Mais de uma: a pessoa escolhe. Apagar em todas vem por último, e as telas pedem confirmação. */
-  options: DifferenceOption[];
   sync: DifferenceSync | null;
 }
 export interface DifferenceSync { state: 'sending' | 'done' | 'failed'; failures: MachineFailure[] }
-
-const NEW: Record<string, (p: { machine: string }) => string> = {
-  claude_instructions: m.main_machine_new_claude_instructions,
-  claude_skills: m.main_machine_new_claude_skills,
-  claude_agents: m.main_machine_new_claude_agents,
-  claude_hooks: m.main_machine_new_claude_hooks,
-  claude_plugins: m.main_machine_new_claude_plugins,
-  claude_mcp: m.main_machine_new_claude_mcp,
-  claude_env: m.main_machine_new_claude_env,
-  claude_settings: m.main_machine_new_claude_settings,
-  codex: m.main_machine_new_codex,
-  engines: m.main_machine_new_engines,
-  api_keys: m.main_machine_new_api_keys,
-  hangar_prefs: m.main_machine_new_hangar_prefs,
-  hangar_settings: m.main_machine_new_hangar_settings,
-};
 
 /** No script diferente, o `detail` é o caminho dele, e não a resposta de um programa. */
 const detailText = (code: string | undefined, detail: string): string =>
@@ -639,69 +642,15 @@ function syncIn(machines: readonly Machine[], entry: string): DifferenceSync | n
   return { failures, state: found.some(({ sync }) => sync.state === 'sending') ? 'sending' : failures.length ? 'failed' : 'done' };
 }
 
-/** Só tem um caminho além de apagar, o primeiro da lista. O apagado numa máquina sempre espera a escolha. */
-export function isSimpleDifference({ kind, options }: MainMachineDifference): boolean {
-  return options.filter(({ keep }) => keep !== 'delete').length === 1 && (kind !== 'gone' || options.length === 1);
-}
-
-/** Só falta em alguma: vai em "Deixar todas iguais" pela primeira opção. As outras esperam a pessoa escolher. */
-export const isMissingDifference = ({ options }: MainMachineDifference): boolean => !!options[0]?.missing;
-
-export const DIFFERENCE_GROUPS = ['keys', 'skills', 'plugins', 'agents', 'other'] as const;
+export const DIFFERENCE_GROUPS = ['skills', 'plugins', 'agents', 'keys', 'other'] as const;
 export type DifferenceGroup = (typeof DIFFERENCE_GROUPS)[number];
 const GROUP_OF: Record<string, DifferenceGroup> = { api_keys: 'keys', claude_skills: 'skills', claude_plugins: 'plugins', claude_agents: 'agents' };
-const GROUP_TEXT: Record<DifferenceGroup, () => string> = {
-  keys: m.main_machine_group_keys, skills: m.main_machine_group_skills, plugins: m.main_machine_group_plugins, agents: m.main_machine_group_agents, other: m.main_machine_group_other,
-};
 export const differenceGroup = (item: string): DifferenceGroup => own(GROUP_OF, item) ?? 'other';
-export const differenceGroupText = (group: DifferenceGroup): string => GROUP_TEXT[group]();
 
-/** As máquinas que têm o que falta em outras; `main` é o nome da principal. */
-export function missingSources(differences: readonly MainMachineDifference[], main: string): string {
-  const names = differences.flatMap(({ options: [first], machines }) =>
-    (first?.keep === 'main' ? [main] : machines.filter((one) => one.kind === 'only_here').map((one) => one.name)));
-  return joinList([...new Set(names)].sort());
-}
-
-type Found = MachineDifference & { canDelete: boolean; version: string | null };
-
-/** Quem tem o mesmo conteúdo é uma versão só; sem `version`, cada máquina é a sua. */
-function versionsOf(holders: readonly Found[]): Found[][] {
-  const versions: Found[][] = [];
-  for (const one of holders) {
-    const same = one.version ? versions.find(([first]) => first.version === one.version) : undefined;
-    if (same) same.push(one); else versions.push([one]);
-  }
-  return versions;
-}
-
-function merged(entry: string, name: string | undefined, found: Found[], main: string, sync: DifferenceSync | null): MainMachineDifference {
-  const of = (...kinds: DifferenceKind[]) => found.filter((one) => kinds.includes(one.kind));
-  const gone = of('gone_here', 'gone_main');
-  const kind = gone.length ? 'gone' : of('changed').length || (of('only_here').length && of('only_main').length) ? 'changed' : 'new';
-  const inMain = of('only_main', 'changed', 'gone_here')[0];
-  const holders = of('only_here', 'changed', 'gone_main');
-  // Apagada numa, o que resta para manter é a da principal, se ela ainda a tem.
-  const versions = kind === 'gone' && inMain ? [] : versionsOf(holders);
-  const single = versions.length + (inMain ? 1 : 0) === 1;
-  const missing = kind === 'new' && single;
-  const text = (keep: 'here' | 'main', machine: string) => kind === 'gone' && keep === 'main' ? m.main_machine_bring_back()
-    : !single ? m.main_machine_version_of({ machine }) : kind === 'gone' ? m.main_machine_keep() : m.main_machine_sync();
-  // Existe num lado e falta no outro: a que só mudou não se apaga por aqui.
-  const deletable = found.find((one) => one.canDelete && one.kind !== 'changed');
-  const options: DifferenceOption[] = [
-    ...(inMain ? [{ keep: 'main' as const, server: inMain.server, text: text('main', main), missing }] : []),
-    ...versions.map((same) => ({ keep: 'here' as const, server: same[0].server, text: text('here', joinList(same.map((one) => one.name))), missing })),
-    ...(deletable ? [{ keep: 'delete' as const, server: deletable.server, text: m.main_machine_delete_all(), missing: false }] : []),
-  ];
-  const label = mainMachineEntryName(entry, name);
-  const item = itemOf(entry);
-  const where = joinList(kind === 'gone' ? [...of('gone_here').map((one) => one.name), ...(of('gone_main').length ? [main] : [])]
-    : inMain ? [main] : holders.map((one) => one.name));
-  const [title, detail] = kind === 'gone' ? [m.main_machine_gone_title({ machine: where }), m.main_machine_gone_detail()]
-    : kind === 'changed' ? [m.main_machine_changed_title({ name: label }), m.main_machine_changed_detail()]
-      : [(own(NEW, item) ?? m.main_machine_new_other)({ machine: where }), m.main_machine_only_in({ machine: where })];
-  return { entry, item, name: label, kind, title, detail, options, sync, machines: found.map(({ server, name: machine, kind: how }) => ({ server, name: machine, kind: how })) };
+function merged(entry: string, name: string | undefined, about: string, machines: MachineDifference[], sync: DifferenceSync | null): MainMachineDifference {
+  const has = (...kinds: DifferenceKind[]) => machines.some((one) => kinds.includes(one.kind));
+  const kind = has('gone_here', 'gone_main') ? 'gone' : has('changed') || (has('only_here') && has('only_main')) ? 'changed' : 'new';
+  return { entry, item: itemOf(entry), name: mainMachineEntryName(entry, name), about, kind, machines, sync };
 }
 
 /** O nome da principal no app; fora da lista do app, o identificador dela. */
@@ -711,25 +660,239 @@ function mainName(machines: Machine[], choice: MainChoice): string {
 
 /** Uma linha por entrada, juntando as máquinas que a veem diferente da principal. */
 export function mainMachineDifferences(servers: readonly Server[], reads: MainMachineReads): MainMachineDifference[] {
-  const choice = currentMainChoice(servers, reads, null);
-  if (!choice) return [];
+  if (!currentMainChoice(servers, reads, null)) return [];
   const machines = machinesOf(servers, reads);
-  const entries = new Map<string, { name?: string; found: Found[] }>();
+  const entries = new Map<string, { name?: string; about?: string; found: MachineDifference[] }>();
   for (const { server, view } of machines) {
-    for (const { entry, name, kind, canDelete, version } of view?.differences ?? []) {
-      const row: { name?: string; found: Found[] } = entries.get(entry) ?? { found: [] };
+    for (const { entry, name, about, kind, canDelete, version } of view?.differences ?? []) {
+      const row: { name?: string; about?: string; found: MachineDifference[] } = entries.get(entry) ?? { found: [] };
       row.name ??= name;
+      row.about ??= about;
       row.found.push({ server: server.id, name: server.label, kind, canDelete, version });
       entries.set(entry, row);
     }
   }
   return [...entries].sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([entry, { name, found }]) => merged(entry, name, found, mainName(machines, choice), syncIn(machines, entry)));
+    .map(([entry, { name, about, found }]) => merged(entry, name, about ?? '', found, syncIn(machines, entry)));
 }
 
-/** "Skills só vão para as outras quando você manda." */
-export function mainMachineManualText(item: string): string {
-  return item === 'claude_skills' ? m.main_machine_manual_skills() : m.main_machine_manual_other();
+// ---- Decidir o que fazer com elas ----
+
+/** Os cartões, na ordem da tela: o que falta na principal por tipo, o que só ela tem e o que existe em mais de uma versão. */
+export const DECISION_KINDS = [...DIFFERENCE_GROUPS, 'from_main', 'different'] as const;
+export type DecisionKind = (typeof DECISION_KINDS)[number];
+/** No cartão, `there` é a única outra versão de cada item; no item, ela leva o servidor que a tem. */
+export type DecisionChoice = 'leave' | 'bring' | 'delete' | 'send' | 'main' | 'there' | `there:${string}`;
+export interface DecisionItem {
+  difference: MainMachineDifference;
+  /** As versões fora da principal: a quem pedir cada uma, e os servidores e os nomes de quem a tem. */
+  versions: { server: string; servers: string[]; machines: string[] }[];
+  options: DecisionChoice[];
+  /** O que vem marcado. */
+  initial: DecisionChoice;
+}
+export interface DecisionCard { kind: DecisionKind; items: DecisionItem[]; machines: string[]; options: DecisionChoice[]; initial: DecisionChoice }
+/** O que a pessoa tocou, por cartão e por entrada. */
+export interface DecisionChoices { cards: Readonly<Partial<Record<DecisionKind, DecisionChoice>>>; items: Readonly<Record<string, DecisionChoice>> }
+export const NO_CHOICES: DecisionChoices = { cards: {}, items: {} };
+
+/** Quem tem o mesmo conteúdo é uma versão só; sem `version`, cada máquina é a sua. */
+function versionsOf(holders: readonly MachineDifference[]): MachineDifference[][] {
+  const versions: MachineDifference[][] = [];
+  for (const one of holders) {
+    const same = one.version ? versions.find(([first]) => first.version === one.version) : undefined;
+    if (same) same.push(one); else versions.push([one]);
+  }
+  return versions;
+}
+
+const lacks = ({ kind }: MachineDifference): boolean => kind === 'only_main' || kind === 'gone_here';
+const inMain = ({ machines }: MainMachineDifference): boolean => machines.some((one) => lacks(one) || one.kind === 'changed');
+/** Sem repetir e em ordem de nome, igual nos dois apps. */
+const holdersOf = (items: readonly DecisionItem[]): string[] => [...new Set(items.flatMap(({ versions }) => versions.flatMap(({ machines }) => machines)))].sort();
+
+function decisionItem(difference: MainMachineDifference): { kind: DecisionKind; item: DecisionItem } {
+  const { machines } = difference;
+  const holders = machines.filter((one) => !lacks(one));
+  const versions = versionsOf(holders).map((same) => ({ server: same[0].server, servers: same.map((one) => one.server), machines: same.map((one) => one.name) }));
+  const known = inMain(difference);
+  // Apagado numa e ainda na principal: só volta para lá se a pessoa mandar.
+  if (machines.some(lacks) && (difference.kind === 'gone' || !holders.length)) {
+    return { kind: 'from_main', item: { difference, versions, options: ['send', 'leave'], initial: difference.kind === 'gone' ? 'leave' : 'send' } };
+  }
+  if (known || versions.length > 1) {
+    const there = versions.map(({ server }): DecisionChoice => `there:${server}`);
+    return { kind: 'different', item: { difference, versions, options: [...(known ? ['main' as const] : []), ...there, 'leave'], initial: known ? 'main' : 'leave' } };
+  }
+  const erasable = machines.some((one) => one.canDelete);
+  return { kind: differenceGroup(difference.item), item: { difference, versions, options: ['leave', 'bring', ...(erasable ? ['delete' as const] : [])], initial: 'leave' } };
+}
+
+/** `main`: o nome da principal. */
+export function decisionCards(differences: readonly MainMachineDifference[], main: string): DecisionCard[] {
+  const found = differences.map(decisionItem);
+  return DECISION_KINDS.flatMap((kind): DecisionCard[] => {
+    const items = found.filter((one) => one.kind === kind).map((one) => one.item);
+    if (!items.length) return [];
+    const some = (choice: DecisionChoice): DecisionChoice[] => (items.some(({ options }) => options.includes(choice)) ? [choice] : []);
+    const options: DecisionChoice[] = kind === 'from_main' ? ['send', 'leave']
+      : kind === 'different' ? [...some('main'), ...(items.every(({ versions }) => versions.length === 1) ? ['there' as const] : []), 'leave']
+        : ['leave', 'bring', ...some('delete')];
+    const machines = kind === 'from_main' ? [main]
+      : [...(kind === 'different' && items.some(({ difference }) => inMain(difference)) ? [main] : []), ...holdersOf(items)];
+    return [{ kind, items, machines, options, initial: items.find(({ initial }) => initial !== 'leave')?.initial ?? 'leave' }];
+  });
+}
+
+/** O que está marcado no cartão. A escolha tocada que ele já não oferece deixa como está: a marcada de início pode copiar ou trocar. */
+export function decisionPicked(card: DecisionCard, choices: DecisionChoices): DecisionChoice {
+  const picked = choices.cards[card.kind];
+  return !picked ? card.initial : card.options.includes(picked) ? picked : 'leave';
+}
+
+/** O que vale para o item: a escolha dele vence a do cartão. O que não aceita a do cartão fica como está. */
+export function decisionOf(card: DecisionCard, item: DecisionItem, choices: DecisionChoices): DecisionChoice {
+  const mine = own(choices.items, item.difference.entry);
+  if (mine) {
+    // A versão é a mesma em qualquer das máquinas que a têm, e a primeira da lista pode ter mudado.
+    const version = item.versions.find(({ servers }) => servers.some((server) => mine === `there:${server}`));
+    return item.options.find((option) => option === (version ? `there:${version.server}` : mine)) ?? 'leave';
+  }
+  if (!choices.cards[card.kind]) return item.initial;
+  const all = decisionPicked(card, choices);
+  return item.options.find((option) => option === all || (all === 'there' && option.startsWith('there:'))) ?? 'leave';
+}
+
+export const DECISION_EFFECTS = ['enter', 'remove', 'change', 'stay'] as const;
+export type DecisionEffect = (typeof DECISION_EFFECTS)[number];
+/** `machines`: de onde sai o que é apagado. */
+export interface DecisionLine { effect: DecisionEffect; items: DecisionItem[]; machines: string[] }
+const effectOf = (choice: DecisionChoice): DecisionEffect =>
+  (choice === 'leave' ? 'stay' : choice === 'delete' ? 'remove' : choice === 'bring' || choice === 'send' ? 'enter' : 'change');
+
+/** O que vai acontecer, uma linha por efeito. */
+export function decisionSummary(cards: readonly DecisionCard[], choices: DecisionChoices): DecisionLine[] {
+  return DECISION_EFFECTS.flatMap((effect) => {
+    const items = cards.flatMap((card) => card.items.filter((item) => effectOf(decisionOf(card, item, choices)) === effect));
+    return items.length ? [{ effect, items, machines: effect === 'remove' ? holdersOf(items) : [] }] : [];
+  });
+}
+
+/** Um pedido a uma máquina; `path` é o fim da rota em `/api/main-machine/differences/`. */
+export type DecisionTask = SendTask | LeaveTask;
+interface SendTask { server: string; path: 'copy' | 'sync'; entries: { entry: string; keep: DifferenceKeep }[] }
+interface LeaveTask { server: string; path: 'ignore'; entries: string[] }
+
+export function decisionTasks(cards: readonly DecisionCard[], choices: DecisionChoices): DecisionTask[] {
+  const asked = new Map<string, SendTask>();
+  const ignored = new Map<string, LeaveTask>();
+  for (const card of cards) for (const item of card.items) {
+    const { entry, machines } = item.difference;
+    const choice = decisionOf(card, item, choices);
+    if (choice === 'leave') {
+      for (const { server } of machines) {
+        const task: LeaveTask = ignored.get(server) ?? { server, path: 'ignore', entries: [] };
+        task.entries.push(entry);
+        ignored.set(server, task);
+      }
+      continue;
+    }
+    // A cópia do que falta tem rota própria: ela nunca troca o que já existe.
+    const path = choice === 'bring' || choice === 'send' ? 'copy' : 'sync';
+    const [keep, server]: [DifferenceKeep, string | undefined] = choice === 'bring' ? ['here', item.versions[0]?.server]
+      : choice === 'send' ? ['main', machines.find(lacks)?.server]
+        : choice === 'main' ? ['main', machines.find((one) => lacks(one) || one.kind === 'changed')?.server]
+          : choice === 'delete' ? ['delete', machines.find((one) => one.canDelete)?.server] : ['here', choice.slice('there:'.length)];
+    if (!server) continue;
+    const task: SendTask = asked.get(`${path}:${server}`) ?? { server, path, entries: [] };
+    task.entries.push({ entry, keep });
+    asked.set(`${path}:${server}`, task);
+  }
+  const byServer = (a: DecisionTask, b: DecisionTask) => (a.server < b.server ? -1 : 1);
+  const of = (path: 'copy' | 'sync') => [...asked.values()].filter((task) => task.path === path).sort(byServer);
+  return [...of('copy'), ...of('sync'), ...[...ignored.values()].sort(byServer)];
+}
+
+const COUNT: Record<DifferenceGroup, [() => string, (p: { count: number }) => string]> = {
+  skills: [m.main_machine_decide_skills_one, m.main_machine_decide_skills_many],
+  plugins: [m.main_machine_decide_plugins_one, m.main_machine_decide_plugins_many],
+  agents: [m.main_machine_decide_agents_one, m.main_machine_decide_agents_many],
+  keys: [m.main_machine_decide_keys_one, m.main_machine_decide_keys_many],
+  other: [m.main_machine_decide_other_one, m.main_machine_decide_other_many],
+};
+const counted = ([one, many]: [() => string, (p: { count: number }) => string], count: number): string => (count === 1 ? one() : many({ count }));
+
+/** "37 skills", "3 só em Notebook". */
+export function decisionCardTitle({ kind, items }: DecisionCard, main: string): string {
+  const count = items.length;
+  if (kind === 'from_main') return count === 1 ? m.main_machine_decide_from_main_one({ main }) : m.main_machine_decide_from_main_many({ count, main });
+  return counted(kind === 'different' ? [m.main_machine_decide_different_one, m.main_machine_decide_different_many] : COUNT[kind], count);
+}
+
+/** Onde está; vazio quando o título já diz. */
+export const decisionCardWhere = ({ kind, machines }: DecisionCard): string => (kind === 'from_main' ? '' : m.main_machine_decide_where({ machines: joinList(machines) }));
+
+/** O texto de uma escolha; `item` só para as escolhas dele. */
+export function decisionChoiceText(kind: DecisionKind, choice: DecisionChoice, main: string, item?: DecisionItem): string {
+  switch (choice) {
+    case 'leave': return kind === 'from_main' ? m.main_machine_decide_stay() : kind === 'different' ? m.main_machine_decide_each() : m.main_machine_decide_leave();
+    case 'bring': return m.main_machine_decide_bring();
+    case 'delete': return m.main_machine_decide_delete();
+    case 'send': return m.main_machine_decide_send();
+    case 'main': return m.main_machine_decide_use({ machine: main });
+    case 'there': return m.main_machine_decide_use_there();
+    default: {
+      const version = item?.versions.find(({ server }) => choice === `there:${server}`);
+      return version ? m.main_machine_decide_use({ machine: joinList(version.machines) }) : m.main_machine_decide_use_there();
+    }
+  }
+}
+
+/** A linha embaixo das escolhas: o que a marcada faz, ou a conta quando nem todos os itens vão pelo mesmo caminho. */
+export function decisionHint(card: DecisionCard, choices: DecisionChoices, main: string): string {
+  const picked = decisionPicked(card, choices);
+  const lines = decisionSummary([card], choices);
+  const counts = lines.map((line) => `${decisionLineTitle(line, false)}.`).join(' ');
+  const cardOnly = { ...choices, items: {} };
+  if (card.items.some((item) => decisionOf(card, item, choices) !== decisionOf(card, item, cardOnly))) return `${m.main_machine_decide_mixed()} ${counts}`;
+  const machines = joinList(card.machines);
+  if (picked === 'delete') {
+    const kept = lines.find((line) => line.effect === 'stay')?.items.length ?? 0;
+    return [m.main_machine_decide_delete_hint({ machines }), ...(kept ? [counted([m.main_machine_decide_cannot_delete_one, m.main_machine_decide_cannot_delete_many], kept)] : [])].join(' ');
+  }
+  if (lines.length > 1) return counts;
+  switch (picked) {
+    case 'bring': return m.main_machine_decide_bring_hint({ main });
+    case 'send': return m.main_machine_decide_send_hint();
+    case 'main': return m.main_machine_decide_use_hint({ machine: main });
+    case 'leave': return card.kind === 'from_main' ? m.main_machine_decide_stay_hint({ main })
+      : card.kind === 'different' ? m.main_machine_decide_each_hint() : m.main_machine_decide_leave_hint({ machines });
+    default: return m.main_machine_decide_use_hint({ machine: joinList(holdersOf(card.items)) });
+  }
+}
+
+const LINE: Record<DecisionEffect, { will: [(p: { machines: string }) => string, (p: { count: number; machines: string }) => string]; did: [(p: { machines: string }) => string, (p: { count: number; machines: string }) => string] }> = {
+  enter: { will: [() => m.main_machine_decide_will_enter_one(), m.main_machine_decide_will_enter_many], did: [() => m.main_machine_decide_did_enter_one(), m.main_machine_decide_did_enter_many] },
+  remove: { will: [m.main_machine_decide_will_leave_one, m.main_machine_decide_will_leave_many], did: [m.main_machine_decide_did_leave_one, m.main_machine_decide_did_leave_many] },
+  change: { will: [() => m.main_machine_decide_will_change_one(), m.main_machine_decide_will_change_many], did: [() => m.main_machine_decide_did_change_one(), m.main_machine_decide_did_change_many] },
+  stay: { will: [() => m.main_machine_decide_will_stay_one(), m.main_machine_decide_will_stay_many], did: [() => m.main_machine_decide_did_stay_one(), m.main_machine_decide_did_stay_many] },
+};
+
+export function decisionLineTitle({ effect, items, machines }: DecisionLine, done: boolean): string {
+  const [one, many] = LINE[effect][done ? 'did' : 'will'];
+  const where = { machines: joinList(machines) };
+  return items.length === 1 ? one(where) : many({ count: items.length, ...where });
+}
+
+/** Até quantos a linha chama pelo nome; acima disto, conta por tipo. */
+const NAMED = 3;
+
+export function decisionLineDetail({ effect, items }: DecisionLine): string {
+  const names = joinList(items.length <= NAMED ? items.map(({ difference }) => difference.name) : DIFFERENCE_GROUPS.flatMap((group) => {
+    const count = items.filter(({ difference }) => differenceGroup(difference.item) === group).length;
+    return count ? [counted(COUNT[group], count)] : [];
+  }));
+  return effect === 'enter' ? names : effect === 'stay' ? m.main_machine_decide_nothing_changes({ names }) : m.main_machine_decide_copy_kept({ names });
 }
 
 export interface MainMachineConflict { server: string; entry: string; at: number; text: string; backup: string }
@@ -776,23 +939,93 @@ async function toEach<T>(servers: readonly Server[], picks: readonly (T & { serv
   return { reads, failed };
 }
 
-/** "Sincronizar", "Apagar em todas", "Trazer de volta", "Manter": uma ou várias. O andamento sai em `mainMachineSync`. */
-export async function syncDifferences(servers: readonly Server[], picks: readonly { entry: string; option: DifferenceOption }[]): Promise<MainMachineReply> {
-  // A cópia do que falta tem rota própria: um Hangar anterior a recusa, em vez de trocar o que já existe.
-  const [copied, chosen] = await Promise.all([true, false].map((missing) => toEach(servers,
-    picks.filter(({ option }) => option.missing === missing).map(({ entry, option }) => ({ entry, keep: option.keep, server: option.server })), async (server, mine) => {
-      await request(server, missing ? '/differences/copy' : '/differences/sync', send('POST', { entries: mine.map(({ entry, keep }) => ({ entry, keep })) }));
-      // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
-      const read = await readMainMachine(server);
-      return read.state === 'ok' ? read : null;
-    })));
-  return { reads: { ...copied.reads, ...chosen.reads }, failed: [...copied.failed, ...chosen.failed] };
+/** Só letras e números, até 32: é o nome da pasta que cada máquina guarda. */
+export const newDecisionBatch = (): string => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
+
+export interface DecisionReply { reads: MainMachineReads; failed: (MachineFailure & { entries: string[] })[] }
+
+/** Manda tudo de uma confirmação; o andamento sai em `mainMachineSync`. Sem `batch`, não dá para desfazer. */
+export async function sendDecision(servers: readonly Server[], tasks: readonly DecisionTask[], batch: string | null): Promise<DecisionReply> {
+  const reads: Record<string, MainMachineRead> = {};
+  const failed: DecisionReply['failed'] = [];
+  await Promise.all(servers.map(async (server) => {
+    const mine = tasks.filter((task) => task.server === server.id);
+    if (!mine.length) return;
+    await Promise.all(mine.map(async ({ path, entries }) => {
+      try { await request(server, `/differences/${path}`, send('POST', { entries, ...(batch ? { batch } : {}) })); }
+      catch (error) { failed.push({ ...failureOf(server, reasonOf(error, mainMachineTapText)), entries: entries.map((one) => (typeof one === 'string' ? one : one.entry)) }); }
+    }));
+    // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
+    const read = await readMainMachine(server);
+    if (read.state === 'ok') reads[server.id] = read;
+  }));
+  return { reads, failed };
 }
 
-/** "Deixar como está": vale em cada máquina que vê a diferença, até um dos lados mudar. */
-export function leaveDifferences(servers: readonly Server[], differences: readonly MainMachineDifference[]): Promise<MainMachineReply> {
-  return toEach(servers, differences.flatMap(({ entry, machines }) => machines.map(({ server }) => ({ entry, server }))),
-    async (server, mine) => ({ state: 'ok', view: await call(server, '/differences/ignore', send('POST', { entries: mine.map(({ entry }) => entry) })) }));
+/** A principal e as que recebem dela. */
+function involved(servers: readonly Server[], reads: MainMachineReads): { main: Machine | undefined; name: string; machines: Machine[] } | null {
+  const choice = currentMainChoice(servers, reads, null);
+  if (!choice) return null;
+  const all = machinesOf(servers, reads);
+  return { main: all.find((machine) => machine.id === choice.main), name: mainName(all, choice), machines: all.filter((machine) => !machine.id || !choice.apart.includes(machine.id)) };
+}
+
+/** O nome da principal; vazio enquanto ninguém escolheu. */
+export const mainMachineName = (servers: readonly Server[], reads: MainMachineReads): string => involved(servers, reads)?.name ?? '';
+
+/** As ligadas que não sabem desfazer. Com alguma, a confirmação vai sem lote. A desligada não conta. */
+export function mainMachineCannotUndo(servers: readonly Server[], reads: MainMachineReads): string[] {
+  return (involved(servers, reads)?.machines ?? []).filter(({ view }) => view && !view.canUndo).map(({ server }) => server.label);
+}
+
+export interface MainMachineBatch {
+  id: string;
+  at: number;
+  state: BatchRow['state'];
+  /** Desligadas: desfazem quando ligarem. */
+  later: string[];
+  /** Ligadas que ainda não desfizeram. */
+  waiting: string[];
+  /** Pedir o Desfazer muda alguma coisa: ainda não foi pedido, ou parte falhou por um motivo que passa. */
+  undoable: boolean;
+  failures: (MachineFailure & { entry: string; label: string })[];
+}
+
+/** Falhas do Desfazer que outra tentativa não resolve. */
+const FINAL_UNDO = ['config_sync_item_changed', 'main_machine_undo_expired'];
+
+/** Uma confirmação vista em todas as máquinas; sem `id`, a última. `null`: a principal não a guarda mais, ou não dá para desfazer. */
+export function mainMachineBatch(servers: readonly Server[], reads: MainMachineReads, id?: string): MainMachineBatch | null {
+  const seen = involved(servers, reads);
+  const batch = seen?.main?.view?.batches.find((one) => id === undefined || one.id === id);
+  if (!seen || !batch || mainMachineCannotUndo(servers, reads).length) return null;
+  const { machines } = seen;
+  const { at } = batch;
+  if (batch.state === 'applied') return { id: batch.id, at, state: 'applied', later: [], waiting: [], undoable: true, failures: [] };
+  const found = machines.flatMap(({ server, view }) => (view?.batches ?? []).filter((one) => one.id === batch.id).map((one) => ({ server, one })));
+  const failures = found.flatMap(({ server, one }) => one.failures.map(({ entry, name, code, detail }) => ({
+    ...failureOf(server, code === 'config_sync_item_changed' ? m.main_machine_decide_undo_changed() : mainMachineTapText(code)), ...(detail ? { detail: detailText(code, detail) } : {}), entry, label: mainMachineEntryName(entry, name),
+  })));
+  const waiting = found.filter(({ one }) => one.state === 'applied' || one.state === 'undoing').map(({ server }) => server.label);
+  const state = waiting.length ? 'undoing'
+    : failures.length || found.some(({ one }) => one.state === 'partial') ? 'partial' : 'undone';
+  return {
+    id: batch.id, at, state, failures, waiting, later: machines.filter(({ read }) => read?.state === 'offline').map(({ server }) => server.label),
+    undoable: found.some(({ one }) => one.failures.some(({ code }) => !FINAL_UNDO.includes(code))),
+  };
+}
+
+/** "Desfazer": quem manda é a principal; as outras desfazem na volta seguinte de cada uma. */
+export async function undoMainMachine(servers: readonly Server[], reads: MainMachineReads, batch: string): Promise<{ reads: MainMachineReads; error: string }> {
+  const seen = involved(servers, reads);
+  const main = seen?.main;
+  const failed = m.main_machine_decide_undo_failed({ main: seen?.name ?? '' });
+  if (!main) return { reads: {}, error: failed };
+  try { return { reads: { [main.server.id]: { state: 'ok', view: await call(main.server, '/undo', send('POST', { batch })) } }, error: '' }; }
+  catch (error) {
+    const { code } = errorFields(error);
+    return { reads: {}, error: typeof code === 'string' && own(CODES, code) ? `${failed} ${mainMachineTapText(code)}` : failed };
+  }
 }
 
 /** "Entendi": o conflito novo que chegou depois da leitura continua na tela. */

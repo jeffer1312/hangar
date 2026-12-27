@@ -48,7 +48,10 @@ impl Services for UnusedServices {
     fn fingerprint(_: &Context, _: &str, _: &str) -> Result<Option<Fingerprint>, Error> {
         panic!("impresso inesperado")
     }
-    async fn edit_codex(&self, _: &Context, _: &Path, _: &Value) -> Result<Vec<String>, Error> {
+    fn erase_from_accounts(&self, _: &Context, _: &str, _: &[(Vec<String>, Value)], _: &BTreeSet<String>) -> Vec<String> {
+        panic!("serviço de contas inesperado")
+    }
+    async fn edit_codex(&self, _: &Context, _: &Path, _: &Value, _: bool) -> Result<Vec<String>, Error> {
         panic!("serviço Codex inesperado")
     }
 }
@@ -218,6 +221,31 @@ fn unchanged_bytes_still_tighten_private_permissions() {
     assert!(changed);
     assert_eq!(files::mode(&path).unwrap(), 0o600);
     assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+}
+
+#[test]
+fn a_folder_that_cannot_be_given_back_stays_whole_on_both_sides() {
+    let home = tempfile::tempdir().unwrap();
+    let (at, from) = (home.path().join("skill"), home.path().join("antes"));
+    let backups = home.path().join("backups");
+    for (path, text) in [(at.join("SKILL.md"), "do lote"), (at.join(".git/HEAD"), "ref: main"), (from.join("SKILL.md"), "de antes")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    // O lugar no backup já está ocupado: o segundo movimento falha, com o repositório já fora da pasta.
+    let taken = files::backup_path(&at, &roots(home.path()), &backups).unwrap();
+    std::fs::create_dir_all(taken.join("ocupado")).unwrap();
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    assert!(files::put_back(&at, &from, &roots(home.path()), &backups).is_err());
+    assert_eq!((read(at.join("SKILL.md")), read(at.join(".git/HEAD"))), ("do lote".to_owned(), "ref: main".to_owned()));
+    assert_eq!((read(from.join("SKILL.md")), from.join(".git").exists()), ("de antes".to_owned(), false));
+    std::fs::remove_dir_all(&taken).unwrap();
+    // O que ia voltar some depois de o do lote sair: o do lote volta para o lugar.
+    let gone = from.clone();
+    let vanish = move || std::fs::remove_file(gone.join("SKILL.md")).and_then(|()| std::fs::remove_dir(gone)).unwrap();
+    std::fs::remove_dir_all(at.join(".git")).unwrap();
+    assert!(files::with_publication_race(&at, vanish, || files::put_back(&at, &from, &roots(home.path()), &backups)).is_err());
+    assert_eq!(read(at.join("SKILL.md")), "do lote");
 }
 
 #[test]

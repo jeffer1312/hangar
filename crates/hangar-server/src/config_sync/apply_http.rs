@@ -15,9 +15,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet}, convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
-static APPLYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static APPLYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Menos que o prazo de quem espera a resposta em outra máquina.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) const BUSY: &str = "config_sync_busy";
@@ -25,6 +25,8 @@ pub(crate) const BUSY: &str = "config_sync_busy";
 #[cfg(test)]
 #[path = "apply_http_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::TESTS;
 
 fn busy() -> Error {
     Error::new(
@@ -183,12 +185,24 @@ pub(crate) async fn apply_entries(
     expected: Expected,
     patience: Duration,
 ) -> Result<(BTreeMap<String, Outcome>, String), Error> {
+    apply_entries_at(state, bundle, expected, patience, &stamp()).await
+}
+
+/// `stamp`: o nome da pasta do backup, para quem precisa sabê-lo antes da gravação.
+pub(crate) async fn apply_entries_at(
+    state: Arc<AppState>,
+    bundle: Bundle,
+    expected: Expected,
+    patience: Duration,
+    stamp: &str,
+) -> Result<(BTreeMap<String, Outcome>, String), Error> {
+    let stamp = stamp.to_owned();
     let Ok(guard) = tokio::time::timeout(patience, APPLYING.lock()).await else { return Err(busy()) };
     // Numa tarefa do servidor: quem pediu pode cair no meio da gravação.
     let task = tokio::spawn(async move {
         let _guard = guard;
         let owner = state.clone();
-        let apply = tokio::task::spawn_blocking(move || prepare(&owner, bundle, None)).await.map_err(|_| interrupted())?;
+        let apply = tokio::task::spawn_blocking(move || prepare(&owner, bundle, None, &stamp)).await.map_err(|_| interrupted())?;
         let backups = apply.backups.to_string_lossy().into_owned();
         let items: BTreeSet<String> = expected.keys().filter_map(|entry| Some(entry.split_once('/')?.0.to_owned())).collect();
         let mut apply = super::apply_run::run_entries(apply, expected).await?;
@@ -208,23 +222,50 @@ pub(crate) async fn apply_entries(
     task.await.unwrap_or_else(|_| Err(interrupted()))
 }
 
+/// Devolve ao lugar uma entrada que é arquivo ou pasta, na mesma vez das aplicações. `from`: o que a gravação tinha posto no
+/// backup; sem ele, a entrada sai. `still` confere, já na vez desta gravação, se o que está aqui é o que quem chama viu.
+pub(crate) async fn put_back(
+    state: Arc<AppState>,
+    entry: String,
+    at: PathBuf,
+    from: Option<PathBuf>,
+    patience: Duration,
+    still: impl FnOnce(&Arc<AppState>) -> Result<(), Error> + Send + 'static,
+) -> Result<(), Error> {
+    let Ok(guard) = tokio::time::timeout(patience, APPLYING.lock()).await else { return Err(busy()) };
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        let (owner, stamp) = (state.clone(), stamp());
+        let item = entry.split('/').next().unwrap_or_default().to_owned();
+        let moved = tokio::task::spawn_blocking(move || {
+            still(&owner)?;
+            let apply = prepare(&owner, Bundle::default(), None, &stamp);
+            super::entries::put_back(&apply.context, &apply.backups, &entry, &at, from.as_deref()).map(|()| apply)
+        });
+        let mut apply = moved.await.map_err(|_| interrupted())??;
+        after(&state, &mut apply, &[item]).await;
+        Ok::<_, Error>(())
+    });
+    task.await.unwrap_or_else(|_| Err(interrupted()))
+}
+
+pub(crate) fn stamp() -> String {
+    format!("{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), crate::mods::state::random_hex(3))
+}
+
 fn prepare(
     state: &Arc<AppState>,
     bundle: Bundle,
     progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    stamp: &str,
 ) -> Apply {
     let mut context = http::full_context(state);
     context.progress = progress;
-    let stamp = format!(
-        "{}-{}",
-        chrono::Local::now().format("%Y%m%d-%H%M%S"),
-        crate::mods::state::random_hex(3)
-    );
     let services = super::apply::Services {
         accounts: state.accounts.clone(),
         runtime_config: super::runtime::RuntimeConfig::from_state(state),
     };
-    Apply::with_services(context, bundle, &stamp, programs(&state.accounts.env), services)
+    Apply::with_services(context, bundle, stamp, programs(&state.accounts.env), services)
 }
 
 async fn work(
@@ -234,7 +275,7 @@ async fn work(
     progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     _guard: tokio::sync::MutexGuard<'static, ()>,
 ) -> Result<Value, (StatusCode, Error)> {
-    let result = super::apply_run::run_items(prepare(&state, bundle, progress), &chosen).await;
+    let result = super::apply_run::run_items(prepare(&state, bundle, progress, &stamp()), &chosen).await;
     // A cópia manual muda o que se compara; na falha, parte pode ter sido gravada.
     state.main_machine.remeasure();
     state.main_machine.wake();

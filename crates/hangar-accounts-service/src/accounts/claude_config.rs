@@ -9,6 +9,7 @@ use super::storage::{self, CLAUDE_MARKER, PENDING};
 use super::{AccountKey, AccountLocks, AccountService, GuardMode, LockError, Provider};
 use hangar_transcript::{py, pyjson};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -418,11 +419,27 @@ fn py_eq_map(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
     a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| py_eq(v, w)))
 }
 
-/// Grava por temporário e troca: um CLI vivo lendo o arquivo no meio receberia JSON truncado.
+/// Grava por temporário e troca: um CLI vivo lendo o arquivo no meio receberia JSON truncado. O temporário nasce só do
+/// dono, porque o texto pode ter credencial, e sai com a permissão que o arquivo já tinha.
 fn write_replacing(path: &Path, text: &str) -> Result<()> {
     let temp = sibling(path);
-    fs::write(&temp, text).at(&temp)?;
-    hangar_core::fs::replace(&temp, path).between(&temp, path)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        #[cfg(unix)]
+        match fs::metadata(path) {
+            Ok(before) => file.set_permissions(before.permissions())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    });
+    let replaced = written.at(&temp).and_then(|()| hangar_core::fs::replace(&temp, path).between(&temp, path));
+    if replaced.is_err() { let _ = fs::remove_file(&temp); }
+    replaced
 }
 
 // ── travas ────────────────────────────────────────────────────────────────────────────────────
@@ -957,6 +974,69 @@ pub fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
             Err(error) => Some(format!("{name}: {}", error.cause())),
         }
     }).collect()
+}
+
+/// Tira das contas da home o que está saindo do principal, só onde o valor é o mesmo: o espelho nunca apaga. `principal` é o
+/// arquivo de onde saiu, `file` o nome da cópia na pasta da conta, e cada item, o caminho dentro dela e o valor. As contas de
+/// `spared` não são tocadas. Devolve as que ficaram com ele sem ser por isso, com o motivo.
+pub fn erase_from_accounts(home: &Path, principal: &Path, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>, wait: Wait) -> Vec<String> {
+    let held = |path: &Path, create: bool| lock(path, create, wait.deadline())?.ok_or_else(|| refused(format!("a trava {} está ocupada", path.display())));
+    list(home).into_iter().filter(|name| !spared.contains(name)).filter_map(|name| {
+        let erase = || -> Result<()> {
+            let dir = account_dir(home, &name)?;
+            let guarded = guard(home, &dir, wait);
+            if !is_account(&dir) { return Ok(()); }
+            let _guarded = guarded?;
+            let _shared = held(&home.join(".hangar-contas.lock"), true)?;
+            let _own = held(&dir.join(CLAUDE_MARKER), false)?;
+            erase_values(principal, &dir.join(file), gone)
+        };
+        erase().err().map(|error| format!("{name}: {}", error.cause()))
+    }).collect()
+}
+
+/// As contas da home cuja cópia de `file` já tem algo em `path`, com qualquer valor. A que não se lê conta como tendo.
+pub fn accounts_with(home: &Path, principal: &Path, file: &str, path: &[String]) -> BTreeSet<String> {
+    list(home).into_iter().filter(|name| {
+        let Ok(dir) = account_dir(home, name) else { return true };
+        let copy = dir.join(file);
+        if is_principal(principal, &copy) { return false; }
+        read_copy(&copy).map_or(true, |found| {
+            found.is_some_and(|found| path.iter().try_fold(&found, |at, key| at.get(key)).is_some())
+        })
+    }).collect()
+}
+
+/// O atalho de versão antiga, ou a pasta desta conta como padrão: o arquivo é o próprio principal. O que não existe também não
+/// guarda nada da conta.
+fn is_principal(principal: &Path, copy: &Path) -> bool {
+    is_symlink(copy) || !exists(copy) || hangar_core::fs::same_file(principal, copy)
+}
+
+fn read_copy(copy: &Path) -> std::result::Result<Option<Value>, String> {
+    if copy.file_name().is_some_and(|name| name == ".claude.json") { read_claude_json(copy) } else { read_json(copy) }
+}
+
+fn erase_values(principal: &Path, copy: &Path, gone: &[(Vec<String>, Value)]) -> Result<()> {
+    if is_principal(principal, copy) { return Ok(()); }
+    let failed = |e: String| refused(format!("não consegui tirar da conta o que saiu do principal: {e}"));
+    let claude_json = copy.file_name().is_some_and(|name| name == ".claude.json");
+    let read = || read_copy(copy);
+    let holds = |found: &Value| gone.iter().any(|(path, value)| path.iter().try_fold(found, |at, key| at.get(key)).is_some_and(|now| py_eq(now, value)));
+    if !read().map_err(failed)?.is_some_and(|found| holds(&found)) { return Ok(()); }
+    // Uma sessão viva da conta grava o mesmo arquivo: relê dentro da trava dela.
+    let _lock = hangar_core::config_lock::lock_config(copy).map_err(|error| failed(error.to_string()))?;
+    let Some(mut found) = read().map_err(failed)? else { return Ok(()) };
+    for (path, value) in gone {
+        let Some((key, parents)) = path.split_last() else { continue };
+        let parent = parents.iter().try_fold(&mut found, |at, key| at.get_mut(key)).and_then(Value::as_object_mut);
+        if let Some(parent) = parent && parent.get(key).is_some_and(|now| py_eq(now, value)) {
+            parent.shift_remove(key);
+        }
+    }
+    let text = pyjson::dumps_indent(&found, 2, claude_json) + if claude_json { "" } else { "\n" };
+    if text.chars().any(py::is_marker) { return Err(failed("o arquivo tem texto com surrogate solto".to_owned())); }
+    write_replacing(copy, &text)
 }
 
 /// `ours` com as chaves de `theirs` por cima (a chave que já existia fica no lugar dela) e as que
@@ -1541,6 +1621,57 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert!(failed[0].starts_with("b: "));
         assert_eq!(fs::read_to_string(home.join(".claude-b/settings.json")).unwrap(), "quebrado");
+    }
+
+    #[test]
+    fn erasing_reaches_only_the_accounts_with_the_same_value_and_names_the_one_that_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for (path, text) in [(".claude/settings.json", r#"{"env": {"COR": "azul"}}"#),
+            (".claude-a/.hangar-conta", ""), (".claude-a/settings.json", r#"{"env": {"COR": "azul", "B": "1"}, "so_da_conta": 1}"#),
+            (".claude-b/.hangar-conta", ""), (".claude-b/settings.json", r#"{"env": {"COR": "verde"}}"#),
+            (".claude-c/.hangar-conta", ""), (".claude-c/settings.json", "quebrado"),
+            (".claude-alheia/settings.json", r#"{"env": {"COR": "azul"}}"#)] {
+            fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            fs::write(home.join(path), text).unwrap();
+        }
+        let gone = [(vec!["env".to_owned(), "COR".to_owned()], json!("azul"))];
+        let principal = home.join(".claude/settings.json");
+        let holders = accounts_with(home, &principal, "settings.json", &gone[0].0);
+        assert_eq!(holders, BTreeSet::from(["a", "b", "c"].map(str::to_owned)), "a ilegível pode ter o valor");
+        assert!(erase_from_accounts(home, &principal, "settings.json", &gone, &holders, Wait::Each(LOCK_WAIT)).is_empty());
+        assert_eq!(fs::read_to_string(home.join(".claude-a/settings.json")).unwrap(), r#"{"env": {"COR": "azul", "B": "1"}, "so_da_conta": 1}"#);
+        let others = accounts_with(home, &principal, "settings.json", &["env".to_owned(), "OUTRA".to_owned()]);
+        assert_eq!(others, BTreeSet::from(["c".to_owned()]));
+        let text = |path: &str| fs::read_to_string(home.join(path)).unwrap();
+        let read = |path: &str| -> Value { serde_json::from_str(&text(path)).unwrap() };
+        for _ in 0..2 {
+            let failed = erase_from_accounts(home, &principal, "settings.json", &gone, &BTreeSet::new(), Wait::Each(LOCK_WAIT));
+            assert_eq!(read(".claude-a/settings.json"), json!({"env": {"B": "1"}, "so_da_conta": 1}));
+            assert_eq!(read(".claude-b/settings.json"), json!({"env": {"COR": "verde"}}));
+            assert_eq!(read(".claude-alheia/settings.json"), json!({"env": {"COR": "azul"}}), "a pasta que não é conta do Hangar fica como está");
+            assert!(failed.len() == 1 && failed[0].starts_with("c: "), "{failed:?}");
+            assert_eq!(text(".claude-c/settings.json"), "quebrado");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_a_file_of_the_account_keeps_who_can_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for before in [0o600, 0o640] {
+            let path = tmp.path().join(format!("{before:o}.json"));
+            fs::write(&path, "{}").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(before)).unwrap();
+            write_replacing(&path, r#"{"a": 1}"#).unwrap();
+            assert_eq!((fs::read_to_string(&path).unwrap().as_str(), mode(&path)), (r#"{"a": 1}"#, before));
+        }
+        let new = tmp.path().join("novo.json");
+        write_replacing(&new, "{}").unwrap();
+        assert_eq!(mode(&new), 0o600);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3, "nenhum temporário fica para trás");
     }
 
     /// O `--prep` de terminal não espelha: o ambiente do shell pode não ser o do servidor, e as duas

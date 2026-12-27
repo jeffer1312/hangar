@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import {
-  acknowledgeConflicts, chooseMain, currentMainChoice, isMissingDifference, isSimpleDifference, leaveDifferences, mainMachineCodeText, mainMachineConflicts, mainMachineDifferences,
-  mainChoiceToRemember, mainMachineDoneText, mainMachineEntryName, mainMachineGate, mainMachineProgress, mainMachineTapText, parseMainChoice, parseMainMachine, readMainMachine, settleMainMachine, syncDifferences,
-  type MainMachineRead, type MainMachineReads,
+  acknowledgeConflicts, chooseMain, currentMainChoice, decisionCards, decisionCardTitle, decisionCardWhere, decisionChoiceText, decisionHint, decisionLineDetail, decisionLineTitle, decisionPicked, decisionSummary,
+  decisionTasks, mainMachineBatch, mainMachineCannotUndo, mainMachineCodeText, mainMachineConflicts, mainMachineDifferences, mainMachineName,
+  mainChoiceToRemember, mainMachineDoneText, mainMachineEntryName, mainMachineGate, mainMachineProgress, mainMachineTapText, newDecisionBatch, NO_CHOICES, parseMainChoice, parseMainMachine, readMainMachine,
+  sendDecision, settleMainMachine, undoMainMachine, type DecisionChoices, type MainMachineRead, type MainMachineReads,
 } from './mainMachine';
 import fixtures from './mainMachine.fixtures.json';
 import { peerSecret } from './machinePeers';
@@ -24,9 +25,14 @@ interface Fixtures {
   differences: {
     name: string; machines: FixtureMachine[];
     rows: {
-      entry: string; item: string; label: string; kind: string; simple: boolean; title: Text; detail: Text; options: [string, string, Text][];
+      entry: string; item: string; label: string; kind: string;
       machines: [string, string][]; sync: { state: string; failed: [string, Text, Text][] } | null;
     }[];
+  }[];
+  /** `differences`: a lista como cada máquina a responde; `tasks`: os pedidos, na ordem. */
+  decisions: {
+    name: string; main: string; differences: Record<string, object[]>; choices: DecisionChoices; summary: { effect: string; entries: string[]; machines: string[] }[]; tasks: object[];
+    cards: { kind: string; machines: string[]; options: string[]; initial: string; items: { entry: string; options: string[]; initial: string }[] }[];
   }[];
   labels: { entry: string; name?: string; text: Text }[];
   conflicts: { name: string; machines: FixtureMachine[]; texts: Text[] }[];
@@ -51,6 +57,12 @@ const setup = (machines: readonly FixtureMachine[]): [Server[], MainMachineReads
   machines.map(serverOf),
   Object.fromEntries(machines.filter((machine) => machine.read !== undefined).map((machine) => [machine.server, readOf(machine.read)])),
 ];
+
+/** A principal e, em cada uma das outras, a lista de diferenças dela. */
+const decided = (differences: Record<string, object[]>, main = 'casa', extra: Record<string, object> = {}): [Server[], MainMachineReads] => setup([main, ...Object.keys(differences)].map((machine) => ({
+  server: machine, id: machine,
+  read: { machine, choice: { main, apart: [], stamp: 10, origin: main }, main_known: true, can_undo: true, differences: differences[machine] ?? [], ...extra[machine] },
+})));
 
 beforeEach(() => { overwriteGetLocale(() => 'pt'); });
 
@@ -79,16 +91,22 @@ describe('shared cases', () => {
   it.each(cases.differences)('differences: $name', ({ machines, rows }) => {
     const [servers, reads] = setup(machines);
     const found = mainMachineDifferences(servers, reads).map((one) => ({
-      entry: one.entry, item: one.item, label: one.name, kind: one.kind, simple: isSimpleDifference(one), missing: isMissingDifference(one), title: one.title, detail: one.detail,
-      options: one.options.map(({ keep, server, text }) => [keep, server, text]),
+      entry: one.entry, item: one.item, label: one.name, kind: one.kind,
       machines: one.machines.map(({ server, kind }) => [server, kind]),
       sync: one.sync && { state: one.sync.state, failed: one.sync.failures.map(({ server, reason, detail }) => [server, reason, detail ?? '']) },
     }));
-    expect(found).toEqual(rows.map((row) => ({
-      ...row, title: said(row.title), detail: said(row.detail),
-      options: row.options.map(([keep, server, text]) => [keep, server, said(text)]),
-      sync: row.sync && { state: row.sync.state, failed: row.sync.failed.map(([server, text, detail]) => [server, said(text), said(detail)]) },
+    expect(found).toEqual(rows.map(({ entry, item, label, kind, machines: seen, sync }) => ({
+      entry, item, label, kind, machines: seen,
+      sync: sync && { state: sync.state, failed: sync.failed.map(([server, text, detail]) => [server, said(text), said(detail)]) },
     })));
+  });
+
+  it.each(cases.decisions)('decisions: $name', ({ main, differences, choices, cards, summary, tasks }) => {
+    const [servers, reads] = decided(differences, main);
+    const found = decisionCards(mainMachineDifferences(servers, reads), mainMachineName(servers, reads));
+    expect(found.map(({ items, ...card }) => ({ ...card, items: items.map(({ difference, options, initial }) => ({ entry: difference.entry, options, initial })) }))).toEqual(cards);
+    expect(decisionSummary(found, choices).map(({ effect, items, machines }) => ({ effect, entries: items.map(({ difference }) => difference.entry), machines }))).toEqual(summary);
+    expect(decisionTasks(found, choices)).toEqual(tasks);
   });
 
   it.each(cases.labels)('label: $entry', ({ entry, name, text }) => {
@@ -105,6 +123,94 @@ describe('shared cases', () => {
 
   it.each(cases.conflicts)('conflicts: $name', ({ machines, texts }) => {
     expect(mainMachineConflicts(...setup(machines)).map(({ text }) => text)).toEqual(texts.map(said));
+  });
+});
+
+describe('decision texts', () => {
+  const skill = (name: string, kind = 'only_here', extra: object = {}) => ({ entry: `claude_skills/skills/${name}`, kind, can_delete: true, version: name, ...extra });
+  const cardsOf = (differences: Record<string, object[]>) => decisionCards(mainMachineDifferences(...decided(differences)), 'casa');
+  const m = messages;
+
+  it('names the card, where it is and what the marked choice does', () => {
+    const [card] = cardsOf({ mesa: [skill('a'), skill('b')], sala: [skill('b')] });
+    expect(decisionCardTitle(card, 'casa')).toBe(m.main_machine_decide_skills_many({ count: 2 }));
+    expect(decisionCardWhere(card)).toBe(m.main_machine_decide_where({ machines: 'mesa e sala' }));
+    expect(decisionHint(card, NO_CHOICES, 'casa')).toBe(m.main_machine_decide_leave_hint({ machines: 'mesa e sala' }));
+    expect(decisionHint(card, { cards: { skills: 'bring' }, items: {} }, 'casa')).toBe(m.main_machine_decide_bring_hint({ main: 'casa' }));
+  });
+
+  it('says how many cannot be deleted and counts what was chosen by item', () => {
+    const [card] = cardsOf({ mesa: [skill('a'), skill('b', 'only_here', { can_delete: false }), skill('c')] });
+    expect(decisionHint(card, { cards: { skills: 'delete' }, items: {} }, 'casa'))
+      .toBe(`${m.main_machine_decide_delete_hint({ machines: 'mesa' })} ${m.main_machine_decide_cannot_delete_one()}`);
+    expect(decisionHint(card, { cards: {}, items: { [skill('a').entry]: 'bring' } }, 'casa'))
+      .toBe(`${m.main_machine_decide_mixed()} ${m.main_machine_decide_will_enter_one()}. ${m.main_machine_decide_will_stay_many({ count: 2 })}.`);
+  });
+
+  it('names each version of what is different', () => {
+    const [card] = cardsOf({ mesa: [skill('a', 'changed')], sala: [skill('a', 'changed', { version: 'other' })] });
+    expect(card.items[0].options.map((option) => decisionChoiceText(card.kind, option, 'casa', card.items[0]))).toEqual([
+      m.main_machine_decide_use({ machine: 'casa' }), m.main_machine_decide_use({ machine: 'mesa' }), m.main_machine_decide_use({ machine: 'sala' }), m.main_machine_decide_each(),
+    ]);
+  });
+
+  it('a touched choice that is gone leaves things as they are, also in the marked choice', () => {
+    const [card] = cardsOf({ mesa: [skill('a', 'changed')], sala: [skill('a', 'changed', { version: 'other' })] });
+    const choices: DecisionChoices = { cards: { different: 'there' }, items: {} };
+    expect(decisionPicked(card, choices)).toBe('leave');
+    expect(decisionHint(card, choices, 'casa')).toBe(m.main_machine_decide_each_hint());
+  });
+
+  it('calls a few by name and counts many by kind', () => {
+    const few = cardsOf({ mesa: [skill('a'), skill('b')] });
+    const choices: DecisionChoices = { cards: { skills: 'delete', plugins: 'delete' }, items: {} };
+    const [line] = decisionSummary(few, choices);
+    expect(decisionLineTitle(line, false)).toBe(m.main_machine_decide_will_leave_many({ count: 2, machines: 'mesa' }));
+    expect(decisionLineTitle(line, true)).toBe(m.main_machine_decide_did_leave_many({ count: 2, machines: 'mesa' }));
+    expect(decisionLineDetail(line)).toBe(m.main_machine_decide_copy_kept({ names: 'a e b' }));
+    const many = cardsOf({ mesa: [skill('a'), skill('b'), skill('c'), { entry: 'claude_plugins/plugin:p', kind: 'only_here', can_delete: true, version: 'p' }] });
+    expect(decisionLineDetail(decisionSummary(many, choices)[0]))
+      .toBe(m.main_machine_decide_copy_kept({ names: `${m.main_machine_decide_skills_many({ count: 3 })} e ${m.main_machine_decide_plugins_one()}` }));
+  });
+});
+
+it('a machine that did not compare yet is not up to date', () => {
+  const state = (extra: object) => mainMachineProgress(...decided({ mesa: [] }, 'casa', { mesa: { steps: { settings: 'done', keys: 'done', rules: 'done' }, ...extra } }), null, [])
+    .machines.find((machine) => machine.server === 'mesa')?.state;
+  expect(state({})).toBe('done');
+  expect(state({ compared: false })).toBe('waiting');
+});
+
+describe('undo', () => {
+  const batch = (state: string, extra: object = {}) => ({ batches: [{ id: 'novo', at: 9, state, failures: [], ...extra }, { id: 'velho', at: 3, state: 'applied', failures: [] }] });
+  const seen = (casa: object, mesa: object) => mainMachineBatch(...decided({ mesa: [] }, 'casa', { casa, mesa }));
+
+  it('is the newest the main still keeps', () => {
+    expect(seen(batch('applied'), batch('applied'))).toEqual({ id: 'novo', at: 9, state: 'applied', later: [], waiting: [], undoable: true, failures: [] });
+    expect(seen({ batches: [] }, batch('applied'))).toBeNull();
+    expect(mainMachineBatch(...decided({ mesa: [] }, 'casa', { casa: batch('applied') }), 'velho')?.at).toBe(3);
+  });
+
+  it('says who is on and did not undo, and only offers again what another try can solve', () => {
+    expect(seen(batch('undone'), batch('applied'))?.waiting).toEqual(['mesa']);
+    const failures = ['config_sync_item_changed', 'main_machine_undo_expired'].map((code) => ({ entry: 'claude_skills/skills/foto', code }));
+    expect(seen(batch('undone'), batch('partial', { failures }))).toMatchObject({ state: 'partial', undoable: false });
+  });
+
+  it('is not offered while a machine that is on cannot undo', () => {
+    const [servers, reads] = decided({ mesa: [] }, 'casa', { casa: batch('applied'), mesa: { can_undo: false } });
+    expect(mainMachineCannotUndo(servers, reads)).toEqual(['mesa']);
+    expect(mainMachineBatch(servers, reads)).toBeNull();
+    expect(mainMachineCannotUndo(servers, { ...reads, mesa: { state: 'offline' } })).toEqual([]);
+  });
+
+  it('ends when every machine that is on ended, and says who undoes later', () => {
+    expect(seen(batch('undone'), batch('applied'))?.state).toBe('undoing');
+    expect(seen(batch('undone'), batch('undone'))?.state).toBe('undone');
+    const failed = seen(batch('undone'), batch('partial', { failures: [{ entry: 'claude_skills/skills/foto', code: 'config_sync_io' }] }));
+    expect(failed).toMatchObject({ state: 'partial', undoable: true, failures: [{ server: 'mesa', label: 'foto', reason: messages.main_machine_err_write() }] });
+    const [servers, reads] = decided({ mesa: [] }, 'casa', { casa: batch('undone') });
+    expect(mainMachineBatch(servers, { ...reads, mesa: { state: 'offline' } })).toMatchObject({ state: 'undone', later: ['mesa'] });
   });
 });
 
@@ -266,26 +372,37 @@ describe('network', () => {
       { server: 'torre', read: view('torre', { differences: [skill('b', 'only_main'), skill('c', 'only_here')] }) },
     ]);
     replies['torre POST /api/main-machine/differences/copy'] = [503, { detail: { code: 'config_sync_busy', params: {}, msg: 'x' } }];
-    replies['mesa POST /api/main-machine/differences/copy'] = [200, { id: '1' }];
-    const differences = mainMachineDifferences(servers, reads);
-    const reply = await syncDifferences(servers, differences.map(({ entry, options }) => ({ entry, option: options[0] })));
+    const cards = decisionCards(mainMachineDifferences(servers, reads), 'casa');
+    const tasks = decisionTasks(cards, { cards: {}, items: { [skill('a', '').entry]: 'bring', [skill('c', '').entry]: 'bring' } });
+    const reply = await sendDecision(servers, tasks, 'lote1');
     expect(requests('casa')).toEqual([]);
     expect(requests('mesa')).toEqual(['POST /api/main-machine/differences/copy', 'GET /api/main-machine']);
-    expect(to('mesa')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'main' }] });
-    expect(to('torre')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/c', keep: 'here' }] });
-    expect(Object.keys(reply.reads)).toEqual(['mesa']);
-    expect(reply.failed).toEqual([{ server: 'torre', name: 'torre', reason: messages.main_machine_tap_busy() }]);
+    expect(to('mesa')[0].body).toEqual({ batch: 'lote1', entries: [{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'main' }] });
+    expect(to('torre')[0].body).toEqual({ batch: 'lote1', entries: [{ entry: 'claude_skills/skills/c', keep: 'here' }] });
+    expect(reply.failed).toEqual([{ server: 'torre', name: 'torre', reason: messages.main_machine_tap_busy(), entries: ['claude_skills/skills/c'] }]);
 
     calls = [];
-    const left = await leaveDifferences(servers, differences.filter(({ entry }) => entry.endsWith('/b')));
-    expect(calls.map(({ host, request, body }) => [host, request, body]).sort()).toEqual([
-      ['mesa.test', 'POST /api/main-machine/differences/ignore', { entries: ['claude_skills/skills/b'] }],
-      ['torre.test', 'POST /api/main-machine/differences/ignore', { entries: ['claude_skills/skills/b'] }],
+    const left = await sendDecision(servers, decisionTasks(cards, { cards: { from_main: 'leave' }, items: {} }), null);
+    expect(calls.filter((call) => call.body).map(({ host, request, body }) => [host, request, body]).sort()).toEqual([
+      ['mesa.test', 'POST /api/main-machine/differences/ignore', { entries: ['claude_skills/skills/a', 'claude_skills/skills/b'] }],
+      ['torre.test', 'POST /api/main-machine/differences/ignore', { entries: ['claude_skills/skills/c', 'claude_skills/skills/b'] }],
     ]);
     expect(Object.keys(left.reads).sort()).toEqual(['mesa', 'torre']);
 
     calls = [];
     await acknowledgeConflicts(servers, mainMachineConflicts(servers, reads));
     expect(calls).toEqual([{ host: 'mesa.test', request: 'POST /api/main-machine/conflicts/seen', body: { seen: [{ entry: 'claude_agents/x', at: 5 }] } }]);
+  });
+
+  it('undoes through the main and says why when it cannot', async () => {
+    const [servers, reads] = setup([{ server: 'casa', read: view('casa') }, { server: 'mesa', read: view('mesa') }]);
+    const batch = newDecisionBatch();
+    expect(batch).toMatch(/^[a-z0-9]{1,32}$/);
+    replies['casa POST /api/main-machine/undo'] = [200, view('casa', { batches: [{ id: batch, at: 1, state: 'undoing', failures: [] }] })];
+    const reply = await undoMainMachine(servers, reads, batch);
+    expect(calls).toEqual([{ host: 'casa.test', request: 'POST /api/main-machine/undo', body: { batch } }]);
+    expect(reply).toMatchObject({ error: '', reads: { casa: { state: 'ok', view: { batches: [{ id: batch, state: 'undoing' }] } } } });
+    silent.add('casa');
+    expect((await undoMainMachine(servers, reads, batch)).error).toBe(messages.main_machine_decide_undo_failed({ main: 'casa' }));
   });
 });

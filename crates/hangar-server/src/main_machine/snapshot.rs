@@ -258,6 +258,7 @@ fn absorb(all: &mut Snapshot, part: Snapshot) {
     all.carries.extend(part.carries);
     all.unread.extend(part.unread);
     all.names.extend(part.names);
+    all.about.extend(part.about);
 }
 
 /// O que esta máquina tem agora. Lê disco: fora da thread assíncrona.

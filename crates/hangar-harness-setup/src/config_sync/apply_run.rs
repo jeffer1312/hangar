@@ -87,10 +87,18 @@ fn hashes(context:&export::Context,item:&str)->Result<BTreeMap<String,Fingerprin
 /// O item entra inteiro ou não entra: o motor dele não separa as entradas. A conferência é logo antes da gravação, sem
 /// a trava dos arquivos, porque só chega aqui o que a pessoa mandou com o toque.
 fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap<String,Fingerprint>,Error>) {
+    let restoring=apply.bundle.restoring;
     let refused:Vec<Option<Outcome>>=match &now {
         Err(error)=>vec![Some(Outcome::refused(error.code));entries.len()],
         Ok(now)=>entries.iter().map(|entry| {
-            if !can_delete(entry)&&apply.bundle.removed.get(item).is_some_and(|keys|keys.contains(&entry[item.len()+1..])) {
+            // A loja que nenhum plugin usa não aparece neste retrato.
+            if let Some(name)=entry.strip_prefix("claude_plugins/marketplace:").filter(|_|restoring) {
+                return match export::marketplace_hash(&apply.context.roots,name) {
+                    Ok(hash)=>apply.verdict(entry,&[hash.as_deref()]),
+                    Err(error)=>Some(Outcome::refused(error.code)),
+                };
+            }
+            if !restoring&&!can_delete(entry)&&apply.bundle.removed.get(item).is_some_and(|keys|keys.contains(&entry[item.len()+1..])) {
                 return Some(Outcome::refused("config_sync_entry_unsupported"));
             }
             apply.verdict_of(entry,now.get(*entry))
@@ -98,7 +106,7 @@ fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap
     };
     // O script do hook e a origem do plugin vêm junto com quem os usa, sem serem pedidos.
     let along=|entry:&str|["ref:","marketplace:"].iter().any(|prefix|entry[item.len()+1..].starts_with(prefix));
-    let extra=prints(&apply.bundle,item).keys().any(|entry|!entries.contains(&entry)&&!along(entry));
+    let extra=!restoring&&prints(&apply.bundle,item).keys().any(|entry|!entries.contains(&entry)&&!along(entry));
     if !extra&&refused.iter().all(Option::is_none) {return;}
     for (entry,refused) in entries.iter().zip(refused) {
         apply.settle(entry,refused.unwrap_or(Outcome::refused("config_sync_item_changed")));
