@@ -32,9 +32,15 @@ pub fn watch(every: Duration) -> Arc<Beat> {
     let limit = (every * 2).saturating_sub(MARGIN).max(every + every / 2);
     watch_with(limit, |silence, stall| {
         let frames = stall.threads.first().map(|thread| thread.frames.clone()).unwrap_or_default();
-        // Antes do log: a parada pode ser justamente a escrita dele, e a trava seguraria também esta thread.
-        hangar_telemetry_marks::record_health_now("server_stalled", stall.cause, hangar_usage_diary::Severity::Error,
-            FRAMES.into_iter().zip(frames).collect());
+        let cause = stall.cause;
+        // Numa thread própria: a parada pode ser a trava do log ou o disco do diário, e um não pode segurar o outro.
+        let diary = std::thread::Builder::new().name("stall-diary".into()).spawn(move || {
+            hangar_telemetry_marks::record_health_now("server_stalled", cause, hangar_usage_diary::Severity::Error,
+                FRAMES.into_iter().zip(frames).collect());
+        });
+        if let Err(error) = diary {
+            tracing::warn!(code = "server_stall_watch_failed", kind = ?error.kind(), "sem a thread que grava onde o servidor travou");
+        }
         tracing::error!(code = "server_stalled", cause = stall.cause, silence_s = silence.as_secs(), threads = ?stall.threads.iter().take(3)
             .map(|thread| format!("running={} disk={} {}", thread.running, thread.disk, thread.frames.join(" "))).collect::<Vec<_>>(),
             "o aviso ao systemd parou de sair; endereços de onde o servidor está");
