@@ -1724,14 +1724,14 @@ mod tests {
     fn an_account_that_has_the_value_and_cannot_be_rewritten_blocks() {
         let tmp = tempfile::tempdir().unwrap();
         let (home, dir) = (tmp.path(), tmp.path().join(".claude-a"));
-        let kept = r#"{"mcpServers": {"x": {"command": "y"}}, "outro": "\ud800"}"#;
+        let kept = r#"{"env": {"COR": "azul"}, "outro": "\ud800"}"#;
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(".hangar-conta"), "").unwrap();
-        fs::write(dir.join(".claude.json"), kept).unwrap();
-        let gone = [(vec!["mcpServers".to_owned(), "x".to_owned()], json!({"command": "y"}))];
-        let erased = erase_from_accounts(home, &home.join(".claude.json"), ".claude.json", &gone, &BTreeSet::new(), Wait::Each(LOCK_WAIT));
+        fs::write(dir.join("settings.json"), kept).unwrap();
+        let gone = [(vec!["env".to_owned(), "COR".to_owned()], json!("azul"))];
+        let erased = erase_from_accounts(home, &home.join(".claude/settings.json"), "settings.json", &gone, &BTreeSet::new(), Wait::Each(LOCK_WAIT));
         assert!(erased.taken.is_empty() && erased.unread.is_empty() && erased.blocked.len() == 1, "{erased:?}");
-        assert_eq!(fs::read_to_string(dir.join(".claude.json")).unwrap(), kept);
+        assert_eq!(fs::read_to_string(dir.join("settings.json")).unwrap(), kept);
     }
 
     #[test]
