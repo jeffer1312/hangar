@@ -571,10 +571,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   trilha não tem a última marca vista (backup antigo) não traz nada sozinha: o que difere espera a escolha. Principal
   reinstalada (`store_id` novo) recomeça como primeira vez, sem perder a edição que ainda ia ser mandada.
   [Motivo](#máquina-principal-26122026).
-- **"Deixar todas iguais" só copia para quem não tem.** O pedido leva `missing: true` e a liberação guarda isso: a máquina que tem
-  outra versão, mesmo desligada na hora do toque, fica com a dela, e a diferença vira escolha. O que existe em mais de uma
-  máquina e não é igual nunca entra no botão: fica em "Versões diferentes", e só vai com a versão escolhida pela pessoa.
-  Cliente novo que manda em lote usa `missing`. [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
+- **"Deixar todas iguais" só copia para quem não tem.** O pedido vai por rota própria (`differences/copy`, e
+  `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
+  mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. O que
+  existe em mais de uma máquina e não é igual nunca entra no botão: fica em "Para você escolher". A origem de plugins que vem
+  junto de um plugin também não troca a de mesmo nome. [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
 - **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
   As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
   numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
@@ -1883,18 +1884,28 @@ ver, e a garantia de que nada é sobrescrito.
 
 - **A garantia é da máquina que recebe, não da tela.** A tela só vê as máquinas ligadas. Uma desligada podia ter outra versão da
   mesma skill, e a liberação, que vale para todas, a trocaria ao ligar. Com `missing` na liberação, ela guarda a dela.
-- **O que esperava o toque também.** Ajuste automático retido (`held`) que ganhou outra versão na principal vira escolha, e não
-  conflito resolvido pela principal: a pessoa já tinha sido avisada de que nada mudaria sem ela.
+- **O ajuste automático também.** Regra, chave ou preferência que chegou à principal por essa cópia não vira conflito resolvido por
+  ela em quem já tinha outra: fica retida (`held`, ou `rewound` quando havia acerto) e vira escolha, inclusive na primeira vez.
+- **Rota própria em vez de um campo.** Um campo desconhecido é ignorado: uma principal antiga gravaria a liberação comum, e até a
+  máquina atualizada teria a versão trocada. Sem a rota, a ordem falha com "atualize o Hangar nela" e nada muda.
+- **A mesma versão gravada de outro jeito não é escolha.** A principal troca o caminho de programa de um hook ou MCP, e o hash muda.
+  A liberação guarda também o hash de quem mandou (`from`): quem tem aquele já está igual.
 - **Tudo vem marcado, e a tela guarda o que foi desmarcado.** O caso comum é copiar tudo. Quem manda apagar um item o tira da
   cópia, mesmo que apagar falhe.
 - **O lote não vence enquanto a máquina envia.** Plugins se instalam um a um, e centenas de itens passam dos 90 s que davam o
-  envio por perdido.
+  envio por perdido: o prazo conta da última leitura em que ela ainda enviava. A que desliga no meio não trava o botão das outras.
+- **A página de uma máquina mostra a lista inteira** quando há mais de uma diferença: o botão diz "todas".
 
-Limite conhecido: a máquina com um Hangar anterior a esta versão ignora `missing` e troca a versão dela, com cópia em
-`~/.hangar/config-sync/backups/`.
+Limites conhecidos:
+- Quem recebe com um Hangar anterior a esta versão, e estava desligado no toque, ignora `missing` e troca a versão dele, com
+  cópia em `~/.hangar/config-sync/backups/`.
+- Quem nunca falou com esta principal marca as liberações antigas como vistas: o que só vai com o toque aparece nela como
+  diferença, e pede outro toque.
+- "Falta" é o que o retrato da máquina não mostra. Um script de `~/.claude/hooks/` que é link para dentro do Hangar fica fora do
+  retrato, e a cópia entra no lugar do link, que vai para o backup.
 
-Provas: `copying_what_is_missing_never_replaces_another_version` (`plan.rs`) e
-`copying_what_is_missing_keeps_the_version_of_a_machine_that_was_off` (`tests/it/main_machine.rs`).
+Provas: os testes `copying_*` de `plan.rs`, e `copying_what_is_missing_keeps_the_version_of_a_machine_that_was_off` e
+`a_main_one_that_cannot_copy_only_what_is_missing_refuses` em `tests/it/main_machine.rs`.
 
 ## Organização que falha no ditado em pedaços (26/12/2026)
 

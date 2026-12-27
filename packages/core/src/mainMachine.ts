@@ -777,13 +777,16 @@ async function toEach<T>(servers: readonly Server[], picks: readonly (T & { serv
 }
 
 /** "Sincronizar", "Apagar em todas", "Trazer de volta", "Manter": uma ou várias. O andamento sai em `mainMachineSync`. */
-export function syncDifferences(servers: readonly Server[], picks: readonly { entry: string; option: DifferenceOption }[]): Promise<MainMachineReply> {
-  return toEach(servers, picks.map(({ entry, option: { keep, missing, server } }) => ({ entry, keep, missing, server })), async (server, mine) => {
-    await request(server, '/differences/sync', send('POST', { entries: mine.map(({ entry, keep, missing }) => ({ entry, keep, ...(missing ? { missing } : {}) })) }));
-    // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
-    const read = await readMainMachine(server);
-    return read.state === 'ok' ? read : null;
-  });
+export async function syncDifferences(servers: readonly Server[], picks: readonly { entry: string; option: DifferenceOption }[]): Promise<MainMachineReply> {
+  // A cópia do que falta tem rota própria: um Hangar anterior a recusa, em vez de trocar o que já existe.
+  const [copied, chosen] = await Promise.all([true, false].map((missing) => toEach(servers,
+    picks.filter(({ option }) => option.missing === missing).map(({ entry, option }) => ({ entry, keep: option.keep, server: option.server })), async (server, mine) => {
+      await request(server, missing ? '/differences/copy' : '/differences/sync', send('POST', { entries: mine.map(({ entry, keep }) => ({ entry, keep })) }));
+      // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
+      const read = await readMainMachine(server);
+      return read.state === 'ok' ? read : null;
+    })));
+  return { reads: { ...copied.reads, ...chosen.reads }, failed: [...copied.failed, ...chosen.failed] };
 }
 
 /** "Deixar como está": vale em cada máquina que vê a diferença, até um dos lados mudar. */

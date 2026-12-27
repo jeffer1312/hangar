@@ -85,7 +85,7 @@ export function machinePill(machine: MachineProgress, cards: readonly Difference
 function useShown(state: CardState, lap: number, repeat = false): CardState {
   const still = useReducedMotion();
   const [shown, setShown] = useState(state);
-  const since = useRef(0);
+  const since = useRef(Date.now());
   useEffect(() => {
     if (state === shown) return;
     if (state === 'sending') { since.current = Date.now(); setShown(state); return; }
@@ -130,13 +130,13 @@ function Failures({ card }: { card: DifferenceCard }) {
 const deleting = (card: DifferenceCard): boolean => card.option?.keep === 'delete';
 
 /** O item, com o que está acontecendo com ele. */
-function ItemLine({ card, state }: { card: DifferenceCard; state: CardState }) {
+function ItemLine({ card, state, titled = true }: { card: DifferenceCard; state: CardState; titled?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const { difference } = card;
   const done = state === 'done';
   const text = state === 'sending' ? deleting(card) ? m.main_machine_deleting() : m.main_machine_sending() : done ? deleting(card) ? m.main_machine_deleted_all() : m.main_machine_sent_all()
-    : difference.kind === 'new' ? difference.detail : joinList(difference.machines.map((one) => one.name));
+    : difference.kind === 'new' ? difference.detail : difference.kind === 'gone' && !titled ? difference.title : joinList(difference.machines.map((one) => one.name));
   return <>
     <View style={[styles.itemIcon, { backgroundColor: c.accentDim }]}><Icon name={itemIcon(difference.item)} size={20} color={c.accentText} /></View>
     <View style={styles.texts}>
@@ -241,10 +241,11 @@ function MissingRow({ card, on, onToggle, onDelete }: { card: DifferenceCard; on
   const { status } = useUnistyles().theme.tokens;
   const { state, difference } = card;
   const free = waiting(card);
-  const text = state === 'sending' ? deleting(card) ? m.main_machine_deleting() : m.main_machine_copying() : state === 'done' && deleting(card) ? m.main_machine_deleted_all() : difference.detail;
+  const text = state === 'sending' ? deleting(card) ? m.main_machine_deleting() : m.main_machine_copying() 
+    : state === 'done' ? deleting(card) ? m.main_machine_deleted_all() : m.main_machine_sent_all() : difference.detail;
   return <View>
     <View style={styles.missing}>
-      <Pressable accessibilityRole="checkbox" accessibilityLabel={difference.name} accessibilityState={{ checked: on, disabled: !free }} disabled={!free} onPress={onToggle} style={styles.missingMain}>
+      <Pressable accessibilityRole="checkbox" accessibilityLabel={difference.name} accessibilityValue={{ text }} accessibilityState={{ checked: on, disabled: !free }} disabled={!free} onPress={onToggle} style={styles.missingMain}>
         {state === 'done' ? <Icon name="Check" size={20} color={status.success} /> : <Icon name={on ? 'SquareCheck' : 'Square'} size={20} color={on ? c.accent : c.faint} />}
         <View style={styles.texts}>
           <Text style={[styles.body, { color: c.text }]}>{difference.name}</Text>
@@ -280,7 +281,7 @@ function VersionChoices({ cards, main, explained }: { cards: readonly Difference
         <View style={styles.missing}>
           <Pressable accessibilityRole="button" accessibilityLabel={name} accessibilityState={{ expanded: shown, disabled: !free }} disabled={!free}
             onPress={() => setOpen(shown ? null : entry)} style={styles.itemRow}>
-            <ItemLine card={card} state={card.state} />
+            <ItemLine card={card} state={card.state} titled={false} />
             {free ? <Icon name={shown ? 'ChevronUp' : 'ChevronDown'} size={18} color={c.faint} /> : null}
           </Pressable>
           <MoreButton card={card} state={card.state} />
@@ -302,13 +303,16 @@ function MatchPanel({ cards, progress, icons, clock }: { cards: readonly Differe
   const [width, setWidth] = useState(0);
   const missing = cards.filter((card) => isMissingDifference(card.difference));
   const versions = cards.filter((card) => !isMissingDifference(card.difference));
+  const reads = useMainMachine((s) => s.reads);
   // Quem mandou apagar não quer o item copiado, mesmo que apagar tenha falhado.
   const [skipped, setSkipped] = useState<readonly string[]>(() => missing.filter(deleting).map((card) => card.difference.entry));
   const [open, setOpen] = useState<string | null>(null);
-  const main = progress.machines.find((machine) => machine.role === 'main')?.name ?? '';
+  // Fora da lista do app, o identificador dela.
+  const main = progress.machines.find((machine) => machine.role === 'main')?.name ?? progress.choice?.main ?? '';
   const chosen = missing.filter((card) => waiting(card) && !skipped.includes(card.difference.entry));
-  const flying = missing.filter((card) => card.state === 'sending' && !deleting(card));
-  const real: CardState = flying.length ? 'sending' : missing.some((card) => card.state === 'failed') ? 'failed' : missing.length && missing.every((card) => card.state === 'done') ? 'done' : 'idle';
+  // A máquina que desligou no meio não segura o que ainda dá para copiar das outras.
+  const flying = missing.some((card) => card.state === 'sending' && !deleting(card) && (!chosen.length || reads[card.option?.server ?? '']?.state !== 'offline'));
+  const real: CardState = flying ? 'sending' : missing.some((card) => card.state === 'failed') ? 'failed' : cards.every((card) => card.state === 'done') ? 'done' : 'idle';
   const from = missing.find((card) => optionOf(card)?.keep === 'here') ?? missing[0] ?? versions[0];
   const stops = miniStops(from, progress, icons);
   const back = stops.length > 2 && missing.some((card) => { const option = optionOf(card); return option?.keep === 'main' || option?.server !== stops[0].id; });
@@ -318,19 +322,22 @@ function MatchPanel({ cards, progress, icons, clock }: { cards: readonly Differe
   const moving = groups.filter((one) => one.cards.some((card) => (card.state === 'sending' || card.state === 'done') && !deleting(card)));
   const travel = moving.length ? moving.map((one) => GROUP_ICON[one.group]) : (['Blocks'] as const);
   const busy = state === 'sending';
-  const equal = state === 'done' && versions.every((card) => card.state === 'done');
+  const equal = state === 'done';
+  const undecided = (card: DifferenceCard) => waiting(card) || card.state === 'leaving';
+  const left = missing.filter(undecided).map((card) => card.difference);
+  const sending = cards.filter((card) => card.state === 'sending');
   const [title, body] = busy ? [m.main_machine_copying_title(), m.main_machine_copying_body()]
     : equal ? [mainMachineEqualText(true), m.main_machine_equal_body()]
-    : state === 'done' ? [m.main_machine_copied_title(), m.main_machine_copied_body()]
-    : missing.length ? [m.main_machine_match_title(), m.main_machine_match_body({ machines: missingSources(missing.filter((card) => card.state !== 'done').map((card) => card.difference), main) })]
-    : [m.main_machine_choices_title(), m.main_machine_choices_body()];
+    : left.length ? [m.main_machine_match_title(), m.main_machine_match_body({ machines: missingSources(left, main) })]
+    : versions.some(undecided) ? missing.some((card) => !deleting(card)) ? [m.main_machine_copied_title(), m.main_machine_copied_body()] : [m.main_machine_choices_title(), m.main_machine_choices_body()]
+    : sending.length && sending.every(deleting) ? [m.main_machine_deleting(), m.main_machine_copying_body()]
+    : [m.main_machine_copying_title(), m.main_machine_copying_body()];
   const skip = (entry: string, out: boolean) => setSkipped((list) => (out ? [...new Set([...list, entry])] : list.filter((one) => one !== entry)));
   const toggleOpen = (id: string) => { haptic.selection(); setOpen((now) => (now === id ? null : id)); };
   const failedText = (list: readonly DifferenceCard[]) => {
     const count = list.filter((card) => card.state === 'failed').length;
     return !count ? undefined : count === 1 ? m.main_machine_group_failed_one() : m.main_machine_group_failed_many({ count });
   };
-  const leave = missing.filter(waiting).map((card) => card.difference);
   return <View style={[styles.panel, { backgroundColor: c.inset, borderColor: c.border }]}>
     <View style={styles.mini} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
       {width ? <MiniStage stops={stops} icons={travel} state={busy ? 'sending' : equal ? 'done' : 'idle'} width={width} clock={clock} laps={TRIPS} back={back} /> : null}
@@ -339,11 +346,11 @@ function MatchPanel({ cards, progress, icons, clock }: { cards: readonly Differe
       <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{title}</Text>
       <Text style={[styles.body, { color: c.muted }]}>{body}</Text>
     </View>
-    {missing.length && state !== 'done' ? <>
+    {busy || left.length ? <>
       <View style={styles.actions}>
         <MainButton compact label={busy ? m.main_machine_copying() : m.main_machine_match_go()} look={busy ? 'busy' : chosen.length ? 'accent' : 'off'} onPress={busy || !chosen.length ? undefined
           : () => { haptic.selection(); setOpen(null); void sendDifferences(chosen.map((card) => ({ difference: card.difference, option: card.difference.options[0] }))); }} />
-        {busy ? <View style={styles.space} /> : <GhostButton label={m.main_machine_leave()} disabled={!leave.length} onPress={() => { haptic.selection(); void ignoreDifferences(leave); }} />}
+        {busy ? <View style={styles.space} /> : <GhostButton label={m.main_machine_leave()} disabled={!missing.some(waiting)} onPress={() => { haptic.selection(); void ignoreDifferences(left); }} />}
       </View>
       <Text style={[styles.small, { color: c.muted }]}>{busy || chosen.length ? m.main_machine_match_note() : m.main_machine_match_none()}</Text>
     </> : null}

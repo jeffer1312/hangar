@@ -265,14 +265,14 @@ describe('network', () => {
       { server: 'mesa', read: view('mesa', { differences: [skill('a', 'only_here'), skill('b', 'only_main')], conflicts: [{ entry: 'claude_agents/x', at: 5, backup: '/b' }] }) },
       { server: 'torre', read: view('torre', { differences: [skill('b', 'only_main'), skill('c', 'only_here')] }) },
     ]);
-    replies['torre POST /api/main-machine/differences/sync'] = [503, { detail: { code: 'config_sync_busy', params: {}, msg: 'x' } }];
-    replies['mesa POST /api/main-machine/differences/sync'] = [200, { id: '1' }];
+    replies['torre POST /api/main-machine/differences/copy'] = [503, { detail: { code: 'config_sync_busy', params: {}, msg: 'x' } }];
+    replies['mesa POST /api/main-machine/differences/copy'] = [200, { id: '1' }];
     const differences = mainMachineDifferences(servers, reads);
     const reply = await syncDifferences(servers, differences.map(({ entry, options }) => ({ entry, option: options[0] })));
     expect(requests('casa')).toEqual([]);
-    expect(requests('mesa')).toEqual(['POST /api/main-machine/differences/sync', 'GET /api/main-machine']);
-    expect(to('mesa')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/a', keep: 'here', missing: true }, { entry: 'claude_skills/skills/b', keep: 'main', missing: true }] });
-    expect(to('torre')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/c', keep: 'here', missing: true }] });
+    expect(requests('mesa')).toEqual(['POST /api/main-machine/differences/copy', 'GET /api/main-machine']);
+    expect(to('mesa')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/a', keep: 'here' }, { entry: 'claude_skills/skills/b', keep: 'main' }] });
+    expect(to('torre')[0].body).toEqual({ entries: [{ entry: 'claude_skills/skills/c', keep: 'here' }] });
     expect(Object.keys(reply.reads)).toEqual(['mesa']);
     expect(reply.failed).toEqual([{ server: 'torre', name: 'torre', reason: messages.main_machine_tap_busy() }]);
 

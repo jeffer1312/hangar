@@ -40,7 +40,10 @@ pub(super) const DEPOSIT: &str = "/api/main-machine/deposit";
 pub(super) const WAKE: &str = "/api/main-machine/wake";
 /// A ordem de quem segue sobre uma entrada que só vai com o toque, e a pergunta por ela.
 pub(super) const HEAVY: &str = "/api/main-machine/heavy";
+/// A mesma ordem, só para quem não tem a entrada. Rota própria: um Hangar anterior a recusa, em vez de trocar o que já existe.
+pub(super) const COPY_ORDER: &str = "/api/main-machine/heavy/copy";
 const SYNC: &str = "/api/main-machine/differences/sync";
+const COPY: &str = "/api/main-machine/differences/copy";
 const IGNORE: &str = "/api/main-machine/differences/ignore";
 
 pub(super) const NOT_MAIN: &str = "main_machine_not_main";
@@ -100,8 +103,6 @@ struct Tapped {
 struct TappedEntry {
     entry: Entry,
     keep: Keep,
-    #[serde(default)]
-    missing: bool,
 }
 
 #[derive(Deserialize)]
@@ -149,16 +150,21 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
     match path.as_str() {
         ENTRIES => entries(st, query.as_deref()).await,
         DEPOSIT => deposit(st, request).await,
-        HEAVY if request.method() == Method::POST => heavy(st, request).await,
+        HEAVY if request.method() == Method::POST => heavy(st, request, false).await,
+        COPY_ORDER => heavy(st, request, true).await,
         HEAVY => job(st, query.as_deref()).await,
-        SYNC => {
+        SYNC | COPY => {
+            let missing = path == COPY;
             let tapped: Tapped = body(request).await?;
+            if missing && tapped.entries.iter().any(|tapped| tapped.keep == Keep::Delete) {
+                return Err(invalid());
+            }
             if tapped.entries.is_empty() || !tapped.entries.iter().all(|tapped| snapshot::travels(&tapped.entry)) {
                 return Err(invalid());
             }
             let standing = taking_part(st).await?;
             let wanted: BTreeMap<Entry, Wanted> =
-                tapped.entries.into_iter().map(|TappedEntry { entry, keep, missing }| (entry, Wanted { keep, missing })).collect();
+                tapped.entries.into_iter().map(|TappedEntry { entry, keep }| (entry, Wanted { keep, missing })).collect();
             Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted)})))
         }
         IGNORE => {
@@ -283,7 +289,7 @@ async fn packed(request: Request) -> Result<Bytes, Response> {
 }
 
 /// Uma ordem de quem segue. Responde logo que a aceita: o resultado sai em `GET` pela mesma rota.
-async fn heavy(st: &Arc<AppState>, request: Request) -> Result<Response, Response> {
+async fn heavy(st: &Arc<AppState>, request: Request, missing: bool) -> Result<Response, Response> {
     let raw = packed(request).await?;
     let opened = tokio::task::spawn_blocking(move || {
         let end = raw.iter().position(|byte| *byte == b'\n').ok_or(None::<Error>)?;
@@ -301,11 +307,11 @@ async fn heavy(st: &Arc<AppState>, request: Request) -> Result<Response, Respons
     let only_it = |bundle: &Bundle| bundle.removed.is_empty() && bundle.items.keys().all(|key| key == item);
     let named = (1..=32).contains(&order.id.len()) && order.id.bytes().all(|byte| byte.is_ascii_alphanumeric());
     let whole = bundle.is_some() == (order.keep == Keep::Here) && bundle.as_ref().is_none_or(only_it);
-    if !named || !whole || !snapshot::travels(&order.entry) {
+    if !named || !whole || missing && order.keep == Keep::Delete || !snapshot::travels(&order.entry) {
         return Err(invalid());
     }
     let id = order.id.clone();
-    differences::accept(st, order, bundle);
+    differences::accept(st, order, missing, bundle);
     Ok(json_response(StatusCode::OK, json!({"id": id, "choice": choice})))
 }
 

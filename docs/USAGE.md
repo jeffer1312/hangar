@@ -1690,7 +1690,7 @@ recebe nem manda nada. Ligando de novo, vale o que está na principal.
   falta: nada é apagado nem trocado.
 - Quer ver antes? Toque em um tipo (Skills, Plugins, Chaves de API…) e desmarque o que não deve ir.
 - **Deixar como está** tira o aviso até alguma dessas coisas mudar.
-- **Versões diferentes** junta o que existe em mais de uma máquina e não é igual. Nada muda ali até você escolher qual vale, item por
+- **Para você escolher** junta o que existe em mais de uma máquina e não é igual, ou foi apagado em uma. Nada muda ali até você escolher qual vale, item por
   item ou tudo como está na principal. A versão trocada fica guardada em uma cópia.
 
 O mesmo vale para plugin, agente, hook e servidor MCP. Se não der certo em alguma máquina, o motivo aparece ali e nada é

@@ -27,6 +27,9 @@ pub struct Release {
     /// Só para quem não tem a entrada: a máquina que tem outra versão fica com a dela.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
+    /// Em `missing`, o hash de quem mandou: a principal pode gravar o mesmo conteúdo de outro jeito.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +153,7 @@ impl State {
 
     pub fn release(&mut self, entry: &str, hash: Option<String>, missing: bool) -> u64 {
         self.step();
-        self.released.insert(entry.to_owned(), Release { hash, number: self.counter, missing });
+        self.released.insert(entry.to_owned(), Release { hash, number: self.counter, missing, from: None });
         self.counter
     }
 }

@@ -59,8 +59,11 @@ pub struct Plan {
     pub releases: Vec<(Entry, ReleaseAction, u64)>,
     pub differences: Vec<Difference>,
     settled: Vec<(Entry, String)>,
+    /// A mesma versão nos dois lados, gravada de outro jeito na principal.
+    matched: Vec<(Entry, String, String)>,
     forgotten: Vec<Entry>,
     held: Vec<Entry>,
+    spared: Vec<Entry>,
     seen: Vec<(Entry, u64)>,
     first_done: BTreeSet<String>,
     trusted: Vec<Entry>,
@@ -194,6 +197,25 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
                 continue;
             }
         }
+        let copied = main.released.get(entry).filter(|release| release.missing);
+        if let (Some(release), Some(mine), Some(theirs)) = (copied, here, there)
+            && mine != theirs
+        {
+            let current = release.hash.as_deref() == there;
+            if current && release.from.as_deref() == here {
+                plan.matched.push((entry.to_owned(), mine.to_owned(), theirs.to_owned()));
+                continue;
+            }
+            // O que chegou à principal como cópia do que faltava não troca a versão que já existia aqui, nem na primeira vez.
+            let base = state.base.get(entry);
+            if is_automatic(entry) && base.is_none_or(|agreed| current && agreed.main != theirs) {
+                if base.is_some() { &mut plan.spared } else { &mut plan.held }.push(entry.to_owned());
+                if !state.ignored.get(entry).is_some_and(|(a, b)| a.as_deref() == here && b.as_deref() == there) {
+                    plan.differ(entry, Kind::Changed, here, there);
+                }
+                continue;
+            }
+        }
         plan.compare(entry, here, there, state);
     }
     plan.first_done = AUTOMATIC.into_iter().filter(|item| !incomplete.contains(item)).map(str::to_owned).collect();
@@ -278,9 +300,13 @@ impl Plan {
         for (entry, hash) in &self.settled {
             state.agree(entry, hash.clone(), hash.clone());
         }
+        for (entry, here, main) in &self.matched {
+            state.agree(entry, here.clone(), main.clone());
+        }
         for entry in &self.forgotten {
             state.forget(entry);
         }
+        state.rewound.extend(self.spared.iter().cloned());
         state.held.extend(self.held.iter().cloned());
         state.first.extend(self.first.iter().cloned());
         state.applied.extend(self.seen.iter().cloned());
@@ -674,6 +700,56 @@ mod tests {
             with.round(&mut main);
             assert_eq!(with.get(entry), Some("1"), "a versão escolhida pela pessoa vale para todas");
         }
+    }
+
+    #[test]
+    fn copying_what_is_missing_spares_who_was_away_even_the_first_time() {
+        for known in [false, true] {
+            let mut main = Machine::main("a", &[]);
+            let mut away = Machine::default();
+            if known {
+                away.round(&mut main);
+            }
+            away.set(RULE, "dela");
+            main.set(RULE, "1");
+            main.state.release(RULE, Some("1".into()), true);
+            for value in ["1", "2"] {
+                main.set(RULE, value);
+                let plan = away.round(&mut main);
+                assert!(plan.conflicts.is_empty() && plan.take.is_empty() && plan.send.is_empty(), "já seguia: {known}");
+                assert_eq!((kinds(&plan), away.get(RULE)), (vec![(RULE, Kind::Changed)], Some("dela")), "já seguia: {known}");
+            }
+        }
+    }
+
+    #[test]
+    fn copying_back_what_the_main_one_lost_spares_the_agreed_version() {
+        let mut main = Machine::main("a", &[(RULE, "1")]);
+        let mut away = Machine::default();
+        away.round(&mut main);
+        main.drop(RULE);
+        main.set(RULE, "outra");
+        main.state.release(RULE, Some("outra".into()), true);
+        for _ in 0..2 {
+            assert_eq!(kinds(&away.round(&mut main)), [(RULE, Kind::Changed)]);
+            assert_eq!(away.get(RULE), Some("1"));
+        }
+    }
+
+    #[test]
+    fn who_already_had_the_copied_version_is_equal_even_if_the_main_one_wrote_it_differently() {
+        let mut main = Machine::main("a", &[]);
+        let mut same = Machine::with(&[(SKILL, "mandada")]);
+        same.round(&mut main);
+        main.set(SKILL, "gravada");
+        main.state.release(SKILL, Some("gravada".into()), true);
+        main.state.released.get_mut(SKILL).unwrap().from = Some("mandada".into());
+        for _ in 0..2 {
+            let plan = same.round(&mut main);
+            assert!(plan.releases.is_empty() && plan.differences.is_empty());
+        }
+        same.set(SKILL, "editada");
+        assert_eq!(kinds(&same.round(&mut main)), [(SKILL, Kind::Changed)]);
     }
 
     #[test]

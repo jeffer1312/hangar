@@ -958,16 +958,18 @@ pub(crate) fn failures(servers: &[ServerEntry], reads: &Reads) -> Vec<EntryFailu
 pub(crate) struct Reply { pub reads: Reads, pub failed: Vec<MachineFailure> }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tap { Sync, Leave, Understood }
+enum Tap { Sync, Copy, Leave, Understood }
 
 async fn tap(entry: &ServerEntry, tap: Tap, rows: Vec<Value>) -> Result<Option<Read>, Failure> {
     let (path, field): (&[&str], _) = match tap {
         Tap::Sync => (&["differences", "sync"], "entries"),
+        // Rota própria: um Hangar anterior a recusa, em vez de trocar o que já existe.
+        Tap::Copy => (&["differences", "copy"], "entries"),
         Tap::Leave => (&["differences", "ignore"], "entries"),
         Tap::Understood => (&["conflicts", "seen"], "seen"),
     };
     let reply = ask(entry, Method::POST, path, json!({field: rows})).await?;
-    if tap != Tap::Sync { return parse(reply).map(|view| Some(Read::Ok(Box::new(view)))); }
+    if !matches!(tap, Tap::Sync | Tap::Copy) { return parse(reply).map(|view| Some(Read::Ok(Box::new(view)))); }
     // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
     Ok(Some(read_one(entry).await).filter(|read| read.view().is_some()))
 }
@@ -993,12 +995,12 @@ async fn tap_each(servers: &[ServerEntry], kind: Tap, picks: Vec<(&str, Value)>)
 
 /// "Sincronizar", "Apagar em todas", "Trazer de volta", "Manter": uma ou várias, como (entrada, botão). O andamento sai em `sync_of`.
 pub(crate) async fn sync_differences(servers: &[ServerEntry], picks: &[(String, DifferenceOption)]) -> Reply {
-    let rows = picks.iter().map(|(entry, option)| {
-        let mut row = json!({"entry": entry, "keep": option.keep});
-        if option.missing { row["missing"] = json!(true); }
-        (option.server.as_str(), row)
-    }).collect();
-    tap_each(servers, Tap::Sync, rows).await
+    let rows = |missing: bool| picks.iter().filter(|(_, option)| option.missing == missing)
+        .map(|(entry, option)| (option.server.as_str(), json!({"entry": entry, "keep": option.keep}))).collect();
+    let (mut reply, chosen) = tokio::join!(tap_each(servers, Tap::Copy, rows(true)), tap_each(servers, Tap::Sync, rows(false)));
+    reply.reads.extend(chosen.reads);
+    reply.failed.extend(chosen.failed);
+    reply
 }
 
 /// "Deixar como está": vale em cada máquina que vê a diferença, até um dos lados mudar.
@@ -1334,8 +1336,8 @@ mod tests {
 
     #[tokio::test]
     async fn each_machine_is_asked_once_with_all_of_its_entries() {
-        let mesa = Fake::start("mesa", view("mesa"), vec![("POST /api/main-machine/differences/sync", "200 OK", json!({"id": "1"}))]).await;
-        let torre = Fake::start("torre", view("torre"), vec![("POST /api/main-machine/differences/sync", "503 Service Unavailable", refusal("config_sync_busy"))]).await;
+        let mesa = Fake::start("mesa", view("mesa"), vec![("POST /api/main-machine/differences/copy", "200 OK", json!({"id": "1"}))]).await;
+        let torre = Fake::start("torre", view("torre"), vec![("POST /api/main-machine/differences/copy", "503 Service Unavailable", refusal("config_sync_busy"))]).await;
         let servers = [mesa.entry.clone(), torre.entry.clone()];
         let (mut here, mut there) = (view("mesa"), view("torre"));
         here["differences"] = json!([{"entry": "claude_skills/skills/a", "kind": "only_here"}, {"entry": "claude_skills/skills/b", "kind": "only_main"}]);
@@ -1346,11 +1348,11 @@ mod tests {
         let picks: Vec<_> = found.iter().map(|one| (one.entry.clone(), one.options[0].clone())).collect();
         let reply = sync_differences(&servers, &picks).await;
         assert_eq!(mesa.sent(), [
-            ("POST /api/main-machine/differences/sync".to_owned(),
-                json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here", "missing": true}, {"entry": "claude_skills/skills/b", "keep": "main", "missing": true}]})),
+            ("POST /api/main-machine/differences/copy".to_owned(),
+                json!({"entries": [{"entry": "claude_skills/skills/a", "keep": "here"}, {"entry": "claude_skills/skills/b", "keep": "main"}]})),
             ("GET /api/main-machine".to_owned(), Value::Null),
         ]);
-        assert_eq!(torre.sent()[0].1, json!({"entries": [{"entry": "claude_skills/skills/c", "keep": "here", "missing": true}]}));
+        assert_eq!(torre.sent()[0].1, json!({"entries": [{"entry": "claude_skills/skills/c", "keep": "here"}]}));
         assert_eq!(reply.reads.keys().collect::<Vec<_>>(), ["mesa"]);
         assert_eq!(reply.failed, [MachineFailure::new(&torre.entry, text("main_machine_tap_busy"))]);
 

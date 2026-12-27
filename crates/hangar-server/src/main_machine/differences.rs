@@ -11,7 +11,7 @@ use super::{
     Standing, blocking,
     cycle::{self, CHANGED, FAILED, FRAGILE, MISSING, OFFLINE, Remote, SOON, Stop},
     lock, now_ms,
-    routes::{HEAVY, NOT_MAIN, OLDER},
+    routes::{COPY_ORDER, HEAVY, NOT_MAIN, OLDER},
     snapshot, unavailable,
 };
 use crate::{
@@ -275,7 +275,7 @@ pub(super) async fn order(
             (None, None)
         }
     };
-    let (name, wanted) = (entry.to_owned(), stored.clone());
+    let (name, wanted, from) = (entry.to_owned(), stored.clone(), received.clone().filter(|_| missing));
     let released = blocking(st, move |st| {
         if super::standing(st)?.is_none_or(|standing| standing.role != Role::Main) {
             return Ok(Err(NOT_MAIN));
@@ -292,7 +292,14 @@ pub(super) async fn order(
         if full != wanted && (wanted.is_none() || now.plain.get(&name) != wanted.as_ref()) {
             return Ok(Err(CHANGED));
         }
-        update_state(&st.accounts.env.home, |state| state.release(&name, full, missing)).map(Ok)
+        let release = |state: &mut hangar_main_machine::State| {
+            let number = state.release(&name, full, missing);
+            if let Some(release) = state.released.get_mut(&name) {
+                release.from = from;
+            }
+            number
+        };
+        update_state(&st.accounts.env.home, release).map(Ok)
     });
     let number = released.await.map_err(local)??;
     st.main_machine.wake();
@@ -337,8 +344,6 @@ pub(super) struct Order {
     pub entry: Entry,
     pub keep: Keep,
     #[serde(default)]
-    pub missing: bool,
-    #[serde(default)]
     pub expected: Option<String>,
 }
 
@@ -361,7 +366,6 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wan
         id: id.to_owned(),
         entry: entry.to_owned(),
         keep,
-        missing,
         expected: shown.main,
     };
     let body = blocking(st, move |st| {
@@ -383,7 +387,8 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wan
     });
     let (body, store) = body.await.map_err(local)??;
     let body = Some((body, "application/octet-stream"));
-    if let Err(error) = st.peers.send_heavy(main, Method::POST, HEAVY, body, cycle::MAX_REPLY).await {
+    let path = if missing { COPY_ORDER } else { HEAVY };
+    if let Err(error) = st.peers.send_heavy(main, Method::POST, path, body, cycle::MAX_REPLY).await {
         return Err(refused(st, &error).await);
     }
     let receipt = follow_order(st, standing, id, entry).await?;
@@ -436,8 +441,8 @@ async fn follow_order(st: &Arc<AppState>, standing: &Standing, id: &str, entry: 
 }
 
 /// Na principal: aceita a ordem e a cumpre depois de responder. Instalar um plugin leva minutos.
-pub(super) fn accept(st: &Arc<AppState>, order: Order, bundle: Option<Bundle>) {
-    let Order { version, id, entry, keep, missing, expected, .. } = order;
+pub(super) fn accept(st: &Arc<AppState>, order: Order, missing: bool, bundle: Option<Bundle>) {
+    let Order { version, id, entry, keep, expected, .. } = order;
     // O pedido repetido pela rede é o mesmo.
     if lock(&st.main_machine.taps).get(&entry).is_some_and(|tap| tap.id == id) {
         return;

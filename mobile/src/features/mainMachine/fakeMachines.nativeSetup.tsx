@@ -47,7 +47,7 @@ export function fakeNetwork(machines: Record<string, FakeMachine>, onPost: (mach
       if (machine.refuse) return json({ detail: { code: machine.refuse, params: {}, msg: machine.refuse } }, 500);
       machine.choice = { main: body.main, apart: body.apart, ...(body.version ?? { stamp: body.known + 1, origin: name }) };
     } else if (method === 'POST') onPost(name, url.pathname, body);
-    if (url.pathname.endsWith('/differences/sync')) return json({ id: 'sync-1' });
+    if (/\/differences\/(sync|copy)$/.test(url.pathname)) return json({ id: 'sync-1' });
     const { choice, main_known = !!choice, steps = STEPS_DONE, error = null, differences = [], conflicts = [], syncs = [] } = machine;
     return json({ machine: name, choice, main_known, role: null, steps, synced_at: null, error, failures: [], conflicts, differences, syncs });
   }));

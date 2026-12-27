@@ -17,12 +17,19 @@ struct Sent {
     done: Option<Instant>,
     /// Desde quando a máquina responde sem saber deste envio.
     lost: Option<Instant>,
+    /// A última vez em que ele, ou outro da mesma máquina, estava andando.
+    active: Instant,
+    /// A máquina que recebeu o pedido não responde agora.
+    away: bool,
     /// Os envios desta entrada que já tinham falhado na hora do toque: não são este.
     old: Vec<String>,
 }
 
 impl Sent {
-    fn new(difference: Difference, option: DifferenceOption) -> Self { Self { difference, option, at: Instant::now(), sync: None, done: None, lost: None, old: Vec::new() } }
+    fn new(difference: Difference, option: DifferenceOption) -> Self {
+        let now = Instant::now();
+        Self { difference, option, at: now, sync: None, done: None, lost: None, active: now, away: false, old: Vec::new() }
+    }
 
     fn deletes(&self) -> bool { self.option.keep == Keep::Delete }
 
@@ -60,9 +67,18 @@ const APPLY_FOR: Duration = Duration::from_secs(90);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section { Group(Group), Versions }
 
-/// Em que pé está a cópia do que falta.
+/// O que o alto do painel diz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Batch { Idle, Sending, Done }
+enum Headline {
+    /// Falta algo em alguma.
+    Ask,
+    Copying,
+    Deleting,
+    /// O que faltava já foi; resta escolher entre versões.
+    Copied,
+    Choose,
+    Equal,
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -81,6 +97,9 @@ impl Panel {
     }
 
     fn follow_at(&mut self, servers: &[ServerEntry], reads: &Reads, differences: &[Difference], now: Instant) -> bool {
+        let before = self.sent.len();
+        // Voltou à lista depois de terminar: é outra diferença, de uma máquina que ligou agora.
+        self.sent.retain(|sent| sent.done.is_none() || !differences.iter().any(|difference| difference.entry == sent.difference.entry));
         let mut changed = false;
         for sent in &mut self.sent {
             if sent.done.is_some() { continue; }
@@ -89,12 +108,12 @@ impl Panel {
             // Só com a confirmação: fora da lista porque a máquina caiu não é enviado.
             if !differs && sync.as_ref().is_some_and(|sync| sync.state == SyncState::Done) { sent.done = Some(now); changed = true; }
             if sent.sync != sync { sent.sync = sync; changed = true; }
+            let away = !matches!(reads.get(&sent.option.server), Some(rules::Read::Ok(_)));
+            if sent.away != away { sent.away = away; changed = true; }
         }
         changed |= self.drop_lost(reads, differences, now);
-        let before = self.sent.len();
         // O motivo da falha já vem na diferença, que voltou a valer.
         self.sent.retain(|sent| sent.done.is_some() || sent.sync.as_ref().is_none_or(|sync| sync.state != SyncState::Failed));
-        self.skipped.retain(|entry| self.sent.iter().map(|sent| &sent.difference).chain(differences).any(|difference| difference.entry == *entry));
         changed || before != self.sent.len()
     }
 
@@ -107,10 +126,11 @@ impl Panel {
         for sent in self.sent.iter_mut().filter(|sent| sent.done.is_none()) {
             let idle = !busy && !moving.contains(&sent.option.server) && sent.sync.as_ref().is_none_or(|sync| sync.state != SyncState::Sending)
                 && differences.iter().any(|difference| difference.entry == sent.difference.entry);
+            if !idle { sent.active = now; }
             let unknown = idle && sent.sync.is_none() && matches!(reads.get(&sent.option.server), Some(rules::Read::Ok(_)));
             if !unknown {
                 sent.lost = None;
-                if idle && now.duration_since(sent.at) >= APPLY_FOR { late.push(sent.difference.entry.clone()); }
+                if idle && now.duration_since(sent.active) >= APPLY_FOR { late.push(sent.difference.entry.clone()); }
             } else if now.duration_since(*sent.lost.get_or_insert(now)) >= LOST_AFTER {
                 lost.push((sent.difference.entry.clone(), sent.difference.name.clone()));
             }
@@ -134,9 +154,15 @@ impl Panel {
         missing.iter().filter_map(|difference| self.sent(&difference.entry)).filter(|sent| !sent.deletes())
     }
 
-    fn batch(&self, missing: &[&Difference]) -> Batch {
-        if self.copies(missing).any(|sent| sent.done.is_none()) { Batch::Sending }
-        else if !missing.is_empty() && missing.iter().all(|difference| self.done(difference)) { Batch::Done } else { Batch::Idle }
+    fn headline(&self, missing: &[&Difference], versions: &[&Difference]) -> Headline {
+        let unsent = |list: &[&Difference]| list.iter().any(|difference| self.sent(&difference.entry).is_none());
+        let going = |sent: &Sent| sent.done.is_none();
+        if missing.iter().chain(versions).all(|difference| self.done(difference)) { return Headline::Equal; }
+        // A máquina que desligou no meio não segura o que ainda dá para copiar das outras.
+        if self.copies(missing).any(|sent| going(sent) && (!sent.away || self.chosen(missing).is_empty())) { return Headline::Copying; }
+        if unsent(missing) { return Headline::Ask; }
+        if unsent(versions) { return if self.copies(missing).next().is_some() { Headline::Copied } else { Headline::Choose }; }
+        if self.copies(versions).any(going) { Headline::Copying } else { Headline::Deleting }
     }
 
     /// O que "Deixar todas iguais" manda: só o que falta em alguma, menos o desmarcado.
@@ -316,8 +342,11 @@ impl Hangar {
         let here = |server: &str| only.is_none_or(|ids| ids.iter().any(|id| id == server));
         let about = |difference: &Difference| difference.machines.iter().any(|machine| here(&machine.server)) || difference.options.iter().any(|option| here(&option.server));
         // O que está indo ou acabou de ir fica no lugar, mesmo já fora da lista.
-        let mut shown: Vec<&Difference> = m.panel.sent.iter().map(|sent| &sent.difference).filter(|difference| about(difference)).collect();
-        shown.extend(m.differences.iter().filter(|difference| about(difference) && m.panel.sent(&difference.entry).is_none()));
+        let everything: Vec<&Difference> = m.panel.sent.iter().map(|sent| &sent.difference)
+            .chain(m.differences.iter().filter(|difference| m.panel.sent(&difference.entry).is_none())).collect();
+        let mut shown: Vec<&Difference> = everything.iter().copied().filter(|difference| about(difference)).collect();
+        // O botão vale para todas: com mais de uma, a página da máquina mostra a lista inteira, igual à outra.
+        if shown.len() > 1 { shown = everything; }
         shown.sort_by(|a, b| a.entry.cmp(&b.entry));
         let conflicts: Vec<_> = m.conflicts.iter().filter(|conflict| here(&conflict.server)).map(|conflict| self.conflict_card(conflict, cx)).collect();
         let failures: Vec<_> = m.failures.iter().filter(|failure| here(&failure.machine.server)).collect();
@@ -429,20 +458,25 @@ impl Hangar {
         let m = &self.main_machine;
         let panel = &m.panel;
         let text = |key: &str| tr_shared(key, &[]);
-        let main = m.progress.iter().flat_map(|progress| &progress.machines).find(|machine| machine.role == MachineRole::Main).map(|machine| machine.name.clone()).unwrap_or_default();
+        // Fora da lista do app, o identificador dela, como em `rules::differences`.
+        let main = m.progress.as_ref().and_then(|progress| {
+            let named = progress.machines.iter().find(|machine| machine.role == MachineRole::Main).map(|machine| machine.name.clone());
+            named.or_else(|| progress.choice.as_ref().map(|choice| choice.main.clone()))
+        }).unwrap_or_default();
         let (missing, versions): (Vec<&Difference>, Vec<&Difference>) = shown.iter().copied().partition(|difference| difference.missing());
-        let batch = panel.batch(&missing);
-        let equal = batch == Batch::Done && versions.iter().all(|difference| panel.done(difference));
-        let (title, body) = match batch {
-            Batch::Sending => (text("main_machine_copying_title"), text("main_machine_copying_body")),
-            Batch::Done if equal => (rules::equal_text(true), text("main_machine_equal_body")),
-            Batch::Done => (text("main_machine_copied_title"), text("main_machine_copied_body")),
-            Batch::Idle if missing.is_empty() => (text("main_machine_choices_title"), text("main_machine_choices_body")),
-            Batch::Idle => {
-                let waiting: Vec<&Difference> = missing.iter().copied().filter(|difference| !panel.done(difference)).collect();
+        let headline = panel.headline(&missing, &versions);
+        let (title, body) = match headline {
+            Headline::Equal => (rules::equal_text(true), text("main_machine_equal_body")),
+            Headline::Copying => (text("main_machine_copying_title"), text("main_machine_copying_body")),
+            Headline::Deleting => (text("main_machine_deleting"), text("main_machine_copying_body")),
+            Headline::Copied => (text("main_machine_copied_title"), text("main_machine_copied_body")),
+            Headline::Choose => (text("main_machine_choices_title"), text("main_machine_choices_body")),
+            Headline::Ask => {
+                let waiting: Vec<&Difference> = missing.iter().copied().filter(|difference| panel.sent(&difference.entry).is_none()).collect();
                 (text("main_machine_match_title"), tr_shared("main_machine_match_body", &[("machines", rules::missing_sources(&waiting, &main).as_str())]))
             }
         };
+        let copying = headline == Headline::Copying && panel.copies(&missing).any(|sent| sent.done.is_none());
         let groups: Vec<(Group, Vec<&Difference>)> = Group::ALL.into_iter()
             .map(|group| (group, missing.iter().copied().filter(|difference| Group::of(&difference.item) == group).collect::<Vec<_>>())).filter(|(_, list)| !list.is_empty()).collect();
         let rows: Vec<Div> = groups.iter().enumerate().map(|(index, (group, list))| {
@@ -452,11 +486,11 @@ impl Hangar {
                 .when(panel.open == Some(section), |el| el.child(div().pb(px(6.)).children(list.iter().map(|difference| self.missing_row(difference, cx)))))
         }).collect();
         div().flex().flex_col()
-            .child(div().mb(px(4.)).flex().justify_center().child(self.batch_route(&missing, &versions, &groups, batch, equal, width)))
+            .child(div().mb(px(4.)).flex().justify_center().child(self.batch_route(&missing, &versions, &groups, headline, width)))
             .child(div().id("main-machine-batch").role(Role::Status).flex().flex_col().gap(px(5.))
                 .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title))
                 .child(div().text_size(px(14.5)).text_color(theme::muted()).whitespace_normal().child(body)))
-            .when(!missing.is_empty() && batch != Batch::Done, |el| el.child(self.match_buttons(&missing, batch, cx)))
+            .when(copying || headline == Headline::Ask, |el| el.child(self.match_buttons(&missing, copying, cx)))
             .when(!rows.is_empty(), |el| el.child(settings_box().mt(px(14.)).children(rows)))
             .when(!versions.is_empty(), |el| {
                 let alone = groups.is_empty();
@@ -467,9 +501,8 @@ impl Hangar {
             })
     }
 
-    fn match_buttons(&self, missing: &[&Difference], batch: Batch, cx: &mut Context<Self>) -> Div {
+    fn match_buttons(&self, missing: &[&Difference], sending: bool, cx: &mut Context<Self>) -> Div {
         let panel = &self.main_machine.panel;
-        let sending = batch == Batch::Sending;
         let chosen = panel.chosen(missing);
         let left: Vec<String> = missing.iter().filter(|difference| panel.sent(&difference.entry).is_none()).map(|difference| difference.entry.clone()).collect();
         let (ready, can_leave) = (!sending && !panel.busy && !chosen.is_empty(), !panel.busy && !left.is_empty());
@@ -478,7 +511,13 @@ impl Hangar {
                 .child(press("main-machine-match", &tr_shared(if sending { "main_machine_copying" } else { "main_machine_match_go" }, &[]), ready).w(px(230.))
                     .map(|el| if sending { el.bg(theme::accent_dim()).text_color(theme::accent_text()) }
                         else if ready { el.bg(stage::accent_fill()).text_color(theme::on_accent()) } else { el.bg(theme::text().opacity(0.07)).text_color(theme::faint()) })
-                    .when(ready, |el| el.on_click(cx.listener(move |this, _, _, cx| { this.main_machine.panel.open = None; this.sync_picked(chosen.clone(), cx); }))))
+                    .when(ready, |el| el.on_click(cx.listener(move |this, _, _, cx| {
+                        let m = &mut this.main_machine;
+                        m.panel.open = None;
+                        // A lista de agora: o que ganhou outra versão desde o desenho já não é cópia do que falta.
+                        let now = m.panel.chosen(&m.differences.iter().collect::<Vec<_>>());
+                        this.sync_picked(chosen.iter().filter(|pick| now.contains(pick)).cloned().collect(), cx);
+                    }))))
                 .when(!sending, |el| el.child(press("main-machine-leave", &tr_shared("main_machine_leave", &[]), can_leave).w(px(180.)).border_1().border_color(theme::border_strong())
                     .font_weight(FontWeight::MEDIUM).opacity(if can_leave { 1. } else { 0.45 })
                     .when(can_leave, |el| el.on_click(cx.listener(move |this, _, _, cx| this.leave_picked(left.clone(), cx)))))))
@@ -486,19 +525,21 @@ impl Hangar {
     }
 
     /// O caminho da cópia: de uma das que têm o que falta, pela principal, até as outras.
-    fn batch_route(&self, missing: &[&Difference], versions: &[&Difference], groups: &[(Group, Vec<&Difference>)], batch: Batch, equal: bool, width: f32) -> Route {
+    fn batch_route(&self, missing: &[&Difference], versions: &[&Difference], groups: &[(Group, Vec<&Difference>)], headline: Headline, width: f32) -> Route {
         let panel = &self.main_machine.panel;
         let first = |difference: &&&Difference| difference.options.first().is_some_and(|option| option.keep == Keep::Here);
         let from = missing.iter().find(first).or(missing.first()).or(versions.first()).expect("o painel só abre com diferença");
         let mut route = self.route(from, None, width);
         let source = from.options.first().map(|option| option.server.as_str());
         let icons = |sent: bool| groups.iter().filter(|(_, list)| !sent || panel.copies(list).next().is_some()).map(|(group, _)| group_icon(*group)).collect::<Vec<_>>();
-        let (moving, all) = (icons(true), icons(false));
+        let (moving, mut all) = (icons(true), icons(false));
+        if all.is_empty() { all = route.path.icons.clone(); }
+        let equal = headline == Headline::Equal;
         route.key = "main-machine-route-all".into();
         route.path = Trip {
             back: route.path.hops == [(0, 1), (1, 2)] && missing.iter().any(|difference| difference.options.first().map(|option| option.server.as_str()) != source),
             icons: if moving.is_empty() { all } else { moving }, repeat: true,
-            sent: panel.copies(missing).map(|sent| sent.at).min().filter(|_| batch == Batch::Sending || equal),
+            sent: panel.copies(missing).map(|sent| sent.at).min().filter(|_| equal || headline == Headline::Copying),
             done: panel.copies(missing).filter_map(|sent| sent.done).max().filter(|_| equal),
             ..route.path
         };
@@ -545,9 +586,9 @@ impl Hangar {
         let sent = panel.sent(&difference.entry);
         let entry = difference.entry.clone();
         let text = match sent {
-            Some(sent) if sent.deletes() => sent.text().0,
-            Some(sent) if sent.done.is_none() => tr_shared("main_machine_copying", &[]),
-            _ => difference.detail.clone(),
+            Some(sent) if sent.deletes() || sent.done.is_some() => sent.text().0,
+            Some(_) => tr_shared("main_machine_copying", &[]),
+            None => difference.detail.clone(),
         };
         div().min_h(px(38.)).pl(px(44.)).pr(px(10.)).py(px(3.))
             .child(div().flex().items_center().gap(px(12.))
@@ -841,7 +882,7 @@ impl Render for RouteView {
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
     use super::super::preview;
-    use super::{APPLY_FOR, Batch, LOST_AFTER, MAX_TRIPS, Panel, Sent, Trip, confirm_deletion, confirm_main_versions, confirm_promotion, lost_text, receive_state};
+    use super::{APPLY_FOR, Headline, LOST_AFTER, MAX_TRIPS, Panel, Sent, Trip, confirm_deletion, confirm_main_versions, confirm_promotion, lost_text, receive_state};
     use crate::{api::main_machine as rules, i18n::tr_shared};
     use gpui_kit::assets::IconName;
     use ::gpui::{App, AppContext, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext, VisualTestContext, Window, div};
@@ -866,19 +907,93 @@ mod tests {
         assert_eq!(entries(&panel).len(), 4);
     }
 
+    fn split(differences: &[rules::Difference]) -> (Vec<&rules::Difference>, Vec<&rules::Difference>) { differences.iter().partition(|difference| difference.missing()) }
+    fn send(panel: &mut Panel, list: &[&rules::Difference]) {
+        for difference in list { panel.sent.push(Sent::new((*difference).clone(), difference.options[0].clone())); }
+    }
+    fn finish(panel: &mut Panel) { for sent in &mut panel.sent { sent.done = Some(sent.at); } }
+
     #[test]
-    fn copying_ends_only_when_every_machine_confirms() {
+    fn the_headline_follows_the_copy_and_then_the_choices() {
         let (servers, reads) = preview::many();
         let differences = rules::differences(&servers, &reads);
-        let missing: Vec<&rules::Difference> = differences.iter().filter(|difference| difference.missing()).collect();
+        let (missing, versions) = split(&differences);
         let mut panel = Panel::default();
-        assert_eq!(panel.batch(&missing), Batch::Idle);
-        for difference in &missing { panel.sent.push(Sent::new((*difference).clone(), difference.options[0].clone())); }
+        assert_eq!((panel.headline(&missing, &versions), panel.headline(&[], &versions)), (Headline::Ask, Headline::Choose));
+        send(&mut panel, &missing);
+        assert_eq!(panel.headline(&missing, &versions), Headline::Copying);
         let last = panel.sent.len() - 1;
         for sent in &mut panel.sent[..last] { sent.done = Some(sent.at); }
-        assert_eq!(panel.batch(&missing), Batch::Sending);
-        panel.sent[last].done = Some(panel.sent[last].at);
-        assert_eq!(panel.batch(&missing), Batch::Done);
+        assert_eq!(panel.headline(&missing, &versions), Headline::Copying, "só termina quando todas confirmam");
+        finish(&mut panel);
+        assert_eq!((panel.headline(&missing, &versions), panel.headline(&missing, &[])), (Headline::Copied, Headline::Equal));
+        send(&mut panel, &versions);
+        assert_eq!(panel.headline(&missing, &versions), Headline::Copying);
+        finish(&mut panel);
+        assert_eq!((panel.headline(&missing, &versions), panel.headline(&[], &versions)), (Headline::Equal, Headline::Equal));
+    }
+
+    #[test]
+    fn deleting_is_not_called_copying() {
+        let (servers, reads) = preview::many();
+        let differences = rules::differences(&servers, &reads);
+        let (missing, versions) = split(&differences);
+        let skill = missing.iter().copied().find(|difference| difference.options.iter().any(|option| option.keep == Keep::Delete)).unwrap();
+        let option = skill.options.iter().find(|option| option.keep == Keep::Delete).unwrap().clone();
+        let mut panel = Panel::default();
+        panel.sent.push(Sent::new(skill.clone(), option));
+        assert_eq!((panel.headline(&[skill], &[]), panel.headline(&[skill], &versions)), (Headline::Deleting, Headline::Choose));
+        finish(&mut panel);
+        assert_eq!(panel.headline(&[skill], &versions), Headline::Choose);
+    }
+
+    #[test]
+    fn a_machine_that_goes_off_does_not_hold_what_the_others_can_still_copy() {
+        let (servers, mut reads) = preview::many();
+        let differences = rules::differences(&servers, &reads);
+        let (missing, _) = split(&differences);
+        let (from_pc, rest): (Vec<&rules::Difference>, Vec<&rules::Difference>) = missing.iter().copied().partition(|difference| difference.options[0].server == "pc");
+        let mut panel = Panel::default();
+        send(&mut panel, &from_pc);
+        reads.insert("pc".into(), rules::Read::Offline);
+        panel.follow(&servers, &reads, &rules::differences(&servers, &reads));
+        assert_eq!(panel.sent.len(), from_pc.len(), "continua esperando a máquina voltar");
+        assert_eq!((panel.headline(&missing, &[]), panel.headline(&from_pc, &[])), (Headline::Ask, Headline::Copying));
+        assert_eq!(panel.chosen(&missing).len(), rest.len());
+    }
+
+    #[test]
+    fn what_differs_again_after_the_copy_is_shown_again() {
+        let (servers, reads) = preview::one(None);
+        let differences = rules::differences(&servers, &reads);
+        let mut panel = Panel::default();
+        send(&mut panel, &differences.iter().collect::<Vec<_>>());
+        finish(&mut panel);
+        assert!(panel.follow(&servers, &reads, &differences) && panel.sent.is_empty());
+    }
+
+    #[test]
+    fn a_long_batch_counts_the_deadline_from_its_last_activity() {
+        let (servers, sending) = preview::one(Some("sending"));
+        let differences = rules::differences(&servers, &sending);
+        let mut panel = Panel::default();
+        send(&mut panel, &differences.iter().collect::<Vec<_>>());
+        let start = panel.sent[0].at;
+        panel.follow_at(&servers, &sending, &differences, start + APPLY_FOR * 3);
+        let (servers, done) = preview::one(Some("done"));
+        panel.follow_at(&servers, &done, &differences, start + APPLY_FOR * 3 + APPLY_FOR / 2);
+        assert_eq!(panel.sent.len(), 1, "a outra máquina ainda tem a vez dela");
+    }
+
+    #[test]
+    fn what_was_unchecked_stays_so_when_its_machine_goes_away_and_returns() {
+        let (servers, reads) = preview::many();
+        let mut panel = Panel::default();
+        panel.skip("claude_mcp/figma");
+        panel.follow(&servers, &rules::Reads::new(), &[]);
+        let differences = rules::differences(&servers, &reads);
+        panel.follow(&servers, &reads, &differences);
+        assert!(panel.chosen(&differences.iter().collect::<Vec<_>>()).iter().all(|(entry, _)| entry != "claude_mcp/figma"));
     }
 
     #[test]
