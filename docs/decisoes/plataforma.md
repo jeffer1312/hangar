@@ -834,6 +834,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rascunho por nome de sessão entra em `moveDrafts`. O áudio à espera leva o transcript e a vida da conversa: o de outra sessão que
   teve o nome vai ao rascunho anterior, nunca à mensagem nova. Ele só sai de onde estava com a gravação confirmada. A tela mostra uma linha com o que acontece com o áudio, sem erro; o código da
   falha vai ao diário, nunca a resposta nem a fala. [Medição](#o-áudio-falado-no-celular-não-se-perde-26122026).
+- **No computador, a fala vai ao disco enquanto a pessoa fala.** `dictation/keep.rs` grava o PCM a cada meio segundo na pasta de
+  configuração do app, com um registro de quem é a conversa. O arquivo só sai com a mensagem entregue ou apagado pela pessoa, com
+  Desfazer; texto no campo não basta, porque o rascunho do desktop só vive na memória. Fechar o app e trocar de tela nunca apagam;
+  Esc, Cancelar e o X apagam com o mesmo Desfazer. Exceções: o pedido da Bancada, salvo no servidor, e a resposta de uma pergunta e a mensagem da fila em edição,
+  que têm o áudio nos anexos da sessão, soltam o arquivo quando o texto entra. Na abertura, a fala achada volta ao campo da conversa,
+  localizada pela vida e pelo transcript, nunca só pelo nome; o que já tinha virado texto volta com ele; conversa encerrada manda à
+  nova conversa. Falha, repetição, anexo da mensagem e "Áudio guardado" seguem a regra do celular, na linha de
+  `dictation/voices.rs`. Disco que recusa a gravação deixa a fala na memória e avisa. Cada app aberto trava a própria pasta: outro
+  só leva as falas dela depois que ele fecha. [Motivo](#a-fala-do-computador-vai-ao-disco-27122026).
 - **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
   do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
   falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
@@ -1984,9 +1993,31 @@ linha do áudio.
   normal, um arquivo solto pode ser de fala que já virou texto.
 - **Limites aceitos:** áudio que a pessoa nunca envia nem apaga ocupa o aparelho, 1,9 MB por minuto em WAV. Rascunho ilegível ainda é
   sobrescrito. Áudio à espera sem transcript nem vida da conversa não acha o nome novo quando outro aparelho a renomeia.
-- **Desktop:** ainda guarda o áudio só em memória; gravar de novo, sair da tela sem sessão ou fechar o app o perde.
+- **Desktop:** na época guardava o áudio só em memória; mudou em [A fala do computador vai ao disco](#a-fala-do-computador-vai-ao-disco-27122026).
 
 Conferido só por leitura do código e dos casos, com testes escritos e não rodados: nada foi compilado nem visto em aparelho.
+
+## A fala do computador vai ao disco (27/12/2026)
+
+O desktop gravava num buffer da memória até a parada. App fechado ou atualizado durante a fala perdia tudo; um ditado que falhava
+ocupava o único lugar, e gravar de novo o apagava; a conversa nova, o Assistente e a Bancada nunca tinham arquivo; sessão renomeada
+durante a transcrição contava como encerrada, e o texto era jogado fora. O dono aprovou o mock da linha do áudio e que a fala que
+falhou duas vezes vá na mensagem, como no celular.
+
+- **PCM cru, sem cabeçalho:** o WAV leva o tamanho no começo, e o app que morre falando deixaria um arquivo inválido. O cabeçalho é
+  montado na leitura.
+- **Uma linha de execução só para o disco:** apagar e gravar o registro da mesma fala saem na ordem dos pedidos. Em linhas
+  separadas, um registro atrasado recriaria o que acabou de ser apagado. A função de áudio nunca toca no disco.
+- **Pasta travada por app aberto:** a atualização abre o app novo com o antigo ainda de pé. O novo pergunta a cada 2 s, por um
+  minuto, e só leva a pasta que ninguém segura.
+- **Apagar é sempre explícito:** soltar o valor na memória não apaga, então um caminho esquecido faz a fala reaparecer na abertura
+  seguinte em vez de sumir.
+- **O anexo recusado não segura o texto:** com o disco dos anexos cheio, a repetição manda o áudio no pedido, sem gravá-lo na sessão.
+- **Limites aceitos:** o app morto falando perde até meio segundo. O que a pessoa digitou no campo ainda se perde ao fechar o app; só
+  o texto que veio da fala volta. Se o app fecha entre a entrega da mensagem e a resposta dela, o texto pode voltar ao campo já enviado.
+  A resposta de uma pergunta que falha vai para a conversa, não para o campo dela.
+
+Conferido por leitura e pelo `cargo check`; os testes foram escritos e não rodados aqui, e a tela não foi aberta.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 

@@ -1172,6 +1172,9 @@ impl Hangar {
                 let new_owner = self.assistant.owner.clone();
                 self.assistant.mention.retarget_for_owner(origin_owner.as_deref(), new_owner.as_deref(), &ids);
             }
+        } else {
+            let field = input.read(cx).value().to_string();
+            self.dictation.return_assistant_speech(&field);
         }
     }
 
@@ -1187,6 +1190,8 @@ impl Hangar {
             if let Some(image) = attachment.image { release_image(image, window, cx); }
         }
     }
+
+    pub(super) fn assistant_sending(&self) -> bool { self.assistant.busy.contains("send") }
 
     /// A conexão da máquina dona, onde o Assistente guarda a conversa e os anexos.
     pub(super) fn assistant_api(&self) -> Option<Api> { self.assistant_owner().map(|m| m.api.clone()) }
@@ -1807,6 +1812,7 @@ impl Hangar {
             .children(self.render_attachments(&key, cx))
             .children(self.render_assistant_mention_tray(sending, window, cx))
             .child(field)
+            .children(self.render_voices(&key, cx))
             .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
         // O aviso dos anexos (o que não entrou, onde o Baixar salvou) e a falha do ditado deste campo, junto do aviso da página.
