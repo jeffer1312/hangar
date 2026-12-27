@@ -113,6 +113,7 @@ members = [
     "hangar-shortcut-transfer",
     "hangar-sidecar-prune",
     "hangar-speech",
+    "hangar-stall-trace",
     "hangar-status",
     "hangar-telemetry",
     "hangar-telemetry-marks",
@@ -217,6 +218,7 @@ hangar-whatsapp = { path = "hangar-whatsapp" }
 hangar-zap = { path = "hangar-zap" }
 hangar-agy-mic = { path = "hangar-agy-mic" }
 hangar-webrtc = { path = "hangar-webrtc" }
+hangar-stall-trace = { path = "hangar-stall-trace" }
 hangar-status = { path = "hangar-status" }
 hangar-local-server = { path = "hangar-local-server" }
 hangar-quota-priority = { path = "hangar-quota-priority" }

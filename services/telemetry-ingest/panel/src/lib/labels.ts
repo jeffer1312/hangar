@@ -209,6 +209,7 @@ export const HEALTH_CODES: Record<string, string> = {
   headless_processo_caiu: "O processo da sessão sem terminal terminou sozinho.",
   headless_caiu: "O processo da sessão sem terminal terminou sozinho.",
   server_exit: "O servidor do Hangar parou.",
+  server_stalled: "O servidor do Hangar parou de responder ao sistema.",
   psmux_direct_off: "A lista das sessões deixou de ler o psmux direto e voltou a abrir o tmux.exe.",
   erro_criacao_sessao: "A sessão pedida não pôde ser criada.",
   server_stopped: "O servidor do Hangar foi parado por fora do Hangar.",
@@ -219,6 +220,11 @@ export const HEALTH_CODES: Record<string, string> = {
 // A causa de cada falha (as de events::HEALTH e events::MCP_CAUSES), como a pessoa diria.
 export const CAUSES: Record<string, string> = {
   other: "uma causa que o Hangar ainda não sabe nomear",
+  // Servidor travado
+  thread_running: "uma parte do servidor ficou executando sem parar e segurou o resto",
+  thread_disk: "uma parte do servidor ficou presa no disco e segurou o resto",
+  all_waiting: "todas as partes do servidor ficaram esperando ao mesmo tempo",
+  threads_unread: "o estado interno do servidor não pôde ser lido",
   // Estado da sessão
   runtime_unbound: "a sessão ainda não estava ligada ao processo que a acompanha",
   binding_missing: "o vínculo da sessão com o processo sumiu",

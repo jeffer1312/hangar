@@ -31,6 +31,7 @@ pub mod install_root;
 pub mod json_envelope;
 pub mod line_reader;
 pub mod list_notes;
+pub mod llm_request;
 pub mod llm_url;
 pub mod log_rotate;
 pub mod net;

@@ -115,6 +115,7 @@ async fn dictation_external_names_the_api_failure_instead_of_invalid_text() {
         (401, "dictation_api_auth_rejected"),
         (429, "dictation_api_rate_limited"),
         (503, "dictation_api_unavailable"),
+        (400, "dictation_api_unavailable"),
     ] {
         let (llm, llm_task) = serve(Router::new().route(
             "/v1/chat/completions",

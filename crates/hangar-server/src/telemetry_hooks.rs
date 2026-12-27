@@ -735,11 +735,17 @@ mod tests {
             tracing::warn!(target: "hangar_pane_list::mux", code = "psmux_direct_mismatch", cause = &crlf as &dyn std::error::Error, "e");
             tracing::warn!(target: "hangar_server::runtime::actor", code = "queue_io", cause = &unknown as &dyn std::error::Error, "f");
             tracing::warn!(target: "hangar_server::runtime::actor", code = "queue_io", cause = "queue_closed", "texto cru nunca conta");
+            for refusal in ["billing", "auth", "parameter_refused", "model_not_found", "prompt_too_long", "request_invalid"] {
+                let refusal = WarnCause::new(refusal);
+                tracing::warn!(target: "hangar_memory_service::memory::summary", code = "memory_provider_failed", cause = &refusal as &dyn std::error::Error, status = 400u16, "g");
+            }
+            let unnamed = WarnCause::new("http_error");
+            tracing::warn!(target: "hangar_memory_service::memory::summary", code = "memory_provider_failed", cause = &unnamed as &dyn std::error::Error, status = 503u16, "h");
         });
         let seen: Vec<(String, String, String, u64)> = telemetry.counters().into_iter()
             .filter(|c| c.event == Event::ServerWarn.as_str())
             .filter(|c| matches!(c.dims.get("code").map(String::as_str),
-                Some("computer_control_register_failed" | "jev_startup_migration_failed" | "queue_io" | "psmux_direct_mismatch")))
+                Some("computer_control_register_failed" | "jev_startup_migration_failed" | "queue_io" | "psmux_direct_mismatch" | "memory_provider_failed")))
             .map(|c| (
                 c.dims.get("module").cloned().unwrap_or_default(),
                 c.dims.get("code").cloned().unwrap_or_default(),
@@ -754,6 +760,13 @@ mod tests {
             ("runtime", "queue_io", "queue_closed", 1),
             ("runtime", "queue_io", "other", 2),
             ("pane_list", "psmux_direct_mismatch", "crlf", 1),
+            ("memory", "memory_provider_failed", "billing", 1),
+            ("memory", "memory_provider_failed", "auth", 1),
+            ("memory", "memory_provider_failed", "parameter_refused", 1),
+            ("memory", "memory_provider_failed", "model_not_found", 1),
+            ("memory", "memory_provider_failed", "prompt_too_long", 1),
+            ("memory", "memory_provider_failed", "request_invalid", 1),
+            ("memory", "memory_provider_failed", "http_503", 1),
         ] {
             assert!(seen.iter().any(|(m, code, cause, n)| m == expected.0 && code == expected.1 && cause == expected.2 && *n >= expected.3),
                 "esperava {expected:?} em {seen:?}");
