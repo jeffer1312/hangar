@@ -1,4 +1,4 @@
-//! Relógio digital ao vivo da Central: atualiza a cada segundo numa view própria sem redesenhar o resto da tela.
+//! Relógio digital ao vivo da Central: atualiza a cada segundo numa view própria, posta fora da área guardada da Central (`clock_slot`).
 use super::chrome;
 use crate::{i18n, theme};
 use chrono::{Datelike, Local, Timelike};
@@ -6,12 +6,15 @@ use gpui_kit::*;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(IntoElement)]
-pub(super) struct LiveClock {
+pub(in crate::app) struct LiveClock {
     key: ElementId,
 }
 
 impl LiveClock {
-    pub(super) fn new(key: impl Into<ElementId>) -> Self {
+    pub(in crate::app) const WIDTH: f32 = 132.;
+    pub(in crate::app) const HEIGHT: f32 = 42.;
+
+    pub(in crate::app) fn new(key: impl Into<ElementId>) -> Self {
         Self { key: key.into() }
     }
 }
@@ -103,6 +106,6 @@ impl RenderOnce for LiveClock {
             chrome::pulse_every(Duration::from_secs(1), LiveClockView::awake, false, cx);
             LiveClockView { visible: Rc::new(Cell::new(true)) }
         });
-        view.cached(StyleRefinement::default().w(px(132.)).h(px(42.)).flex_shrink_0())
+        view.cached(StyleRefinement::default().w(px(Self::WIDTH)).h(px(Self::HEIGHT)).flex_shrink_0())
     }
 }

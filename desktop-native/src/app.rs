@@ -8632,8 +8632,9 @@ impl Hangar {
         let floating: Vec<AnyElement> = confirm.map(|el| chrome::popover(el, false)).into_iter()
             .chain((!suggestions.is_empty()).then(|| chrome::popover(self.render_suggestions(&suggestions, cx), false)))
             .chain(self.render_mentions(window, cx))
-            // Os tempos e avatares animados da barra acima do campo são pintados depois da área, por cima do cartão.
-            .map(|el| div().relative().max_w_full().child(self.mark_cover(panes::Area::Bottom)).child(el).into_any_element())
+            // Os tempos e avatares animados da barra acima do campo são pintados depois da área, por cima do cartão. Na Central
+            // estes cartões são adiados e já saem por cima.
+            .map(|el| div().relative().max_w_full().when(!central, |el| el.child(self.mark_cover(panes::Area::Bottom))).child(el).into_any_element())
             .collect();
         let tag_card = self.render_tag_card(window, cx);
         let status = self.status();
@@ -12934,8 +12935,8 @@ impl Render for Hangar {
             .children(session_requests)
             .child(self.pane_element(panes::Area::Bottom, if self.new_chat_screen() { StyleRefinement::default().w_full().flex_1().min_h_0() }
                 else { StyleRefinement::default().w_full().flex_shrink_0().h(px(self.panes.bottom_height.get() + queue_step)).top(px(-drop)) }))
-            // Os avatares animados da faixa de baixo (subagentes e pai da filha), pintados fora da cópia guardada dela.
-            .when(page.is_none() && !self.new_chat_screen(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
+            // O que anima na faixa de baixo (avatares; na Central, os logos, a borda e o relógio), pintado fora da cópia guardada dela.
+            .when(page.is_none(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
             .children(self.render_terminal(window, cx))
             .children(self.render_file_view(window, cx))
             .children(self.render_plugin_expanded(window, cx))

@@ -55,10 +55,12 @@ pub(super) fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
-/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade.
+/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade. Na grade do
+/// relógio comum: as de mesmo período caem no mesmo quadro.
 pub(super) fn pulse_every<V: 'static>(period: Duration, awake: fn(&V) -> bool, respect_motion: bool, cx: &mut Context<V>) {
     cx.spawn(async move |view, cx| loop {
-        cx.background_executor().timer(period).await;
+        let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % period.as_nanos()) as u64);
+        cx.background_executor().timer(period - into).await;
         let Ok(moving) = view.update(cx, |view, cx| {
             let allowed = if respect_motion { motion_allowed(cx) } else { WINDOW_ACTIVE.get() };
             let moving = allowed && awake(view);

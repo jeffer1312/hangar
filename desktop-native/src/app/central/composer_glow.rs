@@ -1,5 +1,5 @@
 //! Borda da caixa de conversa da Central: pontinhos do túnel que acendem a partir do logo conforme o texto cresce,
-//! esquentando de cor e soltando faíscas na ponta enquanto se digita. View própria, para animar sem redesenhar a janela.
+//! esquentando de cor e soltando faíscas na ponta enquanto se digita. View própria, posta fora da área guardada da Central (`glow_slot`).
 use super::chrome;
 use crate::theme;
 use gpui_kit::*;
@@ -140,7 +140,7 @@ impl RenderOnce for ComposerGlow {
                 cx.notify();
             }
         });
-        // Em cache: a janela redesenhando (cada tecla, o logo grande) não repinta a borda fora do tique dela.
+        // Em cache: a janela redesenhando (cada tecla) não repinta a borda fora do tique dela.
         view.cached(StyleRefinement::default().absolute().top(px(-MARGIN)).left(px(-MARGIN)).right(px(-MARGIN)).bottom(px(-MARGIN)))
     }
 }
