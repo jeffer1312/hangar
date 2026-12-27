@@ -43,7 +43,7 @@ pub trait Services: Sized + Send {
     ) -> Result<Value, &'static str>;
     /// O impresso da entrada de arquivos como está aqui; `None` = não existe.
     fn fingerprint(context: &Context, item: &str, name: &str) -> Result<Option<Fingerprint>, Error>;
-    /// O `statusLine` do Hangar como esta máquina o grava; `None` deixa a forma portável (a de antes).
+    /// O `statusLine` do Hangar como esta máquina o grava; `None` mantém a barra que já está aqui.
     fn status_line_command(&self) -> Option<String>;
     fn edit_codex(
         &self,

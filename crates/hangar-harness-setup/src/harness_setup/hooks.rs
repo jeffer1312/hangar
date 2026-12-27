@@ -60,20 +60,8 @@ pub(super) fn sync_report(service: &AccountService) -> (Value, Vec<String>) {
     sync_report_selected(service, None)
 }
 
-fn sync_report_selected(
-    service: &AccountService,
-    selected: Option<&[&str]>,
-) -> (Value, Vec<String>) {
-    let enabled = |script: &str| selected.is_none_or(|selected| selected.contains(&script));
-    let mut errors = Vec::new();
-    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // O lançador estável: o comando não muda a cada versão (nem acende o Recarregar) e continua
-    // existindo na volta de versão.
-    let program = match crate::codex_setup::hook_command::hook_server(&service.env.home) {
-        Ok(program) => program,
-        Err(error) => return (json!({"claude": []}), vec![format!("programa dos hooks: {error}")]),
-    };
-    let pair_dir = service.env.claude_base.join(".hangar-pair");
+/// As pastas das contas Claude, a principal na frente.
+pub(super) fn account_dirs(service: &AccountService, errors: &mut Vec<String>) -> Vec<std::path::PathBuf> {
     // Catálogo e contas marcadas juntos: conta antiga com login e `CP_CLAUDE_CONFIG_DIRS` (que no
     // catálogo substitui a varredura) só vêm dele; as `.claude-<id>` do Hangar, do `snapshot`.
     let catalog: Vec<std::path::PathBuf> = service
@@ -103,6 +91,24 @@ fn sync_report_selected(
         .collect();
     dirs.sort_by_key(|d| (d.file_name().is_none_or(|n| n != ".claude"), d.clone()));
     dirs.dedup();
+    dirs
+}
+
+fn sync_report_selected(
+    service: &AccountService,
+    selected: Option<&[&str]>,
+) -> (Value, Vec<String>) {
+    let enabled = |script: &str| selected.is_none_or(|selected| selected.contains(&script));
+    let mut errors = Vec::new();
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // O lançador estável: o comando não muda a cada versão (nem acende o Recarregar) e continua
+    // existindo na volta de versão.
+    let program = match crate::codex_setup::hook_command::hook_server(&service.env.home) {
+        Ok(program) => program,
+        Err(error) => return (json!({"claude": []}), vec![format!("programa dos hooks: {error}")]),
+    };
+    let pair_dir = service.env.claude_base.join(".hangar-pair");
+    let dirs = account_dirs(service, &mut errors);
     let mut seen = BTreeSet::new();
     let mut touched = Vec::new();
     for dir in dirs {

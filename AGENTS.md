@@ -80,7 +80,6 @@ scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jo
 scripts/verificar-local                    # só o ligado aos arquivos mudados; --completo: o que o CI rodaria (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
 ./scripts/test-wrappers.sh                 # claude-engine (bash/zsh/fish) against a fake `claude`, no tmux
-./scripts/test-statusline.sh               # statusline.js contract (engine sessions suppress cost), needs node
 node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subagente do Pi não rouba o pane
 ```
 

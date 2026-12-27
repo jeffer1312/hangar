@@ -94,7 +94,7 @@ async fn spread_one(api: Api, write: SpreadWrite) -> Result<bool, Failure> {
                 if !has_engine(&engines, &engine) || account.is_some_and(|a| !has_engine_account(&engines, &engine, a)) { return Ok(false); }
             }
             let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            api.save_session_default(&scope, value.clone(), false).await?;
+            api.save_session_default(&scope, value.clone()).await?;
             if let Some((model, effort, permission)) = value.filter(|_| mirror) {
                 api.server_send(reqwest::Method::POST, &["claude", "defaults"],
                     Some(json!({"model": model, "effort": effort, "permission": permission})), 10).await?;
@@ -533,12 +533,10 @@ impl NewSession {
         if self.provider == "antigravity" { query.push(("conta".into(), self.agy_route().to_owned())); }
         // A primeira leitura do OpenCode sobe o serviço dele antes de listar.
         let seconds = if self.provider == "opencode" { 60 } else { 30 };
-        let default_key = self.default_key();
         let scope = self.default_scope();
         self.request(cx, move |api, send| Box::pin(async move {
-            let legacy = tokio::task::spawn_blocking(move || crate::appearance::harness_default(&default_key)).await.unwrap_or_default();
             let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let (saved, account_mode) = match api.read_session_default_and_mode(&scope, legacy).await {
+            let (saved, account_mode) = match api.read_session_default_and_mode(&scope).await {
                 Ok((saved, mode)) => (Ok(saved), mode),
                 Err(error) => (Err(error), Default::default()),
             };
@@ -552,11 +550,6 @@ impl NewSession {
     }
 
     /// A conta do proxy também separa o padrão: seu catálogo pode ser diferente.
-    fn default_key(&self) -> String {
-        let key = format!("{}:{}:{}", self.link.api.identity(), self.provider, if self.provider == "claude" { self.engine.as_str() } else { "" });
-        if self.proxy_accounts().is_some() { format!("{key}:account:{}", self.engine_account) } else { key }
-    }
-
     fn default_scope(&self) -> Vec<(&'static str, String)> {
         let mut query = vec![("provider", self.provider.to_owned())];
         if self.provider == "claude" && !self.engine.is_empty() {
@@ -593,7 +586,7 @@ impl NewSession {
                 }
                 this.request(cx, move |api, send| Box::pin(async move {
                     let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                    let result = api.save_session_default(&scope, value.clone(), false).await;
+                    let result = api.save_session_default(&scope, value.clone()).await;
                     let saved = result.is_ok();
                     send(CreateReply::HarnessDefaultSaved(save_seq, scope_seq, result)).await;
                     if let Some((model, effort, permission)) = value.filter(|_| saved && mirror) {

@@ -483,6 +483,8 @@ async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, 
     }).await
 }
 
+const SHELLS: [&str; 5] = ["fish", "bash", "zsh", "sh", "dash"];
+
 /// Até `wait`, o pane da sessão deixa o shell: o agente subiu. `None`: o multiplexador não respondeu.
 async fn agent_up(program: &std::ffi::OsStr, name: &str, wait: Duration) -> Option<bool> {
     let deadline = tokio::time::Instant::now() + wait;
@@ -493,7 +495,7 @@ async fn agent_up(program: &std::ffi::OsStr, name: &str, wait: Duration) -> Opti
         let out = tokio::time::timeout(Duration::from_secs(5), command.output()).await.ok()?.ok()?;
         let current = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         // `tmux` é o filho antes do `exec`; `env`, o passo entre o `/bin/sh -c` e o `exec` do agente.
-        let up = out.status.success() && !matches!(current.as_str(), "" | "tmux" | "env") && !super::legacy_restore::SHELLS.contains(&current.as_str());
+        let up = out.status.success() && !matches!(current.as_str(), "" | "tmux" | "env") && !SHELLS.contains(&current.as_str());
         if up { return Some(true); }
         if !out.status.success() && !crate::list::mux::is_absence(&String::from_utf8_lossy(&out.stderr)) { return None; }
         if tokio::time::Instant::now() >= deadline { return Some(false); }
@@ -950,8 +952,6 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
     let mut last_count: Option<u64> = None;
     let mut known = HashMap::new();
     let mut windows: Option<bool> = None;
-    // As sessões da versão antiga, sem spec, voltam uma vez por subida (`legacy_restore`).
-    let mut legacy = false;
     // As que abriram sem o agente aparecer: reconferidas a cada passada, com o boot do turno a continuar.
     let mut waiting: Vec<LateAgent> = Vec::new();
     // A última recusa por servidor antigo vivo que foi ao diário: uma linha por situação, não uma por passada.
@@ -1104,10 +1104,6 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                 // Só com nada mais a tentar o servidor de agora (o restore pode tê-lo subido) passa a ser o da
                 // fotografia; antes disso as entradas ficam, e um reinício só do Rust não reabre nada.
                 if settle(&results, &mut attempts, &mut done) {
-                    if cfg!(target_os = "linux") && !legacy {
-                        legacy = true;
-                        super::legacy_restore::after_restore(&st, &home, &program).await;
-                    }
                     if waiting.is_empty() {finish(&readiness, restored);}
                     if cfg!(windows) {
                         windows = Some(false);

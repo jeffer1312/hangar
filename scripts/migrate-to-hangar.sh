@@ -192,18 +192,6 @@ if [[ -d "$RESURRECT" ]]; then
         fi
         log "snapshot do resurrect migrado: $f"
     done
-    # Mapa nome->uuid do tmux-claude-resume.sh (é ele que relança o `claude --resume`).
-    tsv="$RESURRECT/claude-sessions.tsv"
-    if [[ -f "$tsv" ]] && grep -q $'^claude-cockpit\t' "$tsv"; then
-        if grep -q $'^hangar\t' "$tsv"; then
-            # Já existe entrada nova: renomear criaria chave duplicada e o restore mandaria DOIS
-            # `claude --resume` pro mesmo pane.
-            sed -i $'/^claude-cockpit\t/d' "$tsv"
-        else
-            sed -i $'s@^claude-cockpit\t@hangar\t@' "$tsv"
-        fi
-        log "mapa de resume migrado: $tsv"
-    fi
 fi
 
 # ── 4. Units systemd ─────────────────────────────────────────────────────────
