@@ -150,7 +150,7 @@ impl Service {
         let state = Arc::downgrade(st);
         service.on_identity = Some(Arc::new(move |id| {
             if let Some(state) = state.upgrade() {
-                state.set_server_id(id)
+                crate::main_machine::identity_changed(&state, id)
             }
         }));
         Ok(service)

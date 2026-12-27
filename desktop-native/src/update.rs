@@ -659,6 +659,8 @@ struct ArrivedState {
     due: bool,
     /// Um `GET` já está a caminho: outro gatilho no meio não manda um segundo.
     reading: bool,
+    /// Havia o que mostrar e o modal não abriu.
+    held: bool,
 }
 
 /// A versão do servidor desta máquina mudou desde a leitura anterior; a primeira também conta (abertura do app).
@@ -777,10 +779,10 @@ impl Updater {
             let Ok(open) = this.update(cx, |this, _| this.receive_arrived(read)) else { return };
             let shown = open.map(|(news, through)| cx.update(|cx| confirm::show_news(news, cx)).then_some(through));
             let _ = this.update(cx, |this, cx| {
-                // Só com o modal aberto: sem janela, a próxima leitura do estado traz a lista de novo.
+                // Só com o modal aberto: sem ele, a próxima leitura do estado ou o fim da pergunta que o segurou traz a lista de novo.
                 match shown {
                     Some(Some(through)) => this.seen(api, device, through),
-                    Some(None) => this.arrived.version = None,
+                    Some(None) => (this.arrived.version, this.arrived.held) = (None, true),
                     None => {}
                 }
                 if this.arrived.due && !this.busy() { this.show_arrived(cx); }
@@ -809,6 +811,13 @@ impl Updater {
                 None
             }
         }
+    }
+
+    /// O que não abriu porque a pergunta da máquina principal estava na frente.
+    pub(crate) fn show_held_news(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.arrived.held) { return; }
+        self.arrived.due = true;
+        if !self.busy() { self.show_arrived(cx); }
     }
 
     fn seen(&mut self, api: Api, device: String, through: u64) {
@@ -1536,6 +1545,19 @@ mod tests {
         updater.active_api = Some(REQUIRED_API - 1);
         assert!(!updater.plan().app);
         assert!(updater.server_outdated());
+    }
+
+    #[::gpui::test]
+    fn news_held_by_the_main_machine_question_are_read_again_once(cx: &mut ::gpui::TestAppContext) {
+        let updater = cx.new(|_| Updater { runtime: Arc::new(Runtime::new().unwrap()), client: reqwest::Client::new(), exe: None, exe_stamp: None,
+            offer: None, local: None, server: None, server_api: None, server_seq: 0, active: None, active_state: None, active_api: None, active_seq: 0,
+            run: Run::Idle, checking: false, checked: None, checked_channel: None, known_channel: None, channel_blocked: None, suspended: false, intent_lock: None, all_servers: Vec::new(), survey: all::Survey::default(), batch: None, all_running: false,
+            arrived: ArrivedState { held: true, ..Default::default() }, server_failures: 0 });
+        // Sem servidor local a leitura não sai, e o pedido dela fica de pé.
+        updater.update(cx, |updater, cx| updater.show_held_news(cx));
+        assert!(updater.read_with(cx, |updater, _| updater.arrived.due && !updater.arrived.held));
+        updater.update(cx, |updater, cx| { updater.arrived.due = false; updater.show_held_news(cx); });
+        assert!(updater.read_with(cx, |updater, _| !updater.arrived.due), "nada segurado: nada a pedir");
     }
 
     #[test]

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Stack, useRouter } from 'expo-router';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useReducedMotion } from 'react-native-reanimated';
+import { Stack, useIsFocused, useRouter } from 'expo-router';
 import type { Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
@@ -12,6 +13,12 @@ import { MachineGroup, MachineListRow, MachineRow, routeLabel } from '../../src/
 import { AddMachineSheet, addMachineKey } from '../../src/features/machines/AddMachineSheet';
 import { UpdateAllMachines } from '../../src/features/machines/UpdateAllMachines';
 import { ConnectRecovery } from '../../src/features/connect/ConnectMachines';
+import { MachineDifferences, MachineStateRow, machinePill, machineStateText, useMainMachineOverview } from '../../src/features/mainMachine/Differences';
+import { useMachineIcons } from '../../src/features/mainMachine/MainMachineGate';
+import { useClock } from '../../src/features/mainMachine/Stage';
+import { forgetDone, pageReadMs, useMainMachineFollow } from '../../src/features/mainMachine/store';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
+import { WorkingMarkPaused } from '../../src/ui/WorkingMark';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function Maquinas() {
@@ -37,6 +44,13 @@ export default function Maquinas() {
   const alvo = aceite ? { ...aceite, sessions: rows.filter((r) => r.serverId === aceite.server.id) } : null;
   const active = servers.find((s) => s.id === activeId) ?? servers[0] ?? null;
   const parear = () => { if (active) setAceite({ server: active, name: null, sessions: [] }); };
+  const away = useContext(WorkingMarkPaused);
+  const watching = useIsFocused() && !away;
+  const { progress, cards } = useMainMachineOverview();
+  useMainMachineFollow(watching, pageReadMs(progress, cards));
+  useEffect(() => forgetDone, []);
+  const clock = useClock(!useReducedMotion() && watching && cards.length === 1);
+  const icons = useMachineIcons(useMemo(() => servers.map((s) => s.id), [servers]));
   const open = useCallback((id: string) => router.push({ pathname: '/config/maquina', params: { id } } as never), [router]);
 
   return (
@@ -44,10 +58,15 @@ export default function Maquinas() {
       <Stack.Screen options={{ title: m.maquinas_titulo() }} />
       {!ready ? <InfoNotice text={m.native_server_loading()} /> : servers.length === 0 ? <InfoNotice text={m.maquinas_vazio()} /> : null}
       {servers.length > 0 ? (
-        <MachineGroup>
+        <TourAnchor id={progress.choice ? 'settings-main-machine' : null}><MachineGroup>
           {servers.map((s) => {
             const bucket = byServer.find((entry) => entry.server.id === s.id);
             const error = bucket?.error;
+            const synced = progress.machines.find((machine) => machine.server === s.id);
+            if (synced) {
+              return <MachineStateRow key={s.id} id={s.id} name={s.label} icon={icons[s.id] ?? 'Monitor'} text={machineStateText(synced)} {...machinePill(synced, cards)}
+                dot={error ? 'error' : bucket?.loaded ? 'success' : 'idle'} dotLabel={error ? m.mobile_machines_offline() : bucket?.loaded ? m.mobile_machines_connected() : undefined} onOpen={open} />;
+            }
             return <MachineListRow
               key={s.id}
               id={s.id}
@@ -58,8 +77,9 @@ export default function Maquinas() {
               onOpen={open}
             />;
           })}
-        </MachineGroup>
+        </MachineGroup></TourAnchor>
       ) : null}
+      {progress.choice ? <MachineDifferences progress={progress} cards={cards} clock={clock} /> : null}
       <ConnectRecovery servers={servers} />
       <MachineGroup>
         <MachineRow title={m.sessao_adicionar_servidor()} action onPress={() => setAdding({ owner: active })} />

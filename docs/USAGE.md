@@ -594,7 +594,8 @@ servidor**, informe o endereço (ou cole o link de pareamento do QR) e o token d
 Tailscale** acha as máquinas da tailnet que respondem. Escolha se a máquina entra na lista deste
 aparelho (**Mostrar as sessões dele**) e/ou se as sessões das duas trocam recados: isso grava
 endereço e token de uma no `backend/peers.json` da outra, e cada uma precisa de `CP_SERVER_ID`.
-As sessões de todas aparecem numa lista só.
+As sessões de todas aparecem numa lista só. Para ajustes, chaves e regras valerem em todas, escolha a
+[máquina principal](#máquina-principal-a-mesma-configuração-em-todas).
 
 ### Balanceamento (em qual máquina a sessão nasce)
 
@@ -1660,7 +1661,55 @@ falhar, em vez de deixar apenas o papel de parede.
 Instalações antigas com `CP_SYNC=1` e `CP_SYNC_BOOTSTRAP` continuam compatíveis.
 As escolhas feitas na tela ficam salvas na configuração do Hangar.
 
+### Máquina principal: a mesma configuração em todas
+
+Com duas ou mais máquinas no app, o Hangar pergunta, ao abrir, qual delas é a **principal**. Dali em diante, o que você
+mudar em qualquer uma passa pela principal e chega às outras. É outra escolha, separada da máquina da seção acima, que só
+guarda a sua lista de máquinas.
+
+| Vai sozinho | Só vai quando você manda | Fica em cada máquina |
+|---|---|---|
+| Ajustes do Hangar (voz, ditado, atalhos, avisos, padrões das sessões novas) | Skills, agentes, comandos e estilos | Login das contas |
+| Chaves de API e provedores | Hooks e plugins | Serviço instalado na própria máquina ou na rede de casa |
+| Regras pessoais (`CLAUDE.md`, `AGENTS.md` e `rules` da pasta `~/.claude`) | Servidores MCP e variáveis de ambiente | Pastas, editor e comandos escolhidos nela |
+| | Preferências do Claude Code e do Codex | `CLAUDE.local.md` e a aparência |
+
+**Escolher.** Toque na máquina que será a principal. As outras aparecem marcadas: desmarque a que deve ficar separada e toque
+em **Ligar**. Máquina desligada recebe quando ligar. Na primeira vez, onde houver diferença vale o que está na principal, e o
+Hangar guarda uma cópia do que foi trocado.
+
+**Trocar a principal.** Em **Configurações → Máquinas**, abra a máquina e use **Tornar principal**.
+
+**Deixar uma separada.** Em **Configurações → Máquinas**, abra a máquina e desligue **Receber ajustes da principal**. Ela não
+recebe nem manda nada. Ligando de novo, vale o que está na principal.
+
+**Sincronizar uma skill.** Instale a skill em uma das máquinas. Em alguns minutos aparece um número em Configurações.
+Abra **Máquinas**, confira o que é e escolha:
+
+- **Sincronizar** manda para todas, inclusive a que estiver desligada, que recebe quando ligar.
+- **Deixar assim** tira o aviso até a skill mudar.
+- Se as máquinas têm versões diferentes, escolha qual vale em todas.
+- Com várias diferenças, marque as que quer (ou **Marcar todas**) e mande de uma vez.
+
+O mesmo vale para plugin, agente, hook e servidor MCP. Se não der certo em alguma máquina, o motivo aparece ali e nada é
+tentado de novo até você tocar.
+
+**Quando a mesma coisa muda em duas máquinas ao mesmo tempo**, vale a versão da principal. Um aviso em **Máquinas** diz o que foi
+trocado e em que pasta ficou a outra versão. Copie de lá o que quiser de volta e toque em **Entendi**.
+
+**Apagar.** Apagar em uma máquina não apaga nas outras. Se você apagar uma regra, uma chave ou um ajuste, o aviso oferece
+**Trazer de volta** (se sumiu da principal, **Manter**) ou **Apagar em todas**. Uma skill, um plugin, um agente, um comando, um
+hook ou uma variável de ambiente que está em umas e falta em outras também tem **Apagar em todas**, embaixo de **Sincronizar** e
+**Deixar assim**. O Hangar pede confirmação, e cada máquina guarda uma cópia do que tirou. O plugin é desinstalado: os dados dele
+ficam, mas para voltar a usar é preciso instalar de novo. **Marcar todas** nunca apaga.
+
+**Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
+desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.
+
 ### Configuração compartilhada entre máquinas
+
+Para manter ajustes, chaves e regras iguais o tempo todo, use a [máquina principal](#máquina-principal-a-mesma-configuração-em-todas).
+Esta tela é a cópia feita na hora, de uma máquina para as que você escolher, e leva também as contas e a aparência.
 
 Configurações → Servidor → **Configuração compartilhada** leva a configuração do Claude Code e do
 Codex de uma máquina para outras: skills, agents, hooks (com os arquivos que eles usam), barra de

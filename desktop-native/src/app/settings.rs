@@ -1277,6 +1277,7 @@ impl Hangar {
         let selected = if floating { theme::accent().alpha(0.26) } else { theme::selected_row() };
         let new_count = self.guide.new_count();
         let status_dot = self.status_nav_dot();
+        let differing = self.machine_differences();
         let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
         let guides = self.guide_visible(Page::Updates);
         let server_scope = self.server_scope_context(cx);
@@ -1298,6 +1299,8 @@ impl Hangar {
                             theme::on_accent(), theme::accent()).rounded_full())))
                     .when(page_item == Page::WhatsApp && !on && super::whatsapp::show_new_badge(), |el| el.child(div().ml_auto()
                         .child(super::vault::chip(tr("settings_nav_new"), theme::on_accent(), theme::accent()).rounded_full())))
+                    .when(page_item == Page::Servers && differing > 0, |el| el.child(div().ml_auto()
+                        .child(super::vault::chip(differing.to_string(), theme::warning_text(), theme::warning().opacity(0.16)).rounded_full())))
                     // Só o estado do servidor selecionado; de pé, sem ponto.
                     .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (color, _)| el.child(div().ml_auto()
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
@@ -1322,6 +1325,7 @@ impl Hangar {
                 let dot = match block.key {
                     "settings_group_system" if !block.open => status_dot.as_ref().map(|(color, _)| *color)
                         .or_else(|| (guides && new_count > 0).then(theme::accent)),
+                    "settings_group_machines" if !block.open && differing > 0 => Some(theme::warning()),
                     "settings_group_integrations" if !block.open && super::whatsapp::show_new_badge() => Some(theme::accent()),
                     _ => None,
                 };

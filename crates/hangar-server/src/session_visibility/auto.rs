@@ -11,13 +11,10 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::config::{AutoHide, Sleep, load, save};
+use super::config::{AutoHide, Sleep, in_range, load, path, save};
 use super::{blocking, home, refuse};
 use crate::routes::{AppState, cors, gate};
 use crate::session_write::json_response;
-
-/// A rota aceita de 1 min (verificação manual) a 7 dias; a tela só oferece horas inteiras.
-const MAX_MINUTES: u32 = 7 * 24 * 60;
 
 /// Corpo do `PUT`: sem `sleep` o gravado fica (clientes antigos não o conhecem).
 #[derive(Deserialize)]
@@ -52,15 +49,15 @@ async fn serve(st: &AppState, req: Request) -> Response {
             Err(error) => store_failed(st, &error),
         };
     }
-    let in_range = |minutes: u32| (1..=MAX_MINUTES).contains(&minutes);
     let parsed = to_bytes(req.into_body(), 4096).await.ok()
         .and_then(|raw| serde_json::from_slice::<Put>(&raw).ok())
         .filter(|put| in_range(put.after_minutes) && put.sleep.is_none_or(|s| in_range(s.after_minutes)));
     let Some(put) = parsed else {
         return refuse(StatusCode::UNPROCESSABLE_ENTITY, "session_auto_hide_invalid", "prazo fora de 1 minuto a 7 dias, ou campo desconhecido");
     };
-    // Ler e gravar no mesmo trabalho bloqueante: o merge não vê o arquivo de antes de outro PUT.
+    // Ler e gravar sob a trava: o merge não vê o arquivo de antes de outra gravação.
     let saved = blocking(move || {
+        let _lock = hangar_runtime::session_defaults::store::lock(&path(&home))?;
         let sleep = match put.sleep { Some(sleep) => sleep, None => load(&home)?.sleep };
         let value = AutoHide { enabled: put.enabled, after_minutes: put.after_minutes, sleep };
         save(&home, &value).map(|()| value)
@@ -76,7 +73,7 @@ async fn serve(st: &AppState, req: Request) -> Response {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::super::config::path;
+    use super::super::config::MAX_MINUTES;
     use super::super::fixture::{call, state};
     use super::*;
 

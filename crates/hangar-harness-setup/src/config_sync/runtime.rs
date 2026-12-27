@@ -201,7 +201,19 @@ impl RuntimeConfig {
     }
     fn apply_checked_inner(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>, strip_changed_api_key_id: bool)->Result<Map<String,Value>,RuntimeError> {
         let _guard=WRITES.lock().unwrap_or_else(|e|e.into_inner());
-        let mut current=read_for_write(&self.path)?;
+        let current=read_for_write(&self.path)?;
+        self.write_locked(current,changes,remove,strip_changed_api_key_id)
+    }
+    /// Grava o que `change` monta a partir do arquivo lido sob a trava e devolve como ele ficou; `None` não grava nada.
+    /// O `api_key_id` que veio fica: quem chama traz a chave e o vínculo juntos.
+    pub fn apply_with(&self, change:impl FnOnce(&Map<String,Value>)->Option<(Map<String,Value>,BTreeSet<String>)>)->Result<Option<Map<String,Value>>,RuntimeError> {
+        let _guard=WRITES.lock().unwrap_or_else(|e|e.into_inner());
+        let current=read_for_write(&self.path)?;
+        let Some((changes,remove))=change(&current) else {return Ok(None)};
+        self.write_locked(current,&changes,&remove,false).map(Some)
+    }
+    /// Com a trava `WRITES` na mão de quem chama.
+    fn write_locked(&self, mut current:Values, changes:&Map<String,Value>, remove:&BTreeSet<String>, strip_changed_api_key_id: bool)->Result<Map<String,Value>,RuntimeError> {
         let mut requested=Values::copied(changes);
         let proxy = requested.shift_remove("jev_aux_cliproxy").unwrap_or(Value::Null);
         let import_proxy = proxy == Value::Bool(true);
@@ -488,10 +500,22 @@ fn write_values(path: &std::path::Path, current: &Values) -> Result<(), RuntimeE
     CACHE.lock().unwrap_or_else(|e|e.into_inner()).remove(path);
     Ok(())
 }
+/// O arquivo como está; ilegível é erro, ausente é vazio.
+pub fn read_file(path: &std::path::Path) -> Result<Map<String, Value>, RuntimeError> {
+    read_for_write(path).map(Values::into_map)
+}
 pub fn set_sync(path: &std::path::Path, enabled: bool) -> Result<(), RuntimeError> {
     let _guard = WRITES.lock().unwrap_or_else(|e|e.into_inner());
     let mut current = read_for_write(path)?;
     current.insert("sync".into(), json!(enabled));
+    write_values(path, &current)
+}
+/// O provedor da última sessão aberta. Igual não regrava.
+pub fn set_last_session_provider(path: &std::path::Path, provider: &str) -> Result<(), RuntimeError> {
+    let _guard = WRITES.lock().unwrap_or_else(|e|e.into_inner());
+    let mut current = read_for_write(path)?;
+    if current.get("last_session_provider").and_then(Value::as_str) == Some(provider) {return Ok(());}
+    current.insert("last_session_provider".into(), json!(provider));
     write_values(path, &current)
 }
 pub fn sync_enabled(path: &std::path::Path, fallback: bool) -> bool {

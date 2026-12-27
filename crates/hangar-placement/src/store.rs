@@ -20,8 +20,20 @@ pub fn load(home: &Path) -> io::Result<PlacementConfig> {
     }
 }
 
+/// Uma trava para toda gravação: quem confere o que está gravado antes de trocar não apaga a de outro no meio.
+pub fn lock(home: &Path) -> io::Result<std::fs::File> {
+    hangar_core::fs::lock_file_with_parent(&path(home).with_extension("lock"))
+}
+
 /// Grava inteiro, sem ler antes: é a gravação explícita que recupera um arquivo ilegível.
 pub fn save(home: &Path, config: &PlacementConfig) -> Result<(), SaveError> {
+    validate(config).map_err(SaveError::Invalid)?;
+    let _lock = lock(home).map_err(SaveError::Io)?;
+    write(home, config)
+}
+
+/// O `save` de quem já está com a `lock`.
+pub fn write(home: &Path, config: &PlacementConfig) -> Result<(), SaveError> {
     validate(config).map_err(SaveError::Invalid)?;
     let path = path(home);
     let parent = path.parent().ok_or_else(|| SaveError::Io(io::Error::other("sem pasta")))?;

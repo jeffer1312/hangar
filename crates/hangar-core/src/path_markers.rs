@@ -127,7 +127,11 @@ pub fn resolve(text: &str, roots: &Roots) -> String {
                 .trim_end_matches('/'),
         );
         let rest = &text[found.end()..];
-        let end = rest.find(rest_end).unwrap_or(rest.len());
+        let mut end = rest.find(rest_end).unwrap_or(rest.len());
+        // Barra antes de aspas é escape delas, não separador.
+        if rest[end..].starts_with('"') {
+            end = rest[..end].trim_end_matches('\\').len();
+        }
         out.push_str(&rest[..end].replace('\\', "/"));
         previous = found.end() + end;
     }
