@@ -423,8 +423,11 @@ e sem círculo perfeito.
 
 - **Sem círculo:** com um centro só, os grupos pequenos fecham um anel em volta do maior. Cada grupo ligado tem o seu centro e a sua força
   (`memory_map/layout.rs`, `anchors`), sempre iguais para as mesmas notas.
-- **Notas sem ligação ficam escondidas**, com um botão para mostrá-las: num projeto real eram 346 de 901 e formavam um segundo anel. A busca
-  conta as que achou entre as escondidas.
+- **Notas sem ligação aparecem desde o começo**, com um botão para escondê-las. Nasceram escondidas, porque num projeto real eram 346 de 901;
+  o dono pediu o contrário no mesmo dia. Escondidas, a busca conta as que achou entre elas.
+- **Arrastar gira**, no cartão e na página, e soltar em movimento dá embalo. Na página, mover o mapa é com o botão direito ou o do meio.
+- **As bolinhas são um traço por cor, não `paint_quad`:** ele encaixa cada uma no pixel inteiro, e no giro lento elas tremiam. Com 912 notas
+  e 726 ligações, montar o quadro leva cerca de 0,6 ms no Linux. O cartão anda a 30 passos por segundo, como os logos; a página, a 60.
 - **Resumo de sessão fica de fora:** é relato de conversa, não conhecimento ligado.
 - **A rota lê só o índice** (`Store::outline`), sem abrir os arquivos, para não segurar a trava que a busca dos agentes também usa.
 - **Memória desligada ou servidor sem a rota:** o cartão não aparece.

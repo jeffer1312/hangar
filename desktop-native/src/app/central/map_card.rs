@@ -1,4 +1,4 @@
-//! O cartão "Mapa da memória": a prévia do lugar com mais notas, girando devagar. O clique abre a página nele.
+//! O cartão "Mapa da memória": a prévia do lugar com mais notas, girando devagar e com o mouse. O clique abre a página nele.
 use super::super::memory_map::{counts_line, view::MapLook};
 use super::*;
 
@@ -34,7 +34,7 @@ impl Hangar {
             Ok(Some((_, None))) => note(tr("loading")),
             Ok(Some((place, Some(graph)))) => {
                 let counts = format!("{} · {}", place.name(), counts_line(&place, graph.links.len()));
-                let look = MapLook { graph, paused: appearance::get().central_motion_paused };
+                let look = MapLook { graph, paused: appearance::get().central_motion_paused, hangar: cx.entity().downgrade() };
                 div()
                     .flex_1()
                     .min_h_0()
@@ -48,10 +48,8 @@ impl Hangar {
                             .min_h_0()
                             .relative()
                             .rounded(px(6.))
-                            .cursor_pointer()
                             .hover(|s| s.bg(theme::hover()))
-                            .child(div().absolute().inset_0().child(self.memory_map_slot("central-memory-map", look)))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_memory_map(place.id.clone(), window, cx))),
+                            .child(div().absolute().inset_0().child(self.memory_map_slot("central-memory-map", look))),
                     )
                     .child(
                         div()

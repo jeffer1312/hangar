@@ -1,15 +1,21 @@
-//! O desenho do mapa e as duas views que o mostram: a prévia do cartão da Central, só para olhar, e a da página, com
-//! arrastar, zoom e a nota escolhida.
+//! O desenho do mapa e as duas views que o mostram: a prévia do cartão da Central, que só gira, e a da página, que
+//! também anda, aproxima e mostra a nota escolhida.
 use super::*;
 use super::rail::preview;
 use super::layout::{Camera, Pos, clip_line};
-use gpui_kit::{ContentMask, PathBuilder, ScrollEvent, TextAlign, TextRun, canvas, fill};
+use gpui_kit::{ContentMask, FillOptions, FillRule, PathBuilder, PathStyle, ScrollEvent, TextAlign, TextRun, canvas, fill};
 use std::{cell::Cell, rc::Rc};
 
 /// Radianos por segundo: uma volta em cerca de um minuto e meio.
 const TURN: f32 = 0.07;
 /// Pixels que o ponteiro anda antes de o clique virar arrasto.
 const DRAG_AFTER: f32 = 6.;
+/// O embalo mais rápido que o mouse dá, em radianos por segundo.
+const FASTEST: f32 = 6.;
+/// Quanto do embalo se perde por segundo, até o giro voltar ao normal.
+const SETTLE: f32 = 2.5;
+/// Ponteiro parado por este tempo antes de soltar: sem embalo.
+const HELD: Duration = Duration::from_millis(80);
 /// Folga em volta da nota para o ponteiro achá-la.
 const PICK_SLACK: f32 = 5.;
 
@@ -86,14 +92,14 @@ impl Scene {
             paint_lines(graph.links.iter().filter(|link| of_focus(link)), &at, origin, size, 1.4, theme::accent().opacity(0.9), window);
         }
 
-        let mut disc = |(x, y): Pos, radius: f32, color: Hsla| {
-            if x + radius < 0. || y + radius < 0. || x - radius > size.0 || y - radius > size.1 { return; }
-            let quad = Bounds { origin: origin + point(px(x - radius), px(y - radius)), size: gpui_kit::size(px(radius * 2.), px(radius * 2.)) };
-            window.paint_quad(fill(quad, color).corner_radii(px(radius)));
-        };
-        if let Some(focus) = self.focus { disc(at[focus], graph.drawn_radius(focus, camera.scale) + 4., theme::accent().opacity(0.4)); }
-        for (i, &p) in at.iter().enumerate() {
-            disc(p, graph.drawn_radius(i, camera.scale), graph.tones[i].color().opacity(if is_lit(i) { 1. } else { 0.14 }));
+        if let Some(focus) = self.focus {
+            paint_discs([(at[focus], graph.drawn_radius(focus, camera.scale) + 4.)].into_iter(), origin, size, theme::accent().opacity(0.4), window);
+        }
+        for (on, opacity) in [(false, 0.14), (true, 1.)] {
+            for tone in Tone::ALL {
+                let discs = (0..at.len()).filter(|&i| graph.tones[i] == tone && is_lit(i) == on).map(|i| (at[i], graph.drawn_radius(i, camera.scale)));
+                paint_discs(discs, origin, size, tone.color().opacity(opacity), window);
+            }
         }
         if self.names { self.paint_names(&at, camera.scale, origin, size, window, cx); }
     }
@@ -153,13 +159,122 @@ fn paint_lines<'a>(links: impl Iterator<Item = &'a [usize; 2]>, at: &[Pos], orig
     if any && let Ok(path) = path.build() { window.paint_path(path, color); }
 }
 
+/// As bolinhas de uma cor, num traço só. Não são `paint_quad`: ele encaixa cada uma no pixel inteiro, e no giro lento elas
+/// tremem, cada uma pulando na sua hora.
+fn paint_discs(discs: impl Iterator<Item = (Pos, f32)>, origin: Point<Pixels>, size: Pos, color: Hsla, window: &mut Window) {
+    const ARCS: usize = 8;
+    let half = std::f32::consts::PI / ARCS as f32;
+    // Os pontos da volta e, entre eles, os de controle, um pouco para fora do círculo.
+    let ring: [Pos; ARCS * 2] = std::array::from_fn(|k| {
+        let (sin, cos) = (k as f32 * half).sin_cos();
+        let out = if k % 2 == 1 { 1. / half.cos() } else { 1. };
+        (cos * out, sin * out)
+    });
+    // Sem isto, onde duas bolinhas se cobrem ficaria um buraco.
+    let mut path = PathBuilder::default().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
+    let mut any = false;
+    for ((x, y), radius) in discs {
+        if x + radius < 0. || y + radius < 0. || x - radius > size.0 || y - radius > size.1 { continue; }
+        let spot = |k: usize| { let (u, v) = ring[k % ring.len()]; origin + point(px(x + u * radius), px(y + v * radius)) };
+        path.move_to(spot(0));
+        for k in (0..ring.len()).step_by(2) { path.curve_to(spot(k + 2), spot(k + 1)); }
+        path.close();
+        any = true;
+    }
+    if any && let Ok(path) = path.build() { window.paint_path(path, color); }
+}
+
 fn extent(bounds: Bounds<Pixels>) -> Pos { (f32::from(bounds.size.width), f32::from(bounds.size.height)) }
+
+// ── Girar com o mouse ───────────────────────────────────────────────────────
+
+/// O giro do mapa. O arrasto dá o embalo; solto, ele volta aos poucos ao giro lento, para o lado em que a pessoa jogou.
+struct Spin { speed: f32, way: f32, moved_at: Instant }
+
+impl Spin {
+    fn new() -> Self { Self { speed: TURN, way: 1., moved_at: Instant::now() } }
+
+    fn goal(&self, on: bool) -> f32 { if on { self.way * TURN } else { 0. } }
+
+    /// O embalo ainda não passou: até lá, o desenho pede todos os quadros.
+    fn coasting(&self, on: bool) -> bool { self.speed != self.goal(on) }
+
+    /// O giro de um passo de `dt` segundos.
+    fn step(&mut self, dt: f32, on: bool) -> f32 {
+        let goal = self.goal(on);
+        self.speed = goal + (self.speed - goal) * (-SETTLE * dt).exp();
+        if (self.speed - goal).abs() < 0.005 { self.speed = goal; }
+        self.speed * dt
+    }
+
+    /// O ponteiro girou o mapa em `by` radianos.
+    fn dragged(&mut self, by: f32) {
+        let dt = std::mem::replace(&mut self.moved_at, Instant::now()).elapsed().as_secs_f32().max(0.001);
+        self.speed += ((by / dt).clamp(-FASTEST, FASTEST) - self.speed) * 0.35;
+    }
+
+    fn released(&mut self) {
+        if self.moved_at.elapsed() > HELD { self.speed = 0.; }
+        if self.speed != 0. { self.way = self.speed.signum(); }
+    }
+}
+
+struct Drag { button: MouseButton, last: Point<Pixels>, moved: f32 }
+
+impl Drag {
+    fn new(event: &MouseDownEvent) -> Self { Self { button: event.button, last: event.position, moved: 0. } }
+
+    /// Já não é um clique.
+    fn started(&self) -> bool { self.moved > DRAG_AFTER }
+
+    /// O passo do ponteiro, quando o clique já virou arrasto.
+    fn step(&mut self, to: Point<Pixels>) -> Option<(Point<Pixels>, Point<Pixels>)> {
+        let from = std::mem::replace(&mut self.last, to);
+        self.moved += f32::from(to.x - from.x).hypot(f32::from(to.y - from.y));
+        self.started().then_some((from, to))
+    }
+}
+
+/// Quem segue o ponteiro pela janela inteira: o arrasto continua, e termina, fora da área do mapa.
+trait Draggable: Sized + 'static {
+    fn drag(&mut self) -> &mut Option<Drag>;
+    fn dragged(&mut self, from: Point<Pixels>, to: Point<Pixels>, button: MouseButton, cx: &mut Context<Self>);
+    fn dropped(&mut self, drag: Drag, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>);
+}
+
+fn follow_drag<V: Draggable>(view: &WeakEntity<V>, window: &mut Window) {
+    let (moving, releasing) = (view.clone(), view.clone());
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        if !phase.capture() { return; }
+        let _ = moving.update(cx, |view, cx| {
+            let Some(drag) = view.drag() else { return };
+            // Solto fora da janela: o aviso de soltar não chegou.
+            if event.pressed_button != Some(drag.button) { *view.drag() = None; cx.notify(); return; }
+            let button = drag.button;
+            if let Some((from, to)) = drag.step(event.position) { view.dragged(from, to, button, cx); }
+        });
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if !phase.capture() { return; }
+        let _ = releasing.update(cx, |view, cx| {
+            let Some(drag) = view.drag().take_if(|drag| drag.button == event.button) else { return };
+            cx.notify();
+            view.dropped(drag, event, window, cx);
+        });
+    });
+}
+
+/// A posição do ponteiro dentro da área.
+fn inside(bounds: Bounds<Pixels>, position: Point<Pixels>) -> Pos {
+    let at = position - bounds.origin;
+    (f32::from(at.x), f32::from(at.y))
+}
 
 // ── Prévia da Central ───────────────────────────────────────────────────────
 
 /// O mapa do cartão da Central, pintado fora da área guardada dela (`memory_map_slot`).
 #[derive(Clone)]
-pub(crate) struct MapLook { pub(crate) graph: Arc<Graph>, pub(crate) paused: bool }
+pub(crate) struct MapLook { pub(crate) graph: Arc<Graph>, pub(crate) paused: bool, pub(crate) hangar: WeakEntity<Hangar> }
 
 #[derive(IntoElement)]
 pub(crate) struct MapPreview { key: ElementId, look: MapLook }
@@ -168,15 +283,43 @@ impl MapPreview {
     pub(crate) fn new(key: impl Into<ElementId>, look: MapLook) -> Self { Self { key: key.into(), look } }
 }
 
-struct PreviewView { look: MapLook, angle: f32, last: Instant, visible: Rc<Cell<bool>> }
+struct PreviewView { look: MapLook, angle: f32, spin: Spin, drag: Option<Drag>, last: Instant, visible: Rc<Cell<bool>>, bounds: Rc<Cell<Bounds<Pixels>>> }
+
+impl PreviewView {
+    fn turning(&self) -> bool { self.visible.get() && self.drag.is_none() && (!self.look.paused || self.spin.coasting(false)) }
+}
+
+impl Draggable for PreviewView {
+    fn drag(&mut self) -> &mut Option<Drag> { &mut self.drag }
+
+    fn dragged(&mut self, from: Point<Pixels>, to: Point<Pixels>, _: MouseButton, cx: &mut Context<Self>) {
+        let bounds = self.bounds.get();
+        let by = Camera::turn(inside(bounds, from), inside(bounds, to), extent(bounds));
+        self.angle += by;
+        self.spin.dragged(by);
+        cx.notify();
+    }
+
+    fn dropped(&mut self, drag: Drag, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if drag.started() { self.spin.released(); return; }
+        let place = self.look.graph.place.id.clone();
+        let _ = self.look.hangar.update(cx, |this, cx| this.open_memory_map(place, window, cx));
+    }
+}
 
 impl Render for PreviewView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dt = std::mem::replace(&mut self.last, Instant::now()).elapsed().as_secs_f32().min(0.1);
-        if chrome::motion_allowed(cx) && !self.look.paused { self.angle += dt * TURN; }
-        let (scene, visible) = (Scene::whole(self.look.graph.clone(), self.angle), self.visible.clone());
-        canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),
-            move |bounds, _, window, cx| scene.paint(bounds, window, cx)).size_full()
+        if chrome::motion_allowed(cx) && self.turning() {
+            self.angle += self.spin.step(dt, !self.look.paused);
+            if self.spin.coasting(!self.look.paused) { window.request_animation_frame(); }
+        }
+        let (scene, visible, bounds, view) = (Scene::whole(self.look.graph.clone(), self.angle), self.visible.clone(), self.bounds.clone(), cx.weak_entity());
+        div().id("memory-map-preview").size_full()
+            .map(|el| if self.drag.as_ref().is_some_and(Drag::started) { el.cursor_grabbing() } else { el.cursor_pointer() })
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| this.drag = Some(Drag::new(event))))
+            .child(canvas(move |area, window, _| { visible.set(window.content_mask().bounds.intersects(&area)); bounds.set(area); },
+                move |area, _, window, cx| { follow_drag(&view, window); scene.paint(area, window, cx); }).size_full())
     }
 }
 
@@ -185,9 +328,9 @@ impl RenderOnce for MapPreview {
         let look = self.look;
         let first = look.clone();
         let view = chrome::keyed_view(self.key, window, cx, |cx| {
-            // Metade dos passos dos logos: o giro é lento e o mapa tem mil notas. Cai nos mesmos quadros que eles.
-            chrome::pulse_every(chrome::SMOOTH_TICK * 2, |view: &PreviewView| view.visible.get() && !view.look.paused, true, cx);
-            PreviewView { look: first, angle: 0., last: Instant::now(), visible: Rc::new(Cell::new(true)) }
+            // Nos mesmos quadros dos logos.
+            chrome::pulse_every(chrome::SMOOTH_TICK, PreviewView::turning, true, cx);
+            PreviewView { look: first, angle: 0., spin: Spin::new(), drag: None, last: Instant::now(), visible: Rc::new(Cell::new(true)), bounds: Rc::default() }
         });
         view.update(cx, |view, cx| {
             if !Arc::ptr_eq(&view.look.graph, &look.graph) || view.look.paused != look.paused { view.look = look; cx.notify(); }
@@ -198,15 +341,14 @@ impl RenderOnce for MapPreview {
 
 // ── Página ──────────────────────────────────────────────────────────────────
 
-struct Drag { last: Point<Pixels>, moved: f32 }
-
 pub(crate) struct MapView {
     hangar: WeakEntity<Hangar>,
     graph: Arc<Graph>,
     camera: Camera,
     /// A câmera acompanha o tamanho da janela até a pessoa mexer nela.
     fitted: bool,
-    pub(super) spin: bool,
+    pub(super) spinning: bool,
+    spin: Spin,
     hovered: Option<usize>,
     selected: Option<usize>,
     found: Option<Rc<Vec<usize>>>,
@@ -221,22 +363,20 @@ pub(crate) struct MapView {
 
 impl MapView {
     pub(super) fn new(graph: Arc<Graph>, hangar: WeakEntity<Hangar>, cx: &mut Context<Self>) -> Self {
-        chrome::pulse_every(chrome::SMOOTH_TICK, Self::turning, true, cx);
-        Self { hangar, graph, camera: Camera::default(), fitted: true, spin: !cx.reduce_motion(), hovered: None, selected: None,
+        // O dobro dos passos do cartão: na página inteira, a mesma volta anda mais pixels.
+        chrome::pulse_every(chrome::SMOOTH_TICK / 2, Self::turning, true, cx);
+        Self { hangar, graph, camera: Camera::default(), fitted: true, spinning: !cx.reduce_motion(), spin: Spin::new(), hovered: None, selected: None,
             found: None, found_hidden: 0, found_at: None, drag: None, bounds: Rc::default(), last: Instant::now() }
     }
 
     /// Com uma nota em destaque ou uma busca o giro espera: o alvo não foge do ponteiro.
-    fn turning(&self) -> bool { self.spin && self.focus().is_none() && self.found.is_none() && self.drag.is_none() }
+    fn turning(&self) -> bool { (self.spinning || self.spin.coasting(false)) && self.focus().is_none() && self.found.is_none() && self.drag.is_none() }
 
     fn focus(&self) -> Option<usize> { self.hovered.or(self.selected) }
 
     fn size(&self) -> Pos { extent(self.bounds.get()) }
 
-    fn local(&self, position: Point<Pixels>) -> Pos {
-        let at = position - self.bounds.get().origin;
-        (f32::from(at.x), f32::from(at.y))
-    }
+    fn local(&self, position: Point<Pixels>) -> Pos { inside(self.bounds.get(), position) }
 
     /// A câmera do último quadro.
     fn camera(&self) -> Camera { if self.fitted { self.graph.fit(self.size(), self.camera.angle) } else { self.camera } }
@@ -306,7 +446,9 @@ impl MapView {
     }
 
     pub(super) fn toggle_spin(&mut self, cx: &mut Context<Self>) {
-        self.spin = !self.spin;
+        self.spinning = !self.spinning;
+        // Pausar para na hora, sem embalo.
+        self.spin.speed = 0.;
         cx.notify();
     }
 
@@ -318,32 +460,14 @@ impl MapView {
     fn pick(&self, position: Point<Pixels>) -> Option<usize> { self.graph.pick(self.camera(), self.size(), self.local(position), PICK_SLACK) }
 
     fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.drag.is_some() && event.pressed_button != Some(MouseButton::Left) { self.drag = None; }
-        let Some(drag) = &mut self.drag else {
-            let hovered = self.pick(event.position);
-            if hovered != self.hovered { self.hovered = hovered; cx.notify(); }
-            return;
-        };
-        let from = std::mem::replace(&mut drag.last, event.position);
-        let step = event.position - from;
-        drag.moved += f32::from(step.x).hypot(f32::from(step.y));
-        if drag.moved <= DRAG_AFTER { return; }
-        self.hovered = None;
-        let (from, to) = (self.local(from), self.local(event.position));
-        self.steer(|camera, size| camera.drag(from, to, size), cx);
+        if self.drag.is_some() { return; }
+        let hovered = self.pick(event.position);
+        if hovered != self.hovered { self.hovered = hovered; cx.notify(); }
     }
 
-    fn pointer_released(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag.take() else { return };
+    fn pointer_pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.drag = Some(Drag::new(event));
         cx.notify();
-        if drag.moved > DRAG_AFTER { return; }
-        let note = self.pick(event.position);
-        if event.click_count >= 2 {
-            if let Some(note) = note { self.open_note(note, window, cx); }
-            return;
-        }
-        self.selected = note.filter(|_| note != self.selected);
-        if self.selected.is_none() { self.hovered = None; }
     }
 
     fn open_note(&mut self, note: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -382,23 +506,55 @@ impl MapView {
     }
 }
 
+impl Draggable for MapView {
+    fn drag(&mut self) -> &mut Option<Drag> { &mut self.drag }
+
+    /// O botão esquerdo gira; o direito e o do meio andam com o mapa.
+    fn dragged(&mut self, from: Point<Pixels>, to: Point<Pixels>, button: MouseButton, cx: &mut Context<Self>) {
+        self.hovered = None;
+        let (from, to) = (self.local(from), self.local(to));
+        if button != MouseButton::Left { return self.steer(|camera, size| camera.drag(from, to, size), cx); }
+        let by = Camera::turn(from, to, self.size());
+        self.camera.angle += by;
+        self.spin.dragged(by);
+        cx.notify();
+    }
+
+    fn dropped(&mut self, drag: Drag, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if drag.button != MouseButton::Left { return; }
+        if drag.started() {
+            self.spin.released();
+            // Com o giro à espera, o embalo guardado sairia sozinho depois.
+            if !self.turning() { self.spin.speed = 0.; }
+            return;
+        }
+        let note = self.pick(event.position);
+        if event.click_count >= 2 {
+            if let Some(note) = note { self.open_note(note, window, cx); }
+            return;
+        }
+        self.selected = note.filter(|_| note != self.selected);
+        if self.selected.is_none() { self.hovered = None; }
+    }
+}
+
 impl Render for MapView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dt = std::mem::replace(&mut self.last, Instant::now()).elapsed().as_secs_f32().min(0.05);
-        if chrome::motion_allowed(cx) && self.turning() { self.camera.angle += dt * TURN; }
+        if chrome::motion_allowed(cx) && self.turning() {
+            self.camera.angle += self.spin.step(dt, self.spinning);
+            if self.spin.coasting(self.spinning) { window.request_animation_frame(); }
+        }
         let scene = Scene { graph: self.graph.clone(), camera: (!self.fitted).then_some(self.camera), angle: self.camera.angle, focus: self.focus(),
             found: self.found.clone(), names: true };
-        let bounds = self.bounds.clone();
+        let (bounds, view) = (self.bounds.clone(), cx.weak_entity());
         let panel = self.selected.map(|note| self.note_panel(note, cx));
         div().id("memory-map").relative().size_full().overflow_hidden()
             .map(|el| if self.drag.is_some() { el.cursor_grabbing() } else if self.hovered.is_some() { el.cursor_pointer() } else { el.cursor_grab() })
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                this.drag = Some(Drag { last: event.position, moved: 0. });
-                cx.notify();
-            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.pointer_pressed(event, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, _, cx| this.pointer_pressed(event, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(|this, event: &MouseDownEvent, _, cx| this.pointer_pressed(event, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.pointer_moved(event, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, window, cx| this.pointer_released(event, window, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| if this.drag.take().is_some() { cx.notify(); }))
             .on_hover(cx.listener(|this, inside: &bool, _, cx| if !*inside && this.hovered.take().is_some() { cx.notify(); }))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let turned = f32::from(event.delta.pixel_delta(px(20.)).y).clamp(-80., 80.);
@@ -406,7 +562,7 @@ impl Render for MapView {
                 this.steer(|camera, size| camera.zoom((turned * 0.003).exp(), pointer, size), cx);
                 cx.stop_propagation();
             }))
-            .child(canvas(move |area, _, _| bounds.set(area), move |area, _, window, cx| scene.paint(area, window, cx)).absolute().inset_0())
+            .child(canvas(move |area, _, _| bounds.set(area), move |area, _, window, cx| { follow_drag(&view, window); scene.paint(area, window, cx); }).absolute().inset_0())
             .child(self.legend())
             .children(panel)
     }
@@ -414,7 +570,7 @@ impl Render for MapView {
 
 #[cfg(test)]
 mod tests {
-    use super::Tone;
+    use super::{Spin, TURN, Tone};
 
     #[test]
     fn the_color_says_the_kind_and_knowledge_has_its_own() {
@@ -422,5 +578,18 @@ mod tests {
         assert_eq!(Tone::of("conhecimento", "solution"), Tone::Solution);
         assert_eq!(Tone::of("hangar", "inbox"), Tone::Note);
         assert_eq!(Tone::of("conhecimento", "note"), Tone::Knowledge);
+    }
+
+    #[test]
+    fn a_throw_slows_down_to_the_slow_turn_of_its_own_side() {
+        let mut spin = Spin::new();
+        spin.speed = -4.;
+        spin.released();
+        assert!(spin.step(0.1, true) < -TURN * 0.1);
+        for _ in 0..100 { spin.step(0.1, true); }
+        assert!(!spin.coasting(true));
+        assert_eq!(spin.speed, -TURN);
+        for _ in 0..100 { spin.step(0.1, false); }
+        assert_eq!(spin.speed, 0.);
     }
 }
