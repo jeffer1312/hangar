@@ -192,7 +192,10 @@ fn extent(bounds: Bounds<Pixels>) -> Pos { (f32::from(bounds.size.width), f32::f
 struct Spin { speed: f32, way: f32, moved_at: Instant }
 
 impl Spin {
-    fn new() -> Self { Self { speed: TURN, way: 1., moved_at: Instant::now() } }
+    fn new(on: bool) -> Self { Self { speed: if on { TURN } else { 0. }, way: 1., moved_at: Instant::now() } }
+
+    /// Parado na mão de quem pegou, ou à espera: o embalo de antes não volta depois.
+    fn stop(&mut self) { (self.speed, self.moved_at) = (0., Instant::now()); }
 
     fn goal(&self, on: bool) -> f32 { if on { self.way * TURN } else { 0. } }
 
@@ -238,6 +241,7 @@ impl Drag {
 /// Quem segue o ponteiro pela janela inteira: o arrasto continua, e termina, fora da área do mapa.
 trait Draggable: Sized + 'static {
     fn drag(&mut self) -> &mut Option<Drag>;
+    fn spin(&mut self) -> &mut Spin;
     fn dragged(&mut self, from: Point<Pixels>, to: Point<Pixels>, button: MouseButton, cx: &mut Context<Self>);
     fn dropped(&mut self, drag: Drag, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>);
 }
@@ -249,7 +253,7 @@ fn follow_drag<V: Draggable>(view: &WeakEntity<V>, window: &mut Window) {
         let _ = moving.update(cx, |view, cx| {
             let Some(drag) = view.drag() else { return };
             // Solto fora da janela: o aviso de soltar não chegou.
-            if event.pressed_button != Some(drag.button) { *view.drag() = None; cx.notify(); return; }
+            if event.pressed_button != Some(drag.button) { *view.drag() = None; view.spin().stop(); cx.notify(); return; }
             let button = drag.button;
             if let Some((from, to)) = drag.step(event.position) { view.dragged(from, to, button, cx); }
         });
@@ -292,6 +296,8 @@ impl PreviewView {
 impl Draggable for PreviewView {
     fn drag(&mut self) -> &mut Option<Drag> { &mut self.drag }
 
+    fn spin(&mut self) -> &mut Spin { &mut self.spin }
+
     fn dragged(&mut self, from: Point<Pixels>, to: Point<Pixels>, _: MouseButton, cx: &mut Context<Self>) {
         let bounds = self.bounds.get();
         let by = Camera::turn(inside(bounds, from), inside(bounds, to), extent(bounds));
@@ -317,7 +323,7 @@ impl Render for PreviewView {
         let (scene, visible, bounds, view) = (Scene::whole(self.look.graph.clone(), self.angle), self.visible.clone(), self.bounds.clone(), cx.weak_entity());
         div().id("memory-map-preview").size_full()
             .map(|el| if self.drag.as_ref().is_some_and(Drag::started) { el.cursor_grabbing() } else { el.cursor_pointer() })
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| this.drag = Some(Drag::new(event))))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| { this.spin.stop(); this.drag = Some(Drag::new(event)); }))
             .child(canvas(move |area, window, _| { visible.set(window.content_mask().bounds.intersects(&area)); bounds.set(area); },
                 move |area, _, window, cx| { follow_drag(&view, window); scene.paint(area, window, cx); }).size_full())
     }
@@ -330,7 +336,7 @@ impl RenderOnce for MapPreview {
         let view = chrome::keyed_view(self.key, window, cx, |cx| {
             // Nos mesmos quadros dos logos.
             chrome::pulse_every(chrome::SMOOTH_TICK, PreviewView::turning, true, cx);
-            PreviewView { look: first, angle: 0., spin: Spin::new(), drag: None, last: Instant::now(), visible: Rc::new(Cell::new(true)), bounds: Rc::default() }
+            PreviewView { spin: Spin::new(!first.paused), look: first, angle: 0., drag: None, last: Instant::now(), visible: Rc::new(Cell::new(true)), bounds: Rc::default() }
         });
         view.update(cx, |view, cx| {
             if !Arc::ptr_eq(&view.look.graph, &look.graph) || view.look.paused != look.paused { view.look = look; cx.notify(); }
@@ -365,7 +371,7 @@ impl MapView {
     pub(super) fn new(graph: Arc<Graph>, hangar: WeakEntity<Hangar>, cx: &mut Context<Self>) -> Self {
         // O dobro dos passos do cartão: na página inteira, a mesma volta anda mais pixels.
         chrome::pulse_every(chrome::SMOOTH_TICK / 2, Self::turning, true, cx);
-        Self { hangar, graph, camera: Camera::default(), fitted: true, spinning: !cx.reduce_motion(), spin: Spin::new(), hovered: None, selected: None,
+        Self { hangar, graph, camera: Camera::default(), fitted: true, spinning: !cx.reduce_motion(), spin: Spin::new(!cx.reduce_motion()), hovered: None, selected: None,
             found: None, found_hidden: 0, found_at: None, drag: None, bounds: Rc::default(), last: Instant::now() }
     }
 
@@ -448,7 +454,7 @@ impl MapView {
     pub(super) fn toggle_spin(&mut self, cx: &mut Context<Self>) {
         self.spinning = !self.spinning;
         // Pausar para na hora, sem embalo.
-        self.spin.speed = 0.;
+        self.spin.stop();
         cx.notify();
     }
 
@@ -460,12 +466,15 @@ impl MapView {
     fn pick(&self, position: Point<Pixels>) -> Option<usize> { self.graph.pick(self.camera(), self.size(), self.local(position), PICK_SLACK) }
 
     fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.drag.is_some() { return; }
+        // No embalo, a nota que passa sob o ponteiro não freia o mapa.
+        let thrown = chrome::motion_allowed(cx) && self.turning() && self.spin.speed.abs() > TURN;
+        if self.drag.is_some() || thrown { return; }
         let hovered = self.pick(event.position);
         if hovered != self.hovered { self.hovered = hovered; cx.notify(); }
     }
 
     fn pointer_pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.spin.stop();
         self.drag = Some(Drag::new(event));
         cx.notify();
     }
@@ -509,6 +518,8 @@ impl MapView {
 impl Draggable for MapView {
     fn drag(&mut self) -> &mut Option<Drag> { &mut self.drag }
 
+    fn spin(&mut self) -> &mut Spin { &mut self.spin }
+
     /// O botão esquerdo gira; o direito e o do meio andam com o mapa.
     fn dragged(&mut self, from: Point<Pixels>, to: Point<Pixels>, button: MouseButton, cx: &mut Context<Self>) {
         self.hovered = None;
@@ -522,12 +533,7 @@ impl Draggable for MapView {
 
     fn dropped(&mut self, drag: Drag, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if drag.button != MouseButton::Left { return; }
-        if drag.started() {
-            self.spin.released();
-            // Com o giro à espera, o embalo guardado sairia sozinho depois.
-            if !self.turning() { self.spin.speed = 0.; }
-            return;
-        }
+        if drag.started() { return self.spin.released(); }
         let note = self.pick(event.position);
         if event.click_count >= 2 {
             if let Some(note) = note { self.open_note(note, window, cx); }
@@ -544,7 +550,7 @@ impl Render for MapView {
         if chrome::motion_allowed(cx) && self.turning() {
             self.camera.angle += self.spin.step(dt, self.spinning);
             if self.spin.coasting(self.spinning) { window.request_animation_frame(); }
-        }
+        } else if self.drag.is_none() { self.spin.stop(); }
         let scene = Scene { graph: self.graph.clone(), camera: (!self.fitted).then_some(self.camera), angle: self.camera.angle, focus: self.focus(),
             found: self.found.clone(), names: true };
         let (bounds, view) = (self.bounds.clone(), cx.weak_entity());
@@ -582,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_throw_slows_down_to_the_slow_turn_of_its_own_side() {
-        let mut spin = Spin::new();
+        let mut spin = Spin::new(true);
         spin.speed = -4.;
         spin.released();
         assert!(spin.step(0.1, true) < -TURN * 0.1);
@@ -591,5 +597,16 @@ mod tests {
         assert_eq!(spin.speed, -TURN);
         for _ in 0..100 { spin.step(0.1, false); }
         assert_eq!(spin.speed, 0.);
+    }
+
+    #[test]
+    fn a_paused_map_starts_still_and_a_grabbed_one_forgets_its_throw() {
+        assert!(!Spin::new(false).coasting(false));
+        let mut spin = Spin::new(true);
+        spin.speed = 4.;
+        spin.stop();
+        spin.dragged(-0.1);
+        spin.released();
+        assert!(spin.step(0.01, true) < 0.);
     }
 }
