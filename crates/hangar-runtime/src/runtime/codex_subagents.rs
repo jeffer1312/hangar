@@ -124,6 +124,11 @@ mod tests {
             "senderThreadId":"root","receiverThreadIds":["child"],"agentsStates":states})
     }
 
+    fn followup(id: &str) -> Value {
+        json!({"id":id,"type":"collabAgentToolCall","tool":"followupTask","status":"completed",
+            "senderThreadId":"root","receiverThreadIds":["child"],"agentsStates":{"child":{"status":"running"}}})
+    }
+
     #[test]
     fn a_late_message_keeps_the_child_finished_until_a_new_turn_starts() {
         for item in [activity("note","interacted"),message(None),message(Some("running")),message(Some("pendingInit"))] {
@@ -164,10 +169,18 @@ mod tests {
     }
 
     #[test]
-    fn a_message_can_report_the_end_of_an_active_child() {
+    fn a_message_can_report_completion_but_cannot_end_an_identified_turn() {
         let mut engine=engine();
         child(&mut engine,true);
         notify(&mut engine,"item/completed",json!({"threadId":"root","item":message(Some("completed"))}));
+        assert_eq!(engine.published_subagents()["child"].state.as_deref(),Some("finished"));
+
+        notify(&mut engine,"turn/started",json!({"threadId":"child","turn":{"id":"next","status":"inProgress"}}));
+        let mut late=message(Some("completed"));
+        late["id"]=json!("late");
+        notify(&mut engine,"item/completed",json!({"threadId":"root","item":late}));
+        assert_eq!(engine.published_subagents()["child"].state.as_deref(),Some("running"));
+        notify(&mut engine,"turn/completed",json!({"threadId":"child","turn":{"id":"next","status":"completed"}}));
         assert_eq!(engine.published_subagents()["child"].state.as_deref(),Some("finished"));
     }
 
@@ -187,7 +200,8 @@ mod tests {
             child(&mut engine,true);
             let mut saved=engine.control_view();
             saved["subagents_saved"]["child"]["parent_event"]=json!(["note",kind]);
-            let page=json!({"turns":[{"items":[activity("note","interacted")]}]});
+            let mut page=snapshot("running");
+            page["turns"][0]["items"].as_array_mut().unwrap().push(activity("note","interacted"));
             let mut renewed=Engine::new(saved.clone(),2,clock());
             renewed.hydrate_agents(&page,renewed.subagent_revision);
             assert_eq!(renewed.control_view()["subagent_states"]["child"]["state"],Value::Null);
@@ -199,6 +213,22 @@ mod tests {
             active.hydrate_agents(&page,active.subagent_revision);
             assert_eq!(active.published_subagents()["child"].state.as_deref(),Some("running"));
         }
+    }
+
+    #[test]
+    fn only_a_followup_after_the_saved_message_can_reopen_a_finished_child() {
+        let mut engine=engine();
+        child(&mut engine,true);
+        notify(&mut engine,"turn/completed",json!({"threadId":"child","turn":{"id":"done","status":"completed"}}));
+        let mut saved=engine.control_view();
+        saved["subagents_saved"]["child"]["parent_event"]=json!(["note","sendMessage"]);
+        let mut renewed=Engine::new(saved,2,clock());
+        let mut page=json!({"turns":[{"items":[followup("old"),message(None)]}]});
+        renewed.hydrate_agents(&page,renewed.subagent_revision);
+        assert_eq!(renewed.published_subagents()["child"].state.as_deref(),Some("finished"));
+        page["turns"][0]["items"].as_array_mut().unwrap().push(followup("new"));
+        renewed.hydrate_agents(&page,renewed.subagent_revision);
+        assert_eq!(renewed.published_subagents()["child"].state.as_deref(),Some("running"));
     }
 
     #[test]
@@ -380,9 +410,6 @@ mod tests {
 
     #[test]
     fn a_new_parent_followup_in_resumed_history_can_restart_a_completed_child() {
-        let followup=json!({"id":"followup-item","type":"collabAgentToolCall","tool":"followupTask",
-            "status":"completed","senderThreadId":"root","receiverThreadIds":["child"],
-            "agentsStates":{"child":{"status":"running"}}});
         for first in [snapshot("running"),json!({"turns":[{"items":[activity("previous","interacted")]}]})] {
             let mut engine=engine();
             engine.hydrate_agents(&first,0);
@@ -390,7 +417,7 @@ mod tests {
             notify(&mut engine,"turn/completed",json!({"threadId":"child","turn":{"id":"child-turn","status":"completed"}}));
             let mut history=first;
             history["turns"][0]["items"].as_array_mut().unwrap().extend([
-                followup.clone(),activity("interacted","interacted"),message(Some("running")),
+                followup("followup-item"),activity("interacted","interacted"),message(Some("running")),
             ]);
             engine.hydrate_agents(&history,engine.subagent_revision);
             assert_eq!(engine.subagents["child"].state.as_deref(),Some("running"));
@@ -591,7 +618,7 @@ impl Engine {
                     if let Some(agent) = self.subagents.get_mut(id) {
                         // O último estado conhecido que acompanha o recado pode ser anterior à conclusão.
                         if tool=="sendMessage" {
-                            if Agent::normalized_state(&state.status).is_some_and(|state|state!="running") {
+                            if agent.turn_id.is_none() && Agent::normalized_state(&state.status).is_some_and(|state|state!="running") {
                                 agent.status(&state.status,now,revision);
                             }
                             continue;
@@ -622,21 +649,26 @@ impl Engine {
         if thread["id"].as_str().is_some_and(|id|id!=self.thread_id) {return;}
         let observed=self.subagents.clone();
         let root = self.thread_id.clone();
-        for turn in thread["turns"].as_array().into_iter().flatten() {
-            for item in turn["items"].as_array().into_iter().flatten() {
-                if let Ok(item) = serde_json::from_value::<wire::ThreadItem>(item.clone()) {
-                    self.observe_agent_item(&root,&item,None);
+        let mut positions=std::collections::HashMap::new();
+        let items=thread["turns"].as_array().into_iter().flatten()
+            .flat_map(|turn|turn["items"].as_array().into_iter().flatten());
+        for (index,item) in items.enumerate() {
+            if let Ok(event) = serde_json::from_value::<wire::ThreadItem>(item.clone()) {
+                if matches!(event,wire::ThreadItem::CollabAgentToolCall {..} | wire::ThreadItem::SubAgentActivity {..}) {
+                    if let Some(id)=item["id"].as_str() {positions.insert(id,index);}
                 }
+                self.observe_agent_item(&root,&event,None);
             }
         }
         for (id,agent) in &mut self.subagents {
             let Some(previous)=observed.get(id) else {agent.end_time=None;continue;};
-            let reopened=agent.parent_event.as_ref().is_some_and(|(item,kind)|!item.is_empty()
-                && previous.parent_event.as_ref().is_some_and(|(old,_)|old!=item)
-                && resumes_agent(kind));
-            // Repetir o lançamento no histórico não reabre uma filha que já encerrou seu próprio turno.
-            if previous.revision>requested_revision || (previous.state.as_deref().is_some_and(|state|state!="running")
-                && agent.state.as_deref()==Some("running") && !reopened) {
+            // O lançamento ou a retomada pode vir antes do recado que a versão anterior salvou.
+            let events=previous.parent_event.as_ref().zip(agent.parent_event.as_ref());
+            let older=events.is_some_and(|((old,_),(item,_))|positions.get(item.as_str())
+                .zip(positions.get(old.as_str())).is_some_and(|(current,saved)|current<saved));
+            let reopened=events.is_some_and(|((old,_),(item,kind))|!item.is_empty() && item!=old && resumes_agent(kind));
+            let became_active=previous.state.as_deref()!=Some("running") && agent.state.as_deref()==Some("running");
+            if previous.revision>requested_revision || (became_active && (older || (previous.state.is_some() && !reopened))) {
                 let path=agent.path.clone();
                 let parent_event=agent.parent_event.clone();
                 *agent=previous.clone();
