@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use hangar_core::config_lock::{ConfigLock, LockError, lock_config_within, lock_path};
+use hangar_opencode::config::{ConfigSupport, config_support, version_text};
 use hangar_core::orq_codec::codec;
 use serde_json::{Value, json};
 
@@ -88,11 +89,12 @@ pub fn run_with_lock_wait(invocation: &Invocation, out: &mut dyn Write, err: &mu
         let _ = writeln!(err, "erro: alguma conta do Antigravity ficou sem o MCP hangar (veja acima)");
     }
     let opencode_file = opencode_config_path(invocation, &home);
-    let opencode_ok = opencode(&opencode_file, &launcher, lock_wait, out, err);
+    let opencode_ok = opencode(&opencode_file, &launcher, &invocation.vars, lock_wait, out, err);
     if !opencode_ok {
         let _ = writeln!(err, "erro: o MCP hangar no OpenCode ficou sem registro (veja acima)");
     }
-    u8::from(!(claude_ok && settings_ok && codex_ok && agy_ok && opencode_ok))
+    // O OpenCode é acessório: falha dele vira pendência na linha `erro:`, sem travar atualização nem instalação.
+    u8::from(!(claude_ok && settings_ok && codex_ok && agy_ok))
 }
 
 /// O arquivo de configuração global do OpenCode: `OPENCODE_CONFIG` quando aponta um arquivo, senão
@@ -126,7 +128,18 @@ fn opencode_config_path(invocation: &Invocation, home: &Path) -> PathBuf {
     json
 }
 
-fn opencode(file: &Path, launcher: &Path, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+fn opencode(file: &Path, launcher: &Path, env: &std::collections::BTreeMap<String, String>, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+    match config_support(env) {
+        ConfigSupport::Supported => {}
+        ConfigSupport::TooOld(version) => {
+            let _ = writeln!(err, "erro: {}: OpenCode {} é antigo e não aceita mcp.servers — atualize o OpenCode; pulado", file.display(), version_text(version));
+            return false;
+        }
+        ConfigSupport::Unknown => {
+            let _ = writeln!(err, "erro: {}: não deu para ler a versão do OpenCode — mcp.servers não gravado; pulado", file.display());
+            return false;
+        }
+    }
     match opencode_account(file, launcher, lock_wait, out, err) {
         Ok(()) => true,
         Err(detail) => {

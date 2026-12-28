@@ -692,6 +692,49 @@ fn opencode_jsonc_with_comments_is_skipped_with_manual_instructions() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), with_comment);
 }
 
+/// OpenCode antigo não aceita `mcp.servers`: fica o aviso, o Claude registra e o comando sai 0.
+#[test]
+#[cfg(unix)]
+fn opencode_before_mcp_servers_is_skipped_with_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    with_token(home, "CP_AUTH_TOKEN=t\n");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("opencode");
+    std::fs::write(&script, "#!/bin/sh\necho 'opencode v1.18.10'\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = home.join(".config/opencode/opencode.json");
+    write(&file, "{\"tema\":\"ação\"}");
+    let before = std::fs::read(&file).unwrap();
+    let mut inv = invocation(home, "");
+    inv.vars.insert("PATH".into(), bin.to_string_lossy().into_owned());
+    let (code, out, err) = run(mcp_register::run, &inv);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("OpenCode 1.18.10 é antigo") && err.contains("mcp.servers"), "{err}");
+    assert!(!out.contains("opencode"), "{out}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(std::fs::read_to_string(home.join(".claude.json")).unwrap().contains("headersHelper"));
+}
+
+/// Falha do OpenCode (aqui `mcp` não é objeto) vira pendência na linha `erro:`, mas o comando sai 0
+/// para não desfazer atualização; o Claude continua registrado.
+#[test]
+fn opencode_failure_does_not_fail_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    with_token(home, "CP_AUTH_TOKEN=t\n");
+    let file = home.join(".config/opencode/opencode.json");
+    write(&file, "{\"mcp\":[]}");
+    let before = std::fs::read(&file).unwrap();
+    let (code, _, err) = run(mcp_register::run, &invocation(home, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("erro:") && err.contains("MCP hangar não registrado"), "{err}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(std::fs::read_to_string(home.join(".claude.json")).unwrap().contains("headersHelper"));
+}
+
 /// `XDG_CONFIG_HOME` e `OPENCODE_CONFIG_DIR` mudam a pasta global; `--home` ignora as variáveis do processo.
 #[test]
 fn opencode_config_follows_the_config_dir_and_home_arg_ignores_it() {

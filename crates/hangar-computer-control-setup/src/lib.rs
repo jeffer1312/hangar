@@ -55,6 +55,8 @@ pub struct Paths {
     /// Pasta de configuração global do OpenCode quando `OPENCODE_CONFIG_DIR` ou `XDG_CONFIG_HOME` a
     /// mudam; `None` usa `~/.config/opencode`.
     pub opencode_dir: Option<PathBuf>,
+    /// Ambiente com o PATH do dono para achar o `opencode` instalado; `None` usa o do processo.
+    pub opencode_env: Option<std::collections::BTreeMap<String, String>>,
     /// Quanto o escritor espera cada trava: a do Claude Code (`config_lock::WAIT`), salvo quem pede outra.
     pub lock_wait: std::time::Duration,
 }
@@ -106,7 +108,7 @@ impl Error {
 
 impl Paths {
     pub fn new(home: PathBuf, accounts: Vec<PathBuf>) -> Self {
-        Self { home, accounts, default_account: None, opencode_config: None, opencode_dir: None, lock_wait: hangar_core::config_lock::WAIT }
+        Self { home, accounts, default_account: None, opencode_config: None, opencode_dir: None, opencode_env: None, lock_wait: hangar_core::config_lock::WAIT }
     }
     /// Onde o OpenCode guarda a configuração global nesta conta.
     pub fn opencode_dir(&self) -> PathBuf {

@@ -1,7 +1,7 @@
 ---
-titulo: OpenCode completo no Hangar
+titulo: OpenCode com as ferramentas do Hangar
 tipo: correcao
 onde: todos
 ---
 
-As sessões do OpenCode agora contam o raciocínio nas estatísticas e recebem sozinhas o MCP do Hangar e o Computer Use, sem precisar configurar cada servidor à mão.
+As sessões do OpenCode agora contam o raciocínio nas estatísticas e já vêm com os recados, o navegador, o cofre e o controle do computador do Hangar, sem configurar cada ferramenta à mão.

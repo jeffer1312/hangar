@@ -5,9 +5,10 @@
 use std::path::{Path, PathBuf};
 
 use hangar_core::warn_cause::WarnCause;
+use hangar_opencode::config::{ConfigSupport, config_support, version_text};
 use serde_json::{Map, Value, json};
 
-use crate::writer::update;
+use crate::writer::update_utf8;
 use crate::{Error, NAME, Paths};
 
 /// Chaves que o Hangar liga e desliga neste ambiente; as outras que a pessoa pôs na entrada ficam.
@@ -65,6 +66,35 @@ fn checked_shape(data: &Map<String, Value>, path: &Path) -> Result<(), Error> {
 
 fn invalid(path: &Path, detail: &str) -> Error {
     Error::read(path, "json_invalid", format!("{}: {detail}", path.display()), WarnCause::new("json_invalid"))
+}
+
+fn version_error(path: &Path, version: Option<[u64; 3]>) -> Error {
+    let detail = match version {
+        Some(version) => format!(
+            "OpenCode {} é antigo e não aceita mcp.servers; atualize o OpenCode para o Hangar registrar o Computer Use",
+            version_text(version)
+        ),
+        None => "não deu para ler a versão do OpenCode instalado; mcp.servers não foi gravado".to_owned(),
+    };
+    Error {
+        status: 409,
+        code: "erro_computer_control_opencode_version",
+        msg: format!("{}: {detail}", path.display()),
+        params: json!({"file": path.to_string_lossy()}),
+        cause: Some(WarnCause::new("other")),
+    }
+}
+
+/// O OpenCode antigo não aceita `mcp.servers` e recusaria o arquivo inteiro; não grava nele.
+fn check_support(paths: &Paths, path: &Path) -> Result<(), Error> {
+    let env = paths.opencode_env.clone().unwrap_or_else(|| std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect());
+    match config_support(&env) {
+        ConfigSupport::Supported => Ok(()),
+        ConfigSupport::TooOld(version) => Err(version_error(path, Some(version))),
+        ConfigSupport::Unknown => Err(version_error(path, None)),
+    }
 }
 
 /// Chaves sem segredo que o trecho deixa prontas; todo o resto vira `***` para não vazar chave nem
@@ -130,7 +160,7 @@ fn servers_mut<'a>(data: &'a mut Map<String, Value>, path: &Path) -> Result<&'a 
     }
 }
 
-fn apply_change(data: &mut Map<String, Value>, comments: bool, path: &Path, change: Change<'_>) -> Result<bool, Error> {
+fn apply_change(paths: &Paths, data: &mut Map<String, Value>, comments: bool, path: &Path, change: Change<'_>) -> Result<bool, Error> {
     match change {
         Change::Set { command, env } => {
             let current = current_servers(data).and_then(|servers| servers.get(NAME));
@@ -157,6 +187,7 @@ fn apply_change(data: &mut Map<String, Value>, comments: bool, path: &Path, chan
             if current == Some(&Value::Object(wanted.clone())) {
                 return Ok(false);
             }
+            check_support(paths, path)?;
             if comments {
                 return Err(comments_error(path, Some(&wanted)));
             }
@@ -185,6 +216,7 @@ fn apply_change(data: &mut Map<String, Value>, comments: bool, path: &Path, chan
             if old == wanted {
                 return Ok(false);
             }
+            check_support(paths, path)?;
             if comments {
                 return Err(comments_error(path, None));
             }
@@ -200,39 +232,30 @@ fn apply_change(data: &mut Map<String, Value>, comments: bool, path: &Path, chan
     }
 }
 
-/// Só arquivo inválido ou estrutura que não seja objeto recusa antes dos `.claude.json`; comentários
-/// JSONC são um aviso que só aparece se houver mudança a fazer no OpenCode, depois do Claude gravado.
-pub(crate) fn preflight(paths: &Paths) -> Result<(), Error> {
-    let Some(file) = file(paths) else { return Ok(()) };
-    let raw = crate::files::read_raw(&file)?;
-    read_config(&file, raw.as_deref())?;
-    Ok(())
-}
-
 /// Grava (ou atualiza) a entrada local com o comando e o ambiente dados, preservando as opções e as
 /// variáveis que a pessoa pôs no servidor. `Ok(false)` quando nada mudou.
 pub(crate) fn set(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<bool, Error> {
     let Some(file) = file(paths) else { return Ok(false) };
-    update(&file, true, |bytes| {
+    update_utf8(&file, true, |bytes| {
         let (mut data, comments) = read_config(&file, bytes)?;
-        Ok(apply_change(&mut data, comments, &file, Change::Set { command, env })?.then_some(data))
+        Ok(apply_change(paths, &mut data, comments, &file, Change::Set { command, env })?.then_some(data))
     })
 }
 
 pub(crate) fn remove(paths: &Paths) -> Result<bool, Error> {
     let Some(file) = file(paths) else { return Ok(false) };
-    update(&file, false, |bytes| {
+    update_utf8(&file, false, |bytes| {
         let (mut data, comments) = read_config(&file, bytes)?;
-        Ok(apply_change(&mut data, comments, &file, Change::Remove)?.then_some(data))
+        Ok(apply_change(paths, &mut data, comments, &file, Change::Remove)?.then_some(data))
     })
 }
 
 /// Leva o env do Jev à entrada existente, sem criá-la. `Ok(false)` quando nada mudou.
 pub(crate) fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<bool, Error> {
     let Some(file) = file(paths) else { return Ok(false) };
-    update(&file, true, |bytes| {
+    update_utf8(&file, true, |bytes| {
         let (mut data, comments) = read_config(&file, bytes)?;
-        Ok(apply_change(&mut data, comments, &file, Change::SyncJev(jev))?.then_some(data))
+        Ok(apply_change(paths, &mut data, comments, &file, Change::SyncJev(jev))?.then_some(data))
     })
 }
 

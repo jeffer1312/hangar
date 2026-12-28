@@ -8955,6 +8955,7 @@
   "browser_jev_where_cu_error": "Computer Use: não consegui ler o estado ({e}).",
   "erro_computer_control_llm_movido": "o modelo da leitura de tela agora é o modelo auxiliar do Jev; mude-o na página do Jev",
   "erro_computer_control_opencode_comments": "a configuração do OpenCode ({file}) tem comentários JSONC; ajuste o mcp.servers à mão e tente de novo",
+  "erro_computer_control_opencode_version": "o OpenCode instalado é antigo e não aceita a configuração do Hangar; atualize-o para registrar o Computer Use",
   "erro_jev_aux_url": "endereço do modelo auxiliar inválido: use http(s)://…/v1, sem /chat/completions",
   "erro_jev_aux_cliproxy_key": "o config.yaml do CLIProxyAPI deste servidor não tem nenhuma api-key",
   "erro_jev_aux_models": "o provedor não listou os modelos (HTTP {status}): {error}",

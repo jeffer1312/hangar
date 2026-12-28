@@ -142,5 +142,6 @@ pub fn account_paths(accounts: &AccountService) -> Result<setup::Paths, String> 
     paths.opencode_dir = env.get("OPENCODE_CONFIG_DIR").filter(|dir| !dir.is_empty() && Path::new(dir).is_absolute()).map(PathBuf::from)
         .or_else(|| env.get("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty() && Path::new(dir).is_absolute())
             .map(|dir| Path::new(dir).join("opencode")));
+    paths.opencode_env = Some(env.clone());
     Ok(paths)
 }
