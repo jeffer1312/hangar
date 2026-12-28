@@ -64,13 +64,13 @@ it('sem ser a última resposta, a resposta é um texto só e sem letras', () => 
   expect(container.querySelectorAll('article')).toHaveLength(1);
 });
 
-it('o toque escolhe a letra da pergunta certa, e a marcada aparece selecionada', () => {
+it('o toque escolhe a letra da pergunta certa, e as marcadas aparecem selecionadas', () => {
   const container = render(true);
   const buttons = [...container.querySelectorAll('button')];
   act(() => buttons[3].click());
   expect(picked).toHaveBeenCalledWith('s', 'n', 'm1', 2, 'B');
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[2, 'B']]), composed: '2B' } }));
-  expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'false', 'true']);
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[2, 'AB']]) } }));
+  expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'true']);
 });
 
 it('o Enviar respostas só aparece com letra em todas as perguntas e manda o campo pelo Enviar dele', async () => {
@@ -78,9 +78,9 @@ it('o Enviar respostas só aparece com letra em todas as perguntas e manda o cam
   useComposerSend.setState({ 's::n': { text: '1A 2B e mais isto', send } });
   const container = render(true);
   const sendButton = () => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === m.mobile_lettered_send());
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A']]), composed: '1A' } }));
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A']]) } }));
   expect(sendButton()).toBeUndefined();
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]), composed: '1A 2B' } }));
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]) } }));
   expect(container.textContent).toContain('1A 2B e mais isto');
   await act(async () => { sendButton()!.click(); });
   expect(send).toHaveBeenCalledTimes(1);
@@ -92,6 +92,6 @@ it('o Enviar respostas só aparece com letra em todas as perguntas e manda o cam
 
 it('sem o campo de mensagem aberto não há Enviar, mesmo com tudo marcado', () => {
   const container = render(true);
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]), composed: '1A 2B' } }));
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]) } }));
   expect(container.textContent).not.toContain(m.mobile_lettered_send());
 });

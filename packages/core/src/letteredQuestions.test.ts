@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from './letteredQuestions.fixtures.json';
-import { composeLettered, letteredComplete, letteredCuts, mergeLettered, toggleLettered } from './letteredQuestions';
+import { composeLettered, letteredComplete, letteredCuts, pickLettered, toggleLettered, type LetteredEntry } from './letteredQuestions';
 
 const questions = (text: string) => letteredCuts(text).map(([, question]) => question);
 
@@ -9,8 +9,27 @@ describe('perguntas com letras', () => {
     expect(questions(text)).toEqual(expected);
   });
 
-  it.each(fixtures.merges)('merge: $name', ({ draft, previous, next, expected }) => {
-    expect(mergeLettered(draft, previous, next)).toBe(expected);
+  it.each(fixtures.taps)('toques: $name', ({ steps }) => {
+    let entry: LetteredEntry | undefined;
+    let text = '';
+    for (const { number, letter, expected, ...step } of steps) {
+      const result = pickLettered(entry, 'm1', number, letter, step.draft ?? text);
+      entry = result.entry;
+      text = result.steps.at(-1)!;
+      expect(text).toBe(expected);
+    }
+  });
+
+  it('resposta nova recomeça a escolha e troca o que a anterior pôs no rascunho', () => {
+    const first = pickLettered(undefined, 'm1', null, 'A', '');
+    const second = pickLettered(first.entry, 'm2', null, 'B', 'A');
+    expect(second.steps.at(-1)).toBe('B');
+    expect([...second.entry.picks]).toEqual([[null, 'B']]);
+    const one = pickLettered(undefined, 'm3', 1, 'A', '');
+    const two = pickLettered(one.entry, 'm3', 2, 'B', '1A');
+    const single = pickLettered(two.entry, 'm4', null, 'A', '1A 2B');
+    expect(single.steps.at(-1)).toBe('A');
+    expect(pickLettered(single.entry, 'm4', null, 'B', 'A ou A e pronto').steps.at(-1)).toBe('AB ou A e pronto');
   });
 
   it('o trecho de cada pergunta acaba depois da última opção e da continuação dela', () => {
@@ -27,16 +46,18 @@ describe('perguntas com letras', () => {
   });
 
   it('compõe pelo número ou só a letra', () => {
-    expect(composeLettered(new Map([[2, 'B'], [1, 'A']]))).toBe('1A 2B');
+    expect(composeLettered(new Map([[2, 'BC'], [1, 'A']]))).toBe('1A 2BC');
     expect(composeLettered(new Map([[null, 'B']]))).toBe('B');
     expect(composeLettered(new Map())).toBe('');
   });
 
-  it('marca, troca e desmarca a letra da pergunta', () => {
-    const one = toggleLettered(new Map(), 1, 'A');
-    expect(composeLettered(toggleLettered(one, 2, 'B'))).toBe('1A 2B');
-    expect(composeLettered(toggleLettered(one, 1, 'C'))).toBe('1C');
-    expect(composeLettered(toggleLettered(one, 1, 'A'))).toBe('');
+  it('a mesma pergunta aceita várias letras, e tocar de novo desmarca só aquela', () => {
+    const one = toggleLettered(new Map(), 1, 'C');
+    expect(composeLettered(toggleLettered(one, 2, 'B'))).toBe('1C 2B');
+    const two = toggleLettered(one, 1, 'A');
+    expect(composeLettered(two)).toBe('1AC');
+    expect(composeLettered(toggleLettered(two, 1, 'C'))).toBe('1A');
+    expect(toggleLettered(one, 1, 'C').size).toBe(0);
   });
 
   it('as respostas só ficam completas com uma letra em cada pergunta', () => {
@@ -46,17 +67,5 @@ describe('perguntas com letras', () => {
     expect(letteredComplete(two, new Map([[1, 'A'], [2, 'B']]))).toBe(true);
     expect(letteredComplete(questions('Qual?\n- A) x\n- B) y'), new Map([[null, 'B']]))).toBe(true);
     expect(letteredComplete([], new Map())).toBe(false);
-  });
-
-  it('o merge preserva o que foi digitado', () => {
-    expect(mergeLettered('', '', '1A')).toBe('1A');
-    expect(mergeLettered('1A obs', '1A', '1A 2B')).toBe('1A 2B obs');
-    expect(mergeLettered('obs', '', '1A')).toBe('1A obs');
-    expect(mergeLettered('1A obs', '1A', '')).toBe('obs');
-    // A pessoa apagou o texto gerado e escreveu outro que só começa igual.
-    expect(mergeLettered('Abacaxi', 'A', 'B')).toBe('B Abacaxi');
-    // A resposta que a pessoa empurrou para depois é trocada no lugar.
-    expect(mergeLettered('Nota: 1A', '1A', '1B')).toBe('Nota: 1B');
-    expect(mergeLettered('Nota: 1A fim', '1A', '')).toBe('Nota: fim');
   });
 });

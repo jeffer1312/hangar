@@ -383,27 +383,31 @@ export function connect(): ConnectOverview {
   const pc = (name: string, seenMin: number | null, status: "approved" | "pending" | null = "approved", createdMin = 60 * 24 * 40, city: string | null = "Uberlândia, MG") =>
     ({ name, created_at: isoAgo(createdMin), last_seen: seenMin === null ? null : isoAgo(seenMin), online: seenMin !== null && seenMin < 1.5, status, city });
   const accounts = [
-    { name: "jeffersonfelizardo", active: true, created_at: isoAgo(60 * 24 * 52), last_session: isoAgo(14),
+    { name: "jeffersonfelizardo", active: true, created_at: isoAgo(60 * 24 * 52), last_session: isoAgo(14), has_password: true, email_confirmed: true, google_linked_at: isoAgo(60 * 5),
       machines: [pc("notebook", 0.2), pc("desktop", 0.5), pc("vps", 60 * 26)], devices: [dev("iPhone de Jefferson", "approved", 60 * 24 * 30), dev("Pixel 9", "approved", 60 * 24 * 12, "São Paulo, SP", 60 * 50),
         dev("sdk_gphone64_x86_64", "approved", 60 * 3, "Uberlândia, MG", 53), dev("iPad", "pending", 40, null, 40)] },
-    { name: "marina", active: true, created_at: isoAgo(60 * 24 * 21), last_session: isoAgo(60 * 3),
+    { name: "marina", active: true, created_at: isoAgo(60 * 24 * 21), last_session: isoAgo(60 * 3), has_password: true,
       machines: [pc("mac-mini", 0.8)], devices: [dev("iPhone 17", "approved", 60 * 24 * 20)] },
-    { name: "rafaeldev", active: true, created_at: isoAgo(60 * 24 * 9), last_session: isoAgo(60 * 24 * 2),
+    { name: "rafaeldev", active: true, created_at: isoAgo(60 * 24 * 9), last_session: isoAgo(60 * 24 * 2), has_password: true, email_confirmed: true, last_email_login: isoAgo(60 * 24 * 2),
       machines: [pc("workstation", 60 * 5), pc("notebook-trabalho", null, "pending", 60 * 2)], devices: [dev("Galaxy S26", "approved", 60 * 24 * 8)] },
-    { name: "clinica-sul", active: true, created_at: isoAgo(60 * 24 * 4), last_session: isoAgo(60 * 20),
+    { name: "clinica-sul", active: true, created_at: isoAgo(60 * 24 * 4), last_session: isoAgo(60 * 20), email_confirmed: true, google_linked_at: isoAgo(60 * 24 * 4),
       machines: [pc("recepcao", 0.3)], devices: [] },
-    { name: "teste123", active: false, created_at: isoAgo(60 * 24 * 28), last_session: null, machines: [], devices: [] },
-    { name: "beatriz", active: true, created_at: isoAgo(60 * 3), last_session: isoAgo(60 * 3), machines: [], devices: [] },
+    { name: "teste123", active: false, created_at: isoAgo(60 * 24 * 28), last_session: null, has_password: true, machines: [], devices: [] },
+    { name: "beatriz", active: true, created_at: isoAgo(60 * 3), last_session: isoAgo(60 * 3), email_confirmed: true, google_linked_at: isoAgo(60 * 3), machines: [], devices: [] },
   ];
   const events: ConnectEvent[] = [];
-  const e = (min: number, kind: string, name: string, outcome: string, ip: string) => events.push({ at: isoAgo(min), kind, name, ip, outcome });
+  const e = (min: number, kind: string, name: string, outcome: string, ip: string) => events.push({ at: isoAgo(min), kind, name, ip, outcome, city: ip.startsWith("100.") ? null : "Uberlândia, MG" });
   // Uma rajada de senha errada contra uma conta, que termina bloqueada.
   for (let i = 0; i < 9; i++) e(22 + i * 2, "login", "marina", "wrong_password", "177.84.12.9");
   e(20, "login", "marina", "rate_limited", "177.84.12.9");
   e(60 * 3, "login", "marina", "ok", "189.40.71.3");
   e(14, "login", "jeffersonfelizardo", "ok", "100.64.12.4");
   e(15, "lookup", "jeffersonfelizardo", "account", "100.64.12.4");
-  e(60 * 3 + 2, "signup", "beatriz", "created", "201.17.98.40");
+  e(60 * 3, "login_google", "beatriz", "created", "201.17.98.40");
+  e(60 * 5, "link_google", "jeffersonfelizardo", "ok", "100.64.12.4");
+  e(60 * 6, "login_code", "<email>", "sent", "187.9.140.2");
+  e(60 * 6 - 1, "login_email", "<email>", "denied", "187.9.140.2");
+  e(60 * 7, "login_google", "<email>", "cancelled", "45.229.3.18");
   e(60 * 3 + 4, "signup", "marina", "taken", "201.17.98.40");
   e(60 * 3 + 6, "lookup", "beatrz", "none", "201.17.98.40");
   e(60 * 5, "lookup", "<guest>", "guest", "45.229.3.18");
