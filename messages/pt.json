@@ -13838,7 +13838,7 @@
   "native_memory_map_note_alone": "sem ligação",
   "native_memory_map_note_close": "Fechar a nota",
   "native_tour_tip_central_memory_map_title": "Veja como as notas se ligam",
-  "native_tour_tip_central_memory_map_body": "Arraste o mapa para girá-lo. Clique nele para abri-lo inteiro, buscar uma nota e ver a que ela está ligada.",
+  "native_tour_tip_central_memory_map_body": "Arraste o mapa para girá-lo em 3D, em qualquer direção. Clique nele para abri-lo inteiro, buscar uma nota e ver a que ela está ligada.",
   "native_central_widget_github_trending": "GitHub Trending",
   "native_central_widget_github_trending_hint": "Top 5 repositórios em alta no GitHub (Hoje ou Semana), sem autenticação.",
   "native_central_widget_github_activity": "GitHub · Atividade",

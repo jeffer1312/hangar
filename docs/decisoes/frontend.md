@@ -449,15 +449,21 @@ O que os clientes ouvem em `/events`:
 ## Mapa da memória na Central (28/12/2026)
 
 Cartão da Central com as notas da memória e as ligações entre elas; o clique abre a página inteira. O dono pediu o grafo do Obsidian, girando
-e sem círculo perfeito.
+e sem círculo perfeito. No mesmo dia, depois de ver o mapa num plano que só rodava como um disco: "tem que ser 1 objeto 3d".
 
-- **Sem círculo:** com um centro só, os grupos pequenos fecham um anel em volta do maior. Cada grupo ligado tem o seu centro e a sua força
+- **É um objeto em três dimensões.** Cada nota tem x, y e z; arrastar rola o mapa como uma bola sob a mão, para os lados e para cima e para
+  baixo. Um ângulo só, com as notas num plano, não atende. A profundidade vem de quatro coisas juntas: perspectiva, frente mais viva que o
+  fundo, brilho nas bolinhas e pintura do fundo para a frente, em 8 camadas.
+- **A repulsão cai com o quadrado da distância**, e não com a distância, como no d3: em volume, a do d3 virou uma poeira de raio 1.800 com
+  942 notas, em que as bolinhas sumiam; com a nova, o raio é 550.
+- **Sem bola perfeita:** com um centro só, os grupos pequenos fecham uma casca em volta do maior. Cada grupo ligado tem o seu centro e a sua força
   (`memory_map/layout.rs`, `anchors`), sempre iguais para as mesmas notas.
 - **Notas sem ligação aparecem desde o começo**, com um botão para escondê-las. Nasceram escondidas, porque num projeto real eram 346 de 901;
   o dono pediu o contrário no mesmo dia. Escondidas, a busca conta as que achou entre elas.
 - **Arrastar gira**, no cartão e na página, e soltar em movimento dá embalo. Na página, mover o mapa é com o botão direito ou o do meio.
-- **As bolinhas são um traço por cor, não `paint_quad`:** ele encaixa cada uma no pixel inteiro, e no giro lento elas tremiam. Com 912 notas
-  e 726 ligações, montar o quadro leva cerca de 0,6 ms no Linux. O cartão anda a 30 passos por segundo, como os logos; a página, a 60.
+- **As bolinhas são um traço por cor, não `paint_quad`:** ele encaixa cada uma no pixel inteiro, e no giro lento elas tremiam. O custo
+  é o número de arcos: com 4 arcos nas bolinhas menores que 6 px, em vez de 8, o mapa em 3D custa o mesmo que o plano. Medido com 950 notas numa
+  tela virtual, rodadas alternadas de 10 s: página, 16% de um núcleo antes e 16 a 18% depois; cartão, 11 a 15% antes e 10 a 11% depois. O cartão anda a 30 passos por segundo, como os logos; a página, a 60.
 - **Resumo de sessão fica de fora:** é relato de conversa, não conhecimento ligado.
 - **A rota lê só o índice** (`Store::outline`), sem abrir os arquivos, para não segurar a trava que a busca dos agentes também usa.
 - **Memória desligada ou servidor sem a rota:** o cartão não aparece.

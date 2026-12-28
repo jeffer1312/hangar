@@ -1,16 +1,28 @@
-//! A física e a câmera do mapa, sem nada de tela: o mesmo modelo do d3-force que o dono aprovou no protótipo, sempre com o
-//! mesmo resultado para as mesmas notas.
+//! A física e a câmera do mapa, sem nada de tela: o modelo do d3-force em três dimensões, sempre com o mesmo resultado para
+//! as mesmas notas.
 use super::{Place, view::Tone};
 use std::sync::Arc;
 
+/// Um ponto da tela.
 pub(super) type Pos = (f32, f32);
+/// Um ponto do mapa. Visto de frente: x para a direita, y para baixo e z para quem olha.
+pub(super) type Spot = [f32; 3];
+
+fn sum(a: Spot, b: Spot) -> Spot { std::array::from_fn(|k| a[k] + b[k]) }
+fn minus(a: Spot, b: Spot) -> Spot { std::array::from_fn(|k| a[k] - b[k]) }
+fn times(a: Spot, by: f32) -> Spot { a.map(|v| v * by) }
+fn dot(a: Spot, b: Spot) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn length(a: Spot) -> f32 { dot(a, a).sqrt() }
 
 const LINK_DISTANCE: f32 = 38.;
-const CHARGE: f32 = -95.;
-/// O que segura cada grupo no centro dele; mais forte na vertical, o que achata o círculo.
-const PULL: Pos = (0.045, 0.06);
-/// Para onde vão os grupos menores, num mapa de raio 1: com um centro só, eles fecham um círculo em volta do maior.
-const POLES: [Pos; 4] = [(-0.98, -0.38), (1.1, 0.26), (-0.17, 0.9), (0.51, -0.98)];
+/// Quanto uma nota empurra a outra, pelo quadrado da distância: em volume, a força do d3 espalharia o mapa numa poeira.
+const CHARGE: f32 = -5000.;
+/// Mais perto que isto, a força para de crescer.
+const SOFT: f32 = 10.;
+/// O que segura cada grupo no centro dele; desigual nos três eixos, o que tira o mapa da bola perfeita.
+const PULL: Spot = [0.045, 0.06, 0.05];
+/// Para onde vão os grupos menores, num mapa de raio 1: com um centro só, eles fecham uma casca em volta do maior.
+const POLES: [Spot; 6] = [[-0.9, -0.35, 0.45], [0.85, 0.3, -0.6], [-0.2, 0.8, 0.65], [0.45, -0.85, -0.3], [0.5, 0.2, 0.95], [-0.55, 0.1, -0.95]];
 /// Quanto da velocidade passa de um passo para o outro.
 const KEEP: f32 = 0.58;
 const ALPHA_MIN: f32 = 0.004;
@@ -28,7 +40,7 @@ pub(crate) struct Graph {
     pub(super) place: Arc<Place>,
     /// As soltas estão no desenho.
     pub(super) loose: bool,
-    pub(super) at: Vec<Pos>,
+    pub(super) at: Vec<Spot>,
     pub(super) radius: Vec<f32>,
     pub(super) tones: Vec<Tone>,
     /// Os pares do servidor que apontam para notas que existem.
@@ -65,7 +77,7 @@ impl Graph {
         order.sort_by_key(|&i| std::cmp::Reverse(degree[i]));
         let radius = degree.iter().map(|&d| 3. + (d as f32).sqrt() * 1.7).collect();
         let at = settle(n, &links, &degree);
-        let mut far: Vec<f32> = at.iter().map(|p| p.0.hypot(p.1)).collect();
+        let mut far: Vec<f32> = at.iter().map(|&p| length(p)).collect();
         far.sort_by(f32::total_cmp);
         let reach = far.get(far.len() * 97 / 100).copied().unwrap_or(0.) + 25.;
         let tones = place.notes.iter().map(|note| Tone::of(&place.id, &note.kind)).collect();
@@ -73,23 +85,25 @@ impl Graph {
     }
 
     /// A câmera que mostra o mapa inteiro numa área de `size`.
-    pub(super) fn fit(&self, size: Pos, angle: f32) -> Camera {
-        Camera { x: 0., y: 0., scale: (size.0.min(size.1) / 2. / self.reach).clamp(MIN_ZOOM, 2.), angle }
+    pub(super) fn fit(&self, size: Pos, pose: Pose) -> Camera {
+        Camera { target: [0.; 3], scale: (size.0.min(size.1) / 2. / self.reach).clamp(MIN_ZOOM, 2.), pose, reach: self.reach }
     }
 
-    /// O raio da nota na tela.
-    pub(super) fn drawn_radius(&self, i: usize, scale: f32) -> f32 { (self.radius[i] * scale.clamp(0.32, 1.7)).max(1.2) }
+    pub(super) fn reach(&self) -> f32 { self.reach }
 
-    /// A nota sob o ponteiro, com `slack` pixels de folga; entre duas, a mais perto.
+    /// O raio da nota na tela: a da frente é maior que a do fundo.
+    pub(super) fn drawn_radius(&self, i: usize, scale: f32, seen: Seen) -> f32 { (self.radius[i] * scale.clamp(0.32, 1.7) * seen.grow).max(0.9) }
+
+    /// A nota sob o ponteiro, com `slack` pixels de folga: a mais perto dele e, das que ele toca, a da frente.
     pub(super) fn pick(&self, camera: Camera, size: Pos, pointer: Pos, slack: f32) -> Option<usize> {
         (0..self.at.len())
             .map(|i| {
-                let (x, y) = camera.to_screen(self.at[i], size);
-                (i, (x - pointer.0).hypot(y - pointer.1) - self.drawn_radius(i, camera.scale))
+                let seen = camera.see(self.at[i], size);
+                (i, ((seen.at.0 - pointer.0).hypot(seen.at.1 - pointer.1) - self.drawn_radius(i, camera.scale, seen)).max(0.), seen.near)
             })
-            .filter(|(_, gap)| *gap < slack)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
+            .filter(|(_, gap, _)| *gap < slack)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2)))
+            .map(|(i, ..)| i)
     }
 }
 
@@ -104,46 +118,81 @@ fn linked_only(place: &Place, links: &[[usize; 2]], linked: &[bool]) -> (Arc<Pla
 
 const MIN_ZOOM: f32 = 0.04;
 const MAX_ZOOM: f32 = 5.;
-/// Pixels em volta do meio da área onde o arrasto não gira.
-const PIVOT: f32 = 8.;
+/// De quantos raios do mapa ele é visto: mais perto, a perspectiva é mais forte.
+const EYE: f32 = 2.;
+/// O maior aumento da perspectiva, para uma nota quase encostada em quem olha.
+const MAX_GROW: f32 = 2.6;
 
-/// O ponto do mapa no meio da área, o zoom e o giro.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Camera { pub(super) x: f32, pub(super) y: f32, pub(super) scale: f32, pub(super) angle: f32 }
+/// Para que lado o mapa está virado: onde foi parar cada um dos três eixos dele.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pose([Spot; 3]);
 
-impl Camera {
-    pub(super) fn to_screen(self, at: Pos, size: Pos) -> Pos {
-        let (sin, cos) = self.angle.sin_cos();
-        let (u, v) = (at.0 - self.x, at.1 - self.y);
-        ((u * cos - v * sin) * self.scale + size.0 / 2., (u * sin + v * cos) * self.scale + size.1 / 2.)
+impl Default for Pose {
+    fn default() -> Self { Self([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]) }
+}
+
+impl Pose {
+    /// Rola o mapa como uma bola sob a mão: a frente dele anda `by` radianos para a direita e para baixo.
+    pub(crate) fn rolled(self, by: Pos) -> Self {
+        let angle = by.0.hypot(by.1);
+        if angle == 0. { return self; }
+        let ((sin, cos), (u, v)) = (angle.sin_cos(), (by.0 / angle, by.1 / angle));
+        let [x, y, _] = self.0.map(|[x, y, z]| {
+            let along = x * u + y * v;
+            let shift = along * (cos - 1.) + z * sin;
+            [x + u * shift, y + v * shift, z * cos - along * sin]
+        });
+        // Horas girando somam erro de arredondamento: os eixos voltam a ser retos entre si a cada passo.
+        let x = times(x, 1. / length(x));
+        let y = minus(y, times(x, dot(x, y)));
+        let y = times(y, 1. / length(y));
+        Self([x, y, [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]])
     }
 
-    pub(super) fn to_world(self, at: Pos, size: Pos) -> Pos {
-        let (sin, cos) = self.angle.sin_cos();
-        let (u, v) = ((at.0 - size.0 / 2.) / self.scale, (at.1 - size.1 / 2.) / self.scale);
-        (u * cos + v * sin + self.x, v * cos - u * sin + self.y)
+    /// Do mapa para quem olha.
+    fn turn(self, p: Spot) -> Spot { sum(sum(times(self.0[0], p[0]), times(self.0[1], p[1])), times(self.0[2], p[2])) }
+
+    /// De quem olha para o mapa.
+    fn back(self, p: Spot) -> Spot { self.0.map(|axis| dot(axis, p)) }
+}
+
+/// Uma nota vista pela câmera: onde fica na tela, quanto a perspectiva a aumenta e, de 0 a 1, quão perto está.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Seen { pub(super) at: Pos, pub(super) grow: f32, pub(super) near: f32 }
+
+/// O ponto do mapa no meio da área, o zoom e o lado para onde ele está virado. `reach` é o raio do mapa.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Camera { pub(super) target: Spot, pub(super) scale: f32, pub(super) pose: Pose, pub(super) reach: f32 }
+
+impl Camera {
+    pub(super) fn see(self, p: Spot, size: Pos) -> Seen {
+        let [x, y, z] = self.pose.turn(minus(p, self.target));
+        let depth = z / self.reach;
+        let grow = EYE / (EYE - depth).max(EYE / MAX_GROW);
+        Seen { at: (x * self.scale * grow + size.0 / 2., y * self.scale * grow + size.1 / 2.), grow, near: (0.5 + depth * 0.6).clamp(0., 1.) }
+    }
+
+    /// O ponto do mapa sob o ponteiro, na profundidade do meio da área.
+    pub(super) fn under(self, at: Pos, size: Pos) -> Spot {
+        sum(self.pose.back([(at.0 - size.0 / 2.) / self.scale, (at.1 - size.1 / 2.) / self.scale, 0.]), self.target)
     }
 
     /// O mapa anda junto com o ponteiro.
     pub(super) fn drag(&mut self, from: Pos, to: Pos, size: Pos) {
-        let (a, b) = (self.to_world(from, size), self.to_world(to, size));
-        (self.x, self.y) = (self.x + a.0 - b.0, self.y + a.1 - b.1);
+        self.target = sum(self.target, minus(self.under(from, size), self.under(to, size)));
     }
 
-    /// Quanto o mapa gira em volta do meio da área para acompanhar o ponteiro.
-    pub(super) fn turn(from: Pos, to: Pos, size: Pos) -> f32 {
-        let (a, b) = ((from.0 - size.0 / 2., from.1 - size.1 / 2.), (to.0 - size.0 / 2., to.1 - size.1 / 2.));
-        // Encostado no meio, um pixel de mouse viraria meia volta.
-        if a.0.hypot(a.1) < PIVOT || b.0.hypot(b.1) < PIVOT { return 0.; }
-        (a.0 * b.1 - a.1 * b.0).atan2(a.0 * b.0 + a.1 * b.1)
+    /// Quanto o mapa rola quando o ponteiro anda: de uma ponta à outra da área, meia volta.
+    pub(super) fn roll(from: Pos, to: Pos, size: Pos) -> Pos {
+        let by = std::f32::consts::PI / size.0.min(size.1).max(1.);
+        ((to.0 - from.0) * by, (to.1 - from.1) * by)
     }
 
     /// Aproxima ou afasta sem tirar do lugar o ponto sob o ponteiro.
     pub(super) fn zoom(&mut self, factor: f32, pointer: Pos, size: Pos) {
-        let a = self.to_world(pointer, size);
+        let held = self.under(pointer, size);
         self.scale = (self.scale * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        let b = self.to_world(pointer, size);
-        (self.x, self.y) = (self.x + a.0 - b.0, self.y + a.1 - b.1);
+        self.target = sum(self.target, minus(held, self.under(pointer, size)));
     }
 }
 
@@ -159,24 +208,24 @@ pub(super) fn clip_line(a: Pos, b: Pos, size: Pos) -> Option<[Pos; 2]> {
     (from < to).then(|| [(a.0 + dx * from, a.1 + dy * from), (a.0 + dx * to, a.1 + dy * to)])
 }
 
-/// Um quadrado da árvore de Barnes-Hut, em pré-ordem: `skip` é o primeiro quadrado depois dos que ele contém.
-struct Cell { center: Pos, count: f32, side: f32, start: usize, end: usize, leaf: bool, skip: usize }
+/// Um cubo da árvore de Barnes-Hut, em pré-ordem: `skip` é o primeiro cubo depois dos que ele contém.
+struct Cell { center: Spot, count: f32, side: f32, start: usize, end: usize, leaf: bool, skip: usize }
 
-fn grow(cells: &mut Vec<Cell>, at: &[Pos], ids: &mut [usize], start: usize, corner: Pos, side: f32, depth: u32) {
+fn grow(cells: &mut Vec<Cell>, at: &[Spot], ids: &mut [usize], start: usize, corner: Spot, side: f32, depth: u32) {
     let count = ids.len() as f32;
-    let sum = ids.iter().fold((0., 0.), |sum, &i| (sum.0 + at[i].0, sum.1 + at[i].1));
+    let total = ids.iter().fold([0.; 3], |total, &i| sum(total, at[i]));
     let leaf = ids.len() <= 1 || depth >= MAX_DEPTH;
     let me = cells.len();
-    cells.push(Cell { center: (sum.0 / count, sum.1 / count), count, side, start, end: start + ids.len(), leaf, skip: 0 });
+    cells.push(Cell { center: times(total, 1. / count), count, side, start, end: start + ids.len(), leaf, skip: 0 });
     if !leaf {
         let half = side / 2.;
-        let quarter = |i: usize| usize::from(at[i].0 >= corner.0 + half) + 2 * usize::from(at[i].1 >= corner.1 + half);
-        ids.sort_unstable_by_key(|&i| quarter(i));
+        let part = |i: usize| (0..3).map(|k| usize::from(at[i][k] >= corner[k] + half) << k).sum::<usize>();
+        ids.sort_unstable_by_key(|&i| part(i));
         let mut from = 0;
-        for q in 0..4 {
-            let to = from + ids[from..].partition_point(|&i| quarter(i) <= q);
+        for q in 0..8 {
+            let to = from + ids[from..].partition_point(|&i| part(i) <= q);
             if to > from {
-                let inner = (corner.0 + half * (q & 1) as f32, corner.1 + half * (q >> 1) as f32);
+                let inner = std::array::from_fn(|k| corner[k] + half * (q >> k & 1) as f32);
                 grow(cells, at, &mut ids[from..to], start + from, inner, half, depth + 1);
             }
             from = to;
@@ -191,31 +240,29 @@ fn nudge(seed: &mut u32) -> f32 {
     ((*seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 1e-3
 }
 
-fn repel(at: &[Pos], speed: &mut [Pos], ids: &mut [usize], cells: &mut Vec<Cell>, alpha: f32, theta2: f32, seed: &mut u32) {
-    let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+fn apart(gap: Spot, seed: &mut u32) -> Spot { gap.map(|v| if v == 0. { nudge(seed) } else { v }) }
+
+fn repel(at: &[Spot], speed: &mut [Spot], ids: &mut [usize], cells: &mut Vec<Cell>, alpha: f32, theta2: f32, seed: &mut u32) {
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in at {
-        min = (min.0.min(p.0), min.1.min(p.1));
-        max = (max.0.max(p.0), max.1.max(p.1));
+        min = std::array::from_fn(|k| min[k].min(p[k]));
+        max = std::array::from_fn(|k| max[k].max(p[k]));
     }
     cells.clear();
-    grow(cells, at, ids, 0, min, (max.0 - min.0).max(max.1 - min.1).max(1.), 0);
+    let side = minus(max, min).into_iter().fold(1., f32::max);
+    grow(cells, at, ids, 0, min, side, 0);
     for (i, v) in speed.iter_mut().enumerate() {
-        let mut push = |from: Pos, count: f32| {
-            let (mut dx, mut dy) = (from.0 - at[i].0, from.1 - at[i].1);
-            if dx == 0. { dx = nudge(seed); }
-            if dy == 0. { dy = nudge(seed); }
-            let mut d2 = dx * dx + dy * dy;
-            // Muito perto, a força para de crescer.
-            if d2 < 1. { d2 = d2.sqrt(); }
-            let force = CHARGE * count * alpha / d2;
-            (v.0, v.1) = (v.0 + dx * force, v.1 + dy * force);
+        let mut push = |from: Spot, count: f32| {
+            let gap = apart(minus(from, at[i]), seed);
+            let far = length(gap).max(SOFT);
+            *v = sum(*v, times(gap, CHARGE * count * alpha / (far * far * far)));
         };
         let mut c = 0;
         while let Some(cell) = cells.get(c) {
-            let (dx, dy) = (cell.center.0 - at[i].0, cell.center.1 - at[i].1);
+            let gap = minus(cell.center, at[i]);
             if cell.leaf {
                 for &other in &ids[cell.start..cell.end] { if other != i { push(at[other], 1.); } }
-            } else if cell.side * cell.side / theta2 < dx * dx + dy * dy {
+            } else if cell.side * cell.side / theta2 < dot(gap, gap) {
                 push(cell.center, cell.count);
             } else {
                 c += 1;
@@ -227,7 +274,7 @@ fn repel(at: &[Pos], speed: &mut [Pos], ids: &mut [usize], cells: &mut Vec<Cell>
 }
 
 /// O centro de cada nota e a força que a puxa para lá, iguais dentro de um grupo ligado e diferentes entre os grupos.
-fn anchors(n: usize, links: &[[usize; 2]]) -> Vec<(Pos, f32)> {
+fn anchors(n: usize, links: &[[usize; 2]]) -> Vec<(Spot, f32)> {
     fn root(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
             parent[i] = parent[parent[i]];
@@ -245,28 +292,31 @@ fn anchors(n: usize, links: &[[usize; 2]]) -> Vec<(Pos, f32)> {
     for &g in &group { count[g] += 1; }
     let mut by_size: Vec<usize> = (0..n).filter(|&g| count[g] > 0).collect();
     by_size.sort_by_key(|&g| std::cmp::Reverse(count[g]));
-    let spread = 10. * (n as f32).sqrt();
-    let mut anchor = vec![((0., 0.), 1.); n];
+    let spread = 17. * (n as f32).cbrt();
+    let mut anchor = vec![([0.; 3], 1.); n];
     for (rank, &g) in by_size.iter().enumerate().skip(1) {
         let pole = POLES[rank % POLES.len()];
         // A razão áurea espalha as forças sem repetir.
         let spot = (rank as f32 * 0.618_034).fract();
-        anchor[g] = ((pole.0 * spread, pole.1 * spread), 0.45 + 2.2 * spot * spot);
+        anchor[g] = (times(pole, spread), 0.9 + 1.8 * spot * spot);
     }
     group.into_iter().map(|g| anchor[g]).collect()
 }
 
 /// Roda a simulação até parar e devolve onde cada nota ficou.
-fn settle(n: usize, links: &[[usize; 2]], degree: &[usize]) -> Vec<Pos> {
+fn settle(n: usize, links: &[[usize; 2]], degree: &[usize]) -> Vec<Spot> {
     if n == 0 { return Vec::new(); }
-    // Espiral do girassol: ninguém nasce em cima de ninguém.
+    // Espiral do girassol numa bola: ninguém nasce em cima de ninguém.
     let turn = std::f32::consts::PI * (3. - 5f32.sqrt());
-    let mut at: Vec<Pos> = (0..n).map(|i| {
-        let (r, a) = (10. * (0.5 + i as f32).sqrt(), i as f32 * turn);
-        (r * a.cos(), r * a.sin())
+    let mut at: Vec<Spot> = (0..n).map(|i| {
+        let (r, a) = (10. * (0.5 + i as f32).cbrt(), i as f32 * turn);
+        // A altura de cada uma, espalhada sem repetir.
+        let z = 1. - 2. * (i as f32 * 0.754_877_7).fract();
+        let flat = (1. - z * z).sqrt();
+        [r * flat * a.cos(), r * flat * a.sin(), r * z]
     }).collect();
     let anchors = anchors(n, links);
-    let mut speed = vec![(0f32, 0f32); n];
+    let mut speed = vec![[0f32; 3]; n];
     let mut ids: Vec<usize> = (0..n).collect();
     let mut cells = Vec::new();
     let mut seed = 1;
@@ -275,22 +325,19 @@ fn settle(n: usize, links: &[[usize; 2]], degree: &[usize]) -> Vec<Pos> {
     while alpha > ALPHA_MIN {
         alpha -= alpha * cooling;
         for &[a, b] in links {
-            let dx = at[b].0 + speed[b].0 - at[a].0 - speed[a].0;
-            let dy = at[b].1 + speed[b].1 - at[a].1 - speed[a].1;
-            let (dx, dy) = (if dx == 0. { nudge(&mut seed) } else { dx }, if dy == 0. { nudge(&mut seed) } else { dy });
-            let length = dx.hypot(dy);
+            let gap = apart(minus(sum(at[b], speed[b]), sum(at[a], speed[a])), &mut seed);
+            let far = length(gap);
             let (da, db) = (degree[a] as f32, degree[b] as f32);
-            let pull = (length - LINK_DISTANCE) / length * alpha / da.min(db);
+            let pull = times(gap, (far - LINK_DISTANCE) / far * alpha / da.min(db));
             // A nota menos ligada é a que mais anda.
             let share = da / (da + db);
-            (speed[b].0, speed[b].1) = (speed[b].0 - dx * pull * share, speed[b].1 - dy * pull * share);
-            (speed[a].0, speed[a].1) = (speed[a].0 + dx * pull * (1. - share), speed[a].1 + dy * pull * (1. - share));
+            speed[b] = minus(speed[b], times(pull, share));
+            speed[a] = sum(speed[a], times(pull, 1. - share));
         }
         repel(&at, &mut speed, &mut ids, &mut cells, alpha, theta2, &mut seed);
         for ((p, v), (center, force)) in at.iter_mut().zip(&mut speed).zip(&anchors) {
-            let pull = force * alpha;
-            *v = ((v.0 - (p.0 - center.0) * PULL.0 * pull) * KEEP, (v.1 - (p.1 - center.1) * PULL.1 * pull) * KEEP);
-            *p = (p.0 + v.0, p.1 + v.1);
+            *v = std::array::from_fn(|k| (v[k] - (p[k] - center[k]) * PULL[k] * force * alpha) * KEEP);
+            *p = sum(*p, *v);
         }
     }
     at
@@ -306,7 +353,12 @@ mod tests {
         Graph::build(Arc::new(Place { id: "p".into(), label: "p".into(), notes, links }), true)
     }
 
-    fn gap(g: &Graph, a: usize, b: usize) -> f32 { (g.at[a].0 - g.at[b].0).hypot(g.at[a].1 - g.at[b].1) }
+    fn gap(g: &Graph, a: usize, b: usize) -> f32 { length(minus(g.at[a], g.at[b])) }
+
+    fn close(a: Pos, b: Pos) -> bool { (a.0 - b.0).abs() < 1e-1 && (a.1 - b.1).abs() < 1e-1 }
+
+    /// Fora do centro, de lado e um pouco de cima.
+    fn camera() -> Camera { Camera { target: [5., -12., 30.], scale: 1.3, pose: Pose::default().rolled((0.9, 0.)).rolled((0.2, -0.6)), reach: 200. } }
 
     /// Quatro grupos de dez, cada um em volta da sua primeira nota.
     fn clusters() -> Graph { graph(40, (0..40).filter(|i| i % 10 != 0).map(|i| [i / 10 * 10, i]).collect()) }
@@ -315,7 +367,7 @@ mod tests {
     fn it_settles_on_finite_places_and_always_on_the_same_ones() {
         let big = |n: usize| graph(n, (1..n).map(|i| [i * 7 / 11, i]).collect());
         for g in [graph(0, vec![]), graph(1, vec![]), graph(30, vec![]), big(1000)] {
-            assert!(g.at.iter().all(|p| p.0.is_finite() && p.1.is_finite()));
+            assert!(g.at.iter().all(|p| p.iter().all(|v| v.is_finite())));
             assert!(g.reach.is_finite() && g.reach > 0.);
         }
         assert_eq!(clusters().at, clusters().at);
@@ -343,7 +395,7 @@ mod tests {
     #[test]
     fn a_linked_group_shares_one_center_and_only_the_largest_takes_the_middle() {
         let a = anchors(6, &[[0, 1], [2, 3], [3, 4]]);
-        assert_eq!((a[2], a[3], a[4]), (((0., 0.), 1.), a[2], a[2]));
+        assert_eq!((a[2], a[3], a[4]), (([0.; 3], 1.), a[2], a[2]));
         assert_eq!(a[0], a[1]);
         assert!(a[0].0 != a[2].0 && a[5].0 != a[2].0 && a[5] != a[0]);
     }
@@ -356,41 +408,58 @@ mod tests {
     }
 
     #[test]
-    fn a_point_goes_to_the_screen_and_back() {
-        let (camera, size) = (Camera { x: 12., y: -30., scale: 1.7, angle: 0.8 }, (800., 500.));
-        let (x, y) = camera.to_world(camera.to_screen((41., 7.), size), size);
-        assert!((x - 41.).abs() < 1e-2 && (y - 7.).abs() < 1e-2, "{x} {y}");
+    fn the_notes_fill_a_volume() {
+        let g = graph(400, (1..200).map(|i| [i / 3, i]).collect());
+        let spread: Spot = std::array::from_fn(|k| (g.at.iter().map(|p| p[k] * p[k]).sum::<f32>() / g.at.len() as f32).sqrt());
+        let (least, most) = (spread.into_iter().fold(f32::MAX, f32::min), spread.into_iter().fold(0., f32::max));
+        assert!(least > most * 0.6, "{spread:?}");
+    }
+
+    #[test]
+    fn the_front_follows_the_pointer_both_ways_and_the_back_goes_against_it() {
+        let (size, reach) = ((800., 800.), 100.);
+        let seen = |p: Spot, by: Pos| Camera { target: [0.; 3], scale: 1., pose: Pose::default().rolled(by), reach }.see(p, size);
+        let (front, back) = ([0., 0., 80.], [0., 0., -80.]);
+        for (by, axis) in [((0.3, 0.), 0), ((0., 0.3), 1)] {
+            let walked = |p| { let at = seen(p, by).at; [at.0 - 400., at.1 - 400.] };
+            assert!(walked(front)[axis] > 1. && walked(back)[axis] < -1.);
+            assert!(walked(front)[1 - axis].abs() < 1e-2);
+        }
+        assert!(seen(front, (0., 0.)).grow > 1. && seen(back, (0., 0.)).grow < 1.);
+        assert!(seen(front, (0., 0.)).near > seen(back, (0., 0.)).near);
+    }
+
+    #[test]
+    fn hours_of_spinning_do_not_bend_the_map() {
+        let mut pose = Pose::default();
+        for i in 0..200_000 { pose = pose.rolled((0.003, if i % 3 == 0 { 0.002 } else { -0.001 })); }
+        let p = [30., -40., 120.];
+        assert!((length(pose.turn(p)) - 130.).abs() < 1e-2);
+        assert!(length(minus(pose.back(pose.turn(p)), p)) < 1e-2);
     }
 
     #[test]
     fn zoom_and_drag_keep_the_point_under_the_pointer() {
-        let (mut camera, size) = (Camera { x: 5., y: 5., scale: 1., angle: 0.4 }, (800., 500.));
-        let held = camera.to_world((200., 100.), size);
+        let (mut camera, size) = (camera(), (800., 500.));
+        let held = camera.under((200., 100.), size);
+        assert!(close(camera.see(held, size).at, (200., 100.)));
         camera.zoom(1.5, (200., 100.), size);
+        assert!(close(camera.see(held, size).at, (200., 100.)));
         camera.drag((200., 100.), (320., 260.), size);
-        let (x, y) = camera.to_screen(held, size);
-        assert!((x - 320.).abs() < 1e-2 && (y - 260.).abs() < 1e-2, "{x} {y}");
+        assert!(close(camera.see(held, size).at, (320., 260.)));
     }
 
     #[test]
-    fn turning_takes_the_point_along_with_the_pointer() {
-        let size = (800., 500.);
-        let mut camera = Camera { x: 5., y: 5., scale: 1.3, angle: 0.4 };
-        // Mesma distância do meio, passando pelo lado esquerdo, onde o ângulo dá a volta.
-        let (from, to) = ((280., 160.), (280., 340.));
-        let held = camera.to_world(from, size);
-        camera.angle += Camera::turn(from, to, size);
-        let (x, y) = camera.to_screen(held, size);
-        assert!((x - to.0).abs() < 1e-2 && (y - to.1).abs() < 1e-2, "{x} {y}");
-        assert_eq!(Camera::turn((401., 250.), (399., 250.), size), 0.);
-    }
-
-    #[test]
-    fn the_note_under_the_pointer_is_the_closest_one() {
-        let (g, size) = (clusters(), (900., 700.));
-        let camera = g.fit(size, 0.5);
-        for i in [0, 13, 39] { assert_eq!(g.pick(camera, size, camera.to_screen(g.at[i], size), 4.), Some(i)); }
+    fn the_note_under_the_pointer_is_the_closest_one_and_the_front_one_covers_the_other() {
+        let (mut g, size) = (clusters(), (900., 700.));
+        let camera = g.fit(size, Pose::default().rolled((0.5, 0.2)));
+        let front = (0..40).max_by(|&a, &b| camera.see(g.at[a], size).near.total_cmp(&camera.see(g.at[b], size).near)).unwrap();
+        assert_eq!(g.pick(camera, size, camera.see(g.at[front], size).at, 4.), Some(front));
         assert_eq!(g.pick(camera, size, (-500., -500.), 4.), None);
+        let flat = g.fit(size, Pose::default());
+        (g.at[0], g.at[1]) = ([0., 0., -50.], [0., 0., 50.]);
+        for p in &mut g.at[2..] { *p = [5000., 0., 0.]; }
+        assert_eq!(g.pick(flat, size, flat.see([0.; 3], size).at, 4.), Some(1));
     }
 
     #[test]
