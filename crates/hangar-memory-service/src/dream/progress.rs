@@ -63,6 +63,14 @@ pub struct NoteCounts {
     pub removed: usize,
 }
 
+impl std::ops::AddAssign for NoteCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.new += other.new;
+        self.changed += other.changed;
+        self.removed += other.removed;
+    }
+}
+
 impl NoteCounts {
     pub fn between(before: &std::collections::BTreeMap<String, String>, after: &std::collections::BTreeMap<String, String>) -> Self {
         Self {
@@ -167,13 +175,16 @@ pub struct Recorder {
 impl Recorder {
     pub fn new(dir: PathBuf, workdir: &Path, project: usize) -> Self {
         Self {
-            dir,
             workdir: workdir.to_path_buf(),
             private: false,
             project,
-            next: AtomicUsize::new(0),
+            // A noite pode ter várias rodadas no mesmo projeto: a numeração segue a das chamadas já gravadas.
+            next: AtomicUsize::new(std::fs::read_dir(&dir).map_or(0, |entries| {
+                entries.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count()
+            })),
             calls: Mutex::new(Vec::new()),
             unrecorded: std::sync::atomic::AtomicBool::new(false),
+            dir,
         }
     }
 

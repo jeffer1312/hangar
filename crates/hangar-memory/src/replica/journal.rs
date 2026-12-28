@@ -997,6 +997,7 @@ impl Journal {
         sync: impl Fn(&std::path::Path) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut displaced = false;
+        let mut removed = Vec::new();
         for action in pending {
             match action {
                 Publish::Write(note) => {
@@ -1029,7 +1030,7 @@ impl Journal {
                 }
                 Publish::Delete(id, revision) => {
                     store.set_aside(id)?;
-                    store.mark_deleted(id, *revision)?;
+                    removed.push((id.clone(), *revision));
                 }
                 Publish::Undo(id, revision) => {
                     store.set_aside(id)?;
@@ -1037,6 +1038,7 @@ impl Journal {
                 }
             }
         }
+        store.mark_deleted_batch(&removed)?;
         atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
         if displaced {
             // O diário registrou a versão que não coube: a abertura seguinte confere o que vale.

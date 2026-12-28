@@ -40,6 +40,9 @@ function Spend({ d, config, status }: { d: Dream; config: DreamConfig; status: D
         <Row title={m.mobile_memory_dream_project_cap()} chevron disabled={busy} right={<Value text={usd(config.project_cap_usd, locale)} />}
           onPress={() => fields.show('project_cap_usd')} />
         <Row title={m.mobile_memory_dream_month_cap()} chevron disabled={busy} right={<Value text={capText} />} onPress={() => fields.show('month_cap_usd')} />
+        {config.rounds_per_night === undefined ? null : <Row title={m.mobile_memory_dream_rounds()} chevron disabled={busy}
+          right={<Value text={config.rounds_per_night === null ? m.mobile_memory_no_limit() : String(config.rounds_per_night)} />}
+          onPress={() => fields.show('rounds_per_night')} />}
         <ApiKeyPickerRow page server={dreamer} feature="memory_dream" title={m.dream_key()} description="" disabled={busy}
           onBoundChange={setBound} onChanged={() => void d.reload()} />
         {!bound ? <Row title={m.dream_key()} description={m.dream_key_hint()} chevron disabled={busy}

@@ -219,6 +219,18 @@ fn candidate(note: &Note, summary_id: &str) -> bool {
     note.kind != Kind::Summary && note.validity == Validity::Current && note.id != summary_id
 }
 
+/// Resumo de conversa mexida há menos dias que isto ainda é reescrito pela captura dela.
+const IDLE_DAYS: i64 = 7;
+
+/// Se a conversa resumida em `note` ainda pode reescrevê-la.
+pub fn in_use(note: &crate::store::Note) -> bool {
+    in_use_at(note, chrono::Utc::now())
+}
+
+fn in_use_at(note: &crate::store::Note, at: chrono::DateTime<chrono::Utc>) -> bool {
+    note.kind == Kind::Summary && at - note.updated_at < chrono::Duration::days(IDLE_DAYS)
+}
+
 pub struct Capture {
     id: String,
     key_hash: String,
@@ -236,7 +248,8 @@ impl Capture {
     /// A chave lógica sobrevive a renomeações e transferências. Um fork recebe chave própria.
     ///
     /// # Errors
-    /// Impede recaptura de uma nota excluída ou revisada sem a referência de origem.
+    /// Impede recaptura de uma nota excluída ou revisada sem a referência de origem. O resumo parado há mais de
+    /// [IDLE_DAYS] que saiu do acervo não volta: a conversa retomada abre outro, do ponto em que ele parou.
     pub fn begin(store: &Store, key: &str, name: &str) -> Result<Self, Error> {
         if key.is_empty() || name.trim().is_empty() {
             return Err(Error::UnknownProject);
@@ -245,15 +258,29 @@ impl Capture {
         let suffix = &key_hash[..8];
         let preferred_id = slug_id(Kind::Summary, name, Some(suffix));
         // Sobrevive a renomeações da sessão, exclusões e ao formato legado de 64-hex.
-        let id = store
-            .known_ids()?
-            .into_iter()
-            .find(|existing| {
-                existing == &preferred_id
-                    || existing == &key_hash
-                    || (existing.starts_with("sessions/") && existing.ends_with(&format!("-{suffix}")))
-            })
-            .unwrap_or(preferred_id);
+        let mut known = Vec::new();
+        for existing in store.known_ids()? {
+            if existing == preferred_id
+                || existing == key_hash
+                || (existing.starts_with("sessions/") && existing.ends_with(&format!("-{suffix}")))
+            {
+                let gone = store.is_deleted(&existing)?;
+                known.push((gone, existing));
+            }
+        }
+        let mut cursor = None;
+        // A vigente vale antes das excluídas.
+        let id = match known.iter().min_by_key(|(gone, _)| *gone) {
+            None => preferred_id,
+            Some((false, id)) => id.clone(),
+            Some((true, id)) => match Self::idle_since(store, &known)? {
+                Some(last) => {
+                    cursor = Some(last.into());
+                    slug_id(Kind::Summary, name, Some(&format!("{}-{suffix}", known.len() + 1)))
+                }
+                None => id.clone(),
+            },
+        };
         let mut capture = Self {
             id,
             key_hash,
@@ -262,7 +289,7 @@ impl Capture {
             revision: 0,
             previous: String::new(),
             pinned: false,
-            cursor: None,
+            cursor,
             events: Vec::new(),
             bytes: 0,
             more: false,
@@ -769,6 +796,23 @@ impl Capture {
             ..Default::default()
         })?;
         Ok(CommitOutcome::Saved)
+    }
+
+    /// Onde parou o resumo excluído mais novo desta conversa, se ele já estava parado há [IDLE_DAYS] quando saiu. O
+    /// que a pessoa apagou com a conversa em uso continua sem recaptura.
+    fn idle_since(store: &Store, gone: &[(bool, String)]) -> Result<Option<Evidence>, Error> {
+        let mut last: Option<crate::store::Note> = None;
+        for (_, id) in gone {
+            let newest = store.deleted_history(id)?.notes.into_iter().next();
+            if newest.as_ref().is_some_and(|note| last.as_ref().is_none_or(|l| note.updated_at > l.updated_at)) {
+                last = newest;
+            }
+        }
+        let Some(last) = last else { return Ok(None) };
+        let gone_at = store.deleted_at(&last.id)?;
+        Ok(Some(last)
+            .filter(|note| gone_at.is_some_and(|at| !in_use_at(note, at)))
+            .and_then(|note| serde_json::from_str(note.evidence.as_deref()?).ok()))
     }
 
     fn read_current(

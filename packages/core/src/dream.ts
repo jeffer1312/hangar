@@ -14,6 +14,8 @@ export interface DreamConfig {
   hour: string;
   project_cap_usd: number;
   month_cap_usd: number | null;
+  /** Quantas vezes por noite cada projeto é revisto; `null` = sem limite. Servidor antigo não manda. */
+  rounds_per_night?: number | null;
   /** Id da máquina que sonha, o mesmo em todas. */
   machine: string;
   /** Passada que escreve o arquivo global de preferências; nasce desligada. */
@@ -420,14 +422,14 @@ export function dreamerMissingText(machine: string | null, machines: readonly Dr
 }
 
 export type DreamFileChange = { file: string; kind: 'added' | 'removed' | 'changed' | 'archived' };
-/** Só os arquivos que mudaram, em ordem de nome. */
+/** Só os arquivos que mudaram, em ordem de nome. A nota apagada vem sem texto de depois; `archived` é de rodada antiga. */
 export function dreamFileChanges(before: Record<string, string>, after: Record<string, string>, retired: string[] = []): DreamFileChange[] {
   const files = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   const out: DreamFileChange[] = [];
   for (const file of files) {
     if (!(file in before)) out.push({ file, kind: 'added' });
     else if (!(file in after)) out.push({ file, kind: 'removed' });
-    else if (before[file] !== after[file]) out.push({ file, kind: retired.includes(file) ? 'archived' : 'changed' });
+    else if (before[file] !== after[file]) out.push({ file, kind: !retired.includes(file) ? 'changed' : after[file] ? 'archived' : 'removed' });
   }
   return out;
 }

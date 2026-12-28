@@ -27,6 +27,10 @@ pub struct Config {
     /// Crédito do mês da chave; vazio = sem teto do mês.
     #[serde(default)]
     pub month_cap_usd: Option<f64>,
+    /// Rodadas de cada projeto da memória do Hangar por noite, enquanto houver nota sem ler; vazio = sem
+    /// limite. Os tetos de gasto continuam valendo.
+    #[serde(default = "default_rounds")]
+    pub rounds_per_night: Option<u32>,
     /// Id do servidor que sonha por todos; igual em todas as máquinas.
     #[serde(default)]
     pub machine: String,
@@ -82,6 +86,10 @@ fn default_hour() -> String {
     "01:00".into()
 }
 
+fn default_rounds() -> Option<u32> {
+    Some(100)
+}
+
 fn default_project_cap() -> f64 {
     15.0
 }
@@ -94,6 +102,7 @@ impl Default for Config {
             hour: default_hour(),
             project_cap_usd: default_project_cap(),
             month_cap_usd: None,
+            rounds_per_night: default_rounds(),
             machine: String::new(),
             user_memory: false,
             key_cleared: false,
@@ -171,6 +180,9 @@ impl Config {
         if self.month_cap_usd.is_some_and(|c| !(c > 0.0 && c.is_finite())) {
             return Err("month_cap_usd");
         }
+        if self.rounds_per_night == Some(0) {
+            return Err("rounds_per_night");
+        }
         if !valid_model(&self.model) {
             return Err("model");
         }
@@ -200,6 +212,10 @@ mod tests {
         assert_eq!(Config { hour: "1:00".into(), ..Config::default() }.validate(), Err("hour"));
         assert_eq!(Config { project_cap_usd: 0.0, ..Config::default() }.validate(), Err("project_cap_usd"));
         assert_eq!(Config { month_cap_usd: Some(-1.0), ..Config::default() }.validate(), Err("month_cap_usd"));
+        assert_eq!(c.rounds_per_night, Some(100));
+        let unlimited: Config = serde_json::from_str(r#"{"rounds_per_night":null}"#).unwrap();
+        assert_eq!((unlimited.rounds_per_night, unlimited.validate()), (None, Ok(())));
+        assert_eq!(Config { rounds_per_night: Some(0), ..Config::default() }.validate(), Err("rounds_per_night"));
         assert_eq!(Config { model: "--settings".into(), ..Config::default() }.validate(), Err("model"));
         assert_eq!(Config { effort: Some("enorme".into()), ..Config::default() }.validate(), Err("effort"));
         assert!(Config { model: "claude-sonnet-5-6".into(), effort: Some("high".into()), ..Config::default() }.validate().is_ok());

@@ -1493,3 +1493,32 @@ fn memory_summary_review_sends_general_rules_to_the_personal_layer() {
     assert_eq!(updated.title, "Regra 0");
     assert!(updated.body.starts_with("Texto da regra 0.") && updated.body.contains("Corpo de Título"));
 }
+
+#[test]
+fn a_resumed_conversation_opens_another_summary_after_the_idle_one_was_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut first = Capture::begin(&store, "key-a", "tema").unwrap();
+    first.observe("msg1", Role::User, "Decidi usar a fila");
+    let output = r#"{"summary":"Primeiro trecho","sources":[1],"decisions":[]}"#;
+    first.commit(&store, "claude", "conversa", output).unwrap();
+    let mut old = store.current_notes().unwrap().into_iter().find(|n| n.kind == Kind::Summary).unwrap();
+    old.revision += 1;
+    old.updated_at -= chrono::Duration::days(IDLE_DAYS + 1);
+    store.publish_replica(&old).unwrap();
+    store.delete(&old.id, old.revision).unwrap();
+
+    // Segue do ponto em que o apagado parou, noutro ID.
+    let mut next = Capture::begin(&store, "key-a", "tema").unwrap();
+    assert!(next.waiting());
+    next.observe("msg1", Role::User, "Decidi usar a fila");
+    next.observe("msg2", Role::User, "Troquei a fila por cron");
+    assert!(!next.input().contains("Decidi usar a fila"));
+    next.follow_conversation("claude", "conversa");
+    next.commit(&store, "claude", "conversa", r#"{"summary":"Segundo trecho","sources":[1],"decisions":[]}"#).unwrap();
+    let summaries: Vec<_> = store.current_notes().unwrap().into_iter().filter(|n| n.kind == Kind::Summary).collect();
+    assert_eq!(summaries.len(), 1);
+    assert!(summaries[0].id != old.id && summaries[0].body.contains("Segundo trecho"));
+    // A captura seguinte continua a vigente.
+    assert!(Capture::begin(&store, "key-a", "tema").unwrap().waiting());
+}

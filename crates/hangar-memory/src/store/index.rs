@@ -18,7 +18,7 @@ use super::{
 use crate::Error;
 
 pub(super) const FILE: &str = "index.sqlite3";
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 const SCHEMA: &str = "
     CREATE VIRTUAL TABLE notes USING fts5(
         id, title, body, evidence, pinned UNINDEXED, updated UNINDEXED, kind UNINDEXED,
@@ -27,9 +27,11 @@ const SCHEMA: &str = "
     CREATE VIRTUAL TABLE notes_vocab USING fts5vocab(notes, row);
     CREATE TABLE links(source TEXT, target TEXT, kind TEXT, PRIMARY KEY(source, target, kind));
     CREATE INDEX incoming ON links(target, source, kind);
+    CREATE TABLE names(name TEXT, id TEXT, by_title INTEGER, PRIMARY KEY(name, id));
+    CREATE INDEX named ON names(id);
     CREATE TABLE pending(id TEXT PRIMARY KEY);
     CREATE TABLE unreadable(id TEXT PRIMARY KEY, reason TEXT NOT NULL, stamp TEXT);
-    PRAGMA user_version=5;
+    PRAGMA user_version=6;
 ";
 
 pub(super) struct SearchOutcome {
@@ -140,6 +142,7 @@ pub(super) fn index_batch(store: &Store, notes: &[Note]) -> Result<(), Error> {
 fn drop_rows(db: &Connection, id: &str) -> Result<(), Error> {
     db.execute("DELETE FROM notes WHERE id=?", [id])?;
     db.execute("DELETE FROM links WHERE source=?", [id])?;
+    db.execute("DELETE FROM names WHERE id=?", [id])?;
     Ok(())
 }
 
@@ -234,12 +237,31 @@ fn retryable(db: &Connection, store: &Store) -> Result<Vec<String>, Error> {
         .collect())
 }
 
+/// A nota que atende por um nome: a do arquivo vence a do título; no empate, a de menor ID.
+const NAMED: &str = "SELECT id FROM names WHERE name=links.target ORDER BY by_title, id LIMIT 1";
+
 pub(super) fn backlinks(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
-    let mut rows =
-        db.prepare("SELECT DISTINCT source FROM links WHERE target=? ORDER BY source")?;
+    let mut rows = db.prepare_cached(&format!(
+        "SELECT source FROM links WHERE target=?1 AND kind='link'
+         UNION SELECT source FROM links WHERE kind='name' AND source<>?1
+            AND target IN (SELECT name FROM names WHERE id=?1) AND ({NAMED})=?1
+         ORDER BY source"
+    ))?;
     Ok(rows
         .query_map([id], |row| row.get::<_, String>(0))?
         .collect::<Result<_, _>>()?)
+}
+
+/// As notas citadas por `[[nome]]`. O nome sem nota fica de fora e passa a valer quando ela existir.
+pub(super) fn named_links(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
+    let mut rows = db.prepare_cached(&format!("SELECT DISTINCT ({NAMED}) FROM links WHERE source=? AND kind='name'"))?;
+    Ok(rows
+        .query_map([id], |row| row.get::<_, Option<String>>(0))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .filter(|target| target != id)
+        .collect())
 }
 
 pub(super) fn search(
@@ -536,6 +558,15 @@ fn insert_note(db: &Connection, note: &Note) -> Result<(), Error> {
             "INSERT INTO links VALUES (?, ?, 'link')",
             params![note.id, target],
         )?;
+    }
+    for name in note.named_targets() {
+        db.execute("INSERT INTO links VALUES (?, ?, 'name')", params![note.id, name])?;
+    }
+    let file = note.id.rsplit('/').next().unwrap_or(&note.id);
+    for (name, by_title) in [(super::slugify(file), false), (super::slugify(&note.title), true)] {
+        if !name.is_empty() {
+            db.execute("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", params![name, note.id, by_title])?;
+        }
     }
     Ok(())
 }

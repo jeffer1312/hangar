@@ -20,7 +20,7 @@ use hangar_dream::secrets::scrub;
 
 use crate::Error;
 
-pub use hit::{EvidenceStatus, Origin, SearchHit};
+pub use hit::{EvidenceStatus, Moved, Origin, SearchHit};
 pub use okf::relative_link;
 
 pub const REVIEW_SOURCES: usize = 128;
@@ -600,8 +600,9 @@ impl Store {
     pub fn read_hit(&self, id: &str) -> Result<SearchHit, Error> {
         let _lock = self.lock()?;
         let note = self.latest(id)?;
-        let incoming = index::with_connection(self, |db| index::backlinks(db, id))?;
-        Ok(SearchHit::new(note, String::new(), incoming))
+        let (incoming, named) =
+            index::with_connection(self, |db| Ok((index::backlinks(db, id)?, index::named_links(db, id)?)))?;
+        Ok(SearchHit::new(note, String::new(), incoming, named))
     }
 
     /// Lê documentos especiais OKF (`index`, `log`, ou `<categoria>/index`, com ou sem `.md`)
@@ -691,6 +692,21 @@ impl Store {
         index::invalidate(self, id)?;
         let indexes = self.build_indexes(None, Some(id))?;
         git::commit_delete(&self.root, id, expected_revision, &indexes)
+    }
+
+    /// [Self::mark_deleted] de várias de uma vez. Chamar com a trava.
+    pub(crate) fn mark_deleted_batch(&self, items: &[(String, u64)]) -> Result<(), Error> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        private_directory(&self.root)?;
+        let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+        for id in &ids {
+            let _ = self.note_path(id)?;
+        }
+        index::invalidate_batch(self, &ids)?;
+        let indexes = self.build_indexes_batch(&[], &ids)?;
+        git::commit_delete_batch(&self.root, items, &indexes)
     }
 
     /// Exclui o ID de uma nota que nunca entrou aqui, sem tocar no que ocupa o lugar dela. Sem isso, uma
@@ -854,7 +870,7 @@ impl Store {
                     continue;
                 };
                 top_delivered |= rank == 0;
-                hits.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?));
+                hits.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?, index::named_links(db, &id)?));
             }
             Ok(LocalSearch {
                 // A confiança é do primeiro candidato: descartado, a cascata precisa escalar.
@@ -1319,9 +1335,8 @@ impl Store {
                 git::commit_undo_batch(&self.root, batch, &items, &indexes)?;
             }
         } else {
-            for (id, revision) in pending {
-                self.mark_deleted(id, revision)?;
-            }
+            let items: Vec<(String, u64)> = pending.into_iter().map(|(id, rev)| (id.to_owned(), rev)).collect();
+            self.mark_deleted_batch(&items)?;
         }
         Ok(())
     }
@@ -1349,6 +1364,25 @@ impl Store {
             }
         }
         Ok(view)
+    }
+
+    pub(crate) fn deleted_at(&self, id: &str) -> Result<Option<DateTime<Utc>>, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        git::deleted_at(&self.root, id)
+    }
+
+    /// Uma versão de uma nota excluída.
+    ///
+    /// # Errors
+    /// [Error::NotFound] se ela não foi excluída; ID inválido, versão ausente ou falha de leitura do Git.
+    pub fn deleted_version(&self, id: &str, revision: u64) -> Result<Note, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        if !git::deleted(&self.root, id)? {
+            return Err(Error::NotFound);
+        }
+        read_committed_revision(self, id, revision)
     }
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {

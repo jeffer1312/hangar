@@ -192,6 +192,7 @@ fn config_json(st: &MemoryState, config: &Config) -> Value {
         "hour": config.hour,
         "project_cap_usd": config.project_cap_usd,
         "month_cap_usd": config.month_cap_usd,
+        "rounds_per_night": config.rounds_per_night,
         "machine": config.machine,
         "user_memory": config.user_memory,
         "new_projects_enabled": config.new_projects_enabled,
@@ -238,6 +239,9 @@ struct ConfigPatch {
     project_cap_usd: Option<f64>,
     #[serde(default, with = "double_option")]
     month_cap_usd: Option<Option<f64>>,
+    /// `null` = sem limite.
+    #[serde(default, with = "double_option")]
+    rounds_per_night: Option<Option<u32>>,
     machine: Option<String>,
     user_memory: Option<bool>,
     new_projects_enabled: Option<bool>,
@@ -251,8 +255,8 @@ struct ConfigPatch {
 
 mod double_option {
     use serde::{Deserialize, Deserializer};
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
-        Option::<f64>::deserialize(d).map(Some)
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
     }
 }
 
@@ -292,6 +296,9 @@ async fn put_config(st: &Arc<MemoryState>, req: Request) -> Response {
         }
         if let Some(v) = patch.month_cap_usd {
             config.month_cap_usd = v;
+        }
+        if let Some(v) = patch.rounds_per_night {
+            config.rounds_per_night = v;
         }
         if let Some(v) = patch.machine {
             config.machine = v;

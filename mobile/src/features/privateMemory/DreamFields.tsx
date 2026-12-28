@@ -6,7 +6,7 @@ import type { Dream } from '../dream/useDream';
 import { InputSheet, useSheet } from './MemorySheets';
 import { StateRow } from './pageParts';
 
-type Field = 'hour' | 'project_cap_usd' | 'month_cap_usd' | 'api_key';
+type Field = 'hour' | 'project_cap_usd' | 'month_cap_usd' | 'rounds_per_night' | 'api_key';
 
 /** Conteúdo que depende da configuração do Sonho: enquanto carrega, ou se falhou, a linha de estado no lugar. O estado
  *  (projetos, gasto) pode faltar: quem depende dele põe `DreamStatusRow` no lugar. */
@@ -47,6 +47,11 @@ export function useDreamFields(d: Dream) {
       return put({ hour: text.trim() });
     }
     if (name === 'api_key') return text.trim() ? put({ api_key: text.trim() }) : true;
+    if (name === 'rounds_per_night') {
+      const rounds = text.trim();
+      if (rounds && !/^0*[1-9]\d{0,8}$/.test(rounds)) { toast.erro(m.dream_invalid_rounds()); return false; }
+      return put({ rounds_per_night: rounds ? Number(rounds) : null });
+    }
     const value = parseDreamCap(text);
     // Só o teto do mês aceita vazio (sem teto).
     if (value === undefined || (value === null && name === 'project_cap_usd')) { toast.erro(m.dream_invalid_cap()); return false; }
@@ -55,15 +60,17 @@ export function useDreamFields(d: Dream) {
   const name = field.value?.name;
   if (!name || moved || !config) return { put, show, sheet: null };
   const title: Record<Field, string> = {
-    hour: m.dream_hour(), project_cap_usd: m.mobile_memory_dream_project_cap(), month_cap_usd: m.mobile_memory_dream_month_cap(), api_key: m.dream_key(),
+    hour: m.dream_hour(), project_cap_usd: m.mobile_memory_dream_project_cap(), month_cap_usd: m.mobile_memory_dream_month_cap(),
+    rounds_per_night: m.mobile_memory_dream_rounds(), api_key: m.dream_key(),
   };
   const value: Record<Field, string> = {
-    hour: config.hour, project_cap_usd: String(config.project_cap_usd), month_cap_usd: config.month_cap_usd === null ? '' : String(config.month_cap_usd), api_key: '',
+    hour: config.hour, project_cap_usd: String(config.project_cap_usd), month_cap_usd: config.month_cap_usd === null ? '' : String(config.month_cap_usd),
+    rounds_per_night: config.rounds_per_night ? String(config.rounds_per_night) : '', api_key: '',
   };
   const sheet = <InputSheet open={field.open} onClose={field.close} onGone={field.gone} title={title[name]}
-    hint={name === 'month_cap_usd' ? m.dream_month_cap_hint() : name === 'api_key' ? m.dream_key_hint() : undefined}
+    hint={name === 'month_cap_usd' ? m.dream_month_cap_hint() : name === 'rounds_per_night' ? m.mobile_memory_dream_rounds_hint() : name === 'api_key' ? m.dream_key_hint() : undefined}
     value={value[name]} placeholder={name === 'api_key' ? config.api_key || undefined : name === 'hour' ? '01:00' : undefined}
-    secure={name === 'api_key'} keyboardType={name === 'hour' ? 'numbers-and-punctuation' : name === 'api_key' ? 'default' : 'decimal-pad'}
+    secure={name === 'api_key'} keyboardType={name === 'hour' ? 'numbers-and-punctuation' : name === 'api_key' ? 'default' : name === 'rounds_per_night' ? 'number-pad' : 'decimal-pad'}
     onSave={(text) => save(name, text)} />;
   return { put, show, sheet };
 }

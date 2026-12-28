@@ -18,6 +18,11 @@ const DROPPED_MAX: usize = 8;
 /// A marca de ocupado do "Projetos novos", separada da dos outros campos da configuração.
 pub(in crate::app::settings) const NEW_PROJECTS: &str = "new_projects";
 
+/// O campo que veio, mesmo nulo.
+fn sent<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
 #[derive(Clone, Deserialize)]
 pub(in crate::app::settings) struct Config {
     pub(in crate::app::settings) enabled: bool,
@@ -26,6 +31,9 @@ pub(in crate::app::settings) struct Config {
     pub(in crate::app::settings) hour: String,
     pub(in crate::app::settings) project_cap_usd: f64,
     pub(in crate::app::settings) month_cap_usd: Option<f64>,
+    /// Quantas vezes por noite cada projeto é revisto; `Some(None)` = sem limite, `None` = servidor que não o guarda.
+    #[serde(default, deserialize_with = "sent")]
+    pub(in crate::app::settings) rounds_per_night: Option<Option<u32>>,
     #[serde(default)]
     pub(in crate::app::settings) machine: String,
     #[serde(default)]
@@ -258,7 +266,7 @@ pub(in crate::app::settings) struct Place {
     pub(in crate::app::settings) before: BTreeMap<String, String>,
     #[serde(default)]
     pub(in crate::app::settings) after: BTreeMap<String, String>,
-    /// As notas de `after` que a rodada arquivou; servidor de antes não manda.
+    /// As notas de `after` que a rodada apagou (arquivou, nas de antes); servidor de antes não manda.
     #[serde(default)]
     pub(in crate::app::settings) retired: BTreeSet<String>,
     #[serde(default)]
@@ -470,6 +478,7 @@ pub(in crate::app::settings) enum Field {
     Hour,
     ProjectCap,
     MonthCap,
+    Rounds,
 }
 
 pub(super) struct DreamPage {
@@ -622,7 +631,7 @@ impl DreamPage {
     fn new(api: Api, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, (targets, off): (Vec<Target>, Vec<Off>), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut inputs = Vec::new();
         let mut subscriptions = Vec::new();
-        for field in [Field::Key, Field::Hour, Field::ProjectCap, Field::MonthCap] {
+        for field in [Field::Key, Field::Hour, Field::ProjectCap, Field::MonthCap, Field::Rounds] {
             let input = cx.new(|cx| {
                 let state = InputState::new(window, cx);
                 match field {
@@ -1101,6 +1110,7 @@ impl DreamPage {
                 Field::Hour => config.hour.clone(),
                 Field::ProjectCap => number(config.project_cap_usd),
                 Field::MonthCap => config.month_cap_usd.map(number).unwrap_or_default(),
+                Field::Rounds => config.rounds_per_night.flatten().map(|n| n.to_string()).unwrap_or_default(),
             };
             input.update(cx, |state, cx| {
                 if field == Field::Key {
@@ -1137,6 +1147,17 @@ impl DreamPage {
                     return;
                 }
                 json!({ "month_cap_usd": null })
+            }
+            Field::Rounds => {
+                let value = match text.parse::<u32>() {
+                    _ if text.is_empty() => None,
+                    Ok(n) if n > 0 => Some(n),
+                    _ => return invalid(self, "dream_invalid_rounds", cx),
+                };
+                if config.rounds_per_night == Some(value) {
+                    return;
+                }
+                json!({ "rounds_per_night": value })
             }
             Field::ProjectCap | Field::MonthCap => {
                 let Some(value) = cap(&text) else { return invalid(self, "dream_invalid_cap", cx) };
@@ -2480,6 +2501,8 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
         .filter_map(|name| match (place.before.get(name), place.after.get(name)) {
             (None, Some(_)) => Some((name.clone(), "dream_file_added")),
             (Some(_), None) => Some((name.clone(), "dream_file_removed")),
+            // A apagada não tem texto de depois; com texto, é registro de quando o Sonho só arquivava.
+            (Some(a), Some(b)) if a != b && b.is_empty() && place.retired.contains(name) => Some((name.clone(), "dream_file_removed")),
             (Some(a), Some(b)) if a != b && place.retired.contains(name) => Some((name.clone(), "native_search_badge_archived")),
             (Some(a), Some(b)) if a != b => Some((name.clone(), "dream_file_changed")),
             _ => None,
@@ -2843,9 +2866,9 @@ mod tests {
         let place = Place {
             machine: "vps".into(),
             root: "/r".into(),
-            before: map(&[("a.md", "1"), ("b.md", "2"), ("c.md", "3"), ("e.md", "5")]),
-            after: map(&[("a.md", "1"), ("b.md", "x"), ("d.md", "4"), ("e.md", "y")]),
-            retired: ["d.md".to_owned(), "e.md".to_owned()].into(),
+            before: map(&[("a.md", "1"), ("b.md", "2"), ("c.md", "3"), ("e.md", "5"), ("f.md", "6")]),
+            after: map(&[("a.md", "1"), ("b.md", "x"), ("d.md", "4"), ("e.md", "y"), ("f.md", "")]),
+            retired: ["d.md".to_owned(), "e.md".to_owned(), "f.md".to_owned()].into(),
             written: true,
             error: None,
         };
@@ -2856,6 +2879,7 @@ mod tests {
                 ("c.md".into(), "dream_file_removed"),
                 ("d.md".into(), "dream_file_added"),
                 ("e.md".into(), "native_search_badge_archived"),
+                ("f.md".into(), "dream_file_removed"),
             ]
         );
     }
