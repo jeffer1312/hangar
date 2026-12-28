@@ -120,6 +120,11 @@ impl Hangar {
         }
     }
 
+    /// A pessoa mexeu no interruptor do Assistente do Hangar: vale o que ela pôs, e o religar pendente não o desfaz.
+    pub(in crate::app) fn own_resume_settled(&mut self) {
+        if !self.own_assistant.config.on && std::mem::take(&mut self.own_assistant.config.resume) { self.save_own_assistant(); }
+    }
+
     fn own_switch_done(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.assistant_switch_failed(result.err());
         cx.notify();

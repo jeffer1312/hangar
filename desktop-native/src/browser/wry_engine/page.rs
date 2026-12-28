@@ -133,6 +133,7 @@ impl Starter {
             Shows::Assistant(site) => {
                 let (loaded, page_state, external) = (events.clone(), state.clone(), events.clone());
                 builder.with_initialization_script(SAME_TAB)
+                    .with_initialization_script(NO_SCREEN)
                     .with_initialization_script(crate::browser::assistant_script(&site, "window.hangarHost(m)"))
                     .with_navigation_handler(move |url| match model::external_url(&url) {
                         Some(app) => { let _ = external.try_send(Event::External(app)); false }
@@ -410,6 +411,9 @@ fn refuse_downloads(view: &wry::WebView, state: &Rc<RefCell<model::PageState>>, 
     if let Err(e) = unsafe { core.add_DownloadStarting(&refuse, &mut token) } { eprintln!("[pagina] download sem recusa: {}", e.message()); }
 }
 
+/// Todo documento do assistente nasce sem a captura de tela.
+const NO_SCREEN: &str = "(()=>{if(typeof MediaDevices!=='undefined'&&'getDisplayMedia' in MediaDevices.prototype)Object.defineProperty(MediaDevices.prototype,'getDisplayMedia',{value:()=>Promise.reject(new DOMException('','NotAllowedError')),writable:false,configurable:false})})()";
+
 /// Microfone para a origem do assistente, sem perguntar; para qualquer outra, e câmera e tela para todas, não. Sem o ouvinte
 /// a WebView2 perguntaria numa caixa fora da tela: a página não abre.
 fn answer_permissions(view: &wry::WebView, origin: String) -> Result<(), String> {
@@ -439,7 +443,7 @@ fn answer_permissions(view: &wry::WebView, origin: String) -> Result<(), String>
         Some(args) => unsafe { args.SetCancel(true) },
         None => Ok(()),
     }));
-    // Runtime antigo sem esta interface segue com o seletor de tela dele, em que a pessoa escolhe.
+    // No runtime antigo, sem esta interface, quem recusa é só o `NO_SCREEN`.
     if let Ok(core) = view.webview().cast::<ICoreWebView2_27>() {
         // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
         if let Err(e) = unsafe { core.add_ScreenCaptureStarting(&refuse, &mut token) } { crate::log_line(&format!("assistant: screen capture not refused: {}", e.message())); }

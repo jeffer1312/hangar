@@ -1268,7 +1268,10 @@ impl Hangar {
             let _ = weak.update(cx, |this, cx| {
                 this.assistant.page.touch(Field::Master);
                 this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| match result {
-                    Ok(()) => this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx),
+                    Ok(()) => {
+                        this.own_resume_settled();
+                        this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx);
+                    }
                     Err(error) => this.assistant.page.fail(Field::Master, error),
                 })
             });

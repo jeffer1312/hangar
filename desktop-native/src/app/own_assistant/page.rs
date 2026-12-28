@@ -73,6 +73,9 @@ pub(super) struct Page {
     error: Option<String>,
     /// O servidor respondeu 5xx: o motor não conta isso como erro de carga.
     down: bool,
+    /// Algum documento já chegou nesta vida do motor, ainda que não tenha terminado de carregar.
+    #[cfg(target_os = "macos")]
+    arrived: bool,
     /// Está na tela; o `place` acontece na pintura.
     shown: Rc<Cell<bool>>,
     /// Quando a página abriu um app da máquina pela última vez.
@@ -98,7 +101,7 @@ impl Page {
         let handle = window.window_handle();
         let page = cx.new(|cx| Self {
             site, #[cfg(not(target_os = "macos"))] window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
-            loading: false, home: false, ready: false, wanted: false, error: None, down: false, shown: Rc::default(), external: None,
+            loading: false, home: false, ready: false, wanted: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
             #[cfg(not(target_os = "macos"))] signed: false,
@@ -121,7 +124,7 @@ impl Page {
         // Sem o segredo, qualquer quadro da página falaria com o app.
         if self.site.token.is_empty() { return self.fail("no randomness".into(), cx); }
         #[cfg(target_os = "macos")]
-        self.watch_load(cx);
+        { self.arrived = false; self.watch_load(cx); }
         let starter = match Engine::prepare(window, cx) { Ok(starter) => starter, Err(error) => return self.fail(error, cx) };
         // Sem limite: o motor manda com `try_send` e quadro perdido não volta.
         let (events, received) = async_channel::unbounded();
@@ -157,7 +160,7 @@ impl Page {
         let seq = self.seq;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(20)).await;
-            let _ = this.update(cx, |this, cx| if this.seq == seq && this.loading && !this.ready {
+            let _ = this.update(cx, |this, cx| if this.seq == seq && !this.arrived && !this.ready {
                 (this.loading, this.down) = (false, true);
                 this.failed_with(None, cx);
                 cx.notify();
@@ -223,6 +226,8 @@ impl Page {
             }
             Heard::State(state) => {
                 let was = std::mem::replace(&mut self.loading, state.loading);
+                #[cfg(target_os = "macos")]
+                { self.arrived = true; }
                 self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
                 // Em outra origem ou caída, não há quem responda; carga que não troca o documento (download) não a desfaz.
                 if !self.home { (self.ready, self.down) = (false, false); }
@@ -256,6 +261,8 @@ impl Page {
                     cx.notify();
                 }
                 Some(Message::Ready) => {
+                    self.down = false;
+                    self.failed_with(None, cx);
                     self.ready = true;
                     // Entrou: quando este login vencer, a senha do cofre vale de novo.
                     #[cfg(not(target_os = "macos"))]
