@@ -515,6 +515,66 @@ mod tests {
         }
     }
 
+    async fn opencode_meta_router_bodies() -> (String, String) {
+        use std::sync::Arc;
+        use tower::ServiceExt;
+
+        use crate::list::bridge::{ListBridge, ListEnv};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mut st = Arc::try_unwrap(crate::telemetry_hooks::test_state(home, true)).ok().unwrap();
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.to_string_lossy().into_owned()), ("USERPROFILE", home.to_string_lossy().into_owned()),
+        ]));
+        st.login_guests = Arc::new(crate::login_guests::Service::uninitialized(home, &st.accounts.env.claude_base));
+        st.groups = None;
+        st.peers = Arc::new(crate::groups::peers::PeerClient::new(crate::groups::peers::PeerBook::new(None)));
+        let mut env = ListEnv::from_env();
+        env.dirs = Some(crate::list::discover_other::Dirs::resolve(&st.accounts.env, None).unwrap());
+        st.share = crate::share::from_env(Some(home.join("shares.json")), env.dirs.as_ref(), "missing-test-mux".into(), None);
+        st.list = Arc::new(ListBridge::new(env, crate::list::facts::FactsClient::new()));
+        let st = Arc::new(st);
+        let sessions = home.join(".hangar/opencode-sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("k1.json"), r#"{"name":"minha","key":"k1","conversation_id":"ses_raiz","jev":true}"#).unwrap();
+        let svc = router(st.clone(), Router::new());
+        let post = |session: Option<&str>, extra: Vec<(&'static str, &'static str)>, body: serde_json::Value| {
+            let mut req = axum::http::Request::post("/mcp").header("host", "127.0.0.1")
+                .header("authorization", "Bearer owner").header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream").header("mcp-protocol-version", "2025-06-18");
+            if let Some(session) = session { req = req.header("mcp-session-id", session); }
+            for (name, value) in extra { req = req.header(name, value); }
+            let mut req = req.body(Body::from(body.to_string())).unwrap();
+            req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
+            svc.clone().oneshot(req)
+        };
+        let init = post(None, vec![], json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}})).await.unwrap();
+        let session = init.headers()["mcp-session-id"].to_str().unwrap().to_owned();
+        assert!(post(Some(&session), vec![], json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await.unwrap().status().is_success());
+        let call = |meta: &str, extra: Vec<(&'static str, &'static str)>| {
+            post(Some(&session), extra, json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"who_am_i","arguments":{},"_meta":{"ai.opencode/sessionID":meta}}}))
+        };
+        let ok = call("ses_raiz", vec![("x-hangar-key", "alheia"), ("x-hangar-pane", "%9")]).await.unwrap();
+        let ok = String::from_utf8_lossy(&ok.into_body().collect().await.unwrap().to_bytes()).into_owned();
+        let refused = call("ses_sem_dona", vec![("x-hangar-key", "k1")]).await.unwrap();
+        let refused = String::from_utf8_lossy(&refused.into_body().collect().await.unwrap().to_bytes()).into_owned();
+        (ok, refused)
+    }
+
+    /// Pelo roteador real: o `_meta` do OpenCode vence cabeçalho herdado e id desconhecido vira isError.
+    #[test]
+    fn opencode_meta_identity_through_router_overrides_header_and_refuses_unknown() {
+        const STACK: usize = 256 << 20;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ok, refused) = std::thread::Builder::new().stack_size(STACK).spawn(move || rt.block_on(opencode_meta_router_bodies()))
+            .unwrap().join().unwrap();
+        assert!(ok.contains("minha") && ok.contains("chave") && !ok.contains("isError"), "{ok}");
+        assert!(refused.contains("isError") && refused.contains("sessao_desconhecida"), "{refused}");
+    }
+
     async fn bearer_without_session_body() {
         use tower::ServiceExt;
         let home = tempfile::tempdir().unwrap();

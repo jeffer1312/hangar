@@ -69,13 +69,22 @@ pub fn write_entry(
         });
         written.note(&file.path, wrote)?;
     }
+    let mut opencode_error = None;
     if let Some(file) = crate::opencode::file(paths) {
-        let outcome = crate::opencode::set(paths, &entry.command, &env);
-        written.note(&file, outcome)?;
-        written.note(&opencode_marker(paths), mark_opencode(paths))?;
+        match crate::opencode::set(paths, &entry.command, &env) {
+            Ok(wrote) => {
+                written.note(&file, Ok(wrote))?;
+                written.note(&opencode_marker(paths), mark_opencode(paths))?;
+            }
+            Err(error) => opencode_error = Some((file, error)),
+        }
     }
-    // Religar pela tela também é o Hangar ligando: a marca fica.
-    written.note(&paths.registered_marker(), mark(paths))
+    // Religar pela tela também é o Hangar ligando: a marca fica, mesmo se só o OpenCode foi pulado.
+    written.note(&paths.registered_marker(), mark(paths))?;
+    if let Some((file, error)) = opencode_error {
+        return written.note(&file, Err(error));
+    }
+    Ok(())
 }
 
 /// A marca de que o Hangar já ligou o MCP, gravada sob a trava se faltar; diz se gravou.
@@ -849,9 +858,9 @@ mod tests {
         assert!(opencode_json(&next)["mcp"]["servers"].get(NAME).is_none());
     }
 
-    /// Arquivo com comentários JSONC não é reescrito: a alteração é recusada antes de gravar o Claude.
+    /// Comentários JSONC: o Claude liga, o OpenCode fica como está, e o aviso não mostra a chave do Jev.
     #[test]
-    fn opencode_with_comments_is_left_untouched() {
+    fn opencode_with_comments_does_not_block_claude_and_hides_keys() {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
         let original = "{\n  // meu\n  \"mcp\": {\"servers\": {}}\n}\n";
@@ -859,9 +868,12 @@ mod tests {
         let error = write_entry(&paths, &entry(), || Ok(jev())).unwrap_err();
         assert_eq!(error.code, "erro_computer_control_opencode_comments");
         assert!(error.msg.contains("hangar-computer-control"), "{}", error.msg);
+        assert!(!error.msg.contains("fixture-key"), "chave vazou: {}", error.msg);
+        assert!(error.msg.contains("***"), "{}", error.msg);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-        assert!(!paths.main_file().exists(), "o Claude não ficou pela metade");
-        sync_jev(&paths, &jev()).unwrap();
+        assert!(std::fs::read_to_string(paths.main_file()).unwrap().contains(NAME), "o Claude precisa ficar ligado");
+        remove_entry(&paths).unwrap();
+        assert!(!std::fs::read_to_string(paths.main_file()).unwrap().contains(NAME), "o Claude desliga mesmo com o OpenCode pulado");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     }
 

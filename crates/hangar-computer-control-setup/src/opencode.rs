@@ -73,7 +73,13 @@ fn comments_error(path: &Path, entry: Option<&Map<String, Value>>) -> Error {
         path.display()
     );
     if let Some(entry) = entry {
-        if let Ok(entry) = serde_json::to_string(&Value::Object(entry.clone())) {
+        let mut safe = entry.clone();
+        if let Some(Value::Object(environment)) = safe.get_mut("environment") {
+            for value in environment.values_mut() {
+                *value = json!("***");
+            }
+        }
+        if let Ok(entry) = serde_json::to_string(&Value::Object(safe)) {
             message.push_str(&format!(" e acrescente `\"{NAME}\": {entry}`"));
         }
     }
@@ -183,25 +189,27 @@ fn apply_change(data: &mut Map<String, Value>, comments: bool, path: &Path, chan
     }
 }
 
-fn preflight(paths: &Paths, change: Change<'_>) -> Result<(), Error> {
+/// Só arquivo inválido ou estrutura que não seja objeto recusa antes dos `.claude.json`; comentários
+/// JSONC são um aviso que só aparece se houver mudança a fazer no OpenCode, depois do Claude gravado.
+fn preflight(paths: &Paths) -> Result<(), Error> {
     let Some(file) = file(paths) else { return Ok(()) };
     let raw = crate::files::read_raw(&file)?;
-    let (mut data, comments) = read_config(&file, raw.as_deref())?;
-    apply_change(&mut data, comments, &file, change)?;
+    read_config(&file, raw.as_deref())?;
     Ok(())
 }
 
-/// Valida antes de qualquer gravação nos `.claude.json`; erro aqui não deixa o Claude pela metade.
-pub(crate) fn preflight_set(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<(), Error> {
-    preflight(paths, Change::Set { command, env })
+/// Valida o arquivo do OpenCode antes de qualquer gravação nos `.claude.json`; erro aqui não deixa o
+/// Claude pela metade.
+pub(crate) fn preflight_set(paths: &Paths, _command: &str, _env: &Map<String, Value>) -> Result<(), Error> {
+    preflight(paths)
 }
 
 pub(crate) fn preflight_remove(paths: &Paths) -> Result<(), Error> {
-    preflight(paths, Change::Remove)
+    preflight(paths)
 }
 
-pub(crate) fn preflight_sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
-    preflight(paths, Change::SyncJev(jev))
+pub(crate) fn preflight_sync_jev(paths: &Paths, _jev: &Map<String, Value>) -> Result<(), Error> {
+    preflight(paths)
 }
 
 /// Grava (ou atualiza) a entrada local com o comando e o ambiente dados, preservando as opções e as

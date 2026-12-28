@@ -673,7 +673,8 @@ fn opencode_jsonc_with_comments_is_skipped_with_manual_instructions() {
     write(&file, "{\n  // meu tema\n  \"theme\": \"escuro\"\n}\n");
     let before = std::fs::read(&file).unwrap();
     let (code, out, err) = run(mcp_register::run, &invocation(home, ""));
-    assert_eq!(code, 1, "{err}");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.starts_with("erro:"), "{err}");
     assert!(err.contains("comentários JSONC") && err.contains("mcp.servers"), "{err}");
     assert!(err.contains("\"hangar\"") && err.contains("\"command\""), "o JSON pronto para colar: {err}");
     assert!(!out.contains("opencode"), "{out}");
