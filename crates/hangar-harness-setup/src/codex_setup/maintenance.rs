@@ -57,13 +57,21 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         let mut env = service.accounts.env.codex(&account);
         env.insert("CODEX_HOME".into(), account.home.to_string_lossy().into_owned());
         // Independe da sincronização: sem isto o app-server da sessão reinstalaria o plugin com ela aberta.
+        let started = Instant::now();
         marketplaces::refresh(&account.home, &env).await;
+        let catalogs = started.elapsed();
+        let finished = |status: &str| tracing::info!(code = "codex_maintenance_round", account = %account.id, status,
+            catalogs_ms = catalogs.as_millis(), total_ms = started.elapsed().as_millis(), "manutenção da conta Codex terminou");
         // Refazer a adicional começa pela rodada da padrão, que está em uso.
-        if !(service.sync_enabled() || hooks) || default_waits { continue; }
+        if !(service.sync_enabled() || hooks) || default_waits {
+            finished("catalogs_only");
+            continue;
+        }
         match service.accounts.refresh(&account, bridge.clone()).await {
             // Parcial pode ser justo a cópia dos hooks: a escolha espera a próxima passada.
             Ok(status) => {
                 partial |= status["status"] == "partial";
+                finished(status["status"].as_str().unwrap_or_default());
                 if status["status"] == "error" {
                     missed = true;
                     tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo");
@@ -71,6 +79,7 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
             }
             Err(error) => {
                 missed = true;
+                finished("refused");
                 tracing::warn!(code = error.code, account = %account.id, "conta Codex não foi atualizada ao fundo");
             }
         }

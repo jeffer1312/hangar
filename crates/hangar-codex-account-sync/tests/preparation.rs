@@ -271,6 +271,49 @@ async fn removed_resources_keep_personal_edits_and_report_changed_preparation() 
     );
     assert!(!f.destination.join("skills/b/SKILL.md").exists());
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_source_path_only_keeps_what_it_covers() {
+    let f = Fixture::new();
+    for name in ["hooks/old.py", "skills/gone/SKILL.md", "skills/broken/SKILL.md"] {
+        f.source(name, "managed");
+    }
+    let mut cli = Cli::default();
+    assert_eq!(prepare(f.paths(), false, false, &mut cli).await["status"], "ready");
+    std::fs::remove_file(f.source.join("skills/gone/SKILL.md")).unwrap();
+    std::fs::remove_dir_all(f.source.join("skills/broken")).unwrap();
+    std::fs::remove_file(f.source.join("hooks/old.py")).unwrap();
+    for link in ["skills/broken", "hooks/old.py"] {
+        std::os::unix::fs::symlink(f.source.join("missing"), f.source.join(link)).unwrap();
+    }
+    let result = prepare(f.paths(), false, true, &mut cli).await;
+    assert!(has(&result, "codex_account_source_unreadable"), "{result}");
+    assert!(!f.destination.join("skills/gone/SKILL.md").exists(), "sumiu da origem");
+    for kept in ["skills/broken/SKILL.md", "hooks/old.py"] {
+        assert!(f.destination.join(kept).exists(), "{kept} não pôde ser lido");
+    }
+}
+/// O `hooks.json` que fica na versão anterior ainda chama os scripts dela.
+#[tokio::test]
+async fn a_retained_hooks_file_keeps_the_scripts_it_calls() {
+    let f = Fixture::new();
+    f.source("hooks.json", r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"sh ./hooks/b.sh"},
+        {"type":"command","command":"sh ./skills/called/c.sh"}]}]}}"#);
+    f.source("hooks/b.sh", "exit 0\n");
+    f.source("skills/called/c.sh", "exit 0\n");
+    f.source("skills/gone/SKILL.md", "managed");
+    let mut cli = Cli::default();
+    assert_eq!(prepare(f.paths(), false, false, &mut cli).await["status"], "ready");
+    f.source("hooks.json", "{inválido");
+    std::fs::remove_file(f.source.join("hooks/b.sh")).unwrap();
+    std::fs::remove_file(f.source.join("skills/called/c.sh")).unwrap();
+    std::fs::remove_file(f.source.join("skills/gone/SKILL.md")).unwrap();
+    let result = prepare(f.paths(), false, true, &mut cli).await;
+    assert!(has(&result, "codex_account_source_invalid"), "{result}");
+    assert!(f.destination.join("hooks/b.sh").exists());
+    assert!(f.destination.join("skills/called/c.sh").exists());
+    assert!(!f.destination.join("skills/gone/SKILL.md").exists());
+}
 #[tokio::test]
 async fn cache_invalidates_on_force_source_destination_version_expiry_and_clock() {
     for change in [

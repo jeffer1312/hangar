@@ -1545,6 +1545,10 @@ impl Engine {
 
     fn hook_failed(&mut self,run:&wire::HookRunSummary,effects:&mut Vec<Effect>) {
         let origin = hook_origin(run.source_path.as_deref().unwrap_or("hook"));
+        // Antes da sequência, que junta as repetições na conversa: o log conta cada uma. O texto do hook fica só nela.
+        if run.status == "failed" {
+            tracing::warn!(code="codex_hook_failed",session=%self.state.session,event=%run.event_name,%origin,"hook do Codex falhou");
+        }
         let reason:Vec<_> = run.entries.iter().filter(|entry|["error","warning","stop","feedback"].contains(&entry.kind.as_str()))
             .filter_map(|entry|entry.text.as_deref()).collect();
         let reason = if reason.is_empty() { run.status.clone() } else { reason.join("\n") };
