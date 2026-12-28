@@ -2,10 +2,11 @@
 use crate::codex_setup::{
     files, instructions_toml, native::Native as Admin, native_cli::AdminCli, plugins, service::Service, trust,
 };
-use hangar_accounts_service::accounts::{AccountService, Provider, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup};
+use hangar_accounts_service::accounts::{AccountKey, Provider, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup};
 use futures_util::future::BoxFuture;
 use hangar_codex_account_sync::{
     ConfigPlan, Native, Paths,
+    links::{self, Step},
     plugins::{Inventory, NativeError, PluginsNative},
 };
 use serde_json::{Value, json};
@@ -41,7 +42,7 @@ impl CodexSetup for Service {
         Box::pin(async move { self.prepare_project(&account.home, Path::new(&cwd)).await })
     }
     fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move { Ok(inherit(&self.accounts, &account, force).await) })
+        Box::pin(async move { Ok(inherit(&self, &account, force).await) })
     }
     fn wake(&self) { self.wake.notify_one(); }
 }
@@ -51,7 +52,29 @@ struct Adapter {
     destination: PathBuf,
 }
 
-async fn inherit(service: &AccountService, account: &Account, force: bool) -> Value {
+/// A conta por atalho; `None` = segue a cópia. Fora do Linux o Codex por atalho ainda não foi testado.
+async fn by_link(setup: &Service, account: &Account, paths: Paths<'_>, adapter: &mut Adapter) -> Option<Value> {
+    if account.is_default || !cfg!(target_os = "linux") { return None; }
+    match links::next(paths, adapter) {
+        Step::Copy => None,
+        Step::Link => Some(links::link(paths, adapter).await),
+        Step::Convert if unused(setup, account).await => Some(links::link(paths, adapter).await),
+        Step::Convert => None,
+        Step::Undo(_) if unused(setup, account).await => links::undo(paths).await,
+        Step::Undo(key) => Some(links::waiting(key)),
+    }
+}
+
+/// Nenhum processo do Codex na conta: sessão adormecida não segura arquivo nenhum.
+async fn unused(setup: &Service, account: &Account) -> bool {
+    let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else { return false };
+    if let Some(runtime) = &setup.runtime { runtime.drain_codex_pool(&account.home).await; }
+    let facts = setup.accounts.usage(setup.runtime.as_deref(), &key).await;
+    facts.complete && facts.pids.is_empty()
+}
+
+async fn inherit(setup: &Service, account: &Account, force: bool) -> Value {
+    let service = &setup.accounts;
     let source = match service.resolve(Provider::Codex, "default") {
         Ok(account) => account.home,
         Err(_) => {
@@ -67,6 +90,7 @@ async fn inherit(service: &AccountService, account: &Account, force: bool) -> Va
         source: &source,
         destination: &account.home,
     };
+    if let Some(result) = by_link(setup, account, paths, &mut adapter).await { return result; }
     let mut result = Value::Null;
     // Uma sessão Codex aberta grava o config.toml no meio do preparo; refazer lê o conteúdo novo.
     for _ in 0..INHERIT_ATTEMPTS {

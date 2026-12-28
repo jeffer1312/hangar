@@ -1,7 +1,7 @@
 //! O que a abertura do Codex esperava: catálogos, integração e herança, ao fundo.
 use super::service::Service;
 use hangar_accounts_service::accounts::{AccountKey, AccountService, Provider, bridge::AccountsBridge};
-use hangar_codex_account_sync::{marketplaces, schedule};
+use hangar_codex_account_sync::{links, marketplaces, schedule};
 use std::{collections::HashMap, sync::{Arc, atomic::Ordering}};
 use tokio::time::{Instant, sleep};
 
@@ -37,6 +37,8 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         default_waits = true;
         missed = true;
     }
+    let linked: Vec<_> = accounts.iter().filter(|account| links::active(&account.home))
+        .filter_map(|account| AccountKey::new(Provider::Codex, &account.home).ok()).collect();
     for account in accounts {
         let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else {
             tracing::warn!(code = "codex_maintenance_key", account = %account.id, "pasta da conta Codex ilegível; manutenção pulada");
@@ -44,7 +46,12 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         };
         // A primeira vez de uma conta é da abertura, que a pede; a que falhou ou foi cortada volta por aqui.
         if !AccountService::prepared(&account) && service.accounts.stored_status(&account, &key)["status"] == "idle" { continue; }
-        let busy = match &service.runtime { Some(runtime) => runtime.codex_working(&key).await, None => false };
+        let mut busy = false;
+        if let Some(runtime) = &service.runtime {
+            busy = runtime.codex_working(&key).await;
+            // Os plugins da padrão são os que estas contas estão usando.
+            if account.is_default { for key in &linked { busy |= runtime.codex_working(key).await; } }
+        }
         if busy {
             let since = *waiting.entry(key.clone()).or_insert_with(Instant::now);
             if schedule::defer(busy, since.elapsed()) {
@@ -58,7 +65,7 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         env.insert("CODEX_HOME".into(), account.home.to_string_lossy().into_owned());
         // Independe da sincronização: sem isto o app-server da sessão reinstalaria o plugin com ela aberta.
         let started = Instant::now();
-        marketplaces::refresh(&account.home, &env).await;
+        if !links::active(&account.home) { marketplaces::refresh(&account.home, &env).await; }
         let catalogs = started.elapsed();
         let finished = |status: &str| tracing::info!(code = "codex_maintenance_round", account = %account.id, status,
             catalogs_ms = catalogs.as_millis(), total_ms = started.elapsed().as_millis(), "manutenção da conta Codex terminou");

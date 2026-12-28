@@ -180,6 +180,7 @@ async fn edit_config_inner(
 ) -> Result<(), super::native::OperationError> {
     super::cancellation::check(&cancel)?;
     restricted_directory(work_dir).map_err(|e| e.to_string())?;
+    let path = &hangar_core::fs::through_links(path);
     for _ in 0..3 {
         let raw = read(path).map_err(|e| e.to_string())?;
         let current = match raw.as_deref().filter(|b| !b.is_empty()) {

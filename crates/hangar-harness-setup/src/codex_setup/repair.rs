@@ -34,11 +34,14 @@ pub async fn repair_locked(home: &Path, account: &Path, id: &str, actions: &mut 
         let raw=std::fs::read(&hooks).map_err(|e|e.to_string())?;
         files::write(&initial,&raw,None,None).map_err(|e|e.to_string())?;
     }
-    actions.install(account).await?;
+    // Por atalho, os hooks e os plugins são os da padrão, que os repara sob a trava dela.
+    let linked=hangar_codex_account_sync::links::active(account);
+    if !linked {actions.install(account).await?;}
     if !actions.available() {return Ok(None);}
     let cache=account.join("plugins/cache/ecc/ecc");
     let mut roots=Vec::new();
     match std::fs::read_dir(&cache) {
+        _ if linked=>{},
         Ok(entries)=>for entry in entries {
             let path=entry.map_err(|e|e.to_string())?.path();
             if path.is_dir(){roots.push(path);}

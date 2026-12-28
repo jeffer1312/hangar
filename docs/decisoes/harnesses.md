@@ -783,6 +783,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [a entrada](#catálogo-git-lido-da-cópia-local-na-subida-do-codex-28122026).
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
+- **No Linux, a conta Codex adicional usa a configuração da padrão por atalho, sem cópia** (`hangar-codex-account-sync/links.rs`):
+  `config.toml` e perfis, hooks, `agents`, `AGENTS.md`, catálogos, cada skill e o cache de cada catálogo. Trocar o modelo numa troca em
+  todas. Login, conversas, bancos, `skills/.system` e plugins remotos continuam da conta. Nunca vira atalho o `plugins/cache` inteiro, a
+  pasta de versão do plugin nem o `SKILL.md`. A troca da cópia só acontece com a conta sem processo, e o que havia fica em
+  `<conta>/.hangar-before-links/<n>/`. Continua na cópia a conta em que ela ou a padrão tem `cli_auth_credentials_store` diferente de `file`,
+  `model_provider` de outro provedor, `forced_login_method`, `forced_chatgpt_workspace_id` ou `sqlite_home`. Quem grava em arquivo da conta
+  grava no alvo (`hangar_core::fs::through_links`): trocar o atalho por arquivo separaria as contas. No Windows e no macOS vale a cópia. Ver
+  [a entrada](#conta-codex-por-atalho-28122026).
 - **Sessão aberta sem arquivo de conversa responde histórico vazio e mantém a conexão ao vivo, nunca 404** (Pi, omp, Kimi,
   Antigravity e Codex): o app não tenta de novo depois de um 404. Agente novo que cria o arquivo depois de abrir entra em
   `Binding::awaits_transcript`. Ver [a entrada](#codex-aberto-antes-do-arquivo-da-conversa-28122026).
@@ -4866,6 +4874,9 @@ isolada: `plugin_accepted`, marca ainda presente), então com algo guardado o es
 
 ## Contas Codex adicionais têm origem própria
 
+**No Linux, a herança por cópia foi trocada por [atalhos](#conta-codex-por-atalho-28122026)**: o "zero plugins" com atalho, abaixo, era do
+CLI 0.153.4 e do cache inteiro.
+
 (`app/codex_contas*.py`, 10/09/2026): a padrão usa
   o `CODEX_HOME` atual; cada secundária tem outro `CODEX_HOME` e herda seletivamente a configuração,
   recursos e plugins da padrão. O fluxo legado de login único — "Login do ChatGPT (Codex) é UM login pra três CLIs",
@@ -4985,6 +4996,30 @@ gerava `codex_account_source_unreadable`, e qualquer pendência de leitura da or
   sucesso dos outros catálogos. Só essa mensagem pausa, por 24 h: rede fora falha antes, no `git ls-remote`.
   A integração da padrão respeita a pausa, salvo no botão Reconciliar. Cada catálogo é conferido num comando próprio.
 - **Sem registro**: a falha de hook do Codex só aparecia na conversa, e a rodada não gravava duração nem fim.
+
+## Conta Codex por atalho (28/12/2026)
+
+A herança por cópia relia e regravava a conta inteira a cada hora, e cada diferença entre as duas virava pendência: num PC Linux, 155
+de 196 skills eram sobra, e cinco códigos de aviso apareciam na abertura. O dono decidiu uma configuração só para todas as contas.
+
+Medido no codex-cli 0.177.4, em Linux e com `CODEX_HOME` temporário:
+
+- **O que o Codex aceita em atalho**: `config.toml`, `hooks.json`, `hooks/`, `.tmp/marketplaces`, `plugins/cache/<catálogo>` e
+  `skills/<nome>`. `config/batchWrite`, `plugin add` e `remove`, `marketplace add`, `upgrade` e `remove` pela adicional mantêm os atalhos e
+  valem nas duas contas.
+- **O que ele ignora**: atalho no `SKILL.md` ou na pasta de versão do plugin.
+- **O que estraga a padrão**: com `plugins/cache` inteiro em atalho, a conta sem o plugin remoto apaga o da padrão. Por isso o atalho é por
+  catálogo, sem os remotos.
+- **Catálogo novo pela adicional** entra no `config.toml` comum, mas o cache nasce só nela. A passada seguinte o leva para a padrão.
+- **`openai-bundled`** só carrega com a origem igual, texto a texto, à pasta da própria conta: vai por `-c` na subida do app-server.
+- **As chaves que seguram a cópia** valeriam para todas as contas. `forced_login_method` de outro método fez o `codex exec` apagar o
+  `auth.json`. Chave que aparece depois da troca desfaz os atalhos, e a cópia volta.
+- **`cli_auth_credentials_store = "file"` é escrito na padrão**: é o valor de quando a chave falta, e a versão anterior do Hangar recusa a
+  conta sem ele.
+- **Confiança**: a pasta que só a adicional confiava passa para o arquivo comum. A aprovação de hook continua por conta, porque a chave
+  dela leva o caminho do `hooks.json`.
+
+Sem prova em conta real, no Windows e no macOS.
 
 ## Catálogo Git lido da cópia local na subida do Codex (28/12/2026)
 

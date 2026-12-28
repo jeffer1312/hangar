@@ -332,7 +332,7 @@ fn codex_restore(doc: &mut Value, removed: &[(String, Value)]) {
 
 fn write_json(path: &Path, doc: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())? + "\n";
-    crate::runtime::queue::atomic_write(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    crate::runtime::queue::atomic_write(&hangar_core::fs::through_links(path), text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
