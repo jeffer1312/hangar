@@ -57,8 +57,10 @@ pub struct Plan {
     pub first: Vec<Entry>,
     /// De `FROM_MAIN`: mudou ou nasceu só na principal, e ninguém escolheu nada diferente para esta máquina.
     pub led: Vec<Entry>,
-    /// O único caminho que apaga.
+    /// Com `returned`, os únicos caminhos que apagam.
     pub releases: Vec<(Entry, ReleaseAction, u64)>,
+    /// Voltaram depois que a pessoa mandou apagar, com o hash que têm aqui: saem de novo sem pergunta.
+    pub returned: Vec<(Entry, String)>,
     pub differences: Vec<Difference>,
     settled: Vec<(Entry, String)>,
     /// A mesma versão nos dois lados, gravada de outro jeito na principal.
@@ -131,6 +133,7 @@ pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], led_
         state.rewound.clear();
         state.first.clear();
         state.blocked.clear();
+        state.erased.clear();
         state.end_batches();
         // A pessoa decidiu o lote por todas, também por quem chega depois.
         state.applied = existing(false);
@@ -179,6 +182,17 @@ fn suspect_entries(state: &mut State, view: &MainView) {
 /// A versão daqui é uma das que a pessoa mandou apagar, ou era a mesma da principal, gravada aqui de outro jeito.
 fn seen_by_the_person(release: &Release, here: Option<&str>, base: Option<&Agreed>) -> bool {
     here.is_none_or(|here| release.seen.contains(here) || base.is_some_and(|agreed| agreed.here == here && release.seen.contains(&agreed.main)))
+}
+
+/// A ordem de apagar ainda vale para o que reapareceu aqui. Dos ajustes automáticos não: neles, pôr de novo é uma edição como
+/// as outras.
+fn came_back(entry: &str, here: &str, release: Option<&Release>, state: &State) -> bool {
+    let ordered = release.is_some_and(|release| release.hash.is_none() && state.applied.get(entry).is_some_and(|applied| *applied >= release.number));
+    let answered = state.ignored.contains_key(entry) || state.rewound.contains(entry);
+    // `applied` também marca a ordem que falhou e a que era velha demais: só o registro diz que saiu daqui.
+    // O hash do plugin é só ligado ou desligado: reinstalado, ele é o mesmo plugin.
+    let left = state.erased.get(entry).is_some_and(|erased| erased.hash == here || entry.starts_with("claude_plugins/plugin:"));
+    !is_automatic(entry) && ordered && !answered && left
 }
 
 pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
@@ -268,6 +282,12 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
                 }
                 continue;
             }
+        }
+        if let (Some(hash), None) = (here, there)
+            && came_back(entry, hash, main.released.get(entry), state)
+        {
+            plan.returned.push((entry.to_owned(), hash.to_owned()));
+            continue;
         }
         plan.compare(entry, here, there, state);
     }
@@ -411,6 +431,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Erased;
 
     const RULE: &str = "claude_instructions/AGENTS.md";
     const SKILL: &str = "claude_skills/x";
@@ -479,11 +500,17 @@ mod tests {
                 match action {
                     ReleaseAction::Take => self.copy_from(main, entry),
                     ReleaseAction::Delete => {
+                        let hash = self.get(entry).map(str::to_owned);
                         self.sides.remove(entry);
                         self.state.forget(entry);
+                        self.state.erased.extend(hash.map(|hash| (entry.clone(), Erased { hash, ..Erased::default() })));
                     }
                 }
                 self.state.applied.insert(entry.clone(), *number);
+            }
+            for (entry, _) in &plan.returned {
+                self.sides.remove(entry);
+                self.state.forget(entry);
             }
             for entry in plan.take.iter().chain(&plan.conflicts).chain(&plan.led) {
                 self.copy_from(main, entry);
@@ -1018,6 +1045,98 @@ mod tests {
             release.batch = Some("lote".into());
             release.seen = seen.iter().map(|hash| (*hash).to_owned()).collect();
         }
+    }
+
+    #[test]
+    fn what_returns_after_being_erased_leaves_again_without_a_question() {
+        let plugin = "claude_plugins/plugin:p@loja";
+        for (entry, back) in [(SKILL, "1"), (plugin, "ligado")] {
+            for batch in [true, false] {
+                let mut main = Machine::main("a", &[]);
+                let mut b = Machine::with(&[(entry, "1")]);
+                b.round(&mut main);
+                if batch {
+                    main.order(entry, None, &["1"]);
+                } else {
+                    main.state.release(entry, None, false);
+                }
+                assert_eq!(b.round(&mut main).releases.len(), 1);
+                for _ in 0..2 {
+                    b.set(entry, back);
+                    let plan = b.round(&mut main);
+                    assert_eq!((plan.returned.len(), kinds(&plan)), (1, vec![]), "{entry}, com lote: {batch}");
+                    assert_eq!((b.get(entry), main.get(entry)), (None, None));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_returns_different_answered_or_after_the_undo_is_still_a_question() {
+        let start = || {
+            let mut main = Machine::main("a", &[]);
+            let mut b = Machine::with(&[(SKILL, "1")]);
+            b.round(&mut main);
+            main.order(SKILL, None, &["1"]);
+            b.round(&mut main);
+            (main, b)
+        };
+        let (mut main, mut b) = start();
+        b.set(SKILL, "2");
+        let plan = b.round(&mut main);
+        assert_eq!((plan.returned.len(), kinds(&plan)), (0, vec![(SKILL, Kind::OnlyHere)]), "outra versão");
+
+        let (mut main, mut b) = start();
+        main.state.finish_undo("lote");
+        b.set(SKILL, "1");
+        assert_eq!(kinds(&b.round(&mut main)), [(SKILL, Kind::OnlyHere)], "a ordem foi desfeita");
+
+        let (mut main, mut b) = start();
+        b.state.erased.clear();
+        b.set(SKILL, "1");
+        assert_eq!(kinds(&b.round(&mut main)), [(SKILL, Kind::OnlyHere)], "a ordem constava como vista, mas nada saiu daqui");
+
+        let (mut main, mut b) = start();
+        b.state.ignored.insert(SKILL.into(), (Some("1".into()), None));
+        b.set(SKILL, "1");
+        let plan = b.round(&mut main);
+        assert!(plan.returned.is_empty() && plan.differences.is_empty(), "a pessoa deixou só aqui");
+
+        let (mut main, mut b) = start();
+        main.set(SKILL, "1");
+        b.round(&mut main);
+        assert_eq!(b.get(SKILL), Some("1"), "a principal voltou a ter: vale o dela");
+        main.drop(SKILL);
+        assert_eq!(kinds(&b.round(&mut main)), [(SKILL, Kind::GoneMain)]);
+        assert!(b.state.erased.is_empty());
+    }
+
+    #[test]
+    fn a_later_order_for_another_machine_keeps_what_was_erased_here() {
+        let mut main = Machine::main("a", &[]);
+        let mut b = Machine::with(&[(SKILL, "1")]);
+        b.round(&mut main);
+        main.order(SKILL, None, &["1"]);
+        b.round(&mut main);
+        main.order(SKILL, None, &["2"]);
+        b.round(&mut main);
+        b.set(SKILL, "1");
+        assert_eq!(b.round(&mut main).returned.len(), 1);
+    }
+
+    #[test]
+    fn a_setting_put_back_after_being_erased_is_an_edit() {
+        let mut main = Machine::main("a", &[]);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        b.set("engines/x", "1");
+        b.round(&mut main);
+        main.drop("engines/x");
+        main.order("engines/x", None, &["1"]);
+        b.round(&mut main);
+        assert_eq!(b.get("engines/x"), None);
+        b.set("engines/x", "1");
+        assert_eq!(b.round(&mut main).send, ["engines/x"]);
     }
 
     #[test]

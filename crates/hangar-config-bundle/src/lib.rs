@@ -58,7 +58,7 @@ pub trait Services: Sized + Send {
     fn fingerprint(context: &Context, item: &str, name: &str) -> Result<Option<Fingerprint>, Error>;
     /// O `statusLine` do Hangar como esta máquina o grava; `None` mantém a barra que já está aqui.
     fn status_line_command(&self) -> Option<String>;
-    /// Tira das contas espelhadas o que está saindo do principal, onde o valor é o mesmo. `file` é o nome do arquivo na pasta
+    /// Tira das contas espelhadas o que está saindo do principal, onde o valor é o mesmo; plugin, com qualquer valor. `file` é o nome do arquivo na pasta
     /// da conta, e cada item, o caminho dentro dele. `spared` ficam de fora.
     fn erase_from_accounts(&self, context: &Context, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>) -> ErasedFromAccounts;
     /// Devolve às contas o que `erase_from_accounts` tirou, onde a chave continua ausente.

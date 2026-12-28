@@ -16791,6 +16791,8 @@
   "main_machine_conflict_first": "{name} já era diferente em {machine} na primeira sincronização. Valeu a versão da principal.",
   "main_machine_conflict_release": "{machine} recebeu outra versão de {name}, a que você mandou para todas.",
   "main_machine_conflict_delete": "{name} saiu de {machine} porque você mandou apagar em todas.",
+  "main_machine_conflict_returned": "{name} voltou em {machine} depois que você mandou apagar. O Hangar apagou de novo.",
+  "main_machine_conflict_returned_by": "{name} voltou em {machine} depois que você mandou apagar. O Hangar apagou de novo. Quem traz de volta: {path}",
   "main_machine_conflict_backup": "A versão de {machine} ficou guardada nela, em {path}",
   "main_machine_understood": "Entendi",
   "main_machine_name_transcription": "Transcrição",

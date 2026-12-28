@@ -1,5 +1,6 @@
 //! A máquina principal: a escolha, o papel desta máquina e o estado que as telas mostram. Quem decide o que vai de um
 //! lado para o outro é o crate `hangar-main-machine`; ler e gravar a configuração é do `config_sync`.
+mod comeback;
 pub mod cycle;
 mod differences;
 pub mod routes;
@@ -385,6 +386,10 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         row.insert("at".into(), json!(conflict.at));
         row.insert("backup".into(), json!(conflict.backup));
         row.insert("reason".into(), json!(conflict.reason));
+        if conflict.returned {
+            row.insert("returned".into(), json!(true));
+            row.insert("source".into(), json!(conflict.source));
+        }
         Value::Object(row)
     }).collect();
     let differences: Vec<Value> = live.differences.iter().map(|found| {

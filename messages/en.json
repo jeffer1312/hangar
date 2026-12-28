@@ -16791,6 +16791,8 @@
   "main_machine_conflict_first": "{name} was already different on {machine} in the first sync. The main machine's version was kept.",
   "main_machine_conflict_release": "{machine} received another version of {name}, the one you sent to all machines.",
   "main_machine_conflict_delete": "{name} was removed from {machine} because you chose to delete it everywhere.",
+  "main_machine_conflict_returned": "{name} came back on {machine} after you chose to delete it. Hangar deleted it again.",
+  "main_machine_conflict_returned_by": "{name} came back on {machine} after you chose to delete it. Hangar deleted it again. Brought back by: {path}",
   "main_machine_conflict_backup": "The {machine} version was kept there, in {path}",
   "main_machine_understood": "Got it",
   "main_machine_name_transcription": "Transcription",

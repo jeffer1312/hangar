@@ -40,12 +40,28 @@ pub struct Release {
     pub seen: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
     pub at: i64,
     pub backup: String,
     #[serde(default)]
     pub reason: Reason,
+    /// Com `Delete`: voltou depois de apagado, e saiu de novo. À parte de `reason`, que uma versão anterior não saberia ler.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returned: bool,
+    /// O script ou a pasta que o traz de volta, quando deu para saber.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// O que saiu mesmo desta máquina porque a pessoa mandou apagar: se voltar igual, sai de novo sem pergunta.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Erased {
+    pub hash: String,
+    pub backup: String,
+    /// Quando a pessoa foi avisada de que voltou.
+    pub told: i64,
 }
 
 /// Por que o valor daqui deu lugar a outro.
@@ -109,6 +125,7 @@ pub struct State {
     /// Liberações recusadas por um script diferente, com o hash que a entrada tinha aqui: voltam a valer quando um script chega.
     pub blocked: BTreeMap<Entry, Option<String>>,
     pub conflicts: BTreeMap<Entry, Conflict>,
+    pub erased: BTreeMap<Entry, Erased>,
     /// A última vez, em milissegundos, em que tudo daqui estava acertado com a principal.
     pub synced_at: i64,
     /// Preferências que a pessoa devolveu ao padrão nesta máquina.
@@ -130,6 +147,8 @@ pub struct State {
 impl State {
     pub fn agree(&mut self, entry: &str, here: String, main: String) {
         self.forget(entry);
+        // Quis de novo: o apagado de antes não manda mais.
+        self.erased.remove(entry);
         self.base.insert(entry.to_owned(), Agreed { here, main });
     }
 
@@ -164,6 +183,7 @@ impl State {
     /// A entrada voltou a ser o que era antes do lote: o acerto dela também.
     pub fn restore(&mut self, entry: &str, before: &Settlement) {
         self.blocked.remove(entry);
+        self.erased.remove(entry);
         // O aviso é do que o lote trocou; o que a pessoa já dispensou não volta.
         match &before.conflict {
             None => drop(self.conflicts.remove(entry)),
@@ -251,6 +271,7 @@ impl State {
         self.applied.clear();
         self.first.clear();
         self.blocked.clear();
+        self.erased.clear();
         self.end_batches();
         self.synced_at = 0;
     }
@@ -379,7 +400,7 @@ mod tests {
         let before = state.settlement(RULE);
         let start = state.clone();
         state.agree(RULE, "2".into(), "2".into());
-        state.conflicts.insert(RULE.into(), Conflict { at: 1, backup: String::new(), reason: Reason::Release });
+        state.conflicts.insert(RULE.into(), Conflict { at: 1, reason: Reason::Release, ..Conflict::default() });
         state.restore(RULE, &before);
         assert_eq!(state, start);
         state.agree(RULE, "2".into(), "2".into());

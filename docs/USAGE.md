@@ -1713,6 +1713,10 @@ trocado e em que pasta ficou a outra versão. Copie de lá o que quiser de volta
 outras máquinas o que a principal não tem, também das contas que copiam a configuração dela, e cada máquina guarda uma cópia do que
 tirou. O plugin é desinstalado e os dados dele ficam. O que não dá para apagar por aqui fica só lá, e o cartão diz quantos são.
 
+Se uma skill, agente, hook, plugin, MCP ou ajuste do Claude que você mandou apagar voltar igual, por exemplo porque um script o copia a cada sessão, o
+Hangar apaga de novo sozinho. Um aviso em **Máquinas**, no máximo um por dia, conta que ele voltou e, quando dá para descobrir, quem o
+traz. Para voltar a usar, coloque-o na máquina principal.
+
 **Se uma máquina não fica em dia**, abra-a em **Configurações → Máquinas**: o motivo aparece ali. Os mais comuns são a principal
 desligada, a máquina sem ligação com a principal (**Falta ligar**) e um Hangar antigo, que precisa ser atualizado.
 
