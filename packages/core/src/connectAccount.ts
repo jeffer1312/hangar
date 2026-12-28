@@ -24,7 +24,8 @@ export interface AccountDeviceKey { id: string; secret: string }
 /** `name`: nome canônico devolvido por `POST /v1/sessions` (serviço antigo não manda). */
 export interface AccountSession { serviceUrl: string; token: string; name?: string; device?: AccountDeviceKey }
 /** `last_seen` (segundos) e `city`: serviço antigo não manda. */
-export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean; last_seen?: number | null; city?: string | null }
+/** `device_status` `pending`: o computador ainda espera a liberação da conta; serviço antigo não manda. */
+export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean; last_seen?: number | null; city?: string | null; device_status?: string | null }
 export type AccountDeviceStatus = 'pending' | 'approved' | 'revoked';
 /** Linha de `GET /v1/devices`; tempos em segundos. `install_code`: o mesmo código que o celular mostra (`installCode`),
  *  pronto do serviço, que nunca manda o `install_id`; ausente em serviço antigo ou aparelho sem identificador. */
@@ -394,7 +395,7 @@ export async function deleteAccount(session: AccountSession, proof: string | { r
 }
 
 // Sem gerador seguro falha: com `Math.random` o serviço, que tem o hash, conseguiria achar o segredo.
-function newSecret(): string {
+export function newSecret(): string {
   if (globalThis.crypto?.getRandomValues) {
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
     return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');

@@ -33,6 +33,9 @@ pub struct ConnectMachine {
     pub name: String,
     pub host: String,
     pub online: bool,
+    /// `pending`: o computador ainda espera a liberação da conta. Serviço antigo não manda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_status: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,15 +393,19 @@ impl<T: Transport> ConnectClient<T> {
     }
 
     /// Registra a máquina que chama na conta. Só o servidor usa: o aparelho entra por [`Self::add_machine`].
-    /// `only_new` recusa nome já usado, em vez de tomar o lugar do computador que o tem.
+    /// `only_new` recusa nome já usado, em vez de tomar o lugar do computador que o tem; `replaces`, o hash da chave
+    /// anterior deste, prova que o nome é dele.
     ///
     /// # Errors
     ///
     /// Os de qualquer pedido, [`Code::ConnectMachineTaken`] e [`Code::ConnectResponseInvalid`] com campo faltando.
-    pub async fn register_machine(&self, session: &AccountSession, name: &str, only_new: bool) -> Result<MachineRegistration, Error> {
+    pub async fn register_machine(&self, session: &AccountSession, name: &str, only_new: bool, replaces: Option<&str>) -> Result<MachineRegistration, Error> {
         let mut body = json!({"name": name});
         if only_new {
             body["only_new"] = json!(true);
+        }
+        if let Some(replaces) = replaces {
+            body["replaces"] = json!(replaces);
         }
         let answer = self.post(&session.service_url, "/v1/machines", body, bearer(session)).await?;
         serde_json::from_value(answer).map_err(|_| fail(Code::ConnectResponseInvalid))

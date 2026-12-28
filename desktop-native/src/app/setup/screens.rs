@@ -1301,7 +1301,7 @@ impl SetupWizard {
                 .when(show_later, |el| el.child(div().pt(px(4.)).flex().flex_col().items_start().gap_1()
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("setup_connect_later")))
                     .child(Button::new("setup-connect-later").ghost().small().p_0().underline().label(tr("setup_connect_do_later"))
-                        .on_click(cx.listener(|w, _, _, cx| w.defer_connect(cx)))))))
+                        .on_click(cx.listener(|w, _, window, cx| w.defer_connect(window, cx)))))))
     }
 
     /// A abertura do Connect (mock `.chero`): brilho accent suave à esquerda, marca animada 64px, "Grátis" e 3 benefícios.

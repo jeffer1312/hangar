@@ -6,7 +6,7 @@ use super::device::Remote;
 use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, section_head, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use super::account_machines::{AccountSource, EnterFailure, FLASH, Standing, connect_hosts, standing_label};
+use super::account_machines::{AccountSource, EnterFailure, FLASH, Standing, standing_label};
 use super::sign_in::{LinkPlace, email_code, looks_like_email};
 use gpui_kit::component::switch::Switch;
 use hangar_connect_client::{AccountEmail, AccountSettings, ConnectMachine, EntrySecret, MachineEntry};
@@ -528,6 +528,11 @@ pub(super) fn failure_text(error: &Failure) -> String {
     }
 }
 
+/// A conta ainda não liberou este servidor, ou tirou o acesso dele.
+pub(super) fn account_blocked(error: &Failure) -> bool {
+    matches!(error.code.as_deref(), Some("connect_account_machine_pending" | "connect_account_machine_revoked"))
+}
+
 /// `None`: servidor ou serviço sem as rotas de e-mail (404); a página fica sem a seção e sem o aviso.
 fn email_read(result: Result<Value, Failure>) -> Result<Option<AccountEmail>, String> {
     match result {
@@ -601,6 +606,7 @@ pub(super) struct AccountMachine {
     /// Quando o serviço viu a máquina pela última vez e de que cidade: serviço antigo não manda.
     #[serde(default)] last_seen: Option<f64>,
     #[serde(default)] city: Option<String>,
+    #[serde(default)] device_status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -612,7 +618,8 @@ pub(super) struct AccountList { this: ThisMachine, machines: Vec<AccountMachine>
 
 impl AccountMachine {
     fn target(&self) -> ConnectMachine {
-        ConnectMachine { machine_id: self.machine_id.clone(), name: self.name.clone(), host: self.host.clone(), online: self.online }
+        ConnectMachine { machine_id: self.machine_id.clone(), name: self.name.clone(), host: self.host.clone(), online: self.online,
+            device_status: self.device_status.clone() }
     }
 }
 
@@ -923,6 +930,8 @@ pub(in crate::app) struct Connect {
     /// Voltas do relógio de 1 s com a página aberta; a leitura completa sai a cada `FULL_EVERY`.
     ticks: u32,
     devices: Remote<Vec<Device>>,
+    /// A conta não libera este servidor: os computadores dela só entram por ele depois.
+    blocked: bool,
     saving: bool,
     /// O envio em voo liga pela conta que acabou de entrar no app, sem formulário na tela.
     by_session: bool,
@@ -1143,7 +1152,7 @@ impl Hangar {
         if let Some((_, _, password)) = self.connect.signup.as_mut() { password.clear(); }
         for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
         // Com o e-mail já provado a ligação termina mesmo com a página fechada.
-        if !self.sign_in.proven() { self.sign_in_leave(LinkPlace::Page); }
+        if !self.sign_in.proven() { self.sign_in_leave(LinkPlace::Page, window, cx); }
     }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
@@ -1285,9 +1294,17 @@ impl Hangar {
 
     /// "Tirar deste app": sai só daqui e não volta sozinho; na conta ele continua.
     fn take_from_app(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let entries: Vec<String> = self.servers.iter().filter(|entry| connect_hosts(entry).iter().any(|at| at == host)).map(|entry| entry.id.clone()).collect();
+        let entries = self.entries_at(&[host.to_owned()]);
         self.forget_entries(&entries, window, cx);
         cx.notify();
+    }
+
+    /// Quem falta entra pelo servidor da página. Antes de saber se a conta o liberou ninguém entra: a recusa só sairia no toque.
+    fn add_page_missing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connect.blocked || self.connect.devices.value.is_none() { return; }
+        let Some(source) = self.page_source() else { return };
+        let machines: Vec<ConnectMachine> = self.connect.machines.ok().into_iter().flat_map(|list| list.machines.iter().map(AccountMachine::target)).collect();
+        self.add_missing(&source, &machines, window, cx);
     }
 
     fn load_connect_preview(&self) {
@@ -1564,10 +1581,7 @@ impl Hangar {
             ConnectReply::Machines(seq, result) => {
                 let result = result.map_err(|error| failure_text(&error)).and_then(parse_account);
                 if !self.connect.machines_read(seq, result) { return; }
-                if let Some(source) = self.page_source() {
-                    let machines: Vec<ConnectMachine> = self.connect.machines.ok().into_iter().flat_map(|list| list.machines.iter().map(AccountMachine::target)).collect();
-                    self.add_missing(&source, &machines, window, cx);
-                }
+                self.add_page_missing(window, cx);
             }
             ConnectReply::Approval(seq, result) => if !self.connect.approval.finish(seq, settings_read(result)) { return; },
             ConnectReply::ApprovalSaved(result) => {
@@ -1584,8 +1598,12 @@ impl Hangar {
                 self.load_peer_links();
             }
             ConnectReply::Devices(seq, result) => {
+                // Queda não é liberação: só a lista lida solta.
+                let blocked = result.as_ref().is_err_and(|error| account_blocked(error) || self.connect.blocked);
                 let result = result.map_err(|error| failure_text(&error)).and_then(parse_devices);
                 if !self.connect.devices.finish(seq, result) { return; }
+                if std::mem::replace(&mut self.connect.blocked, blocked) && !blocked { self.account.forget_failures(); }
+                self.add_page_missing(window, cx);
             }
             ConnectReply::Answered(result) => {
                 let device = self.connect.answering.take().unwrap_or_default();
@@ -1932,8 +1950,10 @@ impl Hangar {
             Some(Ok(Some(email))) => email,
         };
         let open = self.connect.email_step.is_some();
+        // Cadastrar e trocar pedem a senha atual, e a conta aberta pelo Google ou pelo código não tem uma.
+        let editable = !open && !matches!(&self.connect.approval.value, Some(Ok(Some(settings))) if !settings.has_password);
         let postponed = self.connect.reminders.as_ref().and_then(|all| all.get(account).copied());
-        let banner = (!open && reminder_shown(email, postponed, super::side::now_seconds() as u64)).then(|| {
+        let banner = (editable && reminder_shown(email, postponed, super::side::now_seconds() as u64)).then(|| {
             let (add, later) = (account.to_owned(), account.to_owned());
             email_banner(Button::new("connect-email-banner-later").on_click(cx.listener(move |this, _, _, cx| this.postpone_email_reminder(later.clone(), cx))),
                 Button::new("connect-email-banner-add").on_click(cx.listener(move |this, _, window, cx| this.email_step_open(add.clone(), window, cx))))
@@ -1941,7 +1961,7 @@ impl Hangar {
         });
         let account = account.to_owned();
         // O aviso já leva o botão; adiado ou com e-mail, ele fica aqui.
-        let edit = (!open && banner.is_none()).then(|| Button::new("connect-email-edit")
+        let edit = (editable && banner.is_none()).then(|| Button::new("connect-email-edit")
             .on_click(cx.listener(move |this, _, window, cx| this.email_step_open(account.clone(), window, cx))));
         (banner, Some(email_section_ready(section, email.email.clone(), email.pending.as_deref(), edit)))
     }
@@ -1955,7 +1975,7 @@ impl Hangar {
     fn render_account_computer(&self, machine: &AccountMachine, now: f64, cx: &mut Context<Self>) -> AnyElement {
         let id = machine.machine_id.as_str();
         let link = self.connect.links.iter().find(|link| link.machine_id == id);
-        let standing = self.account_standing(&machine.host, machine.online);
+        let standing = self.account_standing(&machine.target());
         let in_app = standing == Standing::InApp;
         let mut legend = machine_legend(machine, now);
         if self.connect.removing.as_deref() == Some(id) { legend.push(said(tr("connect_computer_removing"))); }
@@ -2116,6 +2136,22 @@ impl Hangar {
             .or_else(|| self.connect.machines.ok().map(|list| list.this.machine_id.clone())).unwrap_or_else(|| tr("connect_computer_this"))
     }
 
+    /// Este app na conta: esperando a liberação, com o código a conferir, ou sem acesso, com o novo pedido.
+    fn render_app_waiting(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let revoked = self.account.waiting? == hangar_connect_client::DeviceStatus::Revoked;
+        let body = div().flex().flex_col().gap_2();
+        let body = if revoked {
+            body.child(tr_shared("connect_error_device_revoked", &[]))
+                .child(div().child(Button::new("connect-request-again").outline().small().label(tr_shared("connect_device_request_again", &[]))
+                    .loading(self.account.requesting).disabled(self.account.requesting)
+                    .on_click(cx.listener(|this, _, window, cx| this.request_release_again(window, cx)))))
+        } else {
+            body.child(tr_shared("connect_device_waiting_release", &[]))
+                .children(self.sign_in_install_code().map(|code| div().child(format!("{} {code}", tr_shared("connect_release_code", &[])))))
+        };
+        Some(settings_alert_banner(theme::Alert::Warning, body).id("connect-app-waiting").role(Role::Status))
+    }
+
     pub(super) fn render_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let mut header = PageHeader::new(Page::Connect.title())
             .action(tutorials::connect());
@@ -2125,6 +2161,7 @@ impl Hangar {
         if self.api.is_none() {
             return SettingsPage::new(header, narrow(page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline")))));
         }
+        if let Some(waiting) = self.render_app_waiting(cx) { header = header.note(waiting); }
         let status = match &self.connect.status.value {
             Some(Ok(status)) => status.clone(),
             Some(Err(error)) => return SettingsPage::new(header, narrow(page
@@ -2892,6 +2929,13 @@ mod tests {
         connect.saved(Ok(json!({"enabled": false, "running": false})), false);
         assert!(connect.status.ok().unwrap().link_session, "a resposta de desligar não traz o campo e não tira a entrada pelo e-mail");
         assert!(!connect.saving && !connect.by_session);
+    }
+
+    #[test]
+    fn a_server_waiting_for_the_account_is_told_from_other_refusals() {
+        let blocked = |code: &str| super::account_blocked(&refused(code).unwrap_err());
+        assert!(blocked("connect_account_machine_pending") && blocked("connect_account_machine_revoked"));
+        assert!(!blocked("connect_not_linked"));
     }
 
     #[test]

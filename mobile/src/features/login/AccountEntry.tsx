@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { AppState, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
@@ -27,6 +27,11 @@ export function AccountEntry({ notice, children, onPassword }: {
   const [sent, setSent] = useState<{ email: string; requestId: string } | null>(null);
   const waiting = useConnect((s) => s.googleWaiting);
   const action = useMachineAction();
+  useEffect(() => {
+    if (!waiting) return;
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') useConnect.getState().stopWaitingGoogle(); });
+    return () => sub.remove();
+  }, [waiting]);
   const ready = !action.busy && looksLikeEmail(email);
   const send = () => {
     if (!ready) return;

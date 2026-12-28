@@ -4,11 +4,11 @@
 use super::*;
 use super::servers::ServerEntry;
 use super::sign_in::Client;
-use hangar_connect_client::{AccountDevice, AccountSession, CONNECT_SERVICE_URL, Code, ConnectMachine, MachineEntry};
-use std::collections::BTreeSet;
+use hangar_connect_client::{AccountDevice, AccountSession, CONNECT_SERVICE_URL, Code, ConnectMachine, DeviceStatus, MachineEntry};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::atomic::{AtomicU64, Ordering}};
 
 /// A volta do relógio. A conta só é relida quando a última leitura passa de `READ_EVERY`, ou de `READ_ENTERED` com a tela
-/// "Você entrou" aberta.
+/// "Você entrou" aberta ou enquanto a conta não libera quem lê.
 const TICK: Duration = Duration::from_secs(5);
 const READ_EVERY: Duration = Duration::from_secs(60);
 const READ_ENTERED: Duration = Duration::from_secs(15);
@@ -27,25 +27,14 @@ struct Memory {
     dismissed: BTreeSet<String>,
 }
 
-fn memory_path() -> std::io::Result<PathBuf> {
-    appearance::dir().map(|dir| dir.join("connect-app-machines.json")).ok_or_else(|| std::io::Error::other("sem pasta de configuração"))
-}
+/// Gravações em ordem: a atrasada não desfaz a mais nova.
+static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static NEXT_WRITE: AtomicU64 = AtomicU64::new(1);
+
+fn memory_path() -> Option<PathBuf> { Some(appearance::dir()?.join("connect-app-machines.json")) }
 
 /// Arquivo que existe e não se lê é erro: tomado por vazio, devolveria ao app o que a pessoa tirou.
-fn read_memory(path: &std::path::Path) -> std::io::Result<Memory> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Memory::default()),
-        Err(error) => Err(error),
-    }
-}
-
-fn write_memory(path: &std::path::Path, memory: &Memory) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(memory).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, path)
-}
+fn read_memory(path: &std::path::Path) -> Result<Memory, String> { Ok(appearance::read_json(path)?.unwrap_or_default()) }
 
 /// `(máquina, conta)` do endereço que o Connect dá: `<máquina>.<conta>.hangar.dev.br`. Fora dele, não é da conta.
 pub(super) fn split_host(host: &str) -> Option<(&str, &str)> {
@@ -91,20 +80,27 @@ impl EnterFailure {
         Self { text, retry }
     }
 
-    pub(super) fn of_server(error: &Failure, text: String) -> Self { Self { text, retry: error.status.is_none_or(|status| status >= 500) } }
+    /// Hangar conectado de antes do `device_status`: só a recusa diz que o outro computador espera a liberação, e ela acaba sozinha.
+    pub(super) fn of_server(error: &Failure, text: String) -> Self {
+        Self { text, retry: error.status.is_none_or(|status| status >= 500) || error.code.as_deref() == Some("connect_peer_pending") }
+    }
 }
 
 /// A situação de um computador da conta neste app.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Standing { This, InApp, Adding, Waiting, WhenOn, Failed(String), Out }
 
-fn standing(this: bool, in_app: bool, online: bool, kept_out: bool, attempt: Option<&Attempt>) -> Standing {
+/// O computador ainda espera a liberação da conta: o pedido seria recusado.
+fn unreleased(machine: &ConnectMachine) -> bool { machine.device_status.as_deref() == Some("pending") }
+
+fn standing(this: bool, in_app: bool, online: bool, kept_out: bool, unreleased: bool, attempt: Option<&Attempt>) -> Standing {
     match attempt {
         _ if this => Standing::This,
         _ if in_app => Standing::InApp,
         Some(Attempt::Asking) => Standing::Adding,
         Some(Attempt::Waiting) => Standing::Waiting,
         _ if kept_out => Standing::Out,
+        _ if unreleased => Standing::Waiting,
         _ if !online => Standing::WhenOn,
         Some(Attempt::Failed { error, .. }) => Standing::Failed(error.clone()),
         None => Standing::Out,
@@ -135,15 +131,21 @@ pub(super) enum AccountSource {
 
 enum ListFailure { Ended, Unlinked, Text(String) }
 
-/// `own`: a linha de quem lê (este app ou o servidor). `blocked`: a conta ainda não liberou este app.
-struct Listed { machines: Result<Vec<ConnectMachine>, ListFailure>, devices: Vec<AccountDevice>, own: Option<String>, blocked: bool }
+/// `own`: a linha de quem lê (este app ou o servidor). `blocked`: a conta ainda não liberou quem lê, ou tirou o acesso dele;
+/// `None`: os aparelhos não foram lidos, e não se sabe.
+struct Listed { machines: Result<Vec<ConnectMachine>, ListFailure>, devices: Vec<AccountDevice>, own: Option<String>, blocked: Option<bool> }
+
+/// Liberado só com os aparelhos lidos: queda não é liberação nem recusa.
+fn blocked_by<T, E>(devices: &Result<T, E>, refused: impl FnOnce(&E) -> bool) -> Option<bool> {
+    match devices { Ok(_) => Some(false), Err(error) => refused(error).then_some(true) }
+}
 
 impl AccountSource {
     async fn list(&self) -> Listed {
         match self {
             Self::Account { client, session, .. } => {
                 let (machines, devices) = futures::future::join(client.list_machines(session), client.list_account_devices(session)).await;
-                let blocked = devices.as_ref().is_err_and(|error| matches!(error.code(),
+                let blocked = blocked_by(&devices, |error| matches!(error.code(),
                     Code::ConnectDevicePending | Code::ConnectDeviceRevoked | Code::ConnectDeviceRequired));
                 Listed {
                     machines: machines.map_err(|error| if error.status() == Some(401) { ListFailure::Ended }
@@ -157,6 +159,7 @@ impl AccountSource {
                 #[derive(serde::Deserialize)]
                 struct Body { this: This, machines: Vec<ConnectMachine> }
                 let (machines, devices) = futures::future::join(api.server_read(&["connect", "machines"], &[], 15), super::connect::read_account_devices(api)).await;
+                let blocked = blocked_by(&devices, super::connect::account_blocked);
                 let devices: Vec<AccountDevice> = devices.ok().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
                 let body = match machines {
                     Ok(value) => serde_json::from_value::<Body>(value).map_err(|_| ListFailure::Text(tr("invalid_response"))),
@@ -166,7 +169,7 @@ impl AccountSource {
                 };
                 let own = body.as_ref().ok().and_then(|body| devices.iter().find(|row| row.kind == "machine" && row.name == body.this.machine_id))
                     .map(|row| row.device_id.clone());
-                Listed { machines: body.map(|body| body.machines), devices, own, blocked: false }
+                Listed { machines: body.map(|body| body.machines), devices, own, blocked }
             }
         }
     }
@@ -193,6 +196,28 @@ impl AccountSource {
     }
 }
 
+/// O que uma volta leu. `waiting`: a conta não libera a credencial deste app (`None`: não respondeu); `device`: ela como ficou
+/// depois de conferida.
+struct Reading { source: AccountSource, listed: Listed, waiting: Option<bool>, device: Option<(AccountSession, DeviceStatus)> }
+
+/// Sem a liberação deste app, confere a credencial dele e lê pelo servidor conectado, quando ele está numa conta.
+async fn read_account(mut source: AccountSource, server: Option<AccountSource>) -> Reading {
+    let mut listed = source.list().await;
+    let mut device = None;
+    let mut waiting = if matches!(source, AccountSource::Account { .. }) { listed.blocked } else { Some(false) };
+    if let AccountSource::Account { client, session, install_id } = &mut source && waiting == Some(true) {
+        device = super::sign_in::recheck_device(client.clone(), session.clone(), install_id.clone()).await;
+        if let Some((fresh, DeviceStatus::Approved)) = &device { (*session, waiting) = (fresh.clone(), Some(false)); }
+    }
+    // Liberado no meio da conferência: a lista de antes foi recusada.
+    if waiting == Some(false) && device.is_some() { listed = source.list().await; }
+    if waiting == Some(true) && let Some(server) = server {
+        let other = server.list().await;
+        if other.machines.is_ok() { (source, listed) = (server, other); }
+    }
+    Reading { source, listed, waiting, device }
+}
+
 /// O Hangar deste computador e o que o Connect dele diz; sem Hangar aqui, tudo vazio.
 #[derive(Clone, Default)]
 pub(super) struct ThisComputer {
@@ -204,9 +229,25 @@ pub(super) struct ThisComputer {
     pub(super) read: bool,
     /// Endereço e token do que foi achado fora da lista deste app.
     pub(super) found: Option<(String, String)>,
+    /// Está instalado aqui e não respondeu.
+    pub(super) unreachable: bool,
 }
 
-/// `Search` pergunta ao sistema pelo serviço instalado: uma vez por abertura do app.
+impl ThisComputer {
+    /// Há um Hangar aqui e ele não disse quem é na conta.
+    fn unread(&self) -> bool { !self.read && (self.api.is_some() || self.unreachable) }
+
+    /// Sem resposta agora, vale o endereço da última leitura.
+    fn or_before(mut self, before: Option<Self>) -> Self {
+        if self.unread() { self.host = before.and_then(|this| this.host); }
+        self
+    }
+
+    /// Pode ser este computador, pelo nome com que ele entraria na conta: adicionado, ele estaria na lista duas vezes.
+    fn may_be(&self, host: &str, name: &str) -> bool { self.unread() && split_host(host).is_some_and(|(machine, _)| machine.starts_with(name)) }
+}
+
+/// `Search` pergunta ao sistema pelo serviço instalado.
 enum Local { Known(Api), Search, Absent }
 
 async fn read_this(local: Local) -> ThisComputer {
@@ -214,13 +255,16 @@ async fn read_this(local: Local) -> ThisComputer {
         Local::Known(api) => (Some(api), None),
         Local::Absent => (None, None),
         Local::Search => match super::setup::local_server().await {
-            Some((address, token)) => (Api::new(&address, &token).ok(), Some((address, token))),
-            None => (None, None),
+            super::setup::LocalServer::Ready { address, token } => (Api::new(&address, &token).ok(), Some((address, token))),
+            super::setup::LocalServer::Unreachable => return ThisComputer { unreachable: true, ..ThisComputer::default() },
+            super::setup::LocalServer::Missing => (None, None),
         },
     };
     let Some(api) = api else { return ThisComputer::default() };
     match super::connect::read_status(&api).await {
-        Ok(status) => ThisComputer { host: status["host"].as_str().map(str::to_owned), link_session: status["link_session"] == true, read: true, api: Some(api), found },
+        Ok(status) => ThisComputer { host: status["host"].as_str().map(str::to_owned), link_session: status["link_session"] == true, read: true, api: Some(api), found, unreachable: false },
+        // Hangar de antes do Connect: não está em conta nenhuma.
+        Err(error) if error.status == Some(404) => ThisComputer { read: true, api: Some(api), found, ..ThisComputer::default() },
         Err(error) => {
             crate::log_line(&format!("connect: o estado deste computador não foi lido codigo={}", error.code.as_deref().unwrap_or("sem_resposta")));
             ThisComputer { api: Some(api), found, ..ThisComputer::default() }
@@ -281,6 +325,11 @@ fn newcomers<'a>(rows: &'a [AccountDevice], own: &str, dismissed: &BTreeSet<Stri
     found
 }
 
+/// Os endereços que estavam na conta e não estão mais.
+fn gone_hosts(before: &[ConnectMachine], after: &[ConnectMachine]) -> Vec<String> {
+    before.iter().filter(|row| !after.iter().any(|kept| kept.machine_id == row.machine_id)).map(|row| row.host.clone()).collect()
+}
+
 #[derive(Clone)]
 struct Newcomer { key: String, device: String, name: String, machine: bool }
 
@@ -302,10 +351,46 @@ pub(in crate::app) struct AccountWatch {
     /// O nome com que este computador está entrando na conta: a máquina nova dela não pode entrar aqui como se fosse outra.
     pub(super) linking: Option<String>,
     reading: bool,
+    /// Numera as leituras: a que saiu com uma credencial já trocada não entra mais.
+    reads: u64,
     last_read: Option<Instant>,
     failing: bool,
     /// Sair da conta muda o número: a resposta de antes não entra mais.
     epoch: u64,
+    /// "Sair" deste app também: gravada depois dele, a lista devolveria ao disco as outras máquinas com o token.
+    pub(super) exits: u64,
+    /// A conta não libera este app: `Pending` espera alguém, `Revoked` espera a pessoa pedir de novo.
+    pub(super) waiting: Option<DeviceStatus>,
+    /// Por onde a conta foi lida ainda não está liberado.
+    blocked: bool,
+    /// "Pedir liberação de novo" em voo.
+    pub(super) requesting: bool,
+}
+
+impl AccountWatch {
+    /// Liberado agora: as recusas de antes já não valem, e tudo entra sozinho.
+    pub(super) fn forget_failures(&mut self) {
+        self.attempts.retain(|_, attempt| !matches!(attempt, Attempt::Failed { .. }));
+        self.tries.clear();
+    }
+
+    /// O que falhou com quem espera a liberação não conta: liberado, ele entra na hora.
+    fn forget_unreleased(&mut self, machines: &[ConnectMachine]) {
+        for machine in machines.iter().filter(|machine| unreleased(machine)) {
+            if matches!(self.attempts.get(&machine.host), Some(Attempt::Failed { .. })) { self.attempts.remove(&machine.host); }
+            self.tries.remove(&machine.host);
+        }
+    }
+
+    /// A liberação deste app e a de quem lê a conta, como a leitura as deixou; sem resposta (`None`), ficam como estavam. Quem
+    /// estava preso e soltou recomeça sem as recusas de antes. Diz se a espera deste app mudou.
+    fn release_read(&mut self, waiting: Option<bool>, blocked: Option<bool>, status: Option<DeviceStatus>) -> bool {
+        let (before, held) = (self.waiting, self.waiting.is_some() || self.blocked);
+        if let Some(waiting) = waiting { self.waiting = waiting.then(|| status.or(before).unwrap_or(DeviceStatus::Pending)); }
+        self.blocked = blocked.unwrap_or(self.blocked);
+        if held && self.waiting.is_none() && !self.blocked { self.forget_failures(); }
+        self.waiting != before
+    }
 }
 
 impl Hangar {
@@ -317,53 +402,79 @@ impl Hangar {
     }
 
     fn account_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sign_in_wait_closed();
         let entered = self.sign_in.entered();
         // No meio da entrada quem manda é a tela dela.
         if !entered && (self.api.is_none() || self.sign_in.in_flow()) { return; }
-        let every = if entered { READ_ENTERED } else { READ_EVERY };
+        let every = if entered || self.account.waiting.is_some() || self.account.blocked { READ_ENTERED } else { READ_EVERY };
         if self.account.last_read.is_none_or(|at| at.elapsed() >= every) { self.read_connect_account(window, cx); }
     }
 
-    /// A sessão guardada no app; sem ela, o servidor conectado.
+    /// A sessão guardada no app e o servidor conectado.
+    fn account_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Option<AccountSource>, Option<AccountSource>) {
+        let account = self.sign_in_known(window, cx).map(|(client, session, install_id)| AccountSource::Account { client, session, install_id });
+        let server = self.api.clone().filter(|_| !self.active_invite())
+            .map(|api| AccountSource::Server { api, label: self.vault_machine_label(&self.active_key(), cx) });
+        (account, server)
+    }
+
+    /// Por onde um computador entra: a sessão do app ou, sem ela ou enquanto a conta não a libera, o servidor.
     fn account_source(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AccountSource> {
-        if let Some((client, session, install_id)) = self.sign_in_known(window, cx) { return Some(AccountSource::Account { client, session, install_id }); }
-        if self.active_invite() { return None; }
-        let api = self.api.clone()?;
-        Some(AccountSource::Server { api, label: self.vault_machine_label(&self.active_key(), cx) })
+        let (account, server) = self.account_sources(window, cx);
+        if self.account.waiting.is_some() { server.or(account) } else { account.or(server) }
     }
 
     pub(super) fn read_connect_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.account.reading { return; }
-        let Some(source) = self.account_source(window, cx) else { return };
-        let local = match (self.this_machine_api(), &self.account.this) {
-            (Some(api), _) => Local::Known(api),
-            (None, None) => Local::Search,
-            (None, Some(this)) => this.api.clone().map_or(Local::Absent, Local::Known),
+        if self.account.reading || self.account.requesting { return; }
+        let (source, server) = match self.account_sources(window, cx) {
+            (Some(account), server) => (account, server),
+            (None, Some(server)) => (server, None),
+            (None, None) => return,
         };
-        (self.account.reading, self.account.last_read) = (true, Some(Instant::now()));
-        let epoch = self.account.epoch;
+        let entered = self.sign_in.entered();
+        // Na entrada ele precisa estar na lista: é o que o "Continuar" abre.
+        let listed_here = self.servers.iter().any(|entry| super::servers::is_this_computer(&entry.address));
+        let local = match (self.this_machine_api().filter(|_| listed_here || !entered), &self.account.this) {
+            (Some(api), _) => Local::Known(api),
+            // Nada instalado aqui: fora da entrada não se pergunta ao sistema a cada volta.
+            (None, Some(this)) if this.api.is_none() && !this.unreachable && !entered => Local::Absent,
+            (None, _) => Local::Search,
+        };
+        (self.account.reading, self.account.last_read, self.account.reads) = (true, Some(Instant::now()), self.account.reads + 1);
+        let reads = self.account.reads;
         let (tx, rx) = futures::channel::oneshot::channel();
         self.runtime.spawn(async move {
-            let (listed, this) = futures::future::join(source.list(), read_this(local)).await;
-            let _ = tx.send((source, listed, this));
+            let _ = tx.send(futures::future::join(read_account(source, server), read_this(local)).await);
         });
         cx.spawn_in(window, async move |this, cx| {
             let read = rx.await.ok();
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.account.epoch != epoch { return; }
+                if this.account.reads != reads { return; }
                 this.account.reading = false;
-                if let Some((source, listed, computer)) = read { this.account_was_read(source, listed, computer, window, cx); }
+                if let Some((reading, computer)) = read { this.account_was_read(reading, computer, window, cx); }
             });
         }).detach();
     }
 
-    fn account_was_read(&mut self, source: AccountSource, listed: Listed, computer: ThisComputer, window: &mut Window, cx: &mut Context<Self>) {
-        self.account.this = Some(computer);
+    fn account_release_read(&mut self, reading: &mut Reading, window: &mut Window, cx: &mut Context<Self>) {
+        let status = reading.device.take().map(|(session, status)| { self.sign_in_rechecked(session, status, window, cx); status });
+        if !self.account.release_read(reading.waiting, reading.listed.blocked, status) { return; }
+        if let Some(status) = self.account.waiting {
+            let key = if status == DeviceStatus::Revoked { "connect_error_device_revoked" } else { "connect_device_waiting_release" };
+            window.push_notification(Notification::warning(tr_shared(key, &[])), cx);
+        }
+        cx.notify();
+    }
+
+    fn account_was_read(&mut self, mut reading: Reading, computer: ThisComputer, window: &mut Window, cx: &mut Context<Self>) {
+        self.account.this = Some(computer.or_before(self.account.this.take()));
+        self.account_release_read(&mut reading, window, cx);
+        let Reading { source, listed, .. } = reading;
         let entered = self.sign_in.entered();
         let machines = match listed.machines {
             Ok(machines) => machines,
             Err(ListFailure::Ended) => return self.sign_in_ended(window, cx),
-            Err(ListFailure::Unlinked) => { self.account.list = None; return; }
+            Err(ListFailure::Unlinked) => { (self.account.list, self.account.blocked) = (None, false); return; }
             // A lista boa de antes fica; a queda vai ao diário uma vez.
             Err(ListFailure::Text(text)) => {
                 if !std::mem::replace(&mut self.account.failing, true) { crate::log_line(&format!("connect: os computadores da conta não foram lidos: {text}")); }
@@ -373,21 +484,27 @@ impl Hangar {
             }
         };
         self.account.failing = false;
+        let changed = !matches!(&self.account.list, Some(Ok(before)) if *before == machines);
         self.account.list = Some(Ok(machines.clone()));
         // Antes de adicionar os outros: este computador entra na lista pelo endereço dele, não pelo do Connect.
         if entered { self.sign_in_list_read(window, cx); }
-        if !listed.blocked { self.add_missing(&source, &machines, window, cx); }
+        let held = self.account.blocked || matches!(source, AccountSource::Account { .. }) && self.account.waiting.is_some();
+        if !held { self.add_missing(&source, &machines, window, cx); }
         if !entered && let Some(own) = listed.own { self.announce_newcomers(&source, &listed.devices, &own, window, cx); }
-        self.connect_account_changed(cx);
+        if changed { self.connect_account_changed(cx); }
         if entered { cx.notify(); }
     }
 
     /// Cada computador ligado da conta que falta neste app ganha um pedido.
     pub(super) fn add_missing(&mut self, source: &AccountSource, machines: &[ConnectMachine], window: &mut Window, cx: &mut Context<Self>) {
-        // Sem saber qual deles é este computador, ele entraria uma segunda vez.
-        if self.account.this.is_none() || self.account_memory().is_none() { return; }
+        // Antes da primeira leitura deste computador não se sabe se ele é um deles.
+        let Some(this) = self.account.this.clone() else { return };
+        if self.account_memory().is_none() { return; }
+        self.account.forget_unreleased(machines);
+        let here = super::sign_in::link_name(&super::invite::computer_name().unwrap_or_default());
         let now = super::side::now_seconds();
-        let missing: Vec<ConnectMachine> = machines.iter().filter(|machine| !self.is_this_host(&machine.host) && !self.in_app_list(&machine.host)
+        let missing: Vec<ConnectMachine> = machines.iter().filter(|machine| !self.is_this_host(&machine.host) && !this.may_be(&machine.host, &here)
+            && !self.in_app_list(&machine.host) && !unreleased(machine)
             && enters_alone(machine.online, self.kept_out(&machine.host), self.account.attempts.get(&machine.host), now)).cloned().collect();
         for machine in missing { self.enter_account_machine(source.clone(), machine, false, window, cx); }
     }
@@ -401,21 +518,22 @@ impl Hangar {
         self.account.memory.as_ref().is_some_and(|memory| memory_key(host).is_some_and(|key| memory.kept_out.contains(&key)))
     }
 
-    pub(super) fn account_standing(&self, host: &str, online: bool) -> Standing {
-        standing(self.is_this_host(host), self.in_app_list(host), online, self.kept_out(host), self.account.attempts.get(host))
+    pub(super) fn account_standing(&self, machine: &ConnectMachine) -> Standing {
+        let host = &machine.host;
+        standing(self.is_this_host(host), self.in_app_list(host), machine.online, self.kept_out(host), unreleased(machine), self.account.attempts.get(host))
     }
 
     /// Entrou há pouco: a linha brilha.
     pub(super) fn just_added(&self, host: &str) -> bool { self.account.added_at.get(host).is_some_and(|at| at.elapsed() < FLASH) }
 
-    /// "Adicionar" e "Tentar de novo": desfaz o "Tirar deste app" e pede já; desligado, ele entra quando ligar.
+    /// "Adicionar" e "Tentar de novo": desfaz o "Tirar deste app" e pede já; desligado ou sem a liberação, ele entra depois.
     pub(super) fn add_by_hand(&mut self, machine: ConnectMachine, source: Option<AccountSource>, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.account.attempts.get(&machine.host), Some(Attempt::Asking | Attempt::Waiting)) { return; }
         if self.kept_out(&machine.host) && let Some(key) = memory_key(&machine.host) {
             self.change_memory(|memory| { memory.kept_out.remove(&key); }, window, cx);
         }
         self.account.attempts.remove(&machine.host);
-        if machine.online && let Some(source) = source.or_else(|| self.account_source(window, cx)) {
+        if machine.online && !unreleased(&machine) && let Some(source) = source.or_else(|| self.account_source(window, cx)) {
             self.enter_account_machine(source, machine, true, window, cx);
         }
         cx.notify();
@@ -428,7 +546,7 @@ impl Hangar {
             AccountSource::Server { api, .. } => Some(api.clone()),
             AccountSource::Account { .. } => self.account.this.as_ref().filter(|this| this.host.is_some()).and_then(|this| this.api.clone()),
         };
-        let (host, name, epoch) = (machine.host.clone(), machine.name.clone(), self.account.epoch);
+        let (host, name, epoch, exits) = (machine.host.clone(), machine.name.clone(), self.account.epoch, self.account.exits);
         let (tx, rx) = futures::channel::oneshot::channel();
         let (waiting, asked) = futures::channel::oneshot::channel::<()>();
         self.runtime.spawn(async move {
@@ -449,15 +567,20 @@ impl Hangar {
             }
             let result = rx.await;
             let _ = this.update_in(cx, |this, _, cx| {
-                if this.account.epoch != epoch { return; }
-                this.account.attempts.remove(&host);
+                let same_account = this.account.epoch == epoch;
+                if same_account { this.account.attempts.remove(&host); }
+                if this.account.exits != exits { return; }
                 match result {
+                    // O token sai uma vez só e o computador é desta pessoa: fica guardado mesmo se a conta mudou na espera.
                     Ok(Ok((entry, machine_id))) => {
-                        this.account.tries.remove(&host);
-                        this.account.added_at.insert(host, Instant::now());
-                        this.keep_entered(super::servers::new_id(), entry, machine_id, cx);
-                        this.connect_account_changed(cx);
+                        this.keep_entered(entry, machine_id, cx);
+                        if same_account {
+                            this.account.tries.remove(&host);
+                            this.account.added_at.insert(host, Instant::now());
+                            this.connect_account_changed(cx);
+                        }
                     }
+                    _ if !same_account => return,
                     Ok(Err(failure)) => {
                         this.account.tries.insert(host.clone(), tries + 1);
                         let next = failure.retry.then(|| super::side::now_seconds() + (60 * retry_minutes(tries + 1)) as f64);
@@ -474,10 +597,10 @@ impl Hangar {
     /// `None`: o arquivo existe e não foi lido, e sem ele nada entra sozinho.
     fn account_memory(&mut self) -> Option<&mut Memory> {
         if self.account.memory.is_none() {
-            match memory_path().and_then(|path| read_memory(&path)) {
+            match memory_path().ok_or_else(|| "sem pasta de configuração".to_owned()).and_then(|path| read_memory(&path)) {
                 Ok(memory) => (self.account.memory, self.account.memory_failing) = (Some(memory), false),
                 Err(error) => if !std::mem::replace(&mut self.account.memory_failing, true) {
-                    crate::log_line(&format!("connect: o que foi tirado deste app não foi lido codigo={:?}", error.kind()));
+                    crate::log_line(&format!("connect: o que foi tirado deste app não foi lido: {error}"));
                 },
             }
         }
@@ -485,19 +608,28 @@ impl Hangar {
     }
 
     fn change_memory(&mut self, change: impl FnOnce(&mut Memory), window: &mut Window, cx: &mut Context<Self>) {
-        let written = match self.account_memory() {
-            None => Err(std::io::Error::other("arquivo sem leitura")),
+        let (done, written) = futures::channel::oneshot::channel();
+        match self.account_memory() {
+            None => { let _ = done.send(Err(std::io::Error::other("arquivo sem leitura"))); }
             Some(memory) => {
                 let before = memory.clone();
                 change(memory);
                 if *memory == before { return; }
-                memory_path().and_then(|path| write_memory(&path, memory))
+                let (copy, generation) = (memory.clone(), NEXT_WRITE.fetch_add(1, Ordering::Relaxed));
+                self.runtime.spawn_blocking(move || { let _ = done.send(appearance::save_json(memory_path(), generation, &WRITTEN, &copy)); });
             }
-        };
-        if let Err(error) = written {
-            crate::log_line(&format!("connect: o que foi tirado deste app não foi guardado codigo={:?}", error.kind()));
-            window.push_notification(Notification::warning(tr_shared("connect_app_memory_failed", &[])), cx);
         }
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Err(error)) = written.await else { return };
+            crate::log_line(&format!("connect: o que foi tirado deste app não foi guardado codigo={:?}", error.kind()));
+            let _ = this.update_in(cx, |_, window, cx| window.push_notification(Notification::warning(tr_shared("connect_app_memory_failed", &[])), cx));
+        }).detach();
+    }
+
+    /// As entradas da lista destes endereços do Connect, também quando ele é só a rota extra.
+    pub(super) fn entries_at(&self, hosts: &[String]) -> Vec<String> {
+        self.servers.iter().filter(|entry| connect_hosts(entry).iter().any(|at| hosts.iter().any(|host| host.eq_ignore_ascii_case(at))))
+            .map(|entry| entry.id.clone()).collect()
     }
 
     /// Os computadores destes endereços não voltam sozinhos.
@@ -511,9 +643,37 @@ impl Hangar {
     /// Saiu da conta: o que estava em voo era dela.
     pub(super) fn account_left(&mut self) {
         let account = &mut self.account;
-        (account.epoch, account.reading, account.last_read, account.list) = (account.epoch + 1, false, None, None);
+        (account.epoch, account.reads, account.reading, account.last_read, account.list) = (account.epoch + 1, account.reads + 1, false, None, None);
+        (account.waiting, account.blocked, account.requesting) = (None, false, false);
         account.attempts.clear();
         account.tries.clear();
+    }
+
+    /// "Pedir liberação de novo", depois de a conta tirar o acesso deste app.
+    pub(super) fn request_release_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.account.requesting { return; }
+        let Some((client, session, install_id)) = self.sign_in_known(window, cx) else { return };
+        (self.account.requesting, self.account.reading, self.account.reads) = (true, false, self.account.reads + 1);
+        let epoch = self.account.epoch;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.runtime.spawn(async move { let _ = tx.send(super::sign_in::recheck_device(client, AccountSession { device: None, ..session }, install_id).await); });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = rx.await.ok().flatten();
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.account.epoch != epoch { return; }
+                this.account.requesting = false;
+                match answer {
+                    Some((session, status)) => {
+                        this.sign_in_rechecked(session, status, window, cx);
+                        this.account.waiting = Some(status);
+                        this.read_connect_account(window, cx);
+                    }
+                    None => window.push_notification(Notification::error(tr_shared("connect_error_unavailable", &[])), cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
     }
 
     /// Quem entrou sozinho na conta desde que este aparelho está nela.
@@ -529,18 +689,21 @@ impl Hangar {
             let line = row.city.as_ref().map_or_else(|| when.clone(), |city| format!("{when} · {city}"));
             let (closed, acting) = (cx.entity().downgrade(), cx.entity().downgrade());
             let (source, denied, key) = (source.clone(), newcomer.clone(), newcomer.key.clone());
+            // Fechar pelo "Não fui eu" não dispensa o aviso: se a recusa falhar, ele volta.
+            let answered = Rc::new(Cell::new(false));
+            let pressed = answered.clone();
             notices.push(Notification::new().id1::<NewcomerToast>(SharedString::from(newcomer.key.clone())).placement(Anchor::BottomRight)
                 .icon(if newcomer.machine { IconName::Monitor } else { IconName::Smartphone })
                 .title(tr_shared("connect_new_device_notice", &[("name", &newcomer.name)])).message(line)
                 .on_close(move |window, cx| {
-                    let _ = closed.update(cx, |this, cx| if !this.account.denying.contains(&key) {
-                        this.change_memory(|memory| { memory.dismissed.insert(key.clone()); }, window, cx);
-                    });
+                    if answered.get() { return; }
+                    let _ = closed.update(cx, |this, cx| this.change_memory(|memory| { memory.dismissed.insert(key.clone()); }, window, cx));
                 })
                 .action(move |_, _, cx| {
-                    let (owner, source, denied) = (acting.clone(), source.clone(), denied.clone());
+                    let (owner, source, denied, pressed) = (acting.clone(), source.clone(), denied.clone(), pressed.clone());
                     Button::new("connect-not-me").ghost().text_color(theme::danger_text()).label(tr_shared("connect_not_me", &[]))
                         .on_click(cx.listener(move |notice, _, window, cx| {
+                            pressed.set(true);
                             let _ = owner.update(cx, |this, cx| this.deny_newcomer(source.clone(), denied.clone(), window, cx));
                             notice.dismiss(window, cx);
                         }))
@@ -553,16 +716,30 @@ impl Hangar {
     fn deny_newcomer(&mut self, source: AccountSource, newcomer: Newcomer, window: &mut Window, cx: &mut Context<Self>) {
         if !self.account.denying.insert(newcomer.key.clone()) { return; }
         let (tx, rx) = futures::channel::oneshot::channel();
-        let device = newcomer.device.clone();
-        self.runtime.spawn(async move { let _ = tx.send(source.deny(&device).await); });
+        let (device, epoch) = (newcomer.device.clone(), self.account.epoch);
+        self.runtime.spawn(async move {
+            let before = source.list().await.machines.unwrap_or_default();
+            let denied = source.deny(&device).await;
+            // Negar um aparelho tira também o que entrou com ele: só a lista de depois diz o que saiu.
+            let after = if denied.is_ok() { source.list().await.machines.ok() } else { None };
+            let _ = tx.send(denied.map(|()| (before, after)));
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = rx.await.unwrap_or_else(|_| Err(tr_shared("connect_error_unavailable", &[])));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.account.denying.remove(&newcomer.key);
                 match result {
-                    Ok(()) => {
+                    Ok((before, after)) => {
                         this.change_memory(|memory| { memory.dismissed.insert(newcomer.key.clone()); }, window, cx);
-                        if newcomer.machine { this.drop_denied(&newcomer.name, window, cx); }
+                        // Sem a lista nova, sai ao menos o computador negado.
+                        let read = after.is_some();
+                        let after = after.unwrap_or_else(|| before.iter().filter(|row| !newcomer.machine || row.machine_id != newcomer.name).cloned().collect());
+                        let entries = this.entries_at(&gone_hosts(&before, &after));
+                        if !entries.is_empty() { this.drop_entries(&entries, cx); }
+                        // Uma leitura que saiu antes da recusa traria de volta quem acabou de sair.
+                        if read && this.account.epoch == epoch {
+                            (this.account.list, this.account.reading, this.account.reads) = (Some(Ok(after)), false, this.account.reads + 1);
+                        }
                         window.push_notification(Notification::success(tr_shared("connect_not_me_done", &[("name", &newcomer.name)])), cx);
                         this.connect_account_changed(cx);
                     }
@@ -575,23 +752,15 @@ impl Hangar {
             });
         }).detach();
     }
-
-    /// O computador negado já tinha entrado sozinho neste app: sai junto.
-    fn drop_denied(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(host) = self.account.list.as_ref().and_then(|list| list.as_ref().ok())
-            .and_then(|list| list.iter().find(|row| row.machine_id == machine)).map(|row| row.host.clone()) else { return };
-        let address = super::servers::norm(&format!("https://{host}"));
-        let entries: Vec<String> = self.servers.iter().filter(|entry| super::servers::norm(&entry.address) == address).map(|entry| entry.id.clone()).collect();
-        if !entries.is_empty() { self.forget_entries(&entries, window, cx); }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Attempt, EnterFailure, Memory, Standing, connect_hosts, enters_alone, memory_key, newcomers, numbered_name, read_memory, retry_minutes, standing, write_memory};
+    use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, blocked_by, connect_hosts, enters_alone, gone_hosts, memory_key, newcomers,
+        numbered_name, read_memory, retry_minutes, standing, unreleased};
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
-    use hangar_connect_client::{AccountDevice, Code, Error};
+    use hangar_connect_client::{AccountDevice, Code, ConnectMachine, DeviceStatus, Error};
     use std::collections::BTreeSet;
 
     const HOST: &str = "casa.jeff.hangar.dev.br";
@@ -602,7 +771,7 @@ mod tests {
         let path = dir.path().join("nova").join("memoria.json");
         assert_eq!(read_memory(&path).unwrap(), Memory::default(), "sem arquivo, nada foi tirado");
         let memory = Memory { kept_out: BTreeSet::from([memory_key(HOST).unwrap()]), dismissed: BTreeSet::from(["login-1".to_owned()]) };
-        write_memory(&path, &memory).unwrap();
+        crate::appearance::save_json(Some(path.clone()), 1, &std::sync::Mutex::new(0), &memory).unwrap();
         assert_eq!(read_memory(&path).unwrap(), memory);
         assert_eq!(memory_key("Casa.Jeff.hangar.dev.br"), memory_key(HOST));
         assert_ne!(memory_key("casa.outra.hangar.dev.br"), memory_key(HOST), "a mesma máquina em outra conta é outra escolha");
@@ -618,6 +787,75 @@ mod tests {
         let entry = ServerEntry { address: "https://casa.tail1.ts.net".into(),
             connect: Some(ConnectRoute { url: format!("https://{HOST}"), ..ConnectRoute::default() }), ..ServerEntry::default() };
         assert_eq!(connect_hosts(&entry), ["casa.tail1.ts.net", HOST]);
+    }
+
+    fn machine(id: &str) -> ConnectMachine {
+        ConnectMachine { machine_id: id.into(), name: id.into(), host: format!("{id}.jeff.hangar.dev.br"), online: true, device_status: None }
+    }
+
+    #[test]
+    fn who_left_the_account_with_the_denied_device_leaves_the_app() {
+        let before = [machine("casa"), machine("intruso"), machine("intruso-2")];
+        assert_eq!(gone_hosts(&before, &[machine("casa"), machine("novo")]), ["intruso.jeff.hangar.dev.br", "intruso-2.jeff.hangar.dev.br"]);
+        assert!(gone_hosts(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn a_hangar_here_that_did_not_say_who_it_is_holds_only_what_may_be_it() {
+        let api = || crate::api::Api::new("http://127.0.0.1:8765", "token").ok();
+        let silent = || ThisComputer { api: api(), ..ThisComputer::default() };
+        let stopped = || ThisComputer { unreachable: true, ..ThisComputer::default() };
+        for this in [silent(), stopped()] {
+            assert!(this.may_be(HOST, "casa") && this.may_be("casa-2.jeff.hangar.dev.br", "casa"), "ele mesmo entraria como se fosse outro");
+            assert!(!this.may_be("vps.jeff.hangar.dev.br", "casa"), "os outros não esperam por ele");
+        }
+        assert!(!ThisComputer { api: api(), read: true, ..ThisComputer::default() }.may_be(HOST, "casa"), "lido, quem diz é o endereço dele");
+        assert!(!ThisComputer::default().may_be(HOST, "casa"), "sem Hangar aqui não há o que confundir");
+        // O endereço da última leitura fica enquanto ele não responde, e sai quando ele responde que não está em conta nenhuma.
+        let known = || Some(ThisComputer { api: api(), host: Some(HOST.into()), read: true, ..ThisComputer::default() });
+        assert_eq!(silent().or_before(known()).host.as_deref(), Some(HOST));
+        assert_eq!(stopped().or_before(known()).host.as_deref(), Some(HOST));
+        assert_eq!(ThisComputer { api: api(), read: true, ..ThisComputer::default() }.or_before(known()).host, None);
+    }
+
+    #[test]
+    fn a_dropped_read_is_neither_a_release_nor_a_refusal() {
+        let refused = |error: &u16| *error == 403;
+        assert_eq!([Ok(()), Err(403), Err(502)].map(|devices: Result<(), u16>| blocked_by(&devices, refused)), [Some(false), Some(true), None]);
+        let mut watch = AccountWatch::default();
+        assert!(watch.release_read(Some(true), Some(true), Some(DeviceStatus::Pending)));
+        assert!(!watch.release_read(None, None, None), "a queda não conta como mudança, e o aviso não se repete");
+        assert_eq!((watch.waiting, watch.blocked), (Some(DeviceStatus::Pending), true));
+        watch.attempts.insert("a".into(), Attempt::Failed { error: "pendente".into(), next: None });
+        assert!(watch.release_read(Some(false), Some(false), None));
+        assert!(watch.waiting.is_none() && !watch.blocked && watch.attempts.is_empty());
+        assert!(!watch.release_read(None, None, None) && !watch.blocked, "liberado continua liberado na queda");
+    }
+
+    #[test]
+    fn who_waits_for_the_release_is_not_a_failure() {
+        let pending = ConnectMachine { device_status: Some("pending".into()), ..machine("casa") };
+        let approved = ConnectMachine { device_status: Some("approved".into()), ..machine("casa") };
+        assert!(unreleased(&pending) && !unreleased(&approved) && !unreleased(&machine("casa")));
+        let failed = || Attempt::Failed { error: "recusado".into(), next: None };
+        let mut watch = AccountWatch::default();
+        for host in [HOST, "vps.jeff.hangar.dev.br"] { watch.attempts.insert(host.into(), failed()); }
+        watch.tries.insert(HOST.into(), 2);
+        watch.forget_unreleased(&[pending, machine("vps")]);
+        assert!(enters_alone(true, false, watch.attempts.get(HOST), 0.), "liberado, entra na leitura seguinte");
+        assert!(watch.tries.is_empty());
+        assert_eq!(watch.attempts.get("vps.jeff.hangar.dev.br"), Some(&failed()), "a recusa de outro continua");
+    }
+
+    #[test]
+    fn a_release_forgets_the_refusals_and_keeps_what_is_running() {
+        let mut watch = AccountWatch::default();
+        watch.attempts.insert("a".into(), Attempt::Failed { error: "pendente".into(), next: None });
+        watch.attempts.insert("b".into(), Attempt::Asking);
+        watch.tries.insert("a".into(), 3);
+        watch.forget_failures();
+        assert_eq!(watch.attempts.into_iter().collect::<Vec<_>>(), [("b".to_owned(), Attempt::Asking)]);
+        assert!(watch.tries.is_empty());
     }
 
     #[test]
@@ -651,17 +889,21 @@ mod tests {
             (Code::ConnectTooManyAttempts, Some(429)), (Code::ConnectRequestFailed, Some(403))] {
             assert!(!retry(Error::new(code, status)), "{code:?}");
         }
+        let refused = |code: &str| EnterFailure::of_server(&crate::api::Failure { status: Some(403), code: Some(code.into()), ..crate::api::Failure::local("x") }, String::new()).retry;
+        assert!(refused("connect_peer_pending") && !refused("connect_peer_revoked"), "a espera da liberação acaba sozinha");
     }
 
     #[test]
     fn the_row_says_where_the_machine_stands() {
         let failed = Attempt::Failed { error: "rede".into(), next: None };
-        assert_eq!(standing(false, true, false, false, None), Standing::InApp);
-        assert_eq!(standing(false, false, false, false, None), Standing::WhenOn);
-        assert_eq!(standing(false, false, true, true, None), Standing::Out);
-        assert_eq!(standing(false, false, true, false, Some(&Attempt::Waiting)), Standing::Waiting);
-        assert_eq!(standing(false, false, true, false, Some(&failed)), Standing::Failed("rede".into()));
-        assert_eq!(standing(true, false, true, false, None), Standing::This);
+        assert_eq!(standing(false, true, false, false, false, None), Standing::InApp);
+        assert_eq!(standing(false, false, false, false, false, None), Standing::WhenOn);
+        assert_eq!(standing(false, false, true, true, false, None), Standing::Out);
+        assert_eq!(standing(false, false, true, false, false, Some(&Attempt::Waiting)), Standing::Waiting);
+        assert_eq!(standing(false, false, true, false, false, Some(&failed)), Standing::Failed("rede".into()));
+        assert_eq!(standing(true, false, true, false, false, None), Standing::This);
+        assert_eq!(standing(false, false, false, false, true, Some(&failed)), Standing::Waiting, "espera a liberação, ligado ou não");
+        assert_eq!(standing(false, false, true, true, true, None), Standing::Out, "tirado daqui não entra ao ser liberado");
     }
 
     fn device(id: &str, kind: &str, created_at: f64, login: Option<&str>) -> AccountDevice {

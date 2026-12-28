@@ -322,7 +322,7 @@ fn machine_flow(status: Vec<Result<Response, Error>>, ticket_url: &'static str) 
 }
 
 fn machine() -> ConnectMachine {
-    ConnectMachine { machine_id: "m1".into(), name: "Casa".into(), host: "casa.ana.hangar.dev.br".into(), online: true }
+    ConnectMachine { machine_id: "m1".into(), name: "Casa".into(), host: "casa.ana.hangar.dev.br".into(), online: true, device_status: None }
 }
 
 #[tokio::test]
@@ -512,10 +512,10 @@ async fn machine_registration_keeps_the_service_answer() {
             "frps_addr": "f:7000", "frps_token": "ft", "service_public_key": "pk", "extra": 1,
         }))
     });
-    let machine = client.register_machine(&AccountSession { device: None, ..session() }, "notebook", false).await.unwrap();
+    let machine = client.register_machine(&AccountSession { device: None, ..session() }, "notebook", false, None).await.unwrap();
     assert_eq!((machine.machine_id.as_str(), machine.machine_key.as_str()), ("notebook", "k"));
     let missing = self::client(|_| json(200, json!({"machine_id": "x"})));
-    assert_eq!(code(missing.register_machine(&session(), "x", false).await), Code::ConnectResponseInvalid);
+    assert_eq!(code(missing.register_machine(&session(), "x", false, None).await), Code::ConnectResponseInvalid);
 }
 
 #[tokio::test]

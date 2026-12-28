@@ -653,7 +653,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   dono), fora da configuração compartilhada; o login delas não depende da Sincronização e faz uma
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
   conta toda, e quem acabou de provar o e-mail (código ou Google) entra sem liberação, salvo com "exigir aprovação". Todo
-  app adiciona sozinho os computadores da conta; só o toque em "Tirar deste app" impede a volta
+  app adiciona sozinho os computadores da conta; o que a pessoa tirou do app não volta sozinho
   ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
   ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
@@ -9530,6 +9530,10 @@ um computador que via os outros sem ser visto. O dono escolheu entrar com Google
 - **O nome da conta nova é sorteado.** Ele entra no endereço dos computadores, que tem certificado público; o começo do e-mail
   exporia a pessoa. A tela mostra o e-mail.
 - **Ligar um computador novo nunca toma o nome de outro** (`only_new`): registrar um nome já usado troca a chave de quem o tem.
+  O nome que esta máquina já teve na conta volta para ela, provado pelo hash da chave anterior (`last-link.json`): desligar não a
+  tira do serviço, e religar criaria um segundo computador.
+- **A conta é seguida pelo login de origem, não pela sessão.** Entrar de novo no mesmo app abre outra sessão; seguir só a sessão
+  deixava escapar do "Não fui eu" quem entrasse três vezes.
 - **iPhone sem o botão do Google.** A loja exige a entrada da Apple junto; as duas entram no mesmo build.
 
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)

@@ -22,7 +22,7 @@ vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 import { useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
 import { savePendingGoogle } from './googleLogin';
-import { accessRequests, accountPhones, CONNECT_SERVICE_URL, deviceLegend, legendText, machineLegend, machineStatus, newDeviceNotices, requestLegend, since,
+import { accessRequests, accountPhones, CONNECT_SERVICE_URL, deviceLegend, legendText, machineLegend, machineStatus, missingMachines, newDeviceNotices, requestLegend, since,
   testGroup, useConnect } from './connectStore';
 import * as m from '@hangar/core/src/paraglide/messages';
 import codes from '../../../../packages/core/src/installCode.fixtures.json';
@@ -1072,6 +1072,9 @@ describe('listas e legendas da tela', () => {
     expect(machineStatus(offline, base).kind).toBe('off');
     expect(machineStatus(offline, { ...base, removed: true }).kind).toBe('removed');
     expect(machineStatus(online, { ...base, access: 'blocked' }).kind).toBe('waiting');
+    // O computador é que espera a liberação: nada é pedido a ele até lá.
+    expect(machineStatus({ ...online, device_status: 'pending' }, base).kind).toBe('waiting');
+    expect(missingMachines([{ ...online, device_status: 'pending' }, { ...online, device_status: 'approved' }], [])).toHaveLength(1);
   });
 
   it('computador: no ar com a cidade, desligado com quando e onde foi visto', () => {

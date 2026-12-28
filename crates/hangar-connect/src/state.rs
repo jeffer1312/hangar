@@ -17,6 +17,7 @@ use super::config::{frps_endpoint, valid_host, valid_label, valid_secret};
 use super::devices::ServiceIdentity;
 
 const STATE_FILE: &str = "connect.json";
+const LAST_FILE: &str = "last-link.json";
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Lista da conta maior que isso não é lida, nem em parte: corte no meio deixaria revogado de fora.
 const SERVICE_MAX_BODY: usize = 1024 * 1024;
@@ -198,7 +199,30 @@ fn forget_failed(cause: &io::Error) -> ConnectError {
     io_failed("connect_forget_failed", "não consegui apagar a ligação do Connect", cause)
 }
 
+/// O nome que esta máquina teve na conta e o hash da chave dela. O serviço guarda o nome depois de desligar: sem isto,
+/// religar o acharia ocupado e criaria outro computador. A chave prova que ele ainda é desta, e não de outra que o tomou.
+#[derive(Deserialize, Serialize)]
+struct LastLink { service_url: String, account: String, machine_id: String, key_hash: String }
+
+/// O hash da chave anterior, quando o pedido volta ao nome que esta máquina já teve nesta conta.
+pub fn previous_key(dir: &Path, request: &LinkRequest) -> Option<String> {
+    let last = std::fs::read(dir.join(LAST_FILE)).ok().and_then(|bytes| serde_json::from_slice::<LastLink>(&bytes).ok())?;
+    (last.service_url == request.service_url.trim().trim_end_matches('/') && last.account == request.account
+        && last.machine_id == request.machine_name).then_some(last.key_hash)
+}
+
+fn key_hash(key: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, key.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn remove(dir: &Path) -> Result<(), ConnectError> {
+    if let Ok(Some(linked)) = read(dir) {
+        let last = LastLink { key_hash: key_hash(&linked.machine_key), service_url: linked.service_url, account: linked.account, machine_id: linked.machine_id };
+        let saved = serde_json::to_vec(&last).map_err(|_| Linked::invalid()).and_then(|bytes| write_private(&dir.join(LAST_FILE), &bytes));
+        if let Err(error) = saved {
+            tracing::warn!(code = error.code, "o nome desta máquina na conta não foi guardado");
+        }
+    }
     already_gone(std::fs::remove_file(dir.join(STATE_FILE))).map_err(|cause| forget_failed(&cause))
 }
 
@@ -286,8 +310,8 @@ fn login_email(raw: &str) -> bool {
 }
 
 /// Entra na conta (ou a cria, com `create_account`) e registra a máquina. O serviço troca a chave a cada registro: quem chama precisa gravar o resultado.
-/// `signed_in`: a conta aceitou e falta registrar a máquina.
-pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result<Linked, ConnectError> {
+/// `previous`: o de [`previous_key`]. `signed_in`: a conta aceitou e falta registrar a máquina.
+pub async fn register(request: &LinkRequest, previous: Option<&str>, signed_in: impl FnOnce()) -> Result<Linked, ConnectError> {
     let base = service_base(&request.service_url)?;
     let account_ok = if request.create_account { valid_label(&request.account) } else { valid_label(&request.account) || login_email(&request.account) };
     if !account_ok || !valid_label(&request.machine_name) {
@@ -314,7 +338,7 @@ pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result
         } else { error })?;
     let account = session.name.clone().unwrap_or_else(|| request.account.clone());
     signed_in();
-    let machine = client.register_machine(&session, &request.machine_name, request.only_new).await.map_err(service_failed)
+    let machine = client.register_machine(&session, &request.machine_name, request.only_new, previous).await.map_err(service_failed)
         // A conta nasceu: criar de novo daria nome já usado, então quem chama passa a entrar nela.
         .map_err(|error| if request.create_account {
             ConnectError::new(error.status, "connect_account_created_link_failed", format!("conta criada; entre com ela para ligar este computador ({})", error.msg))
@@ -343,6 +367,23 @@ pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result
 #[cfg(test)]
 mod tests {
     use hangar_connect_client::{Code, Error};
+
+    /// Só o nome que esta máquina teve, na mesma conta, volta sem ser tratado como de outro computador.
+    #[test]
+    fn turning_connect_on_again_takes_the_old_name_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let linked = super::Linked::sample();
+        let request = |account: &str, name: &str| super::LinkRequest { service_url: linked.service_url.clone(), account: account.into(),
+            password: String::new(), session_token: Some("t".into()), only_new: true, machine_name: name.into(), create_account: false, email: None };
+        assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-a")), None, "nunca foi ligada");
+        super::write(dir.path(), &linked).unwrap();
+        super::remove(dir.path()).unwrap();
+        assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-a")), Some(super::key_hash(&linked.machine_key)));
+        assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-b")), None);
+        assert_eq!(super::previous_key(dir.path(), &request("outra", "pc-a")), None);
+        let kept = std::fs::read_to_string(dir.path().join(super::LAST_FILE)).unwrap();
+        assert!(!kept.contains(&linked.machine_key), "a chave não fica no disco");
+    }
 
     /// Recusa de e-mail tem código próprio: a tela diz o motivo, não "o serviço recusou".
     #[test]

@@ -14,10 +14,10 @@ beforeEach(() => { vault.clear(); vi.useFakeTimers({ toFake: ['Date'] }); vi.set
 afterEach(() => { vi.useRealTimers(); });
 
 it('o desafio é o SHA-256 do segredo em base64url, e cada pedido tem o seu', () => {
-  const pair = newGooglePair()!;
+  const pair = newGooglePair();
   expect(pair.challenge).toBe(createHash('sha256').update(pair.verifier).digest('base64url'));
   expect(pair.verifier.length).toBeGreaterThanOrEqual(43);
-  expect(newGooglePair()!.verifier).not.toBe(pair.verifier);
+  expect(newGooglePair().verifier).not.toBe(pair.verifier);
 });
 
 it('o segredo guardado sai uma vez só', async () => {

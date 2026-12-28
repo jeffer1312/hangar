@@ -77,6 +77,8 @@ export interface ConnectState {
   /** Retorno do navegador; sem pedido aberto neste aparelho não faz nada. */
   finishGoogle(params: { code?: string; error?: string }): Promise<'done' | 'ignored'>;
   leaveEntered(): void;
+  /** Voltou do navegador ou escolheu outra forma: a tela para de esperar, e um retorno atrasado ainda entra. */
+  stopWaitingGoogle(): void;
   /** Relê os aparelhos e os computadores da conta, e os que faltam entram neste app. */
   syncAccount(): Promise<void>;
   /** Cria a conta sem abri-la: a etapa do código vem antes, e `adoptAccount` segue o fluxo do login. */
@@ -262,10 +264,10 @@ export async function readInstallCode(): Promise<string> {
   }
 }
 
-/** Máquinas da conta ligadas e ainda fora deste aparelho; a que recusou a credencial guardada continua contando como dentro. */
+/** Máquinas da conta ligadas, liberadas e ainda fora deste aparelho; a que recusou a credencial guardada continua contando como dentro. */
 export function missingMachines(machines: ConnectMachine[] | null, servers: Server[]): ConnectMachine[] {
   const own = ownServers(servers);
-  return (machines ?? []).filter((machine) => machine.online && !own.some((server) => sameMachine(server, machine)));
+  return (machines ?? []).filter((machine) => machine.online && machine.device_status !== 'pending' && !own.some((server) => sameMachine(server, machine)));
 }
 
 export function sameMachine(server: Server, machine: ConnectMachine): boolean {
@@ -280,7 +282,8 @@ function hostOf(server: Server): string | null {
 const sameRow = (a: ConnectMachine, b: ConnectMachine) =>
   a.machine_id === b.machine_id && a.name === b.name && a.host === b.host && a.online === b.online
   // `last_seen` de quem está no ar muda a cada sinal e não aparece na legenda.
-  && (a.online || (a.last_seen ?? null) === (b.last_seen ?? null)) && (a.city ?? null) === (b.city ?? null);
+  && (a.online || (a.last_seen ?? null) === (b.last_seen ?? null)) && (a.city ?? null) === (b.city ?? null)
+  && (a.device_status ?? null) === (b.device_status ?? null);
 
 const sameDevice = (a: AccountDevice, b: AccountDevice) =>
   a.device_id === b.device_id && a.name === b.name && a.status === b.status && a.created_at === b.created_at
@@ -347,6 +350,7 @@ export function machineStatus(machine: ConnectMachine, { server, entry, access, 
   if (server) return { kind: 'refused', error: m.connect_refused_help() };
   if (removed) return { kind: 'removed' };
   if (!machine.online) return { kind: 'off' };
+  if (machine.device_status === 'pending') return { kind: 'waiting' };
   // Liberado e fora do app, o pedido dele já está saindo.
   return { kind: access === 'ok' ? 'adding' : access === 'blocked' ? 'waiting' : 'unknown' };
 }
@@ -686,11 +690,12 @@ export const useConnect = create<ConnectState>((set, get) => {
       await adoptProven(signed, email);
     },
     async startGoogle() {
-      const pair = newGooglePair();
-      if (!pair) throw new Error(m.connect_error_secure_random());
+      let pair: ReturnType<typeof newGooglePair>;
       let url: string;
-      try { url = await startGoogleLogin(CONNECT_SERVICE_URL, pair.challenge, GOOGLE_REDIRECT); }
-      catch (error) {
+      try {
+        pair = newGooglePair();
+        url = await startGoogleLogin(CONNECT_SERVICE_URL, pair.challenge, GOOGLE_REDIRECT);
+      } catch (error) {
         if (statusOf(error) === 404) return false;
         throw new Error(failure(error, 'code'));
       }
@@ -720,6 +725,7 @@ export const useConnect = create<ConnectState>((set, get) => {
       return 'done';
     },
     leaveEntered: () => set({ entered: null }),
+    stopWaitingGoogle: () => set({ googleWaiting: false }),
     async syncAccount() {
       await get().load();
       if (!get().account) return;

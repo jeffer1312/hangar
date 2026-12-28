@@ -101,11 +101,11 @@ apps só saem depois dela.
 ### Task 7: Textos, regras e novidade
 
 - [x] **Step 1: `docs/decisoes/plataforma.md` e `docs/USAGE.md`**
-- [ ] **Step 2: política de privacidade (`site/`): login com Google e código por e-mail**
+- [x] **Step 2: política de privacidade (`site/`): login com Google e código por e-mail**
 - [x] **Step 3: novidade e dica do tour**
 
 ### Task 8: Entrar em uso
 
 - [ ] **Step 1: Google: publicar a tela de consentimento e pedir a verificação da marca, depois da política no ar**
 - [ ] **Step 2: serviço em produção, com o "sim" do dono (verificação manual)**
-- [x] **Step 3: entrar com três computadores de verdade e um celular (verificação manual)**
+- [ ] **Step 3: entrar com três computadores de verdade e um celular (verificação manual)**

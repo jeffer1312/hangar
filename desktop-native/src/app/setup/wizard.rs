@@ -2178,9 +2178,9 @@ impl SetupWizard {
     pub(super) fn close_email(&mut self, cx: &mut Context<Self>) { self.link.email_step = None; cx.notify(); }
 
     /// "Fazer depois": o Hangar já funciona em casa, e o Connect fica lembrado em "Tudo pronto" (pendência `connect`).
-    pub(super) fn defer_connect(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn defer_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.link.deferred = true;
-        let _ = self.hangar.update(cx, |hangar, _| hangar.sign_in_leave(super::super::sign_in::LinkPlace::Setup));
+        let _ = self.hangar.update(cx, |hangar, cx| hangar.sign_in_leave(super::super::sign_in::LinkPlace::Setup, window, cx));
         let next = flow::next(flow::screens(self.access), Screen::Outside);
         self.go(next, cx);
     }

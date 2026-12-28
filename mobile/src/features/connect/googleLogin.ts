@@ -1,6 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { secureRandom } from '../../net/secureRandom';
+import { newSecret } from '@hangar/core';
 import { toBase64 } from '../../ui/base64';
 
 export const GOOGLE_REDIRECT = 'hangar://connect-login';
@@ -9,15 +9,9 @@ const KEY = 'cp_connect_google_v1';
 // Depois disso o serviço já esqueceu o pedido.
 const TTL_MS = 10 * 60_000;
 
-function randomHex(): string | null {
-  if (!globalThis.crypto?.getRandomValues) return secureRandom();
-  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** Segredo do pedido e o resumo dele, que é o que o serviço recebe; `null` sem gerador seguro. */
-export function newGooglePair(): { verifier: string; challenge: string } | null {
-  const verifier = randomHex();
-  if (!verifier) return null;
+/** Segredo do pedido e o resumo dele, que é o que o serviço recebe. Falha sem gerador seguro. */
+export function newGooglePair(): { verifier: string; challenge: string } {
+  const verifier = newSecret();
   const challenge = toBase64(sha256(Uint8Array.from(verifier, (char) => char.charCodeAt(0)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return { verifier, challenge };
 }

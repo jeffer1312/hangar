@@ -766,7 +766,8 @@ impl Supervisor {
     }
 
     async fn register(&self, request: &LinkRequest, unreadable: bool) -> Result<Linked, ConnectError> {
-        let linked = state::register(request, || self.stages.at(ConnectStep::Registering)).await?;
+        let previous = state::previous_key(&self.dir, request);
+        let linked = state::register(request, previous.as_deref(), || self.stages.at(ConnectStep::Registering)).await?;
         let (dir, saved) = (self.dir.clone(), linked.clone());
         off_thread(move || {
             // Só depois do registro: senha errada não tira do lugar um arquivo bom que falhou por um instante.

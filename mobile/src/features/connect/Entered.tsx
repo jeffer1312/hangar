@@ -41,7 +41,6 @@ function Entered({ created, onContinue, onPassword }: { created: boolean; onCont
   const error = useConnect((s) => s.machinesError);
   const loading = useConnect((s) => s.loadingMachines);
   useAccountPolling();
-  useEffect(() => { void useConnect.getState().refreshMachines(); }, []);
   const empty = machines?.length === 0;
   return <View style={styles.page}>
     <View style={styles.header}>

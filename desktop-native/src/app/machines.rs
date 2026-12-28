@@ -925,6 +925,11 @@ impl Hangar {
     pub(super) fn forget_entries(&mut self, entry_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let hosts = self.servers.iter().filter(|s| entry_ids.contains(&s.id)).flat_map(super::account_machines::connect_hosts).collect();
         self.keep_out(hosts, window, cx);
+        self.drop_entries(entry_ids, cx);
+    }
+
+    /// Só tira da lista, sem anotar que a pessoa tirou.
+    pub(super) fn drop_entries(&mut self, entry_ids: &[String], cx: &mut Context<Self>) {
         self.servers.retain(|s| !entry_ids.contains(&s.id));
         for id in entry_ids { self.machines.ids.remove(id); self.machines.reasons.remove(id); }
         self.servers_rev += 1;

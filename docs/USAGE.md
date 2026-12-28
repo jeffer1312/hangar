@@ -140,8 +140,8 @@ O app de desktop, aberto num computador sem o Hangar, pergunta por onde começar
    as outras ficam para **Configurações › Contas**. **Fazer depois** pula a etapa.
 4. **Suas pastas**: as pastas de projeto achadas na sua pasta pessoal já vêm marcadas, e **Escolher outra pasta…** abre o
    seletor do computador. A nova conversa abre na primeira marcada.
-5. **Acesso de fora**, quando não é só no Wi-Fi: com o Connect, você cria a conta ou entra numa que já tem (qualquer e-mail
-   serve) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
+5. **Acesso de fora**, quando não é só no Wi-Fi: com o Connect, você entra com o Google, com o código que chega no
+   e-mail ou com a senha (a conta nasce na hora se ainda não existir) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
    uma pendência com o atalho para **Configurações › Máquinas e acesso › Connect**. Com a
    Tailscale, qualquer conta dela serve (Google, Microsoft, GitHub); se o HTTPS do tailnet estiver
    desligado, o link para ligar aparece na tela, com **Abrir o link** e **Já fiz**, e

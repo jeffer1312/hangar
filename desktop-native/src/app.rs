@@ -191,7 +191,7 @@ pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pai
 pub(crate) use connect::{email_banner as connect_email_banner, email_code_step as connect_email_code_step,
     email_form_step as connect_email_form_step, email_section as connect_email_section, email_section_ready as connect_email_section_ready};
 pub(crate) use chrome::labeled_field;
-pub(crate) use sign_in::{account_top as sign_in_account_top, default_picks as sign_in_default_picks, enter_button as sign_in_enter_button,
+pub(crate) use sign_in::{account_top as sign_in_account_top, enter_button as sign_in_enter_button,
     form_field as sign_in_form_field, form_heading as sign_in_form_heading, machine_subtitle as sign_in_machine_subtitle,
     pick_checkbox as sign_in_pick_checkbox, pick_row as sign_in_pick_row, section_heading as sign_in_section_heading, sign_in_card,
     sign_out_button as sign_in_sign_out_button, submit_button as sign_in_submit_button};
@@ -2438,7 +2438,7 @@ impl Hangar {
         if !same_server {
             integration_requests::drop_requests(&mut self.integrations, &servers::norm(&api.identity()), cx);
             // A conta em andamento na página do Connect ligaria o servidor novo.
-            self.sign_in_leave(sign_in::LinkPlace::Page);
+            self.sign_in_leave(sign_in::LinkPlace::Page, window, cx);
         }
         if let Some(connect) = connect { self.connect = connect; }
         self.active_token = token.clone();
