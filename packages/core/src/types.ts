@@ -87,6 +87,8 @@ export interface SessionInfo {
   worktree_gone?: boolean;
   /** Raiz do repositório onde o agente trabalha quando saiu do da pasta de abertura; o git da sessão é lido ali. */
   git_cwd?: string | null;
+  /** Nome do repositório, o mesmo em todas as worktrees dele; ausente fora de um repositório ou em servidor antigo. */
+  repo?: string | null;
   /** Nome sugerido para a sessão de nome genérico; some quando a pessoa renomeia ou diz "agora não". */
   rename_suggestion?: string | null;
   /** A sugestão saiu com pouco contexto: o servidor gera outra na próxima mensagem da pessoa. */

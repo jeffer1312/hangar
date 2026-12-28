@@ -32,6 +32,7 @@ const PIECES: Record<RowPiece, () => string> = {
   machine: m.native_row_layout_item_machine,
   folder: m.native_row_layout_item_folder,
   branch: m.native_row_layout_item_branch,
+  repo: m.native_row_layout_item_repo,
 };
 
 const LOOKS: Record<RowLook, () => string> = {

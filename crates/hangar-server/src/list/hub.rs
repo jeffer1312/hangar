@@ -107,6 +107,9 @@ struct Published {
     /// `{active, finished}` da bancada; só o dono recebe.
     bench: Option<Bytes>,
     bench_seq: u64,
+    /// `MusicState` do que toca nesta máquina; só o dono recebe.
+    music: Option<Bytes>,
+    music_seq: u64,
 }
 
 impl Published {
@@ -120,8 +123,9 @@ impl Published {
 
 /// `clients`: listas do dono (o que o Python conta como app aberto); `guests`, as da 8766 e a
 /// assinatura interna do retorno da filha ligada: mantêm o produtor ligado sem contar como app aberto.
+/// `music`: as do dono que pediram a música (`music=1`), as únicas que ligam o produtor dela.
 #[derive(Default)]
-struct Refs { clients: u32, guests: u32, running: bool }
+struct Refs { clients: u32, guests: u32, music: u32, running: bool }
 
 pub struct ListHub {
     tx: watch::Sender<Arc<Published>>,
@@ -146,6 +150,8 @@ pub struct ListHub {
     pub notice_ignores: crate::notice_ignores::Feed,
     /// Escolha de esconder as filhas: a lista do dono publica o evento `hide_children`.
     pub hide_children: crate::hide_children::Feed,
+    /// Produtor da música; lê só enquanto há lista do dono aberta.
+    music: std::sync::OnceLock<Arc<hangar_music::feed::Feed>>,
 }
 
 impl Default for ListHub {
@@ -163,19 +169,26 @@ impl Default for ListHub {
             tags: Default::default(),
             notice_ignores: Default::default(),
             hide_children: Default::default(),
+            music: std::sync::OnceLock::new(),
         }
     }
 }
 
 /// Uma lista aberta; solta a contagem ao cair.
-struct Subscription { hub: Arc<ListHub>, rx: watch::Receiver<Arc<Published>>, owner: bool }
+struct Subscription { hub: Arc<ListHub>, rx: watch::Receiver<Arc<Published>>, owner: bool, music: bool }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
         let mut r = lock(&self.hub.refs);
         let n = if self.owner { &mut r.clients } else { &mut r.guests };
         *n = n.saturating_sub(1);
+        if self.music { r.music = r.music.saturating_sub(1); }
     }
+}
+
+/// A lista do dono pede a música (`music=1`): só o app desta máquina a mostra.
+fn wants_music(query: Option<&str>) -> bool {
+    crate::auth::query_param(query, "music").as_deref() == Some("1")
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -202,20 +215,31 @@ impl ListHub {
         let _ = self.assistant.set((assistant.clone(), hangar_dir.to_path_buf()));
     }
 
-    fn subscribe(self: &Arc<Self>, list: &Arc<ListBridge>, devices: &Arc<Registry>, diag: &DiagClient, owner: bool) -> Subscription {
+    /// A primeira ligação vale: o produtor da música do servidor é um só.
+    pub fn bind_music(&self, feed: &Arc<hangar_music::feed::Feed>) { let _ = self.music.set(feed.clone()); }
+
+    fn subscribe(self: &Arc<Self>, list: &Arc<ListBridge>, devices: &Arc<Registry>, diag: &DiagClient, owner: bool, music: bool) -> Subscription {
+        let (subscription, start) = self.join(owner, music);
+        if start { tokio::spawn(supervise(self.clone(), list.clone(), devices.clone(), diag.clone())); }
+        subscription
+    }
+
+    /// Conta a lista; `true` quando o produtor precisa nascer. `music` vale só com `owner`: o convidado
+    /// nunca recebe a música.
+    fn join(self: &Arc<Self>, owner: bool, music: bool) -> (Subscription, bool) {
+        let music = owner && music;
         let mut r = lock(&self.refs);
         if owner { r.clients += 1 } else { r.guests += 1 }
-        if !r.running {
-            r.running = true;
-            tokio::spawn(supervise(self.clone(), list.clone(), devices.clone(), diag.clone()));
-        }
-        Subscription { hub: self.clone(), rx: self.tx.subscribe(), owner }
+        if music { r.music += 1 }
+        let start = !r.running;
+        r.running = true;
+        (Subscription { hub: self.clone(), rx: self.tx.subscribe(), owner, music }, start)
     }
 
     /// Para tarefa de dentro do servidor: conta como convidado, fora de `set_owner_clients`, senão o
     /// push do celular acharia o app aberto.
     pub(crate) fn subscribe_internal(self: &Arc<Self>, list: &Arc<ListBridge>, devices: &Arc<Registry>, diag: &DiagClient) -> InternalSubscription {
-        InternalSubscription(self.subscribe(list, devices, diag, false))
+        InternalSubscription(self.subscribe(list, devices, diag, false, false))
     }
 
     /// Observa o que o produtor publica sem mantê-lo acordado: sem cliente nem assinatura ativa,
@@ -279,6 +303,7 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     /// Já saiu um `assistant`; com a última leitura em falha, quando tentar de novo.
     assistant_published: bool, assistant_retry: Option<tokio::time::Instant>,
     bench: Option<Value>,
+    music: Option<Arc<str>>,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, hide_children: Option<Arc<str>>, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
@@ -326,22 +351,27 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let login_reading = Arc::new(AtomicBool::new(false));
     let mut assistant = None;
     let mut bench = hub.bench.get().cloned();
+    let mut music = None;
     loop {
         bind_outbox(&hub, &mut outbox);
         bind_connect(&hub, &mut connect);
         bind_assistant(&hub, &mut assistant);
-        let clients = {
+        bind_music(&hub, &mut music);
+        let (clients, music_lists) = {
             let mut r = lock(&hub.refs);
             if r.clients + r.guests == 0 {
                 r.running = false;
                 list.set_owner_clients(0);
+                if let Some((feed, _)) = &music { feed.set_demand(false); }
                 // Quem abrir depois não recebe primeiro a lista de quando esta fechou.
                 hub.tx.send_replace(Arc::default());
                 return;
             }
-            r.clients
+            (r.clients, r.music)
         };
         list.set_owner_clients(clients);
+        // A música só é lida com lista do dono que a pede: as outras do dono recebem o quadro que houver.
+        if let Some((feed, _)) = &music { feed.set_demand(music_lists > 0); }
         // Armado antes de produzir: escrita depois da leitura dos marcadores acorda a parcial, e a
         // lista publicada nunca é mais velha que o observador.
         files = files.sync(&list, &diag).await;
@@ -396,6 +426,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 publish_assistant(&hub.tx, &mut last, assistant.as_ref(), changed, tokio::time::Instant::now(), &diag).await;
             }
         }
+        // Sem lista do dono o produtor para e esvazia o canal: o quadro guardado sai junto.
+        publish_music(&hub.tx, &mut last, current_music(&mut music));
         let tick = tokio::time::Instant::now() + list.tick();
         // Até o tique, escrita numa pasta de estado reclassifica só a sessão dela.
         loop {
@@ -461,6 +493,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 messages_changed = assistant_changed(&mut assistant), if clients > 0 => {
                     publish_assistant(&hub.tx, &mut last, assistant.as_ref(), messages_changed, tokio::time::Instant::now(), &diag).await;
+                    continue;
+                }
+                () = music_changed(&mut music), if clients > 0 => {
+                    publish_music(&hub.tx, &mut last, current_music(&mut music));
                     continue;
                 }
                 w = files.recv() => w,
@@ -1042,6 +1078,40 @@ async fn connect_changed(connect: &mut Option<ConnectFeed>) {
     std::future::pending::<()>().await;
 }
 
+/// O produtor da música e o canal do estado que ele publica.
+type MusicFeed = (Arc<hangar_music::feed::Feed>, watch::Receiver<Option<Arc<str>>>);
+
+/// Ligado na montagem do roteador; até lá, o produtor o procura a cada volta.
+fn bind_music(hub: &ListHub, music: &mut Option<MusicFeed>) {
+    if music.is_none() { *music = hub.music.get().map(|feed| (feed.clone(), feed.subscribe())); }
+}
+
+fn current_music(music: &mut Option<MusicFeed>) -> Option<Arc<str>> {
+    music.as_mut().and_then(|(_, rx)| rx.borrow_and_update().clone())
+}
+
+/// O produtor publicou outro estado; sem produtor ligado, nunca.
+async fn music_changed(music: &mut Option<MusicFeed>) {
+    if let Some((_, rx)) = music.as_mut() && rx.changed().await.is_ok() { return; }
+    std::future::pending::<()>().await;
+}
+
+/// Fora da rodada, como `devices`: o produtor só troca o `Arc` quando o estado muda. Produtor parado (`None`)
+/// tira o quadro guardado: a lista que abrir depois espera a leitura nova em vez de receber a de antes.
+fn publish_music(tx: &watch::Sender<Arc<Published>>, last: &mut Last, json: Option<Arc<str>>) {
+    match json {
+        Some(json) => publish_snapshot(tx, &mut last.music, json, "music", |p| (&mut p.music, &mut p.music_seq)),
+        None => {
+            last.music = None;
+            if tx.borrow().music.is_some() {
+                let mut next = (**tx.borrow()).clone();
+                next.music = None;
+                tx.send_replace(Arc::new(next));
+            }
+        }
+    }
+}
+
 /// Fora da rodada, como `tags`: sai só quando um aparelho entra (o registro troca o `Arc`).
 fn publish_devices(tx: &watch::Sender<Arc<Published>>, last: &mut Last, json: Arc<str>) {
     publish_snapshot(tx, &mut last.devices, json, "devices", |p| (&mut p.devices, &mut p.devices_seq));
@@ -1064,7 +1134,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, hide_children: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, hide_children: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, music: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -1138,6 +1208,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
         sent.bench = p.bench_seq;
         out.push(b.clone());
     }
+    if let Some(m) = p.music.as_ref().filter(|_| sent.music != p.music_seq) {
+        sent.music = p.music_seq;
+        out.push(m.clone());
+    }
     for (name, ts, frame) in p.nav.iter() {
         if sent.nav.get(name) != Some(ts) {
             sent.nav.insert(name.clone(), *ts);
@@ -1164,6 +1238,8 @@ async fn client_loop(mut sub: Subscription, out: mpsc::Sender<Bytes>) {
     let mut sent = Sent::default();
     loop {
         let p = sub.rx.borrow_and_update().clone();
+        // Quem não pediu a música (celular, outra máquina) não recebe o quadro dela.
+        if !sub.music { sent.music = p.music_seq; }
         for f in frames(&p, &mut sent) {
             if !push(&out, f).await {
                 return;
@@ -1281,7 +1357,7 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     let (tx, rx) = mpsc::channel::<Bytes>(16);
     if let Some(login) = req.extensions().get::<crate::login_guests::gate::Login>() {
-        tokio::spawn(login_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false), st.login_guests.clone(), login.token.clone(), tx));
+        tokio::spawn(login_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false, false), st.login_guests.clone(), login.token.clone(), tx));
     } else { match (grant, st.share.clone()) {
         (None, _) => {
             // Só o dono; pelo Connect, só com credencial de aparelho. Aparelho ilegível é ignorado sem afetar a lista.
@@ -1297,10 +1373,11 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             }
             st.hub.bind_connect(&st.connect_supervisor);
             st.hub.bind_assistant(&st.assistant, &st.hangar_dir);
-            tokio::spawn(client_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, true), tx));
+            let music = wants_music(req.uri().query());
+            tokio::spawn(client_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, true, music), tx));
         }
         (Some(grant), Some(share)) => {
-            tokio::spawn(guest_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false), share, grant.token.clone(), tx));
+            tokio::spawn(guest_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, false, false), share, grant.token.clone(), tx));
         }
         // Convidado sem convites no Rust não existe: o porteiro nem sobe.
         (Some(_), None) => return pass(&st, req, &fwd).await,
@@ -1542,10 +1619,10 @@ mod tests {
             omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
         let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: false }, owner_tx));
         let (guest_tx, guest_rx) = mpsc::channel(16);
         let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false, music: false }, share, "tok".into(), guest_tx));
         (drain(owner_rx).await, drain(guest_rx).await)
     }
 
@@ -1649,6 +1726,83 @@ mod tests {
         let mut sent = Sent::default();
         frames(&p, &mut sent);
         assert!(frames(&p, &mut sent).is_empty(), "uma vez por conexão");
+    }
+
+    const MUSIC_STATE: &str = r#"{"active":"vlc","players":[],"at_ms":1}"#;
+
+    #[test]
+    fn the_music_event_goes_out_only_on_change_and_again_to_a_new_list() {
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let mut last = Last::default();
+        publish_music(&tx, &mut last, None);
+        assert!(tx.borrow().music.is_none(), "antes da primeira leitura nada sai");
+        let state: Arc<str> = Arc::from(MUSIC_STATE);
+        publish_music(&tx, &mut last, Some(state.clone()));
+        let seq = tx.borrow().music_seq;
+        publish_music(&tx, &mut last, Some(state));
+        assert_eq!(tx.borrow().music_seq, seq, "o mesmo estado não republica");
+        let p = tx.borrow().clone();
+        let first = frames(&p, &mut Sent::default());
+        let frame = first.iter().find(|f| f.starts_with(b"event: music\r\n")).expect("quem abre a lista recebe o último");
+        assert!(std::str::from_utf8(frame).unwrap().contains(MUSIC_STATE), "o quadro leva o MusicState");
+        let mut sent = Sent::default();
+        frames(&p, &mut sent);
+        assert!(frames(&p, &mut sent).is_empty(), "uma vez por conexão");
+    }
+
+    #[test]
+    fn the_music_frame_is_dropped_when_the_producer_stops() {
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let mut last = Last::default();
+        let state: Arc<str> = Arc::from(MUSIC_STATE);
+        publish_music(&tx, &mut last, Some(state.clone()));
+        publish_music(&tx, &mut last, None);
+        let p = tx.borrow().clone();
+        assert!(!frames(&p, &mut Sent::default()).iter().any(|f| f.starts_with(b"event: music\r\n")), "lista nova recebeu o quadro velho");
+        publish_music(&tx, &mut last, Some(state));
+        assert!(tx.borrow().music.is_some(), "a leitura nova depois da volta sai");
+    }
+
+    #[test]
+    fn only_an_owner_list_with_music_1_counts_as_music_demand() {
+        assert!(wants_music(Some("device=pwa;a1&music=1")));
+        assert!(!wants_music(None) && !wants_music(Some("device=pwa;a1")) && !wants_music(Some("music=0")));
+        let hub = Arc::new(ListHub::default());
+        let music = |hub: &ListHub| lock(&hub.refs).music;
+        let (plain, start) = hub.join(true, wants_music(Some("device=pwa;a1")));
+        assert!(start, "a primeira lista liga o produtor");
+        assert_eq!(music(&hub), 0, "lista do dono sem music=1 não liga a música");
+        let (guest, _) = hub.join(false, true);
+        assert_eq!(music(&hub), 0, "o convidado nunca liga a música");
+        let (asked, start) = hub.join(true, wants_music(Some("music=1")));
+        assert!(!start, "o produtor já roda");
+        assert_eq!(music(&hub), 1, "a lista do dono com music=1 liga a música");
+        drop((plain, guest));
+        assert_eq!(music(&hub), 1);
+        drop(asked);
+        assert_eq!(music(&hub), 0, "a lista que pediu a música fechou");
+    }
+
+    #[tokio::test]
+    async fn the_music_event_reaches_only_the_owner_list_that_asked_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
+            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
+            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
+        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
+        let hub = Arc::new(ListHub::default());
+        publish_music(&hub.tx, &mut Last::default(), Some(Arc::from(MUSIC_STATE)));
+        let (owner_tx, owner_rx) = mpsc::channel(16);
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: true }, owner_tx));
+        let (phone_tx, phone_rx) = mpsc::channel(16);
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true, music: false }, phone_tx));
+        let (guest_tx, guest_rx) = mpsc::channel(16);
+        let rx = hub.tx.subscribe();
+        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false, music: false }, share, "tok".into(), guest_tx));
+        let is_music = |f: &Bytes| f.starts_with(b"event: music\r\n");
+        assert!(drain(owner_rx).await.iter().any(is_music));
+        assert!(!drain(phone_rx).await.iter().any(is_music), "a lista do dono que não pediu a música");
+        assert!(!drain(guest_rx).await.iter().any(is_music));
     }
 
     async fn drain(mut rx: mpsc::Receiver<Bytes>) -> Vec<Bytes> {

@@ -174,6 +174,7 @@ pub(super) fn has_data(kind: ItemKind, s: &SessionInfo, multi: bool) -> bool {
         ItemKind::Machine => multi,
         ItemKind::Folder => folder_name(s).is_some(),
         ItemKind::Branch => shown_branch(s).is_some(),
+        ItemKind::Repo => s.repo.is_some(),
         ItemKind::Model => s.model.is_some() || crate::status::parse(s.status_line.as_deref(), Some(s)).is_some_and(|f| f.model.is_some()),
         ItemKind::Plan => s.plan_total.is_some_and(|t| t > 0),
         ItemKind::Loop => s.loop_iter.is_some(),
@@ -228,7 +229,7 @@ impl<'a> GroupTrim<'a> {
     /// O nome sem o código do grupo na frente; a dica e a busca seguem com o inteiro.
     pub(super) fn name<'n>(&self, name: &'n str) -> &'n str { theme::trim_group_prefix(name, self.code) }
 
-    /// A branch que só repete o código do grupo sai.
+    /// A branch que só repete o código do grupo sai; quem chama a mantém quando a pessoa pôs a peça ali (`ViewLayout::picked`).
     pub(super) fn keeps_branch(&self, branch: &str) -> bool { !self.code.is_some_and(|code| code.eq_ignore_ascii_case(branch)) }
 
     /// A conta padrão não distingue ninguém dentro do grupo.

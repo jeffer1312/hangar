@@ -13,7 +13,7 @@ export type RowSlot = 'line1' | 'line2' | 'line3' | 'line4' | 'line5' | 'main' |
 export type RowPiece =
   | 'name' | 'no_terminal' | 'badges' | 'group' | 'review' | 'questions' | 'orphan' | 'engine' | 'sync' | 'diff' | 'context' | 'spacer'
   | 'model' | 'plan' | 'loop' | 'limit' | 'dirty' | 'working_time' | 'children' | 'ports' | 'cost' | 'waiting' | 'queue'
-  | 'account' | 'time' | 'summary' | 'machine' | 'folder' | 'branch';
+  | 'account' | 'time' | 'summary' | 'machine' | 'folder' | 'branch' | 'repo';
 /** O jeito da peça; o nome é o da chave `native_row_layout_look_<jeito>`. */
 /** `auto` (só da branch): ícone de ramo só na branch da worktree, como a lista do celular sempre desenhou. */
 export type RowLook = 'auto' | 'icon_and_name' | 'name_only' | 'icon_only' | 'dot_and_name' | 'dot_only' | 'short' | 'clock' | 'one_line' | 'two_lines';
@@ -60,7 +60,7 @@ export type RowEdit = { ok: true; view: RowViewLayout; piece: RowPiece } | { ok:
 export const ROW_PIECES: readonly RowPiece[] = [
   'name', 'no_terminal', 'badges', 'group', 'review', 'questions', 'orphan', 'engine', 'sync', 'diff', 'context', 'spacer',
   'model', 'plan', 'loop', 'limit', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue',
-  'account', 'time', 'summary', 'machine', 'folder', 'branch',
+  'account', 'time', 'summary', 'machine', 'folder', 'branch', 'repo',
 ];
 
 const LABEL_LOOKS: readonly RowLook[] = ['icon_and_name', 'name_only', 'icon_only'];
@@ -71,6 +71,7 @@ const LOOKS: Partial<Record<RowPiece, readonly RowLook[]>> = {
   machine: LABEL_LOOKS,
   folder: LABEL_LOOKS,
   branch: ['auto', ...LABEL_LOOKS],
+  repo: LABEL_LOOKS,
 };
 
 /** Os jeitos da peça, na ordem do menu; peça de um jeito só devolve lista vazia. */
@@ -125,8 +126,17 @@ export function pieceShown(view: RowViewLayout, piece: RowPiece): boolean {
 const cloneSlots = (slots: RowSlots): RowSlots => slots.map(([s, items]) => [s, items.map((i) => ({ ...i }))]);
 const cloneView = (view: RowViewLayout): RowViewLayout => ({ ...view, slots: cloneSlots(view.slots) });
 
+/** A pessoa tirou a peça do lugar ou do jeito de fábrica da lista: o que enxuga a linha não a esconde. */
+export function pickedInList(view: RowViewLayout, piece: RowPiece): boolean {
+  const place = (v: RowViewLayout) => {
+    const at = findPiece(v, piece);
+    return at ? `${at[0]}:${slotItems(v, at[0])[at[1]].look ?? ''}` : '';
+  };
+  return place(view) !== place(listDefault());
+}
+
 /** As peças que entraram depois do desenho de antes: começam ocultas. */
-const NEWER: readonly RowPiece[] = ['model', 'plan', 'loop', 'limit', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue'];
+const NEWER: readonly RowItem[] = [...(['model', 'plan', 'loop', 'limit', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue'] as const).map((p) => item(p)), item('repo', 'icon_and_name')];
 
 function listDefault(): RowViewLayout {
   return {
@@ -138,7 +148,7 @@ function listDefault(): RowViewLayout {
         item('machine', 'icon_and_name'), item('account', 'dot_and_name')]],
       // A linha das marcas de sem pai, limite e continuar sozinho já existia no celular: entra como a 4ª.
       ['line4', [item('orphan'), item('limit'), item('loop')]],
-      ['hidden', [item('context'), ...NEWER.filter((p) => p !== 'loop' && p !== 'limit').map((p) => item(p))]],
+      ['hidden', [item('context'), ...NEWER.filter((i) => i.piece !== 'loop' && i.piece !== 'limit')]],
     ],
     mark: 'large', state: 'auto', ring: true, height: 'fit', groupLines: 'tree',
   };
@@ -149,7 +159,7 @@ const belowFull = (): RowItem[] => [item('folder', 'icon_and_name'), item('branc
 function tabsDefault(full: boolean): RowViewLayout {
   const main = [item('name'), ...(full ? [item('no_terminal')] : []), item('spacer'), item('review'), item('questions')];
   const hidden = [item('badges'), item('group'), item('time', 'short'), item('summary', 'one_line'), item('orphan'), item('engine'), item('diff'),
-    item('context'), item('account', 'dot_and_name'), ...NEWER.map((p) => item(p))];
+    item('context'), item('account', 'dot_and_name'), ...NEWER];
   return {
     slots: [
       ['main', main],
@@ -427,7 +437,7 @@ const PRESET_LINES: Record<RowPreset, readonly (readonly RowPiece[])[]> = {
   full: [
     ['name', 'no_terminal', 'badges', 'review', 'questions', 'spacer', 'account', 'time'],
     ['summary'],
-    ['machine', 'folder', 'branch', 'sync', 'diff', 'dirty'],
+    ['machine', 'repo', 'folder', 'branch', 'sync', 'diff', 'dirty'],
     ['model', 'context', 'cost', 'plan', 'working_time', 'waiting', 'queue'],
     ['group', 'engine', 'orphan', 'children', 'loop', 'ports', 'limit'],
   ],
@@ -548,6 +558,7 @@ export function pieceHasData(piece: RowPiece, s: SessionInfo & { outside?: unkno
       return !!s.cwd && base !== s.name && base !== worktreeName(s);
     }
     case 'branch': return !!(wt || s.branch);
+    case 'repo': return !!s.repo;
     case 'model': return !!s.model || !!parseStatusLine(s.status_line, s)?.model;
     case 'plan': return (s.plan_total ?? 0) > 0;
     case 'loop': return loopBadge(s.loop_status, s.loop_iter, s.loop_max) !== null;

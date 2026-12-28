@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook), MusicWalk(super::music::Walk) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -302,6 +302,11 @@ impl Hangar {
         div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::Mark(color))).into_any_element()
     }
 
+    /// Uma parte da posição do player da barra lateral, do tamanho do lugar.
+    pub(super) fn music_walk_slot(&self, key: impl Into<SharedString>, walk: super::music::Walk) -> AnyElement {
+        self.place(Area::Nav, key, Floating::MusicWalk(walk))
+    }
+
     /// O anel que gira no passo de agora do Computer Use, pintado fora da view guardada como a marca.
     pub(super) fn spin_ring_slot(&self, area: Area, key: impl Into<SharedString>, size: f32, color: Hsla) -> AnyElement {
         div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::SpinRing(color))).into_any_element()
@@ -501,6 +506,7 @@ impl Element for FloatingMark {
                 Floating::Tunnel(look) => TunnelLogo::new(place.key.clone(), width, height, look).into_any_element(),
                 Floating::Glow(look) => ComposerGlow::new(place.key.clone(), look).into_any_element(),
                 Floating::MemoryMap(look) => MapPreview::new(place.key.clone(), look).into_any_element(),
+                Floating::MusicWalk(walk) => super::music::Walking::new(place.key.clone(), walk).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {

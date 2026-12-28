@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ROW_PIECES, ROW_PRESETS, activeRowPreset, addLine, addSpacer, alignTabs, applyRowPreset, belowVisible, defaultRowLayout, findPiece, moveItem, parseRowLayout, pieceHasData,
+  ROW_PIECES, ROW_PRESETS, activeRowPreset, addLine, addSpacer, alignTabs, applyRowPreset, belowVisible, defaultRowLayout, findPiece, moveItem, parseRowLayout, pickedInList, pieceHasData,
   removeLine, removeSpacer, resetRowView, rowLayoutLooksLike, rowLayoutTelemetry, setItemLook, slotItems, tabsCompact, tabsFull,
   visibleLines, type RowItem, type RowViewLayout,
 } from './rowLayout';
@@ -18,7 +18,7 @@ describe('padrão igual ao desenho de hoje', () => {
     expect(slotItems(l, 'line3')[1]).toEqual({ piece: 'folder', look: 'name_only' });
     expect(slotItems(l, 'line3')[2]).toEqual({ piece: 'branch', look: 'auto' });
     expect(pieces(slotItems(l, 'line4'))).toEqual(['orphan', 'limit', 'loop']);
-    expect(pieces(slotItems(l, 'hidden'))).toEqual(['context', 'model', 'plan', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue']);
+    expect(pieces(slotItems(l, 'hidden'))).toEqual(['context', 'model', 'plan', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue', 'repo']);
     expect([l.mark, l.state, l.ring, l.height, l.groupLines]).toEqual(['large', 'auto', true, 'fit', 'tree']);
   });
 
@@ -111,6 +111,15 @@ describe('mover', () => {
     expect(pieces(slotItems(l, 'line2'))).toEqual(['summary', 'spacer']);
     expect(pieces(slotItems(removeSpacer(l, ['line2', 1]), 'line2'))).toEqual(['summary']);
     expect(addSpacer(l, 'hidden')).toBe(l);
+  });
+});
+
+describe('peça escolhida pela pessoa', () => {
+  it('só fora do lugar ou do jeito de fábrica', () => {
+    const l = defaultRowLayout(true).list;
+    expect(pickedInList(l, 'branch')).toBe(false);
+    const from = findPiece(l, 'branch')!;
+    expect(pickedInList(edited(moveItem(l, from, ['line1', 1])), 'branch')).toBe(true);
   });
 });
 
@@ -327,7 +336,7 @@ describe('modelos da lista', () => {
     expect(lines('lean')).toEqual([['line1', 'name badges spacer time'], ['line2', 'summary'], ['line3', '']]);
     expect(lines('balanced')).toEqual([['line1', 'name badges review questions spacer time'], ['line2', 'summary'], ['line3', 'machine branch sync diff']]);
     expect(lines('full')).toEqual([['line1', 'name no_terminal badges review questions spacer account time'], ['line2', 'summary'],
-      ['line3', 'machine folder branch sync diff dirty'], ['line4', 'model context cost plan working_time waiting queue'],
+      ['line3', 'machine repo folder branch sync diff dirty'], ['line4', 'model context cost plan working_time waiting queue'],
       ['line5', 'group engine orphan children loop ports limit']]);
     expect(slotItems(applyRowPreset(custom(), 'full'), 'hidden')).toEqual([]);
   });

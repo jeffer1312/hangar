@@ -198,6 +198,8 @@ pub struct SessionInfo {
     pub worktree_gone: bool,
     /// Raiz do repositório onde o agente trabalha quando saiu do da pasta de abertura; `None` = o cwd.
     pub git_cwd: Option<String>,
+    /// Nome do repositório, o mesmo em todas as worktrees dele; ausente fora de um repositório ou em servidor antigo.
+    #[serde(default)] pub repo: Option<String>,
     /// Servidores MCP criados por plugin (`$.tool.register`); a pele Terminal deixa as chamadas deles fora da dobra.
     #[serde(default)]
     pub plugin_tool_servers: Vec<String>,

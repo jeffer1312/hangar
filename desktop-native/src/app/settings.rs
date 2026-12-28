@@ -152,7 +152,7 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 46] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 47] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
     ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
@@ -172,6 +172,7 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 46] = [
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
     ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),
     ("settings_session_order", Some("settings_session_order_hint")), ("settings_tab_width", Some("settings_tab_width_hint")),
+    ("settings_music_player", Some("settings_music_player_hint")),
 ];
 
 #[cfg(not(target_os = "macos"))]
@@ -791,7 +792,7 @@ impl Hangar {
     }
 
     /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=settings:<chave da página>` abre a página quando o servidor
-    /// conecta; `row-editor:<seção>` (ou `:arrange`) abre o editor das linhas nela, e `list-search`, o filtro da lupa.
+    /// conecta, rolada até a linha de `settings:<página>#<linha>`; `row-editor:<seção>` (ou `:arrange`) abre o editor das linhas nela, e `list-search`, o filtro da lupa.
     #[cfg(debug_assertions)]
     pub(super) fn open_settings_from_env(&mut self, cx: &mut Context<Self>) {
         let Ok(open) = std::env::var("HANGAR_NATIVE_OPEN") else { return };
@@ -805,12 +806,19 @@ impl Hangar {
             cx.notify();
             return;
         }
-        let Some(page) = open.strip_prefix("settings:").and_then(|key| Page::sections().find(|p| p.key() == key)) else { return };
+        let Some(target) = open.strip_prefix("settings:") else { return };
+        let (key, row) = target.split_once('#').unwrap_or((target, ""));
+        let Some(page) = Page::sections().find(|p| p.key() == key) else { return };
         // Só na primeira conexão: fechada a página, a reconexão não a reabre. As leituras dela vêm do fluxo da reconexão.
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if self.settings.is_some() || OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
         self.settings_ui.navigation.select(page);
         self.settings = Some(page);
+        let rows = PAGE_ROWS.iter().find(|(p, _)| *p == page).map_or(&[][..], |(_, rows)| rows);
+        if let Some((row, _)) = rows.iter().find(|(name, _)| *name == row) {
+            self.settings_ui.hit = Some(row);
+            self.settings_ui.reveal.set(true);
+        }
         cx.notify();
     }
 
@@ -986,6 +994,7 @@ impl Hangar {
         }
         if (!next.tab_preview || !next.navigation.tabs()) && !self.subagent_beside() { self.close_tab_preview(cx); }
         if before.keep_in_tray != next.keep_in_tray { self.sync_tray(cx); }
+        if before.music_player != next.music_player { self.music_changed(cx); }
         // O editor das linhas acompanha a navegação: mexer na vista que não está na tela não mostra nada.
         if before.navigation != next.navigation && self.settings_ui.row_editor.is_some() {
             self.settings_ui.row_editor = Some(next.navigation.row_view());

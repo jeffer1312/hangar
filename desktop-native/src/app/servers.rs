@@ -315,6 +315,8 @@ impl Hangar {
         // Máquina nova ou reconectada já conta como "No PC" sem esperar o próximo sinal.
         self.presence_beat();
         self.main_machine_list_changed(cx);
+        // A lista desta máquina que saiu aqui não passa pelo `Offline`, que é quem tira o cartão do player.
+        self.music_source_check(cx);
     }
 
     /// Lista boa da máquina `key`; devolve o mesmo que `receive_remote`.
@@ -375,6 +377,7 @@ impl Hangar {
                 } else { Self::failure(&error) });
                 // Máquina fora é tentada sem parar: a mesma queda de antes não redesenha.
                 changed = before.0 || before.1 != list.sessions.len() || before.2 != list.error;
+                if self.clear_music(&key, cx) { changed = true; }
             }
             RemoteUpdate::Stream(Update::Frame(frame)) => {
                 let applied = match frame.event.as_str() {
@@ -388,6 +391,13 @@ impl Hangar {
                     }
                     // Quem o mostra (chip, blocos, painel) é acertado por `live_changed`, na volta desta função.
                     "shortcut_terminals" => { list.live_terms = super::terminal::parse_live_terms(&frame.data); changed = false; true }
+                    // O player desta máquina, com outra ativa: só a lista de loopback o traz.
+                    "music" => {
+                        let here = Self::is_this_machine(list.api.as_ref());
+                        changed = false;
+                        if self.receive_music(&key, here, &frame.data, cx) { self.redraw_music(cx); }
+                        true
+                    }
                     "tags" => {
                         let stored = super::tags::store(&mut self.tags, &key, &frame.data);
                         changed = stored == Some(true);
@@ -561,6 +571,9 @@ impl Hangar {
         self.start_remote_lists(cx);
         self.sync_updater(cx);
     }
+
+    /// A conexão aponta para o servidor desta máquina (loopback).
+    pub(super) fn is_this_machine(api: Option<&Api>) -> bool { api.is_some_and(Api::is_loopback) }
 
     /// O servidor desta máquina (loopback), ativo ou não.
     pub(super) fn this_machine_api(&self) -> Option<Api> {

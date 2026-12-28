@@ -250,6 +250,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `navigation` | `tabs`, `bottom_tabs`, `conversations`, `sidebar` | PC |
 | `sidebar_compact`, `tabs_full` | `on`, `off` | PC |
 | `tab_width` | `classic`, `auto`, `custom` (a largura digitada não sai) | PC |
+| `music_player` | `card`, `strip`, `hidden`: o player do PC em cartão, numa faixa ou escondido | PC |
 | `sidebar_height` | `full`, `content` | PC |
 | `sidebar_group` | `none`, `project`, `machine` | PC |
 | `session_order` | `auto`, `manual`: a ordem das sessões automática ou escolhida à mão | PC, celular |
@@ -286,7 +287,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 
 `<opção>` é uma destas, todas desligadas de fábrica: `group_colors` (cor por grupo), `machine_remote_only` (máquina só quando é de fora), `group_rows_trim` (enxugar linhas do grupo), `row_ask_fill` (destacar quem aguarda resposta), `collapsed_summary` (resumo no grupo recolhido), `filter_chips` (chips de filtro), `row_compact` (lista compacta), `collapse_all` (botão recolher todos), `current_tool` (o que está fazendo agora), `hide_child_tags` (esconder as filhas na borda da aba, só nas abas do PC), `hide_child_count` (esconder o contador de filhas, só nas abas do PC).
 
-`<peça>` é uma destas (o celular não tem `number`): `number`, `no_terminal`, `badges`, `group`, `review`, `questions`, `orphan`, `engine`, `sync`, `diff`, `context`, `model`, `plan`, `loop`, `limit`, `dirty`, `working_time`, `children`, `ports`, `cost`, `waiting`, `queue`, `account`, `time`, `summary`, `machine`, `folder`, `branch`. O nome sempre aparece e não vai.
+`<peça>` é uma destas (o celular não tem `number`): `number`, `no_terminal`, `badges`, `group`, `review`, `questions`, `orphan`, `engine`, `sync`, `diff`, `context`, `model`, `plan`, `loop`, `limit`, `dirty`, `working_time`, `children`, `ports`, `cost`, `waiting`, `queue`, `account`, `time`, `summary`, `machine`, `folder`, `branch`, `repo`. O nome sempre aparece e não vai.
 
 O canal de atualização não entra aqui: ele já vai em `env` em todo pacote.
 

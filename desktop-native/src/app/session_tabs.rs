@@ -755,8 +755,11 @@ impl Hangar {
                     .map(|m| row_pieces::label(SharedString::from(format!("tab-machine-{id}")), m.icon, m.name, look, 10., m.color.unwrap_or_else(theme::faint)))),
                 RowItem::Folder(look) => parts.put(ItemKind::Folder, folder_name(session).filter(|f| *f != session.name)
                     .map(|f| row_pieces::label(SharedString::from(format!("tab-folder-{id}")), IconName::Folder, f, look, 10., theme::faint()))),
-                RowItem::Branch(look) => parts.put(ItemKind::Branch, shown_branch(session).filter(|b| trim.is_none_or(|t| t.keeps_branch(b)))
+                RowItem::Branch(look) => parts.put(ItemKind::Branch, shown_branch(session)
+                    .filter(|b| trim.is_none_or(|t| t.keeps_branch(b)) || layout.picked(crate::row_layout::View::Tabs, ItemKind::Branch))
                     .map(|b| row_pieces::label(SharedString::from(format!("tab-branch-{id}")), IconName::GitBranch, b, look, 10., theme::faint()))),
+                RowItem::Repo(look) => parts.put(ItemKind::Repo, session.repo.clone()
+                    .map(|r| row_pieces::label(SharedString::from(format!("tab-repo-{id}")), IconName::BookMarked, r, look, 10., theme::faint()))),
                 _ => {}
             }
         }

@@ -24,6 +24,7 @@ Telas disponíveis:
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
   main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, ao vivo, a página com o que falta decidir e com a última mudança, e a tela de decidir em cada passo (sidebar_fixture.py)
+  music-player     Player do PC: cartão, faixa, escondido, o ajuste na Aparência e a novidade (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer, parada no limite e áudio guardado (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
 
@@ -663,6 +664,15 @@ run_sidebar() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
+run_music_player() {
+    local fixture_args=() specs=() st
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    for st in card strip hidden; do specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-musica-$st'|3500"); done
+    specs+=("ajuste|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-musica-strip' HANGAR_NATIVE_OPEN=settings:appearance#settings_music_player|3500")
+    specs+=("novidade|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-musica-card' HANGAR_NATIVE_PREVIEW=player-do-pc|3500")
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 run_main_machine() {
     local PREVIEW_WAIT=2.5
     # O mock é a janela de 1280 × 960: na padrão, o palco do diálogo encolhe.
@@ -824,9 +834,10 @@ case "$SCREEN" in
     new-chat) run_new_chat ;;
     sidebar) run_sidebar ;;
     main-machine) run_main_machine ;;
+    music-player) run_music_player ;;
     dictation) run_dictation ;;
     transcription-models) run_transcription_models ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, main-machine, dictation, transcription-models)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, main-machine, music-player, dictation, transcription-models)" >&2
         exit 2 ;;
 esac

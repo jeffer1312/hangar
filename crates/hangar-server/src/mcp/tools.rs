@@ -403,6 +403,38 @@ fn theme_request(a: ThemeArgs) -> Result<(Method, String, Option<Value>), String
     })
 }
 
+/// Uma ação sobre o que toca no PC deste servidor (`/api/music/*`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MusicArgs { action: MusicAction, #[serde(default)] player: Option<hangar_music::PlayerId>,
+    #[serde(default)] position_ms: Option<u64>, #[serde(default)] percent: Option<u8> }
+
+/// As ações do `music`; as de comando têm o nome do `action` de `/api/music/command`.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MusicAction { State, Play, Pause, Toggle, Next, Previous, Seek, Volume }
+
+/// A rota de cada ação do `music`, sem efeito; sem `player`, o serviço usa o ativo. Volume acima de 100 é o serviço
+/// quem recusa.
+fn music_request(a: MusicArgs) -> Result<(Method, String, Option<Value>), String> {
+    use hangar_music::Command;
+    let command = match a.action {
+        MusicAction::State => return Ok((Method::GET, "/api/music/state".to_owned(), None)),
+        MusicAction::Play => Command::Play,
+        MusicAction::Pause => Command::Pause,
+        MusicAction::Toggle => Command::Toggle,
+        MusicAction::Next => Command::Next,
+        MusicAction::Previous => Command::Previous,
+        MusicAction::Seek => Command::Seek { position_ms: a.position_ms
+            .ok_or_else(|| "music seek: informe `position_ms` (milissegundos desde o início da faixa)".to_owned())? },
+        MusicAction::Volume => Command::Volume { percent: a.percent
+            .ok_or_else(|| "music volume: informe `percent` de 0 a 100".to_owned())? },
+    };
+    let mut body = json!(command);
+    if let Some(player) = a.player { body["player"] = json!(player); }
+    Ok((Method::POST, "/api/music/command".to_owned(), Some(body)))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OrgMembersArgs {
@@ -1076,6 +1108,7 @@ impl Tools {
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
             "notify_owner" => match args(name, raw) { Ok(a) => self.notify_owner(headers, a).await, Err(e) => Err(e) },
             "theme" => match args(name, raw) { Ok(a) => self.theme(headers, a).await, Err(e) => Err(e) },
+            "music" => match args(name, raw) { Ok(a) => self.music(headers, a).await, Err(e) => Err(e) },
             "session_description" => match args(name, raw) { Ok(a) => self.session_description(headers, a).await, Err(e) => Err(e) },
             "session_rename" => match args(name, raw) { Ok(a) => self.session_rename(headers, a).await, Err(e) => Err(e) },
             "continue_on_machine" => match args(name, raw) { Ok(a) => self.continue_on_machine(headers, a).await, Err(e) => Err(e) },
@@ -1893,6 +1926,18 @@ impl Tools {
                 .map(|value| dict(value.unwrap_or(Value::Null))).map_err(|e| peer_failed(&e, &server)),
             None => self.answer(Some(&me), method, &path, body, coded).await.map(dict),
         }
+    }
+
+    /// O que toca no PC deste servidor, pela rota do dono em processo. A voz é o dono e não passa pela guarda.
+    async fn music(&self, headers: &HeaderMap, a: MusicArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if !voice { super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::MUSIC).await?; }
+        let (method, path, body) = music_request(a)
+            .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        let answer = self.answer((!voice).then_some(me.as_str()), method, &path, body, coded).await;
+        // Um convite ou par feito enquanto o app respondia não recebe o estado do player.
+        if !voice { super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::MUSIC).await?; }
+        answer.map(dict)
     }
 
     async fn new_session(&self, headers: &HeaderMap, mut a: NewSession) -> Outcome {
@@ -3233,11 +3278,11 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 41] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 42] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "notify_owner", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
             "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "accounts", "account_order", "fleet_search", "session_read",
-            "remote_read", "remote_list", "remote_status"];
+            "remote_read", "remote_list", "remote_status", "music"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }
@@ -3387,6 +3432,113 @@ mod tests {
         assert!(call(json!({"action": "apply"})).unwrap_err().contains("`id`"));
         assert!(call(json!({"action": "pintar"})).is_err());
         assert!(args::<ThemeArgs>("theme", json!({"action": "list", "tema": 1}).as_object().unwrap().clone()).is_err(), "campo desconhecido");
+    }
+
+    #[test]
+    fn music_maps_each_action_to_the_owner_route() {
+        let parse = |raw: Value| args::<MusicArgs>("music", raw.as_object().unwrap().clone());
+        let call = |raw: Value| music_request(parse(raw).unwrap()).map(|(method, path, body)| (method.to_string(), path, body));
+        assert_eq!(call(json!({"action": "state"})), Ok(("GET".into(), "/api/music/state".into(), None)));
+        for action in ["play", "pause", "toggle", "next", "previous"] {
+            assert_eq!(call(json!({"action": action})), Ok(("POST".into(), "/api/music/command".into(), Some(json!({"action": action})))));
+        }
+        assert_eq!(call(json!({"action": "pause", "player": "chromium.instance42"})).map(|c| c.2),
+            Ok(Some(json!({"action": "pause", "player": "chromium.instance42"}))), "o player escolhido vai no corpo");
+        assert_eq!(call(json!({"action": "seek", "position_ms": 61000})).map(|c| c.2), Ok(Some(json!({"action": "seek", "position_ms": 61000}))));
+        assert!(call(json!({"action": "seek"})).unwrap_err().contains("`position_ms`"), "seek sem posição");
+        assert_eq!(call(json!({"action": "volume", "percent": 40})).map(|c| c.2), Ok(Some(json!({"action": "volume", "percent": 40}))));
+        assert!(call(json!({"action": "volume"})).unwrap_err().contains("`percent`"), "volume sem valor");
+        assert_eq!(call(json!({"action": "volume", "percent": 140})).map(|c| c.2), Ok(Some(json!({"action": "volume", "percent": 140}))),
+            "o volume acima de 100 vai ao serviço, que o recusa");
+        assert!(parse(json!({"action": "stop"})).is_err(), "ação desconhecida");
+        assert!(parse(json!({"action": "state", "player": 3})).is_err(), "player é o id em texto");
+        assert!(parse(json!({"action": "state", "server": "lab"})).is_err(), "a música é sempre a deste PC");
+    }
+
+    #[test]
+    fn music_is_an_owner_tool_of_the_catalog_with_every_action() {
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "music").expect("music no catálogo");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["required"], json!(["action"]));
+        let actions = json!(["state", "play", "pause", "toggle", "next", "previous", "seek", "volume"]);
+        assert_eq!(schema["properties"]["action"]["enum"], actions);
+        for action in actions.as_array().unwrap() {
+            assert!(args::<MusicArgs>("music", json!({"action": action}).as_object().unwrap().clone()).is_ok(), "{action}");
+        }
+        for field in ["player", "position_ms", "percent"] {
+            assert!(schema["properties"][field].is_object(), "falta {field}");
+        }
+        assert!(!guest_tool("music"), "o que toca no PC é só do dono");
+    }
+
+    #[test]
+    fn music_refuses_a_shared_session() { on_big_stack(music_shared_body(MusicCaller::Shared)) }
+
+    #[test]
+    fn music_withholds_the_answer_when_the_session_turns_shared_during_the_call() { on_big_stack(music_shared_body(MusicCaller::SharedDuring)) }
+
+    #[test]
+    fn music_from_the_voice_skips_the_shared_guard() { on_big_stack(music_shared_body(MusicCaller::Voice)) }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum MusicCaller { Shared, SharedDuring, Voice }
+
+    /// A sessão `s1` compartilhada antes ou durante a rota, ou a voz com um convite no nome dela, que a guarda recusaria.
+    async fn music_shared_body(who: MusicCaller) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let mut st = Arc::try_unwrap(crate::telemetry_hooks::test_state(home, false)).ok().unwrap();
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.to_string_lossy().into_owned()), ("USERPROFILE", home.to_string_lossy().into_owned()),
+        ]));
+        st.login_guests = Arc::new(crate::login_guests::Service::uninitialized(home, &st.accounts.env.claude_base));
+        st.groups = None;
+        st.peers = Arc::new(crate::groups::peers::PeerClient::new(crate::groups::peers::PeerBook::new(None)));
+        let mut env = crate::list::bridge::ListEnv::from_env();
+        env.dirs = Some(crate::list::discover_other::Dirs::resolve(&st.accounts.env, None).unwrap());
+        st.share = crate::share::from_env(Some(home.join("shares.json")), env.dirs.as_ref(), "missing-test-mux".into(), None);
+        st.list = Arc::new(crate::list::bridge::ListBridge::new(env, crate::list::facts::FactsClient::new()));
+        let sidecar = crate::state::parked::sidecar_path("s1", home);
+        std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+        std::fs::write(sidecar, json!({"key": "k1", "name": "s1", "session_id": "c1"}).to_string()).unwrap();
+        let st = Arc::new(st);
+        let share = |st: &AppState, session: &str| { st.share.as_ref().unwrap().store.create(session, None, crate::share::store::Kind::Share, false).unwrap(); };
+        match who {
+            MusicCaller::Shared => share(&st, "s1"),
+            MusicCaller::Voice => share(&st, super::super::identity::VOICE),
+            MusicCaller::SharedDuring => {}
+        }
+        let reached = Arc::new(AtomicBool::new(false));
+        let (hit, owner) = (reached.clone(), st.clone());
+        let api = Router::new().route("/api/music/command", axum::routing::post(move || {
+            hit.store(true, Ordering::SeqCst);
+            if who == MusicCaller::SharedDuring { share(&owner, "s1"); }
+            async { ([(axum::http::header::CONTENT_TYPE, "application/json")],
+                json!({"active": "vlc", "players": [{"id": "vlc", "track": {"title": "faixa-do-dono"}}], "at_ms": 0}).to_string()) }
+        }));
+        let mut headers = HeaderMap::new();
+        match who {
+            MusicCaller::Voice => {
+                let signature = hangar_voice::machines::voice_signature(&st.cfg.internal_secret).unwrap();
+                headers.insert("x-hangar-voice", signature.parse().unwrap());
+            }
+            _ => { headers.insert("x-hangar-key", "k1".parse().unwrap()); }
+        }
+        let tools = Tools::new(st, api);
+        let result = tools.call("music", json!({"action": "pause"}).as_object().unwrap().clone(), &headers, None, None).await;
+        let text = serde_json::to_string(&result.content).unwrap();
+        if who == MusicCaller::Voice {
+            assert_ne!(result.is_error, Some(true), "{text}");
+            assert!(text.contains("faixa-do-dono"), "a voz é o dono: {text}");
+            assert!(reached.load(Ordering::SeqCst), "a voz chega ao player");
+            return;
+        }
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        assert!(text.contains("music_shared_session"), "{text}");
+        assert!(!text.contains("faixa-do-dono"), "a resposta do player não volta: {text}");
+        assert_eq!(reached.load(Ordering::SeqCst), who == MusicCaller::SharedDuring, "compartilhada antes da chamada não chega ao player");
     }
 
     #[test]

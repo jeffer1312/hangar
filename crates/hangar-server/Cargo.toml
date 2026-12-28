@@ -79,6 +79,8 @@ hangar-cliproxy-setup.workspace = true
 hangar-whatsapp.workspace = true
 hangar-zap.workspace = true
 hangar-agy-mic.workspace = true
+# Player do que toca no PC (`music.rs`, `/api/music/*`).
+hangar-music.workspace = true
 hangar-projects.workspace = true
 hangar-auth = { path = "../hangar-auth" }
 hangar-browser-host = { path = "../hangar-browser-host" }

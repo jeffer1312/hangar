@@ -83,6 +83,11 @@ pub enum SidebarHeight { Full, Content }
 #[serde(rename_all = "snake_case")]
 pub enum TabWidth { Auto, Custom, #[serde(other)] Classic }
 
+/// O player do PC no rodapé da barra lateral: o cartão, uma faixa só, ou nada (nem o botão do trilho e das abas).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicPlayer { Strip, Hidden, #[serde(other)] Card }
+
 /// Limites da largura digitada: abaixo o nome some, acima uma aba toma a faixa.
 /// Abaixo disso o ícone, o contador das filhas e o estado, que não encolhem, passam por cima da aba vizinha.
 const TAB_WIDTH_MIN: u16 = 140;
@@ -353,6 +358,7 @@ pub struct Appearance {
     pub tabs_recent_first: bool,
     /// Ordem das sessões escolhida à mão (Alt+↑/↓), a mesma na barra lateral e nas abas, no lugar da automática.
     pub manual_order: bool,
+    pub music_player: MusicPlayer,
     /// Caixa do "Ver ao vivo": distância da borda direita e da de baixo da janela, em px lógicos.
     pub live_corner: [f32; 2],
     /// Larguras arrastadas do painel lateral (abas comuns e Navegador; `None` no Navegador segue a fração da janela) e
@@ -441,7 +447,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
     font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
-    navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
+    navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, music_player: MusicPlayer::Card, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
@@ -1027,6 +1033,16 @@ mod tests {
         assert_eq!(loaded, adjusted);
         assert_ne!(loaded, loaded.compact_style());
         assert_eq!(loaded.compact_style(), compact);
+    }
+
+    #[test]
+    fn the_music_player_choice_is_saved_and_starts_as_the_card() {
+        assert_eq!(Appearance::default().music_player, MusicPlayer::Card);
+        for (wire, look) in [("card", MusicPlayer::Card), ("strip", MusicPlayer::Strip), ("hidden", MusicPlayer::Hidden)] {
+            let loaded: Appearance = serde_json::from_value(serde_json::json!({"music_player": wire})).unwrap();
+            assert_eq!(loaded.music_player, look);
+            assert_eq!(serde_json::to_value(loaded).unwrap()["music_player"], wire);
+        }
     }
 
     #[test]

@@ -52,6 +52,7 @@ pub mod mermaid;
 use hangar_memory_service::memory;
 mod memory_host;
 pub mod mods;
+mod music;
 pub mod ext_channel;
 pub mod ext_floats;
 pub mod orgs;

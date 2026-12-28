@@ -62,6 +62,7 @@ mod private_memory;
 mod model_handoff;
 mod model_mention;
 mod my_messages;
+mod music_player;
 mod claude_providers;
 mod new_chat_mode;
 mod new_conversation;
@@ -295,6 +296,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "modelo-com-arroba" => Some(model_mention::render),
         "modelos-transcricao" => Some(transcription_models::render),
         "maquina-principal" => Some(crate::app::main_machine::news::render),
+        "player-do-pc" => Some(music_player::render),
         _ => None,
     }
 }

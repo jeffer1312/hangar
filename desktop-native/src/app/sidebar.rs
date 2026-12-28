@@ -2763,6 +2763,7 @@ impl Hangar {
                     .icon(chrome::small_icon(IconName::Plus, 16., theme::on_accent())).w(px(44.)).h(px(36.)).rounded(px(8.))
                     .tooltip(tr("create_title")).accessibility_label(tr("create_title")).disabled(self.api.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.open_new_session(None, window, cx)))))
+                .children(self.render_music_button(true, cx))
                 .child(self.fold_button("rail-fold", cx))
                 .child(Button::new("rail-connection").ghost().size(px(36.)).rounded(px(8.)).tooltip(host).accessibility_label(tr("connection"))
                     .child(div().size(px(7.)).rounded_full().bg(if self.list_online { theme::success() } else { theme::warning() }))

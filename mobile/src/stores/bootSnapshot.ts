@@ -38,6 +38,7 @@ function sanitizeSession(session: SessionInfo): SessionInfo {
   if (session.headless !== undefined) out.headless = session.headless;
   if (session.cwd !== undefined) out.cwd = session.cwd;
   if (session.git_cwd !== undefined) out.git_cwd = session.git_cwd;
+  if (session.repo !== undefined) out.repo = session.repo;
   if (session.branch !== undefined) out.branch = session.branch;
   if (session.worktree !== undefined) out.worktree = session.worktree;
   if (session.jsonl !== undefined) out.jsonl = session.jsonl;

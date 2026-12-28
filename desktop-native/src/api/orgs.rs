@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use url::Url;
 
-use super::{Api, Failure, PairLevel, SendBy};
+use super::{Api, Failure, PairLevel, SendBy, parse};
 
 /// Teto da foto pelo endereço do perfil: quem escolhe o endereço é o colega, e foto de perfil nenhuma precisa de mais.
 const PHOTO_URL_MAX_BYTES: usize = 512 * 1024;
@@ -168,10 +168,6 @@ pub struct OrgInviteLink {
 pub enum AcceptPairOutcome {
     Done { complete_pending: bool },
     Failed { error: Failure, created_session: Option<String> },
-}
-
-fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
-    serde_json::from_value(value).map_err(|_| Failure::local("invalid_response"))
 }
 
 impl Api {

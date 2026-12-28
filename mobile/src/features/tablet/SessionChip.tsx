@@ -134,6 +134,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   if (pendingQuestions > 0) parts.questions = { node: <Text style={[styles.pending, { color: [session, ...children].some(waitsForUser) ? theme.tokens.status.waiting : theme.tokens.status.warning }]}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
   if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
   const branchLook = lookOf(view, 'branch');
+  if (session.repo) parts.repo = labeled('BookMarked', session.repo, lookOf(view, 'repo'));
   if (branch) parts.branch = labeled('GitBranch', branch, branchLook === 'auto' ? (session.worktree ? 'icon_and_name' : 'name_only') : branchLook);
   if (ahead > 0 || behind > 0) {
     parts.sync = {
