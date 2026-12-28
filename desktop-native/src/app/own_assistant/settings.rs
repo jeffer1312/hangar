@@ -210,8 +210,10 @@ impl Hangar {
             .child(field(tr("own_assistant_url"), input(&fields.url, "own_assistant_url"), hint(url, "own_assistant_url_sub")))
             .child(field(tr("own_assistant_strip"), input(&fields.strip, "own_assistant_strip"), hint(strip, "own_assistant_strip_sub")));
         if !cfg!(target_os = "macos") { body = body.child(field(tr("own_assistant_login"), self.own_login_picker(cx), note(tr("own_assistant_login_sub"), theme::faint()))); }
+        // Só depois de a troca assentar: durante ela a resposta das máquinas ainda é a de antes.
         // O do Hangar ficou ligado em alguma máquina: os dois não atendem juntos.
-        let both = active && self.assistant_owner_api().is_some();
+        let settling = self.own_assistant.handover.is_some() || self.assistant_switching() || !self.assistant.pending.is_empty();
+        let both = active && !settling && self.assistant_owner_api().is_some();
         body.children(both.then(|| div().flex().flex_col().items_start().gap(px(8.))
                 .child(div().w_full().child(settings_alert_banner(theme::Alert::Warning, tr("own_assistant_both"))))
                 .child(press("own-assistant-pause", Look::Plain).child(tr("own_assistant_pause"))

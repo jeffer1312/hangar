@@ -272,6 +272,7 @@ impl Page {
                     { self.signed = false; }
                     if std::mem::take(&mut self.wanted) { self.talk(); }
                     cx.emit(Said::Ready);
+                    cx.notify();
                 }
                 Some(Message::Closed) => cx.emit(Said::Closed),
                 Some(Message::Icon(png)) => cx.emit(Said::Icon(png)),
@@ -327,7 +328,7 @@ impl Page {
                 cx.background_executor().timer(Duration::from_millis(wait)).await;
                 if !this.read_with(cx, |this, _| this.seq == seq && this.wants_login()).unwrap_or(false) { return; }
                 match cdp.call("Runtime.evaluate", json!({"expression": script, "returnByValue": true})).await {
-                    Ok(done) if done["result"]["value"] == true => { let _ = this.update(cx, |this, _| this.signed = true); return; }
+                    Ok(done) if done["result"]["value"] == true => { let _ = this.update(cx, |this, _| if this.seq == seq { this.signed = true }); return; }
                     // Sem o detalhe: a expressão tem a senha.
                     Ok(done) if !done["exceptionDetails"].is_null() => return crate::log_line("assistant: sign-in script failed on the page"),
                     Ok(_) => {}
