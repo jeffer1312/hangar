@@ -154,6 +154,10 @@ impl Moved {
         }
     }
 
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.contains_key(id)
+    }
+
     /// Quem saiu, pelo nome de um `[[nota]]`; com a pasta no nome, só o ID inteiro serve.
     fn named(&self, name: &str) -> Option<&str> {
         match full_id(name) {
@@ -163,7 +167,7 @@ impl Moved {
     }
 
     /// Onde o conteúdo de `id` foi parar: a substituta também pode ter saído.
-    fn end_of<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+    pub fn end_of<'a>(&'a self, id: &'a str) -> Option<&'a str> {
         let mut at = id;
         for _ in 0..=self.ids.len() {
             match self.ids.get(at) {

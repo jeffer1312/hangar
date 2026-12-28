@@ -1165,6 +1165,11 @@ pub(crate) fn has_conflict(store: &Store, id: &str) -> Result<bool, Error> {
     }))
 }
 
+/// As notas mudadas em duas máquinas ao mesmo tempo, à espera do dono.
+pub(crate) fn conflicts(store: &Store) -> Result<BTreeSet<String>, Error> {
+    Ok(load(store)?.map(|journal| journal.notes.into_iter().filter(|(_, state)| state.heads.len() > 1).map(|(id, _)| id).collect()).unwrap_or_default())
+}
+
 /// Mudanças de outras máquinas que esperam fora desta.
 pub(super) fn held(store: &Store) -> Result<Vec<Held>, Error> {
     Ok(load(store)?.map(|journal| journal.held).unwrap_or_default())

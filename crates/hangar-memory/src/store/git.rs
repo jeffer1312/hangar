@@ -221,6 +221,21 @@ pub(crate) fn commit_write(
 
 /// O lote das notas que o Sonho arquiva.
 pub(crate) const ARCHIVE_BATCH: &str = "archive";
+const ARCHIVE_SUBJECT: &str = "memory(archive)";
+
+/// As revisões publicadas por um lote [ARCHIVE_BATCH].
+pub(crate) fn archived(root: &Path) -> Result<BTreeSet<(String, u64)>, Error> {
+    let refs = run_str(root, &["for-each-ref", "--format=%(refname) %(contents:subject)", "refs/hangar/notes/"])?;
+    Ok(refs
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, subject)| subject.starts_with(ARCHIVE_SUBJECT))
+        .filter_map(|(name, _)| match parse_note_ref(name) {
+            Some(ParsedNoteRef::Rev(id, revision)) => Some((id.to_owned(), revision)),
+            _ => None,
+        })
+        .collect())
+}
 
 /// Publica um lote inteiro de notas, importadas ou arquivadas, em um único commit Git e atualização em bloco das refs.
 pub(crate) fn commit_batch(
@@ -599,7 +614,7 @@ fn apply_write_batch(
     }
     let count = notes.len();
     let (log, entry, message) = if batch == ARCHIVE_BATCH {
-        ("Archive", format!("Archived {count} note(s)."), format!("memory(archive): {count} notes"))
+        ("Archive", format!("Archived {count} note(s)."), format!("{ARCHIVE_SUBJECT}: {count} notes"))
     } else {
         ("Import", format!("Imported {count} note(s) (batch `{batch}`)."), format!("memory(import): batch {batch} ({count} notes)"))
     };

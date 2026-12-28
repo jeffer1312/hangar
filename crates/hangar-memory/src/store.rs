@@ -1327,10 +1327,11 @@ impl Store {
         }
         let _lock = self.lock()?;
         let now = Utc::now();
+        let conflicts = crate::replica::conflicts(self)?;
         let mut notes = Vec::with_capacity(versions.len());
         for (id, revision) in versions {
             let mut note = self.latest(id)?;
-            if note.revision != *revision || crate::replica::has_conflict(self, id)? {
+            if note.revision != *revision || conflicts.contains(id) {
                 return Err(Error::Conflict);
             }
             note.revision += 1;
@@ -1345,8 +1346,8 @@ impl Store {
         git::commit_batch(&self.root, git::ARCHIVE_BATCH, &notes, &indexes)
     }
 
-    /// As notas arquivadas desde antes de `limit`, com a revisão de cada uma. A fixada e a que outra máquina mudou ao
-    /// mesmo tempo ficam de fora.
+    /// As notas que [Self::archive_batch] arquivou nesta máquina antes de `limit`, com a revisão de cada uma. A arquivada
+    /// à mão ou por uma importação tem o próprio desfazer e fica, como a fixada e a que espera o dono resolver um conflito.
     ///
     /// # Errors
     /// Falha ao abrir o índice ou listar o acervo.
@@ -1357,9 +1358,13 @@ impl Store {
         for id in self.active_ids()?.into_iter().filter(|id| !current.contains(id)) {
             // A ilegível não diz se está arquivada.
             let Ok(note) = self.latest(&id) else { continue };
-            if note.validity == Validity::Superseded && !note.pinned && note.updated_at < limit && !crate::replica::has_conflict(self, &id)? {
+            if note.validity == Validity::Superseded && !note.pinned && note.updated_at < limit {
                 old.push((id, note.revision));
             }
+        }
+        if !old.is_empty() {
+            let (archived, conflicts) = (git::archived(&self.root)?, crate::replica::conflicts(self)?);
+            old.retain(|note| archived.contains(note) && !conflicts.contains(&note.0));
         }
         Ok(old)
     }
@@ -1455,6 +1460,25 @@ impl Store {
         let _lock = self.lock_for(Some(id))?;
         let _ = self.note_path(id)?;
         git::deleted_alone(&self.root, id)
+    }
+
+    pub(crate) fn deleted_revision(&self, id: &str) -> Result<Option<u64>, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        git::deleted_revision(&self.root, id)
+    }
+
+    /// Uma versão da nota que o Sonho apagou.
+    ///
+    /// # Errors
+    /// [Error::NotFound] se ela não foi excluída ou se foi a pessoa que a esqueceu; versão ausente ou falha de leitura do Git.
+    pub fn dropped_version(&self, id: &str, revision: u64) -> Result<Note, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        if !git::deleted(&self.root, id)? || git::deleted_alone(&self.root, id)? {
+            return Err(Error::NotFound);
+        }
+        read_committed_revision(self, id, revision)
     }
 
     pub(crate) fn deleted_at(&self, id: &str) -> Result<Option<DateTime<Utc>>, Error> {
