@@ -36,8 +36,8 @@ pub fn write_entry(
     jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
 ) -> Result<(), Error> {
     let mut written = Written::default();
+    let mut locks = lock_all(paths)?;
     let (command, env) = {
-        let _locks = lock_all(paths)?;
         let files = read_entries(paths)?;
         for file in &files {
             checked_servers(&file.path, &file.data)?;
@@ -71,6 +71,7 @@ pub fn write_entry(
         }
         // Religar pela tela também é o Hangar ligando: a marca fica, mesmo se só o OpenCode foi pulado.
         written.note(&paths.registered_marker(), mark(paths))?;
+        locks.release_claude();
         (entry.command.clone(), env)
     };
     let Some(file) = crate::opencode::file(paths) else { return Ok(()) };
@@ -144,8 +145,8 @@ pub(crate) fn register_entry(
     jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
 ) -> Result<Option<bool>, Error> {
     let mut written = Written::default();
+    let mut locks = lock_all(paths)?;
     let (wrote, action) = {
-        let _locks = lock_all(paths)?;
         let files = read_entries(paths)?;
         for file in &files {
             checked_servers(&file.path, &file.data)?;
@@ -172,6 +173,7 @@ pub(crate) fn register_entry(
         if files.iter().filter(|file| opened(*file)).all(|file| file.entry.as_ref().is_some_and(|entry| package(entry))) {
             // Entrada ativa de antes da marca (ligada à mão ou por versão antiga): só a marca entra.
             written.note(&paths.registered_marker(), mark(paths))?;
+            locks.release_claude();
             (false, active.as_ref().and_then(opencode_parts))
         } else {
             let jev = jev()?;
@@ -218,6 +220,7 @@ pub(crate) fn register_entry(
                 Value::Object(main) => opencode_parts(main),
                 _ => None,
             };
+            locks.release_claude();
             (wrote, action)
         }
     };
@@ -277,8 +280,8 @@ fn sync_opencode_auto(paths: &Paths, command: &str, env: &Map<String, Value>) ->
 /// há entrada ativa, e tira a chave de todo arquivo que a tem.
 pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
     let mut written = Written::default();
+    let mut locks = lock_all(paths)?;
     {
-        let _locks = lock_all(paths)?;
         let files = read_entries(paths)?;
         for file in &files {
             checked_servers(&file.path, &file.data)?;
@@ -305,6 +308,7 @@ pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
             });
             written.note(&file.path, wrote)?;
         }
+        locks.release_claude();
     }
     if let Some(file) = crate::opencode::file(paths) {
         match with_opencode_lock(paths, || crate::opencode::remove(paths)) {
@@ -322,8 +326,8 @@ pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
 /// valida tudo (guardada incluída) antes da primeira gravação; a guardada vai antes das contas.
 pub fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
     let mut written = Written::default();
+    let mut locks = lock_all(paths)?;
     {
-        let _locks = lock_all(paths)?;
         let main = paths.main_file();
         let mut pending = Vec::new();
         for path in paths.config_files() {
@@ -348,6 +352,7 @@ pub fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
             let wrote = publish_jev(paths, &path, path != main, jev);
             written.note(&path, wrote)?;
         }
+        locks.release_claude();
     }
     if let Some(file) = crate::opencode::file(paths) {
         let outcome = with_opencode_lock(paths, || {
@@ -476,25 +481,34 @@ fn keep_old_llm(paths: &Paths, source: &Path, old: &Map<String, Value>, new: &Ma
     .map(drop)
 }
 
+/// As travas da rodada: as dos `.claude.json` saem assim que o Claude termina, para o Claude Code não
+/// esperar pela etapa do OpenCode; as do Hangar ficam até o fim e impedem ligar e desligar de se cruzar.
+struct Locks {
+    claude: Vec<ConfigLock>,
+    _hangar: Vec<ConfigLock>,
+}
+
+impl Locks {
+    fn release_claude(&mut self) { self.claude.clear(); }
+}
+
 /// Trava, em ordem fixa, todo arquivo que um escritor desta entrada toca: duas gravações nunca se cruzam.
 /// Os `.claude.json` levam a trava do Claude Code; os do Hangar, uma que o `kill -9` não deixa largada.
-fn lock_all(paths: &Paths) -> Result<Vec<ConfigLock>, Error> {
+fn lock_all(paths: &Paths) -> Result<Locks, Error> {
     let mut files: Vec<PathBuf> = paths.config_files().into_iter().map(|path| path.canonicalize().unwrap_or(path)).collect();
     files.sort();
     files.dedup();
     let owned = [paths.parked_file(), paths.old_llm_file()];
-    files
-        .iter()
-        .map(|path| (path, false))
-        .chain(owned.iter().map(|path| (path, true)))
-        .map(|(path, hangar)| {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| Error::at(parent, &e))?;
-            }
-            let lock = if hangar { lock_owned_within(path, paths.lock_wait) } else { lock_config_within(path, paths.lock_wait) };
-            lock.map_err(|e| Error::io_caused(WarnCause::from_lock(&e), format!("{}: {e}", path.display())))
-        })
-        .collect()
+    let acquire = |path: &Path, hangar: bool| -> Result<ConfigLock, Error> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::at(parent, &e))?;
+        }
+        let lock = if hangar { lock_owned_within(path, paths.lock_wait) } else { lock_config_within(path, paths.lock_wait) };
+        lock.map_err(|e| Error::io_caused(WarnCause::from_lock(&e), format!("{}: {e}", path.display())))
+    };
+    let claude = files.iter().map(|path| acquire(path, false)).collect::<Result<Vec<_>, _>>()?;
+    let hangar = owned.iter().map(|path| acquire(path, true)).collect::<Result<Vec<_>, _>>()?;
+    Ok(Locks { claude, _hangar: hangar })
 }
 
 /// A trava do `opencode.json(c)` fica fora da dos `.claude.json`: falha nela não impede o Claude de
@@ -997,6 +1011,26 @@ mod tests {
         write_entry(&paths, &entry(), || Ok(jev())).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("ação") && !text.contains("\\u00e7"), "{text}");
+    }
+
+    /// As travas dos `.claude.json` saem antes do OpenCode; as do Hangar seguem segurando a rodada.
+    #[test]
+    fn claude_lock_is_free_during_opencode_step() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let file = with_opencode(home.path(), "{\"mcp\":{\"servers\":{}}}");
+        let (main, parked) = (paths.main_file(), paths.parked_file());
+        let claude_free = Arc::new(AtomicBool::new(false));
+        let hangar_held = Arc::new(AtomicBool::new(false));
+        let (free_flag, held_flag) = (claude_free.clone(), hangar_held.clone());
+        let result = race::with(&file, move || {
+            free_flag.store(hangar_core::config_lock::lock_config_within(&main, std::time::Duration::ZERO).is_ok(), Ordering::SeqCst);
+            held_flag.store(hangar_core::config_lock::lock_owned_within(&parked, std::time::Duration::ZERO).is_err(), Ordering::SeqCst);
+        }, || write_entry(&paths, &entry(), || Ok(jev())));
+        result.unwrap();
+        assert!(claude_free.load(Ordering::SeqCst), "o Claude Code não pode esperar pelo OpenCode");
+        assert!(hangar_held.load(Ordering::SeqCst), "a trava do Hangar precisa segurar a rodada");
     }
 
     /// Comentários no registro automático não viram erro no diário.
