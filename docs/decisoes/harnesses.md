@@ -786,7 +786,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   nunca a chave. Sem migração, rotação ou troca automática por cota.
 - **No Linux, a conta Codex adicional usa a configuração da padrão por atalho, sem cópia** (`hangar-codex-account-sync/links.rs`):
   `config.toml` e perfis, hooks, `AGENTS.md`, catálogos, cada skill e o cache de cada catálogo. Trocar o modelo numa troca em
-  todas; skill nova da padrão chega na passada seguinte, e a criada na adicional fica só nela. Login, conversas, bancos,
+  todas; skill nova da padrão chega na passada seguinte, e a criada na adicional fica só nela, até a padrão ter outra
+  com o mesmo nome, que vence. Login, conversas, bancos,
   `skills/.system` e plugins remotos continuam da conta. Nunca vira atalho o `plugins/cache` inteiro, a
   pasta de versão do plugin nem o `SKILL.md`. A pasta `agents` também não: os agentes da padrão são copiados para ela, e o que a
   conta mudou fica como está. Pasta da conta só dá lugar ao atalho com ela sem processo (arquivo troca na hora), e o que havia fica em
@@ -5014,7 +5015,8 @@ Medido no codex-cli 0.177.4, em Linux e com `CODEX_HOME` temporário:
 - **O que ele ignora**: atalho no `SKILL.md` ou na pasta de versão do plugin.
 - **O que estraga a padrão**: com `plugins/cache` inteiro em atalho, a conta sem o plugin remoto apaga o da padrão. Por isso o atalho é por
   catálogo, sem os remotos.
-- **Catálogo novo pela adicional** entra no `config.toml` comum, mas o cache nasce só nela. A passada seguinte o leva para a padrão.
+- **Catálogo novo pela adicional** entra no `config.toml` comum, mas o cache nasce só nela. A passada seguinte o leva para a padrão,
+  salvo com as contas em discos diferentes: aí ele fica só na adicional.
 - **`openai-bundled`** só carrega com a origem igual, texto a texto, à pasta da própria conta: vai por `-c` na subida do app-server.
 - **As chaves que seguram a cópia** valeriam para todas as contas: um `openai_base_url` levaria o login de uma ao servidor da outra. `forced_login_method` de outro método fez o `codex exec` apagar o
   `auth.json`. Chave que aparece depois da troca desfaz os atalhos, e a cópia volta.

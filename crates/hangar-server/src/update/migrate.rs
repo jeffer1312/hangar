@@ -326,7 +326,8 @@ fn codex_restore(doc: &mut Value, removed: &[(String, Value)]) {
     for (event, group) in removed {
         let list = &mut doc["hooks"][event.as_str()];
         if !list.is_array() { *list = Value::Array(Vec::new()); }
-        if let Some(list) = list.as_array_mut() { list.push(group.clone()); }
+        // Contas por atalho têm o mesmo arquivo: a segunda já o encontra restaurado.
+        if let Some(list) = list.as_array_mut() && !list.contains(group) { list.push(group.clone()); }
     }
 }
 

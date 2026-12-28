@@ -50,6 +50,9 @@ pub async fn repair_locked(home: &Path, account: &Path, id: &str, actions: &mut 
     }}
     roots.sort();
     for root in roots {actions.plugin(&root,&backups).await?;}
+    // Contas por atalho aprovam no mesmo `config.toml`: duas ao mesmo tempo perderiam a aprovação de uma.
+    static APPROVING:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
+    let _approving=if linked {Some(APPROVING.lock().await)} else {None};
     actions.open().await?;
     let result=async {
         let data=actions.request("hooks/list",json!({"cwds":[]})).await?;

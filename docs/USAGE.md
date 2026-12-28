@@ -744,8 +744,9 @@ separado de cadastro de chave para provedores; ela não é login OAuth da assina
 A conta padrão usa o `CODEX_HOME` atual, e cada conta adicional recebe o seu.
 
 **No Linux**, as contas dividem a configuração da padrão por atalho: modelo, instruções, agentes, skills, hooks e plugins são os
-mesmos, e uma troca de configuração numa conta vale em todas. Skill nova na padrão chega às outras em até uma hora; a skill
-criada ou o agente mudado numa conta adicional fica só nela. Login, histórico, sessões e plugins remotos continuam de cada conta. Uma conta que já
+mesmos, e uma troca de configuração numa conta vale em todas. Skill nova na padrão chega às outras na próxima
+sincronização ao fundo. A skill criada ou o agente mudado numa conta adicional fica só nela; se a padrão ganhar uma skill com o
+mesmo nome, vale a da padrão, e a outra fica guardada como abaixo. Login, histórico, sessões e plugins remotos continuam de cada conta. Uma conta que já
 existia só troca as pastas dela quando nenhum Codex estiver aberto nela, e o que ela tinha fica guardado em `.hangar-before-links`,
 na pasta da conta. Conta com provedor, endereço, forma de login ou pasta de banco próprios no `config.toml` continua com a cópia abaixo.
 

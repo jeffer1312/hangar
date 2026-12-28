@@ -245,9 +245,12 @@ fn adopt_catalogs(paths: Paths<'_>, source: &Value) -> Result<(), Error> {
         fs::create_dir_all(&to)?;
         match fs::rename(&path, &target) {
             // Padrão em outro disco: o catálogo continua só na conta.
-            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => continue,
             result => result?,
         }
+        // Já, e não na vez dele: a sessão que o adicionou lê por este caminho.
+        let (_dir, next) = storage::new_link(&path, &target)?;
+        hangar_core::fs::replace(&next, &path)?;
     }
     Ok(())
 }
