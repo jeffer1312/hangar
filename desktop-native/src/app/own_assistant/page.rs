@@ -219,8 +219,8 @@ impl Page {
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A que nunca abriu não tem o que recarregar no WKWebView.
-        if cfg!(target_os = "macos") && self.error.is_some() { return self.start(window, cx); }
+        // A que nunca abriu não tem o que recarregar no WKWebView, e só o começo tem prazo para a carga que falha calada.
+        if cfg!(target_os = "macos") && !self.ready { return self.start(window, cx); }
         match self.engine().filter(|engine| engine.alive()) {
             // Parada no login, recarregar repetiria o erro dele: volta ao endereço configurado.
             Some(engine) if !self.ready => engine.load(&self.site.url),
