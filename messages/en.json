@@ -13747,7 +13747,7 @@
   "native_tour_tip_webhooks_title": "Receive webhooks without ngrok",
   "native_tour_tip_webhooks_body": "Create fixed public URLs for local ports in Settings › Webhooks or right from the Ports tab, with a live inspector and Replay.",
   "mobile_tour_tip_main_machine_title": "Change it on the main one, it applies to all",
-  "mobile_tour_tip_main_machine_body": "The main machine takes what you change on it to the others. If the same thing changed on both, you decide here.",
+  "mobile_tour_tip_main_machine_body": "The main machine takes what you change on it to the others. If a skill or plugin changed on both, you decide here.",
   "mobile_tour_tip_webhooks_title": "Receive webhooks without ngrok",
   "mobile_tour_tip_webhooks_body": "Create fixed public URLs for local ports in Settings › Webhooks or in the Ports sheet, with an inspector and Replay.",
   "native_tour_tip_integrations_found_title": "Your agents' integrations",

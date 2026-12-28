@@ -1292,6 +1292,22 @@ async fn a_hook_refused_by_a_script_enters_when_the_script_arrives_later() {
     assert_eq!((b.skill().as_deref(), b.hooked(), state(&b.view().await, HOOK)), (Some("novo"), true, json!("done")));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_refused_by_a_script_enters_when_the_script_comes_by_itself() {
+    let (a, b) = pair().await;
+    for machine in [&a, &b] {
+        machine.teach("velho");
+    }
+    a.hook();
+    b.round().await;
+    assert_eq!(kinds(&b.view().await), [(HOOK, "only_main")]);
+    a.teach("novo");
+    assert_eq!(a.tap(HOOK, "main").await["state"], "done");
+    b.round().await;
+    assert_eq!((b.skill().as_deref(), b.hooked(), kinds(&b.view().await)), (Some("novo"), true, vec![]));
+}
+
 #[tokio::test]
 async fn what_the_main_machine_creates_and_edits_goes_by_itself_and_an_edit_here_is_asked() {
     let (a, b, c) = three().await;
@@ -1326,6 +1342,13 @@ async fn a_local_address_or_an_older_main_machine_asks_first() {
     b.round().await;
     assert_eq!((b.setting("/env/COR"), b.setting("/env/PROXY")), (Some(json!("azul")), None));
     assert_eq!(kinds(&b.view().await), [("claude_env/PROXY", "only_main")]);
+    b.settings(json!({"env": {"COR": "azul", "PROXY": "http://127.0.0.1:8080"}}));
+    b.round().await;
+    a.settings(json!({"env": {"PROXY": "https://x.example", "COR": "azul"}}));
+    b.round().await;
+    assert_eq!(b.setting("/env/PROXY"), Some(json!("http://127.0.0.1:8080")), "o endereço local daqui também não sai sozinho");
+    a.settings(json!({"env": {"PROXY": "http://127.0.0.1:8080", "COR": "azul"}}));
+    b.round().await;
     // Uma principal anterior não diz o que mudou nas skills dela.
     let older = |path: &str, reply: Vec<u8>| {
         if path != "/api/main-machine/entries" {
@@ -1339,7 +1362,7 @@ async fn a_local_address_or_an_older_main_machine_asks_first() {
     b.knows(&[("a", address)]);
     a.teach("1");
     b.round().await;
-    assert_eq!(kinds(&b.view().await), [("claude_env/PROXY", "only_main"), (SKILL, "only_main")]);
+    assert_eq!(kinds(&b.view().await), [(SKILL, "only_main")]);
 }
 
 #[tokio::test]

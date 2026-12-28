@@ -178,7 +178,8 @@ pub(super) struct Members {
 
 /// As skills da conta do claude.ai, que o Claude Code baixa e regrava sozinho em cada máquina.
 fn downloaded_skills(path: &Path) -> bool {
-    path.ends_with("skills/synced") && !path.join("SKILL.md").exists()
+    // Pasta que não se abre segue adiante, para a leitura dela acusar a falha.
+    path.ends_with("skills/synced") && !path.join("SKILL.md").try_exists().unwrap_or(true)
 }
 
 pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {

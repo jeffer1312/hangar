@@ -529,7 +529,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
                 }
                 let mut plan = decide(&compared.here, &view, state);
                 plan.record(state);
-                let held = |entry: &str| remote.led_trail.is_empty() || remote.snapshot.local.contains(entry);
+                let held = |entry: &str| remote.led_trail.is_empty() || remote.snapshot.local.contains(entry) || here.local.contains(entry);
                 plan.hold_back(&compared.here, &compared.main, held);
                 entries::hide_carried(&mut plan, &here, &remote.snapshot, &compared, &state.ignored);
                 Ok(plan)

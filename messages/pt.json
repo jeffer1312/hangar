@@ -13747,7 +13747,7 @@
   "native_tour_tip_webhooks_title": "Receba webhooks sem ngrok",
   "native_tour_tip_webhooks_body": "Crie URLs públicas fixas para portas locais em Configurações › Webhooks ou direto na aba Portas, com inspetor ao vivo e Reenviar.",
   "mobile_tour_tip_main_machine_title": "Mude na principal, vale em todas",
-  "mobile_tour_tip_main_machine_body": "A máquina principal leva às outras o que você muda nela. Se a mesma coisa mudou nas duas, você decide aqui.",
+  "mobile_tour_tip_main_machine_body": "A máquina principal leva às outras o que você muda nela. Se uma skill ou um plugin mudou nas duas, você decide aqui.",
   "mobile_tour_tip_webhooks_title": "Receba webhooks sem ngrok",
   "mobile_tour_tip_webhooks_body": "Crie URLs públicas fixas para portas locais em Configurações › Webhooks ou na folha Portas, com inspetor e Reenviar.",
   "native_tour_tip_integrations_found_title": "Integrações dos seus agentes",

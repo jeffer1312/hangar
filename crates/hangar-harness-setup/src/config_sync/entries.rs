@@ -304,7 +304,7 @@ fn has_local_url(value: &Value) -> bool {
     match value {
         Value::String(text) => {
             // `--url=http://localhost:3000` e `HTTPS_PROXY=127.0.0.1:8080` também são endereços.
-            let value = text.rsplit_once('=').map_or(text.as_str(), |(_, value)| value);
+            let value = text.split_once('=').map_or(text.as_str(), |(_, value)| value);
             let port = value.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
             [text, value].into_iter().any(portable::local_url) || port && portable::local_url(&format!("http://{value}"))
         }

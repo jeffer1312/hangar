@@ -717,7 +717,7 @@ fn what_claude_downloads_by_itself_is_not_compared_and_a_local_address_is_marked
     }
     let env = json!({"PROXY": "http://127.0.0.1:8080", "HOST": "localhost:11434", "PORTAL": "https://x.example", "COR": "azul"});
     machine.write(".claude/settings.json", json!({"env": env}));
-    let mcp = json!({"perto": {"command": "npx", "args": ["remoto", "--url=http://localhost:3000/mcp"]}, "longe": {"type": "http", "url": "https://x.example/mcp"}});
+    let mcp = json!({"perto": {"command": "npx", "args": ["remoto", "--url=http://localhost:3000/mcp?transport=sse"]}, "longe": {"type": "http", "url": "https://x.example/mcp"}});
     machine.write(".claude.json", json!({"mcpServers": mcp}));
     let shown = snapshot(&machine.ctx, &["claude_skills", "claude_env", "claude_mcp"]);
     let skills: Vec<&String> = shown.sides.keys().filter(|entry| entry.starts_with("claude_skills/")).collect();

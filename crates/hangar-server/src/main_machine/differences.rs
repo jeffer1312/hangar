@@ -2,7 +2,7 @@
 //! libera; cada máquina aplica a liberação uma vez. O que mudou só na principal vem sem pedido.
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::Duration};
 
-use hangar_main_machine::{Conflict, Difference, Entry, Pair, Reason, Release, ReleaseAction, Role, Side, load_state, update_state};
+use hangar_main_machine::{Conflict, Difference, Entry, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -391,7 +391,7 @@ pub(super) async fn order(
         if full != wanted && (wanted.is_none() || now.plain.get(&name) != wanted.as_ref()) {
             return Ok(Err(CHANGED));
         }
-        let release = |state: &mut hangar_main_machine::State| {
+        let release = |state: &mut State| {
             // Duas ordens do mesmo lote para apagar a mesma entrada: vale o que a pessoa viu nas duas.
             let before = state.released.remove(&name).filter(|before| origin.as_ref().is_some_and(|origin| before.batch.as_ref() == Some(&origin.batch)));
             let number = state.release(&name, full, missing);
@@ -780,25 +780,32 @@ pub(super) async fn apply_released(
                 }
                 // Também a que falhou: só outro toque tenta de novo.
                 state.applied.insert(name, number);
-                let Some(sides) = sides else { return Vec::new() };
-                let mut waiting = std::mem::take(&mut state.blocked);
-                // A que mudou aqui depois da recusa não é trocada por uma ordem de antes.
-                waiting.retain(|entry, before| cycle::hash_of(&sides, entry) == *before);
-                for entry in waiting.keys() {
-                    state.applied.remove(entry);
-                }
-                waiting.into_keys().collect::<Vec<Entry>>()
+                sides.map(|sides| unblock(state, &sides)).unwrap_or_default()
             })
         });
-        let again = recorded.await.map_err(cycle::local)?;
-        for hook in &again {
-            if let Some(tap) = lock(&st.main_machine.taps).get_mut(hook).filter(|tap| matches!(tap.phase, Phase::Failed(_))) {
-                tap.phase = Phase::Released(0);
-            }
-        }
+        wait_again(st, &recorded.await.map_err(cycle::local)?);
         turn(st, entry, &id, taken.map_or_else(Phase::Failed, |_| Phase::Done(Receipt::default())));
     }
     Ok(!releases.is_empty())
+}
+
+/// Chegou um script: as liberações recusadas por falta dele voltam a valer na próxima rodada.
+fn unblock(state: &mut State, sides: &Sides) -> Vec<Entry> {
+    let mut waiting = std::mem::take(&mut state.blocked);
+    // A que mudou aqui depois da recusa não é trocada por uma ordem de antes.
+    waiting.retain(|entry, before| cycle::hash_of(sides, entry) == *before);
+    for entry in waiting.keys() {
+        state.applied.remove(entry);
+    }
+    waiting.into_keys().collect()
+}
+
+fn wait_again(st: &AppState, unblocked: &[Entry]) {
+    for hook in unblocked {
+        if let Some(tap) = lock(&st.main_machine.taps).get_mut(hook).filter(|tap| matches!(tap.phase, Phase::Failed(_))) {
+            tap.phase = Phase::Released(0);
+        }
+    }
 }
 
 /// Traz o que mudou só na principal, sem toque. `true`: algo foi tentado, e vale comparar de novo já.
@@ -827,20 +834,23 @@ pub(super) async fn apply_led(
         }
         tried.remove(entry);
         let (name, release) = (entry.clone(), remote.released.get(entry).map(|release| release.number));
+        let sides = (!leans(entry)).then(|| compared.here.clone());
         let recorded = blocking(st, move |st| {
             update_state(&st.accounts.env.home, |state| match taken {
                 Ok(hashes) => {
                     state.settle(&name, hashes);
                     // A liberação de antes não vale por cima do que chegou depois dela.
                     state.applied.extend(release.map(|number| (name, number)));
+                    sides.map(|sides| unblock(state, &sides)).unwrap_or_default()
                 }
                 Err(Failure { code, detail }) => {
                     tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: o que mudou nela não entrou aqui, e espera a pessoa");
                     state.rewound.insert(name);
+                    Vec::new()
                 }
             })
         });
-        recorded.await.map_err(cycle::local)?;
+        wait_again(st, &recorded.await.map_err(cycle::local)?);
     }
     Ok(!led.is_empty())
 }
