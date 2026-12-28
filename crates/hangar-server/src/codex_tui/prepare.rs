@@ -99,7 +99,7 @@ pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), 
         Some("error") if !marked => report(&first, screen),
         _ => {}
     }
-    // Sem a marca pede sempre: o servidor junta com a rodada em curso, e "running" pode ser resto de uma que caiu.
+    // Sem a marca pede sempre: o servidor junta com a rodada em curso.
     if (state != Some("running") || !marked)
         && let Err(reason) = ask(&target.server, reqwest::Method::POST, &path).await {
         if refused(&reason) { return Err(reason); }

@@ -431,6 +431,23 @@ async fn the_first_open_does_not_wait_for_the_preparation() {
         assert_eq!(service.prepare_for_session(&account, Some(bridge.clone())).await.unwrap()["status"], "ready");
     }
 }
+/// O servidor caiu antes de o preparo guardar o pedido: só o "running" gravado sobrou.
+#[tokio::test]
+async fn a_recorded_run_without_a_worker_is_not_shown_as_running() {
+    let root = tempfile::tempdir().unwrap();
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
+    let (_native, _receive) = bind_native(&service, "ready", None);
+    let account = service.create(Provider::Codex, "extra", |_| Ok(())).unwrap();
+    let key = AccountKey::new(Provider::Codex, &account.home).unwrap();
+    std::fs::write(service.locks.path(&key).unwrap().with_extension("prepare-result.json"), json!({"status":"running","issues":[]}).to_string()).unwrap();
+    let bridge = bridge();
+    let status = service.preparation_status(&account, &bridge).await;
+    assert_eq!((&status["status"], &status["issues"][0]["code"]), (&json!("error"), &json!("account_prepare_interrupted")));
+    assert_eq!(service.stored_status(&account, &key)["status"], "running", "a manutenção reconhece a conta cortada por ele");
+    service.prepare(&account, bridge.clone(), false).await.unwrap();
+    assert_eq!(service.preparation_status(&account, &bridge).await["status"], "running");
+    assert_eq!(settled(&service, &account, &bridge).await["status"], "ready");
+}
 fn interrupted(service: &AccountService, account: &Account, force: bool) -> std::path::PathBuf {
     let key = AccountKey::new(Provider::Codex, &account.home).unwrap();
     let request = PrepareRequest {
