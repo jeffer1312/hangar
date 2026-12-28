@@ -38,12 +38,12 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         missed = true;
     }
     for account in accounts {
-        // A primeira vez de uma conta é da abertura, que a espera.
-        if !AccountService::prepared(&account) { continue; }
         let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else {
             tracing::warn!(code = "codex_maintenance_key", account = %account.id, "pasta da conta Codex ilegível; manutenção pulada");
             continue;
         };
+        // A primeira vez de uma conta é da abertura, que a pede; a que falhou ou foi cortada volta por aqui.
+        if !AccountService::prepared(&account) && service.accounts.stored_status(&account, &key)["status"] == "idle" { continue; }
         let busy = match &service.runtime { Some(runtime) => runtime.codex_working(&key).await, None => false };
         if busy {
             let since = *waiting.entry(key.clone()).or_insert_with(Instant::now);

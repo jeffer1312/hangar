@@ -50,16 +50,6 @@ impl CodexSetup for NativeSetup {
             Ok(self.result.clone())
         })
     }
-    fn trust_project(
-        self: Arc<Self>,
-        _account: Account,
-        cwd: String,
-    ) -> BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move {
-            self.calls.lock().unwrap().push(format!("trust:{cwd}"));
-            Ok(())
-        })
-    }
 }
 fn bind_native(
     service: &AccountService,
@@ -336,32 +326,18 @@ async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
     let account = service.resolve(Provider::Codex, "default").unwrap();
     std::fs::create_dir_all(&account.home).unwrap();
     let bridge = bridge();
-    let result = service
-        .prepare_for_session(
-            &account,
-            bridge.clone(),
-            Duration::from_secs(15),
-        )
-        .await
-        .unwrap();
+    service.prepare_for_session(&account, Some(bridge.clone())).await.unwrap();
+    let result = settled(&service, &account, &bridge).await;
     assert_eq!(result["status"], "partial");
     assert_eq!(
         result["issues"][0]["code"],
         "codex_account_source_sync_incomplete"
     );
-    settled(&service, &account, &bridge).await;
     assert!(!started(&mut receive).await);
     let restarted = AccountService::new(env.clone());
     let (_native, mut receive) = bind_native(&restarted, "partial", None);
     assert_eq!(
-        restarted
-            .prepare_for_session(
-                &account,
-                bridge.clone(),
-                Duration::from_secs(15)
-            )
-            .await
-            .unwrap()["status"],
+        restarted.prepare_for_session(&account, Some(bridge.clone())).await.unwrap()["status"],
         "partial"
     );
     assert!(receive.try_recv().is_err());
@@ -375,14 +351,7 @@ async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
     let restarted = AccountService::new(env);
     let (_native, mut receive) = bind_native(&restarted, "partial", None);
     assert_eq!(
-        restarted
-            .prepare_for_session(
-                &account,
-                bridge.clone(),
-                Duration::from_secs(15)
-            )
-            .await
-            .unwrap()["status"],
+        restarted.prepare_for_session(&account, Some(bridge.clone())).await.unwrap()["status"],
         "partial"
     );
     settled(&restarted, &account, &bridge).await;
@@ -391,30 +360,26 @@ async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
     assert_eq!(marker["status"], "partial");
 }
 #[tokio::test]
-async fn preparation_error_refuses_session_open() {
+async fn a_failed_first_preparation_does_not_refuse_the_open_and_is_retried() {
     let root = tempfile::tempdir().unwrap();
     let service = AccountService::new(AccountEnvironment::for_home(root.path()));
-    let (_native, _receive) = bind_native(&service, "error", None);
+    let (_native, mut receive) = bind_native(&service, "error", None);
     let account = service
         .create(Provider::Codex, "extra", |_| Ok(()))
         .unwrap();
     let bridge = bridge();
-    assert_eq!(
-        service
-            .prepare_for_session(
-                &account,
-                bridge.clone(),
-                Duration::from_secs(15)
-            )
-            .await
-            .unwrap_err()
-            .code,
-        "codex_account_prepare_incomplete"
-    );
+    service.prepare_for_session(&account, Some(bridge.clone())).await.unwrap();
     assert_eq!(
         settled(&service, &account, &bridge).await["status"],
         "error"
     );
+    assert!(!AccountService::prepared(&account));
+    let opened = service.prepare_for_session(&account, Some(bridge.clone())).await.unwrap();
+    assert_eq!(opened["status"], "error");
+    assert_eq!(opened["issues"][0]["code"], "codex_account_source_sync_incomplete");
+    settled(&service, &account, &bridge).await;
+    assert!(!started(&mut receive).await);
+    assert!(!started(&mut receive).await, "a segunda abertura pede o preparo de novo");
 }
 #[tokio::test]
 async fn a_prepared_account_opens_after_a_failed_preparation() {
@@ -424,23 +389,24 @@ async fn a_prepared_account_opens_after_a_failed_preparation() {
     let (_native, _receive) = bind_native(&service, "ready", None);
     let account = service.create(Provider::Codex, "extra", |_| Ok(())).unwrap();
     let bridge = bridge();
-    service.prepare_for_session(&account, bridge.clone(), Duration::from_secs(15)).await.unwrap();
+    service.prepare_for_session(&account, Some(bridge.clone())).await.unwrap();
     settled(&service, &account, &bridge).await;
     let restarted = AccountService::new(env);
     let (_native, _receive) = bind_native(&restarted, "error", None);
     restarted.prepare(&account, bridge.clone(), true).await.unwrap();
     assert_eq!(settled(&restarted, &account, &bridge).await["status"], "error");
     assert!(account.home.join(".hangar-prepared-v1").is_file(), "a falha não apaga a marca");
-    let opened = restarted.prepare_for_session(&account, bridge.clone(), Duration::ZERO).await.unwrap();
+    let opened = restarted.prepare_for_session(&account, Some(bridge.clone())).await.unwrap();
     assert_eq!(opened["status"], "error");
     settled(&restarted, &account, &bridge).await;
 }
 #[tokio::test]
-async fn first_open_waits_for_preparation_and_expired_birth_budget_refuses_open() {
+async fn the_first_open_does_not_wait_for_the_preparation() {
     for id in ["default", "extra"] {
         let root = tempfile::tempdir().unwrap();
         let service = AccountService::new(AccountEnvironment::for_home(root.path()));
-        let (_native, mut receive) = bind_native(&service, "ready", None);
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let (_native, mut receive) = bind_native(&service, "ready", Some(release.clone()));
         let account = if id == "default" {
             service.resolve(Provider::Codex, id).unwrap()
         } else {
@@ -448,28 +414,18 @@ async fn first_open_waits_for_preparation_and_expired_birth_budget_refuses_open(
         };
         std::fs::create_dir_all(&account.home).unwrap();
         let bridge = bridge();
-        assert_eq!(
-            service
-                .prepare_for_session(
-                    &account,
-                    bridge.clone(),
-                    Duration::from_secs(15)
-                )
-                .await
-                .unwrap()["status"],
-            "ready"
-        );
-        settled(&service, &account, &bridge).await;
+        service.prepare(&account, bridge.clone(), false).await.unwrap();
         assert!(!started(&mut receive).await);
-        assert!(receive.try_recv().is_err());
-        assert_eq!(
-            service
-                .prepare_for_session(&account, bridge.clone(), Duration::ZERO)
-                .await
-                .unwrap()["status"],
-            "ready",
-            "já preparada: o prazo não segura"
-        );
+        // O preparo está preso até o fim da abertura.
+        tokio::time::timeout(Duration::from_secs(15), service.prepare_for_session(&account, Some(bridge.clone())))
+            .await
+            .expect("a abertura esperou o preparo")
+            .unwrap();
+        assert!(!AccountService::prepared(&account));
+        assert!(receive.try_recv().is_err(), "a abertura usa o preparo que já está em andamento");
+        release.add_permits(1);
+        settled(&service, &account, &bridge).await;
+        assert_eq!(service.prepare_for_session(&account, Some(bridge.clone())).await.unwrap()["status"], "ready");
     }
 }
 fn interrupted(service: &AccountService, account: &Account, force: bool) -> std::path::PathBuf {
@@ -547,60 +503,43 @@ async fn pending_force_survives_interrupted_operation() {
     );
 }
 #[tokio::test]
-async fn pretrust_requires_prepared_account_and_valid_directory() {
-    for status in ["ready", "partial"] {
-        let root = tempfile::tempdir().unwrap();
-        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
-        let (native, _receive) = bind_native(&service, status, None);
-        let account = service
-            .create(Provider::Codex, "extra", |_| Ok(()))
-            .unwrap();
-        let bridge = bridge();
-        let cwd = root.path().display().to_string();
-        assert_eq!(
-            service
-                .pretrust(&account, bridge.clone(), cwd.clone())
-                .await
-                .unwrap()["status"],
-            "error"
-        );
-        assert!(
-            !native
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|c| c.starts_with("trust:"))
-        );
-        service
-            .prepare(&account, bridge.clone(), false)
-            .await
-            .unwrap();
-        assert_eq!(settled(&service, &account, &bridge).await["status"], status);
-        assert_eq!(
-            service
-                .pretrust(&account, bridge.clone(), cwd.clone())
-                .await
-                .unwrap()["status"],
-            status
-        );
-        // A confiança é local: sem o portão do preparo nem a trava da integração.
-        assert!(!native.calls.lock().unwrap().iter().any(|c| c.starts_with("trust:")));
+async fn pretrust_works_before_the_first_preparation_and_requires_a_valid_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
+    let (_native, mut receive) = bind_native(&service, "ready", None);
+    let account = service
+        .create(Provider::Codex, "extra", |_| Ok(()))
+        .unwrap();
+    let bridge = bridge();
+    let cwd = root.path().display().to_string();
+    for status in ["idle", "ready"] {
+        if status == "ready" {
+            service.prepare(&account, bridge.clone(), false).await.unwrap();
+            settled(&service, &account, &bridge).await;
+            assert!(!started(&mut receive).await);
+        }
+        assert_eq!(service.pretrust(&account, bridge.clone(), cwd.clone()).await.unwrap()["status"], status);
+        // A confiança é local: não pede preparo.
+        assert!(receive.try_recv().is_err());
         let config: toml::Table = toml::from_str(&std::fs::read_to_string(account.home.join("config.toml")).unwrap()).unwrap();
         assert_eq!(config["projects"][cwd.as_str()]["trust_level"].as_str(), Some("trusted"));
-        for invalid in [
-            "relative".to_owned(),
-            root.path().join("missing").display().to_string(),
-        ] {
-            assert_eq!(
-                service
-                    .pretrust(&account, bridge.clone(), invalid)
-                    .await
-                    .unwrap_err()
-                    .code,
-                "account_prepare_cwd_invalid"
-            );
-        }
-        settled(&service, &account, &bridge).await;
     }
+    for invalid in ["relative".to_owned(), root.path().join("missing").display().to_string()] {
+        let error = service.pretrust(&account, bridge.clone(), invalid).await.unwrap_err();
+        assert_eq!(error.code, "account_prepare_cwd_invalid");
+    }
+}
+#[tokio::test]
+async fn an_account_in_login_or_removal_refuses_the_open() {
+    let root = tempfile::tempdir().unwrap();
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
+    let (_native, _receive) = bind_native(&service, "ready", None);
+    let account = service.create(Provider::Codex, "extra", |_| Ok(())).unwrap();
+    let key = AccountKey::new(Provider::Codex, &account.home).unwrap();
+    let guard = service.locks.try_acquire(&key, GuardMode::Exclusive).unwrap();
+    let refused = service.prepare_for_session(&account, Some(bridge())).await.unwrap_err();
+    assert_eq!((refused.status, refused.code), (409, "account_busy"));
+    drop(guard);
+    service.prepare_for_session(&account, Some(bridge())).await.unwrap();
+    settled(&service, &account, &bridge()).await;
 }

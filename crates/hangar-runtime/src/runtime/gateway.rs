@@ -404,7 +404,7 @@ async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarg
     if target.provider == "codex" {
         policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
     }
-    // Também no comando reaproveitado (reabertura); no Codex, depois de preparar a conta, que o envelope liga por atalho.
+    // Também no comando reaproveitado (reabertura). No Codex o envelope liga por atalho o que a conta já tem agora.
     let program = {
         let (provider,meta,base,env) = (target.provider.clone(),target.metadata.clone(),policy.codex_environment(),env.clone());
         tokio::task::spawn_blocking(move||super::bench_isolation::wrap(&provider,&meta,&base.home,&base.claude_base.join("projects"),&env,program))

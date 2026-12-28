@@ -11,7 +11,7 @@ pontuais e registra o que passou a gerenciar. A integração funciona sem o Code
 | --- | --- |
 | Codex CLI | Executa a importação pelo app-server e instala/atualiza plugins e marketplaces pelos comandos nativos. |
 | Servidor Rust do Hangar | Acompanha as fontes locais, agenda reconciliações e atualizações e publica o estado para o painel. |
-| `hangar-codex-tui` | Aguarda a reconciliação antes de abrir o app-server da sessão e a TUI; informa falhas sem impedir a abertura. |
+| `hangar-codex-tui` | Pede a reconciliação e abre o app-server da sessão e a TUI sem esperar; informa pendências e falhas na tela. |
 | Codex Desktop | Pode executar sua própria sincronização opcional, independente do Hangar. |
 
 O reconciliador fica em `crates/hangar-harness-setup/src/codex_setup/`. A abertura e o preparo de contas,
@@ -40,8 +40,8 @@ O gatilho automático (manutenção ao fundo: servidor pronto, de hora em hora e
 (`automations`) e `CP_CODEX_SYNC_ENABLED=0`, o desligamento duro por ambiente. Nenhum deles é uma
 preferência escrita no Codex. A suíte de testes usa a variável para não acionar a integração no
 perfil de quem executa os testes; os testes específicos instanciam o serviço com diretórios
-temporários. A abertura só espera o primeiro preparo de uma conta; depois, a sessão abre com o que
-está gravado. A conferência dos catálogos de plugins não depende desses portões: sem ela, o app-server
+temporários. A abertura nunca espera o preparo, nem o primeiro de uma conta: a sessão abre com o que
+ela já tem. A conferência dos catálogos de plugins não depende desses portões: sem ela, o app-server
 reinstalaria o plugin com a sessão aberta.
 
 Os hooks do próprio Hangar (`backend/hooks/`) não passam pelo importador: o hook de estado do

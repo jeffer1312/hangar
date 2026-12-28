@@ -43,9 +43,6 @@ impl CodexSetup for Service {
     fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
         Box::pin(async move { Ok(inherit(&self.accounts, &account, force).await) })
     }
-    fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move { pretrust(&self.accounts, &account, &cwd).await })
-    }
     fn wake(&self) { self.wake.notify_one(); }
 }
 
@@ -81,44 +78,6 @@ async fn inherit(service: &AccountService, account: &Account, force: bool) -> Va
         }
     }
     result
-}
-
-async fn pretrust(
-    service: &AccountService,
-    account: &Account,
-    cwd: &str,
-) -> Result<(), String> {
-    let _guard = files::exclusive(&account.home.join(".hangar-integracao.lock"))
-        .await
-        .map_err(|e| e.to_string())?;
-    let directory = std::path::absolute(cwd).map_err(|e| e.to_string())?;
-    if !Path::new(cwd).is_absolute() || !directory.is_dir() {
-        return Err("Pasta de trabalho inválida".into());
-    }
-    let cwd = directory.to_str().ok_or("Pasta de trabalho não é UTF-8")?;
-    let config = account.home.join("config.toml");
-    let private = crate::codex_setup::status::root(&service.env.home, &account.home)
-        .map_err(|e| e.message)?;
-    files::edit_config(
-        &service.env,
-        &config,
-        &private.join("backups"),
-        &private,
-        |current| Ok(hangar_codex_account_sync::project_trust_edits(current, cwd)),
-    )
-    .await?;
-    let raw = std::fs::read_to_string(config).map_err(|e| e.to_string())?;
-    let config = instructions_toml::parse(&raw).map_err(|e| e.to_string())?;
-    if config
-        .get("projects")
-        .and_then(|p| p.get(cwd))
-        .and_then(|p| p.get("trust_level"))
-        .and_then(Value::as_str)
-        != Some("trusted")
-    {
-        return Err("Confiança da pasta não foi confirmada".into());
-    }
-    Ok(())
 }
 
 fn native_error() -> NativeError {

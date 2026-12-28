@@ -422,9 +422,7 @@ async fn prepare_response(
         };
     }
     let result = state.accounts.preparation_status(&account, &bridge).await;
-    if let Some(cwd) =
-        cwd.filter(|_| super::AccountService::prepared(&account) || matches!(result["status"].as_str(), Some("ready" | "partial")))
-    {
+    if let Some(cwd) = cwd {
         match state.accounts.pretrust(&account, bridge, cwd).await {
             Ok(result) => Json(result).into_response(),
             Err(err) => error(err),
