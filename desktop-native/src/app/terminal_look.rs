@@ -115,7 +115,7 @@ pub(super) const FOLD_SUB_INDENT: f32 = 7. + 8.;
 
 /// Linha de cima da dobra: o ponto e o título num botão, que foca pelo teclado, ativa com Enter/Espaço e leva o rótulo,
 /// como o cabeçalho da chamada.
-pub(super) fn fold_header(id: SharedString, title: String, open: bool, live: bool, failed: usize,
+pub(super) fn fold_header(id: SharedString, title: String, open: bool, live: bool, failed: usize, count_below: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
     // Conversa nova: a falha aparece na própria linha (marca vermelha e "N falhou"), sem abrir a dobra.
     let flagged = failed > 0 && !live && crate::appearance::conversation_beta();
@@ -123,7 +123,7 @@ pub(super) fn fold_header(id: SharedString, title: String, open: bool, live: boo
         div().flex_none().w(px(7.)).h(px(19.)).flex().items_center().justify_center()
             .child(chrome::small_icon(IconName::CircleX, 12., theme::danger())).into_any_element()
     } else { fold_lead(live).into_any_element() };
-    let note = flagged.then(|| super::rows::failed_count(failed));
+    let note = (flagged && !count_below).then(|| failure_badge(failed));
     let label = super::rows::tree_header_title(title.clone(), if flagged { failed } else { 0 });
     div().flex().gap(px(8.)).child(lead)
         .child(Button::new(id).ghost().flex_1().min_w_0().h_auto().p_0().justify_start().toggled(open)
@@ -131,17 +131,24 @@ pub(super) fn fold_header(id: SharedString, title: String, open: bool, live: boo
             .child(div().w_full().flex().items_center().gap(px(8.)).font_family(theme::MONO).text_size(px(12.5)).line_height(px(19.))
                 .child(div().min_w_0().text_color(if flagged { theme::text() } else { theme::muted() })
                     .when(flagged, |el| el.font_weight(FontWeight::SEMIBOLD)).child(title))
-                .when_some(note, |el, note| el.child(div().flex_none().px(px(6.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
-                    .text_color(theme::danger()).text_size(px(12.)).child(note))))
+                .children(note))
             .on_click(on_click)).into_any_element()
 }
 
+fn failure_badge(failed: usize) -> Div {
+    div().flex_none().px(px(6.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
+        .font_family(theme::MONO).text_color(theme::danger()).text_size(px(12.))
+        .child(super::rows::failed_count(failed))
+}
+
 /// Linha `⎿` da dobra recolhida: o que roda agora ou a saída de uma falha.
-pub(super) fn fold_sub(text: String, color: Hsla) -> AnyElement { fold_sub_with(text, color, None) }
+pub(super) fn fold_sub(text: String, color: Hsla) -> AnyElement { fold_sub_with(text, color, None, None) }
 
 /// A linha `⎿` com uma ação no fim (o "ver saída" da falha, na conversa nova).
-pub(super) fn fold_sub_with(text: String, color: Hsla, action: Option<AnyElement>) -> AnyElement {
-    div().flex().when(action.is_some(), |el| el.items_center()).gap(px(8.)).pl(px(FOLD_SUB_INDENT)).font_family(theme::MONO).text_size(px(12.5)).line_height(px(19.))
+fn fold_sub_with(text: String, color: Hsla, action: Option<AnyElement>, failures: Option<usize>) -> AnyElement {
+    div().flex().when(action.is_some(), |el| el.items_center().flex_wrap()).gap(px(8.)).gap_y(px(4.))
+        .pl(px(FOLD_SUB_INDENT)).font_family(theme::MONO).text_size(px(12.5)).line_height(px(19.))
+        .children(failures.map(failure_badge))
         .child(div().flex_none().text_color(theme::faint()).child("⎿"))
         .child(div().min_w_0().truncate().text_color(color).child(text))
         .children(action).into_any_element()
@@ -557,13 +564,14 @@ impl Hangar {
             let title = fold_title(&self.chat.events, folded, &folded_kinds, live.is_some());
             let toggle_key = key.clone();
             let failures: Vec<Tool> = folded.iter().filter(|t| t.result.is_some_and(|r| self.chat.events[r].is_error == Some(true))).copied().collect();
-            let mut block = vec![fold_header(SharedString::from(key.clone()), title, open, live.is_some(), failures.len(),
+            let beta = crate::appearance::conversation_beta();
+            let highlight = beta && !open && live.is_none() && !failures.is_empty();
+            let mut block = vec![fold_header(SharedString::from(key.clone()), title, open, live.is_some(), failures.len(), highlight,
                 cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)))];
             if !open {
                 // Recolhida, a dobra mostra a saída de cada falha. O comando em voo não ganha linha própria: ela surgia e
                 // sumia a cada comando e fazia a conversa pular; o título já diz o que está rodando.
                 // Conversa nova: cada falha leva o "ver saída", que abre a dobra com a saída dela.
-                let beta = crate::appearance::conversation_beta();
                 for (n, tool) in failures.iter().enumerate() {
                     let (open_key, call_key) = (key.clone(), self.chat.events[tool.call].id.clone());
                     let link = beta.then(|| Button::new(SharedString::from(format!("{key}-out-{n}"))).ghost().xsmall().h(px(19.)).px(px(4.))
@@ -572,10 +580,16 @@ impl Hangar {
                         .on_click(cx.listener(move |this, _, _, cx| for key in [&open_key, &call_key] {
                             if !this.expanded.contains(key.as_str()) { this.toggle(key.clone(), cx); }
                         })).into_any_element());
-                    block.push(fold_sub_with(self.tool_status(*tool).0, if beta { theme::danger_text() } else { theme::danger() }, link));
+                    let count = (highlight && n == 0).then_some(failures.len());
+                    block.push(fold_sub_with(self.tool_status(*tool).0, if beta { theme::danger_text() } else { theme::danger() }, link, count));
                 }
             }
-            rows.push(div().flex().flex_col().children(block).into_any_element());
+            rows.push(div().flex().flex_col()
+                .when(highlight, |el| {
+                    let (fill, border, _) = theme::alert_surface(theme::Alert::Danger);
+                    el.gap(px(8.)).py(px(10.)).pr(px(12.)).rounded(px(9.)).bg(fill).border_1().border_color(border)
+                })
+                .children(block).into_any_element());
             if open { for tool in folded { rows.push(self.render_terminal_tool(*tool, row, cx)); } }
             i += run;
         }

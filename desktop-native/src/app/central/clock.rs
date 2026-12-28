@@ -8,16 +8,15 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(IntoElement)]
 pub(super) struct LiveClock {
-    key: ElementId,
+    inline: bool,
 }
 
 impl LiveClock {
-    pub(super) fn new(key: impl Into<ElementId>) -> Self {
-        Self { key: key.into() }
-    }
+    pub(super) fn new(inline: bool) -> Self { Self { inline } }
 }
 
 struct LiveClockView {
+    inline: bool,
     visible: Rc<Cell<bool>>,
 }
 
@@ -47,14 +46,13 @@ impl Render for LiveClockView {
         let month = months[now.month0() as usize];
         let date = format!("{weekday}, {:02} {month}", now.day());
         let visible = self.visible.clone();
+        let date = div().whitespace_nowrap().text_size(px(11.)).line_height(px(13.)).text_color(theme::muted()).child(date);
 
-        div()
+        let frame = div()
             .relative()
             .size_full()
             .flex()
-            .flex_col()
-            .items_end()
-            .justify_start()
+            .map(|el| if self.inline { el.items_center().justify_end().gap(px(12.)) } else { el.flex_col().items_end().gap(px(4.)) })
             .font_family(theme::MONO)
             .child(
                 canvas(
@@ -63,47 +61,22 @@ impl Render for LiveClockView {
                 )
                 .absolute()
                 .inset_0(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .whitespace_nowrap()
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .line_height(px(24.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::text())
-                            .child(hm),
-                    )
-                    .child(
-                        div()
-                            .ml(px(1.))
-                            .text_size(px(13.))
-                            .line_height(px(16.))
-                            .text_color(theme::muted())
-                            .child(sec),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(4.))
-                    .whitespace_nowrap()
-                    .text_size(px(11.))
-                    .line_height(px(13.))
-                    .text_color(theme::faint())
-                    .child(date),
-            )
+            );
+        let time = div().flex().items_baseline().whitespace_nowrap()
+            .child(div().text_size(px(24.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text()).child(hm))
+            .child(div().ml(px(1.)).text_size(px(13.)).line_height(px(16.)).text_color(theme::muted()).child(sec));
+        if self.inline { frame.child(date).child(time) } else { frame.child(time).child(date) }
     }
 }
 
 impl RenderOnce for LiveClock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let view = chrome::keyed_view(self.key, window, cx, |cx| {
+        let (key, width, height) = if self.inline { ("central-clock-inline", 184., 26.) } else { ("central-live-clock", 132., 42.) };
+        let view = chrome::keyed_view(key.into(), window, cx, |cx| {
             chrome::pulse_every(Duration::from_secs(1), LiveClockView::awake, false, cx);
-            LiveClockView { visible: Rc::new(Cell::new(true)) }
+            LiveClockView { inline: self.inline, visible: Rc::new(Cell::new(true)) }
         });
-        view.cached(StyleRefinement::default().w(px(132.)).h(px(42.)).flex_shrink_0())
+        view.cached(StyleRefinement::default().w(px(width)).h(px(height)).flex_shrink_0())
     }
 }

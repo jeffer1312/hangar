@@ -13,13 +13,15 @@ use model::{Author, Listing, Pair, Placement, Shot};
 /// ponytail: teto das imagens decodificadas dos prints (miniaturas e as do diálogo, ~16 prints de 1280×800 inteiros);
 /// a desenhada no quadro não sai.
 const IMAGE_BUDGET: usize = 64 * 1024 * 1024;
-/// Lado da miniatura decodificada: o dobro da maior caixa (92 px), nítida em tela com escala 2.
+/// A ampliação local do painel reutiliza a miniatura que já está no cache.
 const THUMB_SIDE: u32 = 320;
 /// Teto da imagem decodificada do diálogo, a mesma da cortina da revisão.
 const FULL_SIDE: u32 = 4096;
-/// Largura das miniaturas da seção Telas e do cartão da conversa, como no desenho.
-// O painel do Contexto tem uns 270 px úteis: com 64 px por miniatura, o "x% mudou" cabe numa linha ao lado.
+/// Miniaturas do cartão da conversa e do painel clássico.
 const THUMB_W: f32 = 64.;
+const PREVIEW_PAD: f32 = 12.;
+const PREVIEW_GAP: f32 = 8.;
+const PREVIEW_ARROW: f32 = 12.;
 /// Linha do fim da conversa com os pares de um turno sem mensagem do agente.
 pub(super) const VISUAL_TAIL: &str = "__visual__";
 
@@ -69,6 +71,8 @@ pub(super) struct Panel {
     placed: Option<((u64, u64, u64, usize), Placement)>,
     /// A comparação aberta destes prints: fecha junto com a sessão.
     compare: Option<WeakEntity<compare::Compare>>,
+    /// Um par por vez pode ocupar a largura da seção Telas.
+    expanded_pair: Option<String>,
     /// Leitura de `GET visual` em voo: abortada ao trocar ou fechar a sessão.
     load_handle: Option<tokio::task::AbortHandle>,
 }
@@ -77,7 +81,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, read: Remote::default(), reads: 0, round: 0, images: MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(),
             toggling: false, toggle_error: None, saving_masks: false, mask_error: None, dismissed: HashMap::new(), pending_rename: None,
-            dismiss_gen: 0, placed: None, compare: None, load_handle: None }
+            dismiss_gen: 0, placed: None, compare: None, expanded_pair: None, load_handle: None }
     }
 }
 
@@ -217,6 +221,16 @@ impl Panel {
 /// Miniatura do print com a proporção do par.
 fn thumb(image: Option<Arc<RenderImage>>, w: f32, pair: &Pair) -> Div { thumb_view(image, w, (pair.width, pair.height)) }
 
+/// Nas menores larguras, ampliar as duas lado a lado mal mudaria o tamanho da imagem.
+fn preview_width(inner: f32, expanded: bool) -> (f32, bool) {
+    let available = (inner - 2. * (PREVIEW_PAD + 1.)).max(1.);
+    let stacked = expanded && inner < 340.;
+    let width = if stacked { available }
+        else if expanded { (available - PREVIEW_ARROW - 2. * PREVIEW_GAP) / 2. }
+        else { ((inner - 220.) / 2.).clamp(THUMB_W, 112.) };
+    (width.floor().min(THUMB_SIDE as f32), stacked)
+}
+
 /// Miniatura de um print de `size` (largura, altura); sem a imagem, a caixa vazia. A novidade desenha a mesma.
 pub(crate) fn thumb_view(image: Option<Arc<RenderImage>>, w: f32, (width, height): (u32, u32)) -> Div {
     let ratio = if width > 0 && height > 0 { (height as f32 / width as f32).clamp(0.3, 1.) } else { 0.625 };
@@ -309,6 +323,7 @@ impl Hangar {
         panel.finish_pending_rename(&owner);
         for image in panel.images.clear() { cx.drop_image(image, Some(window)); }
         panel.failed.clear();
+        panel.expanded_pair = None;
         panel.round += 1;
         panel.read.reset();
         (panel.owner, panel.placed, panel.toggling, panel.toggle_error, panel.saving_masks, panel.mask_error) = (owner, None, false, None, false, None);
@@ -376,6 +391,11 @@ impl Hangar {
         let panel = &mut self.visual;
         for image in panel.images.retain(keep) { cx.drop_image(image, Some(window)); }
         panel.failed.retain(|key, _| keep(key));
+        if panel.expanded_pair.as_ref().is_some_and(|id| !current.contains_key(id))
+            || !listing.as_ref().is_some_and(|l| l.enabled)
+        {
+            panel.expanded_pair = None;
+        }
         if let Some(owner) = &panel.owner
             && !self.sidebar.renaming.contains(&super::sidebar::Target::new(&owner.0, &owner.1))
             && panel.pending_rename.as_ref().is_none_or(|(old, _)| old != owner)
@@ -454,6 +474,7 @@ impl Hangar {
                 // Uma leitura ou máscara que chegou durante o PUT é mais nova que os pares da resposta: dela fica só o
                 // interruptor, e a releitura traz os pares de depois dele.
                 Ok(answer) => {
+                    if !answer.enabled { this.visual.expanded_pair = None; }
                     if let Some(Ok(Some(listing))) = this.visual.read.value.as_mut() { listing.take_switch(&answer); }
                     this.load_visual(window, cx);
                     this.visual_changed(cx);
@@ -548,21 +569,27 @@ impl Hangar {
 
     /// Painel Contexto › Repositório: "TELAS · N", o interruptor da conversa e os pares, do mais novo para o mais velho.
     /// `None` quando o servidor não tem a rota, enquanto a primeira leitura não chegou, ou sem sessão do dono.
-    pub(super) fn render_visual_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_visual_section(&mut self, beta_width: Option<f32>, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.loading && !self.deferred_session.visual_deferred(self.selection) {
             self.sync_visual(window, cx);
         }
-        let Some(value) = self.visual.read.value.clone() else {
-            if !self.visual.read.loading { return None }
-            let label = tr_shared("visual_section", &[]).to_uppercase();
-            return Some(div().flex().items_center().gap_2()
-                .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(label))
-                .child(chrome::Spinner::new("visual-loading", IconName::LoaderCircle, px(14.), theme::accent())));
-        };
         let title = |count: Option<usize>| {
-            let label = tr_shared("visual_section", &[]).to_uppercase();
+            let label = tr_shared("visual_section", &[]);
+            if beta_width.is_some() {
+                return match count {
+                    Some(n) => super::side::beta_count_title(label, n),
+                    None => super::side::beta_title(label).mb_0(),
+                };
+            }
+            let label = label.to_uppercase();
             div().flex_1().min_w_0().truncate().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint())
                 .child(match count { Some(n) => format!("{label} \u{b7} {n}"), None => label })
+        };
+        let Some(value) = self.visual.read.value.clone() else {
+            if !self.visual.read.loading { return None }
+            return Some(div().flex().items_center().gap_2()
+                .child(title(None))
+                .child(chrome::Spinner::new("visual-loading", IconName::LoaderCircle, px(14.), theme::accent())));
         };
         let listing = match value {
             Ok(None) => return None,
@@ -578,7 +605,8 @@ impl Hangar {
             .child(Switch::new("visual-session").checked(listing.enabled).disabled(toggling).tooltip(tr_shared("visual_switch_hint", &[]))
                 .accessibility_label(tr_shared("visual_switch", &[]))
                 .on_click(cx.listener(|this, _: &bool, window, cx| this.toggle_visual_session(window, cx))));
-        let head = super::popup::anchor(div().relative().flex().items_center().gap_2(), crate::tour::anchors::VISUAL_SCREENS)
+        let head = super::popup::anchor(div().relative().flex().items_center().gap_2()
+            .when(beta_width.is_some(), |el| el.flex_wrap().justify_between()), crate::tour::anchors::VISUAL_SCREENS)
             .child(title(Some(listing.pairs.len()))).child(switch);
         let mut body = div().flex().flex_col().child(head);
         if let Some(error) = self.visual.toggle_error.clone() {
@@ -599,17 +627,48 @@ impl Hangar {
             let (before, after) = (self.visual.image(pair, Shot::Before, false), self.visual.image(pair, Shot::After, false));
             let changed = changed_text(pair);
             let ids = ids.clone();
-            div().id(SharedString::from(format!("visual-pair-{n}"))).mt(px(4.)).ml(px(-6.)).p(px(6.)).rounded(px(8.)).flex().items_center().gap(px(8.))
+            let row = div().id(SharedString::from(format!("visual-pair-{}", pair.id))).flex().items_center()
                 .cursor_pointer().hover(|el| el.bg(theme::hover()))
                 .role(Role::Button).aria_label(format!("{} \u{b7} {changed}", model::short_url(&pair.url)))
-                .child(thumb(before, THUMB_W, pair))
-                .child(chrome::small_icon(IconName::ArrowRight, 12., theme::faint()))
-                .child(thumb(after, THUMB_W, pair))
-                .child(div().ml(px(6.)).flex_1().min_w_0().flex().flex_col().gap(px(3.)).text_size(px(12.5))
-                    .child(div().min_w_0().truncate().font_family(theme::MONO).child(model::url_path(&pair.url)))
-                    .child(div().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed)))
-                .when(pair.html && here, |el| el.child(browser_button(SharedString::from(format!("visual-pair-{n}-browser")), pair.id.clone(), cx)))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_visual_compare(&ids, n, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_visual_compare(&ids, n, window, cx)));
+            let details = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).text_size(px(12.5))
+                .child(div().min_w_0().truncate().font_family(theme::MONO).child(model::url_path(&pair.url)))
+                .child(div().when(beta_width.is_none(), |el| el.whitespace_nowrap())
+                    .font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed));
+            let browser = (pair.html && here).then(|| browser_button(SharedString::from(format!("visual-pair-browser-{}", pair.id)), pair.id.clone(), cx));
+            let Some(inner) = beta_width else {
+                return row.mt(px(4.)).ml(px(-6.)).p(px(6.)).rounded(px(8.)).gap(px(8.))
+                    .child(thumb(before, THUMB_W, pair))
+                    .child(chrome::small_icon(IconName::ArrowRight, 12., theme::faint()))
+                    .child(thumb(after, THUMB_W, pair))
+                    .child(details.ml(px(6.))).children(browser);
+            };
+            let id = pair.id.clone();
+            let expanded = self.visual.expanded_pair.as_ref() == Some(&id);
+            let (width, stacked) = preview_width(inner, expanded);
+            let image = |shot, label| div().flex_none().flex().flex_col().items_center().gap(px(6.))
+                .child(thumb(shot, width, pair))
+                .child(div().text_size(px(12.)).text_color(theme::muted()).child(tr_shared(label, &[])));
+            let previews = div().flex_shrink_0().flex().items_center().gap(px(PREVIEW_GAP)).when(stacked, |el| el.flex_col())
+                .child(image(before, "visual_before"))
+                .child(chrome::small_icon(if stacked { IconName::ArrowDown } else { IconName::ArrowRight }, PREVIEW_ARROW, theme::faint()))
+                .child(image(after, "visual_after"));
+            let zoom = div().flex_shrink_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(chrome::icon_button(SharedString::from(format!("visual-pair-zoom-{id}")),
+                    if expanded { IconName::Minimize } else { IconName::Maximize }, tr(if expanded { "viewer_zoom_out" } else { "viewer_zoom_in" }), cx)
+                    .toggled(expanded)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.visual.expanded_pair = (!expanded).then(|| id.clone());
+                        this.redraw(panes::Area::Side, cx);
+                    })));
+            let info = div().min_w_0().flex().items_center().gap(px(6.)).child(details).child(zoom).children(browser);
+            let row = row.mt(px(8.)).w_full().p(px(PREVIEW_PAD)).rounded(px(12.)).border_1().border_color(theme::border_strong());
+            if expanded || inner < 380. {
+                row.flex_col().gap(px(10.)).child(info.w_full()).child(previews)
+            } else {
+                row.gap(px(16.)).child(previews).child(info.flex_1())
+            }
         }).collect::<Vec<_>>();
         Some(body.child(div().mt(px(6.)).flex().flex_col().children(rows)))
     }
@@ -687,6 +746,17 @@ mod tests {
 
     fn pair(id: &str, created_at: u64) -> Pair {
         Pair { id: id.into(), url: format!("http://localhost:5173/{id}"), created_at, ..Default::default() }
+    }
+
+    #[test]
+    fn panel_thumbnails_grow_without_exceeding_the_available_width() {
+        for inner in [193., 253., 339.9, 340., 379., 380., 400., 616., 1400.] {
+            let (small, _) = preview_width(inner, false);
+            let (large, stacked) = preview_width(inner, true);
+            assert!(small < large && large <= THUMB_SIDE as f32);
+            let pair = if stacked { large } else { large * 2. + PREVIEW_ARROW + 2. * PREVIEW_GAP };
+            assert!(pair + (PREVIEW_PAD + 1.) * 2. <= inner, "{inner}: {pair}");
+        }
     }
 
     #[test]

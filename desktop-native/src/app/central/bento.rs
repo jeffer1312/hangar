@@ -128,6 +128,31 @@ pub(super) fn pack_bento(
     }
 }
 
+/// Divide a altura entre dois cartões da mesma coluna sem mover a linha seguinte.
+pub(super) fn balance_pairs(layout: &mut BentoLayout, pending: usize, saved: &BTreeMap<String, WidgetSpan>) {
+    for i in 0..layout.placed.len() {
+        let (first, rest) = layout.placed.split_at_mut(i + 1);
+        let card = &mut first[i];
+        if card.row != 0 || card.row_span != 2 || saved.contains_key(&card.id) {
+            continue;
+        }
+        let target = match card.id.as_str() {
+            "quotas" => 310.,
+            "machine" if card.width >= 410. => 262.,
+            "attention-inbox" => 148. + 64. * pending.min(3) as f32,
+            _ => continue,
+        };
+        let Some(next) = rest.iter_mut().find(|other| {
+            other.col == card.col && other.col_span == card.col_span && other.row == card.row_span
+        }) else { continue };
+        if saved.contains_key(&next.id) { continue; }
+        let freed = (card.height - target).max(0.);
+        card.height -= freed;
+        next.y -= freed;
+        next.height += freed;
+    }
+}
+
 fn find_first_fit(occupied: &[Vec<bool>], cols: usize, w: usize, h: usize) -> (usize, usize) {
     let mut row = 0usize;
     loop {
@@ -259,6 +284,25 @@ pub(super) fn resize_delta_to_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attention_gives_unused_height_to_the_next_card_without_touching_saved_sizes() {
+        let cards = ["attention-inbox", "machine", "memory-map", "usage", "other"]
+            .map(|id| (id.to_owned(), default_span(id)));
+        let original = pack_bento(&cards, 4, 940., ROW_HEIGHT, GRID_GAP);
+        let saved = BTreeMap::from([cards[3].clone()]);
+        let mut empty = original.clone();
+        balance_pairs(&mut empty, 0, &saved);
+        let mut pending = original.clone();
+        balance_pairs(&mut pending, 1, &saved);
+        assert!(pending.placed[0].height > empty.placed[0].height);
+        for layout in [empty, pending] {
+            let below = &layout.placed[2];
+            assert_eq!(layout.placed[0].height + GRID_GAP, below.y);
+            assert_eq!(below.y + below.height + GRID_GAP, layout.placed[4].y);
+            for i in [1, 3, 4] { assert_eq!(layout.placed[i], original.placed[i]); }
+        }
+    }
 
     #[test]
     fn tall_card_packs_alongside_stacked_compact_cards() {
