@@ -1,5 +1,5 @@
 require('./src/net/appStart');
-require('expo');
+const { requireOptionalNativeModule } = require('expo');
 const { Platform } = require('react-native');
 const Constants = require('expo-constants').default;
 const Updates = require('expo-updates');
@@ -7,7 +7,8 @@ const { installFatalErrorCapture, installNativeCrashCapture } = require('./src/n
 
 const fatalMetadata = {
   platform: Platform.OS,
-  version: Constants.expoConfig?.version,
+  // A do binário, a mesma que o iOS informa na queda nativa; a do `expoConfig` muda com a OTA.
+  version: requireOptionalNativeModule('ExponentConstants')?.manifest?.version ?? Constants.expoConfig?.version,
   runtime: typeof Constants.expoConfig?.runtimeVersion === 'string' ? Constants.expoConfig.runtimeVersion : undefined,
   updateId: Updates.updateId ?? undefined,
   embedded: Updates.isEmbeddedLaunch,

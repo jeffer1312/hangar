@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 
-it('instala captura antes de carregar rotas, inicia leitura do cofre e identifica o bundle OTA', () => {
+it('instala captura antes de carregar rotas, inicia leitura do cofre e identifica o binário e o bundle OTA', () => {
   const order: string[] = [];
   const install = vi.fn(() => { order.push('capture'); });
   const installNative = vi.fn(() => { order.push('native-capture'); });
@@ -16,7 +16,10 @@ it('instala captura antes de carregar rotas, inicia leitura do cofre e identific
     ErrorUtils: errorUtils, RN$registerExceptionListener: listener,
     require: (path: string) => {
       if (path === './src/net/appStart') { order.push('start'); return {}; }
-      if (path === 'expo') { order.push('expo'); return {}; }
+      if (path === 'expo') {
+        order.push('expo');
+        return { requireOptionalNativeModule: (name: string) => name === 'ExponentConstants' ? { manifest: { version: '0.0.9' } } : null };
+      }
       if (path === 'react-native') return { Platform: { OS: 'ios' } };
       if (path === 'expo-constants') return { default: { expoConfig: { version: '0.1.0', runtimeVersion: 'native-2' } } };
       if (path === 'expo-updates') return { updateId: 'ota-one', isEmbeddedLaunch: false };
@@ -32,6 +35,6 @@ it('instala captura antes de carregar rotas, inicia leitura do cofre e identific
   expect(order).toEqual(['start', 'expo', 'capture', 'native-capture', 'files', 'servers-load', 'router']);
   expect(loadServers).toHaveBeenCalledOnce();
   expect(install).toHaveBeenCalledWith({ errorUtils, exceptions, registerExceptionListener: listener,
-    metadata: { platform: 'ios', version: '0.1.0', runtime: 'native-2', updateId: 'ota-one', embedded: false } });
-  expect(installNative).toHaveBeenCalledWith(native, { platform: 'ios', version: '0.1.0', runtime: 'native-2', updateId: 'ota-one', embedded: false });
+    metadata: { platform: 'ios', version: '0.0.9', runtime: 'native-2', updateId: 'ota-one', embedded: false } });
+  expect(installNative).toHaveBeenCalledWith(native, { platform: 'ios', version: '0.0.9', runtime: 'native-2', updateId: 'ota-one', embedded: false });
 });
