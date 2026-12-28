@@ -46,7 +46,10 @@ fn mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn load(path: &str) -> Result<String, InlineError> {
+/// Se o caminho, citado entre aspas, é achado inteiro pela troca.
+pub(crate) fn citable(path: &str) -> bool { PATH.captures(&format!("\"{path}\"")).is_some_and(|c| c.name("p").is_some_and(|p| p.as_str() == path)) }
+
+pub(crate) fn load(path: &str) -> Result<String, InlineError> {
     let meta = std::fs::metadata(path).map_err(|_| InlineError::Missing(path.into()))?;
     // FIFO ou dispositivo com nome de imagem travaria a leitura.
     if !meta.is_file() { return Err(InlineError::Missing(path.into())); }

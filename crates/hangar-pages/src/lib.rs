@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! Páginas HTML que o agente publica na conversa: guardadas por sessão, com tema e ponte injetados.
+pub mod before_after;
 pub mod chrome;
 pub mod images;
 pub mod store;
