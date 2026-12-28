@@ -316,11 +316,28 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     Ok((pool_key,Launch { program,env }))
 }
 
-/// As `-c` que o Hangar põe em toda sessão Codex do usuário: o contexto de 1M e a sugestão de plugins desligada.
+/// As `-c` que o Hangar põe em toda sessão Codex do usuário: o contexto de 1M, a sugestão de plugins desligada e os
+/// catálogos lidos da cópia local.
 pub fn session_overrides(codex_home:&Path,runtime_config:&Value) -> Vec<String> {
     let mut overrides = context_overrides(codex_home,runtime_config);
     overrides.extend(suggest_override(codex_home));
+    overrides.extend(catalog_overrides(codex_home));
     overrides
+}
+
+/// Ao subir, o app-server baixa de novo os catálogos Git: o grande estoura o prazo e avisa na conversa, e o plugin que
+/// mudou perde a aprovação dos hooks. Como `local`, ele lê a cópia que a manutenção do Hangar já atualiza ao fundo.
+/// Só com a cópia no lugar: sem ela, o catálogo sumiria da lista.
+fn catalog_overrides(codex_home:&Path) -> Vec<String> {
+    let config = read_config(codex_home).unwrap_or_default();
+    config.get("marketplaces").and_then(toml::Value::as_table).into_iter().flatten()
+        .filter(|(name,market)|market.get("source_type").and_then(toml::Value::as_str) == Some("git")
+            // O `-c` separa a chave nos pontos, sem aspas.
+            && !name.is_empty() && name.bytes().all(|b|b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .map(|(name,_)|(name,codex_home.join(".tmp").join("marketplaces").join(name)))
+        .filter(|(_,copy)|copy.is_dir())
+        .flat_map(|(name,copy)|[format!("marketplaces.{name}.source_type=\"local\""),
+            format!("marketplaces.{name}.source={}",toml_string(&copy.to_string_lossy()))]).collect()
 }
 
 /// Para oferecer plugin que a conta não tem, o Codex relê o catálogo remoto inteiro antes de cada pedido ao modelo.
@@ -492,6 +509,19 @@ mod tests {
         for launch in [launch_env(&base,&dir,&meta).unwrap(),pool_launch_env(&base,&dir,&meta).unwrap().1] {
             assert!(launch.program.windows(2).any(|w|w == ["-c","features.tool_suggest=false"]),"{:?}",launch.program);
         }
+    }
+
+    /// Só o catálogo Git com cópia baixada vira `local`, com as duas chaves: uma só o tiraria da lista.
+    #[test]
+    fn downloaded_git_catalogs_are_read_from_their_copy() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(catalog_overrides(home.path()).is_empty(),"instalação nova, sem config.toml");
+        std::fs::write(home.path().join("config.toml"),"[marketplaces.big]\nsource_type = \"git\"\nsource = \"https://example.invalid/big\"\n\
+            [marketplaces.here]\nsource_type = \"local\"\n[marketplaces.new]\nsource_type = \"git\"\n[marketplaces.\"a.b\"]\nsource_type = \"git\"\n").unwrap();
+        let copies = home.path().join(".tmp").join("marketplaces");
+        for name in ["big","here","a.b"] { std::fs::create_dir_all(copies.join(name)).unwrap(); }
+        assert_eq!(catalog_overrides(home.path()),["marketplaces.big.source_type=\"local\"".to_owned(),
+            format!("marketplaces.big.source={}",toml_string(&copies.join("big").to_string_lossy()))]);
     }
 
     #[test]

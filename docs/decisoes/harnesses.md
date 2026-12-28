@@ -778,6 +778,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Sessão Codex sobe com `features.tool_suggest=false`**, com e sem terminal, salvo escolha escrita no `config.toml` da
   conta: a sugestão de plugin relê o catálogo remoto inteiro antes de cada pedido ao modelo. Na bancada, só a limpa fica
   sem ela. Ver [a entrada](#sugestão-de-plugins-do-codex-desligada-28122026).
+- **O app-server da sessão nunca atualiza os catálogos Git**: a subida passa cada um como `local`, apontando para a cópia já baixada
+  da conta, e quem atualiza é a manutenção ao fundo. Vale com e sem terminal, menos na bancada limpa. Ver
+  [a entrada](#catálogo-git-lido-da-cópia-local-na-subida-do-codex-28122026).
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
 - **O preparo de uma conta Codex nunca segura nem recusa a abertura**, com e sem terminal, nem na primeira vez da
@@ -4979,6 +4982,22 @@ gerava `codex_account_source_unreadable`, e qualquer pendência de leitura da or
   sucesso dos outros catálogos. Só essa mensagem pausa, por 24 h: rede fora falha antes, no `git ls-remote`.
   A integração da padrão respeita a pausa, salvo no botão Reconciliar. Cada catálogo é conferido num comando próprio.
 - **Sem registro**: a falha de hook do Codex só aparecia na conversa, e a rodada não gravava duração nem fim.
+
+## Catálogo Git lido da cópia local na subida do Codex (28/12/2026)
+
+O app-server atualiza sozinho os catálogos Git ao subir. Num PC Linux, o de 995 MB passou dos 30 s fixos do CLI e o aviso `Codex
+could not update marketplace` entrou na conversa a cada abertura. A pausa de 24 h segura só a conferência do Hangar.
+
+Pelo código da `rust-v0.177.4` e em `CODEX_HOME` temporário:
+
+- **O que não desliga**: `auto_update=false` clonou igual, e não achei variável de ambiente. `features.plugins=false` desliga,
+  mas tira todos os plugins.
+- **O que desliga**: `-c marketplaces.X.source_type="local"` com `-c marketplaces.X.source="<cópia em .tmp/marketplaces/X>"`.
+  Nenhum comando git rodou, o plugin seguiu instalado e ativo, com a skill, e o `config.toml` não mudou.
+- **As duas chaves juntas, e só com a cópia no lugar**: uma só, ou pasta que não existe, some com o catálogo sem erro.
+- **Por que clonava sempre**: `plugin marketplace add` não grava `.codex-marketplace-install.json`, e sem ele a subida clona mesmo com
+  a revisão igual. Só a atualização que termina grava.
+- **Quem atualiza**: a manutenção ao fundo, com `codex plugin marketplace upgrade`, que lê o `config.toml` sem a `-c`.
 
 ## Lista de plugins do Codex por catálogo (27/12/2026)
 
