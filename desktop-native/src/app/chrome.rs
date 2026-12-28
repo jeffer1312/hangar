@@ -1,5 +1,5 @@
 // Peças visuais repetidas entre compositor, lista e painel: a medida de cada uma é a do web.
-use gpui_kit::{component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, button::*}, prelude::FluentBuilder, *};
+use gpui_kit::{component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, button::*, input::{Input, InputState}}, prelude::FluentBuilder, *};
 use gpui_kit::assets::IconName;
 use crate::theme;
 use crate::appearance::{self, SurfaceMaterial};
@@ -12,6 +12,8 @@ mod calm;
 /// que pinta as marcas flutuantes, então a cadência é o custo da sessão trabalhando. Relógios próprios,
 /// fora de fase entre si, somariam quadros; na grade, as views que batem juntas saem num quadro só.
 const PULSE_TICK: Duration = Duration::from_micros(66_667);
+/// Duas por batida da grade: a de dentro cai no mesmo quadro que as marcas.
+pub(crate) const SMOOTH_TICK: Duration = Duration::from_nanos(66_667_000 / 2);
 /// Com a animação parada (sem foco, movimento reduzido, desenho por software ou fora da tela), de quanto em quanto ela
 /// confere se pode voltar a andar.
 const PULSE_PAUSED_CHECK: Duration = Duration::from_millis(500);
@@ -33,6 +35,15 @@ pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.g
 /// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
 pub(crate) fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
 
+pub(super) fn input_field(label: String, input: &Entity<InputState>, saving: bool) -> Div {
+    labeled_field(label.clone(), Input::new(input).disabled(saving).aria_label(label))
+}
+
+/// O rótulo em cima do campo; a miniatura da novidade `email-do-connect` passa um campo desenhado.
+pub(crate) fn labeled_field(label: String, input: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(px(6.)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)).child(input)
+}
+
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 
@@ -46,10 +57,16 @@ pub(super) fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
-/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade.
+/// Quanto falta para a próxima batida de `period` no relógio comum.
+fn until_beat(period: Duration) -> Duration {
+    period - Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % period.as_nanos()) as u64)
+}
+
+/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade. Na grade do
+/// relógio comum: as de mesmo período caem no mesmo quadro.
 pub(super) fn pulse_every<V: 'static>(period: Duration, awake: fn(&V) -> bool, respect_motion: bool, cx: &mut Context<V>) {
     cx.spawn(async move |view, cx| loop {
-        cx.background_executor().timer(period).await;
+        cx.background_executor().timer(until_beat(period)).await;
         let Ok(moving) = view.update(cx, |view, cx| {
             let allowed = if respect_motion { motion_allowed(cx) } else { WINDOW_ACTIVE.get() };
             let moving = allowed && awake(view);
@@ -97,8 +114,7 @@ fn join_beats(beat: Beat, cx: &mut App) {
     let me = CLOCKS.get() + 1;
     (CLOCKS.set(me), CLOCK.set(me), PAUSED.set(false));
     cx.spawn(async move |cx| loop {
-        let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
-        cx.background_executor().timer(PULSE_TICK - into).await;
+        cx.background_executor().timer(until_beat(PULSE_TICK)).await;
         if CLOCK.get() != me { break; }
         let (moving, left) = cx.update(beat_all);
         if left == 0 { CLOCK.set(0); break; }
@@ -1453,6 +1469,11 @@ pub fn fold_triangle(turn: f32) -> impl IntoElement {
         path.close();
         if let Ok(path) = path.build() { window.paint_path(path, theme::faint()); }
     }).size(px(9.)).flex_shrink_0()
+}
+
+/// Botão cheio de alto contraste: branco no escuro, escuro no claro.
+pub(crate) fn contrast(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx).color(theme::text()).foreground(theme::background()).hover(theme::text().opacity(0.88)).active(theme::text().opacity(0.8))
 }
 
 pub fn small_icon(icon: IconName, size: f32, color: Hsla) -> Icon {

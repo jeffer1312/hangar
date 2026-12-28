@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use std::{io, net::SocketAddr, path::Path, sync::Arc};
 pub use hangar_session_open_policy::{Defaults, SessionOptions};
 
-use hangar_session_open_policy::{AgentProvider, check_effort, valid_model_of};
 use crate::{routes::{AppState, gate}, session_open::PermissionMode, session_write::{detail_body, json_response}};
 
 #[derive(Deserialize)]
@@ -25,19 +24,7 @@ impl Scope {
     }
 
     fn accepts(&self, value: &Defaults) -> bool {
-        let opencode = self.provider == "opencode";
-        let agent = if opencode { AgentProvider::OpenCode } else { AgentProvider::Claude };
-        (value.model.is_empty() || valid_model_of(agent, &value.model))
-            && (["", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&value.effort.as_str())
-                || (opencode && check_effort(agent, &value.effort).is_ok()))
-            && (value.permission.is_empty() || match self.provider.as_str() {
-                "claude" => PermissionMode::claude(&value.permission).is_some(),
-                "codex" => PermissionMode::codex(&value.permission).is_some(),
-                "antigravity" => PermissionMode::antigravity(&value.permission).is_some(),
-                "kimi" => PermissionMode::kimi(&value.permission).is_some(),
-                "opencode" => PermissionMode::opencode(&value.permission).is_some(),
-                _ => false,
-            })
+        store::accepts(&self.provider, value)
     }
 }
 
@@ -52,19 +39,12 @@ struct Save {
 #[derive(Serialize)]
 struct Selection { configured: bool, defaults: Option<Defaults> }
 
-/// A trava de quem grava, para ler e reescrever o arquivo sem outra gravação no meio.
-fn write_lock(path: &Path, saving: bool) -> io::Result<Option<std::fs::File>> {
-    if !saving { return Ok(None); }
-    std::fs::create_dir_all(path.parent().ok_or_else(|| io::Error::other("pasta ausente"))?)?;
-    hangar_core::fs::lock_file(&path.with_extension("lock")).map(Some)
-}
-
 fn selection(path: &Path, key: &str, save: Option<Save>) -> io::Result<Selection> {
-    let _lock = write_lock(path, save.is_some())?;
+    let _lock = save.is_some().then(|| store::lock(path)).transpose()?;
     let mut entries = read(path)?;
     if let Some(save) = save.filter(|save| !save.if_absent || !entries.contains_key(key)) {
         entries.insert(key.to_owned(), save.defaults);
-        crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&entries)?)?;
+        store::save(path, &entries)?;
     }
     Ok(Selection { configured: entries.contains_key(key), defaults: entries.remove(key).flatten() })
 }
@@ -81,11 +61,11 @@ struct SaveOptions {
 struct OptionsSelection { configured: bool, options: SessionOptions }
 
 fn options_selection(path: &Path, save: Option<SaveOptions>) -> io::Result<OptionsSelection> {
-    let _lock = write_lock(path, save.is_some())?;
+    let _lock = save.is_some().then(|| store::lock(path)).transpose()?;
     // Gravação explícita substitui sem ler: é ela que recupera um arquivo ilegível.
     let current = if save.as_ref().is_some_and(|save| !save.if_absent) { None } else { read_json(path)? };
     if let Some(save) = save.filter(|_| current.is_none()) {
-        crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&save.options)?)?;
+        store::save(path, &save.options)?;
         return Ok(OptionsSelection { configured: true, options: save.options });
     }
     Ok(OptionsSelection { configured: current.is_some(), options: current.unwrap_or_default() })

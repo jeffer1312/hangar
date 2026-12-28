@@ -200,6 +200,8 @@ pub struct AppState {
     pub placement_reservations: Arc<crate::placement::context::Reservations>,
     /// Cache em memória + disco da frota de máquinas do dono.
     pub fleet: Arc<crate::fleet::Fleet>,
+    /// A máquina principal: o papel desta e o andamento da rodada com ela.
+    pub main_machine: Arc<crate::main_machine::MainMachine>,
     /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
     /// O Assistente: o banco e o token de cada rodada em curso (`/mcp/assistant/`).
@@ -399,6 +401,7 @@ impl AppState {
             connect_devices,
             connect_supervisor,
             fleet: Arc::default(),
+            main_machine: Arc::default(),
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
@@ -591,6 +594,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.memory_state()));
     let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.memory_state()));
     let _hide_children = crate::AbortOnDrop(crate::hide_children::spawn(state.clone()));
+    let _main_machine = crate::AbortOnDrop(crate::main_machine::cycle::spawn(state.clone()));
     let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.memory_state()));
     let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.memory_state()));
     let _memory_habits = crate::AbortOnDrop(crate::memory::habits::spawn(state.memory_state()));
@@ -1035,21 +1039,28 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
 /// `/api/*` já davam (`share::gate::preflight`): recusa rede privada e aceita qualquer método pedido.
 async fn edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
     if let Some(response) = crate::share::gate::preflight(&req) { return response; }
-    body_cap_and_access_line(&st, req, next).await
+    let cap = crate::uploads::http::body_cap(&req);
+    body_cap_and_access_line(&st, req, next, cap).await
 }
 
-/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); o teto e a linha são os mesmos.
+/// A 8766 tem o preflight do porteiro dela (`share::gate::preflight`); a linha é a mesma, e o teto é sempre o comum.
 async fn guest_edge_rules(State(st): State<Arc<AppState>>, req: Request, next: axum::middleware::Next) -> Response {
-    body_cap_and_access_line(&st, req, next).await
+    body_cap_and_access_line(&st, req, next, crate::http_body_limit::MAX_BYTES).await
 }
 
-async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next) -> Response {
-    if crate::http_body_limit::precheck(req.headers()).is_some() {
-        return declared_too_large(req);
+fn capped(req: Request, cap: usize) -> Request {
+    let mut req = req.map(|body| Body::new(http_body_util::Limited::new(body, cap)));
+    req.extensions_mut().insert(crate::uploads::http::AppliedCap(cap as u64));
+    req
+}
+
+async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middleware::Next, cap: usize) -> Response {
+    if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() {
+        return declared_too_large(req, cap);
     }
     let (method, path, correlation) = (req.method().clone(), req.uri().path().to_owned(), diag_req(&req));
     // Corpo em partes acima do teto: o leitor recebe o erro de limite, que vira 413.
-    let req = req.map(|body| Body::new(http_body_util::Limited::new(body, crate::http_body_limit::MAX_BYTES)));
+    let req = capped(req, cap);
     let started = Instant::now();
     let response = next.run(req).await;
     access_line(st, &method, &path, &correlation, response, started.elapsed()).await
@@ -1058,23 +1069,27 @@ async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middl
 /// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo, o do Assistente também, e
 /// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por um tempo
 /// curto: fechar com dados ainda chegando vira RST, e o cliente perde a resposta.
-fn declared_too_large(req: Request) -> Response {
+fn declared_too_large(req: Request, cap: usize) -> Response {
     let path = req.uri().path();
     let file = *req.method() == Method::POST
         && (crate::uploads::http::tail(path).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"))
             || matches!(path, "/api/assistant/uploads" | "/api/assistant/uploads/"));
     let mut response = if file {
-        crate::uploads::http::failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
+        crate::uploads::http::too_large(cap as u64)
     } else {
         hangar_core::http::too_large(req.headers())
     };
     crate::http_cors::apply(req.headers(), &mut response);
-    let mut body = req.into_body();
+    drain(req.into_body());
+    response
+}
+
+/// Lê e descarta por um tempo curto o corpo de um pedido recusado, para a resposta chegar.
+pub(crate) fn drain(mut body: Body) {
     tokio::spawn(tokio::time::timeout(Duration::from_secs(2), async move {
         use http_body_util::BodyExt;
         while let Some(Ok(_)) = body.frame().await {}
     }));
-    response
 }
 
 /// A linha `api.servidor` de todo pedido: só 5xx ou 1 s até os cabeçalhos. O diário da tela fica de
@@ -1334,6 +1349,17 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/hide-children", axum::routing::get(crate::hide_children::handle).put(crate::hide_children::handle))
+        .route("/api/main-machine", axum::routing::get(crate::main_machine::routes::handle).put(crate::main_machine::routes::handle))
+        .route("/api/main-machine/conflicts/seen", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/entries", get(crate::main_machine::routes::handle))
+        .route("/api/main-machine/deposit", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/wake", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy", get(crate::main_machine::routes::handle).post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/sync", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/heavy/copy", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/copy", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/differences/ignore", axum::routing::post(crate::main_machine::routes::handle))
+        .route("/api/main-machine/undo", axum::routing::post(crate::main_machine::routes::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
         // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/themes", axum::routing::get(crate::themes_routes::collection).post(crate::themes_routes::collection))
@@ -1470,6 +1496,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .fallback(without_route)
         .with_state(state.clone())
         .merge(owner_share_router(&state, pair))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::main_machine::routes::notice_writes))
         .layer(axum::middleware::from_fn(request_auth))
         .layer(axum::middleware::from_fn_with_state(state.clone(),crate::engines::cors_layer))
 }
@@ -1908,6 +1935,12 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         match who(&st, peer, &req).await { Ok((_, caller)) => caller, Err(e) => return crate::auth::unavailable(e) }
     } else { None };
     if matches!(&caller, Some(Caller::Owner)) || (uploads && session_ok(&caller)) {
+        // A borda dá o teto do vídeo antes de saber quem pede; ele é só do dono.
+        let req = if uploads && !matches!(&caller, Some(Caller::Owner)) {
+            let cap = crate::http_body_limit::MAX_BYTES;
+            if crate::http_body_limit::precheck_with_limit(req.headers(), cap).is_some() { return declared_too_large(req, cap); }
+            capped(req, cap)
+        } else { req };
         let upload_epoch = crate::telemetry_hooks::upload_epoch(&st, &req, caller.as_ref());
         let headers = req.headers().clone();
         let path = req.uri().path().to_owned();

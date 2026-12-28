@@ -16,6 +16,7 @@ mod session_cache;
 mod session_tabs;
 mod manual_order;
 mod machine_order;
+pub(crate) mod main_machine;
 mod row_pieces;
 mod row_motion;
 pub(crate) use row_pieces::{flash_look, scheduled_mark};
@@ -121,6 +122,7 @@ mod model_mention;
 pub(crate) use model_mention::{render_group_title as mention_model_title, row_face as mention_model_row, tag as model_tag};
 mod server_config;
 mod scheduled;
+mod project_folders_page;
 mod worktree_settings;
 mod limit_switch;
 mod company;
@@ -150,7 +152,7 @@ pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
 pub(crate) use costs::{limit_news, renewal_button, renewal_strip, week_news, week_overview};
-pub(crate) use assistant::{card_view as assistant_card_view, engine_chip as assistant_engine_chip, engine_row as assistant_engine_row,
+pub(crate) use assistant::{and_list, card_view as assistant_card_view, engine_chip as assistant_engine_chip, engine_row as assistant_engine_row,
     topbar_button as assistant_topbar_button};
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
@@ -188,7 +190,7 @@ pub(crate) use company_inbox::company_invites_icon;
 pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pair_level_popover, request_band as pair_request_band};
 pub(crate) use connect::{email_banner as connect_email_banner, email_code_step as connect_email_code_step,
     email_form_step as connect_email_form_step, email_section as connect_email_section, email_section_ready as connect_email_section_ready};
-pub(crate) use sync::labeled_field;
+pub(crate) use chrome::labeled_field;
 pub(crate) use sign_in::{account_top as sign_in_account_top, default_picks as sign_in_default_picks, enter_button as sign_in_enter_button,
     form_field as sign_in_form_field, form_heading as sign_in_form_heading, machine_subtitle as sign_in_machine_subtitle,
     pick_checkbox as sign_in_pick_checkbox, pick_row as sign_in_pick_row, section_heading as sign_in_section_heading, sign_in_card,
@@ -234,7 +236,6 @@ mod machines_tray;
 mod subagent;
 pub(crate) mod dictation;
 mod dictation_pieces;
-mod sync;
 mod connect;
 mod devices;
 mod guests;
@@ -749,8 +750,9 @@ enum Payload {
     ServerConfig(server_config::ServerConfigReply),
     Scheduled(scheduled::Reply),
     Tickets(mission::Reply),
+    ProjectFolders(project_folders_page::FoldersReply),
     WorktreeSettings(worktree_settings::WorktreeSettingsReply),
-    Sync(sync::SyncReply),
+    Guests(guests::GuestsReply),
     Connect(connect::ConnectReply),
     // Configuração compartilhada: fala com várias máquinas, cada uma pelo token dela.
     SharedConfig(shared_config::SharedConfigReply),
@@ -857,7 +859,15 @@ type NewChatSnapshot = (u64, String, Vec<u64>);
 
 #[derive(Clone)]
 /// `sent`: quanto já saiu do envio em curso (enviado, total).
-struct Attachment { id: u64, name: String, bytes: Arc<Vec<u8>>, image: Option<Arc<Image>>, state: AttachState, upload: Option<Background>, sent: Option<(u64, u64)> }
+struct Attachment { id: u64, name: String, bytes: Arc<Vec<u8>>, image: Option<Arc<Image>>, state: AttachState, upload: Option<Background>, sent: Option<(u64, u64)>,
+    /// A fala que não virou texto: vai com o pedido de transcrevê-la, e volta à linha dela se a mensagem não sair.
+    voice: Option<dictation::Clip> }
+
+/// O caminho do anexo na mensagem; o da fala leva o pedido junto, que a bolha não mostra.
+fn sent_upload(mut uploaded: Uploaded, request: Option<String>) -> Uploaded {
+    if let Some(request) = request { uploaded.path = format!("{} {request}", uploaded.path); }
+    uploaded
+}
 
 /// O progresso do envio do anexo `id` para a tela, sem esperar vaga na fila: o próximo aviso cobre o que se perder.
 fn upload_reporter(tx: async_channel::Sender<Envelope>, connection: u64, key: SessionKey, id: u64) -> impl FnMut(u64, u64) + Send + 'static {
@@ -1634,11 +1644,11 @@ pub struct Hangar {
     server_config: server_config::ServerConfig,
     compact_limit: compact_limit::CompactLimit,
     scheduled: scheduled::Scheduled,
+    folders_page: project_folders_page::FoldersPage,
     worktree_settings: worktree_settings::WorktreeSettings,
     limit_switch: limit_switch::LimitSwitchSettings,
     placement: placement::PlacementSettings,
     auto_hide: auto_hide::AutoHidePage,
-    sync: sync::Sync,
     guests: guests::Guests,
     /// A entrada pela conta do Connect no cartão de conexão: conta, convidado e a liberação deste computador.
     sign_in: sign_in::SignIn,
@@ -1650,6 +1660,7 @@ pub struct Hangar {
     devices: devices::Devices,
     shared: shared_config::SharedConfig,
     machines: machines::Machines,
+    main_machine: main_machine::MainMachine,
     // Custos e Estatísticas de uso: página própria por cima da janela, fora das Configurações.
     costs: costs::Costs,
     worktrees: worktrees::Worktrees,
@@ -1754,6 +1765,8 @@ pub struct Hangar {
     setup_hidden: Option<Entity<setup::SetupWizard>>,
     /// O cartão da entrada sem conexão salva: procurando ou o que achou neste computador.
     entry: Option<setup::Entry>,
+    /// Por onde a pessoa saiu da primeira tela; o cartão aberto oferece voltar.
+    welcome_door: Option<setup::Door>,
     /// O tour de primeiro uso, as dicas e o que já foi visto (`tour.json`).
     tour: crate::tour::Tour,
     tour_planner: crate::tour::steps::Planner,
@@ -1954,6 +1967,7 @@ impl Hangar {
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
+                        n if n.starts_with("main-machine-") => this.main_machine_preview(n, window, cx),
                         "company-pair" => this.company_pair_preview(None, window, cx),
                         "company-pair-folder" => this.company_pair_preview(Some(create::Menu::Folder), window, cx),
                         "company-pair-model" => this.company_pair_preview(Some(create::Menu::Model), window, cx),
@@ -2055,8 +2069,8 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
-            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
+            folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
@@ -2075,7 +2089,7 @@ impl Hangar {
             electron_offer: saved.is_none() && crate::electron::exists(),
             setup: None,
             setup_hidden: None,
-            entry: probe.then_some(setup::Entry::Probing),
+            entry: probe.then_some(setup::Entry::Probing), welcome_door: None,
             tour: Self::load_tour(),
             tour_planner: Default::default(),
             tour_dirty: true,
@@ -2179,7 +2193,7 @@ impl Hangar {
     fn server_label(&self, cx: &App) -> String {
         let address = self.address.read(cx).value().to_string();
         if let Some(entry) = self.server_entry(&servers::norm(&address))
-            && !entry.label.is_empty() && entry.label != servers::default_label(&address) { return entry.label.clone(); }
+            && !entry.label.is_empty() && (servers::is_this_computer(&address) || entry.label != servers::default_label(&address)) { return entry.label.clone(); }
         let host = address.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
         if host.is_empty() { tr("connection") } else { host.to_owned() }
     }
@@ -2341,8 +2355,7 @@ impl Hangar {
         if self.connection != connection || !self.post_connect.consume(connection) { return; }
         self.sync_tour_progress();
         if self.active_invite() { return; }
-        self.ask_consent(machines::Consent::AutoReport, window, cx);
-        self.ask_consent(machines::Consent::Telemetry, window, cx);
+        self.ask_main_machine(window, cx);
         self.send_crash_telemetry();
         self.send_settings_snapshot(false, cx);
         // Importa na conexão, sem depender de abrir novamente a tela onde a opção foi marcada.
@@ -2462,7 +2475,7 @@ impl Hangar {
         }
         self.connection_dialog = false;
         // Conectado por qualquer caminho: reabrir o cartão mostra endereço + token, não a entrada da primeira abertura.
-        self.entry = None;
+        (self.entry, self.welcome_door) = (None, None);
         self.root_focus.focus(window, cx);
         self.reset_device(window, cx);
         // Convite só enxerga a própria sessão: custos, contas, busca, configuração e avisos do servidor responderiam 403.
@@ -2601,7 +2614,6 @@ impl Hangar {
         self.sidebar.reset_server();
         // A lista viva da nova conexão chega pelo stream dela; o cartão da pergunta segue, com a conexão que ele guarda.
         (self.live_terms, self.hangar_open, self.hangar_error) = (Vec::new(), false, None);
-        self.sync = sync::Sync::default();
         self.connect_reset();
         self.devices = devices::Devices::default();
         self.shared = shared_config::SharedConfig::default();
@@ -2708,6 +2720,7 @@ impl Hangar {
         self.part_arrived.clear();
         let key = self.session_server().and_then(|server| SessionKey::for_open_chat(&server, &session));
         let cache_key = self.session_server().and_then(|server| session_cache::SessionCacheKey::of(&server, &session));
+        if let Some(key) = &key { self.adopt_renamed_field(key); }
         // Libera miniaturas e imagens em tela cheia das sessões anteriores, mantendo a sessão atual fluida.
         self.prune_session_media(key.as_ref(), window, cx);
         let draft = key.as_ref().and_then(|key| self.drafts.get(key).cloned()).unwrap_or_default();
@@ -4214,6 +4227,7 @@ impl Hangar {
             Payload::Orchestration(reply) => { self.receive_orchestration(reply, cx); return; }
             Payload::Shortcuts(reply) => { self.receive_shortcuts(reply, window, cx); return; }
             Payload::Harness(reply) => { self.receive_harness(reply, cx); return; }
+            Payload::ProjectFolders(reply) => { self.receive_project_folders(reply, window, cx); return; }
             Payload::WorktreeSettings(reply) => { self.receive_worktree_settings(reply, window, cx); return; }
             Payload::Scheduled(reply) => { self.receive_scheduled(reply, window, cx); return; }
             Payload::Tickets(reply) => { self.receive_tickets(reply, window, cx); return; }
@@ -4225,7 +4239,7 @@ impl Hangar {
                 }
                 self.receive_server_config(reply, window, cx); return;
             }
-            Payload::Sync(reply) => { self.receive_sync(reply, window, cx); return; }
+            Payload::Guests(reply) => { self.receive_guests(reply, window, cx); return; }
             Payload::Connect(reply) => { self.receive_connect(reply, window, cx); return; }
             Payload::SharedConfig(reply) => { self.receive_shared_config(reply, cx); return; }
             Payload::Machines(reply) => { self.receive_machines(reply, window, cx); return; }
@@ -4440,6 +4454,7 @@ impl Hangar {
     pub(super) fn move_field_state(&mut self, from: &SessionKey, to: &SessionKey) {
         let mut moved_uploads = false;
         self.dictation.move_sent(from, to);
+        self.dictation.move_voices(from, to);
         if !self.drafts.contains_key(to) {
             if let Some(draft) = self.drafts.remove(from) { self.drafts.insert(to.clone(), draft); }
             self.dictation.move_clips(from, to);
@@ -4460,6 +4475,14 @@ impl Hangar {
         if moved_uploads || self.delivery.pending(from) || self.delivery.has_awaiting_echo(from) {
             self.delivery.rekey(from, to);
         }
+    }
+
+    /// O campo da mesma conversa com o nome de antes: renomeada, o rascunho e os áudios dela vêm para o nome de agora.
+    pub(super) fn adopt_renamed_field(&mut self, to: &SessionKey) {
+        let alive: HashSet<&str> = self.sessions_of(&to.server).iter().filter(|s| s.jsonl.as_deref() == Some(to.jsonl.as_str())).map(|s| s.name.as_str()).collect();
+        let old: HashSet<SessionKey> = self.drafts.keys().chain(self.attachments.keys()).chain(self.dictation.field_keys())
+            .filter(|key| key.server == to.server && key.jsonl == to.jsonl && key.name != to.name && !alive.contains(key.name.as_str())).cloned().collect();
+        for from in old { self.move_field_state(&from, to); }
     }
 
     /// Sincroniza alças de foco das abas/linhas da lista ativa com `self.sessions`.
@@ -4533,6 +4556,7 @@ impl Hangar {
         if let Some(drawer) = self.footer_drawer.remove(&from) { self.footer_drawer.insert(to.clone(), drawer); }
         self.drafts.remove(&from);
         self.dictation.move_clips(&from, &to);
+        self.dictation.move_voices(&from, &to);
         self.dictation.move_sent(&from, &to);
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
@@ -5507,6 +5531,7 @@ impl Hangar {
             list.retain(|a| {
                 let keep = !matches!(&a.state, AttachState::Uploaded(up) if text.contains(&up.path));
                 if !keep { gone.extend(a.image.clone()); }
+                if let Some(voice) = a.voice.as_ref().filter(|_| !keep) { voice.forget(); }
                 keep
             });
             if list.is_empty() { self.attachments.remove(key); }
@@ -5593,7 +5618,8 @@ impl Hangar {
 
     /// Conversa escolhida, texto e anexos da tela sem sessão: o reenvio só sai com tudo igual ao do Enviar.
     fn new_chat_snapshot(&self, cx: &App) -> NewChatSnapshot {
-        let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter().map(|a| a.id).collect()).unwrap_or_default();
+        // As falas à espera entram na lista só no Enviar.
+        let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter().filter(|a| a.voice.is_none()).map(|a| a.id).collect()).unwrap_or_default();
         (self.selection, self.composer.read(cx).value().to_string(), attached)
     }
 
@@ -5615,8 +5641,14 @@ impl Hangar {
         if self.selected.is_none() && self.reopen.is_some() { self.send_reopen(window, cx); return; }
         if self.selected.is_none() {
             let text = self.composer.read(cx).value().to_string();
+            // O Enter chega aqui com a conversa anterior ainda nascendo: o que ela limpar ao nascer não pode incluir isto.
+            if self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating) {
+                window.push_notification(Notification::info(tr_shared("nova_conversa_criando", &[])), cx);
+                return;
+            }
+            self.attach_voices(&create::new_chat_key());
             let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter()
-                .map(|a| (a.name.clone(), a.bytes.clone(), a.image.is_some() || composer::image_format(&a.name).is_some())).collect::<Vec<_>>())
+                .map(|a| (a.name.clone(), a.bytes.clone(), a.image.is_some() || composer::image_format(&a.name).is_some(), a.voice.as_ref().map(|voice| dictation::voice_request(voice.seconds())))).collect::<Vec<_>>())
                 .unwrap_or_default();
             if text.trim().is_empty() && attached.is_empty() { return; }
             if let Some(view) = self.new_chat.clone() {
@@ -5642,6 +5674,7 @@ impl Hangar {
         if !self.can_send() { return; }
         let Some(key) = self.selected_key() else { return; };
         let text = self.composer.read(cx).value().to_string();
+        if !self.sends_alone(&text, cx) { self.attach_voices(&key); }
         let attached = self.attachments.get(&key).is_some_and(|list| !list.is_empty());
         // Comando digitado (`/compact`, `/btw …`) vai sozinho: blocos na frente o desfariam, e a bandeja fica para a
         // próxima mensagem.
@@ -5873,7 +5906,8 @@ impl Hangar {
         let Some(batch) = self.uploading.remove(&key) else { return; };
         let uploads: Option<Vec<_>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|attachment| match &attachment.state {
-                AttachState::Uploaded(up) => Some((attachment.image.is_some() || composer::image_format(&attachment.name).is_some(), up.clone())),
+                AttachState::Uploaded(up) => Some((attachment.image.is_some() || composer::image_format(&attachment.name).is_some(),
+                    sent_upload(up.clone(), attachment.voice.as_ref().map(|voice| dictation::voice_request(voice.seconds()))))),
                 _ => None,
             }).collect());
         let current = self.selected_key().as_ref() == Some(&key);
@@ -5904,7 +5938,7 @@ impl Hangar {
         let bytes = Arc::new(bytes);
         let upload = self.background_upload(key, self.attach_seq, &name, &bytes);
         let state = if upload.is_some() { AttachState::Uploading } else { AttachState::Waiting };
-        let attachment = Attachment { id: self.attach_seq, name, bytes, image, state, upload, sent: None };
+        let attachment = Attachment { id: self.attach_seq, name, bytes, image, state, upload, sent: None, voice: None };
         self.attachments.entry(key.clone()).or_default().push(attachment);
         Ok(())
     }
@@ -6031,6 +6065,7 @@ impl Hangar {
             if let Some(gone) = gone {
                 if let Some(upload) = gone.upload { upload.task.abort(); }
                 if let Some(image) = gone.image { release_image(image, window, cx); }
+                if let Some(voice) = gone.voice { self.discard_voice(key, voice, cx); }
             }
         }
         cx.notify();
@@ -8516,7 +8551,8 @@ impl Hangar {
         let attached = key.as_ref().is_some_and(|key| self.attachments.get(key).is_some_and(|list| !list.is_empty()));
         let referenced = key.as_ref().is_some_and(|key| self.has_context_refs(key));
         let dictated = self.dictation_here(cx) && (self.dictation.recording() || self.dictation.processing());
-        let has_input = !composer_empty || attached || referenced || dictated;
+        let spoken = !reopen && key.as_ref().is_some_and(|key| self.dictation.sendable(key));
+        let has_input = !composer_empty || attached || referenced || dictated || spoken;
         // Pasta ou conta trocada com o `/` aberto: busca a origem nova, e a guardada fica na tela até a resposta.
         if new_chat && self.slash_open && self.commands_key(cx).is_some_and(|key| self.new_chat_commands_seen.as_deref() != Some(key.as_str())) {
             self.ensure_commands(true, cx);
@@ -8602,8 +8638,9 @@ impl Hangar {
         let floating: Vec<AnyElement> = confirm.map(|el| chrome::popover(el, false)).into_iter()
             .chain((!suggestions.is_empty()).then(|| chrome::popover(self.render_suggestions(&suggestions, cx), false)))
             .chain(self.render_mentions(window, cx))
-            // Os tempos e avatares animados da barra acima do campo são pintados depois da área, por cima do cartão.
-            .map(|el| div().relative().max_w_full().child(self.mark_cover(panes::Area::Bottom)).child(el).into_any_element())
+            // Os tempos e avatares animados da barra acima do campo são pintados depois da área, por cima do cartão. Na Central
+            // estes cartões são adiados e já saem por cima.
+            .map(|el| div().relative().max_w_full().when(!central, |el| el.child(self.mark_cover(panes::Area::Bottom))).child(el).into_any_element())
             .collect();
         let tag_card = self.render_tag_card(window, cx);
         let status = self.status();
@@ -8903,7 +8940,7 @@ impl Hangar {
         else if self.close_popups() {}
         else if self.side_menu_escape(cx) {}
         else if self.close_clip_ask(cx) {}
-        else if self.escape_dictation() {}
+        else if self.escape_dictation(cx) {}
         else if self.owner_ask_armed_reply(cx).is_some() { self.owner_ask_armed = None; }
         else if self.can_interrupt() {
             if appearance::get().skip_chat_confirmations { self.interrupt(window, cx); }
@@ -11746,6 +11783,7 @@ impl Hangar {
                         .children(self.render_jump_pill(cx))
                         .children(coord_float)
                         .child(self.rail_watch())
+                        .child(self.older_watch(cx))
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);
                     self.sync_question_dock(window, cx);
@@ -12452,6 +12490,7 @@ impl Hangar {
             self.settings_ui.engines_news = Some(note);
             return;
         }
+        if note.anchor == crate::tour::anchors::PROJECT_FOLDERS { self.open_settings(settings::Page::ProjectFolders, window, cx); }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
@@ -12738,6 +12777,10 @@ impl Render for Hangar {
             return div().id("hangar-root").relative().size_full().overflow_hidden().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(setup).into_any_element();
         }
+        if self.welcome_shown() {
+            return div().id("hangar-root").track_focus(&self.root_focus).relative().size_full().overflow_hidden().bg(theme::window_fill()).text_color(theme::text())
+                .text_base().font_family(theme::ui_font()).children(self.render_backdrop(window)).child(self.render_welcome(window, cx)).into_any_element();
+        }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
         // vence: pedido de login por baixo dela não teria onde aparecer.
         // Antes da cortina da revisão: convite e pedido de acesso avisam mesmo com ela aberta.
@@ -12904,8 +12947,8 @@ impl Render for Hangar {
             .children(session_requests)
             .child(self.pane_element(panes::Area::Bottom, if self.new_chat_screen() { StyleRefinement::default().w_full().flex_1().min_h_0() }
                 else { StyleRefinement::default().w_full().flex_shrink_0().h(px(self.panes.bottom_height.get() + queue_step)).top(px(-drop)) }))
-            // Os avatares animados da faixa de baixo (subagentes e pai da filha), pintados fora da cópia guardada dela.
-            .when(page.is_none() && !self.new_chat_screen(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
+            // O que anima na faixa de baixo (avatares; na Central, os logos e a borda), pintado fora da cópia guardada dela.
+            .when(page.is_none(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
             .children(self.render_terminal(window, cx))
             .children(self.render_file_view(window, cx))
             .children(self.render_plugin_expanded(window, cx))
@@ -12965,7 +13008,8 @@ impl Render for Hangar {
         let entry_shown = entry.is_some();
         // Primeiro acesso: a conta do Connect no alto, e o cartão de sempre (endereço e token, o Hangar deste computador)
         // recolhido em "Outras formas de entrar".
-        let sign_in = (self.connection_dialog && self.sign_in_shown()).then(|| self.render_first_sign_in(window, cx));
+        let by_address = self.welcome_door == Some(setup::Door::Address);
+        let sign_in = (self.connection_dialog && self.sign_in_shown() && !by_address).then(|| self.render_first_sign_in(window, cx));
         let sign_in_others = sign_in.as_ref().map(|_| self.render_sign_in_others(cx));
         let classic = sign_in.is_none() || self.sign_in_others_open();
         // Só montado com a conexão aberta: a raiz redesenha a cada batida das animações.
@@ -12982,6 +13026,7 @@ impl Render for Hangar {
                     cx.notify();
                 }
             }))
+            .children(self.render_welcome_back(cx))
             .children(sign_in)
             .children(sign_in_others)
             .when(classic, |el| el.map(|el| match entry {
@@ -13201,7 +13246,7 @@ impl Render for Hangar {
                     cx.stop_propagation();
                     return;
                 }
-                if this.escape_dictation() { cx.stop_propagation(); cx.notify(); return; }
+                if this.escape_dictation(cx) { cx.stop_propagation(); cx.notify(); return; }
                 // Foco na resposta digitada, na raiz (clique numa opção ou no vazio devolve o foco a ela) ou em lugar nenhum:
                 // o Esc cancela a pergunta como no campo. Outros campos (renomear, endereço) têm o Esc deles.
                 let in_ask = window.focused(cx).is_none_or(|focus| focus == this.root_focus

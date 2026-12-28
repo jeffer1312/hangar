@@ -18,6 +18,17 @@ pub(super) fn short(text: &str) -> String {
     }
 }
 
+/// O que uma entrada faz, para a lista de diferenças: até 140 letras, sem credencial.
+pub(super) fn about(text: &str) -> Option<String> {
+    let text = hangar_core::secrets::scrub(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= ABOUT {
+        return Some(text).filter(|text| !text.is_empty());
+    }
+    let cut: String = text.chars().take(ABOUT - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+const ABOUT: usize = 140;
+
 fn front(head: &str) -> Option<(&str, &str)> {
     static FRONT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?s)\A---\s*\n(.*?)\n---\s*(?:\n|\z)").unwrap()

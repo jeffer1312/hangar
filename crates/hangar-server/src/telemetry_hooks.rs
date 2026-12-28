@@ -61,14 +61,14 @@ pub(crate) fn count_upload(st: &AppState, epoch: Option<u64>, status: axum::http
     }
 }
 
-/// Liga o motor desta vida aos ganchos, conta a saída da vida anterior e assina os fins de turno.
+/// Liga o motor desta vida aos ganchos, registra a saída da vida anterior e assina os fins de turno.
 pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     hangar_telemetry_marks::start_uptime();
     let telemetry = st.telemetry.clone()?;
     let host: Weak<AppState> = Arc::downgrade(st);
     hangar_telemetry_marks::install(telemetry.clone(), host, crate::telemetry_ctx::with_pressure);
     hangar_usage_diary::set_build(telemetry.build());
-    crate::update::stop_intent::count_previous_exits(&telemetry);
+    crate::update::stop_intent::count_previous_exits();
     crate::list::mux::on_direct_off(report_psmux_off);
     crate::telemetry_ctx::start_cpu_sampler();
     Some(tokio::spawn(turns(st.list.clone(), telemetry)))
@@ -735,11 +735,17 @@ mod tests {
             tracing::warn!(target: "hangar_pane_list::mux", code = "psmux_direct_mismatch", cause = &crlf as &dyn std::error::Error, "e");
             tracing::warn!(target: "hangar_server::runtime::actor", code = "queue_io", cause = &unknown as &dyn std::error::Error, "f");
             tracing::warn!(target: "hangar_server::runtime::actor", code = "queue_io", cause = "queue_closed", "texto cru nunca conta");
+            for refusal in ["billing", "auth", "parameter_refused", "model_not_found", "prompt_too_long", "request_invalid"] {
+                let refusal = WarnCause::new(refusal);
+                tracing::warn!(target: "hangar_memory_service::memory::summary", code = "memory_provider_failed", cause = &refusal as &dyn std::error::Error, status = 400u16, "g");
+            }
+            let unnamed = WarnCause::new("http_error");
+            tracing::warn!(target: "hangar_memory_service::memory::summary", code = "memory_provider_failed", cause = &unnamed as &dyn std::error::Error, status = 503u16, "h");
         });
         let seen: Vec<(String, String, String, u64)> = telemetry.counters().into_iter()
             .filter(|c| c.event == Event::ServerWarn.as_str())
             .filter(|c| matches!(c.dims.get("code").map(String::as_str),
-                Some("computer_control_register_failed" | "jev_startup_migration_failed" | "queue_io" | "psmux_direct_mismatch")))
+                Some("computer_control_register_failed" | "jev_startup_migration_failed" | "queue_io" | "psmux_direct_mismatch" | "memory_provider_failed")))
             .map(|c| (
                 c.dims.get("module").cloned().unwrap_or_default(),
                 c.dims.get("code").cloned().unwrap_or_default(),
@@ -754,6 +760,13 @@ mod tests {
             ("runtime", "queue_io", "queue_closed", 1),
             ("runtime", "queue_io", "other", 2),
             ("pane_list", "psmux_direct_mismatch", "crlf", 1),
+            ("memory", "memory_provider_failed", "billing", 1),
+            ("memory", "memory_provider_failed", "auth", 1),
+            ("memory", "memory_provider_failed", "parameter_refused", 1),
+            ("memory", "memory_provider_failed", "model_not_found", 1),
+            ("memory", "memory_provider_failed", "prompt_too_long", 1),
+            ("memory", "memory_provider_failed", "request_invalid", 1),
+            ("memory", "memory_provider_failed", "http_503", 1),
         ] {
             assert!(seen.iter().any(|(m, code, cause, n)| m == expected.0 && code == expected.1 && cause == expected.2 && *n >= expected.3),
                 "esperava {expected:?} em {seen:?}");
@@ -877,7 +890,7 @@ mod tests {
     }
 
     /// Cada (método, modelo) de `FEATURE_ROUTES` casa uma rota do roteador real com esse `MatchedPath`, e o
-    /// método está na tabela das rotas do Rust. A sonda responde antes dos handlers: nada roda.
+    /// roteador registra o método. A sonda responde antes dos handlers: nada roda.
     #[tokio::test]
     async fn telemetry_every_feature_route_is_registered() {
         let home = tempfile::tempdir().unwrap();
@@ -891,14 +904,22 @@ mod tests {
             omp_agent: home.path().join("omp/agent"), kimi_home: home.path().join("kimi") };
         st.share = crate::share::from_env(Some(home.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None);
         let app = crate::routes::router(Arc::new(st)).layer(probe);
+        let mut any_method = Vec::new();
         for (method, template, _) in hangar_telemetry::events::FEATURE_ROUTES {
             let path: String = template.split('/').map(|part| if part.starts_with('{') { "x" } else { part }).collect::<Vec<_>>().join("/");
-            let response = app.clone().oneshot(request(method, &path)).await.unwrap();
+            // Método que nenhuma rota tem: o axum responde no `Allow` os que a rota registra.
+            let response = app.clone().oneshot(request("PROBE", &path)).await.unwrap();
+            let allow = response.headers().get(axum::http::header::ALLOW).map(|value| value.to_str().unwrap().to_owned());
             let matched = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
             assert_eq!(String::from_utf8_lossy(&matched), *template, "{method} {template} fora do roteador");
-            let method = axum::http::Method::from_bytes(method.as_bytes()).unwrap();
-            assert!(crate::owned_routes::rust_route(&method, &path), "{method} {template} fora da tabela das rotas do Rust");
+            match allow {
+                Some(allow) => assert!(allow.split(',').any(|registered| registered == *method), "{method} {template} fora do roteador: {allow}"),
+                None => any_method.push(*template),
+            }
         }
+        // Rotas `any`: quem recusa o método é o handler, e o roteador não tem o que dizer dele.
+        assert_eq!(any_method, ["/api/sessions/{name}/shell", "/api/sessions/{name}/open-editor", "/api/sessions/{name}/loop",
+            "/api/sessions/{name}/then", "/api/sessions/{name}/bastao", "/api/integrations", "/api/config-sync/apply", "/api/push/mute"]);
     }
 
     #[tokio::test]

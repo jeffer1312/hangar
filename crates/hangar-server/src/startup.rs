@@ -56,7 +56,6 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
                 crate::machine_peers::pairing::print_boot(
                     &settings,
                     &crate::machine_peers::network::lan_ip(),
-                    // stdout pertence ao anúncio privado lido pelo Supervisor.
                     std::io::stderr().is_terminal(),
                     &mut std::io::stderr().lock(),
                 )
@@ -94,6 +93,10 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
         tokio::task::spawn_blocking(move || {
             if let Err(error) = hangar_registration::claude_md_block::refresh(&home) {
                 tracing::warn!(code = "claude_md_block_failed", %error, "bloco Sessões-irmãs do CLAUDE.md não atualizado");
+            }
+            // Depois do bloco: onde o link não pôde ser criado, o Claude lê a cópia.
+            if let Err(error) = crate::config_sync::rules::refresh_copies(&home, &home.join(".claude")) {
+                tracing::warn!(code = "claude_rule_copies_failed", %error, "cópias das regras do Claude não atualizadas");
             }
         });
     }

@@ -1,7 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import '../src/theme/unistyles';
 import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AppState, Dimensions, Platform, type AppStateStatus } from 'react-native';
+import { AppState, Dimensions, Platform, View, type AppStateStatus } from 'react-native';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -24,8 +24,9 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied, useNotificationNavigation } from '../src/features/push/expoPush';
 import { reportPushError } from '../src/features/push/reportPushError';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
-import { autoReportUnanswered, registrarDiag, telemetryUnanswered } from '@hangar/core';
+import { autoReportUnanswered, ownUpdatableServers, registrarDiag, telemetryUnanswered } from '@hangar/core';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
+import { askMainMachine, retryMainMachine, useMainMachine } from '../src/features/mainMachine/store';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 import { trackStateSince } from '../src/features/sessions/rowParts';
@@ -203,6 +204,16 @@ export default function Layout() {
     });
   }, [ready, withoutServer, startupDeferredReady]);
 
+  // A máquina principal vem antes das novidades e das perguntas. Máquina que entra depois recebe a escolha, ou abre a pergunta.
+  const ownMachines = ownUpdatableServers(servers).map((s) => s.id).join('|');
+  const choosingMain = useMainMachine((s) => s.asking || s.deciding !== null);
+  const mainChecked = useMainMachine((s) => s.checked);
+  const mainMachine = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    if (!ready || withoutServer || !startupDeferredReady) return;
+    mainMachine.current = askMainMachine();
+  }, [ready, withoutServer, startupDeferredReady, ownMachines]);
+
   // O que chegou ao servidor ativo, inclusive pela atualização automática: após a primeira lista e no retorno real do fundo.
   useEffect(() => {
     if (!ready || withoutServer || !startupDeferredReady) return;
@@ -213,10 +224,13 @@ export default function Layout() {
       const server = list.find((s) => s.id === activeId);
       if (server) void loadArrivedNews(server).then((show) => { if (show && alive) router.push(whatsNewHref(server.id)); });
     };
-    check();
+    const checkAfterMain = () => { void mainMachine.current.then(() => { if (alive) check(); }); };
+    checkAfterMain();
     const tracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
     const subscription = AppState.addEventListener('change', (state) => {
-      if (tracker.onChange(state).returnedFromBackground) check();
+      if (!tracker.onChange(state).returnedFromBackground) return;
+      mainMachine.current = retryMainMachine();
+      checkAfterMain();
     });
     return () => { alive = false; subscription.remove(); };
   }, [ready, withoutServer, startupDeferredReady]);
@@ -231,9 +245,10 @@ export default function Layout() {
   useEffect(() => {
     if (!ready || withoutServer || !startupDeferredReady || autoReportAsked.current) return;
     autoReportAsked.current = true;
-    const currentServers = useServers.getState().servers;
-    const telemetryPending = telemetryUnanswered(currentServers);
     void (async () => {
+      await mainMachine.current;
+      const currentServers = useServers.getState().servers;
+      const telemetryPending = telemetryUnanswered(currentServers);
       const report = await autoReportUnanswered(currentServers);
       if (report.length) await askAutoReport(report);
       const telemetry = await telemetryPending;
@@ -287,6 +302,8 @@ export default function Layout() {
     <KeyboardProvider>
       <TabletTextScaleSync />
       <GestureHandlerRootView style={{ flex: 1 }}>
+        {/* Com a pergunta por cima, o leitor de tela não entra no que ela cobre. `collapsable`: sem view própria sempre, as telas trocariam de pai ao abrir a pergunta. */}
+        <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={choosingMain} importantForAccessibility={choosingMain ? 'no-hide-descendants' : 'auto'}>
         <TabletShell active={tablet && !withoutServer} selected={selected}>
         <ThemeProvider value={windowTheme}>
         <Stack screenOptions={{ headerShown: false }}>
@@ -333,6 +350,7 @@ export default function Layout() {
         </Stack>
         </ThemeProvider>
         </TabletShell>
+        </View>
         {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}
         <OverlayBoundary>
           <AiConsentHost />
@@ -340,7 +358,7 @@ export default function Layout() {
         {overlaysReady ? (
           <OverlayBoundary>
             <Suspense fallback={null}>
-              <DeferredOverlays tourEnabled={!withoutServer} />
+              <DeferredOverlays tourEnabled={!withoutServer && mainChecked && !choosingMain} />
             </Suspense>
           </OverlayBoundary>
         ) : null}

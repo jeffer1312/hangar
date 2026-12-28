@@ -46,7 +46,6 @@ pub fn matches(method: &Method, path: &str) -> bool {
     if *method == Method::POST && path.strip_prefix("/api/codex-contas/")
         .and_then(|tail|tail.strip_suffix("/rate-limit-reset")).is_some_and(|id|!id.is_empty() && !id.contains('/')) {return true;}
     if *method == Method::GET && matches!(path, "/api/cotas" | "/api/cotas/sugestao" | "/api/credenciais") { return true; }
-    if device_matches(method, path) { return true; }
     if matches!(*method,Method::GET|Method::POST|Method::DELETE) && path.strip_prefix("/api/codex-contas/")
         .and_then(|tail|tail.strip_suffix("/login")).is_some_and(|id|!id.is_empty() && !id.contains('/')) {return true;}
     if *method == Method::POST && codex_sign_out(path).is_some() {return true;}
@@ -104,14 +103,6 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     }
     if method == Method::GET && path == "/api/credenciais" {
         return super::credential_routes::public(state, request).await;
-    }
-    if device_matches(&method, &path) {
-        let query: std::collections::HashMap<String,String> = form_urlencoded::parse(
-            request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
-        let action = if path.ends_with("/login") {
-            if method==Method::POST {"start"} else if method==Method::DELETE {"cancel"} else {"status"}
-        } else {"state"};
-        return device_operation(&state, action, query.get("attempt_id").map(String::as_str)).await;
     }
     if claude_matches(&method, &path) {
         return claude_public(state, request).await;
@@ -485,23 +476,6 @@ async fn codex_sign_out_operation(
         .accounts
         .sign_out_codex(&account, account_runtime(state), invalidator)
         .await
-}
-
-fn device_matches(method: &Method, path: &str) -> bool {
-    (*method==Method::GET && path=="/api/credenciais/codex") ||
-        (matches!(*method,Method::GET|Method::POST|Method::DELETE) && path=="/api/credenciais/codex/login")
-}
-async fn device_operation(state: &crate::routes::AppState, action: &str, attempt: Option<&str>) -> Response {
-    if action=="status" {return Json(state.accounts.device_logins.status()).into_response();}
-    if action=="cancel" {return match state.accounts.device_logins.cancel(attempt).await {Ok(value)=>Json(value).into_response(),Err(err)=>error(err)};}
-    let invalidator=super::codex_login::CodexInvalidator::new(state.dictation_models.clone());
-    let runtime=account_runtime(state);
-    let result=match action {
-        "start"=>state.accounts.start_device_login(runtime,invalidator).await,
-        "state"=>state.accounts.device_state().await,
-        _=>Err(AccountError::io()),
-    };
-    match result {Ok(value)=>Json(value).into_response(),Err(err)=>error(err)}
 }
 
 fn claude_matches(method: &Method, path: &str) -> bool {

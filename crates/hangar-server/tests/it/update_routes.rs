@@ -343,7 +343,7 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
     // Usa 127.0.0.1 para a ponte do plugin não abrir uma segunda escuta na mesma porta em outro IP.
     let mut started = None;
     for _ in 0..5 {
-        let front_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let front_port = crate::connect_port::free_port().port();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         std::fs::write(home.path().join(".hangar/config/.env"),

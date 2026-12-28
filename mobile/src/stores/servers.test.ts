@@ -6,6 +6,9 @@ const probe = vi.hoisted(() => vi.fn());
 vi.mock('@hangar/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@hangar/core')>()),
   registrarDiag: diag,
+}));
+vi.mock('@hangar/core/src/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@hangar/core/src/api')>()),
   probeServerResponse: probe,
 }));
 vi.mock('expo-secure-store', () => ({

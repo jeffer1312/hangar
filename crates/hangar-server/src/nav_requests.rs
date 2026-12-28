@@ -152,11 +152,6 @@ async fn owner_route(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Respo
     r
 }
 
-/// As duas rotas no caminho que a ponte do Python repassa (segmentos escapados).
-pub(crate) fn matches(method: &Method, path: &str) -> bool {
-    matches!(*method, Method::POST | Method::DELETE) && session_of(path).is_some()
-}
-
 fn session_of(path: &str) -> Option<String> {
     let seg = path.strip_prefix("/api/sessions/")?.strip_suffix("/nav")?;
     if seg.is_empty() || seg.contains('/') { return None; }

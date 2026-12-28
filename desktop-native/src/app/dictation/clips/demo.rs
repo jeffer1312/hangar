@@ -70,6 +70,16 @@ impl Hangar {
             cx.notify();
             return;
         }
+        if state == "kept" {
+            for seconds in [134, 48] {
+                self.dictation.seq += 1;
+                *self.dictation.audio.lock().unwrap() = wav(&vec![0; pcm_limit(seconds)]);
+                let (key, voice) = (self.dictation_key().unwrap_or_else(crate::app::create::new_chat_key), self.dictation.new_clip());
+                self.dictation.hold(key, voice);
+            }
+            cx.notify();
+            return;
+        }
         let stopped = state == "limit-stopped";
         if stopped { self.dictation.stopped_at = Some(MAX); }
         let spoken = if stopped { vec![(SPOKEN[0].0, MAX as usize)] } else { SPOKEN.to_vec() };

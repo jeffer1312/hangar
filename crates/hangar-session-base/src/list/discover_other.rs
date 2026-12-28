@@ -757,7 +757,7 @@ pub fn headless_rows(dirs: &Dirs, procs: &dyn ProcessView, problems: &mut Proble
         links::fill_location(&mut row, "claude", dirs, problems);
         links::fill_links(&mut row, dirs, problems);
         let jsonl = row.jsonl.clone();
-        links::fill_plugin_tools(&mut row, jsonl.as_deref());
+        links::fill_plugin_tools(&mut row, jsonl.as_deref(), dirs);
         out.push(row);
     }
     out

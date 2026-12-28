@@ -44,12 +44,6 @@ struct Routes {
     tools: Arc<crate::mcp::tools::Tools>,
 }
 
-/// As rotas daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`); o método desconhecido
-/// recebe 404 aqui mesmo, sem repasse.
-pub fn matches(path: &str) -> bool {
-    path == "/api/assistant" || path.strip_prefix("/api/assistant/").is_some_and(|rest| !rest.is_empty())
-}
-
 pub fn router(st: Arc<AppState>, api: Router, tools: Arc<crate::mcp::tools::Tools>) -> Router {
     let routes = Arc::new(Routes { st: st.clone(), api, tools });
     st.assistant.set_cards(Arc::new(RouteDesk(Arc::downgrade(&routes))));
@@ -1390,8 +1384,8 @@ async fn normalize_mentions(st: &Arc<AppState>, mentions: Vec<SessionMention>) -
 }
 
 /// `POST /api/assistant/uploads` (o arquivo cru no corpo, o nome em `X-Filename` ou `?name=`) e
-/// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o teto, o nome publicado e a
-/// poda são os do anexo de sessão; o anexo do Assistente não tem sessão, por isso a rota é outra.
+/// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o nome publicado e a
+/// poda são os do anexo de sessão, e o teto é o comum, também para vídeo; o anexo do Assistente não tem sessão, por isso a rota é outra.
 async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
     let query: std::collections::HashMap<String, String> =
         form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()).into_owned().collect();
@@ -1407,15 +1401,16 @@ async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
 }
 
 async fn upload(st: &Arc<AppState>, query: std::collections::HashMap<String, String>, req: Request) -> Response {
-    use crate::uploads::http::{publish, retention, storage_error, upload_body, upload_name};
+    use crate::uploads::http::{applied_cap, publish, retention, storage_error, upload_body, upload_name};
     let filename = upload_name(&req, &query);
     let store = match super::uploads(st) {
         Ok(store) => store,
         Err(error) => return storage_error(error, false),
     };
     let retention = retention(st).await;
+    let cap = applied_cap(&req);
     let (length, stream) = upload_body(req);
-    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, length, stream).await {
+    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, cap, length, stream).await {
         Ok(path) => {
             let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             hangar_core::http::json_response(StatusCode::OK, json!({"file": file}))

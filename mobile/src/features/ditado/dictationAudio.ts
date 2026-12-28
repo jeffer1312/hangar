@@ -100,6 +100,14 @@ export function releaseDictation(id: string, silent = false): void {
   setDictationBusy([id], false);
 }
 
+/** O texto está no campo e no disco, e o áudio fica com ele. `serverId`: a máquina que transcreveu é a que refaz as versões. */
+export function deliverDictation(id: string, serverId: string): void {
+  patch(id, { delivered: true, silent: undefined, serverId });
+  // Meia hora de fala são 57 MB, e quem toca lê do arquivo.
+  dictationMemory.delete(id);
+  setDictationBusy([id], false);
+}
+
 /** O texto foi ao disco, ou o Desfazer do que foi apagado deixou de valer: só aqui o arquivo sai do disco. */
 export function dropDictation(id: string): void {
   const uri = all().find((x) => x.id === id)?.uri;

@@ -43,7 +43,7 @@ export async function pickImages(): Promise<PickedAttachment[]> {
   }
 }
 
-// O servidor recusa anexo acima de 100 MiB: gravação longa em qualidade alta passaria disso.
+// Vídeo longo demora a subir, e servidor sem o teto maior de vídeo recusa o que passa de 100 MiB.
 const CAMERA_VIDEO_MAX_SECONDS = 300;
 
 // Foto ou vídeo na hora. A permissão é pedida antes: negada, o aviso diz onde liberar em vez de falhar calado.

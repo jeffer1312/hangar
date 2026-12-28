@@ -4,6 +4,7 @@
 
 pub mod check;
 pub mod routes;
+pub mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,16 @@ const MAX_STT_QUEUE: usize = 10;
 pub const OPENROUTER_STT_MODEL: &str = "cohere/transcribe-2";
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// O campo das preferências em que cada recurso guarda o segredo.
+const SECRET_FIELDS: &[(&str, Feature)] = &[
+    ("jev_api_key", Feature::JevMain),
+    ("jev_aux_api_key", Feature::JevAux),
+    ("groq_api_key", Feature::VoiceTranscription),
+    ("llm_api_key", Feature::VoiceOrg),
+    ("llm_briefing_api_key", Feature::VoiceBriefing),
+    ("elevenlabs_api_key", Feature::VoiceTts),
+];
 
 /// Provedor reconhecido pelo cadastro central.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -814,17 +825,9 @@ pub fn reconcile_runtime_changes(
     changes: &Map<String, Value>,
     remove: &BTreeSet<String>,
 ) -> Result<(), Error> {
-    const MAP: &[(&str, Feature)] = &[
-        ("jev_api_key", Feature::JevMain),
-        ("jev_aux_api_key", Feature::JevAux),
-        ("groq_api_key", Feature::VoiceTranscription),
-        ("llm_api_key", Feature::VoiceOrg),
-        ("llm_briefing_api_key", Feature::VoiceBriefing),
-        ("elevenlabs_api_key", Feature::VoiceTts),
-    ];
     let cliproxy_aux = changes.get("jev_aux_cliproxy") == Some(&Value::Bool(true));
     let touched = cliproxy_aux
-        || MAP
+        || SECRET_FIELDS
             .iter()
             .any(|(k, _)| changes.contains_key(*k) || remove.contains(*k))
         || changes.contains_key("transcription_providers")
@@ -836,7 +839,7 @@ pub fn reconcile_runtime_changes(
     let mut doc = load_raw(&st.hangar_dir)?;
     let saved = st.host.runtime_config().map_err(Error::Io)?;
     let mut dirty = false;
-    for &(field, feature) in MAP {
+    for &(field, feature) in SECRET_FIELDS {
         let field_touched = changes.contains_key(field)
             || remove.contains(field)
             || (field == "jev_aux_api_key" && cliproxy_aux);

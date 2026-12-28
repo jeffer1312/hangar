@@ -161,9 +161,13 @@ pub(crate) async fn accept_then_start(api: &Api, acceptance: &Acceptance, real: 
     }
 }
 
-/// A rota dos avisos não busca no remoto: `procurar=1` atualiza o alvo antes. Devolve também o estado lido.
-pub(crate) async fn load(api: Api) -> (Option<Value>, Notes) {
-    let state = api.server_read(&["atualizacao"], &[("procurar", "1")], 150).await.ok();
+/// A rota dos avisos não busca no remoto: `procurar=1` atualiza o alvo antes, salvo com `searched`, o estado de uma busca
+/// que acabou de sair. Devolve também o estado lido.
+pub(crate) async fn load(api: Api, searched: Option<Value>) -> (Option<Value>, Notes) {
+    let state = match searched {
+        Some(state) => Some(state),
+        None => api.server_read(&["atualizacao"], &[("procurar", "1")], 150).await.ok(),
+    };
     let version = state.as_ref().and_then(|s| {
         let v = &s["versao_legivel"];
         Some(format!("{} → {}", v["backend"].as_str()?, v["remoto"].as_str()?))
@@ -184,9 +188,9 @@ pub(crate) async fn load(api: Api) -> (Option<Value>, Notes) {
 
 /// Lê os avisos e as novidades fora da janela e devolve a `loaded` já nela, com o estado lido; quem chama limpa o
 /// "carregando" e abre o modal ali.
-pub(crate) fn load_then_open<T: 'static>(api: Api, runtime: &tokio::runtime::Runtime, window: &mut Window, cx: &mut Context<T>,
-    loaded: impl FnOnce(&mut T, Option<Value>, Notes, &mut Window, &mut Context<T>) + 'static) {
-    let task = runtime.spawn(load(api));
+pub(crate) fn load_then_open<T: 'static>(api: Api, searched: Option<Value>, runtime: &tokio::runtime::Runtime, window: &mut Window,
+    cx: &mut Context<T>, loaded: impl FnOnce(&mut T, Option<Value>, Notes, &mut Window, &mut Context<T>) + 'static) {
+    let task = runtime.spawn(load(api, searched));
     let handle = window.window_handle();
     cx.spawn(async move |this, cx| {
         // A leitura que morreu no meio não pode virar "sem avisos": abre com a linha de falha.
@@ -497,7 +501,7 @@ fn idle_left(quiet: Duration) -> Option<Duration> { WHATS_NEW_IDLE.checked_sub(q
 fn for_desktop(news: &News) -> bool { matches!(news.platforms.as_str(), "desktop" | "all") }
 
 /// Sobe junto com o `NEWS_APP_LEVEL` do `packages/core`.
-pub(crate) const NEWS_APP_LEVEL: u64 = 29;
+pub(crate) const NEWS_APP_LEVEL: u64 = 31;
 
 /// A resposta de `GET /api/update/arrived`, já só com as novidades do desktop. `Seen`: nada a abrir, só marcar visto.
 #[derive(Debug, PartialEq)]
@@ -575,11 +579,16 @@ pub(crate) fn device_id() -> Option<String> {
     Some(ID.get_or_init(|| id).clone())
 }
 
-/// Abre "O que chegou para você" na janela ativa (ou na primeira), com o "Mostrar no app" do app; `false` sem janela.
-pub(super) fn show_news(items: Vec<News>, cx: &mut App) -> bool {
+/// Abre "O que chegou para você" na janela ativa (ou na primeira), com o "Mostrar no app" do app; `false` sem janela ou com
+/// a pergunta da máquina principal aberta nela.
+pub(crate) fn show_news(items: Vec<News>, cx: &mut App) -> bool {
     let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return false };
     let show = show_in_app(cx);
-    handle.update(cx, |_, window, cx| open_whats_new(items, show, window, cx)).is_ok()
+    handle.update(cx, |_, window, cx| {
+        if crate::app::main_machine::question_open(window, cx) { return false; }
+        open_whats_new(items, show, window, cx);
+        true
+    }).unwrap_or(false)
 }
 
 // Chamado também do `Updater`, que não tem a entidade do app no contexto: ela vem do global.

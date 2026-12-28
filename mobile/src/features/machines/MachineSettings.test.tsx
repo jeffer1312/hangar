@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), fetch: vi.fn
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: mocks.push, back: mocks.back, dismissTo: mocks.dismiss }),
   useLocalSearchParams: () => mocks.params,
+  useIsFocused: () => true,
   Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => <>
     <button aria-label="fixture-back" onClick={() => mocks.back()} />{options.headerRight?.()}
   </> },

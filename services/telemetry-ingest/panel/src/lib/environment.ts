@@ -1,4 +1,4 @@
-// O ambiente do último pacote de cada máquina no período (`machine_env` do /panel/data), em cartões por assunto.
+// O ambiente do último envio de cada máquina no período (`machine_env` do /panel/data), em cartões por assunto.
 import { AGENTS, CLI_LABEL, CONTEXT_LABEL, INSTALL_LABEL, MACHINE_LABEL, OS_LABEL } from "./labels.ts";
 
 export type EnvRow = { key: string; value: string; machines: number };

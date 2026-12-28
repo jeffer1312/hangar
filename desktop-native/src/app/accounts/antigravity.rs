@@ -2,6 +2,7 @@
 //! entrar, com o link do Google e o código colado. O Hangar nunca lê o login do agy: quem diz "logado" é o servidor, pelo
 //! próprio agy, e os Termos do Google quem aceita é a pessoa, no terminal.
 use super::*;
+use tokio::sync::oneshot;
 
 /// Uma conta como `GET /api/antigravity-contas` manda.
 #[derive(Clone, Debug, Deserialize)]
@@ -57,6 +58,8 @@ pub(super) struct AgyFlow {
     /// A leitura periódica parou numa falha: o painel oferece ler de novo.
     read_failed: bool,
     error: Option<String>,
+    /// O servidor respondeu que o agy não está instalado: o painel oferece instalar.
+    absent: bool,
     copied: bool,
     turn: u64,
     task: Option<JoinHandle<()>>,
@@ -70,6 +73,8 @@ impl Drop for AgyFlow {
 
 impl AgyFlow {
     /// O servidor segura um processo `agy --login` enquanto a tentativa espera o código.
+    pub(super) fn alive(&self) -> bool { self.failed.is_none() && (self.busy || self.open_attempt().is_some()) }
+
     fn open_attempt(&self) -> Option<(String, String)> {
         let attempt = self.attempt.as_ref().filter(|a| matches!(a.state.as_str(), "iniciando" | "aguardando_codigo"))?;
         Some((self.account.clone()?, attempt.attempt_id.clone()))
@@ -78,8 +83,9 @@ impl AgyFlow {
 
 pub(in crate::app) enum AgyReply {
     List(u64, Result<Value, Failure>),
-    /// Tentativa começada ou lida; `true` = acabou de começar, a leitura periódica começa daqui.
-    Attempt(u64, Result<Value, Failure>, bool),
+    /// Tentativa começada ou lida. Com o canal, acabou de começar: a leitura periódica começa daqui, e sem o painel para
+    /// respondê-lo a tentativa é fechada.
+    Attempt(u64, Result<Value, Failure>, Option<oneshot::Sender<bool>>),
     /// A resposta do código, pela tentativa a que ele foi.
     Code(String, Result<Value, Failure>),
     Cancelled(u64, Result<Value, Failure>),
@@ -102,6 +108,8 @@ pub(super) fn merge(list: &[Credential], agy: &[AgyAccount]) -> Vec<Credential> 
         c
     }).collect()
 }
+
+fn agy_absent(error: &Failure) -> bool { error.code.as_deref() == Some("erro_agy_ausente") }
 
 /// Frase do código que as rotas do Antigravity devolvem; os outros seguem pela frase comum.
 pub(super) fn agy_failure(error: &Failure) -> String {
@@ -211,7 +219,7 @@ impl Hangar {
         });
         self.accounts.outcome = None;
         self.accounts.antigravity = Some(AgyFlow { account: None, code, has_code: false, name, slug: String::new(), creating: false, attempt: None, url: None,
-            busy: false, sending: false, sent: false, cancelling: false, failed: None, read_failed: false, error: None, copied: false, turn: 0, task: None,
+            busy: false, sending: false, sent: false, cancelling: false, failed: None, read_failed: false, error: None, absent: false, copied: false, turn: 0, task: None,
             _subscriptions: vec![coded, named] });
         match account {
             Some(id) => self.agy_begin(id, cx),
@@ -228,7 +236,7 @@ impl Hangar {
         let Some((turn, api)) = self.agy_turn() else { return };
         let done = self.agy_send();
         let Some(flow) = self.accounts.antigravity.as_mut() else { return };
-        (flow.creating, flow.error) = (true, None);
+        (flow.creating, flow.error, flow.absent) = (true, None, false);
         let body = json!({"name": flow.slug.clone()});
         flow.task = Some(self.runtime.spawn(async move {
             done(AgyReply::Created(turn, api.server_send(reqwest::Method::POST, &["antigravity-contas"], Some(body), 30).await)).await
@@ -244,9 +252,13 @@ impl Hangar {
         let Some(flow) = self.accounts.antigravity.as_mut() else { return };
         (flow.busy, flow.sending, flow.sent, flow.error, flow.failed, flow.read_failed, flow.attempt, flow.url, flow.copied) =
             (true, false, false, None, None, false, None, None, false);
-        flow.account = Some(id.clone());
+        (flow.account, flow.absent) = (Some(id.clone()), false);
         flow.task = Some(self.runtime.spawn(async move {
-            done(AgyReply::Attempt(turn, api.server_post(&["antigravity-contas", &id, "login"], 30).await, true)).await
+            let result = api.server_post(&["antigravity-contas", &id, "login"], 30).await;
+            let attempt = result.as_ref().ok().and_then(|v| v.get("attempt_id")).and_then(Value::as_str).map(str::to_owned);
+            let (owner, owned) = oneshot::channel();
+            done(AgyReply::Attempt(turn, result, Some(owner))).await;
+            if let Some(attempt) = attempt && !owned.await.unwrap_or(false) { super::actions::close_attempt(&api, "antigravity-contas", &id, &attempt).await; }
         }));
         cx.notify();
     }
@@ -262,7 +274,7 @@ impl Hangar {
             loop {
                 let result = api.server_read(&["antigravity-contas", &id, "login"], &[("attempt_id", &attempt)], 10).await;
                 let going = matches!(&result, Ok(value) if matches!(value.get("estado").and_then(Value::as_str), Some("iniciando" | "aguardando_codigo")));
-                done(AgyReply::Attempt(turn, result, false)).await;
+                done(AgyReply::Attempt(turn, result, None)).await;
                 if !going { break; }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -323,13 +335,11 @@ impl Hangar {
     pub(super) fn agy_left(&mut self) {
         self.accounts.terms_after_login = false;
         self.agy_terms_close();
-        let Some(flow) = self.accounts.antigravity.take() else { return };
+        let Some(mut flow) = self.accounts.antigravity.take() else { return };
+        // O pedido em voo segue sem o painel e fecha a tentativa quando a resposta chegar.
+        if flow.busy { flow.task = None; return; }
         let (Some((id, attempt)), Some(api)) = (flow.open_attempt(), self.api.clone()) else { return };
-        self.runtime.spawn(async move {
-            if let Err(error) = api.server_delete(&["antigravity-contas", &id, "login"], &[("attempt_id", &attempt)], 15).await {
-                eprintln!("login do Antigravity sem tela não foi fechado no servidor: {}", error.detail);
-            }
-        });
+        self.runtime.spawn(async move { super::actions::close_attempt(&api, "antigravity-contas", &id, &attempt).await; });
     }
 
     pub(super) fn receive_agy(&mut self, reply: AgyReply, window: &mut Window, cx: &mut Context<Self>) {
@@ -345,14 +355,20 @@ impl Hangar {
                     },
                     parsed => { self.accounts.agy.finish(seq, parsed); }
                 }
+                // Instalado depois da recusa: o aviso de que falta o agy não vale mais.
+                if self.accounts.agy.ok().is_some_and(|l| l.installed) && let Some(flow) = self.accounts.antigravity.as_mut().filter(|f| f.absent) {
+                    (flow.error, flow.absent) = (None, false);
+                }
                 // Login da padrão concluído com os Termos pendentes: o painel deles abre sozinho (D1).
                 if seq == self.accounts.agy.seq && std::mem::take(&mut self.accounts.terms_after_login) && self.accounts.antigravity.is_none()
                     && self.accounts.agy.ok().is_some_and(|l| l.accounts.iter().any(|a| a.default && !a.terms)) {
                     self.open_agy_terms(cx);
                 }
             }
-            AgyReply::Attempt(turn, result, started) => {
+            AgyReply::Attempt(turn, result, owner) => {
                 let Some(flow) = self.agy_flow(turn) else { return };
+                let started = owner.is_some();
+                if let Some(owner) = owner { let _ = owner.send(true); }
                 flow.busy = false;
                 let attempt = match result.map(serde_json::from_value::<Attempt>) {
                     Ok(Ok(attempt)) => attempt,
@@ -363,7 +379,7 @@ impl Hangar {
                         if started || error.status == Some(404) {
                             (flow.failed, flow.attempt, flow.sending, flow.sent) = (Some(String::new()), None, false, false);
                         } else { flow.read_failed = true; }
-                        flow.error = Some(agy_failure(&error));
+                        (flow.error, flow.absent) = (Some(agy_failure(&error)), agy_absent(&error));
                         return;
                     }
                 };
@@ -382,6 +398,8 @@ impl Hangar {
                         self.accounts.terms_after_login = default;
                         self.accounts.outcome = Some((tr("accounts_agy_connected").replace("{name}", &name), false));
                         self.load_accounts(true, cx);
+                        // Com Contas fechada a lista do agy não vem junto, e é ela que diz que a conta entrou.
+                        if self.settings != Some(Page::Accounts) { self.load_agy_accounts(cx); }
                         self.recheck_new_chat_agy(true, cx);
                         // Concluído com Contas fechada: o resultado fica, o foco de onde a pessoa está também.
                         if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
@@ -424,11 +442,18 @@ impl Hangar {
                     // Sem resposta a pasta pode ter nascido: a lista relida mostra, e criar de novo responde "já existe".
                     Err(error) => {
                         flow.error = Some(if error.uncertain { tr("delivery_uncertain") } else { agy_failure(&error) });
+                        flow.absent = agy_absent(&error);
                         if error.uncertain { self.load_agy_accounts(cx); }
                     }
                 }
             }
         }
+    }
+
+    /// O agy falta nesta máquina: leva à linha dele em Agentes, onde está o Instalar. No assistente a página ficaria por baixo.
+    fn agy_install_button(&self, cx: &mut Context<Self>) -> Option<Div> {
+        (!self.first_login_here()).then(|| div().flex().child(Button::new("accounts-agy-install").outline().small().icon(IconName::Download)
+            .label(tr("accounts_agy_install")).on_click(cx.listener(|this, _, window, cx| this.open_agent_page("antigravity", window, cx)))))
     }
 
     /// O painel no lugar da lista: "Qual conta", depois o link e o código, como no mock aprovado.
@@ -450,6 +475,7 @@ impl Hangar {
                 .when(!tail.trim().is_empty(), |el| el.child(div().p(px(10.)).rounded(px(8.)).border_1().border_color(theme::border())
                     .bg(theme::inset()).font_family(theme::MONO).text_size(px(11.5)).text_color(theme::muted()).whitespace_normal().child(tail.clone())))
                 .children(f.error.clone().map(|e| line(e, theme::danger_text())))
+                .children(self.agy_install_button(cx).filter(|_| f.absent))
                 .child(footer()
                     .child(Button::new("accounts-agy-back").outline().small().label(tr("settings_back"))
                         .on_click(cx.listener(|this, _, window, cx| this.agy_close(window, cx))))
@@ -507,6 +533,8 @@ impl Hangar {
         let default = list.and_then(|l| l.accounts.iter().find(|a| a.default));
         let extras: Vec<AgyAccount> = list.map(|l| l.accounts.iter().filter(|a| !a.default).cloned().collect()).unwrap_or_default();
         let missing = list.is_some_and(|l| !l.installed);
+        // A lista em releitura pode ser de antes da instalação: o aviso espera a resposta.
+        let rereading = missing && self.accounts.agy.loading;
         let locked = f.busy || f.creating || missing;
         let dot = |on: bool| div().size(px(8.)).flex_shrink_0().rounded_full().bg(if on { theme::success() } else { theme::faint() });
         let choice = |content: Div| div().px(px(12.)).py(px(10.)).rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::inset())
@@ -542,8 +570,9 @@ impl Hangar {
                 .child(default_row)
                 .children(extra_rows))
             .child(create)
-            .when(missing, |el| el.child(line(tr("accounts_agy_missing"), theme::warning_text())))
-            .children(f.error.clone().map(|e| line(e, theme::danger_text())))
+            .when(rereading, |el| el.child(line(tr("accounts_loading_short"), theme::muted())))
+            .when((missing || f.absent) && !rereading, |el| el.child(line(tr("accounts_agy_missing"), theme::warning_text())).children(self.agy_install_button(cx)))
+            .children(f.error.clone().filter(|_| !f.absent).map(|e| line(e, theme::danger_text())))
             .child(footer().child(cancel))
             .child(terms))
     }

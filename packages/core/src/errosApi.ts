@@ -491,6 +491,8 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_cwd_indisponivel: () => m.erro_cwd_indisponivel(),
   erro_cwd_inexistente: (p) => m.erro_cwd_inexistente({ cwd: String(p.cwd) }),
   erro_arquivo_grande: () => m.erro_arquivo_grande(),
+  erro_video_grande: () => m.erro_video_grande(),
+  erro_disco_sem_espaco: () => m.erro_disco_sem_espaco(),
   erro_upload_inexistente: () => m.erro_upload_inexistente(),
   erro_arquivo_caminho_convidado: () => m.erro_arquivo_caminho_convidado(),
   erro_sem_plano_ativo: () => m.erro_sem_plano_ativo(),

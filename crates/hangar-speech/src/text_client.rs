@@ -69,7 +69,10 @@ fn request_body(
     effort: &str,
 ) -> Value {
     let mut body = json!({"model":model,"messages":[{"role":"system","content":system},
-        {"role":"user","content":prompt}],"temperature":temperature});
+        {"role":"user","content":prompt}]});
+    if hangar_core::llm_request::accepts_temperature(model) {
+        body["temperature"] = json!(temperature);
+    }
     if !trim(effort).is_empty() {
         body["reasoning_effort"] = json!(trim(effort));
     }
@@ -358,6 +361,13 @@ mod tests {
         assert_eq!(headers[0]["authorization"], "Bearer fixture-key");
         assert_eq!(headers[0]["user-agent"], "hangar/1.0");
         assert_eq!(headers[0]["content-type"], "application/json");
+    }
+
+    #[test]
+    fn a_new_claude_gets_no_temperature() {
+        let body = |model: &str| request_body("https://api.anthropic.com/v1", model, "s", "p", 0.3, "");
+        assert!(body("claude-haiku-5-5").get("temperature").is_none());
+        assert_eq!(body("claude-haiku-4-5")["temperature"], 0.3);
     }
 
     #[tokio::test]

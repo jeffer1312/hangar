@@ -20,6 +20,36 @@ pub fn same_file(left: &Path, right: &Path) -> bool {
     matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
 }
 
+/// Os dois arquivos têm o mesmo conteúdo, lido em pedaços até a primeira diferença.
+pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    use io::Read;
+    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (Vec::with_capacity(1 << 16), Vec::with_capacity(1 << 16));
+    loop {
+        x.clear();
+        y.clear();
+        (&mut a).take(1 << 16).read_to_end(&mut x)?;
+        (&mut b).take(1 << 16).read_to_end(&mut y)?;
+        if x != y {
+            return Ok(false);
+        }
+        if x.is_empty() {
+            return Ok(true);
+        }
+    }
+}
+
+/// Disco e `/proc` sem prender a thread que atende o relógio e a rede, quando o runtime tem várias.
+pub fn off_runtime<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 pub fn invalid(message: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, QueueRefusal(message)) }
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -274,4 +304,19 @@ pub fn lock_file_with_parent(path: &Path) -> io::Result<File> {
     let file = std::fs::OpenOptions::new().read(true).append(true).create(true).open(path)?;
     file.lock()?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_work_leaves_the_runtime_answering() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        let (release, released) = std::sync::mpsc::channel();
+        let answered = runtime.block_on(runtime.spawn(async move {
+            // Na única thread do runtime, esta tarefa só roda se o trabalho demorado a soltar.
+            tokio::spawn(async move { release.send(()).unwrap() });
+            super::off_runtime(|| released.recv_timeout(std::time::Duration::from_secs(30)))
+        }));
+        assert_eq!(answered.unwrap(), Ok(()));
+    }
 }

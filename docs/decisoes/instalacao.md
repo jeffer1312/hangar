@@ -148,6 +148,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `api` do servidor ativo. "Servidor desatualizado" só com `CLIENT_API` do app > `api` do servidor
   ativo, nunca por contagem de commits. Oferta republicada exigindo mais no meio do clique é
   descartada calada e o próximo ciclo refaz o plano.
+- **O Atualizar do app em Configurações › Sobre nunca fica mudo.** Com app novo que o clique não instala, a linha diz
+  o que falta (o servidor deste sistema sair, ou o servidor em uso ser atualizado), e o clique relê o servidor na rede
+  antes de decidir. [Motivo](#o-atualizar-da-página-sobre-não-fica-mudo-24122026).
 - **App só instala depois do servidor, e a ordem sobrevive a reabrir o app.** Depois do desfecho
   `Updated`, o app relê `/api/client-api` e só instala se couber; não coube (API desconhecida,
   oferta republicada, instalação manual), o servidor sai como sucesso e o app fica calado para o
@@ -418,7 +421,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [CI do Rust: publicar só na main e no canal](#ci-do-rust-publicar-só-na-main-e-no-canal-05102026).
 - **O bloco do MCP `hangar` no `config.toml` do Codex é reconhecido pela TABELA, não só pelos
   marcadores.** O app desktop reescreve o arquivo sem comentários; quem só procura `# >>> hangar`
-  anexa de novo, e o TOML com chave duplicada derruba o ChatGPT e o Codex juntos.
+  anexa de novo, e o TOML com chave duplicada derruba o ChatGPT e o Codex juntos. E só as chaves do
+  Hangar mudam, no lugar: o que mais estiver entre os marcadores, ou na própria tabela, é da pessoa e fica.
+  [Motivo](#o-codex-grava-dentro-do-bloco-do-hangar-26122026).
 
 ### Pacote por versão
 
@@ -444,11 +449,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   e `TimeoutStartSec=300` só quando o manifesto da versão diz `boot: direct` e o lançador é igual ao
   `hangar-server` dela; o resto fica `Type=simple`. O servidor avisa pronto quando a porta pública
   atende, antes de preparar as sessões; o `WATCHDOG=1` sai sempre nos 180 s seguintes e depois só é
-  retido na quarta rodada de provas falha seguida. Se a unit de notify cair numa versão que sobe pelo
+  retido na quarta rodada de provas falha seguida. Quando ele fica 50 s sem sair, uma thread fora do
+  runtime grava onde o servidor está preso (`crates/hangar-stall-trace`), sem mudar o aviso nem o prazo
+  ([motivo](#onde-o-servidor-trava-no-linux-27122026)). Se a unit de notify cair numa versão que sobe pelo
   Python (volta da atualização), o lançador avisa pronto e desliga o watchdog. A tarefa do Windows
   religa até 999 vezes; o `scripts/hangar-server-lookup` e todo
   `sys.executable` gravado usam o caminho real. Hooks, atalhos, `plugin-dir`, skills e `⟦HANGAR⟧`
   gravam `~/.hangar/current` sem resolver o link, e toleram a pasta ausente por um instante.
+- **O servidor de pé sai por `hangar_server::leave`, nunca por `std::process::exit`.** No Unix o `process::exit` roda os
+  encerramentos das bibliotecas com as outras threads vivas, e uma conexão TLS em andamento vira `SIGABRT`
+  ([motivo](#a-parada-limpa-terminava-em-sigabrt-27122026)).
 - **Hooks e atalhos chamam a cópia dos hooks, que a volta de versão não troca.** No pacote, o
   servidor copia a si mesmo para `~/.hangar/bin/hangar-hooks` (`.exe` no Windows) ao gravar os
   hooks, e é ela que os hooks dos agentes e os atalhos `.cmd` do Windows chamam. A versão anterior
@@ -606,6 +616,42 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## A parada limpa terminava em SIGABRT (27/12/2026)
+
+O teste `b25_b26_sigterm_stops_in_order_and_the_next_boot_counts_nothing` falhou uma vez na `main`: o servidor recebeu o
+`SIGTERM` e não saiu com sucesso. Repetir subida e parada no CI, 12 servidores ao mesmo tempo, reproduziu: 5 `SIGABRT`
+em 29 mil vidas com o binário publicado (e nenhum em outras 39 mil, noutra máquina do CI) e 3 em 27 mil com o de
+depuração.
+
+O despejo de memória mostrou a thread principal dentro do `exit` da libc e uma do Tokio no meio de uma negociação TLS,
+em `RAND_bytes` → `tree_jitter_initialize` → `abort`. A `aws-lc` 0.45 registra um encerramento que libera o gerador de
+números aleatórios do processo; a thread que pede o primeiro número depois disso aborta. A parada já estava gravada, então
+a subida seguinte não contava queda, mas o systemd via o serviço cair por sinal.
+
+A saída passou a ser `_exit`, que não roda esses encerramentos. Diário, telemetria e marca de vida são gravados antes, e o
+log não tem buffer. No Windows o `process::exit` chama o `ExitProcess`, que não passa pelo `atexit` do programa.
+
+## Onde o servidor trava no Linux (27/12/2026)
+
+Na telemetria de 21 a 27/12/2026, o systemd encerrou o servidor 43 vezes por falta de aviso, em 3 máquinas de Linux, sem
+nada que dissesse onde ele estava: a tarefa que avisa mora no runtime que travou, e o diário dela também parava.
+
+O despejo de memória de uma dessas quedas (26/12, versão 16956) mostrou uma thread do Tokio executando e as outras
+esperando. Enquanto essa thread não larga a tarefa, ninguém atende relógio nem rede, então nem o aviso sai. Ela estava em
+`codex_setup/skills.rs` (`reconcile`), comparando a mesma skill em `~/.claude/skills` e `~/.agents/skills` com as duas
+pastas inteiras carregadas na memória; ali a skill tinha 10 GB. Vale para essa queda; as outras não têm despejo.
+
+Daí o registro `server_stalled`: uma thread comum mede o tempo desde o último aviso e, com 50 s dos 60 do prazo, olha as
+threads do runtime por 1 s, pede a pilha de cada uma por `SIGURG` e grava a da mais ocupada, só em endereços do próprio
+binário. O aviso, a carência e a tolerância não mudaram. Um registro por parada. As threads de `spawn_blocking` têm o mesmo
+nome das que atendem o runtime: com ele todo parado e uma leitura longa em andamento, a mais ocupada pode ser a da leitura.
+O log local traz as três primeiras, com quanto cada uma executou ou esperou o disco.
+
+**Ler o endereço.** O binário publicado não tem símbolos. Com o `hangar-server` da mesma versão, o lugar sai dos textos
+de pânico da função que contém o endereço: `objdump -d` nela, e cada `lea` para `.data.rel.ro` aponta um
+`Location` (arquivo e linha). O arquivo da versão some do CI em cerca de um dia; a pasta `~/.hangar/versions` das máquinas
+guarda as últimas. Binário de uma versão vizinha serve se um deslocamento único casar as chamadas da pilha.
 
 ## Porta do front e página antiga depois da retirada da tela (26/12/2026)
 
@@ -1178,7 +1224,24 @@ primeira, o bloco em subtabelas foi tomado por "escrito à mão" e apagado, e o 
 Agora o registrador remove o bloco marcado, confere pelo `tomllib` se o app já gravou o servidor
 com a mesma URL e o mesmo token (nada a fazer) e, senão, tira toda seção `[mcp_servers.hangar…]`
 antes de anexar o bloco marcado — idempotente contra a reescrita do app e autocorretivo num
-arquivo já duplicado. Teste em `scripts/test_registrar_mcp.py`.
+arquivo já duplicado. Teste em `scripts/test_registrar_mcp.py`. A remoção do bloco inteiro mudou em
+[26/12/2026](#o-codex-grava-dentro-do-bloco-do-hangar-26122026).
+
+## O Codex grava dentro do bloco do Hangar (26/12/2026)
+
+O registrador trocava tudo entre `# >>> hangar: mcp` e `# <<< hangar: mcp`. O bloco fica no fim do `config.toml`, e o
+Codex grava cada tabela nova antes do comentário final, ou seja, dentro dele. Medido na DELPHI-02, com
+`install.ps1 -Update`: mesmo sem token novo o bloco era refeito, e o arquivo caiu de 18.000 para 6.236 bytes. Sumiram o
+servidor do Computer Use e as aprovações de hooks; o arquivo foi devolvido da cópia. Num Linux de uso diário o bloco ia
+da linha 569 à 783, com MCPs, `features`, `model_providers` e `projects` dentro.
+
+Agora o arquivo é editado como TOML (`toml_edit`): mudam só o endereço, o prazo e os cabeçalhos de `[mcp_servers.hangar]`, no
+lugar, e saem as chaves que o Codex recusa ao lado da URL (`command`, `bearer_token_env_var`…). Ficam as tabelas alheias
+entre os marcadores e o que a pessoa pôs no próprio servidor (`enabled`, aprovações em `tools`). Arquivo com o servidor já certo não é regravado. Antes de gravar, o resto é comparado com o original; se
+mudaria, nada é gravado e a conta sai como erro.
+
+O corte por texto ficou só para o arquivo que já não é TOML válido, como o do servidor duplicado: saem as linhas dos
+marcadores e as seções `[mcp_servers.hangar…]`, sem essa comparação, porque não há o que comparar.
 
 ## O instalador exige um agente de código, não o Claude Code
 
@@ -2269,6 +2332,15 @@ só montou às 21:19. O Linux pronto esperou 25 minutos pelo Windows, que é exp
 existia só para o macOS (30/10/2026); a frase "Falha do Windows não segura a release do Linux" valia para falha, não
 para demora. O Windows foi para o `server-windows.yml`, run próprio com os mesmos gatilhos, e o Package passou a
 escutar os dois e a procurar os artefatos de cada sistema no workflow dele.
+
+## O Atualizar da página Sobre não fica mudo (24/12/2026)
+
+O app `0.1.0.16347` (exige a API 72) saiu às 08:00, e o servidor de Windows com a API 72 só às 08:21; até lá o
+publicado era o `16261`, com a 70. O botão do topo some nesse intervalo, mas a página Sobre oferecia o Atualizar só por
+haver app novo, e o clique caía no caso vazio do `run_local`. Às 08:28 uma pessoa ainda relatou o botão sem efeito, com o
+de baixo funcionando: o de baixo busca o alvo na hora, e o do app decidia pelo estado guardado, relido ao abrir, a cada
+6 h ou pelo "Procurar", que a linha esconde quando há app novo. A causa saiu do código e dos horários de publicação; o
+caso não foi reproduzido num Windows.
 
 ## Node no Mac sem Homebrew (26/12/2026)
 

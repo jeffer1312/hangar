@@ -60,23 +60,10 @@ pub fn scopes(
         if config.exists() {
             let config = hangar_core::orq_codec::codec::ValueGuard(crate::toml::read(&config)?);
             if let Some(value) = config.get("projects") {
-                match value {
-                    Value::Object(table) => projects.extend(table.keys().map(PathBuf::from)),
-                    Value::Array(items) => {
-                        for item in items {
-                            projects.insert(project_path(item)?);
-                        }
-                    }
-                    Value::String(text) => {
-                        projects.extend(text.chars().map(|ch| PathBuf::from(ch.to_string())))
-                    }
-                    _ => {
-                        return Err(Error::Invalid(format!(
-                            "'{}' object is not iterable",
-                            type_name(value)
-                        )));
-                    }
-                }
+                let table = value.as_object().ok_or_else(|| {
+                    Error::Invalid("`projects` precisa ser uma tabela no config.toml".into())
+                })?;
+                projects.extend(table.keys().map(PathBuf::from));
             }
         }
         for path in records(&store)? {
@@ -109,20 +96,9 @@ pub fn scopes(
     Ok(scopes)
 }
 
-fn type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Number(number) if number.is_f64() => "float",
-        Value::Number(_) => "int",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
-    }
-}
-
 fn project_path(value: &Value) -> Result<PathBuf, Error> {
-    value.as_str().map(PathBuf::from).ok_or_else(|| Error::Invalid(format!(
-        "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'", type_name(value)
-    )))
+    value
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Invalid("Alvo de instruções inválido".into()))
 }

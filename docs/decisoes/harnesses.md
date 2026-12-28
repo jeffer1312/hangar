@@ -164,6 +164,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem processo próprio nem cano. Por isso o vínculo é sempre sem terminal (`locate.rs`), abrir ou fechar o terminal
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
   depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
+  O id da conversa nova é sempre o que o OpenCode escolhe (`create_conversation`, na abertura e na troca de agente), nunca um
+  gerado aqui: com id de outro formato, o servidor dele recusa o modelo grátis como limite esgotado. A exceção é a conversa que
+  sumiu antes da primeira mensagem: ela é recriada com o id já gravado no arquivo da sessão. Ver
+  [O id da conversa é do OpenCode](#o-id-da-conversa-é-do-opencode-27122026).
   O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos, conectar provedor),
   fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
   (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
@@ -752,7 +756,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `permission_mode` também significa `Full Access`; a escolha manual continua valendo quando existe.
   Texto desconhecido nunca vira Full Access: o sidecar é recusado (`launch_permission_mode`,
   `codex_launch::stored`) e o pedido de troca também (`erro_modo_desconhecido`). Antes de passar o
-  terminal para sem terminal, o Rust lê o modo real no seletor vivo do `/permissions`.
+  terminal para sem terminal, o Rust lê o modo real no seletor vivo do `/permissions`, e aceita os
+  dois rodapés do menu: o texto muda com a versão do Codex. Ver
+  [rodapé do `/permissions`](#rodapé-do-permissions-do-codex-27122026).
 - **Scripts dentro de sessão sem terminal se identificam pela `CP_SESSION_KEY`.** Claude procura em
   `~/.hangar/claude-headless/`, Codex em `~/.hangar/codex-sessions/`; tmux só identifica sessões com
   terminal. Rename e `/clear` preservam a chave; `HANGAR_CANO_KEY` cobre sessões Codex já abertas
@@ -790,10 +796,18 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Onde existe `AGENTS.md` de verdade, ele deixa de ser lido.
 - **A ponte de skills é a ÚNICA dona das pastas de ponte**, é stdlib-only, e só mexe em symlink
   cujo alvo está numa fonte conhecida. Config alheia é conferida, nunca editada.
+- **A sincronização de skills do Codex nunca carrega uma skill inteira na memória nem lê disco na thread do runtime.** A
+  comparação entre `~/.claude/skills` e `~/.agents/skills` para no mais barato: mesma pasta depois dos links, nomes,
+  tamanhos e só então o conteúdo, em pedaços, até a primeira diferença. `node_modules`, `.git` e as outras `HEAVY_DIRS`
+  ficam fora da comparação e da assinatura da fase; a cópia leva `node_modules`, sem `node_modules/.cache`.
+  [Motivo](#skill-gigante-travava-o-servidor-27122026).
 - **A versão das skills de um plugin é a registrada em `installed_plugins.json`.** Kimi,
   Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
   nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
   Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
+- **Plugin desligado no Claude não entra nas pontes, mesmo instalado.** Vale o `enabledPlugins` do `settings.json` principal, também
+  para as skills da pasta da loja. Sem a lista, vale o que está instalado; ilegível, nada muda.
+  [Motivo](#plugin-desligado-sai-das-pontes-27122026).
 - **Com a cópia do pmedico feita pelo PPC no cliente, a ponte do Antigravity e a do Kimi não ligam as
   skills que a cópia já traz.** A marca é `.pmedico-copia.json` em `~/.gemini/config/plugins/pmedico`
   e em `~/.kimi-code/plugins/managed/pmedico`; o filtro é pelo nome das pastas de `skills/` da cópia.
@@ -941,6 +955,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   confirmada identificam um alias (o mesmo pacote tem nome diferente em cada manifesto);
   associar só pelo nome deixa o plugin antigo executando. Hook de arquivo em subpasta preserva
   o caminho relativo inteiro — homônimo na raiz não o substitui.
+- **A sincronização lista os plugins do Codex por catálogo (`plugin list --marketplace=<nome> --json`), nunca a lista
+  inteira.** A inteira baixa antes o catálogo remoto, que a sincronização não usa, e um catálogo quebrado derruba a
+  resposta de todos. Entram só os catálogos do `config.toml` com a origem de um plugin desejado; o que o CLI recusa fica de
+  fora e os outros seguem, com o nome que o registro guarda para os plugins dele, e todos recusados é falha. A preparação da conta adicional precisa dos plugins remotos: usa a
+  lista inteira, com prazo maior. Ver [medição](#lista-de-plugins-do-codex-por-catálogo-27122026).
 - **A conta Codex padrão vence na origem do catálogo da adicional**: `marketplace remove` e `add`
   nativos, com `config.toml` e catálogo copiados antes e devolvidos se o `add` falhar. Não troca quando
   um plugin só da adicional não existe na origem nova, nem catálogo embutido ou plugin remoto. O
@@ -1754,7 +1773,8 @@ banco dele.
   (RSS). A TUI sem servidor próprio usa o serviço da máquina, então chat e terminal na mesma conversa já saem de graça:
   mensagem mandada pela API apareceu na TUI e a digitada na TUI chegou pelos eventos.
 - **A linha 1 não serve.** A 1.19.6 não tem o serviço nem estas rotas, e a 2 converte o banco dela na primeira subida.
-- **Ids próprios.** `POST /api/session` e `/prompt` aceitam o id de quem chama, e repetir devolve o original.
+- **Ids próprios.** `POST /api/session` e `/prompt` aceitam o id de quem chama, e repetir devolve o original. O da conversa
+  deixou de ser escolhido pelo Hangar ([motivo](#o-id-da-conversa-é-do-opencode-27122026)); o da mensagem continua.
   `opencode --session <id>` com id que não existe cria uma conversa nova.
 - **O serviço herda quem o subiu.** `opencode service start` nasce no cgroup e com o ambiente de quem chamou: dentro de
   um pane, morreria com ele e agiria como aquela sessão. `service stop` e `start` voltam na mesma porta.
@@ -1792,6 +1812,22 @@ banco dele.
   pergunta não volta em nenhuma conversa. O formulário seguinte a `choose` tem o mesmo `kind` e o campo `provider`: esse fica com a pessoa.
 - **Sem prova:** nada foi rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
   2.6.7; formato diferente cai no cartão de sempre.
+
+## O id da conversa é do OpenCode (27/12/2026)
+
+- **O sintoma:** num computador recém-formatado, sem chave nenhuma, todo modelo grátis respondia "Free usage limit reached" pelo
+  Hangar e funcionava no OpenCode aberto direto.
+- **A causa:** o Hangar criava a conversa com `ses_` e 32 dígitos hexadecimais. O OpenCode manda o id ao servidor dele
+  (`x-opencode-session`), e o servidor devolve 429 `FreeUsageLimitError` para o modelo grátis quando o formato não é o dele.
+- **A medição:** OpenCode 2.6.7 com HOME próprio e sem chave, `opencode/deepseek-v4.1-flash-free`, sete conversas seguidas pela
+  API no mesmo serviço. Id criado pelo OpenCode: 4 de 4 responderam, uma delas com o id de mensagem do Hangar. Id de
+  conversa do Hangar: 3 de 3 com o 429. O mesmo 429 saiu numa sessão aberta pelo Hangar em outra máquina.
+- **O que mudou:** a abertura sobe o serviço e cria a conversa antes de gravar o arquivo da sessão, então serviço que não sobe recusa a
+  abertura com o motivo, em vez de abrir uma sessão com problema. Na troca de agente a conversa nasce antes de parar a origem.
+  Abertura ou troca que falha depois disso deixa uma conversa vazia no OpenCode.
+- **As antigas ficam como estão:** o id não muda depois de criado, então a conversa aberta antes disso continua sem modelo grátis.
+- **Chave vencida é outro erro:** com uma chave do próprio OpenCode guardada, ele a usa também no grátis, e vencida dá 401. Chave de
+  outro provedor não interfere.
 
 ## Provedores do OpenCode em Contas (24/12/2026)
 
@@ -3393,6 +3429,20 @@ conversa, porque `<system-reminder>` está entre os prefixos de marcação e o t
 primeiro bloco cru. É anterior a esta mudança e não há transcript local com esse formato para
 provar que ele acontece.
 
+## Rodapé do `/permissions` do Codex (27/12/2026)
+
+Trocar o Codex com terminal para sem terminal, e ver ou mudar a permissão dele pelo app, recusava com "o seletor de
+permissões do Codex abriu pela metade". O Hangar só considera o menu pronto quando vê o rodapé, e esperava "Press enter to
+confirm or esc to go back". O Codex passou a escrever "enter select · esc back", no menu e na tela "Enable full access?".
+
+- Visto no 0.177.4 (Linux) e no 0.180.0 (DELPHI-02). A [prova da migração](../migracao-rust/parte4/prova-real.md) já tinha
+  anotado o texto novo no 0.159.3.
+- Enquanto carrega ("Loading permission profiles…"), o Codex novo já mostra título e rodapé, sem opção nenhuma. Por isso o
+  menu só vale como pronto com o rodapé e as opções.
+- As telas do 0.177.4 são as fixtures `pane_codex_permissions_short_footer.txt` e `pane_codex_full_access_short_footer.txt`.
+- O rodapé novo não entra em `CODEX_FOOTERS` do `terminal_state.rs`: o menu de modelo usa o mesmo texto e viraria pergunta
+  no app.
+
 ## Codex com terminal no Rust: adoção e dono único
 
 (11/10/2026, branch `Hangar-rust`, contrato interno 52; desenho
@@ -3619,6 +3669,7 @@ real com conta e modelo reais na 0.170.0.
 
 ## Transferência Claude → Codex: captura nativa em validação
 
+(A conversão completa daqui, `convert_snapshot`, saiu em 26/12/2026 → [superado](superado.md#conversão-completa-do-histórico-claude-para-o-codex-até-26122026).)
 Medido em 03/10/2026 com o binário ELF bruto `codex-cli 0.159.3` no Linux, pelo roteiro
 `scripts/probe-claude-to-codex.py`. O código está integrado na árvore isolada de implementação;
 não foi ativado no serviço nem recebeu aceitação completa. Esta é a única versão conferida
@@ -3970,6 +4021,17 @@ plugins nativos do Codex continua usando o catálogo e os comandos do próprio C
 A regressão verifica uma versão instalada menor que a do cache, dois plugins do mesmo marketplace
 (incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
 Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
+
+## Plugin desligado sai das pontes (27/12/2026)
+
+Depois de desligar 21 plugins pela tela da máquina principal, uma máquina ainda tinha 158 skills deles em `~/.codex/skills`, e outra
+513 no total, contra 40 na principal. Desligar um plugin no Claude não o desinstala: o `installed_plugins.json` e a pasta da loja
+continuam lá, e eram as duas fontes da ponte, que não olhava o `enabledPlugins`.
+
+- **O que só um projeto instalou continua**, salvo desligado no principal: quem o liga é a configuração do projeto.
+- **A pasta da loja entra se algum plugin dela está ligado.** As skills ficam na raiz dela, sem dizer de qual plugin são.
+- **Quem só cadastrou a loja, sem ligar plugin nenhum, deixa de ter as skills dela** no Pi, no Kimi, no Antigravity e no Codex. O
+  Claude também não as carrega.
 
 ## Pontes sem as skills que a cópia do PPC já traz (06/12/2026)
 
@@ -4801,6 +4863,41 @@ se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172
 remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
 origem nova some do `plugin list`. A troca de versão do Codex continua na abertura, por escolha do dono.
 
+## Lista de plugins do Codex por catálogo (27/12/2026)
+
+Na telemetria de 21 a 27/12/2026, `codex_integration_failed` somou 1.321 ocorrências em 26 máquinas. Reproduzido com o
+codex-cli 0.177.4: com o cache do catálogo remoto vencido, `codex plugin list --json` levou 122,95 s e passou do prazo de
+120 s; com `--marketplace`, de 0,07 a 0,1 s; sem filtro logo depois, 0,85 s. O tempo é do download do catálogo remoto
+(cache de 331 MB), que o CLI só dispensa quando o filtro nomeia outro catálogo.
+
+- **A união dá a mesma lista.** Em 14 catálogos configurados, a união trouxe 26 instalados e a lista inteira, 30, com os
+  mesmos campos. Os 4 a mais são do próprio catálogo remoto (`openai-curated-remote`), que a sincronização não usa: ela só
+  casa plugin com catálogo configurado da mesma origem.
+- **Plugin de catálogo fora do `config.toml`**: a consulta filtrada responde lista vazia com saída 0.
+- **Catálogo quebrado** (pasta sumida ou manifesto inválido): a lista inteira falha toda, com saída 1; com o filtro, só
+  a consulta dele falha.
+- **CLI antiga**: pelo código das versões, `--marketplace` já existe na 0.132 e `--json` só chega na 0.138, então a CLI que
+  aceitava o comando de antes aceita o filtro.
+
+## Skill gigante travava o servidor (27/12/2026)
+
+Em 26/12/2026 o systemd encerrou um servidor de Linux que parou de avisar. O despejo de memória mostrou a única thread
+do Tokio ocupada em `codex_setup/skills.rs`, comparando duas pastas da mesma skill com o conteúdo das duas em
+`BTreeMap<String, Vec<u8>>`. A skill tinha 10 GB, 9,6 deles em `node_modules/.cache/webpack`, e as duas pastas eram
+atalhos para a mesma: ~20 GB lidos numa máquina de 24 GB para comparar uma pasta com ela mesma. A assinatura da fase
+também lia e resumia esses 10 GB a cada rodada, na mesma thread.
+
+- **Comparação sem `node_modules`**: a dependência instalada vem da lista do pacote, que está entre os arquivos comparados;
+  duas instalações da mesma skill diferem nela sem a skill ser outra.
+- **Cópia com `node_modules`**: só acontece onde o sistema nega o atalho (Windows), e o script da skill copiada roda dali,
+  então precisa das dependências. O `.cache` de dentro se refaz sozinho e fica de fora; o que uma versão anterior já
+  copiou é apagado sem leitura nem backup, que em hexadecimal ocuparia o dobro.
+- **Assinatura sem `node_modules`, só na fase de skills**: mudança só ali não refaz a sincronização. Na cópia, a
+  dependência nova chega junto com a próxima mudança de um arquivo da skill. Comandos e agentes são copiados inteiros, e
+  neles a pasta conta.
+- **`block_in_place`, e não `spawn_blocking`**: a trava da conta é do futuro da rodada; cancelada no meio, a tarefa solta
+  seguiria gravando depois de a trava ser devolvida.
+
 ## Herança Codex: catálogo sem origem no Windows (02/12/2026)
 
 Conta adicional, Windows, Codex 0.173.0: toda abertura avisava dez
@@ -5239,7 +5336,7 @@ Feito na fase 3 dos mods, com terminal, no `hangar-server` (`mods/screen.rs`, `m
 
 - **Leitura da tela (`mods/screen.rs`).** O `capture-pane -e` vira uma grade de células com o estado absoluto do SGR (o psmux escreve `ESC[0;1;7;48;2;…m`, lido parâmetro a parâmetro). Dela saem a faixa (cheia, recolhida ou encolhida), o painel na frente e a região dele, a linha de abas, a aba ativa, a célula do `✕`, quem tem o foco (painel, faixa ou prompt) pela cor da borda e pelo inverso da faixa, e diálogo ou pesquisa de satisfação na tela. O servidor publica `shown_id` lido da linha de abas, em janelas de 300 ms, e `source: "terminal"`. A leitura é conferida contra 34 capturas reais do Claude Code (tmux e psmux), guardadas como dados de teste sem link de sessão, e-mail nem caminho pessoal.
 - **Operações do driver (tmux e psmux).** Ler formatos, ler clientes, capturar a tela, mouse SGR, roda, teclas de uma lista fechada e redimensionar. O sinal de mouse ligado é `#{mouse_sgr_flag}` no tmux e `#{alternate_on}` no psmux; formato vazio nunca vale 0. Clientes de controle do próprio Hangar não contam como terminal ligado (no tmux, `list-clients -F` sem `control-mode`; no Windows, `#{session_attached}`). Todo redimensionamento devolve `window-size latest`.
-- **Executor (`runtime/terminal.rs`).** As operações de mod são mensagens do mesmo executor da entrada de texto, seriais com ela e fora do diário da fila. Cada uma leva um `start_by`: a que chega à vez depois dele não age e volta recusada, para que uma tecla esquecida na caixa não saia depois de o app ouvir que o clique falhou. `Hold` reserva o pane ao clique (teto de 10 s, vence sozinho se a tarefa sumir) e `Release` solta sempre, mesmo atrasado: com a reserva, comandos e pedidos de drenagem ficam guardados e saem na ordem depois dela. Fora da reserva, a escrita da entrada também adia (`mods_focus`) quando a tela mostra o foco num painel ou na faixa do mod, porque o `Enter` da mensagem apertaria um botão; só conta o foco dentro de painel ou faixa reconhecidos, para o realce do próprio Claude Code acima do prompt nunca atrasar a mensagem da pessoa. A guarda só roda quando a entrega vai apertar tecla (o modo `Fill` do plugin e a digitação sem plugin): no modo `User` e na entrega nativa a mensagem entra sem tecla, e a guarda só custaria duas leituras do multiplexador e atraso. A entrada adiada assim não espera para sempre: com o foco num mod há mais de 10 s, contados da primeira vez que a linha o viu, e nenhum clique em curso (a limpeza que desistiu, ou a pessoa que levou o foco a um painel e saiu), o executor devolve o teclado ao prompt e só então escreve: com o plugin vivo, pelo pedido `focus` a ele, conferido pela tela; sem plugin, ou com o foco ainda num mod, por `ctrl+x tab`, lendo a tela antes de cada tecla e parando num diálogo. Cada passo é a tecla e uma leitura repetida até a tela mudar (até 300 ms), com o pane conferido e o tamanho lido uma vez: na VM a volta andava a 0,5 s por passo e a mensagem saía em 15,8 a 21 s. Cada linha tenta duas devoluções, a segunda 20 s depois da primeira; depois só registra. A contagem é da linha: a seguinte começa do zero. Com só a faixa na tela (nenhum painel), o `ctrl+x tab` gira dentro dela e nunca chega ao prompt (medição (i) do tmux): sem o plugin, nenhuma tecla é mandada, e a entrada espera a pessoa. A faixa inteira é reconhecida pela âncora do mod (o começo do primeiro texto dela), que o `Mods` entrega ao elo a cada `/ui` e o elo grava numa âncora compartilhada com o executor, criada junto com ele no `open_terminal`; a recolhida e a encolhida, pela própria linha. Com o teclado emprestado ao Python, a operação de mod é recusada.
+- **Executor (`runtime/terminal.rs`).** As operações de mod são mensagens do mesmo executor da entrada de texto, seriais com ela e fora do diário da fila. Cada uma leva um `start_by`: a que chega à vez depois dele não age e volta recusada, para que uma tecla esquecida na caixa não saia depois de o app ouvir que o clique falhou. `Hold` reserva o pane ao clique (teto de 10 s, vence sozinho se a tarefa sumir) e `Release` solta sempre, mesmo atrasado: com a reserva, comandos e pedidos de drenagem ficam guardados e saem na ordem depois dela. Fora da reserva, a escrita da entrada também adia (`mods_focus`) quando a tela mostra o foco num painel ou na faixa do mod, porque o `Enter` da mensagem apertaria um botão; só conta o foco dentro de painel ou faixa reconhecidos, para o realce do próprio Claude Code acima do prompt nunca atrasar a mensagem da pessoa. A guarda só roda quando a entrega vai apertar tecla (o modo `Fill` do plugin e a digitação sem plugin): no modo `User` e na entrega nativa a mensagem entra sem tecla, e a guarda só custaria duas leituras do multiplexador e atraso. A entrada adiada assim não espera para sempre: com o foco num mod há mais de 10 s, contados da primeira vez que a linha o viu, e nenhum clique em curso (a limpeza que desistiu, ou a pessoa que levou o foco a um painel e saiu), o executor devolve o teclado ao prompt e só então escreve: com o plugin vivo, pelo pedido `focus` a ele, conferido pela tela; sem plugin, ou com o foco ainda num mod, por `ctrl+x tab`, lendo a tela antes de cada tecla e parando num diálogo. Cada passo é a tecla e uma leitura repetida até a tela mudar (até 300 ms), com o pane conferido e o tamanho lido uma vez: na VM a volta andava a 0,5 s por passo e a mensagem saía em 15,8 a 21 s. Cada linha tenta duas devoluções, a segunda 20 s depois da primeira; depois só registra. A contagem é da linha: a seguinte começa do zero. Com só a faixa na tela (nenhum painel), o `ctrl+x tab` gira dentro dela e nunca chega ao prompt (medição (i) do tmux): sem o plugin, nenhuma tecla é mandada, e a entrada espera a pessoa. A faixa inteira é reconhecida pela âncora do mod (o começo do primeiro texto dela), que o `Mods` entrega ao elo a cada `/ui` e o elo grava numa âncora compartilhada com o executor, criada junto com ele no `open_terminal`; a recolhida e a encolhida, pela própria linha.
 - **Clique por mouse.** O pedido inteiro cabe nos 7,5 s da fase 2, medidos desde a entrada da rota: cada ação no mod (clique, roda, tecla, redimensionamento) só sai com tempo para a confirmação do clique final (2 s) e uma folga de 300 ms, e a roda vai até 4 s. O clique lê a tela antes de cada passo, ativa a aba pelo meio do título, procura o rótulo só na região do alvo, confere que a célula não andou e que a aba continua na frente, e confirma pelo `press` do plugin, sem repetir às cegas. Botão fora da área visível é alcançado esticando a janela a 250 linhas (só sem terminal de verdade ligado) ou pela roda, acompanhando o `offset` do `ui.scroll`, nunca uma conta de linhas. Cada evento espaçado da roda rola uma linha no tmux e três no psmux (a rajada acelera sem conta previsível), então um botão a dezenas de linhas não cabe no prazo. A escolha entre o mouse e o teclado é feita antes de ativar a aba: o que a reserva por teclado precisa é um passo de até 0,2 s por parada do anel até o painel (os botões da faixa só quando estão no anel, nenhum com ela recolhida, e os sem desenho também a 0,2 s, porque o passo termina no `ui.focus` deles e não na espera da tela), o `Tab`, a espera do foco e a confirmação. Se ativar a aba já não deixa esse tempo, o clique vai direto ao teclado, que traz a aba pelo anel; senão a roda vai até o teto dela ou até a hora em que o teclado ainda cabe, e passa a ele, cujo `Tab` rola o painel sozinho até o botão. Um painel que a roda não rola nas duas direções também passa ao teclado. Se o teclado não cabe nem no começo, o mouse fica com o prazo inteiro (provas de 06/10/2026: a roda parava na linha ~20 de 200; o anel pagava 0,3 s de espera da tela por botão invisível da faixa e chegava ao painel sem prazo; com outra aba na frente, a ativação comia o tempo do teclado). Rótulo repetido na árvore do mod (botão homônimo fora da área visível ou substring de outro) não é único: vai ao teclado em vez de arriscar o botão errado. O `close` relê a aba ativa logo antes de clicar o `✕` e o clica pela célula exata. Dois cliques de mouse no mesmo pane saem com 550 ms entre eles sempre que o prazo comporta, também de um pedido para o seguinte; com o prazo curto, 350 ms bastam para um clique a mais de duas células do anterior, e o vizinho não sai sem os 550 ms. Mais perto que isso, o Claude Code os toma por duplo clique, engole o segundo e às vezes copia a palavra clicada para o buffer do multiplexador (medido no tmux em 06/10/2026: a duas células ou mais, até 250 ms o segundo some e a partir de 300 ms vale; a até uma célula, como o botão logo abaixo do título da aba, some até 450 ms e vale a partir de 500 ms). A espera entra na conta do prazo: sem tempo para ela, o clique não sai. Cada passo confere a vida da sessão que pediu: a leitura, a escrita e a espera só valem no registro dessa vida, e um clique da sessão substituída não escreve na nova.
 - **Limpeza garantida.** O pedido roda numa tarefa própria, que a rota não cancela. A resposta vai ao app assim que o resultado existe; depois, com prazo próprio de 2 s, a limpeza devolve a altura da janela, volta o teclado ao prompt, desarma o alvo do foco e solta o pane, também quando o pedido foi cortado no meio. Cada item entra no registro de desfazer antes da ação que o pede. A volta ao prompt pede primeiro ao plugin (`PaneOp::ReturnFocus`, até 1 s de espera pelo aviso no Python), o que não troca a aba na frente; só com o plugin vivo e uma vez por reserva do pane, para as voltas repetidas da limpeza não pagarem a espera antes do anel; sem ele, ou com o foco ainda num mod, anda pelo anel. A volta tem prazo próprio, de 0,45 s por parada do anel e mais uma, entre 2 s e 9 s: no psmux cada passo custava 0,4 s, e com doze botões na faixa e dez painéis (23 paradas) os 2 s de antes desistiam com o teclado num painel (prova na VM, 06/10/2026). A limpeza renova a reserva para cobrir esse prazo, e a volta que falha segue tentando por até 10 s com o pane ainda reservado, porque `Escape` está proibido (age no Claude, e no psmux nem devolve o foco).
 - **Reserva por teclado.** Só fora da tela cheia e só nos casos medidos: rótulo repetido no mesmo painel, título de aba fora da linha e o `ctrl+x tab` que traz o painel ou o botão da faixa. Exige o prompt na tela e vazio, cada passo confirmado pelo `ui.focus` do plugin e a volta por `ctrl+x tab`. O `Enter` só sai depois de ler a tela e conferir que o último foco visto é o do alvo, no lugar pedido, e que nenhum foco mais novo o levou a outro elemento; com o alvo já focado pela primeira tecla, o `Tab` seguinte não é dado. Com diálogo na tela só valem o botão do painel já mostrado ao lado da conversa e o fechar dele. Cada passo do anel custa a tecla e uma leitura da tela, sem reler o tamanho, e a leitura depois da tecla se repete até ver a tela mudar (até 300 ms; a tecla aparece em 50 a 60 ms): no psmux cada operação é um processo, e com a conferência do pane e o tamanho relidos a cada passo um anel de doze botões na faixa custava 0,4 s por passo e estourava o prazo (prova na VM, 06/10/2026). Dentro da reserva do pane o executor confere a identidade do pane uma vez só. A espera por uma reescrita já no `ctrl+x tab` de entrada no painel é a da tela, não a do foco: nas provas ela vem no `Tab`.

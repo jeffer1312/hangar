@@ -86,9 +86,9 @@ pub trait OpenHost: Send + Sync {
     /// a pessoa digita) e entrega o que está na fila. Não espera.
     fn wake(&self, spec: &SessionSpec);
     /// O OpenCode instalado atende o Hangar. Só o servidor fala com o serviço dele.
-    fn opencode_check(&self) -> BoxFuture<'_, Result<(), OpenError>> {
-        Box::pin(async { Err(creation("sessão do OpenCode só abre com o servidor do Hangar no ar").because("opencode_needs_server")) })
-    }
+    fn opencode_check(&self) -> BoxFuture<'_, Result<(), OpenError>> { Box::pin(async { Err(opencode_needs_server()) }) }
+    /// O id da conversa nova desta sessão, já criada no OpenCode.
+    fn opencode_conversation<'a>(&'a self, _spec: &'a SessionSpec) -> BoxFuture<'a, Result<String, OpenError>> { Box::pin(async { Err(opencode_needs_server()) }) }
     /// O terminal da sessão do OpenCode recém-criada; o erro é a frase para os avisos da criação.
     fn opencode_terminal<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
     /// As reservas pré-aquecidas deste servidor; `None` onde não há (comando de terminal, harness).
@@ -178,7 +178,7 @@ pub fn refusal_diary(op: String, name: &str, provider: &'static str, error: &Ope
 pub fn scan_roots(home: &Path, env: &BTreeMap<String, String>, runtime: &Value) -> Vec<PathBuf> {
     let raw = runtime["scan_roots"].as_str().filter(|r| !r.trim().is_empty()).map(str::to_owned)
         .or_else(|| env.get("CP_SCAN_ROOTS").cloned())
-        .unwrap_or_else(|| (if cfg!(windows) { "~,~/Documents,~/Desktop" } else { "~/pessoal,~/sistemas" }).into());
+        .unwrap_or_else(|| hangar_workspace::project_folders::default_roots(home));
     let mut out: Vec<PathBuf> = Vec::new();
     for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let path = match entry.strip_prefix('~') {
@@ -204,6 +204,8 @@ fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &V
 }
 
 fn creation(msg: impl Into<String>) -> OpenError { OpenError::new(409, "erro_criacao_sessao", msg) }
+
+fn opencode_needs_server() -> OpenError { creation("sessão do OpenCode só abre com o servidor do Hangar no ar").because("opencode_needs_server") }
 
 fn terminal_refused(error: &hangar_terminal_launch::SpawnError) -> OpenError {
     match error.code {
@@ -1161,7 +1163,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
 }
 
 /// O OpenCode, com ou sem terminal: o sidecar (`opencode-sessions/`), o registro e a primeira mensagem na fila durável.
-/// A conversa nasce com o id escolhido aqui, quando o ator se liga ao serviço; o terminal abre depois dela.
+/// A conversa nova nasce antes de tudo, porque o id é do OpenCode e nomeia o espelho; o terminal abre depois dela.
 async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prompt: Option<&str>, diary: &mut Diary,
                        remember_provider: bool, resume: Option<&str>, restore: bool) -> Result<(String, Vec<String>), OpenError> {
     diary.step("validar");
@@ -1173,9 +1175,20 @@ async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prom
         return Err(creation("session_id invalido").because("session_id_invalid"));
     }
     name_still_free(host, spec, diary).await?;
-    host.opencode_check().await?;
+    let conversation = match resume {
+        Some(id) => {
+            host.opencode_check().await?;
+            id.to_owned()
+        }
+        None => {
+            diary.step("criar_conversa");
+            let created = host.opencode_conversation(spec).await?;
+            // O serviço pode ter demorado a subir, e um terminal com este nome nascido no meio não é desta sessão.
+            name_still_free(host, spec, diary).await?;
+            created
+        }
+    };
     let mut warnings = if restore { Vec::new() } else { host.leave_old_group(&spec.name).await? };
-    let conversation = resume.map_or_else(crate::runtime::opencode_launch::new_conversation, str::to_owned);
     spec.conversation = Some(conversation.clone());
     diary.step("gravar_sidecar");
     if !restore { host.release_name(&spec.name).await?; }

@@ -219,8 +219,6 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
     }
 }
 
-pub(crate) const NEW_CHAT_PATH: &str = "/api/claude/commands";
-
 /// `GET /api/claude/commands`: a lista do `/` da conversa que ainda vai nascer, na pasta e conta
 /// escolhidas. Só o dono.
 pub async fn new_chat_route(

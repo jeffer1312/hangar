@@ -39,6 +39,7 @@ export function SettingsGroupsAnimation({ width }: { width: number }) {
       <SettingsGroupButton title={m.native_settings_group_projects()} count={settings.groups.projects.length} expanded={expanded} onPress={noop} />
       <Animated.View style={styles.pages} entering={still ? undefined : FadeIn.duration(180)} key={String(expanded)}>
         {expanded ? <>
+          <SettingsMenuItem page="project_folders" label={m.native_settings_page_project_folders()} onPress={noop} />
           <SettingsMenuItem page="sessions" label={m.settings_sessions_title()} onPress={noop} />
           <SettingsMenuItem page="placement" label={m.native_settings_page_placement()} onPress={noop} />
           <SettingsMenuItem page="worktrees" label={m.worktrees_titulo()} onPress={noop} />
@@ -51,7 +52,7 @@ export function SettingsGroupsAnimation({ width }: { width: number }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  stage: { minHeight: 304, padding: theme.base.space[2], borderRadius: theme.base.radius.md,
+  stage: { minHeight: 352, padding: theme.base.space[2], borderRadius: theme.base.radius.md,
     borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.6) },
   pages: { paddingLeft: theme.base.space[3] },
 }));

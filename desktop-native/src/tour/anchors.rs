@@ -138,6 +138,8 @@ pub const CONTEXT_CARD: &str = "context-card";
 pub const EXPANDED_TOP_ACTIONS: &str = "expanded-top-actions";
 /// A fase da mudança de máquina na linha da sessão; só existe enquanto uma sessão muda de máquina.
 pub const MACHINE_MOVE: &str = "session-machine-move";
+/// A contagem na engrenagem da barra do topo; só existe com alguma diferença entre as máquinas.
+pub const MACHINE_DIFFERENCES: &str = "topbar-machine-differences";
 
 /// A marca do alerta de plugin recolhido, no canto de baixo; só existe depois de um "Agora não".
 pub const EXT_FLOAT_MARK: &str = "ext-float-mark";
@@ -162,8 +164,10 @@ pub const CENTRAL_COMPOSER: &str = "central-composer";
 pub const TREE_ACTIONS: &str = "tree-actions";
 /// O botão "Nova pasta" no rodapé do seletor de pasta da Nova sessão.
 pub const NEW_FOLDER: &str = "create-new-folder";
-/// O "+" no fim das abas de pastas da Nova sessão, que acrescenta uma pasta mapeada.
+/// O "+" no fim das abas de pastas da Nova sessão, que acrescenta uma pasta de projetos.
 pub const ADD_ROOT: &str = "create-add-root";
+/// A linha Pastas de projetos em Configurações.
+pub const PROJECT_FOLDERS: &str = "settings-project-folders";
 pub const SETTINGS_GROUPS: &str = "settings-groups";
 /// A entrada Chaves de API em Configurações.
 pub const API_KEYS: &str = "settings-api-keys";
@@ -185,11 +189,11 @@ pub const TOPBAR_NIGHT: &str = "topbar-night";
 pub const COORD_FLOAT: &str = "coord-float";
 /// O grupo de subagentes na conversa, o último desenhado; só existe em conversa que abriu algum.
 pub const SUBAGENT_GROUP: &str = "subagent-group";
-pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, ACCOUNT_ORDER, COMPACT_LIMIT, DICTATION_TOGGLE, CTL_MODE,
+pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, MACHINE_DIFFERENCES, ACCOUNT_ORDER, COMPACT_LIMIT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_HABITS, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, SCHEDULED_NEW, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, COSTS_WEEK_RENEWAL, COSTS_LIMIT_COMPARE, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, SETTINGS_GROUPS, API_KEYS, TRANSCRIPTION_MODELS, WHATSAPP_NUMBERS, BENCH, BENCH_DUEL, BENCH_REQUEST, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, PROJECT_FOLDERS, SETTINGS_GROUPS, API_KEYS, TRANSCRIPTION_MODELS, WHATSAPP_NUMBERS, BENCH, BENCH_DUEL, BENCH_REQUEST, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

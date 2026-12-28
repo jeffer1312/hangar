@@ -3,7 +3,7 @@ use hangar_session_base::machine_peers::dotenv::SettingsSnapshot;
 use hangar_core::value_coercion;
 use serde_json::{Map, Value, json};
 
-pub(super) fn load(settings: &SettingsSnapshot) -> Result<Map<String, Value>, String> {
+pub(super) fn load(settings: &SettingsSnapshot, home: &std::path::Path) -> Result<Map<String, Value>, String> {
     let fields = [
         ("sync", json!(false)), ("dictation_include_recent_messages", json!(false)),
         ("jev_padrao", json!(false)), ("notify_finished", json!(true)),
@@ -16,7 +16,7 @@ pub(super) fn load(settings: &SettingsSnapshot) -> Result<Map<String, Value>, St
         ("upload_retention_days", json!(30)), ("finish_min_seconds", json!(45)),
         ("stall_seconds", json!(300)), ("editor", json!("code")),
         ("dictation_organization_mode", json!("none")),
-        ("scan_roots", json!(if cfg!(windows) { "~,~/Documents,~/Desktop" } else { "~/pessoal,~/sistemas" })),
+        ("scan_roots", json!(hangar_workspace::project_folders::default_roots(home))),
     ];
     let mut output = Map::new();
     for (key, default) in fields {

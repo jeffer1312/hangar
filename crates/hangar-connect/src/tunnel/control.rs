@@ -16,13 +16,17 @@ use super::{Site, TunnelConfig, TunnelState};
 pub const FRP_VERSION: &str = "0.71.0";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
-const PING_EVERY: Duration = Duration::from_secs(30);
-/// Sem Pong por este tempo o link está morto mesmo com o TCP de pé.
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// Sem nenhum byte por este tempo a rede caiu calada.
+const SILENCE_DEADLINE: Duration = Duration::from_secs(30);
+/// Com bytes chegando, o Pong pode só estar preso atrás de uma transferência grande: prazo folgado.
 const PONG_DEADLINE: Duration = Duration::from_secs(90);
 const PROXY_ANSWER: Duration = Duration::from_secs(20);
 const PROXY_RETRY: Duration = Duration::from_secs(30);
 const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(20);
+/// Teto da espera com a rede ou a VPS fora: ninguém recusou nada, só falta voltar.
+const REDIAL_MAX: Duration = Duration::from_secs(5);
 
 /// Pedido de conexão de trabalho, com a sessão em que ele chegou.
 pub struct WorkRequest {
@@ -36,6 +40,8 @@ type ControlWriter = CryptoWriter<WriteHalf<MuxStream>>;
 enum Ended {
     Stopped,
     Refused(String),
+    /// Ninguém respondeu do outro lado (`TransportError::is_outage`).
+    Unreachable(String),
     /// `healthy`: a sessão chegou a receber um Pong sem erro.
     Down { cause: String, healthy: bool },
 }
@@ -56,6 +62,8 @@ pub(super) async fn run(
     let key = crypto::channel_key(&config.token);
     let mut run_id = String::new();
     let mut backoff = BACKOFF_FIRST;
+    // Conta à parte: o tempo sem rede não alonga a espera de quem depois é recusado, nem a zera.
+    let mut redial = BACKOFF_FIRST;
     loop {
         // A cópia vê o pedido de parada durante a sessão; a original, também na conexão e no login.
         let mut session_stop = stop.clone();
@@ -63,9 +71,11 @@ pub(super) async fn run(
             ended = session(&config, &key, &mut run_id, &state, &mut sites, &mut session_stop, &work) => ended,
             () = stopped(&mut stop) => Ended::Stopped,
         };
+        let unreachable = matches!(ended, Ended::Unreachable(_));
         let next = match ended {
             Ended::Stopped => return,
             Ended::Refused(reason) => TunnelState::LoginRefused { reason },
+            Ended::Unreachable(cause) => TunnelState::Down { cause },
             Ended::Down { cause, healthy } => {
                 if healthy {
                     backoff = BACKOFF_FIRST;
@@ -73,13 +83,28 @@ pub(super) async fn run(
                 TunnelState::Down { cause }
             }
         };
-        tracing::warn!(state = ?next, "túnel do Connect fora; nova tentativa");
+        let wait = if unreachable {
+            // Faixa larga: depois de uma queda da VPS todas as máquinas estão neste ponto.
+            let wait = jitter(redial, 0.5, 1.0);
+            redial = (redial * 2).min(REDIAL_MAX);
+            wait
+        } else {
+            let wait = jitter(backoff, 0.9, 1.1);
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+            redial = BACKOFF_FIRST;
+            wait
+        };
+        // Só a mudança vira aviso: um computador horas sem rede repetiria a linha a cada tentativa.
+        if *state.borrow() == next {
+            tracing::debug!(state = ?next, "túnel do Connect segue fora; nova tentativa");
+        } else {
+            tracing::warn!(state = ?next, "túnel do Connect fora; nova tentativa");
+        }
         state.send_replace(next);
         tokio::select! {
-            () = sleep(jitter(backoff)) => {}
+            () = sleep(wait) => {}
             () = stopped(&mut stop) => return,
         }
-        backoff = (backoff * 2).min(BACKOFF_MAX);
     }
 }
 
@@ -94,6 +119,7 @@ async fn session(
 ) -> Ended {
     let mux = match config.dialer.dial().await {
         Ok(mux) => mux,
+        Err(e) if e.is_outage() => return Ended::Unreachable(e.to_string()),
         Err(e) => return Ended::down(e.to_string()),
     };
     // Soltar o `Mux` fecha a conexão; esperar o GoAway não adianta, o `frps` não responde a ele.
@@ -113,7 +139,12 @@ async fn session(
     };
     // Só o Pong sem erro prova a sessão: com o plugin recusando o batimento o login ainda passa, e
     // zerar a espera aí refaria o login a cada segundo.
-    match control.serve(reader, sites, stop, work).await {
+    let ended = tokio::select! {
+        ended = control.serve(reader, sites, stop, work) => ended,
+        // Fora do `serve`: um envio preso não pode segurar este prazo.
+        () = mux.silent_for(SILENCE_DEADLINE) => Ended::down("nada chegou do servidor do túnel em 30 s"),
+    };
+    match ended {
         Ended::Down { cause, .. } => Ended::Down { cause, healthy: control.ponged },
         other => other,
     }
@@ -400,12 +431,13 @@ fn hosts(sites: &[Site]) -> BTreeSet<String> {
     sites.iter().map(|site| site.host.clone()).collect()
 }
 
-/// ±10% para as máquinas que caíram juntas não voltarem todas no mesmo instante.
-fn jitter(delay: Duration) -> Duration {
+/// Sorteia a espera entre `from` e `to` vezes `delay`, para as máquinas que caíram juntas não voltarem
+/// todas no mesmo instante.
+fn jitter(delay: Duration, from: f64, to: f64) -> Duration {
     let mut bytes = [0u8; 2];
     let _ = SystemRandom::new().fill(&mut bytes);
     let unit = f64::from(u16::from_le_bytes(bytes)) / f64::from(u16::MAX);
-    delay.mul_f64(0.9 + 0.2 * unit)
+    delay.mul_f64(from + (to - from) * unit)
 }
 
 #[cfg(test)]
@@ -417,7 +449,8 @@ mod tests {
 
     use super::super::codec::{CloseProxy, Login, NewProxy, ReqWorkConn};
     use super::super::fake_frps::{FakeFrps, Seen};
-    use super::super::{Site, Tunnel, TunnelConfig, TunnelHandle, TunnelState};
+    use super::super::transport::TransportError;
+    use super::super::{Dialer, Site, Tunnel, TunnelConfig, TunnelHandle, TunnelState};
     use super::*;
 
     const TOKEN: &str = "token-de-teste-123456";
@@ -624,7 +657,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn no_pong_for_90_s_drops_and_logs_in_again() {
+    async fn silence_for_30_s_drops_and_logs_in_again() {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         next_login(&mut fake).await;
@@ -633,11 +666,129 @@ mod tests {
         fake.answer_pings(false);
         let state = wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await;
         let waited = logged.elapsed();
-        assert!(matches!(&state, TunnelState::Down { cause } if cause.contains("batimento")), "{state:?}");
-        // O último Pong veio no login; a folga é só o arredondamento do relógio parado.
-        assert!(waited >= Duration::from_secs(89) && waited <= Duration::from_secs(91), "{waited:?}");
+        assert!(matches!(&state, TunnelState::Down { cause } if cause.contains("nada chegou")), "{state:?}");
+        // O último byte veio no login; a folga é só o arredondamento do relógio parado.
+        assert!(waited >= Duration::from_secs(29) && waited <= Duration::from_secs(31), "{waited:?}");
         fake.answer_pings(true);
         assert_eq!(next_login(&mut fake).await.run_id, "run-1");
+        handle.stop().await;
+    }
+
+    /// Transferência grande segura o Pong, mas os bytes dela provam a rede: só o prazo do Pong vale.
+    #[tokio::test(start_paused = true)]
+    async fn traffic_without_pong_lasts_90_s() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let mut run = spawn_run(&fake, &[]);
+        next_login(&mut fake).await;
+        timeout(CEILING, run.state.wait_for(|s| matches!(s, TunnelState::LoggedIn { .. }))).await.unwrap().unwrap();
+        let logged = Instant::now();
+        fake.answer_pings(false);
+        timeout(CEILING, async {
+            while timeout(PING_EVERY, run.state.wait_for(|s| matches!(s, TunnelState::Down { .. }))).await.is_err() {
+                fake.send(Msg::ReqWorkConn(ReqWorkConn {}));
+            }
+        })
+        .await
+        .expect("a sessão sem Pong não caiu");
+        let state = run.state.borrow().clone();
+        let waited = logged.elapsed();
+        assert!(matches!(&state, TunnelState::Down { cause } if cause.contains("batimento")), "{state:?}");
+        assert!(waited >= Duration::from_secs(89) && waited <= Duration::from_secs(91), "{waited:?}");
+        run.stop.send_replace(true);
+        timeout(CEILING, run.task).await.unwrap().unwrap();
+    }
+
+    /// Um túnel que liga por `dialer`, sem sites.
+    fn start_with(dialer: Dialer) -> TunnelHandle {
+        Tunnel::start(TunnelConfig {
+            dialer,
+            token: TOKEN.to_owned(),
+            machine_key: KEY.to_owned(),
+            hostname: "pc-de-teste".to_owned(),
+            sites: Vec::new(),
+        })
+    }
+
+    /// Os instantes das `count` primeiras tentativas de um túnel cuja conexão falha sempre com `error`.
+    async fn failed_dials(count: usize, error: fn() -> TransportError) -> Vec<Instant> {
+        let (tries_tx, mut tries) = mpsc::unbounded_channel();
+        let handle = start_with(Dialer::custom(move || {
+            let _ = tries_tx.send(Instant::now());
+            async move { Err(error()) }
+        }));
+        let mut at = Vec::new();
+        for _ in 0..count {
+            at.push(timeout(CEILING, tries.recv()).await.unwrap().unwrap());
+        }
+        handle.stop().await;
+        at
+    }
+
+    async fn login_times(fake: &mut FakeFrps, count: usize) -> Vec<Instant> {
+        let mut at = Vec::new();
+        for _ in 0..count {
+            next_login(fake).await;
+            at.push(Instant::now());
+        }
+        at
+    }
+
+    /// Cada intervalo entre `from` e `to` vezes a base em segundos, com a folga do arredondamento do relógio parado.
+    fn assert_gaps(at: &[Instant], bases: &[u64], from: f64, to: f64) -> Vec<Duration> {
+        let gaps: Vec<Duration> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(gaps.len(), bases.len());
+        for (gap, base) in gaps.iter().zip(bases) {
+            let base = Duration::from_secs(*base);
+            assert!(*gap >= base.mul_f64(from) && *gap <= base.mul_f64(to) + Duration::from_millis(10), "{gaps:?}");
+        }
+        gaps
+    }
+
+    /// Sem rede a espera para de crescer em 5 s, e cada máquina sorteia a sua entre a metade e o teto.
+    #[tokio::test(start_paused = true)]
+    async fn unreachable_server_is_retried_within_5_s_at_scattered_times() {
+        let at = failed_dials(12, || TransportError::Timeout).await;
+        let gaps = assert_gaps(&at, &[1, 2, 4, 5, 5, 5, 5, 5, 5, 5, 5], 0.5, 1.0);
+        assert!(gaps[3..].iter().any(|gap| *gap != gaps[3]), "todas as esperas iguais: {gaps:?}");
+    }
+
+    /// Senha errada no proxy da empresa: insistir a cada 5 s poderia bloquear a conta da pessoa.
+    #[tokio::test(start_paused = true)]
+    async fn proxy_failure_still_waits_up_to_20_s() {
+        let at = failed_dials(8, || TransportError::Proxy("407".to_owned())).await;
+        assert_gaps(&at, &[1, 2, 4, 8, 16, 20, 20], 0.9, 1.1);
+    }
+
+    /// Quem recusa está no ar: a espera curta da falta de rede não vale para ele.
+    #[tokio::test(start_paused = true)]
+    async fn refused_login_still_waits_up_to_20_s() {
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.refuse_login(Some("conta vencida"));
+        let handle = start(&fake, &[]);
+        let at = login_times(&mut fake, 8).await;
+        assert_gaps(&at, &[1, 2, 4, 8, 16, 20, 20], 0.9, 1.1);
+        handle.stop().await;
+    }
+
+    /// VPS reiniciada: a rede volta antes do plugin, e a primeira recusa não herda a espera da queda.
+    #[tokio::test(start_paused = true)]
+    async fn refusal_after_an_outage_starts_from_the_first_wait() {
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.refuse_login(Some("plugin fora do ar"));
+        let net = fake.dialer();
+        let outage = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(8));
+        let handle = start_with(Dialer::custom(move || {
+            let (net, outage) = (net.clone(), outage.clone());
+            async move {
+                let order = std::sync::atomic::Ordering::Relaxed;
+                if outage.try_update(order, order, |left| left.checked_sub(1)).is_ok() {
+                    return Err(TransportError::Timeout);
+                }
+                net.dial().await
+            }
+        }));
+        let at = login_times(&mut fake, 4).await;
+        assert_gaps(&at, &[1, 2, 4], 0.9, 1.1);
         handle.stop().await;
     }
 
@@ -748,18 +899,8 @@ mod tests {
         let mut fake = FakeFrps::new(TOKEN);
         fake.pong_error(Some("máquina removida"));
         let handle = start(&fake, &[]);
-        let mut logins = Vec::new();
-        for _ in 0..4 {
-            next_login(&mut fake).await;
-            logins.push(Instant::now());
-        }
-        let gaps: Vec<Duration> = logins.windows(2).map(|pair| pair[1] - pair[0]).collect();
-        // 1 s, 2 s e 4 s, com o espalhamento de ±10% e o arredondamento do relógio parado.
-        for (gap, base) in gaps.iter().zip([1u64, 2, 4]) {
-            let base = Duration::from_secs(base);
-            let slack = Duration::from_millis(10);
-            assert!(*gap >= base.mul_f64(0.9) && *gap <= base.mul_f64(1.1) + slack, "{gaps:?}");
-        }
+        let at = login_times(&mut fake, 4).await;
+        assert_gaps(&at, &[1, 2, 4], 0.9, 1.1);
         handle.stop().await;
     }
 }

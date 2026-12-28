@@ -1,30 +1,31 @@
 import { LogOut, Search, UserPlus, X, Copy, Check } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BlockSkeleton, DataVersion, ErrorBox, QueryScope } from "@/components/kit";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, isUnauthorized, useConnect, useLive, useSummary } from "@/lib/api";
 import { connectView } from "@/lib/connect";
 import { derive } from "@/lib/derive";
-import { compact, fmt, quantity } from "@/lib/format";
-import { SECTIONS, TABS, section, tabOfHash, type TabId } from "@/lib/sections";
+import { compact, fmt } from "@/lib/format";
+import { SECTIONS, TABS, firstPage, pageOfHash, section, type TabId } from "@/lib/sections";
 import { cn } from "@/lib/utils";
 import { Overview } from "@/sections/overview";
 import { Log, Problems } from "@/sections/problems";
-import { Agents, Effort, Places, Top } from "@/sections/usage";
+import { Agents, Effort, Events, Places, Top } from "@/sections/usage";
 import { Trail } from "@/sections/flow";
 import { Speed } from "@/sections/speed";
-import { Machines, Raw, Settings } from "@/sections/machines";
+import { Env, Health, Machines, Raw, Settings } from "@/sections/machines";
 import { Connect } from "@/sections/connect";
 
 const PERIODS = [7, 30, 90];
 const initialDays = () => { const n = Number(new URLSearchParams(location.search).get("days")); return PERIODS.includes(n) ? n : 30; };
-const initialTab = (): TabId => {
-  const asked = new URLSearchParams(location.search).get("tab");
-  return tabOfHash(location.hash) ?? TABS.find(t => t.id === asked)?.id ?? "overview";
+const initialPage = () => {
+  const asked = TABS.find(t => t.id === new URLSearchParams(location.search).get("tab"));
+  return pageOfHash(location.hash) ?? (asked ? firstPage(asked.id) : "overview");
 };
 
 function useNow(ms: number) {
@@ -33,7 +34,7 @@ function useNow(ms: number) {
   return now;
 }
 
-function Fresh({ live, updatedAt, failed, fetching, onRefresh }: { live: boolean; updatedAt: number; failed: boolean; fetching: boolean; onRefresh: () => void }) {
+function Fresh({ live, updatedAt, failed, fetching, onRefresh, bare }: { bare?: boolean; live: boolean; updatedAt: number; failed: boolean; fetching: boolean; onRefresh: () => void }) {
   const now = useNow(5000);
   if (!updatedAt) return null;
   const s = Math.max(0, Math.round((now - updatedAt) / 1000));
@@ -41,7 +42,8 @@ function Fresh({ live, updatedAt, failed, fetching, onRefresh }: { live: boolean
   const text = failed ? "Não atualizou · " + age : live ? "Ao vivo" : "Atualizado " + age;
   return (
     <button type="button" onClick={onRefresh} title={failed ? "A última releitura falhou. Toque para tentar de novo." : live ? "Atualiza quando chega pacote novo. Lido " + age + "." : "Relê a cada minuto. Toque para reler agora."}
-      className={cn("inline-flex h-10 shrink-0 items-center gap-2 rounded-full border px-3 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent/50 sm:h-8",
+      className={cn("inline-flex shrink-0 items-center text-muted-foreground transition-colors",
+        bare ? "relative gap-1.5 text-[12px] after:absolute after:-inset-x-2 after:-inset-y-3" : "h-8 gap-2 rounded-full border px-3 text-[12.5px] hover:bg-accent/50",
         failed && "border-destructive/40 text-destructive")}>
       <span className="relative flex size-2">
         {live && !failed ? <span className="absolute inline-flex size-full animate-ping rounded-full bg-ok opacity-60 motion-reduce:hidden" /> : null}
@@ -118,7 +120,7 @@ function Account({ email }: { email: string }) {
   );
 }
 
-function SearchBox({ value, onChange, className }: { value: string; onChange: (v: string) => void; className?: string }) {
+function SearchBox({ value, onChange, className, autoFocus }: { value: string; onChange: (v: string) => void; className?: string; autoFocus?: boolean }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -134,7 +136,7 @@ function SearchBox({ value, onChange, className }: { value: string; onChange: (v
   return (
     <label className={cn("relative flex h-11 min-w-0 items-center rounded-lg border bg-deep/60 transition-colors focus-within:border-ring sm:h-9", className)}>
       <Search className="ml-3 size-4 shrink-0 text-faint" />
-      <input ref={ref} type="search" value={value} onChange={e => onChange(e.target.value)} autoComplete="off" aria-label="Buscar no painel"
+      <input ref={ref} type="search" autoFocus={autoFocus} value={value} onChange={e => onChange(e.target.value)} autoComplete="off" aria-label="Buscar no painel"
         onKeyDown={e => { if (e.key === "Escape") { onChange(""); e.currentTarget.blur(); } }}
         placeholder="Buscar erro, passo, versão ou opção" className="h-full min-w-0 flex-1 bg-transparent px-2.5 text-[13.5px] outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden" />
       {value ? <button type="button" aria-label="Limpar busca" onClick={() => { onChange(""); ref.current?.focus(); }} className="mr-1 grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-accent sm:size-7"><X className="size-4" /></button>
@@ -151,6 +153,19 @@ function Period({ days, onChange }: { days: number; onChange: (d: number) => voi
   );
 }
 
+function PeriodMenu({ days, onChange }: { days: number; onChange: (d: number) => void }) {
+  return (
+    <Select value={String(days)} onValueChange={v => onChange(Number(v))}>
+      <SelectTrigger aria-label="Período" className="h-10! w-auto shrink-0 gap-1 px-3 text-[13px]"><SelectValue /></SelectTrigger>
+      <SelectContent align="end">{PERIODS.map(p => <SelectItem key={p} value={String(p)} className="min-h-10">{p} dias</SelectItem>)}</SelectContent>
+    </Select>
+  );
+}
+
+type Badge = { n: number; hot?: boolean };
+const BadgeCount = ({ b }: { b: Badge }) =>
+  <span className={cn("rounded-md px-1.5 text-[11px] tabular", b.hot ? "bg-destructive/15 text-destructive" : "text-faint")}>{compact.format(b.n)}</span>;
+
 export function Dashboard({ email }: { email: string }) {
   const [days, setDays] = useState(initialDays);
   const [q, setQ] = useState("");
@@ -163,141 +178,134 @@ export function Dashboard({ email }: { email: string }) {
   // A janela de 24 h anda a cada releitura, mesmo quando os dados vêm iguais.
   const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect, connectQuery.dataUpdatedAt, connectQuery.errorUpdatedAt]);
   const needle = q.trim().toLowerCase();
-  const [tab, setTab] = useState<TabId>(initialTab);
-  const pending = useRef<string | null>(location.hash ? location.hash.slice(1) : null);
-  const [found, setFound] = useState<{ hits: number; sections: Set<string> }>({ hits: 0, sections: new Set(SECTIONS.map(s => s.id)) });
+  const [asked, setPage] = useState(initialPage);
+  const [searching, setSearching] = useState(false);
+  const [hits, setHits] = useState(0);
   const main = useRef<HTMLElement>(null);
 
-  useEffect(() => { history.replaceState(null, "", "?days=" + days + "&tab=" + tab + location.hash); }, [days, tab]);
-  const pick = (t: TabId) => {
-    history.replaceState(null, "", "?days=" + days + "&tab=" + t);
-    setQ("");
-    setTab(t);
-    window.scrollTo({ top: 0 });
-  };
+  const tabs = TABS.filter(t => t.id !== "speed" || !d || d.speed.length > 0);
+  // Só o dono do painel lê o Connect: para outra conta a página não existe.
+  const noConnect = connectQuery.off === "connect_forbidden";
+  const pages = (t: TabId) => SECTIONS.filter(s => s.tab === t && (s.id !== "connect" || !noConnect));
+  // Velocidade sem medida no período sai do menu; quem estava nela cai no Início.
+  const page = tabs.some(t => pages(t.id).some(s => s.id === asked)) ? asked : "overview";
+  const tab = section(page).tab;
+  // Fica no Início de vez: um pacote novo não pode levar a pessoa de volta sozinho.
+  useEffect(() => { if (page !== asked) { setPage(page); history.replaceState(null, "", "?days=" + days + "#s-" + page); } }, [page, asked, days]);
 
-  // Link para uma seção de outra aba (o cartão de Falhas, um endereço antigo): troca a aba e rola até ela.
+  useEffect(() => { history.replaceState(null, "", "?days=" + days + (location.hash || "#s-" + page)); }, [days, page]);
+  // O menu e os atalhos são links: o voltar do navegador anda entre as páginas.
   useEffect(() => {
-    // Voltar do navegador tira o hash: a aba vem do endereço.
-    const go = () => {
-      const asked = new URLSearchParams(location.search).get("tab");
-      const t = tabOfHash(location.hash) ?? TABS.find(x => x.id === asked)?.id;
-      if (!t) return;
-      const id = location.hash.slice(1);
-      // Seção já na tela (mesma aba): rola agora; senão, depois que a aba dela desenhar.
-      const here = id ? document.getElementById(id) : null;
-      pending.current = here ? null : id || null;
-      if (here) requestAnimationFrame(() => here.scrollIntoView());
-      setTab(t);
-    };
+    const go = () => { setQ(""); setSearching(false); setPage(pageOfHash(location.hash) ?? "overview"); };
     window.addEventListener("hashchange", go);
-    window.addEventListener("popstate", go);
-    return () => { window.removeEventListener("hashchange", go); window.removeEventListener("popstate", go); };
+    return () => window.removeEventListener("hashchange", go);
   }, []);
-
-  // A seção pedida (link de outra aba ou endereço aberto direto) só existe depois que a aba dela desenha com dados.
-  useEffect(() => {
-    if (!d || !pending.current) return;
-    const id = pending.current;
-    pending.current = null;
-    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
-  }, [d, tab]);
-
-  // Depois de desenhar: quais seções têm resultado e quantos achados a busca deu.
   useLayoutEffect(() => {
-    const root = main.current;
-    if (!root) return;
-    const secs = [...root.querySelectorAll<HTMLElement>("[data-section]")];
-    const sections = new Set(secs.filter(s => !needle || s.querySelector("[data-block]")).map(s => s.dataset.section!));
-    const hits = [...root.querySelectorAll<HTMLElement>("[data-hits]")].reduce((n, b) => n + Number(b.dataset.hits || 0), 0);
-    setFound(f => (f.hits === hits && [...sections].join() === [...f.sections].join() ? f : { hits, sections }));
+    const inside = location.hash.startsWith("#s-") ? null : document.getElementById(location.hash.slice(1));
+    if (inside) inside.scrollIntoView(); else window.scrollTo({ top: 0 });
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+      main.current?.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
+  }, [page, !data]);
+
+  // Depois de desenhar: quantos achados a busca deu.
+  useLayoutEffect(() => {
+    setHits([...(main.current?.querySelectorAll<HTMLElement>("[data-hits]") ?? [])].reduce((n, b) => n + Number(b.dataset.hits || 0), 0));
   });
 
   // Na faixa do celular, o item aceso nunca fica escondido de lado.
   useEffect(() => {
-    const chip = document.querySelector<HTMLElement>('[data-chip="' + tab + '"]');
+    const chip = document.querySelector<HTMLElement>('[data-chip="' + page + '"]');
     const strip = chip?.parentElement;
     if (!chip || !strip) return;
-    const c = chip.getBoundingClientRect(), b = strip.getBoundingClientRect();
-    if (c.left < b.left + 8 || c.right > b.right - 8) strip.scrollTo({ left: strip.scrollLeft + c.left - b.left - (b.width - c.width) / 2, behavior: "smooth" });
-  }, [tab]);
+    strip.scrollTo({ left: chip.offsetLeft - (strip.clientWidth - chip.clientWidth) / 2, behavior: "smooth" });
+  }, [page]);
 
-  const counts: Partial<Record<TabId, number>> = d && data ? { problems: d.failCount, usage: d.messages, speed: d.speed.length, machines: data.active.machines_30d } : {};
-  const hot: Partial<Record<TabId, boolean>> = d && data ? { problems: d.hasErrors || data.logs.some(l => l.level === "error") } : {};
-  const nav = TABS.filter(t => t.id !== "speed" || (d?.speed.length ?? 0) > 0);
-  // Aba escondida (Velocidade sem medida no período) cai na Visão geral, em vez de ficar escolhida sem item aceso.
-  const shown: TabId = d && !nav.some(t => t.id === tab) ? "overview" : tab;
-  // A aba fica sendo a mostrada: o endereço não guarda Velocidade escondida, e ela não volta sozinha num pacote ao vivo.
-  useEffect(() => { if (shown !== tab) setTab(shown); }, [shown, tab]);
-  // Setas, Home e End andam entre as abas, como num grupo de abas do sistema.
-  const arrows = (e: ReactKeyboardEvent<HTMLElement>) => {
-    const vertical = e.currentTarget.getAttribute("aria-orientation") === "vertical";
-    const [prev, nextKey] = vertical ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
-    if (![prev, nextKey, "Home", "End"].includes(e.key)) return;
-    e.preventDefault();
-    const i = nav.findIndex(t => t.id === shown), n = nav.length;
-    const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === nextKey ? 1 : -1) + n) % n;
-    const list = e.currentTarget;
-    pick(nav[next].id);
-    requestAnimationFrame(() => list.querySelector<HTMLElement>('[data-tab="' + nav[next].id + '"]')?.focus());
+  const logErrors = data?.logs.filter(l => l.level === "error").length ?? 0;
+  const badges: Record<string, Badge | undefined> = {
+    problems: d?.failCount ? { n: d.failCount, hot: true } : undefined,
+    log: logErrors ? { n: logErrors, hot: true } : undefined,
+    connect: connectFails ? { n: connectFails, hot: true } : undefined,
+    machines: data ? { n: data.active.machines_30d } : undefined,
   };
-  // Buscando, a busca percorre todas as abas; fora dela, só a aba escolhida aparece.
-  const on = (id: string) => !!needle || section(id).tab === shown;
+  const hot = (t: TabId) => pages(t).some(s => badges[s.id]?.hot);
+  // A busca percorre todas as páginas; fora dela, só a escolhida aparece.
+  const on = (id: string) => !!needle || page === id;
+  const leave = () => { setQ(""); setSearching(false); };
   const fresh = <Fresh live={live} updatedAt={query.dataUpdatedAt} failed={query.isError && !!data} fetching={query.isFetching} onRefresh={() => query.refetch()} />;
+  const freshBare = <Fresh bare live={live} updatedAt={query.dataUpdatedAt} failed={query.isError && !!data} fetching={query.isFetching} onRefresh={() => query.refetch()} />;
   const sub = data ? fmt.format(data.active.machines_30d) + (data.active.machines_30d === 1 ? " máquina · " : " máquinas · ") + fmt.format(data.active.owners_30d)
     + (data.active.owners_30d === 1 ? " pessoa" : " pessoas") + " · dados anônimos" : "dados anônimos, envio a cada hora";
 
   return (
     <div className="lg:grid lg:grid-cols-[232px_minmax(0,1fr)]" style={{ paddingLeft: "var(--sl)", paddingRight: "var(--sr)" }}>
       <aside className="sticky top-0 hidden h-dvh flex-col border-r bg-[color-mix(in_srgb,var(--deep)_55%,var(--background))] lg:flex">
-        <div className="flex items-center gap-2.5 px-4 pt-5 pb-4">
+        <div className="flex items-center gap-2.5 px-4 pt-4 pb-3">
           <Logo size={30} />
           <div className="min-w-0"><div className="text-[14px] font-semibold leading-tight">Telemetria</div><div className="truncate text-[11.5px] text-muted-foreground">do Hangar</div></div>
+          <div className="ml-auto"><Account email={email} /></div>
         </div>
-        <nav aria-label="Seções" role="tablist" aria-orientation="vertical" onKeyDown={arrows} className="flex-1 space-y-px overflow-y-auto px-2 pb-4">
-          {nav.map(t => (
-            <button key={t.id} type="button" role="tab" id={"aba-" + t.id} data-tab={t.id} aria-selected={shown === t.id} aria-controls="painel" tabIndex={shown === t.id ? 0 : -1} onClick={() => pick(t.id)}
-              className={cn("flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground",
-                shown === t.id && "bg-accent text-foreground")}>
-              <t.icon className="size-4 shrink-0" style={{ color: t.hue }} strokeWidth={1.75} />
-              <span className="flex-1 truncate">{t.name}</span>
-              {counts[t.id] ? <span className={cn("rounded-md px-1.5 text-[11px] tabular", hot[t.id] ? "bg-destructive/15 text-destructive" : "text-faint")}>{compact.format(counts[t.id]!)}</span> : null}
-              {t.id === "machines" && connectFails ? <span role="img" aria-label={quantity(connectFails, "falha de entrada", "falhas de entrada") + " no Connect nas últimas 24 h"} className="size-1.5 shrink-0 rounded-full bg-destructive" /> : null}
-            </button>
+        <nav aria-label="Páginas" className="flex-1 overflow-y-auto px-2 pb-4">
+          {tabs.map(t => (
+            <div key={t.id} className="mb-1.5">
+              {t.id === "overview" ? null : (
+                <p className="flex h-[26px] items-center gap-2 px-2.5 text-[12px] font-medium" style={{ color: t.hue }}><t.icon className="size-3.5" strokeWidth={1.9} />{t.name}</p>
+              )}
+              <ul className={cn(t.id !== "overview" && "ml-[16px] border-l pl-1.5")}>
+                {pages(t.id).map(s => (
+                  <li key={s.id}>
+                    <a href={"#s-" + s.id} onClick={leave} aria-current={page === s.id && !needle ? "page" : undefined}
+                      className={cn("flex h-[27px] items-center gap-2 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground",
+                        page === s.id && !needle && "bg-accent font-medium text-foreground")}>
+                      {t.id === "overview" ? <s.icon className="size-4" style={{ color: s.hue }} strokeWidth={1.75} /> : null}
+                      <span className="flex-1 truncate">{s.menu ?? s.name}</span>
+                      {badges[s.id] ? <BadgeCount b={badges[s.id]!} /> : null}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
         </nav>
-        <div className="flex items-center gap-2 border-t px-3 py-3">
-          <Account email={email} />
-          <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">{email}</span>
-        </div>
       </aside>
 
       <div className="min-w-0">
-        {/* Celular: o topo rola junto; só a faixa de seções fica presa. */}
-        <header className="px-4 pt-[calc(var(--st)+12px)] pb-3 lg:hidden">
-          <div className="flex items-center gap-3">
+        {/* Celular: o topo rola junto; a faixa de páginas fica presa em cima e as abas, embaixo. */}
+        <header className="px-4 pt-[calc(var(--st)+10px)] pb-2.5 lg:hidden">
+          <div className="flex items-center gap-2">
             <Logo size={30} />
-            <div className="min-w-0 flex-1"><h1 className="text-[15px] font-semibold leading-tight">Telemetria do Hangar</h1><p className="truncate text-[12px] text-muted-foreground">{sub}</p></div>
+            <div className="mr-auto min-w-0 pl-1"><h1 className="text-[15px] font-semibold leading-tight">Telemetria</h1>{freshBare}</div>
+            <button type="button" aria-label="Buscar no painel" aria-expanded={searching || !!needle} onClick={() => { if (searching || needle) leave(); else setSearching(true); }}
+              className="grid size-10 shrink-0 place-items-center rounded-lg border text-muted-foreground active:bg-accent">{searching || needle ? <X className="size-4" /> : <Search className="size-4" />}</button>
+            <PeriodMenu days={days} onChange={setDays} />
             <Account email={email} />
           </div>
-          <div className="mt-3 flex items-center gap-2"><SearchBox value={q} onChange={setQ} className="flex-1" /></div>
-          <div className="mt-2 flex items-center justify-between gap-2"><Period days={days} onChange={setDays} />{fresh}</div>
+          {searching || needle ? <SearchBox value={q} onChange={setQ} autoFocus className="mt-2.5" /> : null}
         </header>
         {/* Faixa do entalhe: fixa e opaca, para nada passar por baixo do relógio do app instalado. */}
         <div aria-hidden="true" className="fixed inset-x-0 top-0 z-30 h-[var(--st)] bg-background lg:hidden" />
-        <div className="sticky top-[var(--st)] z-20 border-y bg-background/92 backdrop-blur-md lg:hidden">
-          <nav aria-label="Seções" role="tablist" onKeyDown={arrows} className="flex gap-1.5 overflow-x-auto overscroll-x-contain px-4 py-2 [scrollbar-width:none]">
-            {nav.map(t => (
-              <button key={t.id} type="button" role="tab" data-chip={t.id} data-tab={t.id} aria-selected={shown === t.id} aria-controls="painel" tabIndex={shown === t.id ? 0 : -1} onClick={() => pick(t.id)}
-                className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] text-muted-foreground",
-                  shown === t.id && "border-transparent bg-accent text-foreground")}>
-                <t.icon className="size-3.5" style={{ color: t.hue }} strokeWidth={1.9} />{t.name}
-                {counts[t.id] ? <em className={cn("not-italic text-[11px] tabular", hot[t.id] ? "text-destructive" : "text-faint")}>{compact.format(counts[t.id]!)}</em> : null}
-                {t.id === "machines" && connectFails ? <span role="img" aria-label={quantity(connectFails, "falha de entrada", "falhas de entrada") + " no Connect nas últimas 24 h"} className="size-1.5 shrink-0 rounded-full bg-destructive" /> : null}
-              </button>
+        {pages(tab).length > 1 && !needle ? (
+          <nav aria-label={"Páginas de " + TABS.find(t => t.id === tab)!.name} className="sticky top-[var(--st)] z-20 flex gap-1 overflow-x-auto overscroll-x-contain border-b bg-background/92 px-3 backdrop-blur-md [scrollbar-width:none] lg:hidden">
+            {pages(tab).map(s => (
+              <a key={s.id} data-chip={s.id} href={"#s-" + s.id} aria-current={page === s.id ? "page" : undefined}
+                className={cn("relative inline-flex h-11 shrink-0 items-center gap-1.5 px-2.5 text-[13.5px] text-muted-foreground",
+                  page === s.id && "font-medium text-foreground after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-(--tab)")} style={{ "--tab": s.hue } as React.CSSProperties}>
+                {s.menu ?? s.name}{badges[s.id]?.hot ? <span className="text-[11px] text-destructive tabular">{compact.format(badges[s.id]!.n)}</span> : null}
+              </a>
             ))}
           </nav>
-        </div>
+        ) : null}
+        <nav aria-label="Abas" className="fixed inset-x-0 bottom-0 z-30 grid auto-cols-fr grid-flow-col border-t bg-background/95 pb-[var(--sb)] backdrop-blur-md lg:hidden">
+          {tabs.map(t => (
+            <a key={t.id} href={"#s-" + firstPage(t.id)} onClick={leave} aria-current={tab === t.id && !needle ? "true" : undefined}
+              className={cn("flex h-14 flex-col items-center justify-center gap-1 text-[11px] text-muted-foreground select-none", tab === t.id && !needle && "font-medium text-foreground")}>
+              <span className="relative">
+                <t.icon className="size-5" style={tab === t.id && !needle ? { color: t.hue } : undefined} strokeWidth={1.75} />
+                {hot(t.id) ? <span role="img" aria-label="tem falha" className="absolute -top-0.5 -right-1 size-2 rounded-full bg-destructive ring-2 ring-background" /> : null}
+              </span>
+              {t.name}
+            </a>
+          ))}
+        </nav>
 
         <div className="sticky top-0 z-20 hidden items-center gap-3 border-b bg-background/90 px-6 py-3 backdrop-blur-md lg:flex xl:px-8">
           <div className="mr-2 min-w-0"><h1 className="text-[15px] font-semibold leading-tight">Telemetria do Hangar</h1><p className="truncate text-[12px] text-muted-foreground">{sub}</p></div>
@@ -306,14 +314,14 @@ export function Dashboard({ email }: { email: string }) {
           {fresh}
         </div>
 
-        <main ref={main} id="painel" role="tabpanel" aria-labelledby={"aba-" + shown} data-searching={needle ? "" : undefined} aria-busy={query.isFetching}
-          className={cn("mx-auto max-w-[1360px] space-y-12 px-4 pt-5 pb-[calc(var(--sb)+48px)] transition-opacity sm:px-6 lg:pt-6 xl:px-8",
+        <main ref={main} data-searching={needle ? "" : undefined} aria-busy={query.isFetching}
+          className={cn("mx-auto max-w-[1360px] space-y-12 px-4 pt-4 pb-[calc(var(--sb)+80px)] transition-opacity sm:px-6 lg:pt-6 lg:pb-12 xl:px-8",
             query.isPlaceholderData && "opacity-60")}>
           {needle ? (
             <div role="status" className="flex items-center gap-3 rounded-lg border bg-card px-4 py-2.5 text-[13px]">
               <Search className="size-4 text-faint" />
-              <span className="flex-1">{found.hits ? fmt.format(found.hits) + (found.hits === 1 ? " resultado" : " resultados") + " para “" + q.trim() + "”" : "Nada encontrado para “" + q.trim() + "”."}</span>
-              <Button variant="ghost" className="h-10 sm:h-8" onClick={() => setQ("")}>Limpar busca</Button>
+              <span className="flex-1">{hits ? fmt.format(hits) + (hits === 1 ? " resultado" : " resultados") + " para “" + q.trim() + "”" : "Nada encontrado para “" + q.trim() + "”."}</span>
+              <Button variant="ghost" className="h-10 sm:h-8" onClick={leave}>Limpar busca</Button>
             </div>
           ) : null}
           {!data ? (
@@ -326,8 +334,8 @@ export function Dashboard({ email }: { email: string }) {
             )
           ) : (
             <DataVersion value={query.dataUpdatedAt}><QueryScope value={needle}>
-              {/* Sem pacote no período, toda aba mostra o aviso da Visão geral em vez de ficar em branco. */}
-              {!needle && (shown === "overview" || !data.period.batches) ? <Overview data={data} d={d!} /> : null}
+              {/* Sem pacote no período, toda página mostra o aviso da Visão geral em vez de ficar em branco. */}
+              {!needle && (page === "overview" || !data.period.batches) ? <Overview data={data} d={d!} live={live} /> : null}
               {data.period.batches ? (
                 <>
                   {on("problems") ? <Problems data={data} d={d!} /> : null}
@@ -336,16 +344,19 @@ export function Dashboard({ email }: { email: string }) {
                   {on("effort") ? <Effort d={d!} /> : null}
                   {on("top") ? <Top d={d!} /> : null}
                   {on("places") ? <Places d={d!} /> : null}
-                  {on("speed") ? <Speed data={data} d={d!} /> : null}
+                  {on("events") ? <Events d={d!} /> : null}
+                  {needle || tab === "speed" ? <Speed data={data} d={d!} page={needle ? null : page} /> : null}
                   {on("trail") ? <Trail data={data} /> : null}
-                  {on("machines") ? <Machines data={data} d={d!} /> : null}
+                  {on("machines") ? <Machines data={data} /> : null}
+                  {on("env") ? <Env data={data} /> : null}
+                  {on("health") ? <Health data={data} d={d!} /> : null}
                   {on("settings") ? <Settings d={d!} /> : null}
                   {on("raw") ? <Raw data={data} /> : null}
                 </>
               ) : null}
             </QueryScope></DataVersion>
           )}
-          {on("connect") ? (
+          {on("connect") && !noConnect ? (
             <DataVersion value={connectQuery.dataUpdatedAt}><QueryScope value={needle}>
               <Connect />
             </QueryScope></DataVersion>

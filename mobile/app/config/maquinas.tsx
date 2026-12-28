@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Stack, useRouter } from 'expo-router';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Stack, useIsFocused, useRouter } from 'expo-router';
 import type { Server } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
@@ -12,6 +12,12 @@ import { MachineGroup, MachineListRow, MachineRow, routeLabel } from '../../src/
 import { AddMachineSheet, addMachineKey } from '../../src/features/machines/AddMachineSheet';
 import { UpdateAllMachines } from '../../src/features/machines/UpdateAllMachines';
 import { ConnectRecovery } from '../../src/features/connect/ConnectMachines';
+import { useDecisionRun } from '../../src/features/mainMachine/Decide';
+import { MachineDifferences, MachineStateRow, machinePill, machineStateText, useJustEqual, useMainMachineOverview } from '../../src/features/mainMachine/Differences';
+import { useMachineIcons } from '../../src/features/mainMachine/MainMachineGate';
+import { forgetDone, pageReadMs, useMainMachine, useMainMachineFollow } from '../../src/features/mainMachine/store';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
+import { WorkingMarkPaused } from '../../src/ui/WorkingMark';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function Maquinas() {
@@ -37,6 +43,16 @@ export default function Maquinas() {
   const alvo = aceite ? { ...aceite, sessions: rows.filter((r) => r.serverId === aceite.server.id) } : null;
   const active = servers.find((s) => s.id === activeId) ?? servers[0] ?? null;
   const parear = () => { if (active) setAceite({ server: active, name: null, sessions: [] }); };
+  const away = useContext(WorkingMarkPaused);
+  const watching = useIsFocused() && !away;
+  const { progress } = useMainMachineOverview();
+  const equal = useJustEqual();
+  const { since } = useDecisionRun();
+  // Com a tela de decidir por cima, é ela que relê.
+  const deciding = useMainMachine((s) => s.deciding !== null);
+  useMainMachineFollow(watching && !deciding, pageReadMs(progress, since));
+  useEffect(() => forgetDone, []);
+  const icons = useMachineIcons(useMemo(() => servers.map((s) => s.id), [servers]));
   const open = useCallback((id: string) => router.push({ pathname: '/config/maquina', params: { id } } as never), [router]);
 
   return (
@@ -44,10 +60,15 @@ export default function Maquinas() {
       <Stack.Screen options={{ title: m.maquinas_titulo() }} />
       {!ready ? <InfoNotice text={m.native_server_loading()} /> : servers.length === 0 ? <InfoNotice text={m.maquinas_vazio()} /> : null}
       {servers.length > 0 ? (
-        <MachineGroup>
+        <TourAnchor id={progress.choice ? 'settings-main-machine' : null}><MachineGroup>
           {servers.map((s) => {
             const bucket = byServer.find((entry) => entry.server.id === s.id);
             const error = bucket?.error;
+            const synced = progress.machines.find((machine) => machine.server === s.id);
+            if (synced) {
+              return <MachineStateRow key={s.id} id={s.id} name={s.label} icon={icons[s.id] ?? 'Monitor'} text={machineStateText(synced)} {...machinePill(synced, equal)}
+                dot={error ? 'error' : bucket?.loaded ? 'success' : 'idle'} dotLabel={error ? m.mobile_machines_offline() : bucket?.loaded ? m.mobile_machines_connected() : undefined} onOpen={open} />;
+            }
             return <MachineListRow
               key={s.id}
               id={s.id}
@@ -58,8 +79,9 @@ export default function Maquinas() {
               onOpen={open}
             />;
           })}
-        </MachineGroup>
+        </MachineGroup></TourAnchor>
       ) : null}
+      {progress.choice ? <MachineDifferences /> : null}
       <ConnectRecovery servers={servers} />
       <MachineGroup>
         <MachineRow title={m.sessao_adicionar_servidor()} action onPress={() => setAdding({ owner: active })} />

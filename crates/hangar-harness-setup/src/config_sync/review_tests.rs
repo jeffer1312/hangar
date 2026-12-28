@@ -3,7 +3,7 @@ use super::{
     bundle::Bundle,
     export::Context,
     files,
-    paths::{self, Roots},
+    paths::Roots,
 };
 use serde_json::json;
 fn roots(home: &std::path::Path) -> Roots {

@@ -71,8 +71,8 @@ fn main() -> std::process::ExitCode {
     if args.first().map(String::as_str) == Some("doctor") {
         return hangar_server::machine_peers::doctor::cli(&args[1..]);
     }
-    if matches!(args.first().map(String::as_str), Some("orq-info" | "provider-info")) {
-        return hangar_server::provider_info::cli(&args[0], &args[1..]);
+    if args.first().map(String::as_str) == Some("orq-info") {
+        return hangar_server::provider_info::cli(&args[1..]);
     }
     if args.first().is_some_and(|arg| arg == "orq-storage") {
         return hangar_server::orq_storage::cli(&args[1..]);
@@ -363,7 +363,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             tracing::error!(listen = %cfg.listen, "porta pública indisponível: {e}");
             eprintln!("hangar-server: porta {} indisponível: {e}", cfg.listen);
             refused_boot("port_unavailable");
-            std::process::exit(1);
+            hangar_server::leave(1);
         }
     };
     let listening_at = hangar_core::clock::wall_now();
@@ -394,7 +394,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         Err(error) => {
             eprintln!("hangar-server: identidade indisponível: {error}");
             refused_boot("identity_unavailable");
-            std::process::exit(1);
+            hangar_server::leave(1);
         }
     };
     let mut state = hangar_server::routes::AppState::with_server_id(cfg, server_id);
@@ -461,8 +461,9 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             tracing::warn!(code = "systemd_notify_failed", kind = ?error.kind(), "aviso de pronto ao systemd não saiu");
         }
         if let Some(every) = ready_notifier.watchdog {
+            let beat = hangar_stall_trace::watch(every);
             tokio::spawn(hangar_server::watchdog::notify_alive(ready_notifier, every,
-                hangar_server::watchdog::server_probes(listen, alive_state), hangar_server::watchdog::Policy::SERVER));
+                hangar_server::watchdog::server_probes(listen, alive_state), hangar_server::watchdog::Policy::SERVER, move || beat.sent()));
         }
     });
     let _preparation = tokio::spawn(async move {
@@ -524,12 +525,12 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             // Fora do Windows a parada limpa só depois do desligamento inteiro (ver `stop`).
             #[cfg(not(windows))]
             record_stop_once(&stop_recorded, &hangar_dir, cause, false);
-            std::process::exit(0);
+            hangar_server::leave(0);
         }
         Err(e) => {
             tracing::error!("hangar-server parou: {e}");
             record_stop_once(&stop_recorded, &hangar_dir, "serve_failed", true);
-            std::process::exit(1);
+            hangar_server::leave(1);
         }
     }
 }

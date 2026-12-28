@@ -44,22 +44,11 @@ pub fn server_env(mut process: BTreeMap<String, String>, dotenv: &Path) -> BTree
     process
 }
 
-/// `runtime_config.aplicar({"last_session_provider": …})`: o mesmo arquivo e a mesma troca atômica do
-/// Python (temporário na pasta, troca, 0600), que relê pela data do arquivo. Igual não regrava;
-/// ilegível não é sobrescrito.
+/// Pela trava das outras gravações do `runtime-config.json`: por fora dela, a abertura desfazia o ajuste gravado no
+/// meio. Ilegível não é sobrescrito.
 pub fn remember_provider(claude_base: &Path, provider: &str) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-    let path = claude_base.join("runtime-config.json");
-    let mut config = match std::fs::read(&path) {
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().filter(Value::is_object)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "runtime-config.json ilegível"))?,
-        Err(error) if error.kind() == ErrorKind::NotFound => json!({}),
-        Err(error) => return Err(error),
-    };
-    if config["last_session_provider"] == provider { return Ok(()); }
-    config["last_session_provider"] = json!(provider);
-    std::fs::create_dir_all(claude_base)?;
-    crate::runtime::queue::atomic_write(&path, &serde_json::to_vec_pretty(&config)?)
+    crate::config_sync::runtime::set_last_session_provider(&claude_base.join("runtime-config.json"), provider)
+        .map_err(|error| std::io::Error::other(error.message))
 }
 
 /// O convidado com login (`guests.json`: o Python grava os convidados, os dois gravam o dono das sessões).
@@ -194,6 +183,11 @@ impl ServerHost {
         let (env, terminal) = st.terminal_env.get().await;
         let mux = ProcessMux { diary: crate::diag::diary_dir_in(&env), probe: st.terminal_env.scope_probe, ..ProcessMux::default() };
         Self { st, env, terminal, mux }
+    }
+
+    fn opencode_hub(&self) -> Result<Arc<hangar_opencode::events::Hub>, OpenError> {
+        self.st.state.runtime.get().map(|runtime| runtime.opencode_hub())
+            .ok_or_else(|| OpenError::new(503, "opencode_service_failed", "o servidor ainda está subindo; tente de novo em instantes"))
     }
 
     fn lives(&self) -> crate::share::life::Lives {
@@ -439,10 +433,16 @@ impl OpenHost for ServerHost {
 
     fn opencode_check(&self) -> BoxFuture<'_, Result<(), OpenError>> {
         Box::pin(async move {
-            let Some(runtime) = self.st.state.runtime.get() else {
-                return Err(OpenError::new(503, "opencode_service_failed", "o servidor ainda está subindo; tente de novo em instantes"));
-            };
-            runtime.opencode_hub().check().await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))
+            self.opencode_hub()?.check().await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))
+        })
+    }
+
+    fn opencode_conversation<'a>(&'a self, spec: &'a super::SessionSpec) -> BoxFuture<'a, Result<String, OpenError>> {
+        Box::pin(async move {
+            let client = self.opencode_hub()?.client(true).await.map_err(|failure| OpenError::new(409, failure.code, failure.detail))?
+                .ok_or_else(|| OpenError::new(409, "opencode_service_failed", "o serviço do OpenCode não respondeu"))?;
+            crate::runtime::opencode_launch::create_conversation(&client, &super::opencode::sidecar(spec)).await
+                .map_err(|error| OpenError::new(409, "opencode_conversation_failed", error.message))
         })
     }
 

@@ -276,7 +276,7 @@ pub(crate) struct Facts {
 
 pub(crate) fn screen_slug(screen: Screen) -> &'static str {
     match screen {
-        Screen::Choices(_) => "escolhas", Screen::Install => "instalar", Screen::Outside => "acesso-de-fora",
+        Screen::Choices(_) => "escolhas", Screen::Install => "instalar", Screen::Account => "conta", Screen::Folders => "pastas", Screen::Outside => "acesso-de-fora",
         Screen::Phone => "celular", Screen::Done => "final",
     }
 }

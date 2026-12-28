@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { act, createElement, Fragment, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { create } from 'zustand';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -150,7 +150,7 @@ vi.mock('./MessageList', () => ({ MessageList: ({ maxReading, floating, optionsS
   createElement('section', { 'data-max-reading': maxReading }, floating, optionsSlot) }));
 vi.mock('./ComposerField', () => ({
   ComposerDock: ({ children }: { children: ReactNode }) => children,
-  ComposerViewport: ({ children }: { children: ReactNode }) => children,
+  ComposerViewport: ({ above, children }: { above?: ReactNode; children: ReactNode }) => createElement(Fragment, null, above, children),
 }));
 vi.mock('./Composer', () => ({ Composer: function DraftField() {
   const [text, setText] = useState('');

@@ -5,6 +5,10 @@ use axum::{extract::{ConnectInfo, Request, State}, http::{Method, StatusCode}, r
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
 
+#[cfg(test)]
+#[path = "runtime_http_tests.rs"]
+mod tests;
+
 pub fn owns_path(raw: &str) -> bool {
     let path = percent_encoding::percent_decode_str(raw).decode_utf8_lossy();
     path == "/api/config" || path.starts_with("/api/config/")
@@ -62,8 +66,16 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
             if values.contains_key("claude_function_hooks") {
                 runtime.spawn(super::state::publish_plugin(state.clone()));
             }
+            // Voltar ao padrão só chega às outras máquinas por este registro. A falha depois de gravar também conta, e a do
+            // registro não desfaz o ajuste salvo.
+            let note_resets = || {
+                if let Err(error) = super::entries::note_resets(&service.env.home, &service.path, &changes, &remove) {
+                    tracing::warn!(%error, "main-machine: preferência devolvida ao padrão sem registro");
+                }
+            };
             match applied {
                 Ok(value) => {
+                    note_resets();
                     codec::discard(Value::Object(value));
                     // Vínculo que não acompanhou a gravação manual faria a próxima rotação sobrescrevê-la.
                     if let Err(error) = crate::api_keys::reconcile_runtime_changes(&state.memory_state(), &changes, &remove) {
@@ -72,6 +84,7 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
                     }
                 }
                 Err(error) => {
+                    note_resets();
                     // `apply_checked` pode falhar depois de gravar `runtime-config.json` (ex.: Computer Use);
                     // `reconcile_runtime_changes` relê o disco sob trava e só desvincula o que de fato divergiu.
                     if let Err(reconcile) = crate::api_keys::reconcile_runtime_changes(&state.memory_state(), &changes, &remove) {

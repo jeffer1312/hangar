@@ -1,11 +1,12 @@
 //! Pacote em memória: o arquivo tar nunca escolhe um destino no sistema de arquivos.
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Cursor, Read},
 };
 
-pub const ITEMS: [&str; 13] = [
+pub const ITEMS: [&str; 15] = [
     "claude_instructions",
     "claude_skills",
     "claude_agents",
@@ -16,7 +17,10 @@ pub const ITEMS: [&str; 13] = [
     "claude_settings",
     "codex",
     "engines",
+    // Antes das preferências: o serviço que chega aponta para a chave que chegou.
+    "api_keys",
     "hangar_prefs",
+    "hangar_settings",
     "claude_accounts",
     "hangar_appearance",
 ];
@@ -33,6 +37,97 @@ pub struct Bundle {
     pub items: serde_json::Map<String, Value>,
     pub files: BTreeMap<String, Blob>,
     pub warnings: serde_json::Map<String, Value>,
+    /// Entradas a apagar no destino, por item. Só uma liberação "apagar" preenche.
+    pub removed: BTreeMap<String, BTreeSet<String>>,
+    /// `item` ou `item/chave` que existe e não deu para ler; fica nesta máquina.
+    pub unread: BTreeSet<String>,
+    /// Desfazer: tira também o que ninguém pode mandar apagar, e troca em vez de juntar. Nunca vem num pacote.
+    pub restoring: bool,
+    /// Desfazer: o plugin ou a loja já existia antes, e só sai dos ajustes.
+    pub installed: bool,
+    /// Desfazer: as contas que já tinham o valor antes ficam com ele.
+    pub spared: BTreeSet<String>,
+}
+
+/// O hash esperado de cada `item/chave` no destino; `None` = não existe lá.
+pub type Expected = BTreeMap<String, Option<String>>;
+
+/// O que aconteceu com uma entrada esperada.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Outcome {
+    Applied {
+        /// O hash do que ficou gravado, que pode diferir do que veio; `None` = apagada.
+        stored: Option<String>,
+        received: Option<String>,
+        /// Havia outro valor aqui, guardado no backup.
+        replaced: bool,
+    },
+    Refused {
+        code: String,
+        /// O motivo que o programa deu, já sem credencial.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// O destino mudou depois da decisão: nada foi gravado.
+    Stale,
+}
+impl Outcome {
+    pub fn refused(code: &str) -> Self {
+        Self::Refused { code: code.to_owned(), detail: None }
+    }
+}
+
+/// O motivo que um programa deu, curto e sem credencial. `known`: valores que não podem aparecer, os mais longos primeiro.
+/// O corte vem por último: uma credencial cortada no meio não seria reconhecida.
+pub fn reason(text: &str, known: &[String]) -> Option<String> {
+    let mut text = text.to_owned();
+    for value in known {
+        text = text.replace(value.as_str(), "***");
+    }
+    // Usuário, caminho e consulta de um endereço podem levar o token, sem nome que o denuncie.
+    let words = text.split_whitespace().map(|word| match word.split_once("://") {
+        Some((scheme, _)) => format!("{scheme}://***"),
+        None => word.to_owned(),
+    });
+    let clean = hangar_core::secrets::scrub(&words.collect::<Vec<_>>().join(" ")).into_owned();
+    let skipped = clean.chars().count().saturating_sub(300);
+    Some(clean.chars().skip(skipped).collect()).filter(|reason: &String| !reason.is_empty())
+}
+
+/// O hash de uma entrada de arquivos com e sem a permissão de execução, que o Windows não enxerga.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fingerprint {
+    pub full: String,
+    pub plain: String,
+}
+impl Fingerprint {
+    pub fn of(files: &BTreeMap<String, Blob>) -> Self {
+        let digests: Vec<_> = files
+            .iter()
+            .map(|(rel, b)| (rel, sha256(&b.data), b.mode & 0o111 != 0))
+            .collect();
+        let rows = |keep: bool| {
+            digests
+                .iter()
+                .map(|(rel, digest, exec)| json!([rel, digest, keep && *exec]))
+                .collect::<Vec<_>>()
+        };
+        Self {
+            full: hash(&json!(rows(true))),
+            plain: hash(&json!(rows(false))),
+        }
+    }
+    pub fn link(target: &str) -> Self {
+        let hash = hash(&json!(["link", target]));
+        Self {
+            full: hash.clone(),
+            plain: hash,
+        }
+    }
+    pub fn pick(&self, exec_unknown: bool) -> &str {
+        if exec_unknown { &self.plain } else { &self.full }
+    }
 }
 
 #[derive(Debug)]
@@ -121,6 +216,15 @@ pub fn warning(code: &str, params: Value) -> Value {
 }
 
 impl Bundle {
+    pub fn remove(&mut self, entry: &str) {
+        if let Some((item, key)) = entry.split_once('/') {
+            self.items.entry(item).or_insert_with(|| json!({}));
+            self.removed
+                .entry(item.to_owned())
+                .or_default()
+                .insert(key.to_owned());
+        }
+    }
     pub fn warn(&mut self, item: &str, code: &str, params: Value) {
         self.warnings
             .entry(item)
@@ -150,9 +254,10 @@ impl Bundle {
     pub fn manifest(&self) -> Value {
         let items: serde_json::Map<_,_> = ITEMS.into_iter().map(|item| {
             let data = self.items.get(item).cloned().unwrap_or_else(|| json!({}));
+            let unread: Vec<_> = self.unread.iter().filter(|entry| entry.split('/').next() == Some(item)).collect();
             (item.to_owned(), json!({"ok":self.items.contains_key(item),"hashes":data.get("hashes").cloned().unwrap_or_else(||json!({})),
                 "labels":data.get("labels").cloned().unwrap_or_else(||json!({})),"descriptions":data.get("descriptions").cloned().unwrap_or_else(||json!({})),
-                "bytes":self.item_bytes(item),"warnings":self.warnings.get(item).cloned().unwrap_or_else(||json!([]))}))
+                "bytes":self.item_bytes(item),"warnings":self.warnings.get(item).cloned().unwrap_or_else(||json!([])),"unread":unread}))
         }).collect();
         json!({"version":1,"items":items})
     }
@@ -168,15 +273,11 @@ impl Bundle {
             archive.append_data(&mut header, name, data)?;
             Ok(())
         };
-        add(
-            "manifest.json",
-            python_json(
-                &json!({"version":1,"items":self.items,"warnings":self.warnings}),
-                false,
-            )
-            .as_bytes(),
-            0o600,
-        )?;
+        let mut manifest = json!({"version":1,"items":self.items,"warnings":self.warnings});
+        if !self.removed.is_empty() {
+            manifest["removed"] = json!(self.removed);
+        }
+        add("manifest.json", python_json(&manifest, false).as_bytes(), 0o600)?;
         for (name, blob) in &self.files {
             add(name, &blob.data, blob.mode)?;
         }
@@ -265,6 +366,10 @@ impl Bundle {
             .filter(|(_, value)| value.is_array())
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        if let Some(removed) = meta.get("removed") {
+            result.removed = serde_json::from_value(removed.clone())
+                .map_err(|_| Error::invalid("lista do que apagar inválida"))?;
+        }
         Ok(result)
     }
 }
@@ -272,6 +377,17 @@ impl Bundle {
 #[cfg(test)]
 mod review_tests {
     use super::*;
+    #[test]
+    fn a_reason_is_short_and_shows_no_credential_even_when_cut() {
+        let known = ["valor secreto".to_owned()];
+        let text = format!("falhou com valor secreto\nem (https://tok3n@host/tok3n?a=tok3n) CP_AUTH_TOKEN=tok3n {}", "fim ".repeat(60));
+        let found = reason(&text, &known).unwrap();
+        assert!(found.starts_with("falhou com *** em (https://*** CP_AUTH_TOKEN=*** fim"), "{found}");
+        // O corte cairia no meio da credencial.
+        let found = reason(&format!("Bearer {} {}", "tok3n".repeat(20), "x".repeat(250)), &[]).unwrap();
+        assert!(found.chars().count() <= 300 && !found.contains("tok3n"), "{found}");
+        assert_eq!(reason(" \n", &[]), None);
+    }
     #[test]
     fn empty_entries_also_count_toward_the_archive_limit() {
         let mut bundle = Bundle::default();

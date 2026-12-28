@@ -57,7 +57,6 @@ pub mod ext_floats;
 pub mod orgs;
 pub mod webhooks;
 pub mod nav_requests;
-pub mod owned_routes;
 pub mod pages;
 pub mod port_stop;
 pub mod port_tunnel;
@@ -84,6 +83,7 @@ pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
 pub mod hide_children;
+pub mod main_machine;
 pub mod notice_ignores;
 pub mod themes_routes;
 pub mod night;
@@ -156,8 +156,8 @@ mod worktree_fetch;
 pub mod worktree_policy;
 use hangar_core::warn_limit;
 
-/// Versão do contrato da porta privada (canal do estado, runtime) anunciada na saúde.
-pub const INTERNAL_PROTOCOL: u32 = 113;
+/// Versão interna anunciada na saúde e no pacote: é por ela que a atualização por git casa o código com o binário.
+pub const INTERNAL_PROTOCOL: u32 = 114;
 
 pub use hangar_core::net::http_client;
 pub(crate) use hangar_core::net::{AbortOnDrop, nodelay};
@@ -208,6 +208,16 @@ fn shutdown_signal() -> impl std::future::Future<Output = &'static str> + Send +
             _ = shutdown.recv() => "ctrl_shutdown",
         }
     }
+}
+
+/// Sai com `code` sem rodar os encerramentos da libc: o da `aws-lc` solta o gerador de números aleatórios, e a thread
+/// que ainda abre uma conexão TLS nessa hora aborta o processo. No Windows o `process::exit` já não os roda.
+pub fn leave(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` só encerra o processo; o que precisa ir ao disco é gravado antes por quem chama.
+    unsafe { libc::_exit(code) }
+    #[cfg(not(unix))]
+    std::process::exit(code)
 }
 
 /// `routes::serve` até `stop` terminar. Sem esperar as conexões abertas: SSE nunca fecha sozinho.
@@ -302,9 +312,7 @@ pub async fn serve_until_with_guest(
         }
     }));
     if let Some(instance) = config::Config::runtime_instance().map_err(std::io::Error::other)? {
-        let private = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = private.local_addr()?.port();
-        let registry = std::sync::Arc::new(runtime::gateway::RuntimeRegistry::new(instance.clone()).with_diagnostics(state.diag.clone()).with_startup(state.startup.clone()).with_mods(state.mods.clone()).with_accounts(state.accounts.clone())
+        let registry = std::sync::Arc::new(runtime::gateway::RuntimeRegistry::new(instance).with_diagnostics(state.diag.clone()).with_startup(state.startup.clone()).with_mods(state.mods.clone()).with_accounts(state.accounts.clone())
             .with_interactions(state.interactions.clone()).with_plugin(state.plugin.clone())
             .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone()).with_agent_prep(runtime_host::agent_prep())
             .with_permissions(state.state.permissions.clone())
@@ -395,14 +403,6 @@ pub async fn serve_until_with_guest(
                 std::future::pending::<()>().await;
             }
         })));
-        println!("{}",runtime::gateway::startup_line(INTERNAL_PROTOCOL,&instance,port));
-        let gateway = runtime::gateway::serve(private,registry.clone(),cfg.internal_secret.clone(),instance,INTERNAL_PROTOCOL);
-        let result = tokio::select! {
-            result = routes::serve_with_guest(listener,state,guest) => result,
-            result = gateway => result,
-            () = stop => Ok(()),
-        };
-        return result;
     }
     tokio::select! {
         r = routes::serve_with_guest(listener, state, guest) => r,

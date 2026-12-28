@@ -49,13 +49,8 @@ named_enum!(Event {
     McpTool => "mcp_tool",
     VoiceCall => "voice_call",
     Dictation => "dictation",
-    ProblemShown => "problem_shown",
-    ProblemHidden => "problem_hidden",
     SessionOpenFailed => "session_open_failed",
     SendFailed => "send_failed",
-    SessionFallen => "session_fallen",
-    ServerExit => "server_exit",
-    LimitSwitch => "limit_switch",
     ClientFatal => "client_fatal",
     UpdateFinished => "update_finished",
     UpdateStep => "update_step",
@@ -257,7 +252,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
     "config.memoria-calls", "config.memoria-folders", "config.memoria-habits", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
     "config.memoria.ajustes", "config.memoria.gasto", "config.memoria.projetos", "config.memoria.sonho", "config.notifications",
-    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
+    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins", "config.project-folders",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.webhooks", "config.whatsapp",
     "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "help", "home", "importar", "install", "login",
@@ -893,7 +888,7 @@ pub enum Kind {
     Number,
     /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
-    /// Quadro da queda nativa do iPhone, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
+    /// Quadro da queda nativa do iPhone ou do servidor travado, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
     Frame,
 }
 
@@ -1072,6 +1067,8 @@ pub const HEALTH: &[Health] = &[
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
             "serve_failed", "panic", "os_reboot", "launcher_gone", "launch_wait_failed", "none"] },
+    Health { code: "server_stalled", event: "health.server_stalled", description: "O servidor do Hangar parou de responder ao sistema.",
+        causes: &["thread_running", "thread_disk", "all_waiting", "threads_unread"] },
     Health { code: "erro_criacao_sessao", event: "health.session_open", description: "A sessão pedida não pôde ser criada.",
         causes: &["name_invalid", "headless_provider_unsupported", "headless_read_only", "omp_profile_invalid",
             "permission_mode_invalid", "fast_unsupported", "ultrafast_refused", "branch_name_missing", "root_not_allowed",
@@ -1141,7 +1138,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
     "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
-    "expo_push_register_failed",
+    "expo_push_register_failed", "main_machine_failed",
     "leftover_unreadable", "stored_files_not_relocated", "renamed_draft_unread", "ownerless_audio_unread", "pending_audio_missing",
     "pending_audio_unreadable", "pending_unreadable", "pending_not_stored", "local_copy_failed", "local_copy_not_removed", "retry_failed",
 ];
@@ -1151,7 +1148,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "main_machine", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 
@@ -1187,6 +1184,7 @@ pub const WARN_CAUSES: &[&str] = &[
     "no_runtime_entry", "unbound_duplicate_name", "unbound_terminal_stale", "unbound_conversation_empty",
     "unbound_live_missing", "unbound_live_error", "unbound_binding_missing", "unbound_binding_key",
     "unbound_binding_generation", "conversation_mismatch", "life_mismatch", "live_binding_changed",
+    "billing", "auth", "parameter_refused", "model_not_found", "prompt_too_long", "request_invalid",
     "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410", "http_413",
     "http_422", "http_429", "http_4xx", "http_500", "http_501", "http_502", "http_503", "http_504", "http_5xx",
     "other",

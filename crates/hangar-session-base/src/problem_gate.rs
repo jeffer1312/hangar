@@ -34,17 +34,6 @@ const DIAGNOSTIC: [&str; 36] = [
     OPENCODE_BEHIND,
 ];
 
-/// Códigos de tela que a telemetria conhece (`problem_shown`); outro sai `other`.
-pub const SCREEN: &[&str] = &[
-    "headless_processo_caiu", "headless_caiu", "headless_nao_subiu", "headless_sem_login", "headless_sem_resposta",
-    "headless_turno_erro", "headless_delivery_stalled", "codex_sem_login", "codex_hooks_nao_aprovados", "codex_limite_uso",
-    "codex_headless_nao_subiu", "codex_conversa_nao_abriu", "codex_abertura_falhou", "codex_prompt_bloqueado",
-    "codex_turno_cortado", "codex_esforco_nao_aplicado", "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target",
-    "limit_switch_login_lost", "terminal_clear_not_applied", "terminal_input_stalled", "terminal_input_composer_busy",
-    "terminal_input_delivery_unproved", "terminal_input_delivery_composer_busy", "terminal_out_of_memory", "terminal_died",
-    "runtime_falhou", INTERACTION_UNAVAILABLE, crate::list::facts::TRANSFER_UNREADABLE,
-];
-
 /// O código vai só ao diário, qualquer que seja o estado da sessão.
 pub fn is_diagnostic(code: &str) -> bool { DIAGNOSTIC.contains(&code) }
 
@@ -176,21 +165,18 @@ impl ProblemGate {
     /// Já mostrando `code` (o que a lista mostra): o mesmo problema sai sem esperar de novo.
     pub fn showing(code: Option<String>) -> Self { Self { shown: code, pending: None } }
 
-    pub fn admit(&mut self, code: Option<&str>, now: Instant, hold: Duration) -> Gate { self.admit_noting(code, now, hold).0 }
-
-    /// `admit`, e se esta chamada passou o problema de esperando para mostrado: a vez que ele foi visto.
-    pub fn admit_noting(&mut self, code: Option<&str>, now: Instant, hold: Duration) -> (Gate, bool) {
-        let Some(code) = code else { self.shown = None; self.pending = None; return (Gate::Clear, false) };
-        if self.shown.as_deref().is_some_and(|shown| same_problem(shown, code)) { self.shown = Some(code.to_owned()); return (Gate::Show, false); }
+    pub fn admit(&mut self, code: Option<&str>, now: Instant, hold: Duration) -> Gate {
+        let Some(code) = code else { self.shown = None; self.pending = None; return Gate::Clear };
+        if self.shown.as_deref().is_some_and(|shown| same_problem(shown, code)) { self.shown = Some(code.to_owned()); return Gate::Show; }
         self.shown = None;
         let since = match &self.pending { Some((pending, since)) if same_problem(pending, code) => *since, _ => now };
         if now.saturating_duration_since(since) >= hold {
             self.pending = None;
             self.shown = Some(code.to_owned());
-            return (Gate::Show, true);
+            return Gate::Show;
         }
         self.pending = Some((code.to_owned(), since));
-        (Gate::Hold(since + hold), false)
+        Gate::Hold(since + hold)
     }
 }
 
@@ -209,11 +195,8 @@ mod tests {
         assert_eq!(gate.admit(None, t0 + Duration::from_secs(10), HOLD), Gate::Clear, "resolveu: some na hora");
         let t1 = t0 + Duration::from_secs(11);
         assert_eq!(gate.admit(Some("runtime_binding"), t1, HOLD), Gate::Hold(t1 + HOLD), "voltou: espera de novo");
-        // A telemetria conta só a passagem de esperando para mostrado.
-        assert_eq!(gate.admit_noting(Some("runtime_binding"), t1 + HOLD, HOLD), (Gate::Show, true));
-        for tick in 2..12 { assert_eq!(gate.admit_noting(Some("runtime_binding"), t1 + HOLD * tick, HOLD), (Gate::Show, false)); }
-        assert_eq!(ProblemGate::showing(Some("a".into())).admit_noting(Some("a"), t1, HOLD), (Gate::Show, false), "a lista já mostrava");
-        for code in SCREEN { assert!(!is_diagnostic(code) && hangar_telemetry::wire::is_name(code), "{code}"); }
+        for tick in 1..12 { assert_eq!(gate.admit(Some("runtime_binding"), t1 + HOLD * tick, HOLD), Gate::Show); }
+        assert_eq!(ProblemGate::showing(Some("a".into())).admit(Some("a"), t1, HOLD), Gate::Show, "a lista já mostrava");
     }
 
     #[test]
@@ -225,7 +208,9 @@ mod tests {
         }
         for code in ["headless_processo_caiu", "headless_caiu", "headless_nao_subiu", "headless_sem_login", "headless_sem_resposta",
             "headless_turno_erro", "codex_sem_login", "codex_hooks_nao_aprovados", "codex_limite_uso", "codex_headless_nao_subiu",
-            "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target", "codex_conversa_nao_abriu", "codex_abertura_falhou",
+            "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target", "limit_switch_login_lost",
+            "terminal_input_composer_busy", "terminal_input_delivery_unproved", "terminal_input_delivery_composer_busy",
+            "terminal_out_of_memory", "terminal_died", "codex_conversa_nao_abriu", "codex_abertura_falhou",
             "codex_prompt_bloqueado", "codex_turno_cortado", "terminal_clear_not_applied", "terminal_input_stalled", "runtime_falhou",
             "codex_esforco_nao_aplicado", "headless_delivery_stalled", crate::list::facts::TRANSFER_UNREADABLE] {
             assert!(!diagnostic(code, "idle"), "{code} é de tela");

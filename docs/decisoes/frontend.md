@@ -128,8 +128,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   salvo escolha da pessoa. Sem etapa separada pelo servidor, vale o desenho comum da ferramenta.
   [Motivo](harnesses.md#progresso-de-mcp-no-claude-sem-terminal) · mock em `desktop-native/mocks/computer-steps/`.
 
+- **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
+  apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
+  a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
+
 ### Desktop nativo
 
+- **Sem Hangar no computador e sem conexão salva, o app abre em "Boas-vindas ao Hangar"**, em tela cheia, com **Instalar neste computador** em destaque e
+  **Já uso o Hangar**; endereço e token ficam num link embaixo. Um Hangar achado no computador continua indo ao cartão "já está neste computador".
+- **O assistente só termina depois de passar por "Sua conta" e "Suas pastas".** As duas têm **Fazer depois**, que não segura as etapas seguintes. O
+  login é o mesmo painel de Contas (`accounts/first_login.rs`), sem tela própria. O que ficou para depois aparece na nova conversa, no cartão "Falta pouco
+  para a primeira conversa". [Motivo](#primeira-abertura-conta-e-pastas-no-assistente-27122026).
 - **O nativo é o único app de desktop do instalador**, que o baixa da release `native-latest` no pacote da máquina
   (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o app do celular. O Electron não é mais instalado: os
   passos `2026-10-02-electron-removido-*` o tiram de quem ainda o tem, menos no macOS. O nativo atende o
@@ -201,9 +210,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
   a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
   [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
+- **"Perto do topo" na lista da conversa só se pergunta depois do layout do quadro** (`near_top`, chamado por um `canvas` depois da
+  lista). Antes dele, linha acima da tela ainda sem medida vale 0 px e o meio da conversa passa por topo. Quando a página
+  anterior entra no grupo do topo, o lugar da leitura se conta do fim da linha (`ListState::scroll_to_grown_item`).
+  [Medição](#subir-a-conversa-pedia-o-histórico-inteiro-no-nativo-27122026).
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
+- **O que anima sem parar numa área guardada do nativo é pintado fora dela, num lugar que ela deixa** (`Floating`/`MarkPlace`, em
+  `panes.rs`): view própria não basta, porque avisar uma view redesenha todas as que a contêm. O relógio da animação sai da
+  grade comum (`SMOOTH_TICK`, `PULSE_TICK`). Antes de tirar um redesenho constante de uma tela, procure o que dependia dele: na
+  Central, o relógio de 1 s fica dentro da área de propósito e mantém em dia as idades e as releituras com prazo.
+  [Medição](#central-animava-redesenhando-a-tela-inteira-27122026).
 - **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
   mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
   [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
@@ -377,6 +395,30 @@ O que os clientes ouvem em `/events`:
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
 
+## Central animava redesenhando a tela inteira (27/12/2026)
+
+Os dois logos e o brilho do campo já eram views próprias, a 30 passos por segundo cada. Uma view avisada redesenha as que a contêm, então
+cada passo refazia a área inteira da Central; e, com relógios soltos, os passos caíam em momentos diferentes e somavam 60 quadros/s.
+
+Medido no Linux, numa tela virtual com servidor de demonstração, 3 vezes cada, em % de um núcleo:
+
+| Cena | Antes | Depois |
+|---|--:|--:|
+| Com foco | 37,9 a 39,7% | 14,0 a 14,4% |
+| Tema de fábrica | 36,5 a 39,2% | 13,1 a 13,2% |
+| 200 sessões | 36,0 a 43,1% | 15,2 a 15,9% |
+| Pausada | 0,7 a 1,1% | 0,6 a 0,9% |
+| Sem foco | 0,3 a 0,5% | 0,2 a 0,3% |
+| Tecla até o quadro, com movimento (mediana) | 12,8 a 14,6 ms | 6,5 a 7,1 ms |
+
+- **Mesmo desenho e mesma cadência:** cada peça continua a 30 passos/s; o que caiu foi o total de quadros, de 60 para cerca de 32.
+  Pausada, com o menu "@" aberto e com texto, a tela saiu igual pixel a pixel, fora o relógio e a cor do ícone da máquina, sorteada a
+  cada abertura.
+- **O relógio de 1 s ficou dentro da área.** Na primeira versão ele também saiu, e a revisão achou cinco coisas que só andavam por
+  causa do redesenho constante: o cartão da máquina, a idade dos cartões, a releitura do uso a cada 60 s, o nome das etiquetas e a nova
+  tentativa depois de uma falha. Uma vez por segundo é o que a Central já fazia com a animação pausada.
+- **O menu do campo não recorta os logos** (`mark_cover`): na Central ele é adiado e já sai por cima de tudo.
+
 ## Teclado do celular fecha ao arrastar (26/12/2026)
 
 Print do dono na lista de sessões: com a busca focada, o teclado cobria meia tela e não havia como fechá-lo. Com
@@ -470,6 +512,19 @@ O que fica, e por quê:
   [O que só a web usava saiu](#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
+
+## A tela Sincronização saiu dos apps (27/12/2026)
+
+O dono abriu a página no celular, não entendeu para que servia e a confundiu com a máquina principal. Ela guardava a lista de
+máquinas numa conta com usuário e senha, para recuperá-la em outro aparelho. Quem mantinha a lista em dia era a tela web:
+desde a [retirada dela](#a-tela-web-foi-removida-25122026), o cadastro pelo desktop gravava só a máquina ativa, nenhum app
+acrescentava as outras e o celular nem criava a conta. O Hangar Connect já traz os computadores da conta para o aparelho novo.
+
+- **Saiu:** a página dos dois apps, a entrada na busca e na voz, os textos e as chamadas de cadastrar, ligar e desligar.
+- **Fica no servidor:** `/api/sync/*` e o `sync-vault.json`. O login do convidado e o por endereço usam as mesmas rotas,
+  "Contas antigas" em Convidados lê `GET /api/sync/setup`, e app já instalado ainda mostra a página.
+- **Limite aceito:** quem ligou a sincronização pela tela só a desliga pela rota (comando no `docs/USAGE.md`), e com ela
+  desligada as contas antigas de convidado não aparecem para trazer ao Connect.
 
 ## O que só a web usava saiu do servidor e do core (26/12/2026)
 
@@ -872,6 +927,27 @@ chave nova com o `vite dev` aberto só aparece para o editor depois de `npm run 
 - **Diferença para o que já foi recusado:** em 23/10 os `.js` perderam o JSDoc e continuaram na lista do
   projeto, daí os 14.257 erros neles; aqui ficam como o Paraglide os escreve e saem da lista. O
   `emitTsDeclarations` roda o TypeScript; aqui é leitura de texto, e formato que ela não conhece derruba a compilação.
+
+## Subir a conversa pedia o histórico inteiro no nativo (27/12/2026)
+
+O app decidia "perto do topo" (menos de 300 px acima da tela) antes do layout. A lista do GPUI só mede o que desenha e mais 300 px,
+e linha sem medida vale 0 px: três giros da roda já pediam histórico, e cada página que chegava, ainda sem altura, contava como topo
+de novo e pedia a seguinte. Como cada pedido do computador relê tudo desde o fim (`limit` 400 maior), a conta crescia ao quadrado.
+
+Medido no Linux, numa tela virtual com servidor de demonstração e conversa de 12.000 eventos, 3 vezes cada, antes e depois:
+
+| Cena | Pedidos | Baixado | Quadros acima de 100 ms |
+|---|--:|--:|--:|
+| 10 giros da roda | 6 → 0 | 6,8 MB → 0 | iguais |
+| 15 s subindo sem parar | 30 → 4 | 124,2 MB → 3,5 MB | 6 a 9 → 0 |
+
+- **A pergunta passou para depois do layout**, com o mesmo `near_top` da prévia da aba. Roda, trackpad e Page Up chegaram ao começo de uma
+  conversa de 3.000 eventos; Home e a volta depois de uma falha do servidor ficaram como eram.
+- **A página agora chega com a pessoa no topo de verdade**, e ali o primeiro grupo de ferramentas quase sempre ganha chamadas mais
+  antigas e troca de id. A âncora antiga ia para o começo da página nova. Agora ela segue a linha que tem a chamada antiga e conta do
+  fim dela, porque o grupo aberto cresce para cima. Com o grupo aberto, a tela ficou no mesmo pixel.
+- **Sobra um deslize de 28 px** quando a página corta entre uma chamada e o resultado dela com o grupo fechado: duas linhas viram uma.
+- **Ficou de fora:** pedir só o pedaço novo (`before=`), como o celular faz.
 
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
@@ -3108,3 +3184,31 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   pessoa. As respostas prontas seguem sem conta, sem rede e sem aceite. A política de privacidade nomeia os serviços: trocou o provedor, muda o texto no
   mesmo trabalho.
 - **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.
+
+## Pastas de projetos têm página própria (27/12/2026)
+
+- **Caso.** As pastas que a nova conversa lista só se mudavam no fim de Configurações › Avançado, como lista de caminhos com Salvar. O dono, instalando
+  do zero, não achou: "não deveria ficar em avançado", "tinha que ficar mais fácil do usuário saber onde é".
+- **Quem varre é o servidor.** `GET /api/fs/project-folders` devolve as gravadas, com o que há dentro e se existem, e as achadas na home que ainda não
+  estão na lista. O celular não enxerga o disco da máquina, e o nativo ligado a outra também não. A varredura mora em
+  `hangar-workspace::project_folders` e é a mesma do assistente da instalação.
+- **Tirar a última grava `,`.** Vazio volta ao `CP_SCAN_ROOTS` e ao padrão, e a pasta que a pessoa tirou reapareceria.
+- **Padrão fora do Windows.** Era `~/pessoal,~/sistemas` para todo mundo, e a instalação nova mostrava duas pastas que a pessoa nunca teve. Agora só entra
+  a que existe: quem já as usa continua com elas.
+- **Adicionar.** No nativo ligado a este computador abre o seletor do sistema; ligado a outra máquina, o campo do endereço, porque o seletor mostraria
+  as pastas erradas. No celular, uma folha navega as pastas do servidor a partir da home, por `/api/fs/list`.
+- **Sem prova ainda.** As telas abertas, nos dois apps, e o Windows.
+
+## Primeira abertura: conta e pastas no assistente (27/12/2026)
+
+- **Caso.** O dono instalou o app do zero num CachyOS e gravou a tela. A primeira coisa que viu foi o login do Connect; o instalador estava atrás de
+  "Outras formas de entrar". Depois de instalar, a conta do Claude só entrava em Configurações › Contas e as pastas só em Avançado, sem nada que levasse
+  até lá: a nova conversa dizia "Nenhuma pasta configurada neste servidor" e parava ali.
+- **Escolha.** Perguntar por onde começar antes de pedir login, e pôr conta e pastas dentro do assistente, na ordem em que a pessoa precisa delas.
+- **Pastas.** A varredura é do app, na pasta pessoal deste computador: um nível, mais as pastas de projeto dentro de Documentos. Vêm marcadas as que têm
+  repositório git dentro ou nome de projeto. No macOS, Documentos, Mesa e Downloads ficam fora, porque só listar já abre um pedido de permissão. O padrão do
+  servidor mudou no mesmo dia: [Pastas de projetos têm página própria](#pastas-de-projetos-têm-página-própria-27122026).
+- **Navegador do login.** No assistente ele é escolhido sozinho quando a máquina oferece o padrão ou um só; em Contas a pergunta continua.
+- **Nome da máquina.** O nome automático era o primeiro pedaço do endereço, e `127.0.0.1` virava "127". Agora é o nome do computador no loopback e o IP
+  inteiro nos outros; "127" e "192" já gravados se consertam ao ler o arquivo.
+- **Sem prova ainda.** A tela aberta num computador de verdade, com o login de cada assistente: a compilação é do CI, e a folha da galeria não foi feita.

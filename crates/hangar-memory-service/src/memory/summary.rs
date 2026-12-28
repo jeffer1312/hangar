@@ -1,5 +1,6 @@
 //! Captura agendada fora do envio e somente para a vida autorizada.
 mod pending;
+mod progress;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use hangar_account_catalog::AccountCatalog;
 use hangar_api::chat::ChatKind;
 use hangar_api::session::{SessionRow, same_life};
+use hangar_core::llm_request;
 use hangar_memory::{
     Error,
     layer::{self, Layer},
@@ -20,6 +22,7 @@ use hangar_memory::{
 };
 use serde_json::{Value, json};
 
+use self::progress::{Position, Progress};
 use super::{Scope, scope, transcript_info};
 use crate::host::{Host, MemoryState, Writer, WriterCall, WriterConfig};
 use crate::host::uptime;
@@ -212,8 +215,9 @@ struct ApiLimits {
     max_tokens: u32,
 }
 
-const SUMMARY_LIMITS: ApiLimits = ApiLimits { timeout: TIMEOUT, max_tokens: 4096 };
-const HABITS_LIMITS: ApiLimits = ApiLimits { timeout: EFFORT_TIMEOUT, max_tokens: 8_000 };
+// O Claude novo pensa sem que se peça, e o raciocínio gasta o mesmo teto da resposta.
+const SUMMARY_LIMITS: ApiLimits = ApiLimits { timeout: EFFORT_TIMEOUT, max_tokens: 8_000 };
+const HABITS_LIMITS: ApiLimits = SUMMARY_LIMITS;
 const DREAM_LIMITS: ApiLimits = ApiLimits { timeout: DREAM_TIMEOUT, max_tokens: 16_000 };
 
 /// Modelo, esforço e prazo de uma chamada pela CLI de uma conta.
@@ -454,6 +458,7 @@ pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
             };
             if !active(&settings) {
                 seen.clear();
+                progress::clear();
                 retry = Retries::default();
                 continue;
             }
@@ -879,7 +884,7 @@ fn gather(
         summary::follow_transcript(directory, key, current)?;
     }
     batch.resume_skipped(directory, since)?;
-    let boundary = read_events(&mut batch, reading, host, home, created, project.resumed, until)?;
+    let boundary = read_events(directory, &mut batch, reading, host, home, created, project.resumed, until)?;
     Ok((project, batch, boundary, switched))
 }
 
@@ -1136,13 +1141,14 @@ async fn generate(
             .await;
             match api_result {
                 Ok(text) => return Ok(text),
-                Err(Error::Unavailable) if settings.summary_fallback.is_some() => {
+                // O texto que esta API não aceita ainda pode caber no plano B; sem ele, a recusa conta contra o lote.
+                Err(error @ (Error::Unavailable | Error::Invalid)) if settings.summary_fallback.is_some() => {
                     let fb = settings.summary_fallback.as_ref().unwrap();
                     tracing::info!(
                         provider = fb.provider.as_str(),
                         "API de resumo indisponível; usando plano B local pela conta de maior folga"
                     );
-                    return run_best_harness_account(
+                    let result = run_best_harness_account(
                         st,
                         row,
                         authorized,
@@ -1155,6 +1161,10 @@ async fn generate(
                         pending,
                     )
                     .await;
+                    return match result {
+                        Err(Error::Unavailable) => Err(error),
+                        result => result,
+                    };
                 }
                 Err(err) => return Err(err),
             }
@@ -1292,9 +1302,7 @@ async fn generate_via_api(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            let result =
-                st.host.external_prompt(&api_cfg, prompt, input, TIMEOUT).await;
-            Ok(answered("api", &api_cfg.llm_model, result)?)
+            Ok(run_external_api(st, &api_cfg, prompt, input, TIMEOUT).await?)
         }
         _ => Err(Error::Disabled),
     }
@@ -1578,8 +1586,7 @@ pub(crate) async fn run_configured_prompt(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            let result = st.host.external_prompt(&api_cfg, system_prompt, input, DREAM_TIMEOUT).await;
-            answered("api", &api_cfg.llm_model, result)
+            run_external_api(st, &api_cfg, system_prompt, input, DREAM_TIMEOUT).await
         }
         SummaryMode::Harness { provider } => {
             return Some(
@@ -1716,7 +1723,11 @@ async fn choose_harness_model(
 /// Espera após recusa de saldo ou autenticação na API externa de resumo, evitando bater a cada
 /// nova conversa numa conta sem crédito e saturar o log enquanto o plano B local assume.
 const API_REFUSAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-/// Teto do corpo de erro lido só para classificar saldo/autenticação sem guardar texto livre.
+/// Recusas seguidas do próprio pedido antes de pausar o destino.
+const REQUEST_REFUSAL_LIMIT: u8 = 3;
+/// Repetir não conserta um pedido recusado: uma tentativa por dia basta para notar que o provedor mudou.
+const REQUEST_REFUSAL_COOLDOWN: Duration = Duration::from_secs(24 * 60 * 60);
+/// Teto do corpo de erro lido só para classificar a recusa sem guardar texto livre.
 const ERROR_BODY_LIMIT: usize = 8192;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1735,7 +1746,6 @@ impl ApiRefusal {
 }
 
 fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiRefusal> {
-    let text = || String::from_utf8_lossy(body).to_ascii_lowercase();
     match status {
         401 => Some(ApiRefusal::Auth),
         // No OpenRouter, o 403 também bloqueia só a entrada (moderação, guardrail): com `error.message` legível,
@@ -1758,21 +1768,22 @@ fn classify_api_refusal(provider: &str, status: u16, body: &[u8]) -> Option<ApiR
             }
         }
         403 => Some(ApiRefusal::Auth),
-        402 => Some(ApiRefusal::Billing),
-        400 => {
-            let body_text = text();
-            (body_text.contains("credit balance")
-                || body_text.contains("insufficient credits")
-                || body_text.contains("purchase credits"))
-            .then_some(ApiRefusal::Billing)
-        }
-        _ => None,
+        _ => (llm_request::refusal(status, body) == Some(llm_request::BILLING)).then_some(ApiRefusal::Billing),
     }
 }
 
 #[derive(Default)]
 struct ApiCooldown {
     until: HashMap<(&'static str, String), Duration>,
+    /// Recusas seguidas do pedido por destino; a resposta zera.
+    refused: HashMap<(&'static str, String), Refusals>,
+}
+
+#[derive(Default)]
+struct Refusals {
+    count: u8,
+    /// O destino já respondeu a um pedido igual a este fora o texto.
+    answered: bool,
 }
 
 impl ApiCooldown {
@@ -1786,6 +1797,24 @@ impl ApiCooldown {
         self.until.retain(|_, until| now < *until);
         self.until.insert((provider, key_hash), now + API_REFUSAL_COOLDOWN);
     }
+
+    /// `true` quando a culpa é do texto: sem motivo conhecido, num destino que já respondeu a um pedido igual, senão uma
+    /// conversa só pausaria todas.
+    fn request_refused(&mut self, provider: &'static str, request: &str, reason: &str, now: Duration) -> bool {
+        let refusals = self.refused.entry((provider, request.to_owned())).or_default();
+        if reason == llm_request::REQUEST_INVALID && refusals.answered {
+            return true;
+        }
+        refusals.count = refusals.count.saturating_add(1);
+        if refusals.count >= REQUEST_REFUSAL_LIMIT {
+            self.until.insert((provider, request.to_owned()), now + REQUEST_REFUSAL_COOLDOWN);
+        }
+        false
+    }
+
+    fn accepted(&mut self, provider: &'static str, request: &str) {
+        self.refused.insert((provider, request.to_owned()), Refusals { count: 0, answered: true });
+    }
 }
 
 fn api_cooldown() -> &'static Mutex<ApiCooldown> {
@@ -1797,9 +1826,52 @@ fn api_key_hash(api_key: &str) -> String {
     hangar_core::ids::sha256_hex(api_key.as_bytes())
 }
 
-fn api_is_paused(provider: &'static str, key_hash: &str) -> bool {
-    let guard = api_cooldown().lock().unwrap_or_else(|e| e.into_inner());
-    guard.is_paused(provider, key_hash, uptime())
+/// Para onde um pedido vai. A falta de saldo ou de login vale para a chave; a recusa do pedido, só para os que saem
+/// iguais fora o texto: corrigir o modelo, o esforço ou outro campo tenta na hora, e o Sonho não para o resumo.
+struct Destination {
+    provider: &'static str,
+    key_hash: String,
+    request: String,
+}
+
+impl Destination {
+    fn new(provider: &'static str, api_key: &str, body: &Value) -> Self {
+        let mut shape = body.clone();
+        if let Some(fields) = shape.as_object_mut() {
+            fields.retain(|name, _| name != "messages" && name != "system");
+        }
+        let key_hash = api_key_hash(api_key);
+        let request = format!("{key_hash}:{shape}");
+        Self { provider, key_hash, request }
+    }
+
+    fn cooldown() -> std::sync::MutexGuard<'static, ApiCooldown> {
+        api_cooldown().lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn paused(&self) -> bool {
+        let (guard, now) = (Self::cooldown(), uptime());
+        guard.is_paused(self.provider, &self.key_hash, now) || guard.is_paused(self.provider, &self.request, now)
+    }
+
+    fn accepted(&self) {
+        Self::cooldown().accepted(self.provider, &self.request);
+    }
+
+    /// Classifica a recusa e pausa o que repetir não resolve.
+    fn refused(&self, status: u16, body: &[u8]) -> Option<Failure> {
+        if let Some(refusal) = classify_api_refusal(self.provider, status, body) {
+            api_pause(self.provider, self.key_hash.clone());
+            return Some((CallError::Provider, refusal.as_str()));
+        }
+        llm_request::refusal(status, body).map(|reason| self.request_refused(reason))
+    }
+
+    fn request_refused(&self, reason: &'static str) -> Failure {
+        let content = reason == llm_request::PROMPT_TOO_LONG
+            || Self::cooldown().request_refused(self.provider, &self.request, reason, uptime());
+        (if content { CallError::Refused } else { CallError::Provider }, reason)
+    }
 }
 
 fn api_pause(provider: &'static str, key_hash: String) {
@@ -1826,7 +1898,7 @@ pub(crate) enum CallError {
     Provider,
     /// O teto de tokens cortou a resposta.
     Cut,
-    /// O modelo se recusou a responder a este conteúdo.
+    /// O modelo se recusou a responder a este conteúdo, ou ele não cabe no modelo.
     Refused,
 }
 
@@ -1850,18 +1922,20 @@ const BODY_UNREADABLE: Failure = (CallError::Provider, "body_unreadable");
 const EMPTY_TEXT: Failure = (CallError::Provider, "empty_text");
 
 /// Registra a tentativa que falhou, sem conteúdo nem chave.
-fn record_failure(provider: &str, model: &str, status: Option<u16>, reason: &str) {
+fn record_failure(provider: &str, model: &str, status: Option<u16>, reason: &'static str) {
+    let cause = hangar_core::warn_cause::WarnCause::new(reason);
     tracing::warn!(
         code = "memory_provider_failed",
         provider,
         model,
+        cause = &cause as &dyn std::error::Error,
         status,
         reason,
         "o provedor não devolveu uma resposta que sirva à memória"
     );
 }
 
-fn call_failed(provider: &str, model: &str, error: CallError, reason: &str) -> CallError {
+fn call_failed(provider: &str, model: &str, error: CallError, reason: &'static str) -> CallError {
     record_failure(provider, model, None, reason);
     error
 }
@@ -1888,20 +1962,16 @@ fn unreachable_failure(error: &reqwest::Error) -> Failure {
 }
 
 async fn record_api_error(
-    provider: &'static str,
-    key_hash: String,
+    destination: &Destination,
     model: &str,
     response: reqwest::Response,
 ) -> CallError {
     let status = response.status().as_u16();
     let err_body = read_error_prefix(response).await;
-    let refusal = classify_api_refusal(provider, status, &err_body);
-    if refusal.is_some() {
-        api_pause(provider, key_hash);
-    }
-    let reason = refusal.map_or("http_error", ApiRefusal::as_str);
-    record_failure(provider, model, Some(status), reason);
-    CallError::Provider
+    let (error, reason) =
+        destination.refused(status, &err_body).unwrap_or((CallError::Provider, "http_error"));
+    record_failure(destination.provider, model, Some(status), reason);
+    error
 }
 
 fn anthropic_text(body: &[u8]) -> Result<String, Failure> {
@@ -1942,11 +2012,53 @@ fn openrouter_text(body: &[u8]) -> Result<String, Failure> {
     filled(text.to_owned())
 }
 
-/// Recusa de saldo ou de chave que veio no corpo de um HTTP 200.
-fn refusal_in_body(body: &[u8]) -> Option<ApiRefusal> {
+/// Status da recusa que veio no corpo de um HTTP 200.
+fn status_in_body(body: &[u8]) -> Option<u16> {
     let parsed: Value = serde_json::from_slice(body).ok()?;
-    let status = u16::try_from(parsed["error"]["code"].as_u64()?).ok()?;
-    classify_api_refusal("openrouter", status, body)
+    u16::try_from(parsed["error"]["code"].as_u64()?).ok()
+}
+
+/// Sem `temperature`, `top_p` nem `top_k`: o Claude novo recusa o pedido que os traz.
+fn anthropic_body(model: &str, system_prompt: &str, input: &str, max_tokens: u32) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": input}],
+    })
+}
+
+/// A API do Ditado, com a mesma pausa das outras quando ela recusa o pedido.
+async fn run_external_api(
+    st: &Arc<MemoryState>,
+    config: &WriterConfig,
+    system_prompt: &str,
+    input: &str,
+    timeout: Duration,
+) -> Result<String, CallError> {
+    let model = config.llm_model.as_str();
+    let shape = json!({"url": config.llm_base_url, "model": model, "effort": config.llm_reasoning_effort});
+    // O endereço entra com a chave: o servidor local novo pode usar a mesma do que ficou sem saldo.
+    let destination = Destination::new("api", &format!("{}\n{}", config.llm_base_url, config.llm_api_key), &shape);
+    if destination.paused() {
+        return Err(CallError::Provider);
+    }
+    let result = st.host.external_prompt(config, system_prompt, input, timeout).await;
+    match result {
+        Ok(_) => destination.accepted(),
+        Err(llm_request::BILLING) => api_pause(destination.provider, destination.key_hash),
+        Err(
+            reason @ (llm_request::PROMPT_TOO_LONG
+            | llm_request::MODEL_NOT_FOUND
+            | llm_request::PARAMETER_REFUSED
+            | llm_request::REQUEST_INVALID),
+        ) => {
+            let (error, reason) = destination.request_refused(reason);
+            return Err(call_failed("api", model, error, reason));
+        }
+        Err(_) => {}
+    }
+    answered("api", model, result)
 }
 
 async fn run_anthropic_messages(
@@ -1956,9 +2068,10 @@ async fn run_anthropic_messages(
     input: &str,
     limits: ApiLimits,
 ) -> Result<String, CallError> {
-    let key_hash = api_key_hash(api_key);
-    // A recusa que pausou a chave já foi registrada.
-    if api_is_paused("anthropic", &key_hash) {
+    let body = anthropic_body(model, system_prompt, input, limits.max_tokens);
+    let destination = Destination::new("anthropic", api_key, &body);
+    // A recusa que pausou o destino já foi registrada.
+    if destination.paused() {
         return Err(CallError::Provider);
     }
     let failed = |(error, reason): Failure| call_failed("anthropic", model, error, reason);
@@ -1967,13 +2080,6 @@ async fn run_anthropic_messages(
         .timeout(limits.timeout)
         .build()
         .map_err(|_| failed((CallError::Provider, "client_unavailable")))?;
-    let body = json!({
-        "model": model,
-        "max_tokens": limits.max_tokens,
-        "temperature": 0,
-        "system": system_prompt,
-        "messages": [{"role": "user", "content": input}],
-    });
     let response = client
         .post("https://api.anthropic.com/v1/messages")
         .header("x-api-key", api_key)
@@ -1985,8 +2091,9 @@ async fn run_anthropic_messages(
         .await
         .map_err(|error| failed(unreachable_failure(&error)))?;
     if !response.status().is_success() {
-        return Err(record_api_error("anthropic", key_hash, model, response).await);
+        return Err(record_api_error(&destination, model, response).await);
     }
+    destination.accepted();
     let bytes = response
         .bytes()
         .await
@@ -2069,6 +2176,34 @@ pub(super) async fn run_habits_prompt(
     }
 }
 
+fn openrouter_body(
+    model: &str,
+    system_prompt: &str,
+    input: &str,
+    max_tokens: u32,
+    sort: &str,
+    extra: serde_json::Map<String, Value>,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": input}
+        ],
+    });
+    if llm_request::accepts_temperature(model) {
+        body["temperature"] = json!(0);
+    }
+    if !model.contains(':') {
+        body["provider"] = json!({"sort": sort});
+    }
+    if let Some(fields) = body.as_object_mut() {
+        fields.extend(extra);
+    }
+    body
+}
+
 async fn openrouter_chat(
     api_key: &str,
     model: &str,
@@ -2078,29 +2213,15 @@ async fn openrouter_chat(
     sort: &str,
     extra: serde_json::Map<String, Value>,
 ) -> Reply {
-    let key_hash = api_key_hash(api_key);
-    if api_is_paused("openrouter", &key_hash) {
+    let body = openrouter_body(model, system_prompt, input, limits.max_tokens, sort, extra);
+    let destination = Destination::new("openrouter", api_key, &body);
+    if destination.paused() {
         return Err(CallError::Provider).into();
     }
     let failed = |(error, reason): Failure| call_failed("openrouter", model, error, reason);
     let Ok(client) = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).timeout(limits.timeout).build() else {
         return Err(failed((CallError::Provider, "client_unavailable"))).into();
     };
-    let mut body = json!({
-        "model": model,
-        "max_tokens": limits.max_tokens,
-        "temperature": 0,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": input}
-        ],
-    });
-    if !model.contains(':') {
-        body["provider"] = json!({"sort": sort});
-    }
-    if let Some(fields) = body.as_object_mut() {
-        fields.extend(extra);
-    }
     let response = match client
         .post("https://openrouter.ai/api/v1/chat/completions")
         .bearer_auth(api_key)
@@ -2114,27 +2235,34 @@ async fn openrouter_chat(
         Err(error) => return Err(failed(unreachable_failure(&error))).into(),
     };
     if !response.status().is_success() {
-        return Err(record_api_error("openrouter", key_hash, model, response).await).into();
+        return Err(record_api_error(&destination, model, response).await).into();
     }
     let bytes = match response.bytes().await {
         Ok(bytes) => bytes,
         Err(error) => return Err(failed(unreachable_failure(&error))).into(),
     };
-    let text = openrouter_text(&bytes).map_err(|failure| {
-        let refusal = refusal_in_body(&bytes);
-        if refusal.is_some() {
-            api_pause("openrouter", key_hash);
-        }
-        failed(refusal.map_or(failure, |refusal| (CallError::Provider, refusal.as_str())))
-    });
+    let text = openrouter_text(&bytes);
+    if matches!(text, Ok(_) | Err(REPLY_CUT | REPLY_REFUSED)) {
+        destination.accepted();
+    }
+    let refusal = status_in_body(&bytes).and_then(|status| destination.refused(status, &bytes));
+    let text = text.map_err(|failure| failed(refusal.unwrap_or(failure)));
     Reply { text, cost_usd: openrouter_cost(&bytes) }
 }
 
-/// Onde a posição já resumida apareceu na última leitura de cada transcript: a volta seguinte começa
-/// ali em vez de analisar o arquivo inteiro de novo.
-static RESUME_AT: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> =
-    std::sync::LazyLock::new(Mutex::default);
-const RESUME_LIMIT: usize = 4096;
+#[cfg(test)]
+thread_local! {
+    /// Bytes de transcript lidos por `scan` nesta thread.
+    static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Uma linha com evento e de onde relê-la: uma janela do filtro do `--resume` antes. O filtro precisa dos
+/// originais para descartar as cópias, e o Pi só entrega a pergunta ao ler a linha seguinte.
+#[derive(Clone, Copy)]
+struct Line {
+    at: u64,
+    from: u64,
+}
 
 struct Reading {
     /// Tamanho do arquivo no fechamento: o que vem depois só serve para achar a posição já resumida.
@@ -2142,48 +2270,75 @@ struct Reading {
     prefixes: Vec<String>,
     since: f64,
     resumed: u64,
-    boundary: bool,
     internal: bool,
-    found_at: Option<u64>,
-    /// Linhas lidas na última janela do filtro do `--resume` e a última que ficou antes dela.
-    recent: std::collections::VecDeque<(f64, u64)>,
-    anchor: Option<u64>,
+    /// Compactação vista antes do começo desta leitura e as vistas nela, pela linha.
+    boundary: bool,
+    compacted: Vec<(u64, bool)>,
+    /// Linha em que a posição já resumida apareceu.
+    found: Option<Line>,
+    /// Linha de cada evento que entrou no lote e quantos havia antes dele.
+    marks: Vec<(u64, usize)>,
+    /// De onde reler o último evento do lote.
+    last: Option<u64>,
+    /// Onde a leitura anterior parou: os eventos antes daqui já foram vistos.
+    done: Line,
+    line: Line,
+    /// Linhas da última janela e a última que ficou antes dela.
+    recent: std::collections::VecDeque<(f64, Line)>,
+    anchor: Line,
 }
 
 impl Reading {
-    fn new(prefixes: Vec<String>, since: f64, resumed: u64, until: Option<u64>) -> Self {
+    fn new(prefixes: Vec<String>, since: f64, resumed: u64, until: Option<u64>, done: Line) -> Self {
         Self {
             until,
             prefixes,
             since,
             resumed,
-            boundary: false,
             internal: false,
-            found_at: None,
+            boundary: false,
+            compacted: Vec::new(),
+            found: None,
+            marks: Vec::new(),
+            last: None,
+            done,
+            line: Line { at: u64::MAX, from: done.from },
             recent: Default::default(),
-            anchor: None,
+            anchor: Line { at: done.from, from: done.from },
         }
     }
 
-    fn observe(&mut self, batch: &mut Capture, ts: f64, event: hangar_api::chat::ChatEvent) {
+    fn observe(&mut self, batch: &mut Capture, ts: f64, clock: f64, event: hangar_api::chat::ChatEvent) {
         if !ts.is_finite() || event.queued_ts.is_some() {
             return;
         }
-        let waiting = batch.waiting();
-        if waiting && let Some(at) = event.offset {
-            self.recent.push_back((ts, at));
-            while self.recent.front().is_some_and(|(old, _)| *old < ts - history::REWRITE_WINDOW_S) {
-                self.anchor = self.recent.pop_front().map(|(_, at)| at);
+        if let Some(at) = event.offset {
+            while self.recent.front().is_some_and(|(old, _)| *old < clock - history::REWRITE_WINDOW_S) {
+                self.anchor = self.recent.pop_front().map_or(self.anchor, |(_, line)| line);
+            }
+            // Dois eventos da mesma linha se releem do mesmo ponto, também quando o primeiro já saiu da janela.
+            if self.line.at != at {
+                self.line = Line { at, from: self.anchor.at };
+            }
+            self.recent.push_back((ts, self.line));
+            if at < self.done.at {
+                return;
             }
         }
-        self.see(batch, ts, &event);
-        // A releitura começa uma janela antes da posição: o filtro do `--resume` precisa das linhas dela.
-        if waiting && !batch.waiting() && event.offset.is_some() {
-            self.found_at = Some(self.anchor.unwrap_or(0));
+        // Evento sem linha própria sai do que ainda não terminou: nunca fica como já lido.
+        let line = Line { at: event.offset.unwrap_or(u64::MAX), from: self.line.from };
+        let (waiting, before) = (batch.waiting(), batch.count());
+        self.see(batch, ts, line.at, &event);
+        if waiting && !batch.waiting() {
+            self.found = Some(line);
+        }
+        if batch.count() > before {
+            self.marks.push((line.at, before));
+            self.last = Some(line.from);
         }
     }
 
-    fn see(&mut self, batch: &mut Capture, ts: f64, event: &hangar_api::chat::ChatEvent) {
+    fn see(&mut self, batch: &mut Capture, ts: f64, at: u64, event: &hangar_api::chat::ChatEvent) {
         // Antes do início da captura, durante a pausa ou depois do fechamento, o evento só serve para
         // achar a posição já resumida; o texto dele não vai ao resumidor.
         let after_close = self.until.zip(event.offset).is_some_and(|(until, at)| at >= until);
@@ -2199,7 +2354,7 @@ impl Reading {
         };
         let role = match event.kind {
             ChatKind::Notice if text == "compacted" => {
-                self.boundary = batch.has_events();
+                self.compacted.push((at, batch.has_events()));
                 return;
             }
             ChatKind::UserMsg => Role::User,
@@ -2217,25 +2372,57 @@ impl Reading {
         }
         batch.observe_at(&event.id, role, text, ts);
     }
+
+    /// A última compactação antes de `line` encerrou uma conversa com lote.
+    fn boundary_before(&self, line: u64) -> bool {
+        self.compacted.iter().rev().find(|(at, _)| *at < line).map_or(self.boundary, |(_, ended)| *ended)
+    }
+
+    fn boundary(&self) -> bool {
+        self.compacted.last().map_or(self.boundary, |(_, ended)| *ended)
+    }
+
+    /// Até onde a próxima leitura pode dar por lido. Reler a janela anterior não faz o ponto voltar.
+    fn stop(&self) -> Line {
+        if self.anchor.at > self.done.at { self.anchor } else { self.done }
+    }
+
+    /// O que a próxima leitura não refaz.
+    fn progress(self, batch: &Capture, cursor: Option<String>, position: Position) -> Progress {
+        let at = position.at;
+        let passed = self.found.map_or(!batch.waiting(), |line| line.at < at);
+        let count = self.marks.iter().find(|(line, _)| *line >= at).map_or(batch.count(), |(_, before)| *before);
+        Progress {
+            key: batch.key().to_owned(),
+            cursor,
+            since: self.since,
+            resumed: self.resumed,
+            from: self.stop().from,
+            kept: passed.then(|| batch.keep(count)),
+            missing: batch.waiting(),
+            boundary: self.boundary_before(at),
+            next: batch.last().map(str::to_owned).zip(self.last),
+            position,
+        }
+    }
 }
 
-fn scan(
-    batch: &mut Capture,
-    request: &history::HistoryRequest,
-    prefixes: Vec<String>,
-    from: u64,
-    since: f64,
-    resumed: u64,
-    until: Option<u64>,
-) -> Result<Reading, Error> {
-    let mut reading = Reading::new(prefixes, since, resumed, until);
-    history::each_dated_event(request, from, |ts, event| reading.observe(batch, ts, event))?;
-    Ok(reading)
+/// Lê até o fim do arquivo ou até o lote encher: o que vem depois dele é da volta seguinte.
+fn scan(batch: &mut Capture, request: &history::HistoryRequest, reading: &mut Reading) -> Result<(), Error> {
+    let from = reading.done.from;
+    let _end = history::each_dated_event(request, from, |ts, clock, event| {
+        reading.observe(batch, ts, clock, event);
+        !batch.full() && !reading.internal
+    })?;
+    #[cfg(test)]
+    READ.with(|total| total.set(total.get() + _end - from));
+    Ok(())
 }
 
 // O horário de certas mensagens do Codex está na linha do rollout e não no ChatEvent.
 #[allow(clippy::too_many_arguments)]
 fn read_events(
+    directory: &Path,
     batch: &mut Capture,
     row: &SessionRow,
     host: &dyn Host,
@@ -2244,44 +2431,75 @@ fn read_events(
     resumed: u64,
     until: Option<u64>,
 ) -> Result<bool, Error> {
+    const START: Line = Line { at: 0, from: 0 };
     let info = transcript_info(row);
-    let reading = if row.transfer_id.is_some() {
+    let new = |until, done| Reading::new(host.internal_prefixes(), since, resumed, until, done);
+    if row.transfer_id.is_some() {
         let events = host.published_history(home, &row.name, &info)?.ok_or(Error::UnknownProject)?;
         // O histórico composto junta arquivos, e a posição nele não é a do arquivo fechado.
-        let mut reading = Reading::new(host.internal_prefixes(), since, resumed, None);
+        let mut reading = new(None, START);
         for event in events {
-            reading.observe(batch, event.ts.unwrap_or(since), event);
+            let ts = event.ts.unwrap_or(since);
+            reading.observe(batch, ts, ts, event);
         }
-        reading
-    } else {
-        let request = info.history_request(None).ok_or(Error::NotFound)?;
-        let resume = || RESUME_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let from = if batch.waiting() { resume().get(&request.jsonl).copied().unwrap_or(0) } else { 0 };
-        let mut reading = scan(batch, &request, host.internal_prefixes(), from, since, resumed, until)?;
-        // Transcript regravado: a posição já não está depois do ponto lembrado.
-        if from > 0 && batch.waiting() {
-            reading = scan(batch, &request, host.internal_prefixes(), 0, since, resumed, until)?;
-        }
-        let mut resume = resume();
-        if resume.len() >= RESUME_LIMIT {
-            resume.retain(|path, _| path.exists());
-        }
-        match reading.found_at {
-            Some(at) if resume.len() < RESUME_LIMIT || resume.contains_key(&request.jsonl) => {
-                resume.insert(request.jsonl.clone(), at);
+        return if reading.internal { Err(Error::NotFound) } else { Ok(reading.boundary()) };
+    }
+    let request = info.history_request(None).ok_or(Error::NotFound)?;
+    let file = request.jsonl.as_path();
+    let key = batch.key().to_owned();
+    let cursor = batch.cursor().map(str::to_owned);
+    let mut searched = false;
+    let mut reading = match (progress::of(file, &key), &cursor) {
+        // Lendo até o fechamento, o lote guardado poderia ter o que veio depois dele.
+        (Some(known), _) if until.is_none() && known.cursor == cursor && known.since == since && known.resumed == resumed => {
+            searched = known.missing;
+            if let Some(kept) = known.kept {
+                batch.restore(kept);
             }
-            Some(_) => {}
-            None => {
-                resume.remove(&request.jsonl);
-            }
+            let mut reading = new(until, Line { at: known.position.at, from: known.from });
+            reading.boundary = known.boundary;
+            reading.last = known.next.map(|(_, from)| from);
+            reading
         }
-        reading
+        (known, Some(cursor)) => {
+            let from = known
+                .and_then(|known| known.next)
+                .filter(|(next, _)| next == cursor)
+                .map(|(_, from)| from)
+                .or_else(|| Position::read(directory, &key).filter(|saved| saved.holds(file)).map(|saved| saved.at))
+                .unwrap_or(0);
+            new(until, Line { at: from, from })
+        }
+        _ => new(until, START),
     };
+    let from = reading.done.from;
+    scan(batch, &request, &mut reading)?;
+    // A posição já não está depois do ponto lembrado: procura no arquivo inteiro.
+    if from > 0 && batch.waiting() && !searched {
+        reading = new(until, START);
+        scan(batch, &request, &mut reading)?;
+    }
+    let saved = match reading.found {
+        Some(line) => Position::new(file, line.from).map_err(Error::from).and_then(|found| found.save(directory, &key)),
+        None if batch.waiting() => Position::remove(directory, &key),
+        None => Ok(()),
+    };
+    // Sem a posição no disco, só o reinício custa mais: a leitura vale do mesmo jeito.
+    if let Err(error) = saved {
+        tracing::warn!(code = "memory_position_unsaved", %error, "posição da leitura do resumo não foi gravada");
+    }
+    let (internal, boundary) = (reading.internal, reading.boundary());
+    if until.is_none() {
+        match Position::new(file, reading.stop().at) {
+            Ok(position) => progress::set(request.jsonl.clone(), reading.progress(batch, cursor, position)),
+            Err(_) => progress::forget(file),
+        }
+    }
     // Conversa do próprio Hangar: nunca haverá o que ler nela.
-    if reading.internal {
+    if internal {
         return Err(Error::NotFound);
     }
-    Ok(reading.boundary)
+    Ok(boundary)
 }
 
 #[cfg(test)]
@@ -2351,11 +2569,85 @@ mod tests {
         assert_eq!((REPLY_CUT.0, REPLY_REFUSED.0), (CallError::Cut, CallError::Refused));
         assert_eq!((PROVIDER_ERROR.0, EMPTY_TEXT.0), (CallError::Provider, CallError::Provider));
         // Falta de saldo que veio com HTTP 200 pausa a chave como a do status 402.
-        assert_eq!(
-            refusal_in_body(br#"{"error":{"code":402,"message":"Insufficient credits"}}"#),
-            Some(ApiRefusal::Billing)
-        );
-        assert_eq!(refusal_in_body(br#"{"error":{"code":502,"message":"upstream"}}"#), None);
+        assert_eq!(status_in_body(br#"{"error":{"code":402,"message":"Insufficient credits"}}"#), Some(402));
+        assert_eq!(status_in_body(br#"{"choices":[]}"#), None);
+        assert_eq!(Destination::new("openrouter", "corpo-502", &json!({})).refused(502, b"{}"), None);
+    }
+
+    #[test]
+    fn requests_carry_no_sampling_field_the_new_claude_refuses() {
+        let options = model_options(None, Vec::new());
+        let ids = |kind: &str| -> Vec<String> {
+            options[kind].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+        };
+        assert!(ids("dream_api").contains(&DEFAULT_ANTHROPIC_MODEL.to_owned()));
+        for model in ids("dream_api") {
+            let body = anthropic_body(&model, "sistema", "texto", 10);
+            assert_eq!((&body["model"], &body["max_tokens"]), (&json!(model), &json!(10)));
+            for field in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(field).is_none(), "{model}: {field}");
+            }
+        }
+        let openrouter = |model: &str| openrouter_body(model, "sistema", "texto", 10, "price", Default::default());
+        assert!(openrouter(DEFAULT_OPENROUTER_MODEL).get("temperature").is_none());
+        assert_eq!(openrouter("google/gemini-3.8-flash")["temperature"], 0);
+    }
+
+    #[test]
+    fn a_permanent_refusal_pauses_only_the_same_request_and_reports_a_closed_reason() {
+        let deprecated = br#"{"type":"error","error":{"message":"`temperature` is deprecated for this model."}}"#;
+        let to = |key: &str, model: &str, max_tokens: u32| Destination::new("anthropic", key, &anthropic_body(model, "s", "texto", max_tokens));
+        let refused = to("chave-recusa", "novo", 10);
+        for _ in 0..REQUEST_REFUSAL_LIMIT {
+            assert!(!refused.paused());
+            assert_eq!(refused.refused(400, deprecated), Some((CallError::Provider, "parameter_refused")));
+        }
+        assert!(to("chave-recusa", "novo", 10).paused());
+        for other in [to("chave-recusa", "outro", 10), to("outra-chave", "novo", 10), to("chave-recusa", "novo", 20)] {
+            assert!(!other.paused());
+        }
+        // O texto que não cabe é do lote, não do destino.
+        let long = to("chave-longa", "novo", 10);
+        for _ in 0..=REQUEST_REFUSAL_LIMIT {
+            assert_eq!(long.refused(413, b""), Some((CallError::Refused, "prompt_too_long")));
+        }
+        assert!(!long.paused());
+    }
+
+    #[test]
+    fn one_conversation_refused_without_a_known_reason_does_not_pause_the_others() {
+        let destination = Destination::new("anthropic", "chave-conversa", &json!({"model": "m"}));
+        destination.accepted();
+        for _ in 0..=REQUEST_REFUSAL_LIMIT {
+            assert_eq!(destination.refused(400, b"{}"), Some((CallError::Refused, "request_invalid")));
+        }
+        assert!(!destination.paused());
+        // Quem nunca respondeu não prova que o problema é o texto: o lote fica guardado e o destino pausa.
+        let unproven = Destination::new("anthropic", "chave-conversa", &json!({"model": "outro"}));
+        for _ in 0..REQUEST_REFUSAL_LIMIT {
+            assert_eq!(unproven.refused(400, b"{}"), Some((CallError::Provider, "request_invalid")));
+        }
+        assert!(unproven.paused());
+    }
+
+    #[test]
+    fn a_refused_request_is_probed_once_per_window_and_an_accepted_one_clears_the_count() {
+        let mut cooldown = ApiCooldown::default();
+        let refuse = |cooldown: &mut ApiCooldown, now| cooldown.request_refused("anthropic", "k:m", "parameter_refused", now);
+        let t = Duration::ZERO;
+        refuse(&mut cooldown, t);
+        refuse(&mut cooldown, t);
+        cooldown.accepted("anthropic", "k:m");
+        refuse(&mut cooldown, t);
+        refuse(&mut cooldown, t);
+        assert!(!cooldown.is_paused("anthropic", "k:m", t));
+        refuse(&mut cooldown, t);
+        assert!(cooldown.is_paused("anthropic", "k:m", t + REQUEST_REFUSAL_COOLDOWN - Duration::from_secs(1)));
+        let next = t + REQUEST_REFUSAL_COOLDOWN;
+        assert!(!cooldown.is_paused("anthropic", "k:m", next));
+        // Continua recusado: uma tentativa só e pausa de novo.
+        refuse(&mut cooldown, next);
+        assert!(cooldown.is_paused("anthropic", "k:m", next));
     }
 
     #[test]
@@ -2405,7 +2697,7 @@ mod tests {
         let read = |until: Option<u64>| {
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
             batch.resume_skipped(dir.path(), 7).unwrap();
-            read_events(&mut batch, &row, &host, dir.path(), 1.0, 0, until).unwrap();
+            read_events(dir.path(), &mut batch, &row, &host, dir.path(), 1.0, 0, until).unwrap();
             batch
         };
         let closed = read(Some(before.len() as u64));
@@ -2599,7 +2891,7 @@ mod tests {
                 serde_json::from_value(json!({"name":"tema","provider":provider,"jsonl":path}))
                     .unwrap();
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
-            read_events(&mut batch, &row, &host, dir.path(), 1.0, 0, None).unwrap();
+            read_events(dir.path(), &mut batch, &row, &host, dir.path(), 1.0, 0, None).unwrap();
             assert!(batch.input().contains("pedido"), "{provider}");
         }
     }
@@ -2620,60 +2912,238 @@ mod tests {
             serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
                 .unwrap();
         let mut first = Capture::begin(&store, "key", "tema").unwrap();
-        read_events(&mut first, &row, &host, dir.path(), 1.0, 0, None).unwrap();
+        read_events(dir.path(), &mut first, &row, &host, dir.path(), 1.0, 0, None).unwrap();
         first.skip(dir.path(), 7, "claude", "conversa").unwrap();
         let new = line("b", "2026-01-01T00:01:00Z", "pedido novo");
         std::fs::write(&path, format!("{old}\n{new}\n")).unwrap();
         let mut batch = Capture::begin(&store, "key", "tema").unwrap();
         batch.resume_skipped(dir.path(), 7).unwrap();
         // A troca de modelo levou o início da captura para depois da posição salva.
-        read_events(&mut batch, &row, &host, dir.path(), 1_767_225_601.0, 0, None).unwrap();
+        read_events(dir.path(), &mut batch, &row, &host, dir.path(), 1_767_225_601.0, 0, None).unwrap();
         assert!(batch.ready(true).unwrap());
         assert!(batch.input().contains("pedido novo"));
         assert!(!batch.input().contains("pedido antigo"));
     }
 
-    #[test]
-    fn memory_summary_rereads_only_from_the_saved_position() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = TestHost::new(dir.path());
-        let store = Store::new(&dir.path().join("store"));
-        let path = dir.path().join("claude.jsonl");
-        let line = |id: &str, minute: u32, text: &str| {
-            let time = format!("2026-01-01T00:{minute:02}:00Z");
-            json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
-                .to_string()
-        };
-        let internal = line("z", 0, &host.internal_prefixes()[0]);
-        let padding = "#".repeat(internal.len());
-        let old = line("o", 0, "pedido velho");
-        let (a, b, c) = (line("a", 5, "pedido a"), line("b", 6, "pedido b"), line("c", 7, "pedido c"));
-        let row: SessionRow =
-            serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
-                .unwrap();
-        std::fs::write(&path, format!("{padding}\n{old}\n{a}\n")).unwrap();
-        let mut first = Capture::begin(&store, "key", "tema").unwrap();
-        read_events(&mut first, &row, &host, dir.path(), 1.0, 0, None).unwrap();
-        first.skip(dir.path(), 7, "claude", "conversa").unwrap();
-        let read = |text: &str| {
-            std::fs::write(&path, text).unwrap();
+    /// Uma conversa do Claude com uma linha por minuto, lida como a volta da captura lê.
+    struct Talk {
+        dir: tempfile::TempDir,
+        host: TestHost,
+        row: SessionRow,
+        path: std::path::PathBuf,
+    }
+
+    impl Talk {
+        fn new() -> Self {
+            Self::of("claude")
+        }
+
+        fn of(provider: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("conversa.jsonl");
+            Self {
+                host: TestHost::new(dir.path()),
+                row: serde_json::from_value(json!({"name":"tema","provider":provider,"jsonl":path})).unwrap(),
+                path,
+                dir,
+            }
+        }
+
+        fn line(id: &str, minute: u32, text: &str) -> String {
+            let time = format!("2026-01-01T{:02}:{:02}:00Z", minute / 60, minute % 60);
+            let line = json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}});
+            format!("{line}\n")
+        }
+
+        /// Resultados de ferramenta: enchem o arquivo e não entram no lote.
+        fn tools(from: u32, count: u32) -> String {
+            (from..from + count)
+                .map(|minute| {
+                    let time = format!("2026-01-01T{:02}:{:02}:00Z", minute / 60, minute % 60);
+                    let result = json!([{"type":"tool_result","tool_use_id":format!("t{minute}"),"content":"x".repeat(2000)}]);
+                    let line = json!({"type":"user","uuid":format!("r{minute}"),"timestamp":time,"message":{"role":"user","content":result}});
+                    format!("{line}\n")
+                })
+                .collect()
+        }
+
+        fn append(&self, text: &str) {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        }
+
+        /// O lote da volta e quantos bytes da conversa ela leu.
+        fn read(&self) -> (Capture, u64) {
+            let dir = self.dir.path();
+            let store = Store::new(&dir.join("store"));
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
-            batch.resume_skipped(dir.path(), 7).unwrap();
-            read_events(&mut batch, &row, &host, dir.path(), 1.0, 0, None).map(|_| batch.input())
-        };
-        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n")).unwrap();
-        assert!(input.contains("pedido b") && !input.contains("pedido a"));
-        // A próxima leitura começa na linha mais nova fora da janela do `--resume` antes da posição.
-        let at = RESUME_AT.lock().unwrap().get(&path).copied();
-        assert_eq!(at, Some(padding.len() as u64 + 1));
-        // O que veio antes dela não é lido de novo, e a cópia de `--resume` da posição continua descartada.
-        let input = read(&format!("{internal}\n{old}\n{a}\n{b}\n{c}\n{a}\n")).unwrap();
+            batch.resume_skipped(dir, 7).unwrap();
+            READ.with(|total| total.set(0));
+            read_events(dir, &mut batch, &self.row, &self.host, dir, 1.0, 0, None).unwrap();
+            (batch, READ.with(|total| total.get()))
+        }
+
+        /// O que um reinício do servidor perde.
+        fn restart(&self) {
+            progress::forget(&self.path);
+        }
+
+        fn size(&self) -> u64 {
+            std::fs::metadata(&self.path).unwrap().len()
+        }
+    }
+
+    #[test]
+    fn a_conversation_that_only_grew_is_not_read_again() {
+        let talk = Talk::new();
+        talk.append(&(Talk::line("a", 0, "pedido a") + &Talk::tools(1, 300)));
+        let (first, read) = talk.read();
+        assert_eq!(read, talk.size());
+        assert!(!first.ready(false).unwrap());
+        let before = talk.size();
+        talk.append(&(Talk::tools(301, 5) + &Talk::line("b", 306, "pedido b")));
+        let (grown, read) = talk.read();
+        // As linhas da última janela do filtro do `--resume` são relidas; as outras, não.
+        assert!(read < talk.size() - before + 20_000, "leu {read} de {}", talk.size());
+        talk.restart();
+        let (whole, read) = talk.read();
+        assert_eq!(read, talk.size());
+        assert_eq!(grown.input(), whole.input(), "o lote continuado é o de quem lê tudo");
+        assert!(grown.input().contains("pedido a") && grown.input().contains("pedido b"));
+    }
+
+    #[test]
+    fn a_restart_reads_from_the_last_summarized_event_and_loses_nothing() {
+        let talk = Talk::new();
+        talk.append(&(Talk::tools(0, 300) + &Talk::line("a", 301, "pedido a")));
+        let dir = talk.dir.path();
+        talk.read().0.skip(dir, 7, "claude", "conversa").unwrap();
+        talk.append(&Talk::line("b", 303, "pedido b"));
+        let (batch, read) = talk.read();
+        assert!(read < 10_000, "a posição do lote gravado foi procurada desde o começo: {read}");
+        assert!(batch.input().contains("pedido b") && !batch.input().contains("pedido a"));
+        // Caiu depois de ler e antes de gravar o resumo: o que foi lido volta.
+        talk.restart();
+        talk.append(&Talk::line("c", 305, "pedido c"));
+        let (batch, read) = talk.read();
+        assert!(read < 10_000, "o reinício releu {read} de {}", talk.size());
+        let input = batch.input();
         assert!(input.contains("pedido b") && input.contains("pedido c") && !input.contains("pedido a"));
-        // Ponto lembrado depois da posição salva: a leitura recomeça do início do arquivo.
-        let after_c = (padding.len() + old.len() + a.len() + b.len() + c.len() + 5) as u64;
-        RESUME_AT.lock().unwrap().insert(path.clone(), after_c);
-        let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n{c}\n")).unwrap();
-        assert!(input.contains("pedido b") && input.contains("pedido c"));
+        // Caiu depois de gravar o resumo e antes de guardar a posição dele: vale a anterior.
+        batch.skip(dir, 7, "claude", "conversa").unwrap();
+        talk.restart();
+        talk.append(&Talk::line("d", 307, "pedido d"));
+        let (batch, read) = talk.read();
+        assert!(read < 10_000);
+        assert!(batch.input().contains("pedido d") && !batch.input().contains("pedido c"));
+    }
+
+    #[test]
+    fn a_rewritten_conversation_discards_the_kept_position() {
+        let (a, b, c) = (Talk::line("a", 301, "pedido a"), Talk::line("b", 303, "pedido b"), Talk::line("c", 305, "pedido c"));
+        for restarted in [false, true] {
+            let talk = Talk::new();
+            talk.append(&(Talk::tools(0, 300) + &a));
+            talk.read().0.skip(talk.dir.path(), 7, "claude", "conversa").unwrap();
+            talk.append(&b);
+            assert!(talk.read().0.input().contains("pedido b"));
+            // Regravada e maior: a posição já resumida mudou de lugar.
+            if restarted {
+                talk.restart();
+            }
+            let text = Talk::line("z", 0, "outro começo") + &a + &b + &c + &Talk::tools(306, 310);
+            std::fs::write(&talk.path, text).unwrap();
+            let (batch, _) = talk.read();
+            let input = batch.input();
+            assert!(input.contains("pedido b") && input.contains("pedido c"), "reinício: {restarted}");
+            assert!(!input.contains("pedido a") && !input.contains("outro começo"));
+        }
+    }
+
+    #[test]
+    fn a_rewritten_copy_of_the_resumed_position_stays_discarded() {
+        let talk = Talk::new();
+        let (a, b, c) = (Talk::line("a", 5, "pedido a"), Talk::line("b", 6, "pedido b"), Talk::line("c", 7, "pedido c"));
+        talk.append(&(Talk::line("o", 0, "pedido velho") + &a));
+        let dir = talk.dir.path();
+        talk.read().0.skip(dir, 7, "claude", "conversa").unwrap();
+        talk.append(&b);
+        assert!(talk.read().0.input().contains("pedido b"));
+        // O `--resume` regrava no fim o que já estava na conversa, também quando a leitura continua depois dele.
+        for new in [c, Talk::line("d", 20, "pedido d"), Talk::line("e", 30, "pedido e")] {
+            talk.append(&(new + &a + &b));
+            let input = talk.read().0.input();
+            assert_eq!((input.matches("pedido a").count(), input.matches("pedido b").count()), (0, 1));
+        }
+        let input = talk.read().0.input();
+        assert!(["pedido c", "pedido d", "pedido e"].iter().all(|text| input.matches(text).count() == 1));
+    }
+
+    /// O aviso tardio não anda o relógio do filtro: as cópias depois dele ainda se comparam com originais de antes.
+    #[test]
+    fn copies_written_after_a_late_notice_stay_discarded() {
+        let talk = Talk::new();
+        let said: String = [("m1", 0), ("m2", 30), ("m3", 50)]
+            .map(|(id, second)| Talk::line(id, 0, &format!("fala {id}")).replace(":00Z", &format!(":{second:02}Z")))
+            .concat();
+        let notice = json!({"type":"queue-operation","operation":"enqueue","timestamp":"2026-01-01T00:16:00Z",
+            "content":"<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n<summary>Pronto</summary>\n</task-notification>"});
+        talk.append(&said);
+        talk.read();
+        talk.append(&format!("{notice}\n"));
+        talk.read();
+        for new in [Talk::line("u", 33, "fala u"), Talk::line("v", 36, "fala v")] {
+            talk.append(&(said.clone() + &new));
+            let input = talk.read().0.input();
+            for id in ["m1", "m2", "m3", "u"] {
+                assert_eq!(input.matches(&format!("fala {id}")).count(), 1, "{id}");
+            }
+        }
+    }
+
+    /// O Pi só entrega a pergunta ao ler a linha seguinte: o ponto de parada cai entre as duas.
+    #[test]
+    fn a_question_held_until_the_next_line_stays_in_the_batch() {
+        let (continued, whole) = (Talk::of("pi"), Talk::of("pi"));
+        let mut second = 0;
+        // Resposta logo depois da pergunta e resposta que demorou mais que a janela.
+        for (turn, wait) in [10, 200, 5, 90, 30].into_iter().enumerate() {
+            for (role, pause) in [("user", 300), ("assistant", wait)] {
+                second += pause;
+                let time = format!("2026-01-01T00:{:02}:{:02}Z", second / 60, second % 60);
+                let line = json!({"type":"message","id":format!("{role}{turn}"),"timestamp":time,
+                    "message":{"role":role,"timestamp":(1_767_225_600_u64 + second) * 1000,"content":[{"type":"text","text":format!("fala {role} {turn}")}]}});
+                continued.append(&format!("{line}\n"));
+                whole.append(&format!("{line}\n"));
+                whole.restart();
+                let input = continued.read().0.input();
+                assert_eq!(input, whole.read().0.input(), "{role} {turn}");
+                assert!(input.contains(&format!("fala {role} {turn}")) && input.contains("fala user 0"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_batch_leaves_the_rest_of_the_conversation_for_the_next_one() {
+        let talk = Talk::new();
+        let long = |id: &str, minute| Talk::line(id, minute, &format!("{id} {}", "palavra ".repeat(1200)));
+        talk.append(&(long("a", 0) + &long("b", 2) + &Talk::tools(4, 300) + &long("c", 306)));
+        let (first, read) = talk.read();
+        assert!(first.full() && read < 30_000, "leu {read} de {}", talk.size());
+        first.skip(talk.dir.path(), 7, "claude", "conversa").unwrap();
+        let (second, _) = talk.read();
+        assert_ne!(first.input(), second.input());
+        // Os dois lotes juntos são a conversa inteira, na ordem.
+        let mut left = second;
+        let mut ends = vec![first.last().unwrap().to_owned()];
+        while left.full() {
+            ends.push(left.last().unwrap().to_owned());
+            left.skip(talk.dir.path(), 7, "claude", "conversa").unwrap();
+            left = talk.read().0;
+        }
+        assert!(left.last().unwrap().starts_with("c#"), "{ends:?}");
+        assert!(left.input().contains("c palavra"));
     }
 
     #[test]
@@ -2701,6 +3171,10 @@ mod tests {
         let mut truncated = low_credit.to_vec();
         truncated.extend_from_slice(&[0xC3]);
         assert_eq!(classify_api_refusal("anthropic", 400, &truncated), Some(ApiRefusal::Billing));
+        assert_eq!(
+            classify_api_refusal("anthropic", 400, br#"{"error":{"message":"You have reached your specified API usage limits."}}"#),
+            Some(ApiRefusal::Billing)
+        );
         assert_eq!(classify_api_refusal("openrouter", 402, b"{}"), Some(ApiRefusal::Billing));
         assert_eq!(classify_api_refusal("anthropic", 401, b"{}"), Some(ApiRefusal::Auth));
         assert_eq!(classify_api_refusal("anthropic", 403, b"{}"), Some(ApiRefusal::Auth));

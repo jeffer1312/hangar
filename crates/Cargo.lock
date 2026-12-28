@@ -1671,8 +1671,10 @@ dependencies = [
  "hangar-core",
  "hangar-harness-hooks",
  "hangar-placement",
+ "hangar-registration",
  "hangar-workspace",
  "regex",
+ "serde",
  "serde_json",
  "tar",
  "tempfile",
@@ -1761,11 +1763,9 @@ dependencies = [
 name = "hangar-conversation-transfer"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "hangar-core",
  "hangar-transcript",
  "proptest",
- "regex",
  "ring",
  "serde",
  "serde_json",
@@ -1992,6 +1992,7 @@ dependencies = [
  "hangar-costs",
  "hangar-harness-hooks",
  "hangar-jev-aux-usage",
+ "hangar-main-machine",
  "hangar-memory",
  "hangar-opencode",
  "hangar-optional-skills",
@@ -2198,6 +2199,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hangar-main-machine"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2713,6 +2724,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -2759,7 +2771,6 @@ dependencies = [
 name = "hangar-runtime"
 version = "0.1.0"
 dependencies = [
- "axum",
  "base64 0.23.1",
  "bytes",
  "chrono",
@@ -2819,7 +2830,6 @@ dependencies = [
  "num-bigint 0.5.1",
  "proptest",
  "regex",
- "reqwest",
  "ring",
  "serde",
  "serde_json",
@@ -3001,6 +3011,7 @@ dependencies = [
  "hangar-limit-switch",
  "hangar-local-server",
  "hangar-machine-move",
+ "hangar-main-machine",
  "hangar-managed-binary",
  "hangar-mcp-stdio",
  "hangar-memory",
@@ -3051,6 +3062,7 @@ dependencies = [
  "hangar-shortcut-transfer",
  "hangar-sidecar-prune",
  "hangar-speech",
+ "hangar-stall-trace",
  "hangar-status",
  "hangar-telemetry",
  "hangar-telemetry-marks",
@@ -3270,6 +3282,18 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "hangar-stall-trace"
+version = "0.1.0"
+dependencies = [
+ "hangar-telemetry",
+ "hangar-telemetry-marks",
+ "hangar-usage-diary",
+ "libc",
  "tokio",
  "tracing",
 ]
@@ -3635,6 +3659,7 @@ version = "0.1.0"
 dependencies = [
  "hangar-api",
  "libc",
+ "memchr",
  "rayon",
  "regex",
  "ring",
@@ -6191,6 +6216,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

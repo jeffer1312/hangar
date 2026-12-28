@@ -75,6 +75,13 @@ fn wait_exit(server: &mut Server, limit: Duration) -> std::process::ExitStatus {
     }
 }
 
+#[cfg(unix)]
+#[track_caller]
+fn assert_clean_exit(server: &mut Server) {
+    let status = wait_exit(server, Duration::from_secs(120));
+    assert!(status.success(), "o servidor saiu com {status}");
+}
+
 /// Pela regra do servidor, com o ambiente que o `command` monta: no Windows os logs ficam em
 /// `AppData\Local`, não em `.hangar`.
 fn diary(home: &Path) -> Vec<Value> {
@@ -116,16 +123,6 @@ async fn b01_b05_b13_b29_serves_from_the_env_file_without_python_and_ignores_std
     let port = free_port();
     write_env(home.path(), &format!("CP_PORT={port}\nCP_AUTH_TOKEN=\"proof\" # do .env\n"));
     let mut server = start(home.path(), port);
-    // B-13: a identidade da instância nasce sem o Python, e com ela o registro de sessões.
-    let stdout = server.0.stdout.take().unwrap();
-    let first = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
-        line
-    });
-    let first: Value = serde_json::from_str(tokio::time::timeout(Duration::from_secs(30), first).await.unwrap().unwrap().trim()).unwrap();
-    assert_eq!(first["type"], "runtime_ready");
-    assert_eq!(first["instance"].as_str().unwrap().len(), 32);
     // B-05: o token vem do `.env`; B-01: a porta também.
     let client = reqwest::Client::new();
     // Rota só do dono, sem repasse: o token certo abre, o errado é recusado.
@@ -138,6 +135,10 @@ async fn b01_b05_b13_b29_serves_from_the_env_file_without_python_and_ignores_std
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(client.get(&url).bearer_auth("errado").send().await.unwrap().status(), 403);
+    // B-13: o registro de sessões nasce sem o Python; sem ele a escrita seria 503 `runtime_unavailable`.
+    let steer = client.post(format!("http://127.0.0.1:{port}/api/sessions/nada/queue/nada/steer")).bearer_auth("proof").send().await.unwrap();
+    let body: Value = serde_json::from_str(&steer.text().await.unwrap()).unwrap();
+    assert_ne!(body["detail"]["code"].as_str().unwrap_or_else(|| panic!("recusa sem código: {body}")), "runtime_unavailable");
     // B-29: sem o Python o stdin é /dev/null (systemd) e o servidor segue de pé.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(server.0.try_wait().unwrap().is_none() && health(port));
@@ -152,7 +153,7 @@ fn b25_b26_sigterm_stops_in_order_and_the_next_boot_counts_nothing() {
     let mut server = start(home.path(), port);
     wait_running(home.path());
     terminate(&server);
-    assert!(wait_exit(&mut server, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut server);
     assert_eq!(life(home.path())["running"], false);
     let lines = diary(home.path());
     assert_eq!(events(&lines, "backend.inicio").len(), 1);
@@ -162,8 +163,18 @@ fn b25_b26_sigterm_stops_in_order_and_the_next_boot_counts_nothing() {
     assert!(events(&diary(home.path()), "hangar_server.caiu").is_empty(), "parada limpa não é queda");
     wait_running(home.path());
     terminate(&again);
-    assert!(wait_exit(&mut again, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut again);
     assert_eq!(life(home.path())["unclean_exits"], 0);
+}
+
+/// Encerramento da libc com threads vivas aborta o processo no meio de uma conexão TLS.
+#[cfg(unix)]
+#[test]
+fn leaving_does_not_run_the_exit_handlers() {
+    if crate::run_in_isolated_process(module_path!(), "leaving_does_not_run_the_exit_handlers", "HANGAR_ISOLATED_LEAVE") { return; }
+    extern "C" fn handler() { unsafe { libc::_exit(3) } }
+    assert_eq!(unsafe { libc::atexit(handler) }, 0);
+    hangar_server::leave(0);
 }
 
 #[test]
@@ -267,7 +278,7 @@ fn p2_ready_watchdog_and_stopping_reach_the_systemd_socket() {
         let read = socket.recv(&mut buffer).unwrap();
         if &buffer[..read] == b"STOPPING=1" { break; }
     }
-    assert!(wait_exit(&mut server, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut server);
 }
 
 /// Pedido com `Connection: close` lido até o fim: quem fecha primeiro é o servidor, e a conexão fica
@@ -305,7 +316,7 @@ fn b08_the_next_life_binds_both_public_ports_over_time_wait() {
     }
     assert!(answered_and_closed_by_the_server(port));
     terminate(&server);
-    assert!(wait_exit(&mut server, Duration::from_secs(120)).success());
+    assert_clean_exit(&mut server);
     drop(server);
     let _again = boot();
     let deadline = Instant::now() + Duration::from_secs(10);

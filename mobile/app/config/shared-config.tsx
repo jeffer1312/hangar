@@ -29,6 +29,21 @@ type Picked = Partial<Record<ConfigSyncItem, string[]>>;
 
 const status = (e: unknown) => (e as { status?: number } | null)?.status;
 const message = (e: unknown) => (e instanceof Error && e.message ? e.message : m.erro_desconhecido());
+// Hangar anterior a estes recusa o pedido inteiro pelo nome que não conhece: a ele o pedido vai sem eles.
+const NEWER_ITEMS: readonly ConfigSyncItem[] = ['api_keys', 'hangar_settings'];
+const older = (items: ConfigSyncItem[]) => items.filter((i) => !NEWER_ITEMS.includes(i));
+const mayBeOlder = (e: unknown, items: ConfigSyncItem[]) => {
+  const rest = older(items).length;
+  return status(e) === 400 && rest > 0 && rest < items.length;
+};
+/** Os itens que a máquina antiga não recebeu aparecem no relatório dela como falha, com o motivo. */
+const withMissing = (report: ConfigSyncReport, items: ConfigSyncItem[]): ConfigSyncReport => {
+  const all = { ...report.items };
+  for (const item of items.filter((i) => NEWER_ITEMS.includes(i))) {
+    all[item] = { status: 'failed', changed: [], warnings: [{ code: 'config_sync_hangar_outdated', params: { file: configSyncItemLabel(item) } }] };
+  }
+  return { ...report, items: all };
+};
 // 404 na rota = o Hangar de lá ainda não tem a configuração compartilhada.
 const failureText = (e: unknown, label: string) => (status(e) === 404 ? m.shared_config_outdated({ machine: label }) : message(e));
 const machineError = (e: unknown, label: string) =>
@@ -224,7 +239,12 @@ export default function SharedConfig() {
     // Sem AbortController: sair da tela não interrompe um envio no meio da lista de destinos.
     let bundle: Blob;
     try {
-      bundle = await getConfigSyncBundleForServer(from, chosen, undefined, keys);
+      bundle = await getConfigSyncBundleForServer(from, chosen, undefined, keys).catch((e: unknown) => {
+        if (!mayBeOlder(e, chosen)) throw e;
+        const kept: Picked = { ...picked };
+        for (const item of NEWER_ITEMS) delete kept[item];
+        return getConfigSyncBundleForServer(from, older(chosen), undefined, kept);
+      });
       step(from.id, { stage: 'packed' }, r);
     } catch (e) {
       // Sem pacote nenhum destino recebe nada: "Na fila" pararia na tela como se ainda fosse.
@@ -237,7 +257,10 @@ export default function SharedConfig() {
     for (const t of to) {
       step(t.id, { stage: 'uploading' }, r);
       try {
-        const report = await applyConfigSyncForServer(t, chosen, bundle);
+        const report = await applyConfigSyncForServer(t, chosen, bundle).catch(async (e: unknown) => {
+          if (!mayBeOlder(e, chosen)) throw e;
+          return withMissing(await applyConfigSyncForServer(t, older(chosen), bundle), chosen);
+        });
         step(t.id, configSyncReportStep(report), r);
         if (r === run.current) setReports((prev) => ({ ...prev, [t.id]: { ok: report } }));
       } catch (e) {

@@ -58,8 +58,6 @@ pub fn op(method: &Method, path: &str) -> Option<(String, Op)> {
     Some((seg.to_owned(), op))
 }
 
-pub(crate) fn matches(method: &Method, path: &str) -> bool { op(method, path).is_some() }
-
 /// O que as rotas pedem ao servidor; o teste troca tudo (inclusive o aviso no celular).
 pub trait Backend: Send + Sync {
     fn store(&self) -> Store;

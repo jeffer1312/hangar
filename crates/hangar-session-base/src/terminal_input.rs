@@ -577,9 +577,6 @@ impl TerminalDriver {
         }
         Ok(())
     }
-    async fn effect(&self, args: Vec<String>, stdin: Vec<u8>) -> Result<(), IoFailure> {
-        self.effect_guarded(args, stdin, None).await
-    }
     /// `seen`: a tela que a conferência final acabou de ler, antes de provar a vida.
     async fn check_text_guard(&self, guard: TextGuard<'_>, seen: Option<&str>) -> Result<(), IoFailure> {
         let Some(guard) = guard else { return Ok(()); };

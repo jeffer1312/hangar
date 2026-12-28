@@ -150,7 +150,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 86] = [
+pub const TIPS: [Tip; 88] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
@@ -215,6 +215,7 @@ pub const TIPS: [Tip; 86] = [
     sighted(step("expanded-top-actions", anchors::EXPANDED_TOP_ACTIONS, "tour_tip_expanded_top_actions_title", "tour_tip_expanded_top_actions_body")),
     sighted(step("themes", anchors::THEMES_GALLERY, "tour_tip_themes_title", "tour_tip_themes_body")),
     sighted(step("machine-move", anchors::MACHINE_MOVE, "tour_tip_machine_move_title", "tour_tip_machine_move_body")),
+    sighted(step("machine-differences", anchors::MACHINE_DIFFERENCES, "tour_tip_main_machine_title", "tour_tip_main_machine_body")),
     sighted(step("integrations-found", anchors::INTEGRATIONS_FOUND, "tour_tip_integrations_found_title", "tour_tip_integrations_found_body")),
     sighted(step("slack-app", anchors::SLACK_APP, "tour_tip_slack_app_title", "tour_tip_slack_app_body")),
     sighted(step("google-app", anchors::GOOGLE_APP, "tour_tip_google_app_title", "tour_tip_google_app_body")),
@@ -226,6 +227,7 @@ pub const TIPS: [Tip; 86] = [
     sighted(step("tree-actions", anchors::TREE_ACTIONS, "tour_tip_tree_actions_title", "tour_tip_tree_actions_body")),
     sighted(step("new-folder", anchors::NEW_FOLDER, "tour_tip_new_folder_title", "tour_tip_new_folder_body")),
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
+    sighted(step("project-folders", anchors::PROJECT_FOLDERS, "tour_tip_project_folders_title", "tour_tip_project_folders_body")),
     sighted(step("settings-groups", anchors::SETTINGS_GROUPS, "tour_tip_settings_groups_title", "tour_tip_settings_groups_body")),
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
     sighted(step("transcription-models", anchors::TRANSCRIPTION_MODELS, "tour_tip_transcription_models_title", "tour_tip_transcription_models_body")),

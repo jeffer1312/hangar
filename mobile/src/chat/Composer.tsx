@@ -3,9 +3,9 @@ import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { broadcast, dictationParts, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, isSubagent, modelMentionGroups, modelRefFrom, modelRefSpans, type ModelMention, type RankedSessionMention } from '@hangar/core';
+import { broadcast, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, isSubagent } from '@hangar/core';
 import type { CommandInfo, DictationSegment, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePanelModel, Server } from '@hangar/core';
-import { ComposerActions, ComposerBox, ComposerInput, type FieldMark } from './ComposerField';
+import { ComposerActions, ComposerBox, ComposerInput } from './ComposerField';
 import { DraftSaveError, uploadAttachment, uploadGone, type UploadedFields } from '../stores/attachmentUpload';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -13,11 +13,10 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, discardAttempt, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber, dictationVoice, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, sameLifeOwner, segmentsOf, setVoiceAside, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, placeAfterSwap, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber, dictationVoice, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, localVoices, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, sameLifeOwner, segmentsOf, setVoiceAside, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withHeldAudios, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, recoverHeldAudios, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, organizingDictations, placeAfterSwap, type ConversationDraft, type DictatedText, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { chatScreen, dictationAttachment, forgetDictations, lastDiscarded, newDictationId, reportPending, usePendingDictations, waitingDictations } from '../stores/pendingDictations';
 import { voiceToSend } from '../stores/voiceRequest';
 import { useServers } from '../stores/servers';
-import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
 import { revealOnSend } from '../features/sessions/revealOnSend';
 import { listedRows } from '../features/bench/listedSessions';
@@ -33,16 +32,17 @@ import { DictationError, dictationAudio, organizationIssue, runDictation, upload
 import { failureCode } from '../features/ditado/clientTiming';
 import type { PiecesHandle } from '../features/ditado/livePieces';
 import { toast } from '../ui/Toast';
-import { withAlpha } from '../features/config/colors';
 import { AudioChip } from './AudioChip';
-import { DictationAudios, DictationNote, DictationRemoveCard } from './DictationAudios';
+import { DictationNote } from './DictationAudios';
+import { dictationMarks, FieldDictations, makeDictationVersion, switchableDictation } from './FieldDictations';
 import { VoiceAttachments } from './VoiceAttachments';
 import { CommandSheet, useSessionCommands } from './CommandSheet';
 import { SessionSettingsButton } from './SessionSettings';
 import { SideQuestionSheet } from './SideQuestionSheet';
 import { SlashSuggest } from './SlashSuggest';
-import { SessionMentionSuggest, useSessionMentionCandidates, type FileMentionState } from './SessionMentionSuggest';
-import { useIdentities } from '../features/pair/identities';
+import { SessionMentionSuggest } from './SessionMentionSuggest';
+import { useFieldMentions } from './useFieldMentions';
+import { useWriting } from './useWriting';
 import { QueuePanel } from './QueuePanel';
 import { useReducedMotion } from 'react-native-reanimated';
 import { flightRoute } from './SendFlight';
@@ -59,7 +59,7 @@ import { OwnerAskBox, ownerAskOf } from './OwnerAskBox';
 import { useComposerSend } from './composerSend';
 import { ensureAiConsent, hasAiConsent, subscribeAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
-import { addModelContextRef, addSessionContextRef, contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
+import { contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 
 interface Props {
@@ -131,6 +131,8 @@ function adoptRenamed(serverId: string, name: string, transcript: string | null,
 
 function loadDraft(serverId: string, name: string, transcript: string | null, life: string | null): DraftLoad {
   adoptRenamed(serverId, name, transcript, life);
+  // Rascunho ilegível é avisado logo abaixo; sem gravar, os áudios continuam guardados com o envio.
+  if (!isSubmitting(serverId, name)) try { recoverHeldAudios(serverId, name); } catch (e) { reportPending('pending_not_stored', 'aviso', e); }
   let resolved: ReturnType<typeof resolveDraftTranscript>;
   try {
     resolved = resolveDraftTranscript(serverId, name, transcript, life);
@@ -152,10 +154,6 @@ function loadDraft(serverId: string, name: string, transcript: string | null, li
   }
 }
 
-const VERSION_KEYS = ['cru', 'limpar', 'prosa', 'briefing'];
-const versionOptions = () => [{ value: 'cru', label: m.composer_ditado_cru() },
-  ...estilosDitado().map((e) => ({ value: e.valor as string, label: e.rotulo }))];
-
 // Mesmo teto da transcrição no core; expirar desarma só o envio, nunca o ditado.
 const VOICE_SEND_TIMEOUT_MS = 300_000;
 type VoiceSendIntent = { mode: 'send' | 'steer'; draft: ConversationDraft; server: Server; recipients: string;
@@ -171,8 +169,7 @@ const fromAnotherSession = (owner: { transcript: string | null; life?: string },
 const targetOwner = ({ snapshot }: { snapshot: ConversationDraft }) =>
   ({ transcript: snapshot.transcript, ...(snapshot.life ? { life: snapshot.life } : {}) });
 // O que o rascunho sabe dos ditados que estão no campo.
-type DictatedDraft = Pick<ConversationDraft, 'text' | 'recordings' | 'spans' | 'dictations'>;
-const dictatedOf = (draft: ConversationDraft | null): DictatedDraft | null =>
+const dictatedOf = (draft: ConversationDraft | null): DictatedText | null =>
   (draft && (draft.recordings?.length || draft.spans) ? draft : null);
 
 
@@ -517,7 +514,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const untouched = textRef.current.trim() === sent.trim();
     const next = untouched ? textRef.current : joinDrafts(textRef.current, sent);
     try {
-      const latest = readDraft(origin.serverId, origin.name);
+      const stored = readDraft(origin.serverId, origin.name);
+      const latest = stored && withHeldAudios(stored);
       if (!latest?.submission || (latest.submission.status !== 'rejected' && latest.submission.status !== 'unknown')) return;
       const value = { ...latest, text: next, revision: latest.revision + 1, submission: null,
         ...(untouched ? {} : spansFor(next, recoveredSegments(latest, sent, next))) };
@@ -627,7 +625,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [recoverable, persistDraft, origin, setPendingAttachments]);
 
   const handleDiscardDraft = useCallback(() => {
-    const alone = (recoverable?.attachments ?? []).filter((a) => !attachmentsRef.current.some((c) => c.uri === a.uri));
+    const alone = [...recoverable?.attachments ?? [], ...localVoices(recoverable ?? {})].filter((a) => !attachmentsRef.current.some((c) => c.uri === a.uri));
     const spoken = alone.filter((a) => a.voiceId);
     const ids = spoken.map((a) => a.voiceId!);
     // A fala apagada volta pelo Desfazer, como anexo da mensagem desta conversa. Guardada antes de sair do rascunho.
@@ -704,6 +702,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const [autoN, setAutoN] = useState<number | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [focado, setFocado] = useState(false);
+  const [writing, setAtField] = useWriting();
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const styleServer = useServers((s) => s.servers.find((x) => x.id === origin.serverId) ?? null);
   const supportsDelivery = deliveryProvider(provider);
@@ -1483,14 +1482,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setRevising(version);
       setError('');
       try {
-        const r = await relimparDitado(asked.info.raw, version, { ...server }, { session: origin.name });
+        const made = await makeDictationVersion(asked.info.raw, version, { ...server }, { session: origin.name });
         // Aplicada agora, ela mudaria a revisão que o ditado ou o envio seguinte espera encontrar.
         if (request !== versionRequestRef.current) return;
-        next = r.text.trim();
+        ({ text: next, applied } = made);
         if (!next) { setError(m.composer_transcricao_vazia()); return; }
-        // A limpeza pode desistir e devolver o cru: marca o que o servidor aplicou, não o botão.
-        applied = r.estilo_aplicado && VERSION_KEYS.includes(r.estilo_aplicado) ? r.estilo_aplicado : version;
-        if (r.aviso) setError(r.aviso);
+        if (made.aviso) setError(made.aviso);
       } catch (e) {
         if (mountedRef.current && request === versionRequestRef.current) setError(organizationIssue(e));
         return;
@@ -1725,18 +1722,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   // O áudio do ditado ainda guardado já aparece no aviso dele.
   const heldPath = dictationPlayer ? dictation?.serverPath : undefined;
   const audios = useMemo(() => (dictated?.recordings ?? []).flatMap((recording) => {
-    if (recording.serverPath === heldPath) return [];
-    const player = dictationAudio(originServer, origin.name, null, recording.serverPath);
+    if (heldPath && recording.serverPath === heldPath) return [];
+    const player = recording.uri ? { uri: recording.uri, headers: undefined } : dictationAudio(originServer, origin.name, null, recording.serverPath);
     return player ? [{ id: recording.id, uri: player.uri, headers: player.headers, number: dictationNumber(dictated!, recording.id),
       durationMs: dictated!.dictations?.find((d) => d.id === recording.id)?.durationMs }] : [];
   }).sort((a, b) => a.number - b.number), [dictated, heldPath, originServer, origin]);
-  const numberShown = (id: string) => (audios.length > 1 ? audios.find((a) => a.id === id)?.number ?? null : null);
-  // O menu troca a versão do último ditado ouvido; sem nenhum ouvido, a do último do campo.
-  const versionTarget = segments.find((s) => s.id === heard) ?? segments[segments.length - 1];
-  const versionInfo = versionTarget && dictated?.dictations?.find((d) => d.id === versionTarget.id);
-  const switchable = versionInfo?.raw && !organizationOff && !editing ? versionInfo : null;
-  const versions = useMemo(versionOptions, []);
-  const removingSegment = segments.find((s) => s.id === removing);
+  const switchable = organizationOff || editing ? null : switchableDictation(segments, dictated?.dictations, heard);
   const dictationMessage = dictation ? dictation.status === 'applied' ? m.composer_ditado_aplicado()
     : dictation.text ? m.composer_ditado_recuperavel({ text: dictation.text.slice(0, 80) })
     : dictation.issue || m.composer_ditado_interrompido() : '';
@@ -1770,21 +1761,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     } catch (e) { setDraftIssue(e instanceof Error ? e.message : m.draft_write_error()); }
   }, [removed, origin, chat, showDraft]);
 
-  // O trecho do áudio que toca, ou o que sai (riscado) e o que fica (digitado) ao tirar um.
-  const marks = useMemo<FieldMark[] | null>(() => {
-    if (editing) return null;
-    const { status, accent } = theme.tokens;
-    if (removingSegment) {
-      const gone = { backgroundColor: withAlpha(status.error, 0.2), color: status.error, textDecorationLine: 'line-through' as const };
-      const stays = { backgroundColor: withAlpha(status.success, 0.2), color: status.success };
-      return dictationParts(text, removingSegment).map((part) => ({ text: part.text,
-        style: part.kind === 'spoken' ? gone : part.kind === 'typed' ? stays : undefined }));
-    }
-    const sounding = segments.find((s) => s.id === playing);
-    if (!sounding) return null;
-    return [{ text: text.slice(0, sounding.start) }, { text: text.slice(sounding.start, sounding.end), style: { backgroundColor: withAlpha(accent.base, 0.24) } },
-      { text: text.slice(sounding.end) }].filter((part) => part.text);
-  }, [editing, removingSegment, segments, playing, text, theme]);
+  const marks = useMemo(() => (editing ? null : dictationMarks(text, segments, removing, playing, theme.tokens)),
+    [editing, removing, segments, playing, text, theme]);
   // Transcrição desta tela ou de uma montagem anterior da mesma conversa ainda no ar.
   const busyVoice = transcribing || dictation?.status === 'pending';
   const voiceActive = micStarting || gravando || busyVoice;
@@ -1962,6 +1940,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const slashQuery = slashToken?.query ?? null;
   const { commands, error: commandsError, retry: retryCommands } = useSessionCommands(serverId, name, provider, commandSheetOpen || slashQuery !== null);
   const suggestions = useMemo(() => slashMatches(commands ?? [], slashQuery), [commands, slashQuery]);
+  const slashListed = slashQuery !== null && (suggestions.length > 0 || !!commandsError);
 
   const replaceText = useCallback((next: string, cursor = next.length) => {
     textRef.current = next;
@@ -1970,107 +1949,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setSelection({ start: cursor, end: cursor });
   }, [persistText]);
 
-  // ── Menção `@` unificada (sessões vivas + arquivos do projeto) ──
-  const mentionMatch = useMemo(() => (slashToken || editing ? null : mentionQueryAt(text, caretPos)), [slashToken, editing, text, caretPos]);
-  const mentionQuery = mentionMatch?.query ?? null;
-  const allServers = useServers((s) => s.servers);
-  const hostServer = useMemo(() => allServers.find((x) => x.id === serverId) ?? null, [allServers, serverId]);
-  const { identities: mentionIdentities } = useIdentities(mentionQuery !== null ? allServers : []);
-  const { sessions: mentionSessions, offlineMachines: mentionOffline, loading: mentionSessionsLoading } = useSessionMentionCandidates({
-    hostServerId: serverId,
-    identities: mentionIdentities,
-    excludeSessionName: name,
-    allowRemote: !hostServer?.invite,
-    query: mentionQuery,
+  const readText = useCallback(() => textRef.current, []);
+  const mentions = useFieldMentions({
+    serverId, session: name, refsKey, text, caret: caretPos, off: !!slashToken || editing, readText, replaceText,
   });
-  const [fileMentions, setFileMentions] = useState<FileMentionState>({ paths: [], loading: false, error: '' });
-  useEffect(() => {
-    const q = mentionQuery?.trim() ?? '';
-    if (mentionQuery === null || !q || !hostServer) {
-      setFileMentions({ paths: [], loading: false, error: '' });
-      return;
-    }
-    let cancelled = false;
-    setFileMentions((prev) => ({ ...prev, loading: true, error: '' }));
-    const timer = setTimeout(() => {
-      searchFiles(name, q, 'names', hostServer)
-        .then((res) => {
-          if (cancelled) return;
-          const paths = (res.hits ?? []).slice(0, 8).map((h) => h.path);
-          setFileMentions({ paths, loading: false, error: '' });
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setFileMentions({ paths: [], loading: false, error: formataErro(err) ?? '' });
-        });
-    }, 150);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [mentionQuery, hostServer, name]);
-
-  // ── Modelos: escolher um chama um subagente nele ──
-  const agentModels = useAgentModels(hostServer, mentionQuery !== null);
-  const modelGroups = useMemo(() => {
-    const { agents = [], loading = [], failed = [] } = agentModels?.data ?? {};
-    return modelMentionGroups(agents, mentionQuery ?? '', [...loading, ...failed]);
-  }, [agentModels?.data, mentionQuery]);
-  const pickModelMention = useCallback((choice: ModelMention) => {
-    if (!mentionMatch) return;
-    const ref = modelRefFrom(choice, contextRefsSnapshot(refsKey));
-    const current = textRef.current;
-    const after = current.slice(mentionMatch.end);
-    const insert = after.startsWith(' ') ? ref.token : `${ref.token} `;
-    replaceText(`${current.slice(0, mentionMatch.start)}${insert}${after}`, mentionMatch.start + ref.token.length + 1);
-    addModelContextRef(refsKey, ref);
-  }, [mentionMatch, refsKey, replaceText]);
-  const removeModel = useCallback((ref: DraftContextRef) => {
-    let next = textRef.current;
-    // De trás para a frente: tirar um trecho não desloca os de antes.
-    for (const span of modelRefSpans(next, contextRefsSnapshot(refsKey)).reverse()) {
-      if (span.ref.draftId !== ref.draftId) continue;
-      next = next.slice(0, span.start) + next.slice(next[span.end] === ' ' ? span.end + 1 : span.end);
-    }
-    if (next !== textRef.current) replaceText(next);
-  }, [refsKey, replaceText]);
-
-  const pickSessionMention = useCallback((candidate: RankedSessionMention) => {
-    if (!mentionMatch) return;
-    const existing = contextRefsSnapshot(refsKey)
-      .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session')
-      .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
-    const inserted = insertSessionMention(textRef.current, mentionMatch, candidate, existing);
-    if (inserted.limited || !inserted.mention) return;
-    replaceText(inserted.text, inserted.cursor);
-    addSessionContextRef(refsKey, {
-      kind: 'session',
-      target: candidate.target,
-      name: candidate.name,
-      machine: candidate.machine ?? '',
-      machineLabel: inserted.mention.machine_label ?? '',
-      token: inserted.mention.token,
-      comment: '',
-    });
-  }, [mentionMatch, refsKey, replaceText]);
-
-  const pickFileMention = useCallback((path: string) => {
-    if (!mentionMatch) return;
-    const token = path.includes(' ') ? `@"${path}"` : `@${path}`;
-    const current = textRef.current;
-    const after = current.slice(mentionMatch.end);
-    const insert = after.startsWith(' ') ? token : `${token} `;
-    const next = `${current.slice(0, mentionMatch.start)}${insert}${after}`;
-    replaceText(next, mentionMatch.start + insert.length + (after.startsWith(' ') ? 1 : 0));
-  }, [mentionMatch, replaceText]);
-
-  const removeSessionToken = useCallback((token: string) => {
-    if (!token) return;
-    const all = contextRefsSnapshot(refsKey)
-      .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session' && Boolean(r.token))
-      .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
-    const target = all.find((m) => m.token === token)?.target ?? token;
-    const list = all.some((m) => m.target === target) ? all : [...all, { token, target, name: target, machine: null, machine_label: null }];
-    const next = removeSessionMention(textRef.current, list, target).text;
-    if (next !== textRef.current) replaceText(next, next.length);
-  }, [refsKey, replaceText]);
 
   // Toda saída da edição devolve o campo aqui (o store não alcança o campo): o texto que a saída deixou em
   // `queueEditExit` ou, sem ele, o rascunho de antes dela. A reconciliação de menções da bandeja fica suspensa
@@ -2325,7 +2207,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       accessible
       accessibilityLabel={m.composer_mensagem()}
       value={text}
-      onChangeText={handleInputChangeText}
+      onChangeText={(value) => { if (!ignoreDismissChangesRef.current) setAtField(true); handleInputChangeText(value); }}
       placeholder={busyVoice && !repeating ? m.composer_transcrevendo_audio()
         : subagent ? m.subagent_composer()
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
@@ -2335,8 +2217,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         setSelection(undefined);
         setCaret(e.nativeEvent.selection);
       }}
-      onFocus={() => { ignoreDismissChangesRef.current = false; setFocado(true); }}
-      onBlur={() => setFocado(false)}
+      onFocus={() => { ignoreDismissChangesRef.current = false; setFocado(true); setAtField(true); }}
+      onBlur={() => { setFocado(false); setAtField(false); }}
       onPaste={handlePaste}
       recording={gravando}
       rms={rms}
@@ -2348,29 +2230,19 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   const below = (
     <>
-      {removing !== null && !editing ? (
-        <DictationRemoveCard number={numberShown(removing)}
-          text={!removingSegment ? null : removingSegment.typed.length ? 'typed' : 'spoken'}
-          onRemove={(withText) => handleRemoveDictation(removing, withText, numberShown(removing))} onCancel={() => setRemoving(null)} />
-      ) : null}
-      {/* Outro caminho pode mexer no texto (ditado repetido, envio recuperado, letra): desfazer apagaria o que entrou. */}
-      {removed && removed.text === text && !editing && !voiceActive ? (
-        <DictationNote icon="Undo2" action={m.comum_desfazer()} onPress={handleUndoRemove}>
-          {removed.number === null ? (removed.withText ? m.dictation_removed_both() : m.dictation_removed_audio())
-            : removed.withText ? m.dictation_removed_both_n({ n: removed.number }) : m.dictation_removed_audio_n({ n: removed.number })}
-        </DictationNote>
-      ) : null}
-      {limitStop !== null && removing === null && !editing && !voiceActive ? (
-        <DictationNote icon="Mic" action={m.dictation_continue()} onPress={() => void handleMicPress()}>
-          {m.dictation_limit_stopped({ time: formatCountdown(Math.round(limitStop / 1000)) })}
-        </DictationNote>
-      ) : null}
-      {(audios.length > 0 || switchable) && removing === null && !editing ? (
-        <DictationAudios audios={audios} playing={playing} disabled={sending || gravando || busyVoice} onRemove={setRemoving}
+      {!editing ? (
+        // Outro caminho pode mexer no texto (ditado repetido, envio recuperado, letra): desfazer apagaria o que entrou.
+        <FieldDictations audios={audios} segments={segments} switchable={switchable} disabled={sending || gravando || busyVoice} playing={playing}
           onPlay={(id) => { setPlaying(id); setHeard(id); }} onStop={(id) => setPlaying((current) => (current === id ? null : current))}
-          versionNumber={switchable ? numberShown(switchable.id) : null}
-          version={switchable ? { current: switchable.applied, options: versions, busy: revising !== null || dictationOrganizing(switchable.id),
-            disabled: revising !== null || dictationOrganizing(switchable.id) || busyVoice || gravando, onPick: (version) => void handleVersion(switchable.id, version) } : null} />
+          removing={removing} onRemoving={setRemoving} onRemove={handleRemoveDictation}
+          removed={removed && removed.text === text && !voiceActive ? removed : null} onUndo={handleUndoRemove}
+          revising={revising !== null} onVersion={(id, version) => void handleVersion(id, version)}>
+          {limitStop !== null && removing === null && !voiceActive ? (
+            <DictationNote icon="Mic" action={m.dictation_continue()} onPress={() => void handleMicPress()}>
+              {m.dictation_limit_stopped({ time: formatCountdown(Math.round(limitStop / 1000)) })}
+            </DictationNote>
+          ) : null}
+        </FieldDictations>
       ) : null}
 
       {!editing ? (
@@ -2514,7 +2386,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}>
+    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
+      popup={!writing || gravando || (mentions.list.query === null && !slashListed) ? null : <>
+        <SessionMentionSuggest {...mentions.list} />
+        <SlashSuggest matches={suggestions} query={slashQuery ?? ''} onPick={pickSlash}
+          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
+      </>}>
         <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)} origin={origin}
@@ -2584,7 +2461,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         ) : null}
 
         {refs.length && !editing ? (
-          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} onRemoveSessionToken={removeSessionToken} onRemoveModel={removeModel} />
+          <ContextRefTray refs={refs} draftKey={refsKey} disabled={sending} onRemoveSessionToken={mentions.removeSessionToken} onRemoveModel={mentions.removeModel} />
         ) : null}
         {/* "Finalizar" leva ao campo depois que o modal sai da tela: focado antes, o iOS ignora. No
             Android o teclado só abre quando a janela do modal já devolveu o foco; antes disso o campo
@@ -2604,22 +2481,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
             ))}
           </ScrollView>
         ) : null}
-
-
-        <SessionMentionSuggest
-          query={mentionQuery}
-          sessions={mentionSessions}
-          loading={mentionSessionsLoading}
-          offlineMachines={mentionOffline}
-          files={fileMentions}
-          models={agentModels}
-          modelGroups={modelGroups}
-          onPickSession={pickSessionMention}
-          onPickFile={pickFileMention}
-          onPickModel={pickModelMention}
-        />
-        <SlashSuggest matches={suggestions} onPick={pickSlash}
-          error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
     </ComposerBox>
     </>
   );

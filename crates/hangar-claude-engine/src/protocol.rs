@@ -45,7 +45,7 @@ pub enum OperationKind {
     SteerWritten,
     Interrupt, AnswerQuestions, Select, SetModel, SetEffort, SetServiceTier,
     SetPermissionMode, Compact, Clear, ListModels, ListSkills, ReadRateLimits, ReadSettings,
-    SetMode, SkipQuestion, Restart, OpenTerminal, Reload, Cwd, Detach, RefreshHooks,
+    SetMode, SkipQuestion, Restart, RefreshHooks,
     /// Codex: encerra um comando que ficou rodando (`thread/backgroundTerminals/terminate`).
     TerminateTerminal,
     /// Comandos locais do compositor do Codex.
@@ -122,7 +122,6 @@ pub enum Effect {
     Surface { effect: crate::model::SurfaceEffect },
     /// Linha no diário local exportável, uma por minuto por código.
     Diag { event: DiagEvent, code: String },
-    Stop { reason: String },
     /// O processo da sessão sobe de novo na mesma conversa (reiniciar, trocar o sandbox). Quem sobe é
     /// o ator; `patch` vai ao arquivo da sessão antes de pedir o comando novo ao Python.
     Respawn { operation_id: String, reason: String, patch: Value, reply: Value },
