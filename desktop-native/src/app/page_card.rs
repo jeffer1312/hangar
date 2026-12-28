@@ -1095,10 +1095,13 @@ impl Hangar {
                 }
                 _ => {}
             },
+            // Botão "Copiar" do site no cartão, no mesmo prazo de gesto.
+            crate::browser::Event::Copied(text) => if view.gesture.is_some_and(|at| at.elapsed() < GESTURE) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            },
             // Endereço atual do site, para a faixa do cartão.
             crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed
-            | crate::browser::Event::NewTab(_) | crate::browser::Event::TabKey(_) | crate::browser::Event::External(_)
-            | crate::browser::Event::Copied(_) => {}
+            | crate::browser::Event::NewTab(_) | crate::browser::Event::TabKey(_) | crate::browser::Event::External(_) => {}
             crate::browser::Event::State(state) => if let Some(running) = &mut view.running {
                 let asked = running.set_dialog(state.dialog, self.pages.window, cx);
                 if asked || running.at != state.url {

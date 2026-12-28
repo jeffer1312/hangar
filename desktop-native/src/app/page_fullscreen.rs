@@ -269,9 +269,11 @@ impl PageFullscreen {
                 if running.set_dialog(state.dialog, self.host.window, cx) { cx.notify(); }
                 running.at = state.url;
             }
+            crate::browser::Event::Copied(text) => if self.gesture.is_some_and(|at| at.elapsed() < GESTURE) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            },
             crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed
-            | crate::browser::Event::NewTab(_) | crate::browser::Event::TabKey(_) | crate::browser::Event::External(_)
-            | crate::browser::Event::Copied(_) => {}
+            | crate::browser::Event::NewTab(_) | crate::browser::Event::TabKey(_) | crate::browser::Event::External(_) => {}
         }
     }
 

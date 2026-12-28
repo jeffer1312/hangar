@@ -76,63 +76,74 @@ const EXTERNAL_SCHEMES_JS: &str = r#"(() => {
     window.open = function (u, ...rest) { if (u != null && outside(String(u))) { go(String(u)); return null; } return open.call(this, u, ...rest); };
 })();"#;
 
-/// Endereço inventado que leva ao app o texto copiado pela página, pelo mesmo caminho do `EXTERNAL_SCHEMES_JS`.
-const COPY_SCHEME: &str = "hangar-copy:";
+/// Começo do endereço inventado que leva ao app o texto copiado pela página, pelo mesmo caminho do `EXTERNAL_SCHEMES_JS`.
+/// O sorteio deixa só o `COPY_JS` mandar: anúncio em `iframe` também navega.
+static COPY_PREFIX: LazyLock<String> = LazyLock::new(|| {
+    let mut raw = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).expect("sorteio do sistema");
+    format!("hangar-copy:{}:", raw.iter().map(|b| format!("{b:02x}")).collect::<String>())
+});
 
 /// O Chromium sem janela tem área de transferência própria: o que a página copia não chega à do sistema. O texto sai
 /// numa navegação cancelada, escondida dos ouvintes do site. Sem `currentEntry` (página vazia, origem opaca) o
-/// `navigate` não dispara e a navegação sairia de verdade.
+/// `navigate` não dispara e a navegação sairia de verdade. As funções são guardadas antes do site, que poderia trocá-las
+/// para ler o prefixo ou fingir um gesto.
 const COPY_JS: &str = r#"(() => {
     if (!globalThis.navigation) return;
-    navigation.addEventListener('navigate', (e) => { if (e.cancelable && e.destination.url.startsWith('__COPY__')) { e.preventDefault(); e.stopImmediatePropagation(); } });
-    const send = (text) => {
-        if (!text || !navigation.currentEntry) return;
-        const r = navigation.navigate('__COPY__' + encodeURIComponent(String(text).toWellFormed()));
-        r.committed.catch(() => {}); r.finished.catch(() => {});
+    const { apply } = Reflect, { navigate } = navigation, { preventDefault, stopImmediatePropagation } = Event.prototype;
+    const encode = encodeURIComponent, activation = navigator.userActivation;
+    const isActive = Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive').get;
+    const clicked = () => apply(isActive, activation, []);
+    let sending = false;
+    for (const type of ['navigate', 'navigateerror']) navigation.addEventListener(type, (e) => {
+        if (sending) { apply(preventDefault, e, []); apply(stopImmediatePropagation, e, []); }
+    });
+    const send = async (text) => {
+        if (!text || !clicked() || !navigation.currentEntry) return;
+        // Navegar no meio de uma troca de tela do site a cancelaria.
+        await navigation.transition?.finished.catch(() => {});
+        const url = '__COPY__' + encode(String(text).toWellFormed());
+        sending = true;
+        try { const r = apply(navigate, navigation, [url]); r.committed.catch(() => {}); r.finished.catch(() => {}); } finally { sending = false; }
     };
     const clipboard = globalThis.Clipboard?.prototype;
     if (clipboard) {
         const { writeText, write } = clipboard;
         // Sem janela o Chromium pode negar a permissão que o Chrome dá no clique; o texto sai do mesmo jeito.
-        const granted = async (original, self, args) => {
-            const clicked = navigator.userActivation.isActive;
-            try { await original.apply(self, args); } catch (e) { if (!clicked || e.name !== 'NotAllowedError') throw e; }
+        const attempt = async (original, self, args, hasText) => {
+            const forgive = hasText && clicked();
+            try { await apply(original, self, args); } catch (e) { if (!forgive || e.name !== 'NotAllowedError') throw e; }
         };
         Object.assign(clipboard, {
-            async writeText(text) { await granted(writeText, this, arguments); send(text); },
+            async writeText(text) { await attempt(writeText, this, arguments, true); send(text); },
             async write(items) {
-                await granted(write, this, arguments);
                 const item = Array.from(items).find((i) => i.types.includes('text/plain'));
+                await attempt(write, this, arguments, item);
                 if (item) item.getType('text/plain').then((b) => b.text()).then(send).catch(() => {});
             },
         });
     }
-    const selected = () => {
-        const a = document.activeElement;
-        if (a?.type === 'password') return '';
-        if ((a?.tagName === 'INPUT' || a?.tagName === 'TEXTAREA') && a.selectionStart != null) return a.value.slice(a.selectionStart, a.selectionEnd);
-        return String(getSelection());
-    };
     for (const type of ['copy', 'cut']) addEventListener(type, (e) => {
         const data = e.clipboardData;
         if (!e.isTrusted || !data) return;
-        const text = selected();
+        const text = __SELECTED__(e.composedPath()[0]);
         let own;
         const setData = data.setData;
         data.setData = (kind, value) => { if (/^text(\/plain.*)?$/i.test(kind)) own = String(value); return setData.call(data, kind, value); };
-        queueMicrotask(() => send(e.defaultPrevented ? own : text));
+        // Depois dos ouvintes do site, que podem trocar o texto: no Ctrl+C uma microtarefa rodaria antes deles.
+        setTimeout(() => send(e.defaultPrevented ? own : text));
     }, true);
 })();"#;
 
 /// O texto que o `COPY_JS` mandou num endereço.
 fn copied_text(url: &str) -> Option<String> {
-    crate::composer::percent_decode(url.strip_prefix(COPY_SCHEME)?).filter(|text| !text.is_empty())
+    crate::composer::percent_decode(url.strip_prefix(COPY_PREFIX.as_str())?).filter(|text| !text.is_empty())
 }
 
-/// Os scripts da página de site. O de copiar vem antes: o dele não passa pelo dos endereços externos. A lista é a de
+/// Os scripts da página de site. O de copiar vem antes, para o outro ouvinte não ver a navegação dele. A lista é a de
 /// `model::BROWSER_SCHEMES`: uma só decide o que fica na página e o que vai ao sistema.
-static EXTERNAL_SCHEMES: LazyLock<String> =
-    LazyLock::new(|| COPY_JS.replace("__COPY__", COPY_SCHEME) + "\n" + &EXTERNAL_SCHEMES_JS.replace("__KEPT__", &format!("'{}'", model::BROWSER_SCHEMES.join("|"))));
+static SITE_SCRIPTS: LazyLock<String> =
+    LazyLock::new(|| COPY_JS.replace("__COPY__", &COPY_PREFIX).replace("__SELECTED__", model::SELECTED_TEXT) + "\n" + &EXTERNAL_SCHEMES_JS.replace("__KEPT__", &format!("'{}'", model::BROWSER_SCHEMES.join("|"))));
 
 /// Pool compartilhado de decodificação de quadros PNG: mantém poucas threads fixas em vez de uma por aba/cartão.
 struct FramePool {
@@ -852,11 +863,11 @@ impl Starter {
         };
         browser.release_auto_session(target);
         // Mesma regra de endereço do painel: só web (http/https sem usuário e senha); o resto não carrega. Na resposta, o
-        // redirecionamento do servidor para app da máquina (`Location: slack://…`), que o `EXTERNAL_SCHEMES` não vê.
+        // redirecionamento do servidor para app da máquina (`Location: slack://…`), que o `EXTERNAL_SCHEMES_JS` não vê.
         let mut patterns = vec![json!({"resourceType": "Document", "requestStage": "Request"})];
         let external = document.is_none().then(|| {
             patterns.push(json!({"resourceType": "Document", "requestStage": "Response"}));
-            session.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": &*EXTERNAL_SCHEMES, "runImmediately": true}))
+            session.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": &*SITE_SCRIPTS, "runImmediately": true}))
         });
         // Com SOCKS, `0.0.0.0` e `[::]` iriam direto a este computador: todo pedido a eles para e vira `localhost`.
         if proxied { patterns.extend(["*://0.0.0.0*", "*://[::]*"].map(|p| json!({"urlPattern": p, "requestStage": "Request"}))); }
@@ -1093,7 +1104,7 @@ fn listen(
             p(&|page| { page.notice = Some(text.clone()); page.notice_seq += 1; });
         }
     });
-    // A navegação para app da máquina que o `EXTERNAL_SCHEMES` cancelou: o sistema abre o endereço.
+    // As navegações que o `SITE_SCRIPTS` cancelou: texto copiado ou endereço de app da máquina.
     if !block_documents {
         let ev = events.clone();
         let _ = session.on("Page.frameScheduledNavigation", move |params| {
@@ -1811,7 +1822,7 @@ mod tests {
     }
 
     /// Endereço de app da máquina: o redirecionamento do servidor (`Location: slack://…`) não navega e vai ao sistema, e a
-    /// navegação que o `EXTERNAL_SCHEMES` cancelou na página chega pelo `frameScheduledNavigation`. Esquema recusado
+    /// navegação que o `EXTERNAL_SCHEMES_JS` cancelou na página chega pelo `frameScheduledNavigation`. Esquema recusado
     /// (`smb:`) também não navega, e não vai a lugar nenhum. O resto segue.
     #[::gpui::test]
     fn an_address_of_a_machine_app_goes_to_the_system_and_the_page_stays(cx: &mut ::gpui::TestAppContext) {
@@ -1845,7 +1856,8 @@ mod tests {
         ]);
     }
 
-    /// O texto copiado pela página chega inteiro (acento, quebra de linha, `%`) e não é aberto como endereço de app.
+    /// O texto copiado pela página chega inteiro (acento, quebra de linha, `%`) e não é aberto como endereço de app. Sem o
+    /// prefixo sorteado, não vale: qualquer quadro da página pode navegar.
     #[::gpui::test]
     fn text_copied_by_the_page_reaches_the_app_and_is_not_opened(cx: &mut ::gpui::TestAppContext) {
         use std::{cell::{Cell, RefCell}, rc::Rc};
@@ -1855,7 +1867,8 @@ mod tests {
         let state = Rc::new(RefCell::new(crate::browser::model::PageState::default()));
         let executor = cx.foreground_executor().clone();
         let _publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), false, None, false, true, &Rc::new(Cell::new(false)));
-        for url in ["hangar-copy:ol%C3%A1%0A100%25%20certo", "hangar-copy:"] {
+        let prefix = super::COPY_PREFIX.as_str();
+        for url in [format!("{prefix}ol%C3%A1%0A100%25%20certo"), prefix.to_owned(), "hangar-copy:de-outro-quadro".to_owned()] {
             session.contract_event("Page.frameScheduledNavigation", json!({"frameId": "MAIN", "reason": "scriptInitiated", "url": url}));
         }
         let (mut copied, mut opened) = (vec![], vec![]);
@@ -1869,10 +1882,9 @@ mod tests {
     /// A página cancela exatamente o que o app manda ao sistema: o script leva a lista do `model`.
     #[test]
     fn the_page_script_keeps_the_same_schemes_the_app_keeps() {
-        assert!(!super::EXTERNAL_SCHEMES.contains("__KEPT__"));
-        assert!(!super::EXTERNAL_SCHEMES.contains("__COPY__"));
-        assert!(super::EXTERNAL_SCHEMES.contains(super::COPY_SCHEME));
-        assert!(super::EXTERNAL_SCHEMES.contains(&crate::browser::model::BROWSER_SCHEMES.join("|")));
+        for marker in ["__KEPT__", "__COPY__", "__SELECTED__"] { assert!(!super::SITE_SCRIPTS.contains(marker), "{marker}"); }
+        assert!(super::SITE_SCRIPTS.contains(super::COPY_PREFIX.as_str()));
+        assert!(super::SITE_SCRIPTS.contains(&crate::browser::model::BROWSER_SCHEMES.join("|")));
     }
 
     #[test]
