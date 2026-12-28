@@ -8,8 +8,9 @@ use super::protocol::RuntimeError;
 /// A pasta gravada no sidecar. Apagada, a de onde a worktree da sessão saiu: o `--resume` acha a
 /// conversa em qualquer pasta e continua gravando no mesmo arquivo. Sem as duas a recusa é `launch_*`
 /// (definitiva): tentar de novo não traz a pasta de volta. Erro de leitura que não é ausência pode passar
-/// (montagem de rede caída) e fica fora do `launch_*`, para a religação tentar de novo. Bloqueante.
-pub fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError> {
+/// (montagem de rede caída) e fica fora do `launch_*`, para a religação tentar de novo. `allowed` diz se a sessão pode
+/// subir na origem achada; `false` é a mesma recusa de quem não tem origem. Bloqueante.
+pub fn resolve(home: &Path, meta: &Value, allowed: impl FnOnce(&Path) -> Result<bool, RuntimeError>) -> Result<PathBuf, RuntimeError> {
     let cwd = meta["cwd"].as_str().filter(|cwd| !cwd.is_empty())
         .ok_or_else(|| RuntimeError::new("launch_cwd", "o arquivo da sessão não diz a pasta dela"))?;
     match std::fs::metadata(cwd) {
@@ -34,6 +35,9 @@ pub fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError> {
         };
         return Err(RuntimeError::new("launch_cwd_missing", &detail));
     };
+    if !allowed(Path::new(origin))? {
+        return Err(RuntimeError::new("launch_cwd_missing", &format!("a pasta da sessão foi apagada: {cwd}; a de origem fica fora da pasta do convidado")));
+    }
     tracing::warn!(session = meta["name"].as_str().unwrap_or_default(), code = "launch_cwd_moved", gone = cwd, origin,
         "a worktree da sessão foi apagada; o processo sobe na pasta de onde ela saiu");
     Ok(origin.into())
@@ -78,8 +82,10 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::resolve;
+    use super::RuntimeError;
     use crate::session_open::record;
+
+    fn resolve(home: &Path, meta: &Value) -> Result<std::path::PathBuf, RuntimeError> { super::resolve(home, meta, |_| Ok(true)) }
 
     fn nowhere() -> tempfile::TempDir { tempfile::tempdir().unwrap() }
 
@@ -222,6 +228,41 @@ mod tests {
         std::fs::write(record::dir(home.path()).join(format!("{key}.json")), serde_json::to_vec(&opened).unwrap()).unwrap();
         record::write(home.path(), &opened).unwrap();
         assert_eq!(record::read(home.path(), &key).unwrap().unwrap().cwd_origin, None);
+    }
+
+    /// Metadados do git ilegíveis não desmentem a origem: ela fica para quando a worktree sumir.
+    #[test]
+    fn an_unreadable_git_keeps_the_recorded_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let (tree, admin) = (home.path().join("tmp/app-PM-7"), main.join(".git/worktrees/PM-7"));
+        for dir in [&tree, &admin] { std::fs::create_dir_all(dir).unwrap(); }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        std::fs::write(admin.join("gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+        let key = "ea".repeat(16);
+        spec(home.path(), &key, &tree, Value::Null);
+        let opened = record::read(home.path(), &key).unwrap().unwrap();
+        record::write(home.path(), &opened).unwrap();
+        // Uma pasta no lugar do arquivo: a leitura falha sem ser por ausência, em qualquer sistema e usuário.
+        std::fs::remove_file(admin.join("gitdir")).unwrap();
+        std::fs::create_dir(admin.join("gitdir")).unwrap();
+        record::write(home.path(), &opened).unwrap();
+        assert_eq!(record::read(home.path(), &key).unwrap().unwrap().cwd_origin.as_deref().map(Path::new), Some(main.as_path()));
+    }
+
+    /// Registro ilegível com a worktree já apagada: vale a origem que o spec recebido trouxe.
+    #[test]
+    fn an_unreadable_record_keeps_the_origin_of_the_given_spec() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let gone = home.path().join("tmp/app-PM-8");
+        let key = "eb".repeat(16);
+        spec(home.path(), &key, &gone, Value::Null);
+        let mut opened = record::read(home.path(), &key).unwrap().unwrap();
+        opened.cwd_origin = Some(main.to_str().unwrap().into());
+        std::fs::write(record::dir(home.path()).join(format!("{key}.json")), "{torto").unwrap();
+        record::write(home.path(), &opened).unwrap();
+        assert_eq!(resolve(home.path(), &json!({"cwd": gone, "key": key})).unwrap(), main);
     }
 
     #[test]

@@ -359,8 +359,8 @@ async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut Runtime
 
 async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path,prep:Option<ClaudeLaunchPrep>) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
     let recorded = target.binding.pid;
-    let (key,probe,home) = (target.key.clone(),target.metadata.clone(),policy.codex_environment().home);
-    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&home,&probe)))
+    let (key,name,probe,env) = (target.key.clone(),target.name.clone(),target.metadata.clone(),policy.codex_environment());
+    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&env,&name,&key,&probe)))
         .await.map_err(|_|failure("launch_job"))?;
     if state == Some(process::Liveness::Ours) {
         // Processo de antes de reiniciar o servidor: o ator manda a pasta em uso, não a da worktree apagada.
@@ -546,13 +546,13 @@ pub(super) async fn acquire_codex_pool(
     allow_surviving: bool,
 ) -> Result<super::codex_pool::AcquireOutcome, RuntimeError> {
     let (base, dir, mut meta) = (policy.codex_environment(), sidecar_dir.to_owned(), target.metadata.clone());
-    let home = base.home.clone();
+    let (name, key) = (target.name.clone(), target.key.clone());
     if let Value::Object(fields) = &mut meta {
         fields.insert("name".into(), json!(target.name));
         fields.insert("key".into(), json!(target.key));
     }
     let (cwd, pool_key, launch) = tokio::task::spawn_blocking(move || {
-        let cwd = super::launch_cwd::resolve(&home, &meta)?;
+        let cwd = super::launch_cwd::resolve(&base, &name, &key, &meta)?;
         let (pool_key, launch) = super::codex_launch::pool_launch_env(&base, &dir, &meta)?;
         Ok::<_, RuntimeError>((cwd, pool_key, launch))
     })
@@ -3444,8 +3444,8 @@ impl RuntimeRegistry {
             Arc::new(recipe)
         };
         let sidecar_dir=self.policy.claude_sidecar_dir()?;
-        let (probe,home)=(target.metadata.clone(),self.policy.codex_environment().home);
-        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&home,&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
+        let (probe,env,owned,life)=(target.metadata.clone(),self.policy.codex_environment(),name.to_owned(),key.to_owned());
+        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&env,&owned,&life,&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
         reconcile_sidecar_account(&self.policy,&target.metadata,&cwd).await?;
         // A vida nova sai do spec da sessão com a configuração de agora, nunca da receita do processo que
         // morre: a mesma conversa, o modo pedido e o modelo e o esforço que ela usava.

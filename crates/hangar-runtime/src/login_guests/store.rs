@@ -378,6 +378,14 @@ impl Store {
             _ => Some(g),
         }
     }
+    /// A raiz do convidado dono da sessão, só leitura; `None`: a sessão é do dono. Arquivo ilegível é erro.
+    pub fn session_root(&self, name: &str, key: &str) -> Result<Option<PathBuf>> {
+        let doc = self.load()?;
+        let entry = &doc["sessions"][name];
+        // Só outra chave desfaz o dono: a vida em outro formato não diz de quem a sessão é.
+        if hangar_api::session::runtime_key(entry["life"].as_str()).is_some_and(|stored| stored != key) { return Ok(None); }
+        Ok(doc["guests"].as_array().into_iter().flatten().find(|g| g["id"] == entry["guest"]).and_then(guest).map(|g| g.root))
+    }
     /// Algum convidado vê a sessão pela regra do `visible`: ela é de um convidado (na mesma vida), ou algum vê
     /// as do dono. Uma leitura, sem gravar a vida como o `owner` grava; arquivo ilegível é erro, nunca "ninguém".
     pub fn seen_by_any_guest(&self, name: &str, life: Option<&str>) -> Result<bool> {

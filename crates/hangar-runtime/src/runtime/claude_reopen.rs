@@ -1448,11 +1448,11 @@ impl RuntimeRegistry {
                 // Confere e guarda a receita pronta da subida (conta, motor, modo, Fast) antes de encerrar
                 // a vida antiga, aplicando ajustes de `context_window`/`service_tier` direto em `meta`.
                 let (bridge,owned,handle)=(self.policy_plugin_bridge(),name.to_owned(),tokio::runtime::Handle::current());
-                let (mut check,env,next_cwd)=(meta,env.clone(),next.cwd.clone());
+                let (mut check,env,next_cwd,key)=(meta,env.clone(),next.cwd.clone(),next.key.clone());
                 let (meta,prepared)=tokio::task::spawn_blocking(move||{
                     let launch=super::claude_launch::prepare_for_reopen(&env,bridge.as_ref(),&mut check,&owned,handle)?;
                     let stamp=super::gateway::claude_config_stamp(check["config_dir"].as_str().filter(|d|!d.is_empty()));
-                    let cwd=super::launch_cwd::resolve(&env.home,&check)?;
+                    let cwd=super::launch_cwd::resolve(&env,&owned,&key,&check)?;
                     // Só conta como já reconciliada se a pasta resolvida coincide com `&next.cwd` que passou em `reconcile_account`.
                     let reconciled=reconciled && cwd==std::path::Path::new(&next_cwd);
                     Ok::<_,RuntimeError>((check,super::gateway::PreparedClaudeLaunch { launch,stamp,cwd,reconciled }))

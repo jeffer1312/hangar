@@ -38,7 +38,7 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     }
     // O Arquivo reabre a mesma conversa com outra chave, inclusive depois de desligar a beta.
     remember_privacy(home, &spec.key, spec.conversation.as_deref())?;
-    let main = if spec.worktree.is_none() { hangar_workspace::worktrees::linked_main(&spec.cwd) } else { None };
+    let main = if spec.worktree.is_none() { hangar_workspace::worktrees::linked_main(&spec.cwd) } else { Ok(None) };
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let recorded = read(home, &spec.key).unwrap_or_else(|error| {
         // Sem a releitura, o que só o disco guarda (descrição, continuar sozinho) sai com o spec recebido.
@@ -48,9 +48,16 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     let mut spec = spec.clone();
     // O spec remontado (troca de agente, sidecar) não sabe da tarefa agendada que abriu a sessão.
     if spec.scheduled_task.is_none() { spec.scheduled_task = recorded.as_ref().and_then(|r| r.scheduled_task.clone()); }
-    // Com a worktree já apagada, vale a origem gravada enquanto ela existia; outra pasta no mesmo caminho não a herda.
-    spec.cwd_origin = main.or_else(|| recorded.as_ref().filter(|r| r.cwd == spec.cwd && !Path::new(&r.cwd).exists())
-        .and_then(|r| r.cwd_origin.clone()));
+    // Com a worktree já apagada, ou o git dela ilegível agora, vale a origem gravada enquanto ela existia; outra pasta no
+    // mesmo caminho não a herda.
+    spec.cwd_origin = match main {
+        Ok(Some(main)) => Some(main),
+        Ok(None) if Path::new(&spec.cwd).exists() => None,
+        _ => match &recorded {
+            Some(recorded) => recorded.cwd_origin.clone().filter(|_| recorded.cwd == spec.cwd),
+            None => spec.cwd_origin,
+        },
+    };
     match recorded {
         Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description
             || recorded.description_auto_done != spec.description_auto_done => {
@@ -138,7 +145,7 @@ pub fn fill_worktree_origins(home: &Path) -> usize {
         let main = if spec.worktree.is_some() {
             Some(hangar_workspace::worktrees::main_repo_of(tree)).filter(|main| main != tree)
         } else {
-            hangar_workspace::worktrees::linked_main(tree)
+            hangar_workspace::worktrees::linked_main(tree).ok().flatten()
         };
         let Some(main) = main else { continue };
         // A trava só na gravação, relendo: a varredura não segura as outras escritas do registro.
