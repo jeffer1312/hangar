@@ -3,6 +3,8 @@ use std::net::IpAddr;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageState {
+    /// O documento à vista é a página de erro do navegador, também quando a própria página se recarregou.
+    pub unreachable: bool,
     pub url: Option<String>,
     pub title: String,
     pub loading: bool,

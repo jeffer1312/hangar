@@ -396,7 +396,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   no Ardia vale a permissão por origem do CDP (`Browser.setPermission`). O `chrome-headless-shell` a ignora: ele leva a opção
   que libera o microfone para o processo inteiro, e toda resposta de documento de outra origem sai com
   `Permissions-Policy: microphone=()` (`mic_guard`), com service worker desviado: o documento que ele entrega não passa pela
-  trava. Essa opção nunca entra no Chromium do painel. A página fala por
+  trava. O `foreign_guard` tira a API dos documentos sem resposta de rede (`blob:`) e, no macOS, dos quadros de fora. Câmera e
+  tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
 
@@ -429,7 +430,11 @@ do app, e a faixa, uma página de fundo transparente que `hangar://assistant/tal
 | O mesmo, com `Permissions-Policy: microphone=()` nas outras origens | abre | `NotAllowedError`, também em iframe com `allow="microphone *"` |
 
 **Service worker**, no mesmo dia: um site de fora que respondia a navegação pelo service worker dele abria o microfone, porque
-essa resposta não pausa no `Fetch`. `Network.setBypassServiceWorker` fecha, mas só com `Network.enable` antes.
+essa resposta não pausa no `Fetch`. `Network.setBypassServiceWorker` fecha, mas só com `Network.enable` antes. O mesmo valia
+para o site que navegava para um `blob:` dele: ali um script que roda antes dos da página retira `getUserMedia`, e resistiu a
+iframe vazio, `srcdoc` e `blob:`. A janela de `window.open` escapava, por isso o script também não a devolve.
+
+**`Fetch.continueResponse` sem `responsePhrase`** recusa código fora do padrão (522 de um túnel), e a carga fica presa.
 
 **Som**, com microfone e saída virtuais num PipeWire à parte: os três motores captam o tom tocado no microfone, tocam a saída
 e cancelam o eco (de -31 dB para -75 a -84 dB só com o som da própria página no microfone, sem perder o tom de quem fala).
@@ -442,7 +447,8 @@ porque a conversa começa pelo atalho, sem clique na página (`--autoplay-policy
 (`chromium-assistant`): o login do painel não vale nele.
 
 No Windows a página é pintada como a da conversa, numa WebView2 com pasta própria e `PermissionRequested` por origem. No macOS é
-janela filha, e o wry não diz qual origem pediu o microfone: vale a página que está à vista.
+janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
+fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
 
 ## Entrar com a Apple e com o Google no iPhone (28/12/2026)
 

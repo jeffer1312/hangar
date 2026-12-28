@@ -58,6 +58,7 @@ struct Running { engine: Rc<Engine>, _drain: Task<()>, framed: bool }
 
 pub(super) struct Page {
     site: AssistantSite,
+    #[cfg(not(target_os = "macos"))]
     window: AnyWindowHandle,
     running: Option<Running>,
     pub(super) focus: FocusHandle,
@@ -93,9 +94,10 @@ impl EventEmitter<Said> for Page {}
 impl Page {
     pub(super) fn new(mut site: AssistantSite, window: &mut Window, cx: &mut App) -> Entity<Self> {
         site.token = crate::video::proxy::random_id().unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
         let handle = window.window_handle();
         let page = cx.new(|cx| Self {
-            site, window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
+            site, #[cfg(not(target_os = "macos"))] window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
             loading: false, home: false, ready: false, wanted: false, error: None, down: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
@@ -114,6 +116,10 @@ impl Page {
         self.seq += 1;
         (self.running, self.error, self.down, self.ready, self.loading) = (None, None, false, false, true);
         cx.notify();
+        // Sem o segredo, qualquer quadro da página falaria com o app.
+        if self.site.token.is_empty() { return self.fail("no randomness".into(), cx); }
+        #[cfg(target_os = "macos")]
+        self.watch_load(cx);
         let starter = match Engine::prepare(window, cx) { Ok(starter) => starter, Err(error) => return self.fail(error, cx) };
         // Sem limite: o motor manda com `try_send` e quadro perdido não volta.
         let (events, received) = async_channel::unbounded();
@@ -143,6 +149,20 @@ impl Page {
         });
     }
 
+    /// O wry não avisa a carga que falhou: passado o prazo sem documento, a tela diz e oferece tentar de novo.
+    #[cfg(target_os = "macos")]
+    fn watch_load(&self, cx: &mut Context<Self>) {
+        let seq = self.seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(20)).await;
+            let _ = this.update(cx, |this, cx| if this.seq == seq && this.loading && !this.ready {
+                (this.loading, this.down) = (false, true);
+                this.failed_with(None, cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn fail(&mut self, error: String, cx: &mut Context<Self>) {
         crate::log_line(&format!("assistant: page did not open: {error}"));
         (self.error, self.loading, self.ready) = (Some(error), false, false);
@@ -169,6 +189,8 @@ impl Page {
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A que nunca abriu não tem o que recarregar no WKWebView.
+        if cfg!(target_os = "macos") && self.error.is_some() { return self.start(window, cx); }
         match self.engine().filter(|engine| engine.alive()) {
             Some(engine) => engine.reload(),
             None => return self.start(window, cx),
@@ -181,6 +203,9 @@ impl Page {
     pub(super) fn revive_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.error.is_some() || self.engine().is_some_and(|engine| !engine.alive()) { self.reload(window, cx); }
     }
+
+    /// Saiu da tela: o pedido que ainda esperava a página não começa uma conversa que ninguém vê.
+    pub(super) fn leave(&mut self) { self.wanted = false; self.hide(); }
 
     pub(super) fn hide(&self) { self.shown.set(false); if let Some(engine) = self.engine() { engine.hide(); } }
 
@@ -199,7 +224,9 @@ impl Page {
                 self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
                 // Em outra origem ou caída, não há quem responda; carga que não troca o documento (download) não a desfaz.
                 if !self.home { (self.ready, self.down) = (false, false); }
-                self.failed_with(state.error, cx);
+                // Durante a recarga o motor ainda traz o erro da carga anterior.
+                let error = state.error.or_else(|| state.unreachable.then(|| tr("own_assistant_down"))).filter(|_| !state.loading);
+                self.failed_with(error, cx);
                 #[cfg(not(target_os = "macos"))]
                 {
                     let window = self.window;

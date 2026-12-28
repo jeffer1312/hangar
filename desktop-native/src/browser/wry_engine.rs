@@ -168,15 +168,12 @@ impl Starter {
         /// Armazenamento próprio, dividido só entre a aba e a faixa. Antes do macOS 14 o sistema não tem mais de um, e o
         /// login do painel vale aqui também.
         const STORE: [u8; 16] = *b"hangar-assistant";
-        let foreign = format!("(()=>{{if(location.origin==={}||typeof MediaDevices==='undefined')return;\
-            Object.defineProperty(MediaDevices.prototype,'getUserMedia',{{value:()=>Promise.reject(new DOMException('','NotAllowedError'))}})}})()",
-            serde_json::Value::from(site.origin.as_str()));
         let mut context = WebContext::new(None);
         let state = Rc::new(RefCell::new(model::PageState::default()));
         let trusted = Arc::new(AtomicBool::new(false));
         let (on_load, on_ipc, external) = ((state.clone(), events.clone(), trusted.clone(), site.origin.clone()), events.clone(), events.clone());
         let view = WebViewBuilder::new_with_web_context(&mut context).with_visible(false).with_focused(false).with_transparent(site.transparent)
-            .with_data_store_identifier(STORE).with_initialization_script_for_main_only(foreign, false)
+            .with_data_store_identifier(STORE).with_initialization_script_for_main_only(super::foreign_guard(&site.origin), false)
             .with_initialization_script(USER_INPUT).with_initialization_script(SAME_TAB)
             .with_initialization_script(super::assistant_script(&site, &format!("window.ipc.postMessage('{MESSAGE}'+m)")))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)

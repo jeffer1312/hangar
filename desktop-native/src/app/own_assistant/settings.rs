@@ -1,7 +1,7 @@
 //! Configurações › Assistente: a escolha entre o Assistente do Hangar e o próprio, e os campos do próprio.
 use super::*;
 use crate::app::settings::{settings_alert_banner, page_kit::{card, seg, seg_option}};
-use crate::app::vault::{Entry, Status};
+use crate::app::vault::Entry;
 use gpui_kit::component::menu::PopupMenuItem;
 
 /// A gravação espera a pessoa parar de digitar.
@@ -147,7 +147,7 @@ impl Hangar {
             let read = async move { Ok::<_, Failure>(futures::join!(local.server_read(&["vault", "status"], &[], 45), local.server_read(&["vault", "entries"], &[], 45))) };
             run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
                 let Ok((Ok(status), Ok(entries))) = both else { return crate::log_line("assistant: vault did not answer the sign-in") };
-                let (Ok(status), Ok(entries)) = (serde_json::from_value::<Status>(status), serde_json::from_value::<Vec<Entry>>(entries)) else {
+                let (Ok(status), Ok(entries)) = (serde_json::from_value::<crate::app::vault::Status>(status), serde_json::from_value::<Vec<Entry>>(entries)) else {
                     return crate::log_line("assistant: vault answer not understood");
                 };
                 let Some(keeper) = this.vault_keeper(&api, &status) else { return crate::log_line("assistant: vault owner not connected") };

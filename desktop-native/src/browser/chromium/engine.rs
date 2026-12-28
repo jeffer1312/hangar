@@ -670,6 +670,7 @@ impl Starter {
                     browser.guard_microphone(engine.session.id(), &site.origin);
                     // Documento entregue por service worker não pausa no `Fetch` e escaparia do `mic_guard`; o desvio só
                     // vale com o domínio Network ligado.
+                    calls.push(("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::foreign_guard(&site.origin)})));
                     calls.extend([("Network.enable", json!({})), ("Network.setBypassServiceWorker", json!({"bypass": true}))]);
                 }
                 let sent: Vec<_> = calls.into_iter().map(|(method, params)| (method, engine.session.call(method, params))).collect();
@@ -969,7 +970,9 @@ fn mic_guard(origin: &str, paused: &Value) -> Option<Value> {
     // Na origem configurada a política que a página já tem continua valendo; na chave repetida, a última vence.
     let value = if own { "camera=(), display-capture=()" } else { "microphone=(), camera=(), display-capture=()" };
     headers.push(json!({"name": "Permissions-Policy", "value": value}));
-    Some(json!({"requestId": paused["requestId"], "responseCode": status, "responseHeaders": headers}))
+    // Sem frase o CDP recusa o código fora do padrão (522 de um túnel) e a carga fica presa.
+    let phrase = paused["responseStatusText"].as_str().filter(|text| !text.is_empty()).unwrap_or("Unknown");
+    Some(json!({"requestId": paused["requestId"], "responseCode": status, "responsePhrase": phrase, "responseHeaders": headers}))
 }
 
 /// Para onde o documento redireciona (`Location`, já resolvido contra o endereço pedido), lido na pausa da resposta.
@@ -1045,7 +1048,7 @@ fn listen(
         let url = failed.unwrap_or(frame["url"].as_str().unwrap_or("")).to_owned();
         let keep = failed.is_some();
         // A página de erro de uma navegação bloqueada traz o aviso do bloqueio: ele fica com ela.
-        p(&|page| { page.url = Some(url.clone()); page.dialog = None; if !keep { page.error = None; page.notice = None; } });
+        p(&|page| { page.url = Some(url.clone()); page.unreachable = keep; page.dialog = None; if !keep { page.error = None; page.notice = None; } });
         h();
     });
     let (p, h, m) = (publish.clone(), history.clone(), main.clone());
@@ -1769,6 +1772,7 @@ mod tests {
         let guard = |url, status| super::mic_guard("https://assistant.test", &paused(url, status));
         let own = guard("https://assistant.test/talk?hangar=1", 200).unwrap();
         let last = own["responseHeaders"].as_array().unwrap().last().unwrap();
+        assert_eq!(own["responsePhrase"], "Unknown", "sem frase o motor recusa um código como o 522");
         assert_eq!(last["value"], "camera=(), display-capture=()", "a origem configurada perde a câmera e a tela, não o microfone");
         assert!(guard("https://login.test/", 302).is_none(), "o redirecionamento segue");
         for outside in ["https://login.test/", "http://assistant.test/", "https://assistant.test:8443/"] {

@@ -308,7 +308,7 @@ impl Hangar {
     pub(super) fn own_assistant_leave(&mut self, cx: &mut Context<Self>) {
         if !self.own_assistant.open { return; }
         self.own_assistant.open = false;
-        if let Some((page, _)) = &self.own_assistant.tab { page.read(cx).hide(); }
+        if let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, _| page.leave()); }
         self.redraw(panes::Area::Top, cx);
     }
 

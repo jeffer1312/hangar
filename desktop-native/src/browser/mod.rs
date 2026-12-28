@@ -117,6 +117,22 @@ img.src=pick?pick.href:'/favicon.ico';
 }})()"#)
 }
 
+/// Roda antes dos scripts de todo documento, em todo quadro: fora da origem configurada, o microfone, a câmera e a tela somem.
+/// Vale para o que não tem resposta de rede onde pôr a política (`blob:`) e para o quadro que o motor não identifica. A
+/// janela nova já vira navegação na própria aba; aqui ela não é devolvida, porque nasceria sem este script.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn foreign_guard(origin: &str) -> String {
+    let origin = serde_json::Value::from(origin);
+    format!(r#"(()=>{{
+if(self.origin==={origin})return;
+const no=()=>Promise.reject(new DOMException('','NotAllowedError'));
+const cut=(t,k,value)=>{{if(t&&k in t)Object.defineProperty(t,k,{{value,writable:false,configurable:false}})}};
+if(typeof MediaDevices!=='undefined')for(const k of ['getUserMedia','getDisplayMedia'])cut(MediaDevices.prototype,k,no);
+for(const k of ['getUserMedia','webkitGetUserMedia'])cut(Navigator.prototype,k,(_,ok,bad)=>{{if(bad)bad(new DOMException('','NotAllowedError'))}});
+cut(window,'open',u=>{{if(u)location.href=u;return null}});
+}})()"#)
+}
+
 /// O pedido do app à página: `talk` ou `stop`.
 pub fn assistant_call(action: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{{action:{}}}}}))", serde_json::Value::from(action))
