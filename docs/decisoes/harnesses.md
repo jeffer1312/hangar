@@ -775,7 +775,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   nunca a chave. Sem migração, rotação ou troca automática por cota.
 - **O preparo de uma conta Codex nunca segura nem recusa a abertura**, com e sem terminal, nem na primeira vez da
   conta: a sessão abre com o que a conta já tem, com o preparo parado, em andamento, `partial` ou `error`, e com o
-  servidor fora no lançador do terminal. A abertura só o pede, e ele roda ao fundo. A marca `.hangar-prepared-v1` diz
+  servidor fora no lançador do terminal. A abertura só o pede, e ele roda ao fundo. Recusa só a conta em login, saída ou
+  exclusão (`account_busy`) ou que não existe mais, e a sessão isolada da bancada em conta sem a marca. A marca `.hangar-prepared-v1` diz
   que um preparo já terminou bem ou parcial; falha não a apaga. Pendências do `partial`, e qualquer estado antes da
   primeira marca, saem em `avisos` e no pane; o `error` de conta já marcada, só no log. A falha do preparo grava
   `codex_account_prepare_failed` com o motivo. Ver
@@ -4925,8 +4926,9 @@ espera apareceu como `HTTP 499`.
 
 - **O login basta para o Codex rodar.** O preparo copia preferências, MCP, skills, hooks e plugins da padrão; faltar isso é aviso.
 - **Custo aceito**: a primeira sessão de uma conta nova pode abrir sem os plugins e as skills.
-- **Recusa que ficou**: conta que não existe ou não é do Hangar, e conta em login, saída ou exclusão (`account_busy`), que
-  ficaria sem dono debaixo da sessão.
+- **Recusa que ficou**: conta que não existe ou não é do Hangar, conta em login, saída ou exclusão (`account_busy`), que
+  ficaria sem dono debaixo da sessão, e a sessão isolada da bancada em conta sem a marca, que mediria sem plugins e skills
+  sem dizer.
 - **Nova tentativa**: cada abertura pede o preparo que falta, e a manutenção ao fundo refaz o que falhou ou foi cortado; a conta
   que nunca foi pedida continua por conta da abertura.
 - **Instruções do projeto**: a confiança da pasta e o `AGENTS.override.md` valem também na conta ainda não preparada, sem

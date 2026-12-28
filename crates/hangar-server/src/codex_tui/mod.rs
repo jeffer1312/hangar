@@ -245,7 +245,10 @@ async fn flow(raw: &[String], env: &[(String, String)], life: &mut session::Life
             codex_home: &plan.codex_home,
             server: prepare::server_of(env, &home),
         };
-        prepare::run(&target, &screen).await;
+        if let Err(reason) = prepare::run(&target, &screen).await {
+            screen.say(&format!("a sessão não abriu: {reason}"));
+            return Exit::opening(1);
+        }
     }
     stages.mark("preparo");
     let endpoint = match app_server::free_endpoint() {

@@ -53,7 +53,6 @@ const PARTIAL_RETRY: Duration = Duration::from_secs(300);
 /// Abaixo dos 5 s que o lançador dá a cada pedido.
 const PROJECT_WAIT: Duration = Duration::from_secs(2);
 const BACKGROUND_WAIT: Duration = Duration::from_secs(20);
-const ACCOUNT_BUSY: &str = "account_busy";
 
 pub fn running() -> Value {
     json!({"status":"running","trust_pending":false,"issues":[],"etapa":null})
@@ -89,7 +88,7 @@ impl AccountService {
 
     /// Pede o preparo ao fundo e devolve o último estado gravado: preparo lento ou com falha nunca
     /// segura nem recusa a abertura, nem na primeira vez da conta. Só recusa a conta em login, saída ou
-    /// exclusão, que ficaria sem dono debaixo da sessão.
+    /// exclusão, que ficaria sem dono debaixo da sessão, e a que já não existe.
     pub async fn prepare_for_session(&self, account: &Account, bridge: Option<AccountsBridge>) -> Result<Value, AccountError> {
         let prepared = Self::prepared(account);
         let asked = match bridge {
@@ -98,7 +97,8 @@ impl AccountService {
         };
         let status = match asked {
             Ok(status) => status,
-            Err(error) if error.code == ACCOUNT_BUSY => return Err(error),
+            // 4xx é da conta (ocupada ou apagada); 5xx é do serviço, e a conta abre como está.
+            Err(error) if error.status < 500 => return Err(error),
             Err(error) => {
                 tracing::warn!(code="codex_prepare_request_failed", reason=error.code, account=%account.id, "o preparo não foi pedido; a conta abre como está");
                 return Ok(failed(error.code));
@@ -302,7 +302,7 @@ impl AccountService {
         let key =
             AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
         let guard = self.locks.try_acquire(&key, GuardMode::Shared).map_err(|error| match error {
-            super::LockError::Busy => AccountError::new(409, ACCOUNT_BUSY, "a conta está em login, saída ou exclusão; tente quando terminar", json!({})),
+            super::LockError::Busy => AccountError::new(409, "account_busy", "a conta está em login, saída ou exclusão; tente quando terminar", json!({})),
             super::LockError::Io(_) => AccountError::io(),
         })?;
         self.resolve(Provider::Codex, &account.id)?;
@@ -333,6 +333,10 @@ impl AccountService {
             let previous = stored
                 .map(|stored| states.get(&key).map_or(stored, |state| state.result.clone()))
                 .filter(|value| value["status"] != "running");
+            // Sem isto, uma queda antes do primeiro resultado leria "idle", e a manutenção não refaria a conta.
+            if self.stored_status(account, &key)["status"] == "idle" {
+                Self::persist(&self.result_path(&key)?, &running())?;
+            }
             states.insert(
                 key.clone(),
                 PreparationState {

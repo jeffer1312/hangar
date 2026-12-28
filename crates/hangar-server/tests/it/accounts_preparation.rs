@@ -422,6 +422,9 @@ async fn the_first_open_does_not_wait_for_the_preparation() {
             .expect("a abertura esperou o preparo")
             .unwrap();
         assert!(!AccountService::prepared(&account));
+        // Se o servidor cair agora, a manutenção reconhece a conta cortada.
+        let key = AccountKey::new(Provider::Codex, &account.home).unwrap();
+        assert_eq!(service.stored_status(&account, &key)["status"], "running");
         assert!(receive.try_recv().is_err(), "a abertura usa o preparo que já está em andamento");
         release.add_permits(1);
         settled(&service, &account, &bridge).await;
@@ -542,4 +545,7 @@ async fn an_account_in_login_or_removal_refuses_the_open() {
     drop(guard);
     service.prepare_for_session(&account, Some(bridge())).await.unwrap();
     settled(&service, &account, &bridge()).await;
+    std::fs::remove_dir_all(&account.home).unwrap();
+    let refused = service.prepare_for_session(&account, Some(bridge())).await.unwrap_err();
+    assert_eq!((refused.status, refused.code), (404, "codex_account_not_found"));
 }

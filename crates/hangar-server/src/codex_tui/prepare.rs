@@ -9,6 +9,8 @@ use serde_json::Value;
 use super::Screen;
 use crate::accounts::preparation::PREPARED_MARKER;
 
+/// A única recusa: abrir agora subiria sobre uma conta que está sendo apagada ou trocando de login.
+const BUSY: &str = "a conta está em login, saída ou exclusão; tente quando terminar";
 /// Prazo de cada pedido.
 const REQUEST: Duration = Duration::from_secs(5);
 /// O `quote(..., safe='')`: só letras, números e `-._~` ficam.
@@ -50,6 +52,7 @@ async fn ask(server: &Server, method: reqwest::Method, path: &str) -> Result<ser
         Err(_) => return Err(format!("pedido a 127.0.0.1:{port} falhou")),
     };
     let status = response.status();
+    if status == reqwest::StatusCode::CONFLICT { return Err(BUSY.into()); }
     if !status.is_success() {
         return Err(format!("HTTP {}", status.as_u16()));
     }
@@ -67,21 +70,22 @@ fn issues(result: &serde_json::Map<String, Value>) -> Vec<String> {
         .filter_map(|issue| issue.get("code").and_then(Value::as_str).filter(|code| valid(code)).map(str::to_owned)).collect()
 }
 
-/// Pede o preparo que falta e diz as pendências; nunca segura nem recusa a abertura.
-pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) {
+/// Pede o preparo que falta e diz as pendências, sem segurar a abertura; `Err` é o motivo de não abrir.
+pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), String> {
     let path = path(target.account, target.cwd);
     let first = match ask(&target.server, reqwest::Method::GET, &path).await {
         Ok(result) => result,
         Err(reason) => {
             // Sem o servidor, quem confia a pasta é o lançador.
             crate::session_open::codex::pretrust(target.codex_home, target.cwd);
-            return not_requested(target, &reason, screen);
+            not_requested(target, &reason, screen);
+            return Ok(());
         }
     };
     let marked = target.codex_home.join(PREPARED_MARKER).is_file();
     let state = first.get("status").and_then(Value::as_str);
     match state {
-        Some("ready") => return,
+        Some("ready") => return Ok(()),
         Some("partial") => report(&first, screen),
         Some("error") if !marked => report(&first, screen),
         _ => {}
@@ -89,11 +93,14 @@ pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) {
     // Sem a marca pede sempre: o servidor junta com a rodada em curso, e "running" pode ser resto de uma que caiu.
     if (state != Some("running") || !marked)
         && let Err(reason) = ask(&target.server, reqwest::Method::POST, &path).await {
-        return not_requested(target, &reason, screen);
+        if reason == BUSY { return Err(reason); }
+        not_requested(target, &reason, screen);
+        return Ok(());
     }
     if !marked {
         screen.say("os plugins e as skills da conta ainda estão sincronizando ao fundo; a sessão abre com o que ela já tem");
     }
+    Ok(())
 }
 
 /// As pendências gravadas, sem segurar a abertura.
@@ -173,14 +180,16 @@ mod tests {
             let issues = if status == "error" { json!([{"code": "x"}]) } else { json!([]) };
             let (server, seen) = fake_server(vec![(200, json!({"status": status, "issues": issues})), (202, json!({"status": "running"}))]).await;
             let lines = Lines::new();
-            run(&target(home.path(), server), &lines).await;
+            run(&target(home.path(), server), &lines).await.unwrap();
             assert_eq!(lines.all(), said, "{status}");
             assert_eq!(*seen.lock().unwrap(), ["GET", "POST"].map(|method| format!("{method} {PATH} Bearer fake-owner-token")), "{status}");
         }
         let (server, _) = fake_server(vec![(200, json!({"status": "idle"})), (500, json!({}))]).await;
         let lines = Lines::new();
-        run(&target(home.path(), server), &lines).await;
+        run(&target(home.path(), server), &lines).await.unwrap();
         assert_eq!(lines.all(), ["o preparo da conta não foi pedido (HTTP 500); a sessão abre com o que ela já tem"]);
+        let (server, _) = fake_server(vec![(200, json!({"status": "idle"})), (409, json!({"code": "account_busy"}))]).await;
+        assert_eq!(run(&target(home.path(), server), &Lines::new()).await, Err(BUSY.to_owned()));
     }
 
     /// Já preparada: abre com as pendências gravadas, e o preparo é só pedido.
@@ -191,14 +200,14 @@ mod tests {
         for (status, asked) in [("running", 1), ("ready", 1), ("error", 2)] {
             let (server, seen) = fake_server(vec![(200, json!({"status": status, "issues": [{"code": "x"}]})), (202, json!({"status": "running"}))]).await;
             let lines = Lines::new();
-            run(&target(home.path(), server), &lines).await;
+            run(&target(home.path(), server), &lines).await.unwrap();
             assert_eq!((seen.lock().unwrap().len(), lines.all().len()), (asked, 0), "{status}");
         }
         let (server, seen) = fake_server(vec![(200, json!({"status": "partial", "issues": [
             {"code": "plugin_fora_do_marketplace", "params": {"segredo": "x"}}, {"code": "skill_x"}, {"code": "Inválido!"}, "texto", {"code": 3}]})),
             (202, json!({"status": "running"}))]).await;
         let lines = Lines::new();
-        run(&target(home.path(), server), &lines).await;
+        run(&target(home.path(), server), &lines).await.unwrap();
         assert_eq!(lines.all(), ["pendência do preparo: plugin_fora_do_marketplace", "pendência do preparo: skill_x",
             "a sessão abre com pendências; confira a sincronização da conta"]);
         assert_eq!(seen.lock().unwrap().len(), 2);
@@ -214,7 +223,7 @@ mod tests {
         for (server, reason) in cases {
             let home = tempfile::tempdir().unwrap();
             let lines = Lines::new();
-            run(&target(home.path(), server), &lines).await;
+            run(&target(home.path(), server), &lines).await.unwrap();
             assert_eq!(lines.all(), [format!("o preparo da conta não foi pedido ({reason}); a sessão abre com o que ela já tem")]);
             assert_eq!(std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
                 "\n[projects.\"/repo com espaço é #%\"]\ntrust_level = \"trusted\"\n\n");
@@ -222,7 +231,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join(PREPARED_MARKER), json!({"version": 1, "status": "partial"}).to_string()).unwrap();
         let lines = Lines::new();
-        run(&target(home.path(), down), &lines).await;
+        run(&target(home.path(), down), &lines).await.unwrap();
         assert_eq!(lines.all().last().unwrap(), "a conta foi preparada com pendências; confira a sincronização da conta");
     }
 

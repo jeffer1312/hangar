@@ -701,7 +701,7 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
 
 /// Pede o preparo da conta Codex ao fundo; o que falta nela volta como aviso, nunca como recusa.
 async fn codex_preparation(st: &AppState, account_id: &str) -> Result<Option<String>,OpenError> {
-    let refused = |error: crate::accounts::AccountError| OpenError::new(error.status,error.code,error.message);
+    let refused = |error: crate::accounts::catalog::AccountError| OpenError::new(error.status,error.code,error.message);
     let account = st.accounts.resolve(crate::accounts::Provider::Codex,account_id).map_err(refused)?;
     let prepared = crate::accounts::AccountService::prepared(&account);
     let status = st.accounts.prepare_for_session(&account,crate::accounts::http::bridge(st).ok()).await.map_err(refused)?;
