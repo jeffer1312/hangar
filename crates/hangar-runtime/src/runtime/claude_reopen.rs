@@ -382,6 +382,14 @@ fn force_kill(left:&[(i64,f64)]) {
 /// A política que a CLI aplica ao bypass (`permissions.disableBypassPermissionsMode`), lida antes de
 /// encerrar a vida antiga: a conta, o projeto, a gerenciada da máquina e as escolhas da sessão. Arquivo
 /// ilegível recusa.
+/// A pasta em que a vida nova sobe. Com a worktree apagada ela é outra, e a política de bypass vale a de lá, lida antes
+/// de encerrar a vida antiga. `bypass`: a pasta da conta e as escolhas da sessão, quando ela sobe em bypass.
+fn start_cwd(env:&crate::accounts::environment::AccountEnvironment,name:&str,next:&SessionSpec,meta:&Value,bypass:Option<(PathBuf,Option<Value>)>) -> Result<PathBuf,RuntimeError> {
+    let cwd=super::launch_cwd::resolve(env,name,&next.key,meta)?;
+    if let Some((config,settings))=bypass.filter(|_|cwd!=std::path::Path::new(&next.cwd)) {bypass_policy(&config,&cwd,settings.as_ref(),&env.base)?;}
+    Ok(cwd)
+}
+
 fn bypass_policy(config:&std::path::Path,cwd:&std::path::Path,settings:Option<&Value>,env:&std::collections::BTreeMap<String,String>) -> Result<(),RuntimeError> {
     let forbids=|value:&Value|value["permissions"]["disableBypassPermissionsMode"]=="disable";
     let mut paths=vec![config.join("settings.json"),cwd.join(".claude/settings.json"),cwd.join(".claude/settings.local.json")];
@@ -1448,13 +1456,15 @@ impl RuntimeRegistry {
                 // Confere e guarda a receita pronta da subida (conta, motor, modo, Fast) antes de encerrar
                 // a vida antiga, aplicando ajustes de `context_window`/`service_tier` direto em `meta`.
                 let (bridge,owned,handle)=(self.policy_plugin_bridge(),name.to_owned(),tokio::runtime::Handle::current());
-                let (mut check,env,next_cwd,key)=(meta,env.clone(),next.cwd.clone(),next.key.clone());
+                let (mut check,env,spec)=(meta,env.clone(),next.clone());
+                let bypass=(mode==PermissionMode::BypassPermissions).then(||
+                    (next.account.config_dir().map_or_else(||env.claude_base.clone(),PathBuf::from),current.settings.clone()));
                 let (meta,prepared)=tokio::task::spawn_blocking(move||{
                     let launch=super::claude_launch::prepare_for_reopen(&env,bridge.as_ref(),&mut check,&owned,handle)?;
                     let stamp=super::gateway::claude_config_stamp(check["config_dir"].as_str().filter(|d|!d.is_empty()));
-                    let cwd=super::launch_cwd::resolve(&env,&owned,&key,&check)?;
+                    let cwd=start_cwd(&env,&owned,&spec,&check,bypass)?;
                     // Só conta como já reconciliada se a pasta resolvida coincide com `&next.cwd` que passou em `reconcile_account`.
-                    let reconciled=reconciled && cwd==std::path::Path::new(&next_cwd);
+                    let reconciled=reconciled && cwd==std::path::Path::new(&spec.cwd);
                     Ok::<_,RuntimeError>((check,super::gateway::PreparedClaudeLaunch { launch,stamp,cwd,reconciled }))
                 }).await
                     .map_err(|_|refused("relaunch_recipe","a subida nova não pôde ser preparada"))??;
@@ -1985,6 +1995,27 @@ mod tests {
         assert!(path.is_file());
         drop(mark);
         assert!(!path.exists());
+    }
+
+    /// Worktree apagada: a proibição de bypass gravada no repositório de origem recusa a reabertura.
+    #[test]
+    fn the_bypass_policy_is_the_one_of_the_folder_the_session_starts_in() {
+        let home = tempfile::tempdir().unwrap();
+        let mut vars = std::collections::BTreeMap::from([("HOME".to_owned(), home.path().to_str().unwrap().to_owned())]);
+        vars.insert("ProgramFiles".into(), home.path().join("programas").to_str().unwrap().to_owned());
+        let env = crate::accounts::environment::AccountEnvironment::from_map(vars);
+        let origin = home.path().join("app");
+        std::fs::create_dir_all(origin.join(".claude")).unwrap();
+        std::fs::write(origin.join(".claude/settings.json"), r#"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#).unwrap();
+        let gone = home.path().join("apagada");
+        let next: SessionSpec = serde_json::from_value(json!({"version": crate::session_open::SPEC_VERSION, "key": "ec".repeat(16), "name": "s",
+            "cwd": gone, "provider": "claude", "surface": "headless", "account": {"kind": "default"}, "account_source": "default",
+            "model": null, "effort": null, "service_tier": null, "permission_mode": "bypassPermissions", "subagent_model": null,
+            "customizations": null, "jev": false, "read_only": false, "worktree": null, "creator": null, "created_at": 1.0})).unwrap();
+        let meta = json!({"cwd": gone, "worktree_origin": origin});
+        let bypass = Some((home.path().join("conta"), None));
+        assert_eq!(start_cwd(&env, "s", &next, &meta, bypass).unwrap_err().code, "relaunch_policy_forbids_bypass");
+        assert_eq!(start_cwd(&env, "s", &next, &meta, None).unwrap(), origin);
     }
 
     /// O Python repassa o ambiente com o nome em maiúsculas (`PROGRAMFILES`); no Windows o nome não tem caixa.

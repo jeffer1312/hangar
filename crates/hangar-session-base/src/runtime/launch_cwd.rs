@@ -14,7 +14,10 @@ pub fn resolve(home: &Path, meta: &Value, allowed: impl FnOnce(&Path) -> Result<
     let cwd = meta["cwd"].as_str().filter(|cwd| !cwd.is_empty())
         .ok_or_else(|| RuntimeError::new("launch_cwd", "o arquivo da sessão não diz a pasta dela"))?;
     match std::fs::metadata(cwd) {
-        Ok(found) if found.is_dir() => return Ok(cwd.into()),
+        Ok(found) if found.is_dir() => {
+            if let Some(key) = meta["key"].as_str() { crate::session_open::record::recheck_origin(home, key, cwd); }
+            return Ok(cwd.into());
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Ok(_) => return Err(RuntimeError::new("launch_cwd_not_dir", &format!("o caminho da sessão não é uma pasta: {cwd}"))),
         Err(error) => return Err(RuntimeError::new("session_cwd_unreadable",
@@ -228,6 +231,13 @@ mod tests {
         std::fs::write(record::dir(home.path()).join(format!("{key}.json")), serde_json::to_vec(&opened).unwrap()).unwrap();
         record::write(home.path(), &opened).unwrap();
         assert_eq!(record::read(home.path(), &key).unwrap().unwrap().cwd_origin, None);
+
+        // A religação sobe na pasta nova sem regravar o registro: a origem cai ali mesmo.
+        std::fs::write(record::dir(home.path()).join(format!("{key}.json")), serde_json::to_vec(&opened).unwrap()).unwrap();
+        let meta = json!({"cwd": cwd, "key": key});
+        assert_eq!(resolve(home.path(), &meta).unwrap(), cwd);
+        std::fs::remove_dir_all(&cwd).unwrap();
+        assert_eq!(resolve(home.path(), &meta).unwrap_err().code, "launch_cwd_missing");
     }
 
     /// Metadados do git ilegíveis não desmentem a origem: ela fica para quando a worktree sumir.

@@ -167,6 +167,22 @@ pub fn fill_worktree_origins(home: &Path) -> usize {
     filled
 }
 
+/// A sessão vai subir em `cwd`, que existe: a origem gravada que o git desmente é trocada ou apagada. Leitura do git que
+/// falhou não desmente nada.
+pub(crate) fn recheck_origin(home: &Path, key: &str, cwd: &str) {
+    let stale = |spec: &SessionSpec| spec.worktree.is_none() && spec.cwd == cwd && spec.cwd_origin.is_some();
+    if !read(home, key).ok().flatten().is_some_and(|spec| stale(&spec)) { return; }
+    let Ok(main) = hangar_workspace::worktrees::linked_main(cwd) else { return };
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let written = path(home, key).and_then(|path| match read(home, key)?.filter(|now| stale(now) && now.cwd_origin != main) {
+        Some(spec) => write_at(home, &path, &SessionSpec { cwd_origin: main, ..spec }),
+        None => Ok(()),
+    });
+    if let Err(error) = written {
+        tracing::warn!(code = "worktree_origin_unwritten", key, %error, "origem da worktree não gravada no registro");
+    }
+}
+
 pub fn confirm_binding(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     if let Some(conversation) = &spec.conversation { save_binding_history(home, spec, conversation)?; }
     Ok(())
