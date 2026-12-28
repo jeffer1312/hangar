@@ -506,8 +506,8 @@ fn lock_all(paths: &Paths) -> Result<Locks, Error> {
         let lock = if hangar { lock_owned_within(path, paths.lock_wait) } else { lock_config_within(path, paths.lock_wait) };
         lock.map_err(|e| Error::io_caused(WarnCause::from_lock(&e), format!("{}: {e}", path.display())))
     };
-    let claude = files.iter().map(|path| acquire(path, false)).collect::<Result<Vec<_>, _>>()?;
     let hangar = owned.iter().map(|path| acquire(path, true)).collect::<Result<Vec<_>, _>>()?;
+    let claude = files.iter().map(|path| acquire(path, false)).collect::<Result<Vec<_>, _>>()?;
     Ok(Locks { claude, _hangar: hangar })
 }
 
