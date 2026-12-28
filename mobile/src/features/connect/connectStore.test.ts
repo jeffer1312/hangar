@@ -1215,6 +1215,26 @@ describe('entrada no iPhone', () => {
     expect(events).toMatchObject([{ evento: 'connect.apple_failed', codigo: String(status) }]);
   });
 
+  it('sessão encerrada com a folha da Apple aberta sai da conta em vez de culpar a Apple', async () => {
+    service(({ url, method }) => (url.pathname === '/v1/accounts' && method === 'DELETE' ? json({ error: 'x', reason: null }, 401) : undefined));
+    await open();
+    expect(await connect().deleteAccountWithApple()).toBe('session_ended');
+    expect(connect()).toMatchObject({ account: null, notice: m.connect_session_ended() });
+    expect(events).toEqual([]);
+  });
+
+  it('conta sem senha troca o e-mail pela credencial do aparelho, e a confirmação também a leva', async () => {
+    const calls = service(({ url }) => (url.pathname === '/v1/accounts/email/confirm' ? empty() : url.pathname === '/v1/accounts/email' ? json({ email: null, pending: null }) : undefined));
+    await open();
+    useConnect.setState({ settings: { ...settings, has_password: false } });
+    await connect().changeEmail('acme', '', 'ana@example.com');
+    await connect().confirmEmail('acme', '123456');
+    expect(calls.filter((call) => call.url.pathname.startsWith('/v1/accounts/email') && call.method !== 'GET').map((call) => [call.method, call.device, call.body])).toEqual([
+      ['PUT', 'ad1:ad-secret', { name: 'acme', email: 'ana@example.com' }],
+      ['POST', 'ad1:ad-secret', { name: 'acme', code: '123456' }],
+    ]);
+  });
+
   it('recusa do próprio iPhone não vira erro de rede', async () => {
     service();
     ios.signIn.mockRejectedValue(Object.assign(new Error('fixture'), { code: 'ERR_REQUEST_UNKNOWN' }));
@@ -1278,7 +1298,7 @@ describe('entrada no iPhone', () => {
   it('exclusão pela Apple: fechar a folha mantém a conta, a recusa não derruba a sessão, e a prova aceita exclui', async () => {
     let refuse = true;
     const calls = service(({ url, method }) => (url.pathname === '/v1/accounts' && method === 'DELETE'
-      ? refuse ? json({ error: 'x', reason: null }, 401) : empty() : undefined));
+      ? refuse ? json({ error: 'x', reason: 'wrong_code' }, 401) : empty() : undefined));
     await open();
     ios.signIn.mockRejectedValueOnce(cancelled());
     expect(await connect().deleteAccountWithApple()).toBe('cancelled');

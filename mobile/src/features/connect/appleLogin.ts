@@ -6,21 +6,14 @@ type AppleModule = typeof import('expo-apple-authentication');
 /** O `app.config` gravado no binário na hora do build. */
 type BinaryConfig = { ios?: { usesAppleSignIn?: boolean } };
 
-/** A entrada da Apple, ou `null` em binário sem ela: Android, app instalado antes dos módulos e IPA do SideStore, que traz
- *  os módulos mas não a permissão. O pacote só é importado depois de conferido: o `expo-web-browser` lança sem o módulo nativo. */
+/** A entrada da Apple, ou `null` em binário sem ela: Android, app instalado antes dela e IPA do SideStore, que traz o módulo
+ *  mas não a permissão. */
 export async function loadAppleLogin(): Promise<AppleModule | null> {
   if (Platform.OS !== 'ios') return null;
-  try {
-    const { requireOptionalNativeModule } = await import('expo');
-    // Direto do módulo nativo: o `Constants.expoConfig` vem da OTA, igual para a App Store e o SideStore.
-    const binary = requireOptionalNativeModule<{ manifest?: BinaryConfig | null }>('ExponentConstants')?.manifest;
-    if (!binary?.ios?.usesAppleSignIn || !requireOptionalNativeModule('ExpoAppleAuthentication') || !requireOptionalNativeModule('ExpoWebBrowser')) return null;
-    const apple = await import('expo-apple-authentication');
-    return await apple.isAvailableAsync() ? apple : null;
-  } catch {
-    registrarDiag({ evento: 'connect.apple_failed', nivel: 'aviso', codigo: 'connect_apple_unavailable' });
-    return null;
-  }
+  const { requireOptionalNativeModule } = await import('expo');
+  // Direto do módulo nativo: o `Constants.expoConfig` vem da OTA, igual para a App Store e o SideStore.
+  const binary = requireOptionalNativeModule<{ manifest?: BinaryConfig | null }>('ExponentConstants')?.manifest;
+  return binary?.ios?.usesAppleSignIn ? await import('expo-apple-authentication') : null;
 }
 
 /** `null` também enquanto confere. */
@@ -28,7 +21,8 @@ export function useAppleLogin(): AppleModule | null {
   const [apple, setApple] = useState<AppleModule | null>(null);
   useEffect(() => {
     let alive = true;
-    void loadAppleLogin().then((found) => { if (alive && found) setApple(found); });
+    loadAppleLogin().then((found) => { if (alive && found) setApple(found); },
+      () => { registrarDiag({ evento: 'connect.apple_failed', nivel: 'aviso', codigo: 'connect_apple_unavailable' }); });
     return () => { alive = false; };
   }, []);
   return apple;

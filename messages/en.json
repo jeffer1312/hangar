@@ -16904,5 +16904,8 @@
   "connect_apple": "Apple",
   "connect_apple_taken": "The Apple account {email} already opens another account, which has computers or a company. Nothing changed.",
   "connect_apple_failed": "Apple did not confirm. Try again.",
-  "connect_delete_account_apple": "Confirm with Apple and delete"
+  "connect_delete_account_apple": "Confirm with Apple and delete",
+  "connect_step_email": "Add your email",
+  "connect_step_email_body": "You use it to sign in on the computer, in Settings › Connect.",
+  "connect_delete_account_needs_email": "To delete the account, add an email to it first: the confirmation code goes there."
 }

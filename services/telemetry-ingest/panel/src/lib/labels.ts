@@ -620,6 +620,7 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   connect_route_store_failed: "o caminho pelo Connect não pôde ser gravado",
   connect_screen_failed: "a tela do Connect quebrou",
   connect_vouch_network: "a rede falhou ao liberar o aparelho pelo Connect",
+  connect_apple_network: "a rede ou a resposta do Connect falhou na entrada pela Apple",
   connect_apple_unavailable: "a entrada pela Apple não estava disponível",
   connect_google_session_failed: "o iPhone não abriu a janela do Google",
   err_request_unknown: "o iPhone recusou a entrada pela Apple sem dizer o motivo",

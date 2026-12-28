@@ -17,7 +17,7 @@ vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 const ios = vi.hoisted(() => ({ modules: {} as Record<string, unknown> }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: (name: string) => ios.modules[name] ?? null }));
 vi.mock('expo-apple-authentication', () => ({
-  isAvailableAsync: async () => true, AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 },
+  AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 },
   signInAsync: async () => ({ identityToken: 'id-token', authorizationCode: 'auth-code', email: null }),
 }));
 vi.mock('expo-router', async () => {
@@ -268,6 +268,29 @@ describe('conta sem computador', () => {
     await press(m.connect_step_command());
     await press(m.demo_question());
     expect(mocks.push.mock.calls).toEqual([['/install'], ['/help']]);
+  });
+
+  it.each([
+    ['sem e-mail', null],
+    ['com o e-mail escondido pela Apple', 'x1@privaterelay.appleid.com'],
+  ])('conta sem senha %s cadastra um e-mail antes de entrar no computador, sem pedir senha', async (_case, email) => {
+    deviceStatus = 'approved';
+    emailState = { email, pending: null };
+    settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
+    await render();
+    await shown();
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_email()));
+    expect(el.textContent).not.toContain(m.connect_email_banner());
+
+    await press(m.connect_email_add());
+    expect(el.querySelector(`input[aria-label="${m.connect_email_current_password()}"]`)).toBeNull();
+    await type(m.connect_email(), 'ana@example.com');
+    const send = [...el.querySelectorAll('[role="button"]')].filter((b) => ([m.connect_email_add(), m.connect_email_change()] as string[]).includes(b.getAttribute('aria-label') ?? '')).at(-1) as HTMLElement;
+    await act(async () => send.click());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_code_hint({ email: 'ana@example.com' })));
+    await type(m.connect_email_code(), '123456');
+    await press(m.comum_confirmar());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_sign_in({ name: 'ana@example.com' })));
   });
 
   it('liberada, não pede liberação nem mostra o código', async () => {
@@ -803,14 +826,13 @@ describe('excluir conta', () => {
     success.mockRestore();
   });
 
-  it('conta sem senha: não oferece trocar senha nem e-mail, e é excluída pelo código do e-mail', async () => {
+  it('conta sem senha: não oferece trocar a senha, e é excluída pelo código do e-mail', async () => {
     deviceStatus = 'approved';
     settings = { require_approval: false, has_password: false };
     mocks.vault.set('cp_connect_account_v1', JSON.stringify({ name: 'acme', token: 'account-token', serviceUrl: CONNECT_SERVICE_URL }));
     machinesFail = false;
     await render();
     await vi.waitFor(() => expect(button(m.connect_password_title())).toBeUndefined());
-    expect(button(m.connect_email_change())).toBeUndefined();
     await act(async () => button(m.connect_delete_account())!.click());
     expect(el.querySelector(`input[aria-label="${m.connect_delete_account_password()}"]`)).toBeNull();
 
@@ -826,10 +848,23 @@ describe('excluir conta', () => {
     expect(deletedWith).toBe('code');
   });
 
-  it('conta que só entra pela Apple é excluída com ela, sem pedir senha nem código', async () => {
-    withAppleBinary();
+  it('sem senha, e-mail nem a Apple neste aparelho, diz o que falta em vez de mandar código', async () => {
     deviceStatus = 'approved';
     emailState = { email: null, pending: null };
+    settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
+    await open();
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_delete_account_needs_email()));
+    expect(button(m.connect_reset_send())).toBeUndefined();
+    expect(confirmButton()).toBeUndefined();
+  });
+
+  it.each([
+    ['sem e-mail', null],
+    ['com o e-mail escondido', 'x1@privaterelay.appleid.com'],
+  ])('conta %s que entra pela Apple é excluída com ela, sem pedir senha nem código', async (_case, email) => {
+    withAppleBinary();
+    deviceStatus = 'approved';
+    emailState = { email, pending: null };
     settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
     await onIphone(async () => {
       await open();

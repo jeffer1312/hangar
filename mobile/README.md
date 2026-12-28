@@ -137,7 +137,8 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
   Para só conferir que a extensão compila, rode o **iOS dev build** em Debug com `share` ligado
   ([motivo](../docs/decisoes/frontend.md#compartilhar-para-o-hangar-26122026)).
 - **Entrada com a Apple no iOS**: precisa de Sign in with Apple ligado no App ID `com.hangar.mobile`, antes do build de loja. Como no push, o
-  build com `--non-interactive` não liga a capacidade: ligue no portal da Apple ou pelo comando acima, com login da equipe
+  build com `--non-interactive` não liga a capacidade: ligue no portal da Apple ou pelo comando acima, com login da equipe. Lá também fica `hangar.dev.br` como remetente de e-mail
+  (Services, Sign in with Apple for Email Communication): sem ele, quem esconde o e-mail não recebe os códigos
   ([motivo](../docs/decisoes/frontend.md#entrar-com-a-apple-e-com-o-google-no-iphone-28122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.

@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 const TONE = { ok: "bg-ok/15 text-ok", warn: "bg-warn/15 text-warn", bad: "bg-destructive/15 text-destructive" };
 const LIMIT = 15;
 const EASE = [0.23, 1, 0.32, 1] as const;
-const METHODS: Method[] = ["google", "apple", "email", "password"];
+const METHODS = Object.keys(METHOD) as Method[];
 
 const ERRORS: Record<string, string> = {
   connect_off: "O painel não tem o endereço e a chave do Connect (CONNECT_ADMIN_URL e CONNECT_ADMIN_KEY).",

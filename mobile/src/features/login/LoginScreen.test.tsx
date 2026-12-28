@@ -13,10 +13,10 @@ vi.mock('expo-secure-store', () => ({
 }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 // A fronteira nativa do iPhone: os módulos do binário e a folha da Apple.
-const ios = vi.hoisted(() => ({ modules: {} as Record<string, unknown>, available: true, signIn: vi.fn() }));
+const ios = vi.hoisted(() => ({ modules: {} as Record<string, unknown>, signIn: vi.fn() }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: (name: string) => ios.modules[name] ?? null }));
 vi.mock('expo-apple-authentication', () => ({
-  isAvailableAsync: async () => ios.available, signInAsync: ios.signIn, AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 },
+  signInAsync: ios.signIn, AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 },
   AppleAuthenticationButtonType: { SIGN_IN: 0 }, AppleAuthenticationButtonStyle: { WHITE: 0, WHITE_OUTLINE: 1, BLACK: 2 },
   AppleAuthenticationButton: ({ onPress }: { onPress: () => void }) => <button aria-label="fixture-apple" onClick={onPress} />,
 }));
@@ -170,7 +170,6 @@ describe('Apple e Google na entrada', () => {
     os = platform.OS;
     platform.OS = 'ios';
     ios.modules = full;
-    ios.available = true;
     ios.signIn.mockReset();
   });
   afterEach(() => { platform.OS = os; });
@@ -182,12 +181,10 @@ describe('Apple e Google na entrada', () => {
   });
 
   it.each([
-    ['app instalado antes dos módulos', { ExponentConstants: { manifest: { ios: {} } } }, true],
-    ['IPA do SideStore, com o módulo e sem a permissão', { ...full, ExponentConstants: { manifest: { ios: {} } } }, true],
-    ['sistema que diz não ter a Apple', full, false],
-  ])('%s mostra só o e-mail', async (_case, modules, available) => {
+    ['app instalado antes dos módulos', { ExponentConstants: { manifest: { ios: {} } } }],
+    ['IPA do SideStore, com o módulo e sem a permissão', { ...full, ExponentConstants: { manifest: { ios: {} } } }],
+  ])('%s mostra só o e-mail', async (_case, modules) => {
     ios.modules = modules;
-    ios.available = available;
     await render();
     await withoutApple();
     expect(button('fixture-apple')).toBeUndefined();

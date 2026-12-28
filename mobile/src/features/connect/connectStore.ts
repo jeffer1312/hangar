@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { Linking, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
-import { accountEmail, accountSettings, addMachine, approveAccountDevice, askHelp as askServiceHelp, changeAccountPassword, changeEmail as changeAccountEmail,
+import { accountEmail, accountSettings, addMachine, approveAccountDevice, askHelp as askServiceHelp, changeAccountPassword, changeEmail as changeAccountEmail, changeEmailByDevice,
   confirmEmail as confirmAccountEmail, confirmLoginCode as confirmServiceLoginCode, confirmPasswordReset, CONNECT_SERVICE_URL, deleteAccount as deleteServiceAccount,
   denyAccountDevice, deviceStatus, endAccountSessions, finishAppleLink, finishAppleLogin, finishGoogleLink, finishGoogleLogin, installCode, listAccountDevices, listMachines, lookupName,
   intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestDeletionCode as requestServiceDeletionCode, requestLoginCode,
@@ -117,11 +117,10 @@ export interface ConnectState {
   askHelp(question: string, history: HelpTurn[]): Promise<string>;
   /** Código que exclui a conta sem senha; devolve o pedido. */
   requestDeletionCode(): Promise<string>;
-  /** Exclui a conta no serviço e sai da conta neste aparelho. */
-  /** `deleted`: a conta saiu do serviço; `session_ended`: a sessão deste aparelho já tinha acabado e nada foi apagado. */
-  /** `beforeLeave` roda antes de a conta sair do aparelho (a folha que pediu fecha antes da tela trocar). */
+  /** Exclui a conta no serviço e sai dela neste aparelho. `session_ended`: a sessão daqui já tinha acabado e nada foi apagado.
+   *  `beforeLeave` roda antes de a conta sair do aparelho (a folha que pediu fecha antes da tela trocar). */
   deleteAccount(proof: AccountDeletionProof, beforeLeave?: () => Promise<void>): Promise<'deleted' | 'session_ended'>;
-  /** O mesmo na conta que só entra pela Apple. */
+  /** Pela Apple. `cancelled`: folha fechada ou conta trocada com ela aberta. */
   deleteAccountWithApple(beforeLeave?: () => Promise<void>): Promise<'deleted' | 'session_ended' | 'cancelled'>;
   refreshMachines(): Promise<void>;
   /** Pelo toque da pessoa: desfaz o "Tirar deste app" e pede a entrada. */
@@ -211,13 +210,16 @@ const GOOGLE_ERRORS: Record<string, () => string> = {
 };
 
 /** O erro da Apple vai ao diário e vira a frase da tela. `down`: serviço sem a chave ou anterior a esta entrada (404). */
-function appleFailure(error: unknown, refused: string, step: Step, down = refused): Error {
+function appleFailure(error: unknown, refused: string, down = refused): Error {
   const status = statusOf(error);
   const { code = 'connect_apple_unavailable' } = error as { code?: string };
-  registrarDiag({ evento: 'connect.apple_failed', nivel: 'aviso', codigo: status === undefined ? code.toLowerCase() : String(status) });
-  if (status === 404 || code === 'connect_apple_unavailable') return new Error(down);
   // `ERR_` é a recusa do próprio iPhone.
-  return new Error(status === 401 || code.startsWith('ERR_') ? refused : failure(error, step));
+  const byPhone = code.startsWith('ERR_');
+  const reason = code === 'connect_apple_unavailable' ? code : !byPhone ? 'connect_apple_network'
+    : code === 'ERR_REQUEST_UNKNOWN' ? 'err_request_unknown' : 'err_request_failed';
+  registrarDiag({ evento: 'connect.apple_failed', nivel: 'aviso', codigo: status === undefined ? reason : String(status) });
+  if (status === 404 || code === 'connect_apple_unavailable') return new Error(down);
+  return new Error(status === 401 || byPhone ? refused : failure(error, 'signin'));
 }
 
 // Recusa, limite e cartão que venceu não mudam por insistir: esperam a pessoa.
@@ -677,22 +679,19 @@ export const useConnect = create<ConnectState>((set, get) => {
   }
 
   async function openGoogle(url: string, pending: PendingGoogle, failed: string) {
+    if (Platform.OS === 'ios') return googleInApp(url, pending, failed);
     try { await withinVaultTime(savePendingGoogle(pending)); }
     catch { throw new Error(m.connect_error_vault()); }
-    if (Platform.OS === 'ios') return googleInApp(url, failed);
     try { await Linking.openURL(url); }
     catch { throw new Error(failed); }
   }
 
   /** No iPhone a loja recusa a entrada que sai do app: o retorno chega aqui, e não pela rota `connect-login`. */
-  async function googleInApp(url: string, failed: string) {
-    // Pedido que não sair do cofre vence sozinho.
-    const forget = () => withinVaultTime(takePendingGoogle()).catch(() => null);
+  async function googleInApp(url: string, pending: PendingGoogle, failed: string) {
     let back: string | null;
     try { back = await openGoogleSession(url); }
     catch {
       registrarDiag({ evento: 'connect.google_failed', nivel: 'aviso', codigo: 'connect_google_session_failed' });
-      await forget();
       throw new Error(failed);
     }
     const answer = back === null ? null : new URL(back).searchParams;
@@ -700,11 +699,33 @@ export const useConnect = create<ConnectState>((set, get) => {
     const refusal = answer?.get('error') ?? undefined;
     // Fechar a folha ou recusar no Google é desistência: a tela volta como estava, sem erro.
     if (!code && (!refusal || refusal === 'google_cancelled')) {
-      await forget();
       set({ googleWaiting: false });
       return;
     }
-    await get().finishGoogle({ code, error: refusal });
+    await settleGoogle(pending, code, refusal);
+  }
+
+  async function settleGoogle({ verifier, link }: PendingGoogle, code: string | undefined, refusal: string | undefined): Promise<'done' | 'ignored'> {
+    await get().load();
+    set({ googleWaiting: false });
+    if (link !== undefined) return finishLink(link, verifier, code, refusal);
+    const turn = authTurn;
+    if (!code) throw new Error((GOOGLE_ERRORS[refusal ?? ''] ?? m.login_google_failed)());
+    let signed: SignedIn;
+    try { signed = await finishGoogleLogin(CONNECT_SERVICE_URL, code, verifier); }
+    catch (error) {
+      // Aqui o código é o do navegador, não o que a pessoa digita.
+      throw new Error(statusOf(error) === 401 ? m.login_google_failed() : failure(error, 'code'));
+    }
+    if (turn !== authTurn) return 'ignored';
+    await adoptProven(signed);
+    return 'done';
+  }
+
+  /** 401 sem outro motivo: a sessão deste aparelho já tinha acabado, e nada foi apagado. */
+  async function sessionEnded(account: ConnectAccount, beforeLeave?: () => Promise<void>): Promise<'session_ended'> {
+    if (get().account?.token === account.token) { await beforeLeave?.(); await dropAccount(m.connect_session_ended()); }
+    return 'session_ended';
   }
 
   /** O vínculo é da conta que o pediu: com outra aberta, ou nenhuma, o retorno não vale. */
@@ -813,7 +834,7 @@ export const useConnect = create<ConnectState>((set, get) => {
         signed = await finishAppleLogin(CONNECT_SERVICE_URL, answer.proof);
       } catch (error) {
         if ((error as { code?: string }).code === 'connect_apple_email_has_account') return { kind: 'taken', email };
-        throw appleFailure(error, m.login_apple_failed(), 'code', m.connect_error_apple_unavailable());
+        throw appleFailure(error, m.login_apple_failed(), m.connect_error_apple_unavailable());
       }
       if (turn !== authTurn) return { kind: 'cancelled' };
       await adoptProven(signed);
@@ -836,7 +857,7 @@ export const useConnect = create<ConnectState>((set, get) => {
         if (!same()) return;
         // A resposta pode ter se perdido com o vínculo já feito.
         void get().refreshSettings();
-        throw appleFailure(error, m.connect_apple_failed(), 'machine');
+        throw appleFailure(error, m.connect_apple_failed());
       }
     },
     unlinkApple: () => changeSettings(unlinkServiceApple),
@@ -884,21 +905,7 @@ export const useConnect = create<ConnectState>((set, get) => {
       let pending: PendingGoogle | null;
       try { pending = await withinVaultTime(takePendingGoogle()); }
       catch { throw new Error(m.connect_error_vault()); }
-      if (!pending) return 'ignored';
-      set({ googleWaiting: false });
-      const { verifier, link } = pending;
-      if (link !== undefined) return finishLink(link, verifier, code, refusal);
-      const turn = authTurn;
-      if (!code) throw new Error((GOOGLE_ERRORS[refusal ?? ''] ?? m.login_google_failed)());
-      let signed: SignedIn;
-      try { signed = await finishGoogleLogin(CONNECT_SERVICE_URL, code, verifier); }
-      catch (error) {
-        // Aqui o código é o do navegador, não o que a pessoa digita.
-        throw new Error(statusOf(error) === 401 ? m.login_google_failed() : failure(error, 'code'));
-      }
-      if (turn !== authTurn) return 'ignored';
-      await adoptProven(signed);
-      return 'done';
+      return pending ? settleGoogle(pending, code, refusal) : 'ignored';
     },
     leaveEntered: () => set({ entered: null }),
     stopWaitingGoogle: () => set({ googleWaiting: false }),
@@ -925,12 +932,18 @@ export const useConnect = create<ConnectState>((set, get) => {
       }
     },
     async changeEmail(rawName, password, email) {
-      try { await changeAccountEmail(CONNECT_SERVICE_URL, normalizeGuestUser(rawName), password, email.trim()); }
-      catch (error) { throw new Error(failure(error, 'email')); }
-      if (get().account?.name === normalizeGuestUser(rawName)) void get().refreshEmail();
+      const name = normalizeGuestUser(rawName);
+      const { account, settings } = get();
+      try {
+        if (account?.name === name && settings?.has_password === false) await changeEmailByDevice(sessionOf(account), name, email.trim());
+        else await changeAccountEmail(CONNECT_SERVICE_URL, name, password, email.trim());
+      } catch (error) { throw new Error(failure(error, 'email')); }
+      if (get().account?.name === name) void get().refreshEmail();
     },
     async confirmEmail(rawName, code) {
-      try { await confirmAccountEmail(CONNECT_SERVICE_URL, normalizeGuestUser(rawName), code.trim()); }
+      const { account } = get();
+      const name = normalizeGuestUser(rawName);
+      try { await confirmAccountEmail(CONNECT_SERVICE_URL, name, code.trim(), account?.name === name ? sessionOf(account) : undefined); }
       catch (error) { throw new Error(failure(error, 'email')); }
       // O e-mail novo pode desfazer o vínculo do Google do antigo.
       if (get().account?.name === normalizeGuestUser(rawName)) await Promise.all([get().refreshEmail(), get().refreshSettings()]);
@@ -1013,14 +1026,11 @@ export const useConnect = create<ConnectState>((set, get) => {
       const same = () => get().account?.token === account.token;
       try { await deleteServiceAccount(account, proof); }
       catch (error) {
-        // A sessão acabou de valer para pedir o `nonce`: o 401 daqui é a Apple recusada.
-        if (typeof proof === 'object' && 'apple' in proof && statusOf(error) === 401) throw appleFailure(error, m.connect_apple_failed(), 'password');
-        // 401 sem o motivo de senha ou código errado é a sessão deste aparelho que já acabou: sai como nos outros 401.
+        // 401 sem o motivo de senha, código ou Apple recusados é a sessão deste aparelho que já acabou: sai como nos outros 401.
         if (statusOf(error) === 401 && !['connect_wrong_password', 'connect_wrong_code'].includes((error as { code?: string }).code ?? '')) {
-          if (same()) { await beforeLeave?.(); await dropAccount(m.connect_session_ended()); }
-          return 'session_ended';
+          return sessionEnded(account, beforeLeave);
         }
-        throw new Error(failure(error, 'password'));
+        throw typeof proof === 'object' && 'apple' in proof ? appleFailure(error, m.connect_apple_failed()) : new Error(failure(error, 'password'));
       }
       if (same()) { await beforeLeave?.(); await dropAccount(m.connect_account_deleted()); }
       return 'deleted';
@@ -1032,11 +1042,8 @@ export const useConnect = create<ConnectState>((set, get) => {
       let answer: Awaited<ReturnType<typeof requestAppleProof>>;
       try { answer = await requestAppleProof(await startAppleDeletion(account)); }
       catch (error) {
-        if (statusOf(error) === 401) {
-          if (same()) { await beforeLeave?.(); await dropAccount(m.connect_session_ended()); }
-          return 'session_ended';
-        }
-        throw appleFailure(error, m.connect_apple_failed(), 'password');
+        if (statusOf(error) === 401) return sessionEnded(account, beforeLeave);
+        throw appleFailure(error, m.connect_apple_failed());
       }
       // Trocada com a folha da Apple aberta, a conta nova não pode ser a excluída.
       return answer && same() ? get().deleteAccount({ apple: answer.proof }, beforeLeave) : 'cancelled';

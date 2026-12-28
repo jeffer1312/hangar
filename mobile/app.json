@@ -119,6 +119,7 @@
           "enableBackgroundRecording": true
         }
       ],
+      "./plugins/withoutAppleSignIn",
       "./plugins/withoutApsEnvironment",
       "expo-notifications",
       [

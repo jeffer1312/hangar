@@ -332,9 +332,15 @@ export async function changeEmail(serviceUrl: string, name: string, password: st
     'credentials_mismatch');
 }
 
-/** Erros: `connect_code_mismatch` (errado ou vencido), `connect_email_taken` (outra conta já o confirmou). */
-export async function confirmEmail(serviceUrl: string, name: string, code: string): Promise<void> {
-  await proving(() => post(serviceUrl, '/v1/accounts/email/confirm', { name, code }), 'connect_code_mismatch');
+/** A mesma troca na conta sem senha: quem prova é o aparelho liberado. */
+export async function changeEmailByDevice(session: AccountSession, name: string, email: string): Promise<void> {
+  await request(session.serviceUrl, '/v1/accounts/email', { method: 'PUT', body: JSON.stringify({ name, email }), headers: auth(session) });
+}
+
+/** Erros: `connect_code_mismatch` (errado ou vencido), `connect_email_taken` (outra conta já o confirmou).
+ *  `session` de aparelho liberado: o e-mail novo passa a abrir a conta sem liberação. */
+export async function confirmEmail(serviceUrl: string, name: string, code: string, session?: AccountSession): Promise<void> {
+  await proving(() => post(serviceUrl, '/v1/accounts/email/confirm', { name, code }, session && auth(session)), 'connect_code_mismatch');
 }
 
 /** `login`: nome da conta ou e-mail confirmado. A resposta é a mesma exista ou não a conta. */

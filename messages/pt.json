@@ -16904,5 +16904,8 @@
   "connect_apple": "Apple",
   "connect_apple_taken": "A Apple {email} já abre outra conta, que tem computadores ou empresa. Nada mudou.",
   "connect_apple_failed": "A Apple não confirmou. Tente de novo.",
-  "connect_delete_account_apple": "Confirmar com a Apple e excluir"
+  "connect_delete_account_apple": "Confirmar com a Apple e excluir",
+  "connect_step_email": "Cadastre o seu e-mail",
+  "connect_step_email_body": "É com ele que você entra no computador, em Configurações › Connect.",
+  "connect_delete_account_needs_email": "Para excluir, cadastre antes um e-mail na conta: o código de confirmação vai para ele."
 }

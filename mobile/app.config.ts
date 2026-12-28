@@ -25,14 +25,12 @@ const shareIntoApp = (): NonNullable<ExpoConfig['plugins']> => {
 
 export default ({ config }: ConfigContext): ExpoConfig => {
   const dev = process.env.HANGAR_DEV_CLIENT === '1';
-  // Entrada com a Apple: também só no perfil da App Store. `usesAppleSignIn` fica gravado no binário, e é por ele que a
-  // tela sabe se mostra o botão (src/features/connect/appleLogin.ts).
-  const apple = process.env.HANGAR_IOS_APPLE === '1';
   return {
     ...config,
     ...(dev ? { name: 'Hangar Dev' } : {}),
-    plugins: [...(config.plugins ?? []), ...shareIntoApp(), apple ? 'expo-apple-authentication' : './plugins/withoutAppleSignIn'],
-    ios: { ...config.ios, ...(apple ? { usesAppleSignIn: true } : {}) },
+    plugins: [...(config.plugins ?? []), ...shareIntoApp()],
+    // Fica gravado no binário, e é por ele que a tela sabe se mostra o botão (src/features/connect/appleLogin.ts).
+    ios: { ...config.ios, ...(process.env.HANGAR_IOS_APPLE === '1' ? { usesAppleSignIn: true } : {}) },
     android: {
       ...config.android,
       ...(dev ? { package: 'com.hangar.mobile.dev' } : {}),
