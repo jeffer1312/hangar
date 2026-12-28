@@ -29,6 +29,7 @@ pub mod http_route_response;
 pub mod ids;
 pub mod install_root;
 pub mod json_envelope;
+pub mod jsonc;
 pub mod line_reader;
 pub mod list_notes;
 pub mod llm_request;

@@ -1240,7 +1240,7 @@ impl Tools {
         }).await.map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?
     }
 
-    fn home(&self) -> PathBuf {
+    pub(super) fn home(&self) -> PathBuf {
         self.st.list.env().dirs.as_ref().map(|d| d.home.clone()).or_else(std::env::home_dir).unwrap_or_default()
     }
 

@@ -292,3 +292,15 @@ fn a_send_to_another_server_with_this_server_down_is_code_two() {
     assert_eq!(done.code, 2, "{}", done.stderr);
     assert_eq!(done.stderr, "erro: não consegui consultar os pares externos (backend inacessível)\n");
 }
+
+/// A sessão OpenCode também é identificada pelo sidecar da chave, sem `HANGAR_HEADLESS_DIR`.
+#[test]
+fn opencode_sidecar_identifies_the_session() {
+    let home = Home::new(common::dead_port(), "");
+    let dir = home.home().join(".hangar/opencode-sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("eu.json"), "{\"name\": \"eu\", \"key\": \"k1\"}\n").unwrap();
+    let done = home.run(&["--whoami"], &[("CP_SESSION_KEY", "k1")], &plain_host());
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(done.stdout, "eu\n");
+}

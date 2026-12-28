@@ -11,6 +11,7 @@ pub(crate) mod tools;
 mod whatsapp;
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -26,6 +27,7 @@ use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::Value;
 use subtle::ConstantTimeEq;
 
 pub(crate) use hangar_integrations_service::tools as integrations;
@@ -240,6 +242,39 @@ const OLD_NAMES: [(&str, &str); 10] = [("quem_sou", "who_am_i"), ("sessoes", "se
 #[derive(Clone)]
 struct Handler { tools: Arc<tools::Tools> }
 
+const OPENCODE_SESSION_META: &str = "ai.opencode/sessionID";
+
+fn opencode_meta(meta: &rmcp::model::RequestMetaObject) -> Option<&Value> {
+    meta.0.0.get(OPENCODE_SESSION_META)
+}
+
+/// Completam a identidade do OpenCode pelo `_meta` de cada chamada. O id do OpenCode vence qualquer
+/// cabeçalho herdado do ambiente do serviço (pane/chave de um tmux onde o serviço nasceu) e, quando
+/// não resolve uma sessão viva do Hangar, a chamada é recusada — nunca cai no dono.
+async fn apply_opencode_identity(headers: &mut axum::http::HeaderMap, meta: Option<&Value>, home: PathBuf) -> Result<(), String> {
+    let Some(value) = meta else { return Ok(()) };
+    for name in ["x-hangar-key", "x-hangar-pane", "x-hangar-session", "x-hangar-jev"] {
+        headers.remove(name);
+    }
+    let Some(session) = value.as_str().filter(|id| hangar_opencode::client::valid_id("ses_", id)) else {
+        return Err("sessao_desconhecida: ai.opencode/sessionID inválido".into());
+    };
+    let session = session.to_owned();
+    let found = tokio::task::spawn_blocking(move || identity::by_opencode(&home, &session)).await.ok().flatten();
+    let Some(found) = found else {
+        return Err("sessao_desconhecida: conversa do OpenCode sem sessão viva no Hangar".into());
+    };
+    for (name, value) in [("x-hangar-key", found.key), ("x-hangar-session", found.name)] {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
+    if found.jev {
+        headers.insert("x-hangar-jev", axum::http::HeaderValue::from_static("on"));
+    }
+    Ok(())
+}
+
 impl ServerHandler for Handler {
     fn get_info(&self) -> ServerConfig {
         let instructions = build_instructions(self.tools.feature_flags());
@@ -247,17 +282,20 @@ impl ServerHandler for Handler {
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        let headers = context
+        let mut headers = context
             .extensions
             .get::<axum::http::request::Parts>()
             .map(|p| p.headers.clone())
             .unwrap_or_default();
+        let identity_ok = apply_opencode_identity(&mut headers, opencode_meta(&context.meta), self.tools.home()).await.is_ok();
         let flags = self.tools.feature_flags_async().await;
         let mut items: Vec<Tool> = visible_tools(flags)
             .filter(|tool| inactive_reason_for(tool, flags).is_none())
             .cloned()
             .collect();
-        items.extend(self.tools.list_pinned_tools(&headers).await);
+        if identity_ok {
+            items.extend(self.tools.list_pinned_tools(&headers).await);
+        }
         Ok(ListToolsResult::with_all_items(items).with_ttl_ms(0).with_cache_scope(CacheScope::Private))
     }
 
@@ -275,7 +313,11 @@ impl ServerHandler for Handler {
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let parts = context.extensions.get::<axum::http::request::Parts>();
-        let headers = parts.map(|p| p.headers.clone()).unwrap_or_default();
+        let mut headers = parts.map(|p| p.headers.clone()).unwrap_or_default();
+        let meta = request.meta.as_ref().and_then(opencode_meta).or_else(|| opencode_meta(&context.meta));
+        if let Err(detail) = apply_opencode_identity(&mut headers, meta, self.tools.home()).await {
+            return Ok(CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(detail)])));
+        }
         let capture = if let Some(owner) = parts.and_then(|p| p.extensions.get::<OwnerTransport>())
             && let Some(telemetry) = self.tools.telemetry() && owner.current(telemetry) {
             let epoch = owner.0;
@@ -423,6 +465,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn opencode_meta_identity_wins_and_unknown_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join(".hangar/opencode-sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("k1.json"), r#"{"name":"minha","key":"k1","conversation_id":"ses_raiz","jev":true}"#).unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in [("x-hangar-pane", "%9"), ("x-hangar-key", "alheia"), ("x-hangar-session", "outra")] {
+            headers.insert(name, axum::http::HeaderValue::from_static(value));
+        }
+        let params: CallToolRequestParams = serde_json::from_value(json!({"name":"who_am_i","_meta":{"ai.opencode/sessionID":"ses_raiz"}})).unwrap();
+        apply_opencode_identity(&mut headers, params.meta.as_ref().and_then(opencode_meta), dir.path().to_path_buf()).await.unwrap();
+        assert_eq!(headers.get("x-hangar-key").unwrap().to_str().unwrap(), "k1");
+        assert_eq!(headers.get("x-hangar-session").unwrap().to_str().unwrap(), "minha");
+        assert_eq!(headers.get("x-hangar-jev").unwrap().to_str().unwrap(), "on");
+        assert!(headers.get("x-hangar-pane").is_none(), "cabeçalho herdado sai");
+
+        let params: CallToolRequestParams = serde_json::from_value(json!({"name":"who_am_i","_meta":{"ai.opencode/sessionID":"ses_sem_dona"}})).unwrap();
+        let error = apply_opencode_identity(&mut headers, params.meta.as_ref().and_then(opencode_meta), dir.path().to_path_buf()).await.unwrap_err();
+        assert!(error.starts_with("sessao_desconhecida"), "{error}");
+        for name in ["x-hangar-key", "x-hangar-pane", "x-hangar-session", "x-hangar-jev"] {
+            assert!(headers.get(name).is_none(), "{name} não pode sobrar");
+        }
+    }
+
+    #[tokio::test]
     async fn message_source_agent_only_for_verified_message_tools() {
         use crate::telemetry_hooks::{NO_TELEMETRY, NoTelemetry, counted, test_state};
         use hangar_telemetry::events::Event;
@@ -446,6 +513,78 @@ mod tests {
         for tool in ["pair", "unpair"] {
             assert_eq!(tool_message(&st, tool, Some(epoch)).wire_source(), "hangar");
         }
+    }
+
+    async fn opencode_meta_router_bodies() -> (String, String) {
+        use std::sync::Arc;
+        use tower::ServiceExt;
+
+        use crate::list::bridge::{ListBridge, ListEnv};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mut st = Arc::try_unwrap(crate::telemetry_hooks::test_state(home, true)).ok().unwrap();
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.to_string_lossy().into_owned()), ("USERPROFILE", home.to_string_lossy().into_owned()),
+        ]));
+        st.login_guests = Arc::new(crate::login_guests::Service::uninitialized(home, &st.accounts.env.claude_base));
+        st.groups = None;
+        st.peers = Arc::new(crate::groups::peers::PeerClient::new(crate::groups::peers::PeerBook::new(None)));
+        let mut env = ListEnv::from_env();
+        env.dirs = Some(crate::list::discover_other::Dirs::resolve(&st.accounts.env, None).unwrap());
+        st.share = crate::share::from_env(Some(home.join("shares.json")), env.dirs.as_ref(), "missing-test-mux".into(), None);
+        st.list = Arc::new(ListBridge::new(env, crate::list::facts::FactsClient::new()));
+        let st = Arc::new(st);
+        let sessions = home.join(".hangar/opencode-sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("k1.json"), r#"{"name":"minha","key":"k1","conversation_id":"ses_raiz","jev":true}"#).unwrap();
+        let svc = router(st.clone(), Router::new());
+        let post = |session: Option<&str>, extra: Vec<(&'static str, &'static str)>, body: serde_json::Value| {
+            let mut req = axum::http::Request::post("/mcp").header("host", "127.0.0.1")
+                .header("authorization", "Bearer owner").header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream").header("mcp-protocol-version", "2025-06-18");
+            if let Some(session) = session { req = req.header("mcp-session-id", session); }
+            for (name, value) in extra { req = req.header(name, value); }
+            let mut req = req.body(Body::from(body.to_string())).unwrap();
+            req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
+            svc.clone().oneshot(req)
+        };
+        let init = post(None, vec![], json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}})).await.unwrap();
+        let session = init.headers()["mcp-session-id"].to_str().unwrap().to_owned();
+        assert!(post(Some(&session), vec![], json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await.unwrap().status().is_success());
+        let call = |meta: &str, extra: Vec<(&'static str, &'static str)>| {
+            post(Some(&session), extra, json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"who_am_i","arguments":{},"_meta":{"ai.opencode/sessionID":meta}}}))
+        };
+        let ok = call("ses_raiz", vec![("x-hangar-key", "alheia"), ("x-hangar-pane", "%9")]).await.unwrap();
+        let ok = String::from_utf8_lossy(&ok.into_body().collect().await.unwrap().to_bytes()).into_owned();
+        let refused = call("ses_sem_dona", vec![("x-hangar-key", "k1")]).await.unwrap();
+        let refused = String::from_utf8_lossy(&refused.into_body().collect().await.unwrap().to_bytes()).into_owned();
+        (ok, refused)
+    }
+
+    /// Pelo roteador real: o `_meta` do OpenCode vence cabeçalho herdado e id desconhecido vira isError.
+    #[test]
+    fn opencode_meta_identity_through_router_overrides_header_and_refuses_unknown() {
+        const STACK: usize = 256 << 20;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ok, refused) = std::thread::Builder::new().stack_size(STACK).spawn(move || rt.block_on(opencode_meta_router_bodies()))
+            .unwrap().join().unwrap();
+        let parse = |body: &str| -> serde_json::Value {
+            serde_json::from_str::<serde_json::Value>(body).ok()
+                .or_else(|| body.lines().filter_map(|l| l.strip_prefix("data:")).filter_map(|d| serde_json::from_str::<serde_json::Value>(d.trim()).ok()).next())
+                .unwrap_or_else(|| panic!("resposta sem JSON: {body}"))
+        };
+        let ok = parse(&ok);
+        let result = &ok["result"];
+        assert_ne!(result["isError"], true, "esperava sucesso: {ok}");
+        assert_eq!(result["structuredContent"]["name"], "minha", "{ok}");
+        assert_eq!(result["structuredContent"]["origem"], "chave", "{ok}");
+        let refused = parse(&refused);
+        assert_eq!(refused["result"]["isError"], true, "esperava recusa: {refused}");
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("sessao_desconhecida"), "{refused}");
     }
 
     async fn bearer_without_session_body() {

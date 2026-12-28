@@ -36,6 +36,7 @@ enum Kind {
     Pi,
     Kimi,
     Antigravity,
+    OpenCode,
 }
 
 /// Resposta mais nova do Claude: tokens, início, fim (relógio de parede) e o id da mensagem.
@@ -63,11 +64,15 @@ impl ExactUsage {
     }
 
     fn add(&mut self, usage: &Map<String, Value>, keys: [&str; 4]) {
+        self.add_extra(usage, keys, BigInt::default());
+    }
+
+    fn add_extra(&mut self, usage: &Map<String, Value>, keys: [&str; 4], extra_output: BigInt) {
         let [input, read, write, output] = keys.map(|key| Self::value(usage.get(key)));
         self.input_total += input + &read + &write;
         self.cache_read += read;
         self.cache_write += write;
-        self.output += output;
+        self.output += output + extra_output;
         self.steps += 1;
     }
 
@@ -134,6 +139,7 @@ impl Fold {
             Kind::Pi => self.feed_pi(obj),
             Kind::Kimi => self.feed_kimi(obj),
             Kind::Antigravity => self.feed_agy(obj),
+            Kind::OpenCode => self.feed_claude(obj),
         }
     }
 
@@ -267,14 +273,22 @@ impl Fold {
             let mut out = 0;
             if let (Some(usage), Some(mid)) = (msg.get("usage").and_then(Value::as_object), mid) {
                 if self.seen.insert(mid.to_string()) {
-                    self.exact.add(usage, ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]);
+                    // O OpenCode separa o raciocínio da saída, e o espelho guarda os dois: aqui a saída
+                    // inclui o raciocínio, como no `output_tokens` do Claude (onde ele já vem junto).
+                    let thinking = if self.kind == Kind::OpenCode {
+                        int(usage.get("output_tokens_details").and_then(|details| details.get("thinking_tokens"))).max(0)
+                    } else {
+                        0
+                    };
+                    self.exact.add_extra(usage, ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"],
+                        BigInt::from(thinking));
                     self.steps += 1;
                     let (input, read, write) = (int(usage.get("input_tokens")), int(usage.get("cache_read_input_tokens")),
                         int(usage.get("cache_creation_input_tokens")));
                     // Saturando: o inteiro do Python não tem limite, e um transcript torto não derruba a conta.
                     self.in_tok = self.in_tok.saturating_add(input).saturating_add(read).saturating_add(write);
                     self.cache_read = self.cache_read.saturating_add(read);
-                    out = int(usage.get("output_tokens"));
+                    out = int(usage.get("output_tokens")).saturating_add(thinking);
                     self.out_tok = self.out_tok.saturating_add(out);
                     if sidechain {
                         self.out_untimed = self.out_untimed.saturating_add(out);
@@ -617,6 +631,7 @@ impl Accumulator {
             Provider::Pi | Provider::Omp => Kind::Pi,
             Provider::Kimi => Kind::Kimi,
             Provider::Antigravity => Kind::Antigravity,
+            Provider::OpenCode => Kind::OpenCode,
             _ => Kind::Claude,
         };
         Accumulator { path, kind, fold: Fold::new(kind), offset: 0, identity: None, modified: None, rest: Vec::new(), invalid_lines: 0 }
