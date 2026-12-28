@@ -878,7 +878,9 @@ async fn forget_removes_the_tls_key() {
     }
     assert!(!alive(caddy));
     until_seen(&mut machine.frps, "o túnel ficou de pé depois de desligar", |seen| matches!(seen, Seen::Closed)).await;
-    assert_eq!(connect_status(&machine).await, json!({"enabled": false, "running": false, "host": null, "error": null, "link_session": true}));
+    // O nome fica: religada, a máquina o pede de volta.
+    assert_eq!(connect_status(&machine).await, json!({"enabled": false, "running": false, "host": null, "error": null, "link_session": true,
+        "previous": {"account": "acme", "machine_id": "pc1"}}));
     assert!(matches!(machine.devices.redeem_from("{}", "", "x", None), Err(Refusal::NotLinked)));
 }
 
