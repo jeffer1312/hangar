@@ -780,6 +780,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem ela. Ver [a entrada](#sugestão-de-plugins-do-codex-desligada-28122026).
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
+- **Sessão aberta sem arquivo de conversa responde histórico vazio e mantém a conexão ao vivo, nunca 404** (Pi, omp, Kimi,
+  Antigravity e Codex): o app não tenta de novo depois de um 404. Agente novo que cria o arquivo depois de abrir entra em
+  `Binding::awaits_transcript`. Ver [a entrada](#codex-aberto-antes-do-arquivo-da-conversa-28122026).
 - **O preparo de uma conta Codex nunca segura nem recusa a abertura**, com e sem terminal, nem na primeira vez da
   conta: a sessão abre com o que a conta já tem, com o preparo parado, em andamento, `partial` ou `error`, e com o
   servidor fora no lançador do terminal. A abertura só o pede, e ele roda ao fundo. Recusa só a conta em login, saída ou
@@ -4979,6 +4982,17 @@ gerava `codex_account_source_unreadable`, e qualquer pendência de leitura da or
   sucesso dos outros catálogos. Só essa mensagem pausa, por 24 h: rede fora falha antes, no `git ls-remote`.
   A integração da padrão respeita a pausa, salvo no botão Reconciliar. Cada catálogo é conferido num comando próprio.
 - **Sem registro**: a falha de hook do Codex só aparecia na conversa, e a rodada não gravava duração nem fim.
+
+## Codex aberto antes do arquivo da conversa (28/12/2026)
+
+O Codex sem terminal nasce com `rollout_path` vazio: o caminho só vem na resposta do `thread/start`, depois de o app-server subir.
+Nesse vão `/history` e `/events` respondiam 404 `erro_sessao_inexistente`, e o celular para de tentar depois de um 404. Num PC Linux,
+a criação respondeu 200, a mensagem entrou 0,3 s depois, os dois 404 vieram em mais 0,4 s, e a tela ficou no erro com o turno
+rodando. O Pi, o omp, o Kimi e o Antigravity já abriam com histórico vazio e a conexão ligada; o Codex tinha ficado fora da lista.
+
+- **Um critério só**: `Binding::awaits_transcript` vale para o histórico, a espiada (`peek`) e a conexão ao vivo.
+- **O primeiro arquivo troca na hora**: sem ele não há conversa na tela que uma leitura solta apague. Troca de um arquivo por outro
+  continua esperando a segunda leitura.
 
 ## Lista de plugins do Codex por catálogo (27/12/2026)
 

@@ -200,6 +200,33 @@ async fn codex_clear_resets_history_before_the_new_rollout_exists() {
     assert!(received[0].data.contains("mensagem nova") && !received[0].data.contains("mensagem anterior"));
 }
 
+/// O Codex sem terminal só diz onde fica a conversa depois de aberto: até lá a tela fica ligada, sem 404.
+#[tokio::test]
+async fn codex_opened_before_its_transcript_follows_it_without_a_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    std::fs::write(&rollout, format!("{}\n", json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":"primeira mensagem"}]}}))).unwrap();
+    let (fake, _) = spawn_fake().await;
+    fake.set_info(json!({"provider": "codex", "session_key": "", "history": {}, "headless": true}));
+    let srv = spawn_server_for(&fake, config("127.0.0.1")).await;
+    let opened = open_events(srv, "s", "", &[]).await;
+    assert_eq!(opened.status(), 200);
+    let mut events = sse(opened);
+    let history = || async { client().get(format!("http://{srv}/api/sessions/s/history")).bearer_auth(OWNER).send().await.unwrap() };
+    let empty = history().await;
+    assert_eq!(empty.status().as_u16(), 200);
+    assert_eq!(empty.json::<Value>().await.unwrap(), json!([]));
+
+    let mut ready = info_json("codex", &rollout);
+    ready["headless"] = json!(true);
+    fake.set_info(ready);
+    // O hub ainda pode estar ligado ao vazio: vale o arquivo que a descoberta já conhece.
+    assert!(history().await.text().await.unwrap().contains("primeira mensagem"));
+    next_named(&mut events, "reset").await;
+    assert!(messages(&mut events, 1).await[0].data.contains("primeira mensagem"));
+}
+
 /// A descoberta apontou outro arquivo por uma leitura só: ninguém perde a conversa da tela.
 #[tokio::test]
 async fn transcript_read_once_keeps_the_conversation() {
@@ -236,6 +263,29 @@ async fn reading_without_transcript_keeps_the_conversation() {
     readings(&fake, 2).await;
     append_lines(&jsonl, 1..2);
     no_reset_until_line(&mut a, "u1").await;
+}
+
+#[tokio::test]
+async fn a_codex_reading_without_transcript_keeps_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    let message = |text: &str| format!("{}\n", json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":text}]}}));
+    std::fs::write(&rollout, message("antes")).unwrap();
+    let (fake, _) = spawn_fake().await;
+    fake.set_info(info_json("codex", &rollout));
+    let srv = spawn_server_for(&fake, config("127.0.0.1")).await;
+    let mut events = sse(open_events(srv, "s", "", &[]).await);
+    messages(&mut events, 1).await;
+    fake.set_info(json!({"provider": "codex", "session_key": "", "history": {}}));
+    readings(&fake, 2).await;
+    // Acrescenta: reescrever o arquivo passaria por ele vazio, que é truncamento e reinicia a conversa.
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&rollout).unwrap(), message("depois").as_bytes()).unwrap();
+    loop {
+        let event = next_non_ping(&mut events).await;
+        assert_ne!(event.event, "reset", "a leitura sem arquivo apagou a conversa");
+        if event.data.contains("depois") { break; }
+    }
 }
 
 #[tokio::test]

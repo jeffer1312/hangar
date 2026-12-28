@@ -101,8 +101,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O que vem de filha espera à parte (`groups/child_hold.rs`).
   [Decisão](#resposta-com-letras-espera-o-dono-na-lista-10122026).
 - **Qual conversa é a da sessão é o Rust que decide** (`locate.rs`, a descoberta da lista), e a
-  troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex ou outra vida da
-  sessão trocam na hora. Com o chat ao vivo aberto, o `/history` segue o transcript que o hub
+  troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex, outra vida da
+  sessão ou o primeiro transcript trocam na hora. Com o chat ao vivo aberto, o `/history` segue o transcript que o hub
   confirmou. A reabertura em erro também é do Rust
   (`RuntimeRegistry::request_reopen`), sem pedir ao Python. Evidência em
   [plataforma.md](#a-conversa-da-sessão-é-escolhida-pelo-rust-e-a-troca-espera-duas-leituras).
@@ -7584,7 +7584,7 @@ relato, porque esse caminho não deixava rastro.
   (protocolo 57).
 - **A troca de transcript só vale lida duas vezes seguidas** (`side::judge`, vigia de 2 s por hub).
   Troca de provider, de modo do Codex ou de vida da sessão (`lifecycle_id`, outra sessão com o mesmo
-  nome) vale na hora. Sessão sumida também espera duas leituras. Cada leitura diferente, confirmada
+  nome) vale na hora, e o primeiro transcript da sessão que abriu sem arquivo também. Sessão sumida também espera duas leituras. Cada leitura diferente, confirmada
   ou descartada, vai ao log.
 - **Com o chat ao vivo aberto, o `/history` usa o transcript que o hub confirmou**, não a leitura
   solta: o histórico e o canal ao vivo nunca mostram conversas diferentes.
