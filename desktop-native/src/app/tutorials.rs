@@ -139,7 +139,7 @@ pub(super) fn cards(search: &str, width: f32) -> Option<Div> {
 
 pub(crate) fn preview_tile(selected: bool) -> Div { CHAT.tile(selected) }
 
-fn cover(bytes: &[u8]) -> Arc<Image> { Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec())) }
+pub(super) fn cover(bytes: &[u8]) -> Arc<Image> { Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec())) }
 
 impl Tutorial {
     fn label(&self) -> String { tr_shared(self.title, &[]) }

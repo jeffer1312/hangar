@@ -1410,7 +1410,7 @@ impl Hangar {
             Page::Company => self.render_company(window, cx),
             Page::SharedConfig => self.render_shared_config(cx),
             Page::Windows => self.render_computer(cx),
-            Page::Devices => self.render_devices(cx),
+            Page::Devices => self.render_devices(window),
         };
         let roomy = match page { Page::Accounts => accounts_wide, Page::Harnesses => self.harness.detail_open(), _ => false };
         let width = page.width(roomy);
