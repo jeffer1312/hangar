@@ -578,6 +578,7 @@ export interface FsEntry {
   is_git: boolean;
   has_claude_md: boolean;
   mtime?: number | null;
+  usage?: number;   // peso das conversas na pasta, maior = mais usada; servidor antigo e convidado não recebem
 }
 
 // Estado de falha da varredura, mapeado pra uma mensagem visível na UI.
