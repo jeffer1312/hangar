@@ -395,6 +395,19 @@ O que os clientes ouvem em `/events`:
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
 
+## Mapa da memória na Central (28/12/2026)
+
+Cartão da Central com as notas da memória e as ligações entre elas; o clique abre a página inteira. O dono pediu o grafo do Obsidian, girando
+e sem círculo perfeito.
+
+- **Sem círculo:** com um centro só, os grupos pequenos fecham um anel em volta do maior. Cada grupo ligado tem o seu centro e a sua força
+  (`memory_map/layout.rs`, `anchors`), sempre iguais para as mesmas notas.
+- **Notas sem ligação ficam escondidas**, com um botão para mostrá-las: num projeto real eram 346 de 901 e formavam um segundo anel. A busca
+  conta as que achou entre as escondidas.
+- **Resumo de sessão fica de fora:** é relato de conversa, não conhecimento ligado.
+- **A rota lê só o índice** (`Store::outline`), sem abrir os arquivos, para não segurar a trava que a busca dos agentes também usa.
+- **Memória desligada ou servidor sem a rota:** o cartão não aparece.
+
 ## Central animava redesenhando a tela inteira (27/12/2026)
 
 Os dois logos e o brilho do campo já eram views próprias, a 30 passos por segundo cada. Uma view avisada redesenha as que a contêm, então
