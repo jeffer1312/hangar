@@ -327,6 +327,7 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
         json!({
             "store_id": published.store_id,
             "trail": published.trail,
+            "led_trail": published.led_trail,
             "revision": published.revision,
             "version": st.main_machine.version,
             "snapshot": published.snapshot,

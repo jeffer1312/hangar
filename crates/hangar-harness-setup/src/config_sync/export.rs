@@ -176,6 +176,12 @@ pub(super) struct Members {
     broken: Vec<String>,
 }
 
+/// As skills da conta do claude.ai, que o Claude Code baixa e regrava sozinho em cada máquina.
+fn downloaded_skills(path: &Path) -> bool {
+    // Pasta que não se abre segue adiante, para a leitura dela acusar a falha.
+    path.ends_with("skills/synced") && !path.join("SKILL.md").try_exists().unwrap_or(true)
+}
+
 pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
     let roots = &ctx.roots;
     let claude = Path::new(&roots.claude);
@@ -212,7 +218,7 @@ pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if name.starts_with('.')
                 || HEAVY_DIRS.contains(&name.as_str())
-                || (*dir == "skills" && skills.contains(&name))
+                || (*dir == "skills" && (skills.contains(&name) || downloaded_skills(&path)))
             {
                 continue;
             }

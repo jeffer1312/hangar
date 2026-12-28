@@ -3,7 +3,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}, sync::Arc};
 
 use hangar_core::ids::sha256_hex;
-use hangar_main_machine::{Batch, Content, Entry, Failed, Record, Role, Side, State, edit_batch, list_batches, load_batch, load_state, note, prune, reopen, update_state, write_pack};
+use hangar_main_machine::{Batch, Content, Entry, Failed, Record, Role, Side, State, edit_batch, is_automatic, list_batches, load_batch, load_state, note, prune, reopen, update_state, write_pack};
 use serde_json::{Value, json};
 
 use super::{
@@ -317,9 +317,12 @@ pub(super) async fn learn(st: &Arc<AppState>, of: &str, undone: &[String], asked
         update_state(home, |state| -> io::Result<()> {
             for id in undone {
                 let told = asked.get(&id).filter(|told| state.asked.get(&id) < Some(*told)).copied();
-                if (state.closed(&id) && told.is_none()) || state.main_store != of || load_batch(home, &id)?.is_none_or(|batch| batch.store != of) {
+                if (state.closed(&id) && told.is_none()) || state.main_store != of {
                     continue;
                 }
+                let Some(batch) = load_batch(home, &id)?.filter(|batch| batch.store == of) else { continue };
+                // A principal acaba de voltar ao que tinha antes do lote, e isso não é edição para vir sozinha.
+                state.rewound.extend(batch.records.into_iter().map(|record| record.entry).filter(|entry| !is_automatic(entry)));
                 if !state.closed(&id) || (!state.undoing.contains(&id) && reopen(home, &id, passing)?) {
                     state.reopen(&id);
                 }

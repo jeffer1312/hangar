@@ -561,7 +561,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   base é, por entrada, o par de hashes (o daqui e o da principal) do último acerto, e só anda com o que foi relido depois
   de gravar. Mudou só de um lado: vale esse. Mudou dos dois, ou já diferia na primeira vez: vale a principal, o daqui vai
   para `~/.hangar/config-sync/backups/` e o conflito fica no estado até o "Entendi". Toda gravação, aqui e na principal,
-  leva o hash esperado, conferido na trava do arquivo. Arquivo ilegível é `Unread`, nunca ausente, e não muda nada.
+  leva o hash esperado, conferido na trava do arquivo (em hook, plugin, MCP, variável, ajuste e Codex, logo antes dela). Arquivo ilegível é `Unread`, nunca ausente, e não muda nada.
   [Motivo](#máquina-principal-26122026).
 - **Nada some das outras máquinas sem o toque da pessoa.** O que sumiu de um lado vira diferença e entra na mesma pergunta das
   outras. Só a liberação sem hash apaga, com cópia no backup antes, e a tela mostra o resumo antes de confirmar. Apagar tira também
@@ -576,17 +576,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#decidir-as-diferenças-antes-de-copiar-27122026).
 - **Tudo de uma confirmação é um lote, e o lote se desfaz.** Cada máquina guarda, antes de gravar, o que tinha
   (`~/.hangar/main-machine/undo/`), e devolve só o que ainda está como o lote deixou. O desfazer é ordem da principal e vale
-  para a desligada. Gravação nova da máquina principal passa pelo mesmo ponto, senão não se desfaz.
+  para a desligada. Gravação nova da máquina principal passa pelo mesmo ponto, senão não se desfaz. O que vai
+  sozinho não é de um lote: fica só a cópia em `backups/`.
   [Motivo](#decidir-as-diferenças-antes-de-copiar-27122026).
 - **Copiar para quem não tem nunca troca a versão de quem tem.** O pedido vai por rota própria (`differences/copy`, e
   `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
   mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
   plugins que vem junto de um plugin também não troca a de mesmo nome.
   [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
-- **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
-  As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
-  numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
-  máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
+- **Ajustes, chaves e regras vão sozinhos nos dois sentidos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex,
+  só da principal para as outras.** As duas listas são `AUTOMATIC` e `FROM_MAIN` (`hangar-main-machine/src/plan.rs`); item novo
+  entra numa delas e nos rótulos do core e do nativo. Do segundo grupo vem sozinho (`Plan::led`) só o que a principal editou com a
+  cópia daqui parada no último acerto, ou criou depois da primeira comparação. Espera a pessoa o que foi editado aqui, nasceu fora da
+  principal, sumiu de um lado, já faltava ou diferia na primeira vez, está em "Deixar como está", foi desfeito, difere de uma
+  principal que voltou de backup ou não pôde ser gravado (`State::rewound`), e a variável, o MCP ou a tabela do Codex com endereço local. A pasta
+  `skills/synced` não se compara: o Claude Code a baixa da conta e a regrava em cada máquina.
+  [Motivo](#a-principal-manda-sozinha-27122026). O toque vira uma liberação na principal, com o hash e um número: cada máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
   comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
   modelo juntos) e vai no mesmo pacote da chave cadastrada. No `config.toml` do Codex, as variáveis de ambiente, o que a
@@ -1903,8 +1908,9 @@ sincronizada ou marcada com "Deixar como está".
   limparia as outras máquinas. O mesmo vale para principal reinstalada e leitura que falhou.
 - **A trilha descobre a volta no tempo.** O `counter` de um backup restaurado alcança de novo o número de antes. Cada passo
   leva uma marca aleatória, e quem segue confere se a última que viu está entre as 1000 guardadas. Máquina que ficou mais
-  passos que isso sem falar com a principal também confere tudo à mão. Só o que vai sozinho gasta passos: um log dentro da
-  pasta de uma skill esgotaria a trilha.
+  passos que isso sem falar com a principal também confere tudo à mão. Skill, hook, plugin e o resto de `FROM_MAIN` têm trilha
+  própria (`led_trail`): sem ela, a principal que volta de um backup mandaria a skill velha por cima da nova, e numa só, um log
+  dentro da pasta de uma skill gastaria os passos dos ajustes.
 - **Um serviço, uma entrada.** Endereço, chave e modelo em entradas soltas podiam terminar com o endereço de uma máquina e a
   chave de outra, isto é, a chave de um provedor mandada a outro.
 - **A mesma chave com dois ids.** Cada máquina criou o cadastro de chaves com um id aleatório. Na primeira vez, quem segue
@@ -1914,20 +1920,20 @@ sincronizada ou marcada com "Deixar como está".
   seguinte espalhava esse padrão como se fosse escolha.
 - **Versões diferentes.** Preferência que um dos lados não conhece fica retida. `worktrees`, `placement`, `options` e
   `auto_hide` vindos de versão mais antiga que a da principal são recusados: ela apagaria os campos que não conhece.
-- **O que roda código espera a pessoa.** Hook e MCP executam programa, e instalar plugin leva minutos. Por isso o toque vai por
+- **O que roda código tem caminho próprio.** Hook e MCP executam programa, e instalar plugin leva minutos. Por isso o toque vai por
   rota própria (`heavy`), que responde na hora e guarda o andamento. Hook ou MCP cujo script é outro no destino é recusado
   com o caminho do script, e volta a valer quando o script chega. O script que não tem entrada própria só existe para a
   comparação enquanto um hook ou MCP da máquina o usa: gravado antes do hook, a conferência não o achava e a linha terminava
   em falha com tudo no lugar. Por isso cada máquina diz quais scripts cada hook, MCP e barra de status leva, e o que só um lado
   tem fica sem linha própria enquanto todos os que o usam diferirem (na lista, a caminho ou em "Deixar como está"). O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
   `enabledPlugins` é gravado no fim.
-- **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e o que
-  espera o toque é conferido a cada 5 min. Medido em
+- **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e skill, hook,
+  plugin e o resto de `FROM_MAIN` são conferidos a cada 5 min. Medido em
   27/12/2026 num notebook Linux, com 17 mil arquivos de skills e regras (995 MB): parado, a principal usou 36 ms de CPU por
   minuto e a que recebe 39, contra 33 sem principal escolhida, e cerca de 123 MB de memória contra 109. O primeiro acerto levou 2,8 s.
 
 Limites conhecidos:
-- O que só vai com o toque e foi apagado à mão numa máquina só se distingue de "nunca teve" quando os dois lados já tinham sido
+- Skill, hook, plugin e o resto de `FROM_MAIN` apagados à mão numa máquina só se distinguem de "nunca teve" quando os dois lados já tinham sido
   iguais. Sem isso aparece como "só na outra", e a tela pergunta do mesmo jeito.
 - Apagar um plugin o desinstala e guarda o `settings.json` e a pasta de dados dele; o programa do plugin não vai ao
   backup, e se instala de novo pela loja.
@@ -1987,6 +1993,37 @@ Limites conhecidos:
 - O MCP posto à mão no Codex de uma máquina e vindo do Claude na outra não vai para ela: o pedido falha se não houver outro junto.
 - Com uma máquina em versão anterior, as variáveis ainda aparecem como diferença até ela atualizar.
 - Com a sincronização do Codex desligada depois de já ter rodado, o registro antigo continua valendo: o que ele lista não é comparado.
+
+## A principal manda sozinha (27/12/2026)
+
+Skill, hook, plugin e MCP só iam com o toque. Na mesma noite em que tudo ficou igual, uma skill editada na principal oito minutos
+depois já aparecia em "Falta decidir", e cada edição nova trazia a pergunta de volta. Decisão do dono: a principal manda sozinha o
+que for editado ou criado nela, com cópia da versão que sair, e a pergunta fica para o que tem duas respostas possíveis.
+
+- **Só num sentido.** A edição feita em outra máquina continua sendo pergunta: levá-la à principal sozinha a espalharia para todas.
+- **A primeira comparação não traz nada.** O que falta aqui pode ter sido apagado de propósito, e nada distingue os dois casos.
+  Fica marcado em `rewound` e continua perguntando até ficar igual ou ser respondido.
+- **"Deixar só lá" e "Cada uma com a sua" valem até um lado mudar, e aí volta a pergunta**, nunca a troca.
+- **Desfeito não volta.** O que o desfazer tirou daqui e a principal ainda tem viria de novo na rodada seguinte.
+- **O que não entra vira pergunta.** Hook recusado porque o script daqui é outro, ou plugin que não instala, não é tentado para
+  sempre: aparece em "Falta decidir", e o toque diz o motivo.
+- **O script que só um hook usa vem com o hook**, como no toque (`hide_carried`).
+- **Endereço local pergunta.** Um `HTTPS_PROXY` ou um MCP em `127.0.0.1` da principal deixaria o Claude das outras sem funcionar.
+- **`skills/synced` fica fora.** O Claude Code baixa ali as skills da conta do claude.ai e regrava um manifesto a cada uso. Em duas
+  máquinas reais a pasta mudou sozinha nas duas em menos de duas horas: era diferença para sempre. Uma skill da pessoa com esse nome
+  tem `SKILL.md` na raiz e continua indo.
+- **A primeira rodada depois de atualizar ainda pergunta.** O acerto antigo não diz se uma diferença veio de um desfazer.
+- **Quem deixa de ser a principal recomeça.** O acerto de quando seguia recriaria o que foi apagado enquanto ela mandava.
+- **Editada durante o envio.** A principal só confere as skills a cada 5 min. O pacote que sai diferente do anunciado a faz conferir
+  de novo já, senão quem segue recusaria a versão nova até a conferência seguinte.
+
+Limites conhecidos:
+- Uma edição leva até cerca de 6 min para chegar: 5 da conferência e 1 da volta.
+- Máquina fora por mais de 1000 mudanças da principal pergunta tudo o que ficou diferente.
+- Pasta de skill que grava o próprio estado nela muda sozinha e vai a cada conferência, com uma cópia nova em `backups/`, que nada
+  limpa. Nas máquinas conferidas só `skills/synced` fazia isso.
+- Com a principal numa versão anterior, tudo continua sendo pergunta.
+- Enquanto um plugin se instala sozinho, a tela ainda não mostra que ele está a caminho.
 
 ## Deixar todas iguais só copia o que falta (27/12/2026)
 
@@ -5748,8 +5785,8 @@ os itens já gravados e acrescenta o aviso correspondente ao relatório. Os test
 removida. A transferência de atalhos, último consumidor Python dos marcadores, passou ao Rust
 em 13/11/2026 (crate `hangar-shortcut-transfer`), e os utilitários Python saíram com ela.
 
-**Só manual vale para o que espera o toque (26/12/2026):** ajustes do Hangar, chaves de API e regras pessoais seguem a
-[máquina principal](#máquina-principal-26122026) sozinhos. A tela de copiar continua, para levar qualquer item, as contas e a
+**Só manual vale para quem não tem máquina principal (27/12/2026):** com ela, tudo menos as contas e a aparência
+[vai sozinho](#a-principal-manda-sozinha-27122026). A tela de copiar continua, para levar qualquer item, as contas e a
 aparência incluídas, de uma máquina a outra na hora.
 
 (25/09/2026, pedido do usuário.) Levar a configuração de uma máquina para outras, só manual.
