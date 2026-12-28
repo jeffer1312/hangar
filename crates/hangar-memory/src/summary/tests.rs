@@ -1542,3 +1542,50 @@ fn memory_summary_learns_again_a_topic_the_dream_deleted_but_not_one_the_person_
     let learned = store.current_notes().unwrap().into_iter().find(|n| n.body.contains("Fato novo.")).unwrap();
     assert!(learned.id.starts_with("notes/sonho-"), "{}", learned.id);
 }
+
+#[test]
+fn a_resumed_conversation_writes_again_on_its_archived_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut first = Capture::begin(&store, "key-a", "tema").unwrap();
+    first.observe("msg1", Role::User, "Decidi usar a fila");
+    first.commit(&store, "claude", "conversa", r#"{"summary":"Primeiro trecho","sources":[1],"decisions":[]}"#).unwrap();
+    let id = store.current_notes().unwrap()[0].id.clone();
+    store.archive_batch(&[(id.clone(), 1)]).unwrap();
+    assert!(store.current_notes().unwrap().is_empty());
+
+    let mut next = Capture::begin(&store, "key-a", "tema").unwrap();
+    next.observe("msg1", Role::User, "Decidi usar a fila");
+    next.observe("msg2", Role::User, "Troquei a fila por cron");
+    next.commit(&store, "claude", "conversa", r#"{"summary":"Segundo trecho","sources":[1],"decisions":[]}"#).unwrap();
+    let back = store.get(&id).unwrap();
+    assert_eq!((back.revision, back.validity), (3, Validity::Current));
+}
+
+#[test]
+fn a_batch_discarded_after_a_deleted_summary_is_not_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut first = Capture::begin(&store, "key-a", "tema").unwrap();
+    first.observe("msg1", Role::User, "Decidi usar a fila");
+    first.commit(&store, "claude", "conversa", r#"{"summary":"Trecho","sources":[1],"decisions":[]}"#).unwrap();
+    let id = store.current_notes().unwrap()[0].id.clone();
+    store.archive_batch(&[(id.clone(), 1)]).unwrap();
+    store.delete_batch(&[(id, 2)]).unwrap();
+    let read = || {
+        let mut batch = Capture::begin(&store, "key-a", "tema").unwrap();
+        batch.follow_conversation("claude", "conversa");
+        batch.resume_skipped(dir.path(), 1).unwrap();
+        for (id, text) in [("msg1", "Decidi usar a fila"), ("msg2", "ok"), ("msg3", "Troquei a fila por cron")] {
+            batch.observe(id, Role::User, text);
+        }
+        batch
+    };
+    let mut skipped = Capture::begin(&store, "key-a", "tema").unwrap();
+    skipped.follow_conversation("claude", "conversa");
+    skipped.observe("msg1", Role::User, "Decidi usar a fila");
+    skipped.observe("msg2", Role::User, "ok");
+    assert_eq!(read().count(), 2);
+    skipped.skip(dir.path(), 1, "claude", "conversa").unwrap();
+    assert_eq!(read().count(), 1);
+}

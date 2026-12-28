@@ -11882,7 +11882,7 @@
   "dream_row_done": "Dreamed just now · {notes} · US$ {cost}",
   "dream_notes_new": "{n} new notes",
   "dream_notes_changed": "{n} notes changed",
-  "dream_notes_removed": "{n} deleted",
+  "dream_notes_removed": "{n} archived",
   "dream_notes_none": "nothing changed",
   "dream_folders_title": "Project folders",
   "dream_folders_none": "none chosen, the list shows everything",

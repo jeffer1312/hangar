@@ -266,7 +266,7 @@ pub(in crate::app::settings) struct Place {
     pub(in crate::app::settings) before: BTreeMap<String, String>,
     #[serde(default)]
     pub(in crate::app::settings) after: BTreeMap<String, String>,
-    /// As notas de `after` que a rodada apagou (arquivou, nas de antes); servidor de antes não manda.
+    /// As notas de `after` que a rodada arquivou; servidor de antes não manda.
     #[serde(default)]
     pub(in crate::app::settings) retired: BTreeSet<String>,
     #[serde(default)]
@@ -2501,7 +2501,7 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
         .filter_map(|name| match (place.before.get(name), place.after.get(name)) {
             (None, Some(_)) => Some((name.clone(), "dream_file_added")),
             (Some(_), None) => Some((name.clone(), "dream_file_removed")),
-            // A apagada não tem texto de depois; com texto, é registro de quando o Sonho só arquivava.
+            // A que saiu do acervo vem sem texto de depois; com texto, é de servidor antigo.
             (Some(a), Some(b)) if a != b && b.is_empty() && place.retired.contains(name) => Some((name.clone(), "dream_file_removed")),
             (Some(a), Some(b)) if a != b && place.retired.contains(name) => Some((name.clone(), "native_search_badge_archived")),
             (Some(a), Some(b)) if a != b => Some((name.clone(), "dream_file_changed")),

@@ -31,6 +31,9 @@ export function DreamStatusRow({ d }: { d: Dream }) {
     : <StateRow text={m.comum_carregando()} />;
 }
 
+/** O maior número que o servidor guarda (`u32`). */
+const MAX_ROUNDS = 4_294_967_295;
+
 /** Os campos do Sonho que se digitam (horário, tetos, chave): `show` abre a folha do campo, `sheet` é ela. */
 export function useDreamFields(d: Dream) {
   const field = useSheet<{ name: Field; machine: string | undefined }>();
@@ -49,7 +52,7 @@ export function useDreamFields(d: Dream) {
     if (name === 'api_key') return text.trim() ? put({ api_key: text.trim() }) : true;
     if (name === 'rounds_per_night') {
       const rounds = text.trim();
-      if (rounds && !/^0*[1-9]\d{0,8}$/.test(rounds)) { toast.erro(m.dream_invalid_rounds()); return false; }
+      if (rounds && !(/^\d+$/.test(rounds) && Number(rounds) > 0 && Number(rounds) <= MAX_ROUNDS)) { toast.erro(m.dream_invalid_rounds()); return false; }
       return put({ rounds_per_night: rounds ? Number(rounds) : null });
     }
     const value = parseDreamCap(text);

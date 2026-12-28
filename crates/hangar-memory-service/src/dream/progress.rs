@@ -180,7 +180,8 @@ impl Recorder {
             project,
             // A noite pode ter várias rodadas no mesmo projeto: a numeração segue a das chamadas já gravadas.
             next: AtomicUsize::new(std::fs::read_dir(&dir).map_or(0, |entries| {
-                entries.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count()
+                // Pelo maior número: a gravação que falhou deixa um buraco.
+                entries.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json")?.parse::<usize>().ok()).max().map_or(0, |last| last + 1)
             })),
             calls: Mutex::new(Vec::new()),
             unrecorded: std::sync::atomic::AtomicBool::new(false),

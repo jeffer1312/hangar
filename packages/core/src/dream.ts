@@ -422,7 +422,7 @@ export function dreamerMissingText(machine: string | null, machines: readonly Dr
 }
 
 export type DreamFileChange = { file: string; kind: 'added' | 'removed' | 'changed' | 'archived' };
-/** Só os arquivos que mudaram, em ordem de nome. A nota apagada vem sem texto de depois; `archived` é de rodada antiga. */
+/** Só os arquivos que mudaram, em ordem de nome. A nota que saiu do acervo vem sem texto de depois; `archived` é de rodada antiga. */
 export function dreamFileChanges(before: Record<string, string>, after: Record<string, string>, retired: string[] = []): DreamFileChange[] {
   const files = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   const out: DreamFileChange[] = [];

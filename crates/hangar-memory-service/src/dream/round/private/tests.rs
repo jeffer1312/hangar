@@ -392,7 +392,7 @@ async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was
     let counts = once(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap().unwrap();
     // A síntese e a nota apagada; a mudada fica como a pessoa deixou.
     assert_eq!(counts, NoteCounts { new: 1, changed: 0, removed: 1 });
-    assert!(store.is_deleted("notes/pronta").unwrap());
+    assert!(archived(&store, "notes/pronta"));
     let edited = store.get("notes/mudou").unwrap();
     assert_eq!((edited.body.as_str(), edited.validity), ("Texto novo.", Validity::Current));
     assert_eq!(store.get("notes/vizinha").unwrap().revision, 1);
@@ -414,7 +414,7 @@ async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was
     let (code, undone) = call(&app, "POST", "/api/dream/runs/partial-1/undo", Value::Null).await;
     assert_eq!(code, 200, "{undone}");
     assert_eq!(undone["results"][0]["ok"], true, "{undone}");
-    assert_eq!(titled(&store, "pronta").validity, Validity::Current);
+    assert_eq!(store.get("notes/pronta").unwrap().validity, Validity::Current);
     assert_eq!(store.get("notes/mudou").unwrap().body, "Texto novo.");
     assert!(load_state(&app).unwrap().cursors.is_empty());
 }
@@ -617,9 +617,9 @@ async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
     assert!(once(&new, &mut after, &project, &Listed::new(), generation, 0, &Says(NOTHING)).await.unwrap().is_none());
 }
 
-/// Nota apagada volta com outro ID: é achada pelo título.
-fn titled(store: &Store, title: &str) -> Note {
-    store.current_notes().unwrap().into_iter().find(|n| n.title == title).unwrap()
+/// Saiu da busca e do mapa, e o Desfazer ainda a alcança.
+fn archived(store: &Store, id: &str) -> bool {
+    store.get(id).unwrap().validity == Validity::Superseded
 }
 
 #[tokio::test]
@@ -658,7 +658,7 @@ async fn dream_private_trims_one_note_records_the_retired_one_and_undoes_both() 
     let (code, undone) = call(&app, "POST", "/api/dream/runs/trim-check/undo", Value::Null).await;
     assert_eq!((code, &undone["results"][0]["ok"]), (200, &json!(true)), "{undone}");
     assert_eq!(store.get("notes/mista").unwrap().body, "Regra útil. Falta o build.");
-    let back = titled(&store, "encerrada");
+    let back = store.get("notes/encerrada").unwrap();
     assert_eq!((back.body.as_str(), back.validity), ("Entregue.", Validity::Current));
 }
 
@@ -943,8 +943,8 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
     // Verifica resultado consolidado no OKF.
     let promoted = store.get("decisions/cache-local").unwrap();
     assert_eq!(promoted.kind, Kind::Decision);
-    assert!(store.is_deleted("inbox/ideia-cache").unwrap());
-    assert!(store.is_deleted("notes/probe-duplicada").unwrap());
+    assert!(archived(&store, "inbox/ideia-cache"));
+    assert!(archived(&store, "notes/probe-duplicada"));
     let merged = store.get("solutions/probe-k8s").unwrap();
     assert!(merged.body.contains("90s"));
     assert!(merged.links.contains(&"decisions/fixada".to_owned()));
@@ -960,8 +960,8 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
     assert_eq!(undo_status, 200, "{undo_json}");
     assert_eq!(undo_json["results"][0]["ok"], true);
     assert!(store.get("decisions/cache-local").is_err());
-    assert!(titled(&store, "Ideia cache").body.contains("cache local por mtime"));
-    assert_eq!(titled(&store, "Probe duplicada").body, "Worker PDF precisa de 90s.");
+    assert!(store.get("inbox/ideia-cache").unwrap().body.contains("cache local por mtime"));
+    assert_eq!(store.get("notes/probe-duplicada").unwrap().body, "Worker PDF precisa de 90s.");
     assert_eq!(store.get("solutions/probe-k8s").unwrap().body, "Aumentar startupProbe.");
 }
 
@@ -1156,7 +1156,7 @@ fn dream_private_promotes_a_source_that_fills_the_store_limit() {
     assert!(refused.is_empty());
     assert_eq!(counts, NoteCounts { new: 1, changed: 0, removed: 1 });
     assert_eq!(store.get(&slug_id(Kind::Note, "longa", None)).unwrap().body, "Resumo.");
-    assert!(store.is_deleted("inbox/longa").unwrap());
+    assert!(archived(&store, "inbox/longa"));
 }
 
 #[test]
@@ -1457,9 +1457,9 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
     let moved = personal.get("decisions/sem-emojis").unwrap();
     assert_eq!(moved.body, "Nunca usar emojis.");
     assert!(moved.evidence.unwrap().contains("decisions/emojis"));
-    assert!(store.is_deleted("decisions/emojis").unwrap());
+    assert!(archived(&store, "decisions/emojis"));
     assert_eq!(knowledge.get("rust/cargo-xwin").unwrap().title, "cargo xwin");
-    assert!(store.is_deleted("notes/xwin").unwrap());
+    assert!(archived(&store, "notes/xwin"));
     assert_eq!(store.get("notes/sem-tema").unwrap().validity, Validity::Current);
     let rule = "pessoal:decisions/regra-existente".to_owned();
     let repeated = store.get("notes/repetida").unwrap();
@@ -1484,8 +1484,8 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
     assert_eq!(undone["results"][0]["ok"], true, "{undone}");
     assert!(personal.get("decisions/sem-emojis").is_err());
     assert!(knowledge.get("rust/cargo-xwin").is_err());
-    assert_eq!(titled(&store, "Sem emojis").body, "Nunca usar emojis.");
-    assert_eq!(titled(&store, "cargo xwin").validity, Validity::Current);
+    assert_eq!(store.get("decisions/emojis").unwrap().body, "Nunca usar emojis.");
+    assert_eq!(store.get("notes/xwin").unwrap().validity, Validity::Current);
     assert!(!store.get("solutions/k").unwrap().links.contains(&rule));
 }
 
@@ -2296,7 +2296,7 @@ fn dream_private_pending_session_summary_enters_whole_or_waits() {
 }
 
 #[test]
-fn dream_private_retire_deletes_skips_pinned_and_is_undoable() {
+fn dream_private_retire_archives_skips_pinned_and_is_undoable() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     let note = |id: &str, pinned: bool| {
@@ -2335,8 +2335,7 @@ fn dream_private_retire_deletes_skips_pinned_and_is_undoable() {
         &mut |_, _| Ok(()),
     )
     .unwrap();
-    assert!(matches!(store.get("notes/andamento"), Err(Error::NotFound)));
-    assert!(store.is_deleted("notes/andamento").unwrap());
+    assert!(archived(&store, "notes/andamento"));
     assert_eq!(counts, NoteCounts { new: 0, changed: 0, removed: 1 });
     // A fixada nunca é apagada, nem que o modelo insista.
     let pinned = store.get("notes/fixada").unwrap();
@@ -2344,11 +2343,12 @@ fn dream_private_retire_deletes_skips_pinned_and_is_undoable() {
     assert!(!change.after.contains_key("notes/fixada"));
     // O Desfazer da rodada devolve a nota como estava.
     let plan = undo_plan(&store, &change, "Sonho aposentar").unwrap();
-    assert!(plan.to_delete.is_empty() && plan.to_restore.is_empty());
-    let [before] = &plan.to_recreate[..] else {
-        panic!("uma nota a recriar");
+    assert!(plan.to_delete.is_empty());
+    let [(id, expected, before)] = &plan.to_restore[..] else {
+        panic!("uma restauração");
     };
-    assert_eq!((before.id.as_str(), before.body.as_str()), ("notes/andamento", "Mesclado na main."));
+    assert_eq!((id.as_str(), *expected), ("notes/andamento", 2));
+    assert_eq!((before.validity, before.body.as_str()), (Validity::Current, "Mesclado na main."));
 }
 
 #[test]
@@ -2452,15 +2452,11 @@ async fn dream_private_a_note_that_cited_several_deleted_ones_is_rewritten_once_
     assert!(inputs(&store, &saved, &project).unwrap().pending.is_empty());
 
     saved.save(&paths.state()).unwrap();
-    // O Desfazer que parou depois de recriar uma das apagadas não a duplica, e os links chegam às duas.
-    let half = store.deleted_version("notes/b", 1).unwrap();
-    store
-        .save(Draft { id: Some(returned_id(&half)), title: half.title, body: half.body, evidence: half.evidence, ..Draft::default() })
-        .unwrap();
     let (code, undone) = call(&app, "POST", "/api/dream/runs/relink-1/undo", Value::Null).await;
     assert_eq!((code, &undone["results"][0]["ok"]), (200, &json!(true)), "{undone}");
     assert_eq!(store.current_notes().unwrap().iter().filter(|n| n.title == "b").count(), 1);
-    assert_eq!(store.get("notes/cita").unwrap().body, "Ver [b](./b-volta.md) e [c](./c-volta.md).");
+    assert_eq!(store.get("notes/b").unwrap().validity, Validity::Current);
+    assert_eq!(store.get("notes/cita").unwrap().body, "Ver [b](b.md) e [[c]].");
 }
 
 #[tokio::test]
@@ -2491,7 +2487,7 @@ async fn dream_private_undo_gives_back_what_someone_wrote_between_two_rounds() {
 }
 
 #[test]
-fn dream_private_a_round_that_stops_before_deleting_is_undoable() {
+fn dream_private_a_round_that_stops_before_archiving_is_undoable() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     let mut live = BTreeMap::new();
@@ -2509,7 +2505,7 @@ fn dream_private_a_round_that_stops_before_deleting_is_undoable() {
             title: "notes/fica".into(),
             body: "Juntas.".into(),
         },
-        // A que recebeu a outra também sai: a marca de apagada cobre a da gravação.
+        // A que recebeu a outra também sai: a marca de arquivada cobre a da gravação.
         ConsolidationAction::Retire { id: "notes/fica".into(), reason: "Encerrada".into() },
     ];
     let stopped = apply_actions(
@@ -2528,7 +2524,7 @@ fn dream_private_a_round_that_stops_before_deleting_is_undoable() {
     assert!(stopped.is_err());
     assert!(store.get("notes/sai").is_ok() && store.get("notes/fica").is_ok());
     let plan = undo_plan(&store, &change, "Sonho parou").unwrap();
-    assert!(plan.to_recreate.is_empty() && plan.to_delete.is_empty());
+    assert!(plan.to_delete.is_empty());
     let [(id, _, before)] = &plan.to_restore[..] else { panic!("só a gravada volta") };
     assert_eq!((id.as_str(), before.body.as_str()), ("notes/fica", "Corpo de notes/fica."));
 }
@@ -2572,7 +2568,7 @@ async fn dream_private_a_session_summary_only_leaves_after_what_it_teaches_is_ke
     assert!(store.get("sessions/velha").is_ok());
     // A ordem da resposta não importa.
     assert!(apply(&mut live, &[retire, promote("Regra.".into())]).is_empty());
-    assert!(store.is_deleted("sessions/velha").unwrap());
+    assert!(archived(&store, "sessions/velha"));
     assert!(store.get("notes/regra").unwrap().body.starts_with("Regra."));
 }
 
@@ -2597,7 +2593,7 @@ async fn dream_private_what_a_pinned_note_cites_stays() {
     );
     let counts = once(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap().unwrap();
     assert_eq!(counts.removed, 1);
-    assert!(store.get("notes/citada").is_ok() && store.is_deleted("notes/solta").unwrap());
+    assert!(store.get("notes/citada").is_ok() && archived(&store, "notes/solta"));
 }
 
 /// Responde a primeira chamada e depois estoura o teto.
@@ -2627,4 +2623,138 @@ async fn dream_private_a_night_that_runs_out_of_budget_after_useful_rounds_is_no
     let model = RunsOut(Default::default());
     assert!(night(&ctx, &[], &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap());
     assert!(model.0.into_inner() > 1);
+}
+
+#[tokio::test]
+async fn dream_private_the_archive_is_deleted_when_its_time_is_up_and_the_run_no_longer_undoes() {
+    let _guard = TESTS.lock().await;
+    let (_temp, app, paths, generation, project, store) = private_app();
+    for id in ["sai", "fica"] {
+        store.save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: "Passos.".into(), ..Draft::default() }).unwrap();
+    }
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "prazo-1", generation);
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let mut record = night_record(&ctx, &saved, &project);
+    let model = Says(r#"{"actions":[{"op":"retire","id":"notes/sai","reason":"Encerrada"}],"findings":[]}"#);
+    review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model, &mut record, &Held(Some(BTreeSet::new()))).await.unwrap().unwrap();
+    let now = chrono::Utc::now();
+    drop_archived(&ctx, generation, &project, now - chrono::Duration::days(ARCHIVED_KEPT_DAYS)).unwrap();
+    assert!(archived(&store, "notes/sai"));
+    drop_archived(&ctx, generation, &project, now + chrono::Duration::days(1)).unwrap();
+    assert!(store.is_deleted("notes/sai").unwrap());
+    assert_eq!(store.get("notes/fica").unwrap().validity, Validity::Current);
+    assert_eq!(undo(&app.hangar_dir, generation, &record, &saved), Err("dream_memory_changed".into()));
+}
+
+/// As ações de um lote sobre `live`, com o que a rodada recusou.
+fn applied(store: &Store, live: &mut BTreeMap<String, Note>, sources: &BTreeMap<String, Source>, actions: &[ConsolidationAction]) -> Vec<String> {
+    apply_actions(
+        store,
+        actions,
+        sources,
+        "Sonho lote",
+        live,
+        &mut super::super::place("local", "p", None, BTreeMap::new()),
+        &mut layers_at(store.path()),
+        &mut NoteCounts::default(),
+        &mut BTreeMap::new(),
+        &mut BTreeMap::new(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn dream_private_a_superseded_source_leaves_after_its_promotion() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut live = BTreeMap::new();
+    for (id, kind) in [("sessions/velha", Kind::Summary), ("notes/nova", Kind::Note)] {
+        let note = store.save(Draft { id: Some(id.into()), title: id.into(), body: "Ensina.".into(), kind, ..Draft::default() }).unwrap();
+        live.insert(note.id.clone(), note);
+    }
+    let actions = [
+        ConsolidationAction::Supersede { old_id: "sessions/velha".into(), new_id: "notes/nova".into(), reason: "Superada".into() },
+        ConsolidationAction::Promote {
+            source_id: "sessions/velha".into(),
+            target_kind: "note".into(),
+            topic: "regra".into(),
+            title: "Regra".into(),
+            body: "Regra.".into(),
+        },
+    ];
+    assert!(applied(&store, &mut live, &BTreeMap::new(), &actions).is_empty());
+    assert!(store.get("notes/regra").unwrap().body.starts_with("Regra."));
+    assert!(archived(&store, "sessions/velha"));
+}
+
+#[test]
+fn dream_private_a_promotion_never_lands_on_a_note_leaving_in_the_same_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut live = BTreeMap::new();
+    for (id, evidence) in [("notes/regra", Some("Sonho antes")), ("notes/junta", None), ("inbox/ideia", None)] {
+        let kind = if id.starts_with("inbox/") { Kind::Inbox } else { Kind::Note };
+        let note = store
+            .save(Draft { id: Some(id.into()), title: id.into(), body: "Corpo.".into(), kind, evidence: evidence.map(str::to_owned), ..Draft::default() })
+            .unwrap();
+        live.insert(note.id.clone(), note);
+    }
+    let sources = live.iter().map(|(id, note)| (id.clone(), source_of(note))).collect();
+    let actions = [
+        ConsolidationAction::Merge { keep_id: "notes/junta".into(), absorb_ids: vec!["notes/regra".into()], title: "Junta".into(), body: "Juntas.".into() },
+        ConsolidationAction::Promote {
+            source_id: "inbox/ideia".into(),
+            target_kind: "note".into(),
+            topic: "regra".into(),
+            title: "Regra".into(),
+            body: "Nova regra.".into(),
+        },
+    ];
+    applied(&store, &mut live, &sources, &actions);
+    assert!(archived(&store, "notes/regra"));
+    assert_eq!(store.get("notes/regra-2").unwrap().body, "Nova regra.");
+}
+
+#[test]
+fn dream_private_a_summary_that_went_idle_reopens_the_sweep_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft { id: Some("sessions/parada".into()), title: "Parada".into(), body: "Ensina.".into(), kind: Kind::Summary, ..Draft::default() })
+        .unwrap();
+    let mut state = State::default();
+    let key = cursor("p", "sessions/parada");
+    state.cursors.insert(key.clone(), 1);
+    let read = |state: &State| {
+        let mut inputs = inputs(&store, state, "p").unwrap();
+        inputs.notes[0].updated_at = chrono::DateTime::UNIX_EPOCH;
+        select(&store, inputs, None).unwrap().sources.len()
+    };
+    assert_eq!(read(&state), 1);
+    state.swept.insert(key, 1);
+    assert_eq!(read(&state), 0);
+}
+
+#[test]
+fn dream_private_what_a_pinned_report_cites_counts_as_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let report = format!("{SESSION_DREAM_PREFIX}aa");
+    store
+        .save(Draft {
+            id: Some(report.clone()),
+            title: "Relatório".into(),
+            body: "Ver [a](/notes/a.md).".into(),
+            kind: Kind::Summary,
+            pinned: true,
+            evidence: Some("Sonho x".into()),
+            ..Draft::default()
+        })
+        .unwrap();
+    let read = inputs(&store, &State::default(), "p").unwrap();
+    assert!(read.notes.is_empty());
+    assert_eq!(read.pinned, [report]);
 }

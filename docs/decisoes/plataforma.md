@@ -2662,20 +2662,22 @@ Além disso, a volta regrava a data do último sonho, as sessões adiadas e os c
 das noites seguintes. Abrir isso pede recusar quando algo de fora da rodada aponta para nota que sairia,
 devolver só as marcas daquela rodada e dizer aos apps quais noites ainda voltam.
 
-## O Sonho apaga e repete a rodada na mesma noite (28/12/2026)
+## O Sonho arquiva por 3 dias, apaga e repete a rodada na mesma noite (28/12/2026)
 
 Medido num acervo real de 36,6 mil notas: 25 mil eram resumos de sessão importados, que a faxina não lia e o prompt
 proibia de aposentar, 1.751 estavam aposentadas e seguiam no disco, e os dois maiores projetos tinham 1.629 e 1.394
 notas nunca lidas. Uma rodada por noite lia de 50 a 100 inéditas, menos do que nascia num dia cheio.
 
-- **Apagar em vez de arquivar.** Ninguém abria a arquivada, e ela continuava no índice, na réplica e em qualquer
-  leitor da pasta. A versão de antes fica no histórico do Git, que é de onde o detalhe da noite e o Desfazer a leem.
-  O ID apagado não volta em máquina nenhuma, por isso a recriada ganha outro e os links são levados a ela.
+- **Arquivar por 3 dias e apagar.** Arquivada, a nota já não aparece na busca, na abertura das sessões, nas ligações nem
+  no mapa. No começo da noite, a que está arquivada há mais de 3 dias é apagada, também a que alguém arquivou à mão; a fixada fica.
+  A primeira versão apagava na hora, e o Desfazer precisava recriar a nota com outro ID a partir do Git, com risco de confundi-la
+  com outra de mesmo nome. Arquivada, ela volta com o mesmo ID. Passado o prazo, a noite não se desfaz mais.
 - **Resumo de sessão.** O que tem mais de 7 dias sem mudança entra na faxina. O limite existe porque a captura ainda
-  reescreve o recente. A conversa retomada abre outro resumo com o cursor do apagado, sem reler o que já foi resumido.
+  reescreve o recente. A conversa retomada reabre o resumo arquivado; depois de apagado, abre outro com o cursor dele, sem
+  reler o que já foi resumido.
 - **Nota de camada citada por projeto fica.** A rodada da camada não reescreve os projetos, então ela entra como `in_use`.
-- **Exclusão em lote.** Uma a uma, cada exclusão relia o projeto inteiro para refazer os catálogos. As ações anotam o
-  que sai, e o fim da rodada religa quem citava e apaga tudo num commit. A réplica faz igual ao receber.
+- **Em lote.** Uma a uma, cada nota relia o projeto inteiro para refazer os catálogos. As ações anotam o que sai, e o fim da
+  rodada religa quem citava e arquiva tudo num commit. A exclusão também é um commit só, e a réplica faz igual ao receber.
 - **`[[nota]]` conta como ligação.** O índice resolve o nome pelo arquivo ou pelo título, como o Obsidian. No mesmo
   acervo, as ligações lidas foram de 6.573 para 11.726.
 
@@ -2688,10 +2690,10 @@ notas nunca lidas. Uma rodada por noite lia de 50 a 100 inéditas, menos do que 
   a máquina que assumisse o Sonho pagaria a leitura de tudo. A abertura das sessões não mostra relatório (`Store::newest`).
 - **As contas são relidas a cada rodada.** Acabar o orçamento depois de rodadas que valeram encerra a noite sem erro.
 
-Antes de apagar, o registro da noite já lista tudo o que sai: a queda no meio ainda se desfaz. Se alguém editou a nota
+Antes de arquivar, o registro da noite já lista tudo o que sai: a queda no meio ainda se desfaz. Se alguém editou a nota
 entre duas rodadas da mesma noite, o Desfazer devolve essa edição, e não a versão de antes da noite.
 
-Limites: o Desfazer recria as notas uma a uma, e uma noite que apagou centenas demora para voltar. O teto em dólar só
+Limites: o Desfazer devolve as notas uma a uma, e uma noite que arquivou centenas demora para voltar. O teto em dólar só
 conhece o gasto do pagador do Sonho; quando quem revê é o OpenRouter ou a API própria da Memória, vale o limite de rodadas. A
 exclusão que chega de outra máquina não diz de quem partiu: a nota esquecida à mão numa máquina pode ser aprendida de novo na
 outra, se uma conversa nova ensinar o mesmo assunto.
