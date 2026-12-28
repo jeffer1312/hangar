@@ -1475,7 +1475,38 @@ async fn closing_by_a_name_that_is_no_longer_this_life_kills_nothing() {
     assert_eq!(refused.code,"close_kill_stale");
     assert!(app.try_wait().unwrap().is_none());
     assert!(fx.sidecar("cx-proof").is_some() && fx.queue_exists(&key));
+
+    // Esta vida acabou e outra sessão já ocupa o nome: fechar derrubaria a outra.
+    std::fs::remove_file(fx.sidecar_path("cx-proof")).unwrap();
+    tui.kill().unwrap(); tui.wait().unwrap();
+    let refused = registry.kill_codex_terminal("cx-proof").await.expect("vida aberta aqui").unwrap_err();
+    assert_eq!(refused.code,"close_kill_stale");
+    assert!(std::fs::read_to_string(&fx.panes).unwrap().starts_with("cx-proof\t"),"a outra sessão segue aberta");
+    finish(&mut [&mut app]);
+}
+
+/// Sair do Codex no terminal: o lançador já apagou o sidecar e o pane fechou quando o `DELETE` do
+/// `hangar-codex` chega, antes de a vigia dar a sessão por encerrada.
+#[tokio::test]
+async fn closing_a_session_whose_launcher_already_cleaned_up_succeeds() {
+    let fx = fixture();
+    let server = fake_app_server(true).await;
+    let (mut app,mut tui) = (app_server_process(&server.endpoint),tui());
+    fx.put_sidecar("cx-proof",fx.meta("cx-proof",&server.endpoint,Some(app.id()),&tui));
+    fx.panes(&["cx-proof"]);
+    let registry = registry().await;
+    let watcher = fx.watcher();
+    registry.bind_watcher(watcher.clone());
+    watcher.round(&registry).await;
+    let key = key_of(&fx.sidecar("cx-proof").unwrap());
+
     finish(&mut [&mut app,&mut tui]);
+    std::fs::remove_file(fx.sidecar_path("cx-proof")).unwrap();
+    fx.panes(&[]);
+    let closed = registry.kill_codex_terminal("cx-proof").await.expect("vida aberta aqui").expect("a sessão já tinha acabado");
+    assert_eq!(closed["closed"],true);
+    assert!(!registry.owns_codex_terminal("cx-proof"),"o ator saiu");
+    assert!(!fx.queue_exists(&key),"a fila dela saiu");
 }
 
 #[tokio::test]

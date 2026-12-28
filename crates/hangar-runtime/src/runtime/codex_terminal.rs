@@ -651,7 +651,7 @@ impl Watcher {
     /// depois a vida inteira como na morte do pane, mais o shell `term-<nome>` que o app abriu.
     pub async fn kill(&self,registry:&RuntimeRegistry,target:&CodexTerminalTarget) -> Result<Value,RuntimeError> {
         let _round = self.misses.lock().await;
-        self.confirm_life(target).await?;
+        if !self.ended_on_its_own(target).await? { self.confirm_life(target).await?; }
         self.kill_pane(&target.name).await?;
         registry.close(&target.key,target.generation).await?;
         let projection = !registry.has_entry(None,&target.name).await;
@@ -696,6 +696,19 @@ impl Watcher {
             self.clean(name,&c.endpoint,c.app_pid,c.key,projection).await;
         }
         Some(Ok(with_transcript(json!({"closed":true,"killed":true}),None)))
+    }
+
+    /// O lançador apaga o sidecar ao sair, e o `DELETE` do `hangar-codex` pode chegar antes de a vigia fechar
+    /// o ator: falta só a limpeza. A renomeada também não tem sidecar neste nome, mas o pane dela segue vivo;
+    /// com outra sessão já no nome, o encerramento a derrubaria.
+    async fn ended_on_its_own(&self,target:&CodexTerminalTarget) -> Result<bool,RuntimeError> {
+        let file = codex_sidecar::path(&codex_sidecar::dir(&self.cfg.home),&target.name);
+        if !matches!(tokio::task::spawn_blocking(move||codex_sidecar::read(&file)).await,Ok(Ok(None))) { return Ok(false); }
+        let panes = self.cfg.mux.list_panes().await
+            .map_err(|_|RuntimeError::new("close_kill_mux","o multiplexador não respondeu; nada foi encerrado"))?;
+        if panes.iter().any(|p|p.session == target.name || p.session_created == Some(target.terminal.created)) { return Ok(false); }
+        let tui = target.metadata.as_object().and_then(|meta|pid(meta,"tui_pid"));
+        Ok(gone(&panes,&target.name,Some((target.terminal.pane.as_str(),target.terminal.created)),tui).await)
     }
 
     /// Encerrar mira a vida, não o nome: logo depois de um renomear (ou com outra sessão no nome antigo) o
