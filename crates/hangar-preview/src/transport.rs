@@ -20,7 +20,7 @@ pub(crate) struct Reply {
 pub(crate) fn app_gone(cx: &Cx<'_>) -> Fail {
     Fail::new(if cx.external.is_empty() {
         "o app desktop do Hangar nao esta rodando nesta maquina. Se ele estava reiniciando (atualizacao), tente uma vez daqui a 15 s; \
-         falhou de novo, repetir nao adianta: avise o usuario que ele precisa abrir o app e siga sem o navegador embutido (o agent-browser serve)"
+         falhou de novo, repetir nao adianta: avise o usuario que ele precisa abrir o app e siga sem o navegador embutido (agent-browser so se ele autorizar)"
     } else {
         "erro: --cdp roda dentro do app desktop do Hangar, e ele nao esta aberto nesta maquina (ou esta reiniciando): abra o app e repita"
     })
