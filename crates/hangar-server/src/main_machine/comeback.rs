@@ -1,12 +1,15 @@
 //! Quem traz de volta o que a pessoa mandou apagar: costuma ser um script que o Claude roda ao abrir a sessão.
 use std::{
+    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
-
-use crate::config_sync::{entries::place, paths::Roots};
+use crate::config_sync::{
+    entries::place,
+    paths::{self, Roots},
+    source::read_json,
+};
 
 /// Um script de copiar pastas é pequeno; maior que isso é programa ou arquivo empacotado.
 const MAX_SCRIPT: u64 = 256 * 1024;
@@ -16,32 +19,27 @@ pub(super) fn source(roots: &Roots, entry: &str) -> Option<String> {
     let at = place(roots, entry)?;
     let claude = Path::new(&roots.claude);
     let folder = at.parent()?.strip_prefix(claude).ok()?.to_str().filter(|folder| !folder.is_empty())?;
-    let mut scripts = session_scripts(roots);
-    scripts.retain(|path| !path.starts_with(claude.join("skills")) && writes_to(path, folder));
-    scripts.dedup();
-    let found = match scripts.as_slice() {
-        [only] => only.clone(),
+    let mut writers = session_scripts(roots).into_iter().filter(|path| !path.starts_with(claude.join("skills")) && writes_to(path, folder));
+    let found = match (writers.next(), writers.next()) {
+        (Some(only), None) => only,
         _ => std::fs::read_link(&at).ok().filter(|target| target.is_absolute())?,
     };
     Some(found.to_string_lossy().into_owned())
 }
 
 /// Os arquivos citados nos comandos de `SessionStart`.
-fn session_scripts(roots: &Roots) -> Vec<PathBuf> {
-    let settings = std::fs::read(Path::new(&roots.claude).join("settings.json")).ok();
-    let settings: Value = settings.and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
+fn session_scripts(roots: &Roots) -> BTreeSet<PathBuf> {
+    let settings = read_json(&Path::new(&roots.claude).join("settings.json")).unwrap_or_default();
     let groups = settings["hooks"]["SessionStart"].as_array().into_iter().flatten();
     let commands = groups.flat_map(|group| group["hooks"].as_array().into_iter().flatten()).filter_map(|hook| hook["command"].as_str());
-    let mut scripts: Vec<PathBuf> = commands
-        .flat_map(|command| command.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '&' | '|')))
-        .map(|word| {
-            let rest = ["~/", "$HOME/", "${HOME}/"].iter().find_map(|home| word.strip_prefix(home));
-            rest.map_or_else(|| PathBuf::from(word), |rest| Path::new(&roots.home).join(rest))
+    commands
+        .flat_map(|command| {
+            let marked = ["~/", "$HOME/", "${HOME}/"].iter().fold(paths::canonicalize(command, roots), |text, home| text.replace(home, "⟦HOME⟧/"));
+            paths::marked_paths(&marked)
         })
-        .filter(|path| path.is_absolute() && path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SCRIPT))
-        .collect();
-    scripts.sort();
-    scripts
+        .map(|marked| PathBuf::from(paths::resolve(&marked, roots)))
+        .filter(|path| path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SCRIPT))
+        .collect()
 }
 
 fn writes_to(script: &Path, folder: &str) -> bool {
@@ -81,7 +79,7 @@ fn within(new: &Path, old: &Path) -> io::Result<bool> {
         }
         return Ok(true);
     }
-    Ok(theirs.is_file() && mine.len() == theirs.len() && std::fs::read(new)? == std::fs::read(old)?)
+    Ok(theirs.is_file() && hangar_core::fs::same_content(new, old)?)
 }
 
 #[cfg(test)]
@@ -106,7 +104,8 @@ mod tests {
     #[test]
     fn the_session_script_that_writes_in_the_folder_is_named() {
         let (home, roots) = machine("~/.claude/hooks/traz.sh &", "cp -r repo/* \"$HOME/.claude/skills\"");
-        assert_eq!(source(&roots, SKILL), Some(home.path().join(".claude/hooks/traz.sh").to_string_lossy().into_owned()));
+        // Como caminho: no Windows as barras vêm misturadas.
+        assert_eq!(source(&roots, SKILL).map(PathBuf::from), Some(home.path().join(".claude/hooks/traz.sh")));
         assert_eq!(source(&roots, "claude_agents/agents/y.md"), None, "ele não mexe nos agentes");
         assert_eq!(source(&roots, "claude_plugins/plugin:p@loja"), None);
         let (_home, roots) = machine("~/.claude/hooks/traz.sh", "echo oi");

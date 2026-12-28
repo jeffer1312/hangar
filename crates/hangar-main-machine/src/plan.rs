@@ -59,8 +59,8 @@ pub struct Plan {
     pub led: Vec<Entry>,
     /// Com `returned`, os únicos caminhos que apagam.
     pub releases: Vec<(Entry, ReleaseAction, u64)>,
-    /// Voltaram depois que a pessoa mandou apagar, com o número da ordem: saem de novo sem pergunta.
-    pub returned: Vec<(Entry, u64)>,
+    /// Voltaram depois que a pessoa mandou apagar, com o hash que têm aqui: saem de novo sem pergunta.
+    pub returned: Vec<(Entry, String)>,
     pub differences: Vec<Difference>,
     settled: Vec<(Entry, String)>,
     /// A mesma versão nos dois lados, gravada de outro jeito na principal.
@@ -184,19 +184,15 @@ fn seen_by_the_person(release: &Release, here: Option<&str>, base: Option<&Agree
     here.is_none_or(|here| release.seen.contains(here) || base.is_some_and(|agreed| agreed.here == here && release.seen.contains(&agreed.main)))
 }
 
-/// O número da ordem de apagar que ainda vale para o que reapareceu aqui. Dos ajustes automáticos não: neles, pôr de novo é
-/// uma edição como as outras.
-fn came_back(entry: &str, here: &str, release: Option<&Release>, state: &State) -> Option<u64> {
-    let release = release.filter(|release| release.hash.is_none())?;
-    let applied = state.applied.get(entry).is_some_and(|applied| *applied >= release.number);
-    let answered = state.ignored.contains_key(entry) || state.rewound.contains(entry) || state.base.contains_key(entry);
-    if is_automatic(entry) || !applied || answered {
-        return None;
-    }
+/// A ordem de apagar ainda vale para o que reapareceu aqui. Dos ajustes automáticos não: neles, pôr de novo é uma edição como
+/// as outras.
+fn came_back(entry: &str, here: &str, release: Option<&Release>, state: &State) -> bool {
+    let ordered = release.is_some_and(|release| release.hash.is_none() && state.applied.get(entry).is_some_and(|applied| *applied >= release.number));
+    let answered = state.ignored.contains_key(entry) || state.rewound.contains(entry);
     // `applied` também marca a ordem que falhou e a que era velha demais: só o registro diz que saiu daqui.
-    let erased = state.erased.get(entry)?;
     // O hash do plugin é só ligado ou desligado: reinstalado, ele é o mesmo plugin.
-    (erased.hash == here || entry.starts_with("claude_plugins/plugin:")).then_some(release.number)
+    let left = state.erased.get(entry).is_some_and(|erased| erased.hash == here || entry.starts_with("claude_plugins/plugin:"));
+    !is_automatic(entry) && ordered && !answered && left
 }
 
 pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
@@ -288,9 +284,9 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
             }
         }
         if let (Some(hash), None) = (here, there)
-            && let Some(number) = came_back(entry, hash, main.released.get(entry), state)
+            && came_back(entry, hash, main.released.get(entry), state)
         {
-            plan.returned.push((entry.to_owned(), number));
+            plan.returned.push((entry.to_owned(), hash.to_owned()));
             continue;
         }
         plan.compare(entry, here, there, state);

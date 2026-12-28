@@ -40,7 +40,7 @@ pub struct Release {
     pub seen: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
     pub at: i64,
     pub backup: String,
@@ -400,7 +400,7 @@ mod tests {
         let before = state.settlement(RULE);
         let start = state.clone();
         state.agree(RULE, "2".into(), "2".into());
-        state.conflicts.insert(RULE.into(), Conflict { at: 1, backup: String::new(), reason: Reason::Release, returned: false, source: None });
+        state.conflicts.insert(RULE.into(), Conflict { at: 1, reason: Reason::Release, ..Conflict::default() });
         state.restore(RULE, &before);
         assert_eq!(state, start);
         state.agree(RULE, "2".into(), "2".into());

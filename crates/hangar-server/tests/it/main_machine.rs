@@ -933,7 +933,7 @@ async fn what_a_script_brings_back_after_the_deletion_leaves_again_and_the_perso
         told.push(view["conflicts"][0].clone());
     }
     assert_eq!((&told[0]["entry"], &told[0]["returned"]), (&json!(SKILL), &json!(true)));
-    assert_eq!(told[0]["source"], json!(script.to_string_lossy()));
+    assert_eq!(Path::new(told[0]["source"].as_str().unwrap()), script);
     assert_eq!(told[0], told[1], "o mesmo aviso não se repete a cada sessão");
     assert_eq!(copies(), before, "a cópia da primeira vez basta");
     assert!(found(&b.path(BACKUPS), "da b"));

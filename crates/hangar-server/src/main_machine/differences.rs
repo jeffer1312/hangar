@@ -774,10 +774,10 @@ pub(super) async fn apply_released(
                     if reason == Reason::Delete
                         && let Some(hash) = before.clone()
                     {
-                        state.erased.insert(name.clone(), Erased { hash, backup: backup.clone().unwrap_or_default(), told: 0 });
+                        state.erased.insert(name.clone(), Erased { hash, backup: backup.clone().unwrap_or_default(), ..Erased::default() });
                     }
                     if let Some(backup) = backup.filter(|_| unseen) {
-                        state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup, reason, returned: false, source: None });
+                        state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup, reason, ..Conflict::default() });
                     }
                 }
                 if blocked {
@@ -800,42 +800,38 @@ pub(super) async fn apply_released(
 pub(super) async fn erase_returned(
     st: &Arc<AppState>,
     standing: &Standing,
-    returned: &[(Entry, u64)],
-    compared: &Compared,
+    returned: &[(Entry, String)],
     remote: &Remote,
     tried: &mut Tries,
 ) -> Result<bool, &'static str> {
-    for (entry, number) in returned {
+    for (entry, hash) in returned {
         if !cycle::still(st, standing).await {
             return Ok(true);
         }
-        let Some(hash) = cycle::hash_of(&compared.here, entry) else { continue };
         let name = entry.clone();
         let source = blocking(st, move |st| Ok(comeback::source(&full_context(st).roots, &name))).await.map_err(cycle::local)?;
         let taken = put(st, entry, erasing(entry), Some(hash.clone()), None).await;
         if let Err(failure) = &taken
-            && later(tried, entry, *number, &remote.revision, &failure.code)
+            && later(tried, entry, 0, &remote.revision, &failure.code)
         {
             continue;
         }
         tried.remove(entry);
-        let name = entry.clone();
+        let (name, hash) = (entry.clone(), hash.clone());
         let recorded = blocking(st, move |st| {
-            update_state(&st.accounts.env.home, |state| {
-                let written = match taken {
-                    Ok(written) => written,
-                    Err(Failure { code, detail }) => {
-                        tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: o apagado que voltou não saiu, e espera a pessoa");
-                        state.rewound.insert(name);
-                        return;
-                    }
-                };
-                tracing::info!(entry = name, source, "máquina principal: o apagado voltou e saiu de novo");
-                let before = state.erased.remove(&name).unwrap_or_default();
-                let backup = comeback::one_backup(&before.backup, written.backup.unwrap_or_default());
+            let home = &st.accounts.env.home;
+            let written = match taken {
+                Ok(written) => written,
+                Err(failure) => return update_state(home, |state| leave_to_person(state, name, failure, "o apagado que voltou não saiu")),
+            };
+            tracing::info!(entry = name, source, "máquina principal: o apagado voltou e saiu de novo");
+            // Fora da trava do estado: compara as duas cópias inteiras.
+            let before = load_state(home)?.erased.remove(&name).unwrap_or_default();
+            let backup = comeback::one_backup(&before.backup, written.backup.unwrap_or_default());
+            let now = now_ms();
+            let tell = now - before.told >= TOLD;
+            update_state(home, |state| {
                 state.settle(&name, written.hashes);
-                let now = now_ms();
-                let tell = now - before.told >= TOLD;
                 if tell {
                     let told = Conflict { at: now, backup: backup.clone(), reason: Reason::Delete, returned: true, source };
                     state.conflicts.insert(name.clone(), told);
@@ -846,6 +842,12 @@ pub(super) async fn erase_returned(
         recorded.await.map_err(cycle::local)?;
     }
     Ok(!returned.is_empty())
+}
+
+/// Não deu para fazer sozinho: a entrada passa a esperar a pessoa.
+fn leave_to_person(state: &mut State, name: Entry, Failure { code, detail }: Failure, what: &str) {
+    tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: {what}, e espera a pessoa");
+    state.rewound.insert(name);
 }
 
 /// Chegou um script: as liberações recusadas por falta dele voltam a valer na próxima rodada.
@@ -902,9 +904,8 @@ pub(super) async fn apply_led(
                     state.applied.extend(release.map(|number| (name, number)));
                     sides.map(|sides| unblock(state, &sides)).unwrap_or_default()
                 }
-                Err(Failure { code, detail }) => {
-                    tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: o que mudou nela não entrou aqui, e espera a pessoa");
-                    state.rewound.insert(name);
+                Err(failure) => {
+                    leave_to_person(state, name, failure, "o que mudou nela não entrou aqui");
                     Vec::new()
                 }
             })

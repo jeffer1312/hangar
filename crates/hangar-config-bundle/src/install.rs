@@ -195,9 +195,8 @@ impl<S: Services> Apply<S> {
             }
             self.context.emit(json!({"phase":"install","item":item,"entry":key}));
             // As contas antes do programa: depois de uma queda no meio, o plugin ainda consta aqui, e o espelho o repõe nelas.
-            // Também sem o plugin nos ajustes do principal: a conta pode tê-lo ligado.
-            let value = settings["enabledPlugins"].get(plugin).cloned().unwrap_or_default();
-            let gone = [(vec!["enabledPlugins".to_owned(), plugin.to_owned()], value)];
+            // O valor não conta: plugin sai das contas ligado ou desligado.
+            let gone = [(vec!["enabledPlugins".to_owned(), plugin.to_owned()], Value::Null)];
             let taken = match self.take_from_accounts("settings.json", &gone) {
                 Ok(taken) => taken,
                 Err(reason) => {
