@@ -912,6 +912,34 @@ async fn deleting_from_all_erases_on_each_one_and_keeps_a_copy() {
 }
 
 #[tokio::test]
+async fn what_a_script_brings_back_after_the_deletion_leaves_again_and_the_person_learns_who_did_it() {
+    let (a, b) = pair().await;
+    b.teach("da b");
+    let script = b.path(".claude/hooks/traz.sh");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "cp -r repo/x ~/.claude/skills/").unwrap();
+    b.settings(json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "~/.claude/hooks/traz.sh &"}]}]}}));
+    b.round().await;
+    b.confirm(SYNC, &[(SKILL, "delete")]).await;
+    assert_eq!(b.skill(), None);
+    let copies = || std::fs::read_dir(b.path(BACKUPS)).unwrap().count();
+    let before = copies();
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        b.teach("da b");
+        b.round().await;
+        let view = b.view().await;
+        assert_eq!((a.skill(), b.skill(), difference(&view, SKILL)), (None, None, None));
+        told.push(view["conflicts"][0].clone());
+    }
+    assert_eq!((&told[0]["entry"], &told[0]["returned"]), (&json!(SKILL), &json!(true)));
+    assert_eq!(Path::new(told[0]["source"].as_str().unwrap()), script);
+    assert_eq!(told[0], told[1], "o mesmo aviso não se repete a cada sessão");
+    assert_eq!(copies(), before, "a cópia da primeira vez basta");
+    assert!(found(&b.path(BACKUPS), "da b"));
+}
+
+#[tokio::test]
 async fn deleting_what_the_main_machine_does_not_have_erases_it_on_the_others() {
     let (a, b, c) = three().await;
     b.teach("da b");

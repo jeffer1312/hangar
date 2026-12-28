@@ -976,7 +976,7 @@ impl From<ConfigError> for Missed {
     fn from(error: ConfigError) -> Self { Missed::Blocked(error.cause()) }
 }
 
-/// Tira das contas da home o que está saindo do principal, só onde o valor é o mesmo: o espelho nunca apaga. `principal` é o
+/// Tira das contas da home o que está saindo do principal, só onde `leaves` deixa: o espelho nunca apaga. `principal` é o
 /// arquivo de onde saiu, `file` o nome da cópia na pasta da conta, e cada item, o caminho dentro dela e o valor. As contas de
 /// `spared` não são tocadas.
 pub fn erase_from_accounts(home: &Path, principal: &Path, file: &str, gone: &[(Vec<String>, Value)], spared: &BTreeSet<String>, wait: Wait) -> Erased {
@@ -1064,7 +1064,13 @@ fn read_copy(copy: &Path) -> std::result::Result<Option<Value>, String> {
 fn holds(principal: &Path, copy: &Path, gone: &[(Vec<String>, Value)]) -> std::result::Result<bool, String> {
     if is_principal(principal, copy) { return Ok(false); }
     let found = read_copy(copy)?;
-    Ok(found.is_some_and(|found| gone.iter().any(|(path, value)| path.iter().try_fold(&found, |at, key| at.get(key)).is_some_and(|now| py_eq(now, value)))))
+    Ok(found.is_some_and(|found| gone.iter().any(|(path, value)| path.iter().try_fold(&found, |at, key| at.get(key)).is_some_and(|now| leaves(path, now, value)))))
+}
+
+/// O valor da conta sai com o do principal. Plugin sai ligado ou desligado: o "ligado" que sobrasse numa conta faria o Claude
+/// instalá-lo de novo na próxima sessão dela.
+fn leaves(path: &[String], now: &Value, value: &Value) -> bool {
+    path.first().is_some_and(|key| key == "enabledPlugins") || py_eq(now, value)
 }
 
 /// Uma sessão viva da conta grava o mesmo arquivo. A espera cabe no que resta do prazo.
@@ -1080,7 +1086,7 @@ fn erase_values(copy: &Path, gone: &[(Vec<String>, Value)], wait: Wait) -> std::
     for (path, value) in gone {
         let Some((key, parents)) = path.split_last() else { continue };
         let parent = parents.iter().try_fold(&mut found, |at, key| at.get_mut(key)).and_then(Value::as_object_mut);
-        if let Some(parent) = parent && parent.get(key).is_some_and(|now| py_eq(now, value)) {
+        if let Some(parent) = parent && parent.get(key).is_some_and(|now| leaves(path, now, value)) {
             taken.extend(parent.shift_remove(key).map(|old| (path.clone(), old)));
         }
     }
@@ -1718,6 +1724,22 @@ mod tests {
             assert!(unread.len() == 1 && unread[0].starts_with("c: "), "{unread:?}");
             assert_eq!(text(".claude-c/settings.json"), "quebrado");
         }
+    }
+
+    #[test]
+    fn an_erased_plugin_leaves_every_account_whatever_its_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for (path, text) in [(".claude/settings.json", r#"{"enabledPlugins": {"p@loja": false}}"#),
+            (".claude-a/.hangar-conta", ""), (".claude-a/settings.json", r#"{"enabledPlugins": {"p@loja": true, "q@loja": true}}"#)] {
+            fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+            fs::write(home.join(path), text).unwrap();
+        }
+        let path = vec!["enabledPlugins".to_owned(), "p@loja".to_owned()];
+        let erased = erase_from_accounts(home, &home.join(".claude/settings.json"), "settings.json", &[(path.clone(), json!(false))], &BTreeSet::new(), Wait::Each(LOCK_WAIT));
+        assert_eq!(erased.taken, [("a".to_owned(), vec![(path, json!(true))])], "volta com o valor que era dela");
+        let copy: Value = serde_json::from_str(&fs::read_to_string(home.join(".claude-a/settings.json")).unwrap()).unwrap();
+        assert_eq!(copy, json!({"enabledPlugins": {"q@loja": true}}));
     }
 
     #[test]
