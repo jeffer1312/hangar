@@ -167,7 +167,7 @@ pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, e
 pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_strip};
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
-pub(crate) use settings::{segments_preview, settings_groups_preview};
+pub(crate) use settings::{appearance_preview, segments_preview, settings_groups_preview};
 pub(crate) use server_config::{ModelFace as TranscriptionModelFace, ModelTime as TranscriptionModelTime, measure_button as transcription_measure_button,
     model_button as transcription_model_button, model_row as transcription_model_row, models_bar as transcription_models_bar,
     models_controls as transcription_models_controls, models_head as transcription_models_head, models_narrow as transcription_models_narrow, models_table as transcription_models_table};

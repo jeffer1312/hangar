@@ -154,6 +154,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
+  Em Aparência, a grade usa a coluna larga. Com a prévia ao lado, os atalhos e a grade terminam no mesmo ponto,
+  a 24 px da prévia. A aba marcada e a prévia acompanham a seção visível. Sem espaço, os ajustes em pares voltam a uma coluna.
   Exceções, no desenho aprovado pelo dono: Configurações › Assistente, › Memória e › Integrações não têm cabeçalho fixo
   (`SettingsPage::bare`, o topo mora no corpo), usam as peças de `settings/page_kit.rs` e ocupam a largura
   toda do painel, com 40 px nas laterais (`full_column`); no Assistente os cartões vão a três colunas quando
