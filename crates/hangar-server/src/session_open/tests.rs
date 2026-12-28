@@ -2334,7 +2334,7 @@ fn the_codex_open_follows_the_cases() {
         let command = argv.last().unwrap();
         // O config.toml da fixture não fixa a janela: o pane pede o 1M padrão do Hangar.
         let wanted = format!("hangar-server codex-tui{launcher} --approval-policy never --sandbox danger-full-access{} \
-            --config model_context_window=1000000 --config model_auto_compact_token_limit=900000",
+            --config model_context_window=1000000 --config model_auto_compact_token_limit=900000 --config features.tool_suggest=false",
             prompt.map(|p| format!(" --prompt {p}")).unwrap_or_default());
         assert!(command.ends_with(&wanted), "{name}: {command}\nesperado no fim: {wanted}");
         let body = &raw["steps"][0]["body"];

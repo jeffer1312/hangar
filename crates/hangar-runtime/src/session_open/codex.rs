@@ -132,8 +132,8 @@ pub fn creation(spec: &SessionSpec, codex_home: &str, prompt: Option<&str>) -> L
 pub fn pane(name: &str, key: &str, launch: &Launch, jev: bool, runtime_config: &Value, read_only: Option<&[String]>, windows: bool, server_env: &BTreeMap<String,String>)
     -> Result<PaneSpec, OpenError> {
     let mut command = launcher_argv(launch, windows)?;
-    let context = crate::runtime::codex_launch::context_overrides(Path::new(&launch.codex_home), runtime_config);
-    command.extend(context.into_iter().flat_map(|value| ["--config".to_owned(), value]));
+    let overrides = crate::runtime::codex_launch::session_overrides(Path::new(&launch.codex_home), runtime_config);
+    command.extend(overrides.into_iter().flat_map(|value| ["--config".to_owned(), value]));
     // Sem sincronização a TUI pula o preparo; o limite temporário continua sendo da abertura.
     if !launch.imported_resume && launch.account == "default" && server_env.get("CP_CODEX_SYNC_ENABLED")
         .is_some_and(|value| matches!(value.to_lowercase().as_str(), "0" | "false" | "no")) {
@@ -249,8 +249,9 @@ mod tests {
         let command = pane("cx", "k", &launch, false, &json!({}), None, false, &BTreeMap::new()).unwrap().command;
         assert!(command.windows(2).any(|w| w == ["--config", "model_context_window=1000000"]), "{command:?}");
         assert!(command.windows(2).any(|w| w == ["--config", "model_auto_compact_token_limit=900000"]), "{command:?}");
+        assert!(command.windows(2).any(|w| w == ["--config", "features.tool_suggest=false"]), "{command:?}");
         let off = pane("cx", "k", &launch, false, &json!({"codex_extended_context": false}), None, false, &BTreeMap::new()).unwrap().command;
-        assert!(!off.iter().any(|a| a == "--config"), "{off:?}");
+        assert!(!off.iter().any(|a| a.starts_with("model_")), "{off:?}");
     }
 
     #[test]

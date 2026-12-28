@@ -136,7 +136,7 @@ pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Res
     program.extend(identity(&env));
     let codex_home = Path::new(&env["CODEX_HOME"]);
     // O 1M de contexto é padrão do Hangar, não do Codex: a bancada limpa fica com o do harness.
-    let mut overrides = if bench_clean(&meta) { clean_overrides(codex_home,&base.home) } else { context_overrides(codex_home,&config) };
+    let mut overrides = if bench_clean(&meta) { clean_overrides(codex_home,&base.home) } else { session_overrides(codex_home,&config) };
     if bench_memory_off(&meta) { overrides.extend(MEMORY_OFF.map(str::to_owned)); }
     program.extend(overrides.into_iter().flat_map(|value|["-c".to_owned(),value]));
     Ok(Launch { program,env })
@@ -301,7 +301,7 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
             .ok_or_else(|| refused("codex_account_invalid", "CODEX_HOME ausente no ambiente da conta"))?,
     );
     let mut extra_args = vec!["-c".to_owned(),"thread_unload_delay_secs=0".to_owned()];
-    extra_args.extend(context_overrides(&account_home,&config).into_iter().flat_map(|value|["-c".to_owned(),value]));
+    extra_args.extend(session_overrides(&account_home,&config).into_iter().flat_map(|value|["-c".to_owned(),value]));
     let mut program = vec!["codex".to_owned(),"app-server".to_owned(),"--stdio".to_owned()];
     program.extend(extra_args.clone());
 
@@ -317,6 +317,35 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     Ok((pool_key,Launch { program,env }))
 }
 
+/// As `-c` que o Hangar põe em toda sessão Codex do usuário: o contexto de 1M e a sugestão de plugins desligada.
+pub fn session_overrides(codex_home:&Path,runtime_config:&Value) -> Vec<String> {
+    let mut overrides = context_overrides(codex_home,runtime_config);
+    overrides.extend(suggest_override(codex_home));
+    overrides
+}
+
+/// Para oferecer plugin que a conta não tem, o Codex relê o catálogo remoto inteiro antes de cada pedido ao modelo.
+/// A escolha escrita no `config.toml` da conta (ou no perfil ativo) manda.
+fn suggest_override(codex_home:&Path) -> Option<String> {
+    let config = read_config(codex_home)?;
+    let chosen = |table:&toml::Table|table.get("features").and_then(|features|features.get("tool_suggest")).is_some();
+    (!chosen(&config) && !active_profile(&config).is_some_and(chosen)).then(||"features.tool_suggest=false".to_owned())
+}
+
+/// O `config.toml` da conta; ausente é vazio, e ilegível ou inválido é `None`: o próprio Codex o recusa.
+fn read_config(codex_home:&Path) -> Option<toml::Table> {
+    match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(raw)=>toml::from_str(&raw).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound=>Some(toml::Table::new()),
+        Err(_)=>None,
+    }
+}
+
+fn active_profile(config:&toml::Table) -> Option<&toml::Table> {
+    let name = config.get("profile").and_then(toml::Value::as_str)?;
+    config.get("profiles")?.get(name)?.as_table()
+}
+
 /// Contexto de 1M e compactação de 900 mil, os valores que `codex_opcoes.py` grava ao ligar.
 const CONTEXT:u64 = 1_000_000;
 const COMPACTION:u64 = 900_000;
@@ -326,13 +355,8 @@ const COMPACTION:u64 = 900_000;
 /// O Codex limita ao teto de cada modelo. Arquivo ilegível fica com o Codex, que o recusa sozinho.
 pub fn context_overrides(codex_home:&Path,runtime_config:&Value) -> Vec<String> {
     if runtime_config["codex_extended_context"] == Value::Bool(false) { return Vec::new(); }
-    let config = match std::fs::read_to_string(codex_home.join("config.toml")) {
-        Ok(raw)=>match toml::from_str::<toml::Table>(&raw) { Ok(config)=>config, Err(_)=>return Vec::new() },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound=>toml::Table::new(),
-        Err(_)=>return Vec::new(),
-    };
-    let profile = config.get("profile").and_then(toml::Value::as_str)
-        .and_then(|name|config.get("profiles")?.get(name)?.as_table());
+    let Some(config) = read_config(codex_home) else { return Vec::new() };
+    let profile = active_profile(&config);
     let set = |key:&str|config.contains_key(key) || profile.is_some_and(|p|p.contains_key(key));
     if set("model_context_window") { return Vec::new(); }
     let mut overrides = vec![format!("model_context_window={CONTEXT}")];
@@ -445,6 +469,28 @@ mod tests {
         }
         std::fs::write(home.path().join("config.toml"),"não é toml [").unwrap();
         assert!(context_overrides(home.path(),&json!({})).is_empty(),"o próprio Codex recusa o arquivo");
+    }
+
+    /// Desligada por padrão; quem escreveu a escolha no `config.toml` fica com ela, ligada ou não.
+    #[test]
+    fn plugin_suggestions_stay_off_unless_the_account_chose() {
+        let home = tempfile::tempdir().unwrap();
+        let off = Some("features.tool_suggest=false".to_owned());
+        assert_eq!(suggest_override(home.path()),off,"instalação nova, sem config.toml");
+        for (config,expected) in [("[features]\nhooks = true\n",off),("[features]\ntool_suggest = true\n",None),
+            ("profile = \"p\"\n[profiles.p.features]\ntool_suggest = true\n",None),("não é toml [",None)] {
+            std::fs::write(home.path().join("config.toml"),config).unwrap();
+            assert_eq!(suggest_override(home.path()),expected,"{config}");
+        }
+    }
+
+    #[test]
+    fn every_headless_launch_turns_plugin_suggestions_off() {
+        let home = tempfile::tempdir().unwrap();
+        let (base,dir,meta) = (base(home.path()),home.path().join("sidecars"),json!({"name":"cx","key":"k1"}));
+        for launch in [launch_env(&base,&dir,&meta).unwrap(),pool_launch_env(&base,&dir,&meta).unwrap().1] {
+            assert!(launch.program.windows(2).any(|w|w == ["-c","features.tool_suggest=false"]),"{:?}",launch.program);
+        }
     }
 
     #[test]

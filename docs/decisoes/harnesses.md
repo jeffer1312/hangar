@@ -771,6 +771,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `~/.hangar/claude-headless/`, Codex em `~/.hangar/codex-sessions/`; tmux só identifica sessões com
   terminal. Rename e `/clear` preservam a chave; `HANGAR_CANO_KEY` cobre sessões Codex já abertas
   antes dessa identidade comum.
+- **Sessão Codex sobe com `features.tool_suggest=false`**, com e sem terminal, salvo escolha escrita no `config.toml` da
+  conta: a sugestão de plugin relê o catálogo remoto inteiro antes de cada pedido ao modelo. Na bancada, só a limpa fica
+  sem ela. Ver [a entrada](#sugestão-de-plugins-do-codex-desligada-28122026).
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
 - **O preparo de uma conta Codex nunca segura nem recusa a abertura**, com e sem terminal, nem na primeira vez da
@@ -4933,6 +4936,25 @@ espera apareceu como `HTTP 499`.
   que nunca foi pedida continua por conta da abertura.
 - **Instruções do projeto**: a confiança da pasta e o `AGENTS.override.md` valem também na conta ainda não preparada, sem
   esperar o preparo.
+
+## Sugestão de plugins do Codex desligada (28/12/2026)
+
+Com `features.tool_suggest` (padrão ligado no codex-cli 0.177.4), o Codex lê `cache/remote_plugin_catalog/*.json` antes de cada
+pedido ao modelo, para oferecer plugin não instalado. Num PC Linux esse arquivo tem 341 MB e 25.280 plugins: no
+`logs_2.sqlite` de 20 a 27/12, a etapa custou 0,95 s de mediana e 2,43 s de p90 (195 pedidos).
+
+Medido com `CODEX_HOME` temporário, catálogo simulado de 336 MB, servidor local falso e `-c` alternado (5 rodadas, mediana),
+do `turn/start` até o pedido chegar ao modelo:
+
+| Turno | Sem a `-c` | Com `features.tool_suggest=false` |
+|---|---|---|
+| 1º | 654 ms | 38 ms |
+| 2º | 868 ms | 41 ms |
+| 3º | 717 ms | 29 ms |
+
+- **O pedido ao modelo saiu do mesmo tamanho** (42 KB) nos dois casos.
+- **O que se perde**: o Codex deixa de oferecer plugin que a conta não tem. Os instalados continuam.
+- **Quem quer a sugestão** escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
 
 ## Lista de plugins do Codex por catálogo (27/12/2026)
 
