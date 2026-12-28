@@ -262,6 +262,45 @@ async fn linked_agents_folder_becomes_a_folder_of_the_account() {
 }
 
 #[tokio::test]
+async fn nested_agents_are_copied_and_leave_with_the_default() {
+    let f = default_account();
+    f.source("agents/team/reviewer.toml", "name = 'reviewer'\n");
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    let own = f.destination.join("agents/team/reviewer.toml");
+    assert_eq!(read(&own), "name = 'reviewer'\n");
+    f.source("agents/team/reviewer.toml", "name = 'reviewer' # nova\n");
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(read(&own).contains("# nova"));
+    fs::remove_dir_all(f.source.join("agents/team")).unwrap();
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(!own.exists());
+}
+
+#[tokio::test]
+async fn agents_linked_elsewhere_by_the_account_stay() {
+    let f = default_account();
+    let own = f.directory.path().join("dotfiles");
+    fs::create_dir(&own).unwrap();
+    fs::write(own.join("helper.toml"), "name = 'helper' # da conta\n").unwrap();
+    symlink(&own, f.destination.join("agents")).unwrap();
+    let result = links::link(f.paths(), &mut Cli::default(), true).await;
+    assert_eq!(result["status"], "ready", "{result}");
+    assert_eq!(fs::read_link(f.destination.join("agents")).unwrap(), own);
+    assert!(read(&own.join("helper.toml")).contains("# da conta"));
+}
+
+/// Disco da padrão fora do ar: as cópias não podem sair.
+#[tokio::test]
+async fn broken_agents_folder_of_the_default_removes_nothing() {
+    let f = default_account();
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    fs::remove_dir_all(f.source.join("agents")).unwrap();
+    symlink(f.directory.path().join("gone"), f.source.join("agents")).unwrap();
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(f.destination.join("agents/helper.toml").is_file());
+}
+
+#[tokio::test]
 async fn missing_default_folder_does_not_stop_the_account() {
     let f = Fixture::new();
     fs::remove_dir(&f.source).unwrap();

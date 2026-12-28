@@ -162,8 +162,7 @@ async fn try_link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Res
     fs::create_dir_all(paths.source.join(".tmp/marketplaces"))?;
     fs::write(paths.destination.join(MARKER), b"")?;
 
-    let mut replaced = None;
-    let agents = copy_agents(paths, &state, &mut replaced)?;
+    let (agents, issues) = copy_agents(paths, &state);
     // Já, e não no fim: sem o registro, o agente que sair da padrão ficaria na conta.
     let mut resources = object(&state["resources"]);
     resources.retain(|name, _| !name.starts_with("agents/"));
@@ -171,7 +170,7 @@ async fn try_link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Res
     state["resources"] = Value::Object(resources);
     if state["public"].is_object() { storage::write_state(paths, &state)?; }
 
-    let mut account = Account { paths, state: &state, free, held: false, replaced, moved: 0 };
+    let mut account = Account { paths, state: &state, free, held: false, replaced: None, moved: 0 };
     let mut attempts = 0;
     while !account.share_config(native)? {
         attempts += 1;
@@ -186,15 +185,16 @@ async fn try_link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Res
     }
 
     if account.held {
-        let public = waiting();
+        let mut public = waiting();
+        if let Some(pending) = public["issues"].as_array_mut() { pending.extend(issues); }
         state["public"] = public.clone();
         storage::write_state(paths, &state)?;
         return Ok(public);
     }
     let count = |dir: &str| children(&paths.source.join(dir)).map(|names| names.iter().filter(|name| !own(dir, name)).count());
     let inherited = json!({"skills":count("skills")?,"hooks":count("hooks")?+count(".hangar-hooks")?+usize::from(paths.source.join("hooks.json").is_file()),
-        "agents":count("agents")?,"plugins":object(&source["plugins"]).len(),"mcps":object(&source["mcp_servers"]).len()});
-    let public = status("ready", vec![], false, None, Some(inherited));
+        "agents":agents.len(),"plugins":object(&source["plugins"]).len(),"mcps":object(&source["mcp_servers"]).len()});
+    let public = status(if issues.is_empty() { "ready" } else { "partial" }, issues, false, None, Some(inherited));
     storage::write_state(paths, &json!({"public":public,"resources":agents}))?;
     Ok(public)
 }
@@ -299,43 +299,80 @@ fn linked_parent<'a>(paths: Paths<'_>, name: &'a str) -> Option<&'a str> {
         .last().and_then(Path::to_str)
 }
 
-/// Copia os agentes da padrão e devolve o registro do que é cópia. O que a conta mudou, ou já tinha com outro conteúdo, fica
-/// com ela: pode ser do plugin que acabou de atualizá-lo.
-fn copy_agents(paths: Paths<'_>, state: &Value, replaced: &mut Option<PathBuf>) -> Result<Map<String, Value>, Error> {
-    let (from, to) = (paths.source.join(AGENTS), paths.destination.join(AGENTS));
+/// Copia os agentes da padrão e devolve o registro do que é cópia, com o que não deu para ler. O que a conta mudou, ou já tinha
+/// com outro conteúdo, fica com ela: pode ser do plugin que acabou de atualizá-lo.
+fn copy_agents(paths: Paths<'_>, state: &Value) -> (Map<String, Value>, Vec<Value>) {
     let mut copies = object(&state["resources"]);
     copies.retain(|name, _| name.starts_with("agents/"));
-    if from.exists() && fs::canonicalize(&from)?.starts_with(fs::canonicalize(paths.destination)?) { return Ok(copies); }
-    // Só o atalho sai: através dele, a escrita seria na padrão.
-    if to.is_symlink() { fs::rename(&to, keep(paths, replaced, AGENTS)?)?; }
-    let ours = |copies: &Map<String, Value>, name: &str, raw: &[u8]| copies.get(name).is_some_and(|copy| copy["hash"] == hash(raw));
-    for file in children(&from)? {
-        let (name, source, path) = (format!("{AGENTS}/{file}"), from.join(&file), to.join(&file));
-        if !source.is_file() || fs::canonicalize(&source)?.starts_with(fs::canonicalize(paths.destination)?) { continue; }
-        let raw = fs::read(&source)?;
-        if path.is_symlink() { fs::rename(&path, keep(paths, replaced, &name)?)?; }
-        if !present(&path)? {
-            fs::create_dir_all(&to)?;
-            hangar_core::fs::atomic_write(&path, &raw)?;
-        } else if !path.is_file() {
-            continue;
-        } else {
-            let current = fs::read(&path)?;
-            if current != raw {
-                if !ours(&copies, &name, &current) { copies.remove(&name); continue; }
-                hangar_core::fs::atomic_write(&path, &raw)?;
+    let mut issues = Vec::new();
+    let mut failed = |name: &str, error: &Error| issues.push(issue("codex_account_source_unreadable", json!({"path":name,"error":error.kind()})));
+    match agent_names(paths) {
+        Ok(None) => {}
+        Err(error) => failed(AGENTS, &error),
+        Ok(Some(mut names)) => {
+            names.extend(copies.keys().cloned());
+            for name in names {
+                match copy_agent(paths, &name, copies.get(&name).and_then(|copy| copy["hash"].as_str())) {
+                    Ok(Some(hash)) => { copies.insert(name, json!({"hash":hash})); }
+                    Ok(None) => { copies.remove(&name); }
+                    // Gravado agora por outro: a próxima passada decide com o conteúdo novo.
+                    Err(Error::Changed) => {}
+                    Err(error) => failed(&name, &error),
+                }
             }
         }
-        copies.insert(name, json!({"hash":hash(&raw)}));
     }
-    for name in copies.keys().cloned().collect::<Vec<_>>() {
-        // Atalho quebrado na padrão não é remoção.
-        if present(&paths.source.join(&name))? { continue; }
-        let path = paths.destination.join(&name);
-        if path.is_file() && !path.is_symlink() && ours(&copies, &name, &fs::read(&path)?) { fs::remove_file(&path)?; }
-        copies.remove(&name);
+    (copies, issues)
+}
+
+/// Os agentes da padrão, com o caminho a partir da conta; `None` = não há como copiar sem mexer no que não é nosso.
+fn agent_names(paths: Paths<'_>) -> Result<Option<BTreeSet<String>>, Error> {
+    let (from, to) = (paths.source.join(AGENTS), paths.destination.join(AGENTS));
+    // Atalho quebrado na padrão (disco fora) não é remoção.
+    if present(&from)? && !from.is_dir() { return Ok(None); }
+    let real = fs::canonicalize(&from).ok();
+    if real.as_ref().is_some_and(|real| fs::canonicalize(paths.destination).is_ok_and(|account| real.starts_with(account))) { return Ok(None); }
+    if to.is_symlink() {
+        if real.is_none() || fs::canonicalize(&to).ok() != real { return Ok(None); }
+        fs::remove_file(&to)?;
     }
-    Ok(copies)
+    let (mut names, mut seen) = (BTreeSet::new(), BTreeSet::new());
+    agent_files(&from, AGENTS, &mut seen, &mut names)?;
+    Ok(Some(names))
+}
+
+fn agent_files(dir: &Path, name: &str, seen: &mut BTreeSet<PathBuf>, names: &mut BTreeSet<String>) -> Result<(), Error> {
+    if dir.is_dir() && !seen.insert(fs::canonicalize(dir)?) { return Ok(()); }
+    for file in children(dir)? {
+        let (path, name) = (dir.join(&file), format!("{name}/{file}"));
+        if path.is_dir() { agent_files(&path, &name, seen, names)?; } else { names.insert(name); }
+    }
+    Ok(())
+}
+
+/// O hash da cópia que ficou na conta; `None` = o arquivo é da conta, ou não existe mais.
+fn copy_agent(paths: Paths<'_>, name: &str, recorded: Option<&str>) -> Result<Option<String>, Error> {
+    let (source, path) = (paths.source.join(name), paths.destination.join(name));
+    if linked_parent(paths, name).is_some() { return Ok(None); }
+    let ours = |raw: &[u8]| recorded == Some(hash(raw).as_str());
+    if !present(&source)? {
+        if path.is_file() && !path.is_symlink() && ours(&fs::read(&path)?) { fs::remove_file(&path)?; }
+        return Ok(None);
+    }
+    if !source.is_file() || fs::canonicalize(&source)?.starts_with(fs::canonicalize(paths.destination)?) { return Ok(recorded.map(str::to_owned)); }
+    let raw = fs::read(&source)?;
+    if path.is_symlink() {
+        if fs::canonicalize(&path).ok() != Some(fs::canonicalize(&source)?) { return Ok(None); }
+        hangar_core::fs::atomic_write(&path, &raw)?;
+    } else if !present(&path)? {
+        storage::write(&path, &raw, None, None)?;
+    } else {
+        if !path.is_file() { return Ok(None); }
+        let current = fs::read(&path)?;
+        if current != raw && !ours(&current) { return Ok(None); }
+        storage::write(&path, &raw, Some(&current), None)?;
+    }
+    Ok(Some(hash(&raw)))
 }
 
 struct Account<'a> {
@@ -382,21 +419,21 @@ impl Account<'_> {
         Ok(())
     }
 
+    /// Onde guardar o item, na pasta desta conversão.
     fn keep(&mut self, name: &str) -> Result<PathBuf, Error> {
+        let dir = match &self.replaced {
+            Some(dir) => dir.clone(),
+            None => {
+                let dir = numbered(&self.paths.destination.join(REPLACED))?;
+                self.replaced = Some(dir.clone());
+                dir
+            }
+        };
+        let kept = dir.join(name);
+        fs::create_dir_all(kept.parent().ok_or(Error::Invalid)?)?;
         self.moved += 1;
-        keep(self.paths, &mut self.replaced, name)
+        Ok(kept)
     }
-}
-
-/// Onde guardar o item, na pasta desta conversão.
-fn keep(paths: Paths<'_>, replaced: &mut Option<PathBuf>, name: &str) -> Result<PathBuf, Error> {
-    let dir = match replaced {
-        Some(dir) => dir.clone(),
-        None => replaced.insert(numbered(&paths.destination.join(REPLACED))?).clone(),
-    };
-    let kept = dir.join(name);
-    fs::create_dir_all(kept.parent().ok_or(Error::Invalid)?)?;
-    Ok(kept)
 }
 
 /// Uma pasta nova por conversão: a segunda não pode cobrir o que a primeira guardou.
