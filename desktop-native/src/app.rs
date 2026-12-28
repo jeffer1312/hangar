@@ -51,6 +51,7 @@ mod desktop_look;
 mod capsule_look;
 mod nested_scroll;
 mod memory_card;
+pub(crate) mod memory_map;
 mod footer_bar;
 mod git;
 mod grouping;
@@ -1667,6 +1668,7 @@ pub struct Hangar {
     reviews: reviews::Reviews,
     assistant: assistant::Assistant,
     mission: mission::Mission,
+    memory_map: memory_map::MemoryMap,
     artifacts: artifacts::Artifacts,
     usage_stats: stats::UsageStats,
     // Paleta "Buscar conversas" (Ctrl+K).
@@ -2071,7 +2073,7 @@ impl Hangar {
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
-            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
+            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), memory_map: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
             window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), night: Default::default(), client_telemetry,
@@ -2280,9 +2282,9 @@ impl Hangar {
         self.settings.is_some() && !self.settings_live() || self.work_page_open() || self.mission.open || self.assistant.open
     }
 
-    /// Custos, Worktrees, Revisões ou modo noite no lugar da conversa.
+    /// Custos, Worktrees, Revisões, modo noite ou o mapa da memória no lugar da conversa.
     pub(super) fn work_page_open(&self) -> bool {
-        self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.night_page_open()
+        self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.night_page_open() || self.memory_map.open
     }
 
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
@@ -2593,6 +2595,7 @@ impl Hangar {
         self.reset_costs_connection();
         self.reset_worktrees_connection();
         self.reset_reviews_connection();
+        self.reset_memory_map_connection();
         api::diary::set_connecting(false);
         self.list_online = false;
         self.chat_online = false;
@@ -12650,6 +12653,11 @@ impl Hangar {
             let view = self.tabs_scroll.bounds();
             return popup::anchor_bounds(anchor).filter(|b| view.contains(&b.center())).map(|_| anchor.to_owned());
         }
+        // O cartão do mapa mora na rolagem da Central.
+        if anchor == anchors::CENTRAL_MEMORY_MAP {
+            let view = self.central.scroll.bounds();
+            return popup::anchor_bounds(anchor).filter(|b| view.contains(&b.center())).map(|_| anchor.to_owned());
+        }
         if anchor != anchors::SESSION_ROW { return Some(anchor.to_owned()); }
         let a = appearance::get();
         let fit_content = a.panels == appearance::Panels::Floating && a.sidebar_height == appearance::SidebarHeight::Content;
@@ -12801,9 +12809,9 @@ impl Render for Hangar {
         // Página de Configurações ocupa a janela; a caixa ao vivo deixa a janela da conversa por baixo.
         let page = self.settings.filter(|_| !self.settings_ui.live);
         let costs_page = self.costs.view.is_some();
-        // Worktrees, Revisões e Mission Control: páginas por cima da conversa, sem a lista ao lado.
+        // Worktrees, Revisões, Mission Control e o mapa da memória: páginas por cima da conversa, sem a lista ao lado.
         self.assistant_yield();
-        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open || self.night_page_open();
+        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open || self.night_page_open() || self.memory_map.open;
         let navigation = appearance::get().navigation;
         let (tabs, bottom_tabs) = (navigation.tabs(), navigation == appearance::Navigation::BottomTabs);
         let cutout = chat_background && page.is_none() && !costs_page && !tool_page && (desktop_window || floating);
@@ -13216,6 +13224,7 @@ impl Render for Hangar {
                 if this.worktrees.view.is_some() { this.close_worktrees(window, cx); cx.stop_propagation(); return; }
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.night_page_open() { this.night_back(window, cx); cx.stop_propagation(); return; }
+                if this.memory_map_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
                 if this.assistant.open {
                     // O Peek de menção e o menu da frase de um cartão fecham antes da página.
@@ -13306,6 +13315,7 @@ impl Render for Hangar {
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
                 _ if self.assistant.open => el.child(self.render_assistant(window, cx)),
                 _ if self.night_page_open() => el.child(self.render_night(window, cx)),
+                _ if self.memory_map.open => el.child(self.render_memory_map(cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
                 (None, Some(bar)) if tabs => {

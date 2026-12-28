@@ -262,6 +262,7 @@ pub struct CentralWidgets {
     pub github_activity: bool,
     pub gitlab_activity: bool,
     pub kubernetes: bool,
+    pub memory_map: bool,
 }
 
 const CENTRAL_WIDGETS_DEFAULT: CentralWidgets = CentralWidgets {
@@ -279,6 +280,7 @@ const CENTRAL_WIDGETS_DEFAULT: CentralWidgets = CentralWidgets {
     github_activity: true,
     gitlab_activity: true,
     kubernetes: true,
+    memory_map: true,
 };
 
 impl Default for CentralWidgets {

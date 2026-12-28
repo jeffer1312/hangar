@@ -1669,6 +1669,7 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
 /// - `GET /api/cotas/sugestao` 404: nenhuma conta Claude elegível para sugerir agora;
 /// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
 /// - `GET /api/transcription/models` 404 ou 405: servidor anterior à lista, que fica com o campo de texto;
+/// - `GET /api/memory/graph` 404 ou 405: servidor anterior ao mapa da memória, que não aparece;
 /// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
 fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
     let path = path.rfind("/api/").map_or(path, |at| &path[at..]);
@@ -1677,6 +1678,7 @@ fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -
         ("GET", "/api/fs/branches", 404, _)
             | ("GET", "/api/cotas/sugestao", 404, _)
             | ("GET", "/api/transcription/models", 404 | 405, _)
+            | ("GET", "/api/memory/graph", 404 | 405, _)
             | ("GET", "/api/orgs/invites", 409, Some("connect_not_linked" | "connect_unlinked"))
             | ("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado"))
     )

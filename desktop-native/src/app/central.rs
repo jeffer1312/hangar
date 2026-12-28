@@ -4,6 +4,7 @@
 mod bento;
 mod blocks;
 mod clock;
+mod map_card;
 mod shortcuts;
 mod sparkline;
 mod composer_glow;
@@ -45,12 +46,13 @@ const USAGE_TTL: Duration = Duration::from_secs(60);
 /// Intervalo mínimo entre revalidações automáticas dos widgets remotos com a Central aberta.
 const REMOTE_MIN_REFRESH: Duration = Duration::from_secs(45);
 
-const DEFAULT_WIDGET_ORDER: [&str; 14] = [
+const DEFAULT_WIDGET_ORDER: [&str; 15] = [
     "quotas",
     "machine",
     "attention-inbox",
     "usage",
     "usage-breakdown",
+    "memory-map",
     "git-worktrees",
     "docker-ports",
     "ci-pipelines",
@@ -206,6 +208,8 @@ impl From<&CentralWidgetsResponse> for CentralConfigReply {
 
 #[derive(Default)]
 pub(super) struct Central {
+    /// A rolagem da tela: diz se um cartão está à vista.
+    pub(super) scroll: ScrollHandle,
     catalog_open: bool,
     /// O campo de conversa já ganhou o foco nesta visita à Central.
     composer_focused: bool,
@@ -396,6 +400,7 @@ impl Hangar {
         if self.worktrees.view.is_some() { self.close_worktrees(window, cx); }
         if self.reviews.view.is_some() { self.close_reviews(window, cx); }
         self.close_night(window, cx);
+        self.close_memory_map(window, cx);
         if self.mission.open { self.close_mission(window, cx); }
         self.go_home(window, cx);
     }
@@ -473,6 +478,8 @@ impl Hangar {
             self.central.scheduled_loaded_conn = Some(self.connection);
             self.scheduled_opened(cx);
         }
+        // O catálogo só lista o mapa depois que o servidor mostra que o conhece, mesmo com o cartão desligado.
+        if self.central.catalog_open || self.widget_visible("memory-map", widgets) { self.memory_map_wanted(cx); }
         let wanted_remote = self.current_remote_widget_ids(widgets, cx);
         let sig = wanted_remote.join(",");
         let remote_stale = self.central.remote_refreshed_at.is_some_and(|at| at.elapsed() >= REMOTE_MIN_REFRESH);
@@ -1562,8 +1569,11 @@ impl Hangar {
     fn move_central_widget(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
         let mut order = self.current_widget_order();
         let v39_ok = self.central_v39_supported(cx);
-        let visible_in_catalog = |wid: &str| {
-            v39_ok || !matches!(wid, "git-worktrees" | "docker-ports" | "ci-pipelines")
+        let map_ok = self.memory_map_offered();
+        let visible_in_catalog = |wid: &str| match wid {
+            "git-worktrees" | "docker-ports" | "ci-pipelines" => v39_ok,
+            "memory-map" => map_ok,
+            _ => true,
         };
         let Some(pos) = order.iter().position(|x| x == id) else { return };
         let step: isize = if delta < 0 { -1 } else if delta > 0 { 1 } else { return };
@@ -1672,6 +1682,7 @@ impl Hangar {
                 "github-activity" => next.central_widgets.github_activity = !next.central_widgets.github_activity,
                 "gitlab-activity" => next.central_widgets.gitlab_activity = !next.central_widgets.gitlab_activity,
                 "kubernetes" => next.central_widgets.kubernetes = !next.central_widgets.kubernetes,
+                "memory-map" => next.central_widgets.memory_map = !next.central_widgets.memory_map,
                 _ => return,
             }
             self.apply_appearance(next, true, cx);
@@ -1853,6 +1864,7 @@ impl Hangar {
                 "git-worktrees" | "docker-ports" | "ci-pipelines" => {
                     v39_supported && self.widget_visible(id, widgets)
                 }
+                "memory-map" => self.memory_map_offered() && self.widget_visible(id, widgets),
                 plugin_id if plugin_id.starts_with("connector:") => {
                     self.widget_visible(plugin_id, widgets)
                         && remote_resp
@@ -1962,6 +1974,7 @@ impl Hangar {
                     ),
                     "fleet" => self.render_central_fleet(&machines, &live_sessions, card.row_span, cx),
                     "scheduled" => self.render_central_scheduled(window, card.row_span, cx),
+                    "memory-map" => self.render_central_memory_map(cx),
                     "github-trending" => self.render_central_remote_card(
                         "github-trending",
                         &tr("central_widget_github_trending"),
@@ -2072,6 +2085,7 @@ impl Hangar {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.central.scroll)
                     .px(px(pad_x))
                     .py(px(pad_y))
                     .child(
@@ -2663,6 +2677,7 @@ impl Hangar {
                 "kubernetes" => Some((id.to_owned(), tr("central_widget_kubernetes"), tr("central_widget_kubernetes_hint"), visible)),
                 "fleet" => Some((id.to_owned(), tr("central_widget_fleet"), tr("central_widget_fleet_hint"), visible)),
                 "scheduled" => Some((id.to_owned(), tr("central_widget_scheduled"), tr("central_widget_scheduled_hint"), visible)),
+                "memory-map" if self.memory_map_offered() => Some((id.to_owned(), tr("memory_map_title"), tr("central_widget_memory_map_hint"), visible)),
                 plugin_id if plugin_id.starts_with("connector:") => plugin_snaps
                     .iter()
                     .find(|w| w.plugin && w.id == plugin_id)
@@ -4386,6 +4401,7 @@ fn native_widget_enabled(widgets: CentralWidgets, id: &str) -> bool {
         "github-activity" => widgets.github_activity,
         "gitlab-activity" => widgets.gitlab_activity,
         "kubernetes" => widgets.kubernetes,
+        "memory-map" => widgets.memory_map,
         _ => true,
     }
 }
@@ -4407,6 +4423,7 @@ fn central_widgets_from_hidden(hidden: &[String]) -> CentralWidgets {
         github_activity: shown("github-activity"),
         gitlab_activity: shown("gitlab-activity"),
         kubernetes: shown("kubernetes"),
+        memory_map: shown("memory-map"),
     }
 }
 
@@ -4749,6 +4766,7 @@ mod tests {
             "usage".to_owned(),
             "kubernetes".to_owned(),
             "docker-ports".to_owned(),
+            "memory-map".to_owned(),
             "connector:a:b".to_owned(),
         ];
         let w = central_widgets_from_hidden(&hidden);
@@ -4761,6 +4779,7 @@ mod tests {
         assert!(!w.docker_ports);
         assert!(w.ci_pipelines);
         assert!(!w.kubernetes);
+        assert!(!w.memory_map);
         assert!(w.fleet);
     }
 
