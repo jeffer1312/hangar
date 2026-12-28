@@ -89,7 +89,7 @@ pub fn run_with_lock_wait(invocation: &Invocation, out: &mut dyn Write, err: &mu
         let _ = writeln!(err, "erro: alguma conta do Antigravity ficou sem o MCP hangar (veja acima)");
     }
     let opencode_file = opencode_config_path(invocation, &home);
-    let opencode_ok = opencode(&opencode_file, &launcher, &invocation.vars, lock_wait, out, err);
+    let opencode_ok = opencode(&opencode_file, &launcher, &invocation.vars, &home, lock_wait, out, err);
     if !opencode_ok {
         let _ = writeln!(err, "erro: o MCP hangar no OpenCode ficou sem registro (veja acima)");
     }
@@ -128,8 +128,8 @@ fn opencode_config_path(invocation: &Invocation, home: &Path) -> PathBuf {
     json
 }
 
-fn opencode(file: &Path, launcher: &Path, env: &std::collections::BTreeMap<String, String>, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> bool {
-    match config_support(env) {
+fn opencode(file: &Path, launcher: &Path, env: &std::collections::BTreeMap<String, String>, home: &Path, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+    match config_support(env, Some(home)) {
         ConfigSupport::Supported => {}
         ConfigSupport::TooOld(version) => {
             let _ = writeln!(err, "erro: {}: OpenCode {} é antigo e não aceita mcp.servers — atualize o OpenCode; pulado", file.display(), version_text(version));

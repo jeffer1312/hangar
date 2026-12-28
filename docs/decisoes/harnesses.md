@@ -1976,8 +1976,9 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
   e variáveis da pessoa mascarados com `***`, caminhos e modelos visíveis, e aviso para trocar os `***`); o
   registro automático pula esse aviso sem gravar erro no diário a cada passada.
   **O OpenCode 1.x anterior ao formato `mcp.servers` é pulado com aviso**, no `mcp-register` e no hcu: o
-  executável instalado é consultado e a configuração só é gravada quando a versão aceita o campo (sem
-  executável, grava para a instalação futura). O `opencode.json(c)` é reescrito em UTF-8, sem escapar acentos.
+  executável instalado (PATH ou `~/.opencode/bin` do instalador oficial) é consultado e a configuração só é
+  gravada quando a versão aceita o campo (sem executável, grava para a instalação futura). O `opencode.json(c)`
+  é reescrito em UTF-8, sem escapar acentos.
   `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` e `XDG_CONFIG_HOME` são respeitados tanto pelo `mcp-register` quanto
   pelo registro do hcu. O `mcp-register` cria a pasta e o `opencode.json` em toda máquina (mesmo sem OpenCode
   aberto); o hcu registra o dele quando a pasta existe, então a máquina sem OpenCode fica com o `opencode.json`

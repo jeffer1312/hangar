@@ -619,7 +619,8 @@ fn register_respects_the_claude_code_lock_and_leaves_none() {
     };
     let held = files.clone().map(|file| hangar_core::config_lock::lock_config(&file).unwrap());
     let (code, out, err) = register();
-    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert_eq!(code, 1, "{err}");
+    assert!(out.contains("MCP hangar em") && !out.contains(".claude"), "o OpenCode segue independente: {out}");
     let busy = hangar_core::config_lock::BUSY;
     assert!(err.contains(&format!("erro: {}: MCP hangar não registrado: {busy}\n", files[0].display())), "{err}");
     assert!(err.contains(&format!("erro: {}: liberação do recado não gravada: {busy}\n", files[1].display())), "{err}");

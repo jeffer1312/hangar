@@ -35,51 +35,53 @@ pub fn write_entry(
     entry: &Entry,
     jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
 ) -> Result<(), Error> {
-    let _locks = lock_all(paths)?;
-    let files = read_entries(paths)?;
-    for file in &files {
-        checked_servers(&file.path, &file.data)?;
-    }
-    let active = files.first().and_then(|file| file.entry.clone());
-    let enabled = active.is_some();
-    let known = known_from(paths, active)?;
-    let previous = crate::state::env_of(known.as_ref(), paths, enabled)?;
-    let env = managed_env(paths, &entry.agent_config, previous, &jev()?);
-    let wanted = json!({"command": entry.command, "args": [], "env": env.clone()});
     let mut written = Written::default();
-    for file in files {
-        let account = paths.is_mirrored_account(&file.path);
-        // Conta nunca aberta (vazia ou `{}`) ganha a entrada pelo espelho na primeira reconciliação.
-        if account && file.data.is_empty() {
-            continue;
+    let (command, env) = {
+        let _locks = lock_all(paths)?;
+        let files = read_entries(paths)?;
+        for file in &files {
+            checked_servers(&file.path, &file.data)?;
         }
-        let wrote = update(&file.path, false, |bytes| {
-            let mut data = parsed(&file.path, bytes, account)?;
-            checked_servers(&file.path, &data)?;
-            if (account && data.is_empty()) || data.get("mcpServers").and_then(|s| s.get(NAME)) == Some(&wanted) {
-                return Ok(None);
+        let active = files.first().and_then(|file| file.entry.clone());
+        let enabled = active.is_some();
+        let known = known_from(paths, active)?;
+        let previous = crate::state::env_of(known.as_ref(), paths, enabled)?;
+        let env = managed_env(paths, &entry.agent_config, previous, &jev()?);
+        let wanted = json!({"command": entry.command, "args": [], "env": env.clone()});
+        for file in files {
+            let account = paths.is_mirrored_account(&file.path);
+            // Conta nunca aberta (vazia ou `{}`) ganha a entrada pelo espelho na primeira reconciliação.
+            if account && file.data.is_empty() {
+                continue;
             }
-            let servers = data.entry("mcpServers").or_insert_with(|| json!({}));
-            if !servers.is_object() {
-                *servers = json!({});
-            }
-            servers[NAME] = wanted.clone();
-            Ok(Some(data))
-        });
-        written.note(&file.path, wrote)?;
-    }
-    // Religar pela tela também é o Hangar ligando: a marca fica, mesmo se só o OpenCode foi pulado.
-    written.note(&paths.registered_marker(), mark(paths))?;
-    if let Some(file) = crate::opencode::file(paths) {
-        match with_opencode_lock(paths, || crate::opencode::set(paths, &entry.command, &env)) {
-            Ok(wrote) => {
-                written.note(&file, Ok(wrote))?;
-                written.note(&opencode_marker(paths), mark_opencode(paths))?;
-            }
-            Err(error) => return written.note(&file, Err(error)),
+            let wrote = update(&file.path, false, |bytes| {
+                let mut data = parsed(&file.path, bytes, account)?;
+                checked_servers(&file.path, &data)?;
+                if (account && data.is_empty()) || data.get("mcpServers").and_then(|s| s.get(NAME)) == Some(&wanted) {
+                    return Ok(None);
+                }
+                let servers = data.entry("mcpServers").or_insert_with(|| json!({}));
+                if !servers.is_object() {
+                    *servers = json!({});
+                }
+                servers[NAME] = wanted.clone();
+                Ok(Some(data))
+            });
+            written.note(&file.path, wrote)?;
         }
+        // Religar pela tela também é o Hangar ligando: a marca fica, mesmo se só o OpenCode foi pulado.
+        written.note(&paths.registered_marker(), mark(paths))?;
+        (entry.command.clone(), env)
+    };
+    let Some(file) = crate::opencode::file(paths) else { return Ok(()) };
+    match with_opencode_lock(paths, || crate::opencode::set(paths, &command, &env)) {
+        Ok(wrote) => {
+            written.note(&file, Ok(wrote))?;
+            written.note(&opencode_marker(paths), mark_opencode(paths))?;
+            Ok(())
+        }
+        Err(error) => written.note(&file, Err(error)),
     }
-    Ok(())
 }
 
 /// A marca de que o Hangar já ligou o MCP, gravada sob a trava se faltar; diz se gravou.
@@ -141,94 +143,94 @@ pub(crate) fn register_entry(
     local_auto: bool,
     jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
 ) -> Result<Option<bool>, Error> {
-    let _locks = lock_all(paths)?;
-    let files = read_entries(paths)?;
-    for file in &files {
-        checked_servers(&file.path, &file.data)?;
-    }
-    let active = files.first().and_then(|file| file.entry.clone());
-    let off = || -> Result<bool, Error> {
-        Ok(crate::files::parked_entry(paths)?.is_some() || paths.registered_marker().exists())
-    };
-    if active.is_none() && off()? {
-        return Ok(None);
-    }
-    // Sob a trava: um desligar da tela ou uma entrada ativa não deixam alvo que ninguém pediu.
-    let target = match target {
-        None if active.is_none() && !hyprland && local_auto => Some(crate::register::local_target(paths)?),
-        found => found,
-    };
-    if active.is_none() && target.is_none() && !hyprland {
-        return Ok(None);
-    }
-    let binary = paths.binary().to_string_lossy().into_owned();
-    let package = |entry: &Map<String, Value>| entry.get("command").and_then(Value::as_str) == Some(binary.as_str());
-    let main = paths.main_file();
-    let opened = |file: &crate::FileEntry| !paths.is_mirrored_account(&file.path) || !file.data.is_empty();
-    if files.iter().filter(|file| opened(*file)).all(|file| file.entry.as_ref().is_some_and(|entry| package(entry))) {
-        // Entrada ativa de antes da marca (ligada à mão ou por versão antiga): só a marca entra.
-        mark(paths)?;
-        let opencode = match active.as_ref().and_then(opencode_parts) {
-            Some((command, env)) => with_opencode_lock(paths, || sync_opencode_auto(paths, &command, &env))?,
-            None => false,
-        };
-        return Ok(Some(opencode));
-    }
-    let jev = jev()?;
-    let rewrite = |entry: &Map<String, Value>, path: &Path| -> Result<Value, Error> {
-        let env = env_in(entry, path)?;
-        let agent = env.get("HCC_AGENT_CONFIG").and_then(Value::as_str).map(str::to_owned);
-        let agent = agent.or_else(|| target.clone()).unwrap_or_default();
-        Ok(json!({"command": binary, "args": [], "env": managed_env(paths, &agent, env, &jev)}))
-    };
-    let main_entry = match &active {
-        Some(entry) if package(entry) => Value::Object(entry.clone()),
-        Some(entry) => rewrite(entry, &main)?,
-        None => rewrite(&Map::new(), &main)?,
-    };
     let mut written = Written::default();
-    for file in files {
-        let account = paths.is_mirrored_account(&file.path);
-        if !opened(&file) {
-            continue;
+    let (wrote, action) = {
+        let _locks = lock_all(paths)?;
+        let files = read_entries(paths)?;
+        for file in &files {
+            checked_servers(&file.path, &file.data)?;
         }
-        let wrote = update(&file.path, false, |bytes| {
-            let mut data = parsed(&file.path, bytes, account)?;
-            checked_servers(&file.path, &data)?;
-            if account && data.is_empty() {
-                return Ok(None);
-            }
-            let next = match entry_of(&file.path, &data)? {
-                Some(entry) if package(&entry) => return Ok(None),
-                Some(entry) => rewrite(&entry, &file.path)?,
-                None => main_entry.clone(),
+        let active = files.first().and_then(|file| file.entry.clone());
+        let off = || -> Result<bool, Error> {
+            Ok(crate::files::parked_entry(paths)?.is_some() || paths.registered_marker().exists())
+        };
+        if active.is_none() && off()? {
+            return Ok(None);
+        }
+        // Sob a trava: um desligar da tela ou uma entrada ativa não deixam alvo que ninguém pediu.
+        let target = match target {
+            None if active.is_none() && !hyprland && local_auto => Some(crate::register::local_target(paths)?),
+            found => found,
+        };
+        if active.is_none() && target.is_none() && !hyprland {
+            return Ok(None);
+        }
+        let binary = paths.binary().to_string_lossy().into_owned();
+        let package = |entry: &Map<String, Value>| entry.get("command").and_then(Value::as_str) == Some(binary.as_str());
+        let main = paths.main_file();
+        let opened = |file: &crate::FileEntry| !paths.is_mirrored_account(&file.path) || !file.data.is_empty();
+        if files.iter().filter(|file| opened(*file)).all(|file| file.entry.as_ref().is_some_and(|entry| package(entry))) {
+            // Entrada ativa de antes da marca (ligada à mão ou por versão antiga): só a marca entra.
+            written.note(&paths.registered_marker(), mark(paths))?;
+            (false, active.as_ref().and_then(opencode_parts))
+        } else {
+            let jev = jev()?;
+            let rewrite = |entry: &Map<String, Value>, path: &Path| -> Result<Value, Error> {
+                let env = env_in(entry, path)?;
+                let agent = env.get("HCC_AGENT_CONFIG").and_then(Value::as_str).map(str::to_owned);
+                let agent = agent.or_else(|| target.clone()).unwrap_or_default();
+                Ok(json!({"command": binary, "args": [], "env": managed_env(paths, &agent, env, &jev)}))
             };
-            let servers = data.entry("mcpServers").or_insert_with(|| json!({}));
-            if !servers.is_object() {
-                *servers = json!({});
-            }
-            servers[NAME] = next;
-            Ok(Some(data))
-        });
-        written.note(&file.path, wrote)?;
-    }
-    let wrote = !written.0.is_empty();
-    // Só depois das entradas do Claude: a marca sem a entrada leria como tirada à mão. Antes do
-    // OpenCode, cujo erro não pode desfazer a marca do registro que já valeu no Claude.
-    written.note(&paths.registered_marker(), mark(paths))?;
-    let opencode_changed = match &main_entry {
-        Value::Object(main) => match opencode_parts(main) {
-            Some((command, env)) => match with_opencode_lock(paths, || sync_opencode_auto(paths, &command, &env)) {
-                Ok(changed) => changed,
-                Err(error) => {
-                    let file = crate::opencode::file(paths)
-                        .unwrap_or_else(|| paths.home.join(".config/opencode/opencode.json"));
-                    return written.note(&file, Err(error)).map(|()| None);
+            let main_entry = match &active {
+                Some(entry) if package(entry) => Value::Object(entry.clone()),
+                Some(entry) => rewrite(entry, &main)?,
+                None => rewrite(&Map::new(), &main)?,
+            };
+            for file in files {
+                let account = paths.is_mirrored_account(&file.path);
+                if !opened(&file) {
+                    continue;
                 }
-            },
-            None => false,
+                let wrote = update(&file.path, false, |bytes| {
+                    let mut data = parsed(&file.path, bytes, account)?;
+                    checked_servers(&file.path, &data)?;
+                    if account && data.is_empty() {
+                        return Ok(None);
+                    }
+                    let next = match entry_of(&file.path, &data)? {
+                        Some(entry) if package(&entry) => return Ok(None),
+                        Some(entry) => rewrite(&entry, &file.path)?,
+                        None => main_entry.clone(),
+                    };
+                    let servers = data.entry("mcpServers").or_insert_with(|| json!({}));
+                    if !servers.is_object() {
+                        *servers = json!({});
+                    }
+                    servers[NAME] = next;
+                    Ok(Some(data))
+                });
+                written.note(&file.path, wrote)?;
+            }
+            let wrote = !written.0.is_empty();
+            // Só depois das entradas do Claude: a marca sem a entrada leria como tirada à mão.
+            written.note(&paths.registered_marker(), mark(paths))?;
+            let action = match &main_entry {
+                Value::Object(main) => opencode_parts(main),
+                _ => None,
+            };
+            (wrote, action)
+        }
+    };
+    let opencode_changed = match action {
+        Some((command, env)) => match with_opencode_lock(paths, || sync_opencode_auto(paths, &command, &env)) {
+            Ok(changed) => changed,
+            Err(error) => {
+                let file = crate::opencode::file(paths)
+                    .unwrap_or_else(|| paths.home.join(".config/opencode/opencode.json"));
+                return written.note(&file, Err(error)).map(|()| None);
+            }
         },
-        _ => false,
+        None => false,
     };
     Ok(Some(wrote || opencode_changed))
 }
@@ -274,33 +276,35 @@ fn sync_opencode_auto(paths: &Paths, command: &str, env: &Map<String, Value>) ->
 /// Desliga: guarda a entrada ativa (0600, a marca de "desligado à mão"), ou grava a marca do registro se não
 /// há entrada ativa, e tira a chave de todo arquivo que a tem.
 pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
-    let _locks = lock_all(paths)?;
-    let files = read_entries(paths)?;
-    for file in &files {
-        checked_servers(&file.path, &file.data)?;
-    }
     let mut written = Written::default();
-    if let Some(active) = files.first().and_then(|file| file.entry.clone()) {
-        // A guardada é só a cópia da última entrada ativa: não precisa ser lida.
-        let parked = paths.parked_file();
-        written.note(&parked, update(&parked, true, |_| Ok(Some(active.clone()))))?;
-    } else {
-        // Desligar antes do primeiro registro: a marca sem a entrada é "desligado à mão" e segura o registro sozinho.
-        written.note(&paths.registered_marker(), mark(paths))?;
-    }
-    let main = paths.main_file();
-    for file in files {
-        let account = file.path != main;
-        let wrote = update(&file.path, false, |bytes| {
-            let mut data = parsed(&file.path, bytes, account)?;
-            checked_servers(&file.path, &data)?;
-            let removed = match data.get_mut("mcpServers") {
-                Some(Value::Object(servers)) => servers.shift_remove(NAME).is_some(),
-                _ => false,
-            };
-            Ok(removed.then_some(data))
-        });
-        written.note(&file.path, wrote)?;
+    {
+        let _locks = lock_all(paths)?;
+        let files = read_entries(paths)?;
+        for file in &files {
+            checked_servers(&file.path, &file.data)?;
+        }
+        if let Some(active) = files.first().and_then(|file| file.entry.clone()) {
+            // A guardada é só a cópia da última entrada ativa: não precisa ser lida.
+            let parked = paths.parked_file();
+            written.note(&parked, update(&parked, true, |_| Ok(Some(active.clone()))))?;
+        } else {
+            // Desligar antes do primeiro registro: a marca sem a entrada é "desligado à mão" e segura o registro sozinho.
+            written.note(&paths.registered_marker(), mark(paths))?;
+        }
+        let main = paths.main_file();
+        for file in files {
+            let account = file.path != main;
+            let wrote = update(&file.path, false, |bytes| {
+                let mut data = parsed(&file.path, bytes, account)?;
+                checked_servers(&file.path, &data)?;
+                let removed = match data.get_mut("mcpServers") {
+                    Some(Value::Object(servers)) => servers.shift_remove(NAME).is_some(),
+                    _ => false,
+                };
+                Ok(removed.then_some(data))
+            });
+            written.note(&file.path, wrote)?;
+        }
     }
     if let Some(file) = crate::opencode::file(paths) {
         match with_opencode_lock(paths, || crate::opencode::remove(paths)) {
@@ -317,31 +321,33 @@ pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
 /// Leva o env do Jev às entradas ativas e à guardada, sem ligar nada nem mexer no resto do env. Lê e
 /// valida tudo (guardada incluída) antes da primeira gravação; a guardada vai antes das contas.
 pub fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
-    let _locks = lock_all(paths)?;
-    let main = paths.main_file();
-    let mut pending = Vec::new();
-    for path in paths.config_files() {
-        let account = path != main;
-        let file = read_entry(path, account)?;
-        if let Some(entry) = &file.entry {
-            let env = env_in(entry, &file.path)?;
-            if with_jev(&env, jev) != env {
-                pending.push((file.path, env));
+    let mut written = Written::default();
+    {
+        let _locks = lock_all(paths)?;
+        let main = paths.main_file();
+        let mut pending = Vec::new();
+        for path in paths.config_files() {
+            let account = path != main;
+            let file = read_entry(path, account)?;
+            if let Some(entry) = &file.entry {
+                let env = env_in(entry, &file.path)?;
+                if with_jev(&env, jev) != env {
+                    pending.push((file.path, env));
+                }
             }
         }
-    }
-    let parked = paths.parked_file();
-    if let Some(entry) = crate::files::parked_entry(paths)? {
-        env_in(&entry, &parked)?;
-    }
-    for (path, env) in &pending {
-        keep_old_llm(paths, path, env, jev)?;
-    }
-    let mut written = Written::default();
-    written.note(&parked, publish_jev(paths, &parked, false, jev))?;
-    for (path, _) in pending {
-        let wrote = publish_jev(paths, &path, path != main, jev);
-        written.note(&path, wrote)?;
+        let parked = paths.parked_file();
+        if let Some(entry) = crate::files::parked_entry(paths)? {
+            env_in(&entry, &parked)?;
+        }
+        for (path, env) in &pending {
+            keep_old_llm(paths, path, env, jev)?;
+        }
+        written.note(&parked, publish_jev(paths, &parked, false, jev))?;
+        for (path, _) in pending {
+            let wrote = publish_jev(paths, &path, path != main, jev);
+            written.note(&path, wrote)?;
+        }
     }
     if let Some(file) = crate::opencode::file(paths) {
         let outcome = with_opencode_lock(paths, || {

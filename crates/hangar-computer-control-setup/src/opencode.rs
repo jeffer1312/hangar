@@ -90,7 +90,7 @@ fn check_support(paths: &Paths, path: &Path) -> Result<(), Error> {
     let env = paths.opencode_env.clone().unwrap_or_else(|| std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
         .collect());
-    match config_support(&env) {
+    match config_support(&env, Some(&paths.home)) {
         ConfigSupport::Supported => Ok(()),
         ConfigSupport::TooOld(version) => Err(version_error(path, Some(version))),
         ConfigSupport::Unknown => Err(version_error(path, None)),
