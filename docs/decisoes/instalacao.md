@@ -2228,6 +2228,20 @@ intermediário não executar ou perder variáveis, o script avisa e usa o sccach
 `main` depois do merge recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi
 medida.
 
+**Macros no cache e sccache 0.23 (27/12/2026).** Até a 0.21 o sccache não guarda macro (`proc-macro`), e cada job a
+recompila mesmo com o resto em cache. A 0.22 a guarda com `SCCACHE_CACHE_PROC_MACROS=1`, que o script exporta; com MSVC e
+sem `-C linker` ela segue fora do cache. Medido numa máquina de 24 threads, `check` do `desktop-native` do zero em duas
+worktrees, com `-j 8`. A CPU dos `rustc` foi amostrada em uma rodada de cada:
+
+| sccache | Tempo | CPU dos `rustc` |
+|---|---:|---:|
+| 0.19 sem acerto entre worktrees | 92 s (uma rodada) | não medida |
+| 0.19 com acerto nas dependências, sem as macros | 62 a 79 s (quatro rodadas) | 579 s |
+| 0.23 com as macros | 50 s (uma rodada) | 322 s |
+
+O acerto entre worktrees também mudou: a 0.19 punha o `CARGO_TARGET_DIR` do `cargo-pinned` na chave, e a segunda pasta de
+um projeto mínimo acertava 0 de 9. Na 0.23, 8 de 11. O ganho no CI não foi medido.
+
 ## Oito testes ao mesmo tempo e mensagens fora do Vitest (26/12/2026)
 
 Dez rodadas de cada parte no `ubuntu-latest` de 4 núcleos, só a execução, sem compilar. Antes: `main` em 4237e2365 (run

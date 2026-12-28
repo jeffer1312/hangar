@@ -264,11 +264,11 @@ pub(super) fn flush_for(notices: &[Held], turn: bool, now: f64) -> Option<Flush>
     (now - oldest >= MAX_HELD).then_some(Flush::Overdue)
 }
 
-/// Turno aberto agora, no Claude e no Codex: nos outros a mensagem esperaria na fila e abriria outro turno. A linha da lista
-/// não serve: com subagente em segundo plano ela diz `working` sem turno nenhum.
+/// Turno aberto agora, no Claude, no Codex e no OpenCode: nos outros a mensagem esperaria na fila e abriria outro turno. A linha
+/// da lista não serve: com subagente em segundo plano ela diz `working` sem turno nenhum.
 pub(super) async fn in_turn(st: &AppState, name: &str) -> bool {
     let Some(runtime) = st.state.runtime.get() else { return false };
-    let Some(target) = runtime.writable(name).await.filter(|target| matches!(target.provider.as_str(), "claude" | "codex")) else { return false };
+    let Some(target) = runtime.writable(name).await.filter(|target| matches!(target.provider.as_str(), "claude" | "codex" | "opencode")) else { return false };
     tokio::time::timeout(Duration::from_secs(1), target.handle.snapshot()).await.ok().and_then(Result::ok)
         .is_some_and(|snapshot| crate::runtime::protocol::turn_marker(&snapshot["view"]).is_some())
 }

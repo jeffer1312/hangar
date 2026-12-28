@@ -107,7 +107,12 @@ fn headless_name(cx: &Ctx) -> Option<String> {
     let key = cx.var("CP_SESSION_KEY").or_else(|| cx.var("HANGAR_CANO_KEY"))?;
     let dirs: Vec<PathBuf> = match cx.var("HANGAR_HEADLESS_DIR") {
         Some(dir) => vec![PathBuf::from(dir)],
-        None => vec![cx.inv.home.join(".hangar/claude-headless"), cx.inv.home.join(".hangar/codex-sessions")],
+        None => vec![
+            cx.inv.home.join(".hangar/claude-headless"),
+            cx.inv.home.join(".hangar/codex-sessions"),
+            cx.inv.home.join(".hangar/antigravity-sessions"),
+            cx.inv.home.join(".hangar/opencode-sessions"),
+        ],
     };
     // A chave entra crua na expressão, como no grep do script; expressão inválida não casa nada.
     let pattern = Regex::new(&format!(r#""key": ?"{key}""#)).ok();

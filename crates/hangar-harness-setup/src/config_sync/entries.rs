@@ -10,7 +10,7 @@ use hangar_config_bundle::{
 };
 pub use hangar_config_bundle::apply::{can_delete, landing, mirrored, place, put_back};
 use hangar_core::path_markers::HEAVY_DIRS;
-use hangar_main_machine::{Difference, Entry, Pair, Release, Side, Sides, load_state, update_state};
+use hangar_main_machine::{Entry, Pair, Plan, Release, Side, Sides, load_state, update_state};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub names: BTreeMap<Entry, String>,
     /// O que cada entrada faz, quando ela diz.
     pub about: BTreeMap<Entry, String>,
+    /// Variáveis, MCP e tabelas do Codex com endereço que só existe nesta máquina ou na rede dela.
+    pub local: BTreeSet<Entry>,
     pub exec_unknown: bool,
 }
 
@@ -222,36 +224,29 @@ fn has_own_entry(ctx: &Context, key: &str) -> bool {
 }
 
 /// Tira das diferenças o script que só um lado tem e que chega junto com quem o usa. Sozinho, ele seria gravado onde
-/// ninguém o usa, e a conferência não o acharia. `coming` são as liberações desta rodada.
-pub fn hide_carried(
-    differences: &mut Vec<Difference>,
-    here: &Snapshot,
-    main: &Snapshot,
-    compared: &Compared,
-    coming: &BTreeSet<&str>,
-    ignored: &BTreeMap<Entry, Pair>,
-) {
-    let listed: BTreeSet<Entry> = differences.iter().map(|found| found.entry.clone()).collect();
-    differences.retain(|found| {
-        let of = match (&found.here, &found.main) {
+/// ninguém o usa, e a conferência não o acharia. Vale também para o que viria sozinho da principal.
+pub fn hide_carried(plan: &mut Plan, here: &Snapshot, main: &Snapshot, compared: &Compared, ignored: &BTreeMap<Entry, Pair>) {
+    let listed = plan.differences.iter().map(|found| &found.entry);
+    let coming = plan.releases.iter().map(|(entry, ..)| entry).chain(&plan.led);
+    let open: BTreeSet<Entry> = listed.chain(coming).chain(ignored.keys()).cloned().collect();
+    let alone = |entry: &Entry| {
+        let of = match (compared.here.get(entry), compared.main.get(entry)) {
             (Some(_), None) => here,
             (None, Some(_)) => main,
             _ => return true,
         };
         // A pessoa já decidiu sobre o próprio script: é nesta linha que ela volta atrás.
-        if ignored.contains_key(&found.entry) {
+        if ignored.contains_key(entry) {
             return true;
         }
-        let mut users = of.carries.iter().filter(|(_, scripts)| scripts.contains(&found.entry)).map(|(user, _)| user).peekable();
-        let open = |user: &Entry| {
-            compared.here.get(user) != compared.main.get(user)
-                && (listed.contains(user) || coming.contains(user.as_str()) || ignored.contains_key(user))
-        };
-        users.peek().is_none() || !users.all(open)
-    });
+        let mut users = of.carries.iter().filter(|(_, scripts)| scripts.contains(entry)).map(|(user, _)| user).peekable();
+        users.peek().is_none() || !users.all(|user| compared.here.get(user) != compared.main.get(user) && open.contains(user))
+    };
+    plan.differences.retain(|found| alone(&found.entry));
+    plan.led.retain(alone);
 }
 
-/// Os itens que só vão com o toque: valem os hashes do manifesto da cópia manual.
+/// Os itens que saem só da principal: valem os hashes do manifesto da cópia manual.
 fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error> {
     let bundle = export::export(ctx, &[item.to_owned()], None, false)?;
     for entry in &bundle.unread {
@@ -269,6 +264,15 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         }
         if let Some(about) = data["descriptions"][key].as_str().and_then(describe::about) {
             snapshot.about.insert(entry.clone(), about);
+        }
+        let value = match item {
+            "claude_env" => &data["env"][key],
+            "claude_mcp" => &data["servers"][key],
+            "codex" => &data["config"][key.strip_prefix("config:").unwrap_or(key)],
+            _ => &Value::Null,
+        };
+        if has_local_url(value) {
+            snapshot.local.insert(entry.clone());
         }
         snapshot.present(entry, full.to_owned());
     }
@@ -294,6 +298,20 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         }
     }
     Ok(())
+}
+
+fn has_local_url(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            // `--url=http://localhost:3000` e `HTTPS_PROXY=127.0.0.1:8080` também são endereços.
+            let value = text.split_once('=').map_or(text.as_str(), |(_, value)| value);
+            let port = value.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+            [text, value].into_iter().any(portable::local_url) || port && portable::local_url(&format!("http://{value}"))
+        }
+        Value::Array(all) => all.iter().any(has_local_url),
+        Value::Object(all) => all.values().any(has_local_url),
+        _ => false,
+    }
 }
 
 /// O que cada lado tem, já nos termos que os dois entendem.

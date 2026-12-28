@@ -85,7 +85,7 @@ fn hashes(context:&export::Context,item:&str)->Result<BTreeMap<String,Fingerprin
     if bundle.items.contains_key(item) {Ok(found)} else {Err(Error::new("config_sync_unreadable","item ilegível",json!({"item":item})))}
 }
 /// O item entra inteiro ou não entra: o motor dele não separa as entradas. A conferência é logo antes da gravação, sem
-/// a trava dos arquivos, porque só chega aqui o que a pessoa mandou com o toque.
+/// a trava dos arquivos: uma edição nesse meio-tempo só fica na cópia que a gravação guarda.
 fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap<String,Fingerprint>,Error>) {
     let restoring=apply.bundle.restoring;
     let refused:Vec<Option<Outcome>>=match &now {

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use hangar_main_machine::{MainView, Side, State, plan};
+use hangar_main_machine::{MainView, ReleaseAction, Side, State, plan};
 use serde_json::{Value, json};
 
 use super::{
@@ -708,6 +708,23 @@ async fn a_marketplace_asked_by_itself_arrives_even_out_of_the_settings() {
     assert_eq!(hash_here(&here, loja), hash_here(&main, loja));
 }
 
+#[test]
+fn what_claude_downloads_by_itself_is_not_compared_and_a_local_address_is_marked() {
+    let machine = Machine::new();
+    for path in [".claude/skills/synced/conta/x", ".claude/skills/minha"] {
+        std::fs::create_dir_all(machine.path(path)).unwrap();
+        machine.write(&format!("{path}/SKILL.md"), "1");
+    }
+    let env = json!({"PROXY": "http://127.0.0.1:8080", "HOST": "localhost:11434", "PORTAL": "https://x.example", "COR": "azul"});
+    machine.write(".claude/settings.json", json!({"env": env}));
+    let mcp = json!({"perto": {"command": "npx", "args": ["remoto", "--url=http://localhost:3000/mcp?transport=sse"]}, "longe": {"type": "http", "url": "https://x.example/mcp"}});
+    machine.write(".claude.json", json!({"mcpServers": mcp}));
+    let shown = snapshot(&machine.ctx, &["claude_skills", "claude_env", "claude_mcp"]);
+    let skills: Vec<&String> = shown.sides.keys().filter(|entry| entry.starts_with("claude_skills/")).collect();
+    assert_eq!(skills, ["claude_skills/skills/minha"]);
+    assert_eq!(shown.local.iter().collect::<Vec<_>>(), ["claude_env/HOST", "claude_env/PROXY", "claude_mcp/perto"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
@@ -736,11 +753,12 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     };
     let shown = |here: &Snapshot, main: &Snapshot, ignored: &[&str], coming: &[&str]| -> Vec<String> {
         let compared = compare(here, main, &BTreeMap::new());
-        let mut found = plan(&compared.here, &MainView { sides: &compared.main, released: &compared.released }, &State::default()).differences;
-        found.retain(|found| !ignored.contains(&found.entry.as_str()) && !coming.contains(&found.entry.as_str()));
+        let mut decided = plan(&compared.here, &MainView { sides: &compared.main, released: &compared.released }, &State::default());
+        decided.differences.retain(|found| !ignored.contains(&found.entry.as_str()) && !coming.contains(&found.entry.as_str()));
+        decided.releases = coming.iter().map(|entry| ((*entry).to_owned(), ReleaseAction::Take, 1)).collect();
         let ignored = ignored.iter().map(|entry| ((*entry).to_owned(), (None, None))).collect();
-        hide_carried(&mut found, here, main, &compared, &coming.iter().copied().collect(), &ignored);
-        found.into_iter().map(|found| found.entry).collect()
+        hide_carried(&mut decided, here, main, &compared, &ignored);
+        decided.differences.into_iter().map(|found| found.entry).collect()
     };
     let gate = ("Stop", "bin/gate.sh");
     let (with, without) = (machine(&[gate], true), machine(&[], false));
@@ -748,6 +766,12 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     assert_eq!(shown(&without, &with, &[], &[]), [HOOK], "nos dois sentidos");
     assert!(shown(&with, &without, &[HOOK], &[]).is_empty(), "deixado o hook, ninguém usaria o script");
     assert!(shown(&without, &with, &[], &[HOOK]).is_empty(), "o hook já está a caminho");
+    let compared = compare(&without, &with, &BTreeMap::new());
+    let state = State { first_done: ["claude_hooks".to_owned()].into(), ..State::default() };
+    let mut decided = plan(&compared.here, &MainView { sides: &compared.main, released: &compared.released }, &state);
+    assert_eq!(decided.led, [HOOK, GATE]);
+    hide_carried(&mut decided, &without, &with, &compared, &BTreeMap::new());
+    assert_eq!(decided.led, [HOOK], "o que vem sozinho também leva o script");
     // Outro hook difere, mas não é ele que usa o script que falta.
     let broken = machine(&[gate], false);
     let other = machine(&[gate, ("Start", "bin/watch.sh")], true);

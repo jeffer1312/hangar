@@ -1,14 +1,16 @@
 //! `hangar-server mcp-register`: o MCP `hangar` em cada conta do Claude (`mcpServers.hangar`, com
 //! `headersHelper`: o token nunca entra no ambiente da sessão), no `config.toml` de cada conta do
-//! Codex (bloco marcado com `http_headers`) e no `mcp_config.json` de cada conta do Antigravity (pelo
-//! `mcp-stdio`), mais a liberação das ferramentas de recado no `~/.claude/settings.json` principal e no
-//! `settings.json` do `agy`. Idempotente; uma conta com problema não impede as outras.
+//! Codex (bloco marcado com `http_headers`), no `mcp_config.json` de cada conta do Antigravity e no
+//! `mcp.servers` do `opencode.json(c)` global (pelo `mcp-stdio`), mais a liberação das ferramentas de
+//! recado no `~/.claude/settings.json` principal e no `settings.json` do `agy`. Idempotente; uma conta
+//! com problema não impede as outras.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use hangar_core::config_lock::{ConfigLock, LockError, lock_config_within, lock_path};
+use hangar_opencode::config::{ConfigSupport, config_support, version_text};
 use hangar_core::orq_codec::codec;
 use serde_json::{Value, json};
 
@@ -86,7 +88,127 @@ pub fn run_with_lock_wait(invocation: &Invocation, out: &mut dyn Write, err: &mu
     if !agy_ok {
         let _ = writeln!(err, "erro: alguma conta do Antigravity ficou sem o MCP hangar (veja acima)");
     }
+    let opencode_file = opencode_config_path(invocation, &home);
+    let opencode_ok = opencode(&opencode_file, &launcher, &invocation.vars, &home, lock_wait, out, err);
+    if !opencode_ok {
+        let _ = writeln!(err, "erro: o MCP hangar no OpenCode ficou sem registro (veja acima)");
+    }
+    // O OpenCode é acessório: falha dele vira pendência na linha `erro:`, sem travar atualização nem instalação.
     u8::from(!(claude_ok && settings_ok && codex_ok && agy_ok))
+}
+
+/// O arquivo de configuração global do OpenCode: `OPENCODE_CONFIG` quando aponta um arquivo, senão
+/// `OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode` ou `~/.config/opencode`, com `opencode.json` ou
+/// `opencode.jsonc` se já existir. `--home` ignora as variáveis do processo.
+fn opencode_config_path(invocation: &Invocation, home: &Path) -> PathBuf {
+    let from_env = |name: &str| {
+        invocation.home_arg.is_none()
+            .then(|| invocation.vars.get(name).map(String::as_str))
+            .flatten()
+            .filter(|value| !value.is_empty() && Path::new(value).is_absolute())
+    };
+    if let Some(file) = from_env("OPENCODE_CONFIG") {
+        return PathBuf::from(file);
+    }
+    let dir = if let Some(dir) = from_env("OPENCODE_CONFIG_DIR") {
+        PathBuf::from(dir)
+    } else if let Some(base) = from_env("XDG_CONFIG_HOME") {
+        Path::new(base).join("opencode")
+    } else {
+        home.join(".config").join("opencode")
+    };
+    let json = dir.join("opencode.json");
+    if json.exists() {
+        return json;
+    }
+    let jsonc = dir.join("opencode.jsonc");
+    if jsonc.exists() {
+        return jsonc;
+    }
+    json
+}
+
+fn opencode(file: &Path, launcher: &Path, env: &std::collections::BTreeMap<String, String>, home: &Path, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+    match config_support(env, Some(home)) {
+        ConfigSupport::Supported => {}
+        ConfigSupport::TooOld(version) => {
+            let _ = writeln!(err, "erro: {}: OpenCode {} é antigo e não aceita mcp.servers — atualize o OpenCode; pulado", file.display(), version_text(version));
+            return false;
+        }
+        ConfigSupport::Unknown => {
+            let _ = writeln!(err, "erro: {}: não deu para ler a versão do OpenCode — mcp.servers não gravado; pulado", file.display());
+            return false;
+        }
+    }
+    match opencode_account(file, launcher, lock_wait, out, err) {
+        Ok(()) => true,
+        Err(detail) => {
+            let _ = writeln!(err, "erro: {}: MCP hangar não registrado: {detail}", file.display());
+            false
+        }
+    }
+}
+
+fn opencode_account(file: &Path, launcher: &Path, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let target = files::through_links(file);
+    let _lock = lock(&target, lock_wait)?;
+    let exists = target.exists();
+    let (mut data, comments) = if exists {
+        let bytes = std::fs::read(&target).map_err(|error| files::os_error(&error, file))?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| "o arquivo não é texto UTF-8".to_owned())?;
+        let text = text.trim_start_matches('\u{feff}');
+        if text.trim().is_empty() {
+            (json!({}), false)
+        } else {
+            let Some(parsed) = hangar_core::jsonc::parse(text) else {
+                let _ = writeln!(err, "erro: {} não é JSONC válido — pulado", file.display());
+                return Ok(());
+            };
+            (parsed, hangar_core::jsonc::has_comments(text))
+        }
+    } else {
+        (json!({}), false)
+    };
+    let Value::Object(map) = &mut data else { return Err("o arquivo não é um objeto JSON".into()) };
+    let current = map.get("mcp").and_then(Value::as_object)
+        .and_then(|mcp| mcp.get("servers")).and_then(Value::as_object)
+        .and_then(|servers| servers.get("hangar"));
+    let wanted = opencode_entry(current, launcher);
+    if current == Some(&wanted) {
+        return Ok(());
+    }
+    if comments {
+        let snippet = serde_json::to_string_pretty(&json!({"hangar": wanted}))
+            .unwrap_or_else(|_| format!("{{\"hangar\": {wanted}}}"));
+        let _ = writeln!(err, "erro: {}: comentários JSONC — não regravo para não apagá-los; acrescente em mcp.servers:\n{snippet}", file.display());
+        return Ok(());
+    }
+    let mcp = map.entry("mcp").or_insert_with(|| json!({}));
+    let Value::Object(mcp) = mcp else { return Err("mcp não é um objeto".into()) };
+    let servers = mcp.entry("servers").or_insert_with(|| json!({}));
+    let Value::Object(servers) = servers else { return Err("mcp.servers não é um objeto".into()) };
+    servers.insert("hangar".into(), wanted);
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| files::os_error(&error, dir))?;
+    }
+    let text = serde_json::to_string_pretty(&data).map_err(|error| error.to_string())?;
+    let mode = if exists { files::mode_of(&target).unwrap_or(0o644) } else { 0o644 };
+    files::replace(&target, format!("{text}\n").as_bytes(), mode)?;
+    let _ = writeln!(out, "ok: MCP hangar em {}", file.display());
+    Ok(())
+}
+
+fn opencode_entry(current: Option<&Value>, launcher: &Path) -> Value {
+    let mut entry = match current {
+        Some(Value::Object(map)) => map.clone(),
+        _ => serde_json::Map::new(),
+    };
+    for key in ["url", "headers", "oauth"] {
+        entry.remove(key);
+    }
+    entry.insert("type".into(), json!("local"));
+    entry.insert("command".into(), json!([launcher.to_string_lossy()]));
+    Value::Object(entry)
 }
 
 /// Cada conta do `agy` já usada (a pasta de dados existe). O `agy` só manda cabeçalho fixo ao MCP HTTP: a

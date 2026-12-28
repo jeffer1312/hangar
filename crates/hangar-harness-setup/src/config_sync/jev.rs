@@ -9,7 +9,7 @@ use hangar_core::pycompat::truthy;
 use hangar_core::llm_url::{base_url, session_helps};
 use hangar_computer_control_setup as setup;
 use serde_json::{Map, Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 const LLM: [&str; 4] = ["LLM_PROXY_URL", "LLM_MODEL", "LLM_EFFORT", "LLM_PROXY_KEY"];
 
 pub(super) fn env_of(entry: &Map<String, Value>, path: &Path) -> Result<Map<String, Value>, String> {
@@ -137,5 +137,11 @@ pub fn account_paths(accounts: &AccountService) -> Result<setup::Paths, String> 
     }
     let mut paths = setup::Paths::new(home.clone(), homes);
     paths.default_account = default_account;
+    let env = &accounts.env.base;
+    paths.opencode_config = env.get("OPENCODE_CONFIG").filter(|file| !file.is_empty() && Path::new(file).is_absolute()).map(PathBuf::from);
+    paths.opencode_dir = env.get("OPENCODE_CONFIG_DIR").filter(|dir| !dir.is_empty() && Path::new(dir).is_absolute()).map(PathBuf::from)
+        .or_else(|| env.get("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty() && Path::new(dir).is_absolute())
+            .map(|dir| Path::new(dir).join("opencode")));
+    paths.opencode_env = Some(env.clone());
     Ok(paths)
 }

@@ -32,6 +32,7 @@ impl Host for ServerHost {
         let map = match provider {
             "codex" => codex_launch::launch_env(base, &codex_sidecar::dir(&base.home), meta).ok()?.env,
             "antigravity" => antigravity_launch::launch_env(base, meta).ok()?.env,
+            "opencode" => crate::runtime::opencode_launch::session_env(base, meta).ok()?,
             "claude" => {
                 let spec = crate::session_open::record::claude_live(&base.home, meta, name).ok()?;
                 let facts = crate::session_open::facts::LocalFacts::new(base.clone(), tokio::runtime::Handle::try_current().ok()?);

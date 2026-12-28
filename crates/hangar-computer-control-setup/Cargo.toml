@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 hangar-core.workspace = true
+hangar-opencode.workspace = true
 hangar-update-news = { path = "../hangar-update-news" }
 regex.workspace = true
 # Mesmas features do hangar-core: sem elas, compilar este crate sozinho guarda outra cópia do reqwest.

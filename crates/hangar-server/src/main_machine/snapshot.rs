@@ -12,11 +12,12 @@ use hangar_core::{
     path_markers::{HEAVY_DIRS, resolve},
 };
 use hangar_local_server::versions::parse;
-use hangar_main_machine::{Entry, is_automatic, load_state};
+use hangar_main_machine::{Entry, FROM_MAIN, Side, is_automatic, load_state};
+use serde_json::{Map, Value};
 
 use crate::{
     config_sync::{
-        bundle::ITEMS,
+        bundle::{Bundle, ITEMS},
         entries::{self, Folder, Snapshot},
         export::codex_registry,
         http::full_context,
@@ -29,17 +30,14 @@ use crate::{
 /// Arquivo gravado há menos que isto pode mudar de novo com a mesma data e o mesmo tamanho: a leitura dele não se guarda.
 const SETTLED: Duration = Duration::from_secs(2);
 
-/// O que só vai com o toque.
-const HEAVY: [&str; 8] =
-    ["claude_skills", "claude_agents", "claude_hooks", "claude_plugins", "claude_mcp", "claude_env", "claude_settings", "codex"];
-/// São muitos arquivos, e a diferença deles só espera a pessoa: entre uma conferência e outra vale a última.
+/// São muitos arquivos: entre uma conferência e outra vale a última.
 const HEAVY_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Uma pasta por entrada: só a que mudou é lida de novo.
 const FOLDERS: [&str; 2] = ["claude_skills", "claude_agents"];
 
 /// A entrada pode andar entre as máquinas, sozinha ou com o toque.
 pub(super) fn travels(entry: &str) -> bool {
-    entry.split_once('/').is_some_and(|(item, key)| !key.is_empty() && (is_automatic(entry) || HEAVY.contains(&item)))
+    entry.split_once('/').is_some_and(|(item, key)| !key.is_empty() && (is_automatic(entry) || FROM_MAIN.contains(&item)))
 }
 
 #[derive(PartialEq)]
@@ -164,7 +162,7 @@ pub(super) struct Cache {
     parts: BTreeMap<String, Part>,
     /// Sobe quando qualquer arquivo do que vai sozinho muda, também no que o retrato não mostra (o transcritor daqui).
     changes: u64,
-    /// A última conferência do que só vai com o toque.
+    /// A última conferência de `FROM_MAIN`.
     heavy: Option<(SystemTime, Snapshot)>,
     servers: Option<(Seen, String)>,
 }
@@ -242,16 +240,28 @@ impl Cache {
         let recent = |at: &SystemTime| now.duration_since(*at).is_ok_and(|age| age < HEAVY_EVERY);
         let heavy = match self.heavy.take() {
             Some((at, heavy)) if recent(&at) => (at, heavy),
-            _ => (now, self.read(ctx, HEAVY, now)),
+            _ => (now, self.read(ctx, FROM_MAIN, now)),
         };
         absorb(&mut all, heavy.1.clone());
         self.heavy = Some(heavy);
         all
     }
 
-    /// Algo do que só vai com o toque foi gravado: a próxima leitura confere já.
+    /// Algo de `FROM_MAIN` foi gravado: a próxima leitura confere já.
     pub(super) fn measure_again(&mut self) {
         self.heavy = None;
+    }
+
+    /// O pacote saiu com outro conteúdo que o anunciado: sem conferir já, quem segue o recusaria até a próxima conferência.
+    pub(super) fn sent(&mut self, bundle: &Bundle, keys: &Map<String, Value>) {
+        let Some((_, heavy)) = &self.heavy else { return };
+        let old = |item: &str, key: &str| match heavy.sides.get(&format!("{item}/{key}")) {
+            Some(Side::Present(hash)) => bundle.items.get(item).and_then(|data| data["hashes"][key].as_str()) != Some(hash.as_str()),
+            _ => false,
+        };
+        if keys.iter().any(|(item, keys)| keys.as_array().into_iter().flatten().filter_map(Value::as_str).any(|key| old(item, key))) {
+            self.measure_again();
+        }
     }
 }
 
@@ -264,6 +274,7 @@ fn absorb(all: &mut Snapshot, part: Snapshot) {
     all.unread.extend(part.unread);
     all.names.extend(part.names);
     all.about.extend(part.about);
+    all.local.extend(part.local);
 }
 
 /// O que esta máquina tem agora. Lê disco: fora da thread assíncrona.
@@ -271,7 +282,7 @@ pub(super) fn read(st: &Arc<AppState>) -> Snapshot {
     read_counted(st).0
 }
 
-/// O retrato sem esperar a hora de conferir o que só vai com o toque.
+/// O retrato sem esperar a hora de conferir `FROM_MAIN`.
 pub(super) fn fresh(st: &Arc<AppState>) -> Snapshot {
     st.main_machine.remeasure();
     read(st)

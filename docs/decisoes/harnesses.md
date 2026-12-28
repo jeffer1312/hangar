@@ -219,6 +219,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   **A tela Custos lê o espelho** (`hangar-costs/simple.rs`), que leva o `cost` de cada resposta e de cada compactação. Ele vale
   no lugar da tabela quando é maior que zero, ou zero no provedor `opencode`; nos outros casos o custo sai dos tokens.
   Ver [Custos do OpenCode](#custos-do-opencode-24122026).
+  **O MCP `hangar` e o Computer Use chegam ao OpenCode pelo `mcp-register` e pelo registro do hcu**, que
+  gravam `mcp.servers` no `opencode.json(c)` global (`hangar-mcp-stdio` para o `hangar`, binário do hcu para
+  o Computer Use). O OpenCode usa um serviço só para todas as sessões: a identidade de cada chamada vem do
+  `_meta["ai.opencode/sessionID"]` do `tools/call`, casado com o sidecar do Hangar (ou com o espelho do
+  subagente). **O raciocínio do OpenCode entra na saída das estatísticas**, como no `output_tokens` do Claude;
+  o espelho guarda `output_tokens` sem ele e `thinking_tokens` à parte, e só o OpenCode precisa da soma.
+  Ver [MCP e estatísticas do OpenCode](#mcp-e-estatísticas-do-opencode-27122026).
 
 - **Troca entre agentes usa contexto portável nos cinco harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
   As origens dos cinco harnesses (`Claude`, `Antigravity`, `Codex`, `Kimi` e `OpenCode`) são normalizadas pelo
@@ -841,8 +848,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **"Na conversa" entra no turno sem cortá-lo, só onde o turno é do processo.** O `/input` com
   `"delivery":"conversation"` (nunca junto de `steer:true` nem do Jev: 422) grava a linha com a marca
   `conversation` (`AppendConversation`) e, com turno, a orienta sem `now`: no Claude sem terminal a CLI
-  a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`. No
-  Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
+  a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`; no
+  OpenCode, pelo prompt com `"delivery":"steer"`, que também entra no turno em curso sem cortar o
+  trabalho (o cliente já tratava OpenCode assim, mas o caminho do servidor o mandava para a fila).
+  No Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
   de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. Com
   `/goal`, `/plan`, `/pwd` e `/cwd` do Codex, a resposta também diz `conversation: false` e o controle
   é executado sem criar uma entrada na fila. O eco `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
@@ -1789,8 +1798,8 @@ banco dele.
 - **Modelos.** Numa pasta que o serviço ainda não abriu, `GET /api/model` responde lista vazia e só depois a lista
   (10 modelos no laboratório); por isso a leitura repete por até 10 s. Cada item traz `settings.apiKey`.
 - **Fica de fora:** custo, cota, troca por limite, transferência entre agentes e entre máquinas, bancada, orquestração,
-  o MCP `hangar` dentro do OpenCode, `/clear` e os comandos de barra dele pelo chat, conversa que não nasceu no Hangar e
-  a troca de conversa dentro da TUI (`/new`), que o chat não acompanha. O terminal não reabre sozinho depois de reiniciar
+  `/clear` e os comandos de barra dele pelo chat, conversa que não nasceu no Hangar e a troca de conversa dentro da
+  TUI (`/new`), que o chat não acompanha. O terminal não reabre sozinho depois de reiniciar
   a máquina; a conversa volta no chat.
 - **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
   provedor falso.
@@ -1955,6 +1964,46 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
 - **Grátis se reconhece por `free_tokens`**, os tokens de custo conhecido e igual a zero que o servidor manda em cada grupo, combinação e
   sessão. A tarifa zero por nome de modelo não servia: o mesmo nome pode ser grátis no `opencode` e pago ou sem preço noutro provedor, e
   provedor, projeto e dia não têm modelo. Custo zero com token além desses é "sem preço" e aparece como traço.
+
+## MCP e estatísticas do OpenCode (27/12/2026)
+
+- **O MCP `hangar` no OpenCode é local, pelo `hangar-mcp-stdio`**, como no Antigravity; o `mcp-register` grava
+  `mcp.servers.hangar` no `opencode.json(c)` global e preserva os outros servidores e escolhas da pessoa. O
+  `opencode.jsonc` aceita vírgula sobrando; arquivo com comentários é deixado como está, com linha `erro:` e o
+  JSON pronto para colar em `mcp.servers`, para não apagá-los — o `mcp-register` sai 0 e o instalador conta a
+  pendência (saída 3), sem travar a atualização. Todo erro do OpenCode (comentários, arquivo inválido, trava
+  ocupada, pasta sem escrita) fica nessa pendência e não segura os outros agentes: o registro do hcu grava o
+  Claude primeiro e trata o OpenCode à parte, com trava própria, devolvendo o erro no fim (o campo `written` lista o
+  que já entrou). Comentários devolvem `erro_computer_control_opencode_comments` com a entrada pronta (segredos
+  e variáveis da pessoa mascarados com `***`, caminhos e modelos visíveis, e aviso para trocar os `***`); o
+  registro automático pula esse aviso sem gravar erro no diário a cada passada.
+  **O OpenCode 1.x anterior ao formato `mcp.servers` é pulado com aviso**, no `mcp-register` e no hcu: o
+  executável instalado (PATH ou `~/.opencode/bin` do instalador oficial) é consultado e a configuração só é
+  gravada quando a versão aceita o campo — a 1.18.24 é a primeira com o `v2-compat.ts` que lê `mcp.servers`
+  (o corte anterior, 1.19.6, era conservador demais; sem executável, grava para a instalação futura). O
+  `opencode.json(c)` é reescrito em UTF-8, sem escapar acentos.
+  `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` e `XDG_CONFIG_HOME` são respeitados tanto pelo `mcp-register` quanto
+  pelo registro do hcu. O `mcp-register` cria a pasta e o `opencode.json` em toda máquina (mesmo sem OpenCode
+  aberto); o hcu registra o dele quando a pasta existe, então a máquina sem OpenCode fica com o `opencode.json`
+  com as duas entradas. A atualização que leva o registro aos já instalados é
+  `2026-12-27-mcp-hangar-no-opencode-posix` e `-windows`; o Computer Use entra na subida seguinte.
+  O Computer Use entra em `mcp.servers["hangar-computer-control"]` pelo registro do hcu, que só toca o arquivo
+  se a pasta do OpenCode existir, e o tira ao desligar; o repasse do Jev atualiza o ambiente dos dois.
+- **A identidade do MCP no OpenCode vem do `_meta["ai.opencode/sessionID"]`** que ele manda em cada `tools/call`,
+  porque o serviço dele é um só para todas as sessões. O `/mcp/` casa o id com o `conversation_id` do sidecar do
+  Hangar (ou com a pasta do espelho do subagente) e completa os cabeçalhos `X-Hangar-Key`, `X-Hangar-Session` e
+  `X-Hangar-Jev`; id presente vence e apaga cabeçalhos herdados do ambiente do serviço (pane de um tmux, chave
+  antiga), e id sem sidecar é recusado com `sessao_desconhecida` — nunca cai no dono. O `list_tools` também usa
+  o `_meta` quando o cliente o manda no `tools/list`; onde o OpenCode não manda, as integrações fixadas
+  (`int__*`) não aparecem no catálogo e valem `integrations_list`/`integration_call`. O `hangar-send` identifica
+  a sessão OpenCode pelo sidecar em `opencode-sessions`, como já fazia com Claude/Codex/Antigravity.
+- **O raciocínio do OpenCode entra na saída das estatísticas.** O OpenCode separa `output` de `reasoning`; o
+  espelho grava `output_tokens` e `output_tokens_details.thinking_tokens`, e o acumulador tratava OpenCode como
+  Claude, que soma só `output_tokens` porque nele o raciocínio já vem junto. Medido no espelho real de 27/12:
+  14.020 tokens de saída + 28.448 de raciocínio em 4m30s davam 52 tok/s na tela contra 157 tok/s reais (e 42,5 mil
+  de saída em vez de 14 mil). O conserto soma `thinking_tokens` para `Provider::OpenCode` no total, nos passos e
+  no `tok_s`, sem mudar o Claude; o custo, que já somava, fica igual. Sem prova: Windows não foi exercitado
+  (o lançador `.cmd` já é o usado no Antigravity).
 
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
 

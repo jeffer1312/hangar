@@ -1292,26 +1292,116 @@ async fn a_hook_refused_by_a_script_enters_when_the_script_arrives_later() {
     assert_eq!((b.skill().as_deref(), b.hooked(), state(&b.view().await, HOOK)), (Some("novo"), true, json!("done")));
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn what_waits_for_a_tap_does_not_spend_the_trail() {
+async fn a_hook_refused_by_a_script_enters_when_the_script_comes_by_itself() {
     let (a, b) = pair().await;
+    for machine in [&a, &b] {
+        machine.teach("velho");
+    }
+    a.hook();
     b.round().await;
-    let steps = || hangar_main_machine::load_state(a.home.path()).unwrap().trail.len();
-    let before = steps();
-    for text in ["1", "2", "3"] {
+    assert_eq!(kinds(&b.view().await), [(HOOK, "only_main")]);
+    a.teach("novo");
+    assert_eq!(a.tap(HOOK, "main").await["state"], "done");
+    b.round().await;
+    assert_eq!((b.skill().as_deref(), b.hooked(), kinds(&b.view().await)), (Some("novo"), true, vec![]));
+}
+
+#[tokio::test]
+async fn what_the_main_machine_creates_and_edits_goes_by_itself_and_an_edit_here_is_asked() {
+    let (a, b, c) = three().await;
+    for machine in [&b, &c] {
+        machine.round().await;
+    }
+    for text in ["1", "2"] {
+        a.teach(text);
+        for machine in [&b, &c] {
+            machine.round().await;
+            assert_eq!((machine.skill().as_deref(), kinds(&machine.view().await)), (Some(text), vec![]));
+        }
+    }
+    assert!(found(&b.path(BACKUPS), "1"), "a versão que saiu fica guardada");
+    b.teach("daqui");
+    for text in ["2", "3"] {
         a.teach(text);
         b.round().await;
+        assert_eq!((b.skill().as_deref(), kinds(&b.view().await)), (Some("daqui"), vec![(SKILL, "changed")]));
     }
-    #[cfg(unix)]
-    {
-        a.hook();
-        b.round().await;
-    }
-    assert_eq!(steps(), before);
-    assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "only_main", "e a mudança chega mesmo assim");
-    a.edit("1");
+    std::fs::remove_dir_all(a.path(".claude/skills/x")).unwrap();
+    a.st.main_machine.remeasure();
+    c.round().await;
+    assert_eq!((c.skill().as_deref(), kinds(&c.view().await)), (Some("2"), vec![(SKILL, "gone_main")]), "apagar pergunta");
+}
+
+#[tokio::test]
+async fn a_local_address_or_an_older_main_machine_asks_first() {
+    let (a, b) = pair().await;
     b.round().await;
-    assert!(steps() > before);
+    a.settings(json!({"env": {"PROXY": "http://127.0.0.1:8080", "COR": "azul"}}));
+    b.round().await;
+    assert_eq!((b.setting("/env/COR"), b.setting("/env/PROXY")), (Some(json!("azul")), None));
+    assert_eq!(kinds(&b.view().await), [("claude_env/PROXY", "only_main")]);
+    b.settings(json!({"env": {"COR": "azul", "PROXY": "http://127.0.0.1:8080"}}));
+    b.round().await;
+    a.settings(json!({"env": {"PROXY": "https://x.example", "COR": "azul"}}));
+    b.round().await;
+    assert_eq!(b.setting("/env/PROXY"), Some(json!("http://127.0.0.1:8080")), "o endereço local daqui também não sai sozinho");
+    a.settings(json!({"env": {"PROXY": "http://127.0.0.1:8080", "COR": "azul"}}));
+    b.round().await;
+    // Uma principal anterior não diz o que mudou nas skills dela.
+    let older = |path: &str, reply: Vec<u8>| {
+        if path != "/api/main-machine/entries" {
+            return reply;
+        }
+        let mut entries: Value = serde_json::from_slice(&reply).unwrap();
+        entries.as_object_mut().unwrap().remove("led_trail");
+        serde_json::to_vec(&entries).unwrap()
+    };
+    let (address, _between) = between(a.address, |_| true, older).await;
+    b.knows(&[("a", address)]);
+    a.teach("1");
+    b.round().await;
+    assert_eq!(kinds(&b.view().await), [(SKILL, "only_main")]);
+}
+
+#[tokio::test]
+async fn an_edit_during_the_sending_goes_right_after_it() {
+    let (a, b) = pair().await;
+    b.round().await;
+    a.teach("1");
+    let (skill, first) = (a.path(".claude/skills/x/SKILL.md"), Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    // A principal só confere as skills de tempos em tempos, e ninguém a avisa desta edição.
+    let (address, _between) = through(a.address, move |path| {
+        if path == "/api/config-sync/bundle" && first.swap(false, Ordering::SeqCst) {
+            std::fs::write(&skill, "2").unwrap();
+        }
+        true
+    })
+    .await;
+    b.knows(&[("a", address)]);
+    b.round().await;
+    b.round().await;
+    assert_eq!((b.skill().as_deref(), kinds(&b.view().await)), (Some("2"), vec![]));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_hook_of_the_main_machine_that_does_not_fit_here_becomes_a_question() {
+    let (a, b) = pair().await;
+    for machine in [&a, &b] {
+        machine.teach("1");
+    }
+    b.round().await;
+    b.teach("daqui");
+    a.hook();
+    b.round().await;
+    b.round().await;
+    assert_eq!((b.skill().as_deref(), b.hooked()), (Some("daqui"), false));
+    assert_eq!(kinds(&b.view().await), [(HOOK, "only_main"), (SKILL, "changed")]);
+    assert_eq!(b.tap(SKILL, "main").await["state"], "done");
+    assert_eq!(b.tap(HOOK, "main").await["state"], "done");
+    assert!(b.hooked());
 }
 
 #[cfg(unix)]

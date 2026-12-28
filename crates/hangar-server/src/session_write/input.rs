@@ -328,15 +328,16 @@ fn parse_body(bytes: &Bytes) -> Option<(String, bool)> {
 }
 
 /// Na conversa onde a mensagem entra no turno sem cortá-lo: Claude e Codex sem terminal, Codex com terminal
-/// (`turn/steer`) e Claude com terminal, onde o ator digita com o turno em curso e o Claude Code a lê na pausa
-/// seguinte. Pi, omp, Kimi e Antigravity seguem o caminho da fila.
+/// (`turn/steer`), Claude com terminal, onde o ator digita com o turno em curso e o Claude Code a lê na pausa
+/// seguinte, e OpenCode, cujo prompt aceita `delivery: steer` no turno em curso. Pi, omp, Kimi e Antigravity
+/// seguem o caminho da fila.
 fn gentle(target: &WriteTarget) -> bool {
     use crate::runtime::gateway::EntryHandle;
     gentle_surface(matches!(target.handle, EntryHandle::Headless(_) | EntryHandle::CodexTerminal { .. } | EntryHandle::Terminal { .. }),
         &target.provider)
 }
 
-fn gentle_surface(own_process: bool, provider: &str) -> bool { own_process && matches!(provider, "claude" | "codex") }
+fn gentle_surface(own_process: bool, provider: &str) -> bool { own_process && matches!(provider, "claude" | "codex" | "opencode") }
 
 /// Comando de barra não é mensagem da conversa: segue o caminho dele.
 fn conversation_route(wanted: bool, target: &WriteTarget, text: &str) -> bool {
@@ -1829,12 +1830,13 @@ mod broadcast_tests {
 
     #[test]
     fn conversation_is_gentle_only_where_the_turn_belongs_to_the_process() {
-        // Sem terminal (Claude e Codex) e Codex com terminal: entrega sem corte.
+        // Sem terminal (Claude, Codex e OpenCode) e Codex com terminal: entrega sem corte.
         assert!(gentle_surface(true, "claude"));
         assert!(gentle_surface(true, "codex"));
-        // Claude com terminal, Pi, omp, Kimi e Antigravity: o pedido vira a fila comum.
+        assert!(gentle_surface(true, "opencode"));
+        // Claude com terminal, Pi, omp, Kimi, Antigravity e OpenCode sem o dono do turno: o pedido vira a fila comum.
         assert!(!gentle_surface(false, "claude"));
-        for other in ["pi", "omp", "kimi", "antigravity"] { assert!(!gentle_surface(false, other), "{other}"); }
+        for other in ["pi", "omp", "kimi", "antigravity", "opencode"] { assert!(!gentle_surface(false, other), "{other}"); }
     }
 
     #[test]

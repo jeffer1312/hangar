@@ -161,8 +161,13 @@ pub async fn handle(
             (Err(error), _) | (_, Err(error)) => failure(StatusCode::BAD_REQUEST, error),
             (Ok(selected), Ok(keep)) => {
                 let ctx = full_context(&st);
+                let sender = st.clone();
                 match tokio::task::spawn_blocking(move || {
-                    export::export(&ctx, &selected, keep.as_ref(), true)?.pack()
+                    let bundle = export::export(&ctx, &selected, keep.as_ref(), true)?;
+                    if let Some(keys) = &keep {
+                        sender.main_machine.sent(&bundle, keys);
+                    }
+                    bundle.pack()
                 })
                 .await
                 {
