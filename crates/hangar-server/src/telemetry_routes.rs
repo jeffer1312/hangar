@@ -497,6 +497,15 @@ fn screen_event(telemetry: &Telemetry, epoch: u64, item: &Value) {
             if let Some(n) = item["servers"].as_u64() { dims = dims.with("servers", hangar_telemetry::events::count_band(n)); }
             telemetry.duration_in(epoch, Event::AppReady, dims, Duration::from_millis(ms));
         },
+        "lista.returned" => if let Some(ms) = took {
+            let mut dims = app_memory_dims(item, dims);
+            if let Some(freeze) = item["freeze_ms"].as_u64() { dims = dims.with("freeze", hangar_telemetry::events::freeze_band(freeze)); }
+            telemetry.duration_in(epoch, Event::ListReturn, dims, Duration::from_millis(ms));
+        },
+        "app.memory" => if item["app_mem"].is_u64() {
+            let warned = text("motivo") == "warning";
+            telemetry.count_in(epoch, Event::AppMemory, app_memory_dims(item, dims).with("warned", warned), 1);
+        },
         "app.crash" => {
             let code = Code::known(&text("codigo").to_ascii_lowercase(), FATAL_CODES);
             let mut dims = dims.with("code", code);
@@ -516,6 +525,16 @@ fn client_pressure(item: &Value, dims: Dims) -> Dims {
     let load = item["load"].as_f64().filter(|load| *load >= 0.0);
     let cpu = item["cpu"].as_f64().filter(|pct| (0.0..=100.0).contains(pct)).map(|pct| pct as f32);
     hangar_telemetry::events::with_pressure(dims, load, cpu, item["mem_free"].as_u64().filter(|pct| *pct <= 100))
+}
+
+/// A memória do app do celular e o que a faz crescer: tempo aberto e conversas fechadas.
+fn app_memory_dims(item: &Value, dims: Dims) -> Dims {
+    use hangar_telemetry::events::{age_band, app_mem_band, count_band};
+    let mut dims = client_pressure(item, dims);
+    if let Some(mb) = item["app_mem"].as_u64() { dims = dims.with("app_mem", app_mem_band(mb)); }
+    if let Some(minutes) = item["uptime_min"].as_u64() { dims = dims.with("uptime", age_band(minutes.saturating_mul(60))); }
+    if let Some(closed) = item["chats_closed"].as_u64() { dims = dims.with("chats_closed", count_band(closed)); }
+    dims
 }
 
 /// Campo ausente fica de fora: app antigo não manda, e `other` diria que mandou outra coisa.
@@ -1003,6 +1022,32 @@ mod tests {
             "o estado da máquina do app, nas faixas do retrato");
         let wire = serde_json::to_string(&telemetry.counters()).unwrap();
         assert!(!wire.contains("exemplo") && !wire.contains("motor") && !wire.contains("janela"), "{wire}");
+    }
+
+    /// A volta para a lista e a memória do app saem só em faixas; sem a leitura nativa, a volta conta e a memória não.
+    #[test]
+    fn mobile_memory_and_list_return_count_in_bands() {
+        use hangar_telemetry::buckets::Bucket;
+        let home = tempfile::tempdir().unwrap();
+        let now: DateTime<Utc> = "2026-11-27T20:00:00Z".parse().unwrap();
+        let telemetry = Telemetry::for_test(home.path(), Arc::new(move || now));
+        telemetry.set_consent(true).unwrap();
+        let body = json!({"eventos": [
+            {"evento": "lista.returned", "ms": 650, "cliente": "android", "app_mem": 1_873, "mem_free": 7, "uptime_min": 1_426,
+                "chats_closed": 57, "freeze_ms": 641},
+            {"evento": "lista.returned", "ms": 120, "cliente": "ios"},
+            {"evento": "app.memory", "cliente": "ios", "app_mem": 412, "uptime_min": 5, "chats_closed": 0, "motivo": "warning"},
+            {"evento": "app.memory", "cliente": "ios", "app_mem": "muita"},
+        ]}).to_string();
+        count_screen(&telemetry, body.as_bytes(), 4, now);
+        let code = Code::fixed;
+        assert!(has(&telemetry, Event::ListReturn, Dims::new().with("client", ClientKind::Android).with("app_mem", code("lt2g"))
+            .with("mem_free", code("lt10")).with("uptime", code("lt1d")).with("chats_closed", code("ge10")).with("freeze", code("lt700ms")),
+            Some(Bucket::Lt1s), 1));
+        assert!(has(&telemetry, Event::ListReturn, Dims::new().with("client", ClientKind::Ios), Some(Bucket::Lt300ms), 1));
+        assert!(has(&telemetry, Event::AppMemory, Dims::new().with("client", ClientKind::Ios).with("app_mem", code("lt600m"))
+            .with("uptime", code("lt10m")).with("chats_closed", code("0")).with("warned", true), None, 1));
+        assert_eq!(telemetry.counters().len(), 3);
     }
 
     #[test]

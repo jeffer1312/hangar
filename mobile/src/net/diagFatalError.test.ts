@@ -23,6 +23,7 @@ vi.mock('../stores/servers', () => ({ useServers: {
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppState: {
   addEventListener: (_: string, fn: (value: string) => void) => { state.foreground = fn; },
 } }));
+vi.mock('./appMemory', () => ({ recordMemory: async () => {}, watchMemoryWarnings: () => {} }));
 vi.mock('expo-updates', () => ({ updateId: null, runtimeVersion: 'native-9' }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 const report = { timestamp: '2026-10-18T10:26:00.000Z', name: 'TypeError', message: 'Cannot read property of undefined',

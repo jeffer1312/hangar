@@ -9,6 +9,7 @@ import { fatalTelemetryEvent, onFatalErrorStored, replayFatalError, type FatalEr
 import { setTelemetrySavedListener } from './telemetrySaved';
 import { holdDiagUploads, isDiagUploadHeld, releaseDiagHold, setDiagHoldFlushListener } from './diagHold';
 import { createForegroundReturnTracker } from './foregroundTracker';
+import { recordMemory, watchMemoryWarnings } from './appMemory';
 
 let iniciado = false;
 // O tempo na tela sai neste compasso; o servidor recusa mais que isso num evento.
@@ -290,7 +291,14 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
     if (route !== lastRoute) { lastRoute = route; maybeSettingsSnapshot(); }
   };
   checkActiveRoute();
-  setInterval(() => { visibleTime(); maybeSettingsSnapshot(); sendDiag(); }, VISIBLE_EVERY_MS);
+  setInterval(() => {
+    visibleTime();
+    maybeSettingsSnapshot();
+    // A leitura entra no mesmo envio.
+    if (visibleSince !== null) void recordMemory('visible').finally(sendDiag);
+    else sendDiag();
+  }, VISIBLE_EVERY_MS);
+  watchMemoryWarnings();
   useServers.subscribe(() => { checkActiveRoute(); sendDiag(); maybeReplay(); });
   // A rota confirmada é a primeira chance de mandar a queda guardada enquanto ela ainda não estava provada.
   subscribeRoutes(() => { checkActiveRoute(); sendDiag(); maybeReplay(); });
