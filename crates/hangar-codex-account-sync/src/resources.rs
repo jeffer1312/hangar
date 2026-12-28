@@ -496,16 +496,24 @@ fn gone_from_source(relative: &str, source: &Path, source_issues: &[Value]) -> b
 }
 
 /// Dos recursos anteriores que a origem não traz mais, os que podem sair. O arquivo que fica na versão antiga ainda
-/// chama os scripts dela: `hooks.json` segura as pastas de hooks, e o TOML de um agente segura tudo.
-fn removals(files: &Files, old: &serde_json::Map<String, Value>, source: &Path, source_issues: &[Value]) -> BTreeSet<String> {
+/// chama os scripts dela: `hooks.json` segura as pastas de hooks e as skills que cita, e o TOML de um agente segura tudo.
+fn removals(files: &Files, old: &serde_json::Map<String, Value>, paths: Paths<'_>, source_issues: &[Value]) -> BTreeSet<String> {
     let missing = || old.keys().filter(|name| !files.contains_key(*name));
     if source_issues.is_empty() { return missing().cloned().collect(); }
-    let (gone, held): (BTreeSet<&String>, BTreeSet<&String>) = missing().partition(|name| gone_from_source(name, source, source_issues));
+    let (gone, held): (BTreeSet<&String>, BTreeSet<&String>) = missing().partition(|name| gone_from_source(name, paths.source, source_issues));
     if held.iter().any(|name| name.starts_with("agents/") && name.ends_with(".toml")) {
         return BTreeSet::new();
     }
-    let hooks_held = held.iter().any(|name| *name == "hooks.json");
-    gone.into_iter().filter(|name| !hooks_held || !(name.starts_with("hooks/") || name.starts_with(".hangar-hooks/"))).cloned().collect()
+    if !held.iter().any(|name| *name == "hooks.json") { return gone.into_iter().cloned().collect(); }
+    let Ok(kept) = fs::read_to_string(paths.destination.join("hooks.json")) else { return BTreeSet::new() };
+    // No JSON, a barra do Windows vem dobrada.
+    let kept = kept.replace("\\\\", "/");
+    let called = |name: &str| match name.split('/').collect::<Vec<_>>()[..] {
+        ["hooks" | ".hangar-hooks", ..] => true,
+        ["skills", skill, _, ..] => kept.contains(&format!("skills/{skill}/")),
+        _ => false,
+    };
+    gone.into_iter().filter(|name| !called(name)).cloned().collect()
 }
 
 pub(crate) fn sync(
@@ -602,7 +610,7 @@ pub(crate) fn sync(
             }
         }
     }
-    let removals = removals(files, &old, paths.source, source_issues);
+    let removals = removals(files, &old, paths, source_issues);
     for (relative, prior) in &old {
         if !removals.contains(relative) {
             if !source_issues.is_empty() {

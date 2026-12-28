@@ -4944,7 +4944,7 @@ Num PC Linux, 155 das 196 skills gerenciadas na conta adicional já não existia
 gerava `codex_account_source_unreadable`, e qualquer pendência de leitura da origem desligava toda remoção.
 
 - **Remoção com pendência na origem**: só o arquivo que `symlink_metadata` diz não existir na origem, fora de todo caminho
-  citado nas pendências. O `hooks.json` retido segura `hooks/` e `.hangar-hooks/`: script ausente sai com código 2, que o
+  citado nas pendências. O `hooks.json` retido segura `hooks/`, `.hangar-hooks/` e as skills que cita: script ausente sai com código 2, que o
   Codex lê como bloqueio. O TOML de agente retido segura tudo. O que está sob um atalho quebrado ou uma pasta sem permissão fica. A cópia anterior vai para
   `backups/`, como já ia.
 - **Catálogo grande demais**: noutro PC Linux, 616 falhas em 25 dias eram do mesmo catálogo, `git clone marketplace source timed

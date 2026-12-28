@@ -297,17 +297,21 @@ async fn an_unreadable_source_path_only_keeps_what_it_covers() {
 #[tokio::test]
 async fn a_retained_hooks_file_keeps_the_scripts_it_calls() {
     let f = Fixture::new();
-    f.source("hooks.json", r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"sh ./hooks/b.sh"}]}]}}"#);
+    f.source("hooks.json", r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"sh ./hooks/b.sh"},
+        {"type":"command","command":"sh ./skills/called/c.sh"}]}]}}"#);
     f.source("hooks/b.sh", "exit 0\n");
+    f.source("skills/called/c.sh", "exit 0\n");
     f.source("skills/gone/SKILL.md", "managed");
     let mut cli = Cli::default();
     assert_eq!(prepare(f.paths(), false, false, &mut cli).await["status"], "ready");
     f.source("hooks.json", "{inválido");
     std::fs::remove_file(f.source.join("hooks/b.sh")).unwrap();
+    std::fs::remove_file(f.source.join("skills/called/c.sh")).unwrap();
     std::fs::remove_file(f.source.join("skills/gone/SKILL.md")).unwrap();
     let result = prepare(f.paths(), false, true, &mut cli).await;
     assert!(has(&result, "codex_account_source_invalid"), "{result}");
     assert!(f.destination.join("hooks/b.sh").exists());
+    assert!(f.destination.join("skills/called/c.sh").exists());
     assert!(!f.destination.join("skills/gone/SKILL.md").exists());
 }
 #[tokio::test]
