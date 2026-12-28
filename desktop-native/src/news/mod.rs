@@ -74,6 +74,7 @@ mod plugin_float;
 mod question_pill;
 mod questions_panel;
 mod ready_themes;
+mod appearance_sections;
 mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
@@ -263,6 +264,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "cartao-em-chips" => Some(context_chips::render),
         "botoes-da-tela-grande" => Some(expanded_top_actions::render),
         "temas-prontos" => Some(ready_themes::render),
+        "appearance-sections" => Some(appearance_sections::render),
         "webhooks-connect" => Some(webhooks_connect::render),
         "mcps-dos-agentes" => Some(agent_mcps::render),
         "slack-um-clique" => Some(slack_app::render),

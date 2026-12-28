@@ -12,6 +12,7 @@ use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPic
 mod navigation;
 pub(crate) use navigation::settings_groups_preview;
 mod appearance_page;
+pub(crate) use appearance_page::appearance_preview;
 mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
@@ -87,7 +88,7 @@ impl Page {
     /// Contas e Agentes estão no modo de grade.
     fn width(self, roomy: bool) -> PageWidth {
         match self {
-            Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
+            Page::Appearance | Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
             Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
             Page::Assistant | Page::Memory | Page::Integrations | Page::Bench => PageWidth::Full,
             _ => PageWidth::Comfortable,
@@ -511,8 +512,7 @@ pub(super) struct SettingsUi {
     reveal: Rc<Cell<bool>>,
     /// Seção da Aparência levada pelo atalho: rola até ela como a busca, sem o destaque.
     jump: Option<&'static str>,
-    /// Seção da Aparência que a prévia ao lado mostra: a do último atalho ou clique.
-    preview: Option<&'static str>,
+    appearance_section: appearance_page::SectionSelection,
     /// A Aparência numa caixa sobre a conversa, em vez da página.
     pub live: bool,
     /// Arrasto da caixa: ponto onde começou e o canto que ela tinha.
@@ -733,7 +733,7 @@ impl SettingsUi {
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(), tab_width_input,
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None,
+            reveal: Rc::new(Cell::new(false)), jump: None, appearance_section: Default::default(), live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None,
             row_open: HashSet::from(["code", "appearance"]), row_arrange: false, row_hit: None, row_scroll: ScrollHandle::new(), row_reveal: Rc::new(Cell::new(false)), code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
@@ -773,6 +773,7 @@ impl Hangar {
         self.settings_ui.memory_news = None;
         self.settings_ui.engines_news = None;
         self.settings_ui.hit = None;
+        if page == Page::Appearance { self.settings_ui.appearance_section = Default::default(); }
         // Toda página abre do topo; a rolagem é uma só para todas as páginas.
         self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));
         // Busca de uma abertura anterior não volta no lugar da navegação.
@@ -1291,7 +1292,7 @@ impl Hangar {
                 .role(Role::Tab).aria_selected(on).accessibility_id(format!("settings-tab-{}", page_item.key()))
                 .custom(ButtonCustomVariant::new(cx).color(if on { selected } else { transparent_black() })
                     .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .w_full().h_auto().min_h(px(31.)).pl(px(10.)).pr(px(9.)).rounded(px(7.))
+                .w_full().h_auto().min_h(px(31.)).pl(px(if page_item == Page::About { 10. } else { navigation::ITEM_INSET })).pr(px(9.)).rounded(px(7.))
                 .when(on, |el| el.bg(selected))
                 .child(navigation::page_label(page_item, on)
                     // Não vistas desde a última visita; some com a página aberta, que as marca vistas.
@@ -1373,7 +1374,10 @@ impl Hangar {
         let view = match page {
             Page::Updates => self.render_updates(window, cx),
             Page::Manual => self.render_manual(window, cx),
-            Page::Appearance => self.render_appearance(wide, cx),
+            Page::Appearance => {
+                let available = panel_width(f32::from(window.viewport_size().width)) - if floating { 2. } else { 0. };
+                self.render_appearance(wide, appearance_width(available, wide), cx)
+            }
             Page::General => self.render_general(cx),
             Page::Sessions => self.render_sessions_settings(window, cx),
             Page::Assistant => self.render_assistant_page(window, cx),
@@ -1412,6 +1416,7 @@ impl Hangar {
         let width = page.width(roomy);
         let column = move || match (article, width) {
             (Some(width), _) => reading_column(div(), width),
+            (None, PageWidth::Wide) if wide => wide_column(div()).pr(px(PREVIEW_GAP / 2.)),
             (None, PageWidth::Wide) => wide_column(div()),
             (None, PageWidth::Full) => full_column(div()),
             (None, PageWidth::Comfortable) => page_column(div()),
@@ -1427,6 +1432,7 @@ impl Hangar {
                 .when_some(scope_badge, |header, badge| header.scope_badge(badge))
                 .when_some(server_bar, |header, bar| header.scope_bar(bar));
             div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+                .when(wide, |el| el.pr(px(PREVIEW_RAIL)))
                 .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header))
         });
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
@@ -1434,8 +1440,9 @@ impl Hangar {
             .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().relative().flex_1().min_h_0().flex().children(sidebar).child(scroll).children(aside)
-            .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
-                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))))
+            .when(wide, |el| el.max_w(px(WIDE_WIDTH + PREVIEW_RAIL))
+                .child(div().id("appearance-aside").w(px(PREVIEW_RAIL)).flex_shrink_0().h_full().overflow_y_scroll()
+                    .pl(px(PREVIEW_GAP / 2.)).pr(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(window, cx))))
             .children(over);
         // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
         let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
@@ -1540,7 +1547,7 @@ impl Hangar {
                 })))
             .child(chrome::icon_button("live-close", IconName::Close, tr("close"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))));
-        let body = self.render_appearance(false, cx).into_body();
+        let body = self.render_appearance(false, LIVE_WIDTH - 24., cx).into_body();
         div().id("live-box").absolute().right(px(right)).bottom(px(bottom - 2. * (1. - shown))).opacity(shown).w(px(LIVE_WIDTH)).max_h(px(height))
             // Opaca mesmo na caixa solta: a conversa atrás não pode atravessar as linhas.
             .flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border_strong()).bg(theme::raised())
@@ -1638,6 +1645,8 @@ fn server_entry_label(entry: &ServerEntry) -> String {
     if entry.label.trim().is_empty() { servers::default_label(&entry.address) } else { entry.label.clone() }
 }
 
+const REVEAL_MARGIN: f32 = 96.;
+
 /// Rola a página até o elemento (`relative`) que leva este filho, uma vez por pedido em `reveal`.
 pub(super) fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl IntoElement {
     canvas(move |bounds, window, _| {
@@ -1646,7 +1655,7 @@ pub(super) fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl 
         // O contêiner ainda não foi medido neste desenho: tenta de novo no próximo.
         if area.size.height <= px(0.) { window.refresh(); return; }
         let (offset, max) = (scroll.offset(), scroll.max_offset());
-        let y = (offset.y - (bounds.top() - area.top()) + px(96.)).clamp(-max.y, px(0.));
+        let y = (offset.y - (bounds.top() - area.top()) + px(REVEAL_MARGIN)).clamp(-max.y, px(0.));
         scroll.set_offset(point(offset.x, y));
         reveal.set(false);
         window.refresh();
@@ -1689,6 +1698,14 @@ pub(crate) const COMFORT_WIDTH: f32 = 960.;
 /// Teto das páginas em grade de cartões (máquinas, cotas, Status).
 pub(crate) const WIDE_WIDTH: f32 = 1240.;
 const COLUMN_INSET: f32 = 28.;
+const PREVIEW_GAP: f32 = 24.;
+const PREVIEW_RAIL: f32 = 368. + PREVIEW_GAP / 2. + 20.;
+
+/// O corpo e a faixa de atalhos terminam juntos, mesmo quando a prévia fica ao lado.
+fn appearance_width(panel: f32, wide: bool) -> f32 {
+    let (rail, right) = if wide { (PREVIEW_RAIL, PREVIEW_GAP / 2.) } else { (0., COLUMN_INSET) };
+    (panel - rail).min(WIDE_WIDTH) - COLUMN_INSET - right
+}
 
 /// Coluna padrão das páginas de Configurações, encostada à esquerda do painel; página nova não define largura própria.
 pub(crate) fn page_column(el: Div) -> Div {
@@ -1750,13 +1767,17 @@ pub(crate) fn settings_box() -> Div {
 /// páginas parecerem da mesma família; seção nova usa este, não um desenho próprio. Com recuo, mora no topo de uma caixa
 /// e ganha o tom que o separa das linhas.
 pub(super) fn section_head(icon: IconName, title: impl IntoElement, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels) -> Div {
+    section_heading(icon, title, subtitle, extra, inset, READING_WIDTH)
+}
+
+fn section_heading(icon: IconName, title: impl IntoElement, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels, width: f32) -> Div {
     div().flex().items_center().gap(px(12.)).px(inset).py(px(14.))
         .when(inset > px(0.), |el| el.bg(theme::settings_section_head_bg()))
         .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(theme::accent_dim()).flex().items_center().justify_center()
             .child(chrome::small_icon(icon, 17., theme::accent_text())))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .when_some(subtitle, |el, s| el.child(div().max_w(px(READING_WIDTH)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
+            .when_some(subtitle, |el, s| el.child(div().max_w(px(width)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
         .children(extra)
 }
 

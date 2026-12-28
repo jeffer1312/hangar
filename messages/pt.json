@@ -5852,7 +5852,7 @@
   "native_themes_save_failed": "Não foi possível salvar o tema: {reason}",
   "native_themes_export": "Exportar",
   "native_themes_delete": "Excluir",
-  "native_themes_drop_hint": "Ou arraste um arquivo .hangar-theme ou .json para cá.",
+  "native_themes_drop_hint": "Arraste um arquivo .hangar-theme ou .json para cá.",
   "native_themes_imported": "Tema {name} instalado e aplicado.",
   "native_themes_import_failed": "O tema não foi importado: {reason}",
   "native_themes_exported": "Tema exportado para {path}.",

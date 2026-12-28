@@ -6,6 +6,41 @@ use super::*;
 const SECTIONS: [&str; 8] = ["settings_themes_group", "settings_theme_panels_group", "settings_color", "settings_background_group", "settings_reading_group",
     "settings_text_group", "settings_conversation_group", "settings_sidebar_group"];
 
+#[derive(Default)]
+pub(super) struct SectionSelection {
+    index: usize,
+    /// Um clique escolhe um cartão que pode não ser o primeiro visível.
+    pinned_at: Option<Pixels>,
+    tabs: ScrollHandle,
+}
+
+impl SectionSelection {
+    fn select(&mut self, index: usize, pinned_at: Option<Pixels>) {
+        self.index = index;
+        self.pinned_at = pinned_at;
+        self.tabs.scroll_to_item(index);
+    }
+}
+
+fn visible_section(cards: &[Bounds<Pixels>], top: Pixels, offset: Pixels, max: Pixels) -> usize {
+    // A última seção pode ser curta demais para encostar no topo.
+    if max > px(1.) && offset <= -max + px(1.) { return cards.len().saturating_sub(1); }
+    cards.iter().rposition(|card| card.top() <= top + px(REVEAL_MARGIN + 1.)).unwrap_or(0)
+}
+
+fn pair_fits(width: f32, text_offset: u8) -> bool {
+    // Reserva duas colunas com espaço para a legenda e o seletor mais largo.
+    width >= 1080. + 48. * f32::from(text_offset)
+}
+
+fn paired_lines(side_by_side: bool, left: Div, right: Div) -> Div {
+    if !side_by_side { return div().child(left).child(right); }
+    let cell = |row: Div| row.min_w_0().mt(px(0.)).border_t(px(0.));
+    div().grid().grid_cols(2).border_t_1().border_color(theme::border())
+        .child(cell(left))
+        .child(cell(right).border_l_1().border_color(theme::border()))
+}
+
 fn bars(color: Hsla, widths: &[f32]) -> Div {
     div().flex().flex_col().gap(px(5.)).children(widths.iter().map(|w| div().h(px(4.)).w(relative(*w)).rounded(px(2.)).bg(color)))
 }
@@ -112,7 +147,7 @@ fn desktop_sample(cx: &App) -> Div {
 fn tiles(id: &'static str, labels: &[String], arts: Vec<Div>, selected: usize, available: usize, locked: bool, off_note: String, live: bool,
     pick: impl Fn(&mut Hangar, usize, &mut Window, &mut Context<Hangar>) + Clone + 'static, cx: &mut Context<Hangar>) -> Div {
     let art_height = px(if live { 40. } else { 56. });
-    div().px(px(if live { 12. } else { 16. })).pb(px(14.)).flex().gap(px(if live { 6. } else { 10. })).when(locked, |el| el.opacity(0.6))
+    div().px(px(if live { 12. } else { 16. })).pb(px(14.)).flex().gap(px(if live { 6. } else { 12. })).when(locked, |el| el.opacity(0.6))
         .children(arts.into_iter().zip(labels.iter()).enumerate().map(|(n, (art, label))| {
             let on = n == selected && (available > 0 || locked);
             let enabled = n < available;
@@ -134,6 +169,66 @@ fn tiles(id: &'static str, labels: &[String], arts: Vec<Div>, selected: usize, a
                             .child(div().min_w_0().whitespace_normal().text_center().line_clamp(2).text_ellipsis().child(label.clone()))))
                     .on_click(cx.listener(move |this, _, window, cx| if enabled && !on { pick(this, n, window, cx) })))
         }))
+}
+
+fn sample_art(section: &str, a: &Appearance) -> Div {
+    match section {
+        "settings_reading_group" => art_reading(a.reading),
+        "settings_background_group" => art_background(a.background),
+        "settings_sidebar_group" => art_navigation(a.navigation),
+        _ => mini_window(if a.theme == ThemeMode::Desktop { theme::desktop_thumbnail() } else { theme::thumbnail(theme::is_dark()) }),
+    }
+}
+
+fn preview_card(section: &str, sample: Div) -> Div {
+    settings_box().p(px(16.)).flex().flex_col().gap(px(12.))
+        .child(div().flex().items_center().justify_between().gap_2()
+            .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(tr("settings_preview")))
+            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(tr(section))))
+        .child(sample)
+}
+
+pub(crate) fn appearance_preview(frame: usize) -> Div {
+    let section = [SECTIONS[3], SECTIONS[4], SECTIONS[7]][frame];
+    preview_card(section, div().h(px(86.)).child(sample_art(section, &appearance::get())))
+}
+
+fn sample_value(label: String, value: String) -> Div {
+    div().flex().items_center().justify_between().gap_2().text_size(px(13.))
+        .child(div().min_w_0().whitespace_normal().text_color(theme::muted()).child(label))
+        .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(value))
+}
+
+fn navigation_sample(a: &Appearance) -> Div {
+    let name = match a.navigation {
+        Navigation::Tabs => "settings_collapsed_tabs",
+        Navigation::BottomTabs => "settings_collapsed_bottom_tabs",
+        Navigation::Conversations => "settings_nav_conversations",
+        Navigation::Sidebar => "settings_collapsed_sidebar",
+    };
+    let sample = div().flex().flex_col().gap(px(12.))
+        .child(div().h(px(156.)).child(art_navigation(a.navigation)))
+        .child(div().mt(px(6.)).font_weight(FontWeight::SEMIBOLD).child(tr(name)));
+    let sample = if a.navigation.tabs() {
+        let width = match a.tab_width {
+            appearance::TabWidth::Custom => px_label(a.tab_custom_width as f32),
+            appearance::TabWidth::Auto => tr("settings_tab_width_auto"),
+            appearance::TabWidth::Classic => tr("settings_tab_width_classic"),
+        };
+        sample.child(sample_value(tr("settings_tabs_detail"), tr(if a.tabs_full { "settings_tabs_full" } else { "settings_sidebar_compact" })))
+            .child(sample_value(tr("settings_tab_width"), width))
+    } else {
+        let group = match a.sidebar_group {
+            appearance::SidebarGroup::None => "sidebar_group_none",
+            appearance::SidebarGroup::Project => "sidebar_group_project",
+            appearance::SidebarGroup::Machine => "sidebar_group_machine_short",
+        };
+        sample.when(a.navigation == Navigation::Conversations, |el| el.child(sample_value(tr("settings_sidebar_density"),
+            tr(if a.sidebar_compact { "settings_sidebar_compact" } else { "settings_sidebar_normal" }))))
+            .child(sample_value(tr("settings_sidebar_grouping"), tr(group)))
+    };
+    sample.when(a.navigation != Navigation::Conversations, |el| el.child(sample_value(tr("settings_session_order"),
+        tr(if a.manual_order { "settings_session_order_manual" } else { "settings_session_order_auto" }))))
 }
 
 impl Hangar {
@@ -179,31 +274,68 @@ impl Hangar {
     }
 
     /// Cartão da seção. Qualquer clique dentro dele troca a prévia para esta seção.
-    fn section(&self, key: &'static str, icon: IconName, subtitle: Option<String>, extra: Option<AnyElement>, body: Div,
+    fn section(&self, index: usize, icon: IconName, subtitle: Option<String>, extra: Option<AnyElement>, body: Div,
         cx: &mut Context<Self>) -> Div {
+        let key = SECTIONS[index];
         let live = self.settings_ui.live;
-        let head = section_head(icon, tr(key), subtitle, extra, px(if live { 12. } else { 16. }));
+        let head = section_heading(icon, tr(key), subtitle, extra, px(if live { 12. } else { 16. }), WIDE_WIDTH);
         settings_box().mt(px(16.)).child(self.mark(head, key)).child(body)
-            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| if this.settings_ui.preview != Some(key) {
-                this.settings_ui.preview = Some(key);
-                cx.notify();
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                let ui = &mut this.settings_ui;
+                if ui.appearance_section.index != index {
+                    ui.appearance_section.select(index, Some(ui.scroll.offset().y));
+                    cx.notify();
+                }
             }))
     }
 
     /// Atalhos para as seções: a página é longa e a busca só acha uma linha por vez. Mora fora da rolagem, sempre à vista.
     pub(in crate::app) fn section_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let current = self.settings_ui.jump;
-        tab_strip("appearance-sections")
-            .children(SECTIONS.map(|key| {
-                strip_tab(SharedString::from(format!("appearance-jump-{key}")), tr(key), current == Some(key), cx)
+        let selected = &self.settings_ui.appearance_section;
+        tab_strip("appearance-sections").role(Role::TabList).aria_label(tr("settings_page_appearance")).w_full().track_scroll(&selected.tabs)
+            .children(SECTIONS.into_iter().enumerate().map(|(index, key)| {
+                let on = selected.index == index;
+                strip_tab(SharedString::from(format!("appearance-jump-{key}")), tr(key), on, cx)
+                    .flex_grow(1.).role(Role::Tab).aria_selected(on)
+                    .when(on, |el| el.font_weight(FontWeight::MEDIUM))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings_ui.hit = None;
-                        this.settings_ui.jump = Some(key);
-                        this.settings_ui.preview = Some(key);
-                        this.settings_ui.reveal.set(true);
+                        this.jump_to(key);
                         cx.notify();
                     }))
             }))
+    }
+
+    fn track_sections(&self, cards: Div, cx: &mut Context<Self>) -> Div {
+        let ui = &self.settings_ui;
+        let scroll = ui.scroll.clone();
+        let reveal = ui.reveal.clone();
+        let pending = reveal.get();
+        let jump = ui.jump.filter(|_| ui.hit.is_none()).and_then(|key| SECTIONS.iter().position(|&s| s == key));
+        let (current, pinned) = (ui.appearance_section.index, ui.appearance_section.pinned_at);
+        let view = cx.entity().downgrade();
+        cards.on_children_prepainted(move |bounds, _, cx| {
+            if bounds.len() != SECTIONS.len() { return; }
+            let y = scroll.offset().y;
+            // A busca ou o atalho já moveu a página, mas as medidas ainda são as do quadro anterior.
+            let moved = pending && !reveal.get();
+            if !moved && pinned == Some(y) { return; }
+            let visible = visible_section(&bounds, scroll.bounds().top(), y, scroll.max_offset().y);
+            if !moved && pinned.is_none() && visible == current { return; }
+            let view = view.clone();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if this.settings != Some(Page::Appearance) { return; }
+                    let selection = &mut this.settings_ui.appearance_section;
+                    if moved {
+                        if let Some(index) = jump { selection.select(index, Some(y)); }
+                        else { selection.pinned_at = None; }
+                    } else {
+                        selection.select(visible, None);
+                    }
+                    cx.notify();
+                });
+            });
+        })
     }
 
     fn style_button(&self, cx: &mut Context<Self>) -> Button {
@@ -262,25 +394,23 @@ impl Hangar {
     }
 
     /// Coluna ao lado da página larga: a prévia acompanha a seção que se está mexendo, e o Estilo fica à mão.
-    pub(in crate::app) fn render_appearance_aside(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn render_appearance_aside(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let a = appearance::get();
         let compact = a == a.compact_style();
-        let section = self.settings_ui.preview.unwrap_or(SECTIONS[0]);
-        let window_colors = if a.theme == ThemeMode::Desktop { theme::desktop_thumbnail() } else { theme::thumbnail(theme::is_dark()) };
+        let section = SECTIONS[self.settings_ui.appearance_section.index];
         let sample = match section {
             "settings_conversation_group" => self.tools_sample(&a, cx),
-            "settings_reading_group" => div().flex().flex_col().gap(px(12.)).child(div().h(px(120.)).child(art_reading(a.reading))).child(self.conversation_sample()),
-            "settings_sidebar_group" => div().h(px(140.)).child(art_navigation(a.navigation)),
-            "settings_text_group" => self.conversation_sample(),
-            "settings_background_group" => div().flex().flex_col().gap(px(12.)).child(div().h(px(120.)).child(art_background(a.background))).child(self.conversation_sample()),
-            _ => div().flex().flex_col().gap(px(12.)).child(div().h(px(120.)).child(mini_window(window_colors))).child(self.conversation_sample()),
+            "settings_sidebar_group" => navigation_sample(&a),
+            "settings_text_group" => div().flex().flex_col().gap(px(10.))
+                .children([Area::Text, Area::Code].map(|area| {
+                    sample_value(area.family(&a, window, cx).to_string(), px_label(area.px(area.size(&a))))
+                }))
+                .child(sample_value(tr("settings_line_height"), format!("{}%", a.line_height)))
+                .child(self.conversation_sample()),
+            _ => div().flex().flex_col().gap(px(12.)).child(div().h(px(92.)).child(sample_art(section, &a))).child(self.conversation_sample()),
         };
-        let eyebrow = div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(tr("settings_preview"));
         div().flex().flex_col().gap(px(16.))
-            .child(settings_box().p(px(16.)).flex().flex_col().gap(px(12.))
-                .child(div().flex().items_center().justify_between().gap_2().child(eyebrow)
-                    .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(tr(section))))
-                .child(sample))
+            .child(preview_card(section, sample))
             // A coluna tem rolagem própria e fica sempre à vista: a busca só destaca, sem rolar a página ao lado.
             .child(settings_box().p(px(16.)).flex().flex_col().gap(px(10.)).when(self.search_hit("settings_style"), |el| el.bg(theme::accent_dim()))
                 .child(div().flex().items_center().gap(px(10.))
@@ -294,7 +424,7 @@ impl Hangar {
     }
 
     /// `wide`: a página tem a coluna ao lado com a prévia e o Estilo; sem ela (janela estreita ou ao vivo), ficam no corpo.
-    pub(in crate::app) fn render_appearance(&mut self, wide: bool, cx: &mut Context<Self>) -> SettingsPage {
+    pub(in crate::app) fn render_appearance(&mut self, wide: bool, width: f32, cx: &mut Context<Self>) -> SettingsPage {
         let a = appearance::get();
         let compact = a == a.compact_style();
         let floating = a.panels == Panels::Floating;
@@ -303,7 +433,9 @@ impl Hangar {
         // Na caixa ao vivo as miniaturas encolhem para caber quatro temas em 360px.
         let thumb = px(if live { 60. } else { 84. });
 
-        let themes_body = self.themes_body(&a, inset, live, cx);
+        let paired = pair_fits(width, a.ui_text_offset);
+        let pair = |left, right| paired_lines(paired, left, right);
+        let themes_body = self.themes_body(&a, inset, width, cx);
         let themes = [ThemeMode::Auto, ThemeMode::Light, ThemeMode::Dark, ThemeMode::Desktop];
         let theme_cards = div().px(inset).flex().gap(px(if live { 6. } else { 12. })).children(themes.map(|mode| {
             let key = match mode { ThemeMode::Auto => "auto", ThemeMode::Light => "light", ThemeMode::Dark => "dark", ThemeMode::Desktop => "desktop" };
@@ -440,10 +572,12 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().whitespace_normal().child(tr("settings_color_desktop_note")))))
             .when_some(mode_body, |el, note| el.child(note.px(inset).pb(px(10.))))
             .child(self.line("settings_accent", None, !from_wallpaper, accents.into_any_element(), false))
-            .child(self.line("settings_tint", (!from_wallpaper).then(|| tr("settings_tint_desc")), !from_wallpaper, tints.into_any_element(), false))
             // Sem tinta a força não muda nada; a linha fica visível e desligada.
-            .child(self.slider_line("settings_tint_strength", no_tint.then(|| tr("settings_tint_strength_off")),
-                Knob::TintStrength, !no_tint && !from_wallpaper, &a, true, cx))
+            .child(pair(
+                self.line("settings_tint", (!from_wallpaper).then(|| tr("settings_tint_desc")), !from_wallpaper, tints.into_any_element(), false),
+                self.slider_line("settings_tint_strength", no_tint.then(|| tr("settings_tint_strength_off")),
+                    Knob::TintStrength, !no_tint && !from_wallpaper, &a, true, cx),
+            ))
             .child(self.line("settings_text_color", Some(tr("settings_text_color_desc")), a.theme == ThemeMode::Desktop, text_color, false));
 
         const BACKGROUNDS: [Background; 5] = [Background::Plain, Background::Texture, Background::Light, Background::Image, Background::Desktop];
@@ -530,25 +664,30 @@ impl Hangar {
         let background_body = div().pb(px(4.))
             .child(self.sublabel("settings_background")).child(background)
             .when_some(busy.map(|b| b.note()), |el, note| el.child(div().px(inset).pb(px(10.)).text_size(px(12.5)).text_color(theme::muted()).child(note)))
-            .child(self.line("settings_wallpaper", Some(tr(if desktop_background { "settings_wallpaper_desc" } else { "settings_wallpaper_only_desktop" })),
-                desktop_background, wallpaper, true))
+            .child(pair(
+                self.line("settings_wallpaper", Some(tr(if desktop_background { "settings_wallpaper_desc" } else { "settings_wallpaper_only_desktop" })),
+                    desktop_background, wallpaper, true),
+                self.line("settings_background_scope", None, true, background_scope, false),
+            ))
             .when(a.background == Background::Image, |el| el.child(self.line("settings_background_effect", None, busy.is_none(),
                 background_effect.into_any_element(), true)))
-            .child(self.line("settings_background_scope", None, true, background_scope, false))
             .child(self.line_with("settings_image", Some(image_description), true, image_actions.into_any_element(), false))
             .when_some(self.backdrop_note.clone(), |el, note| el.child(div().px(inset).pb(px(10.)).child(settings_alert_banner(theme::Alert::Warning, note))))
             .child(glass_label)
-            .child(self.slider_line("settings_transparency",
-                Some(tr(if see_through { "settings_transparency_desc" } else { "settings_transparency_off" })), Knob::Transparency, see_through, &a, false, cx))
-            .child(self.line("settings_surface_material", Some(tr("settings_surface_material_desc")), true, surface_material, false))
-            .child(self.slider_line("settings_solidity",
-                Some(tr(if panels_see_through { "settings_solidity_desc" } else { "settings_solidity_off" })), Knob::Solidity, panels_see_through, &a, false, cx))
-            // Nada a escolher aqui: a linha diz de quem é o desfoque; o botão (mouse ou teclado) abre onde ligar.
-            .child(self.line("settings_blur",
-                Some(if self.settings_ui.blur_hint { format!("{} {}", tr("settings_blur_desc"), tr("settings_blur_hint")) } else { tr("settings_blur_desc") }), true,
-                chrome::icon_button("blur-hint", IconName::Info, tr("settings_blur_hint_toggle"), cx).selected(self.settings_ui.blur_hint)
-                    .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.blur_hint = !this.settings_ui.blur_hint; cx.notify(); }))
-                    .into_any_element(), false));
+            .child(pair(
+                self.slider_line("settings_transparency",
+                    Some(tr(if see_through { "settings_transparency_desc" } else { "settings_transparency_off" })), Knob::Transparency, see_through, &a, false, cx),
+                self.slider_line("settings_solidity",
+                    Some(tr(if panels_see_through { "settings_solidity_desc" } else { "settings_solidity_off" })), Knob::Solidity, panels_see_through, &a, false, cx),
+            ))
+            .child(pair(
+                self.line("settings_surface_material", Some(tr("settings_surface_material_desc")), true, surface_material, false),
+                self.line("settings_blur",
+                    Some(if self.settings_ui.blur_hint { format!("{} {}", tr("settings_blur_desc"), tr("settings_blur_hint")) } else { tr("settings_blur_desc") }), true,
+                    chrome::icon_button("blur-hint", IconName::Info, tr("settings_blur_hint_toggle"), cx).selected(self.settings_ui.blur_hint)
+                        .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.blur_hint = !this.settings_ui.blur_hint; cx.notify(); }))
+                        .into_any_element(), false),
+            ));
 
         const READINGS: [Reading; 4] = [Reading::Auto, Reading::None, Reading::Text, Reading::Sheet];
         let reading = tiles("reading", &[tr("settings_reading_auto"), tr("settings_reading_none"), tr("settings_reading_text"), tr("settings_reading_sheet")],
@@ -559,8 +698,10 @@ impl Hangar {
         let text_on = a.effective_reading() == Reading::Text;
         let reading_body = div().pb(px(4.))
             .child(self.mark(div().child(reading), "settings_reading"))
-            .child(self.slider_line("settings_sheet_solidity", (!sheet_on).then(|| tr("settings_sheet_only")), Knob::SheetSolidity, sheet_on, &a, true, cx))
-            .child(self.slider_line("settings_contrast", (!text_on).then(|| tr("settings_contrast_only")), Knob::Contrast, text_on, &a, true, cx));
+            .child(pair(
+                self.slider_line("settings_sheet_solidity", (!sheet_on).then(|| tr("settings_sheet_only")), Knob::SheetSolidity, sheet_on, &a, true, cx),
+                self.slider_line("settings_contrast", (!text_on).then(|| tr("settings_contrast_only")), Knob::Contrast, text_on, &a, true, cx),
+            ));
 
         // Fonte e tamanho na mesma linha; a busca pelo tamanho ("Tamanho do código") destaca a linha da fonte.
         let type_row = |area: Area, title: &'static str, description: &'static str, size_key: &'static str| {
@@ -575,6 +716,9 @@ impl Hangar {
                 .into_any_element();
             self.mark(self.line(title, Some(tr(description)), true, control, false), size_key)
         };
+        // O tamanho personalizado acrescenta um campo ao lado dos dois seletores.
+        let allow_fonts = paired && [Area::Code, Area::Terminal].into_iter()
+            .all(|area| !area.custom_shown(self.settings_ui.custom_open.contains(&area)));
         let text_body = div().pb(px(4.))
             .child(type_row(Area::Text, "settings_font", "settings_font_desc", "settings_text_size"))
             .child(self.mark(self.line("settings_ui_text", Some(tr("settings_ui_text_desc")), true,
@@ -582,10 +726,14 @@ impl Hangar {
                     usize::from(a.ui_text_offset), true,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.ui_text_offset = index as u8; this.apply_appearance(next, true, cx); }, cx),
                 true), "settings_ui_text"))
-            .child(type_row(Area::Code, "settings_code_font", "settings_code_font_desc", "settings_code_size"))
-            .child(type_row(Area::Terminal, "settings_terminal_font", "settings_terminal_font_desc", "settings_terminal_size"))
-            .child(self.slider_line("settings_line_height", None, Knob::Line, true, &a, false, cx))
-            .child(self.slider_line("settings_column", None, Knob::Column, true, &a, false, cx));
+            .child(paired_lines(allow_fonts,
+                type_row(Area::Code, "settings_code_font", "settings_code_font_desc", "settings_code_size"),
+                type_row(Area::Terminal, "settings_terminal_font", "settings_terminal_font_desc", "settings_terminal_size"),
+            ))
+            .child(pair(
+                self.slider_line("settings_line_height", None, Knob::Line, true, &a, false, cx),
+                self.slider_line("settings_column", None, Knob::Column, true, &a, false, cx),
+            ));
 
         const LOOKS: [ToolLook; 5] = [ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop];
         let tool_calls = tiles("tool-calls", &[tr("settings_tool_calls_classic"), tr("settings_tool_calls_chips"), tr("settings_tool_calls_tree"), tr("settings_tool_calls_terminal"),
@@ -598,31 +746,35 @@ impl Hangar {
                 segmented("thinking-collapsed", &[tr("settings_thinking_open"), tr("settings_thinking_folded")], a.thinking_collapsed as usize, true,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.thinking_collapsed = index == 1; this.apply_appearance(next, true, cx); }, cx),
                 true))
-            .child(self.line("settings_task_list", None, true,
-                segmented("task-list", &[tr("settings_task_list_hide"), tr("settings_task_list_progress")], a.task_list as usize, true,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.task_list = index == 1; this.apply_appearance(next, true, cx); }, cx),
-                false))
-            .child(self.line("settings_table_chart", None, true,
-                segmented("table-chart", &[tr("settings_table_chart_hide"), tr("settings_table_chart_show")], a.table_chart as usize, true,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.table_chart = index == 1; this.apply_appearance(next, true, cx); }, cx),
-                false))
-            .child(self.line("settings_ask_highlight", Some(tr("settings_ask_highlight_desc")), true,
-                segmented("ask-highlight", &[tr("settings_ask_highlight_accent"), tr("settings_ask_highlight_amber")], (a.ask_highlight == AskHighlight::Amber) as usize, true,
-                    |this: &mut Hangar, index, _: &mut Window, cx| {
-                        let mut next = appearance::get();
-                        next.ask_highlight = if index == 1 { AskHighlight::Amber } else { AskHighlight::Accent };
-                        this.apply_appearance(next, true, cx);
-                    }, cx),
-                false))
-            .child(self.line("settings_answer_buttons", Some(tr("settings_answer_buttons_desc")), true,
-                segmented("answer-buttons", &[tr("settings_answer_buttons_subtle"), tr("settings_answer_buttons_prominent")],
-                    (a.answer_buttons == AnswerButtons::Prominent) as usize, true,
-                    |this: &mut Hangar, index, _: &mut Window, cx| {
-                        let mut next = appearance::get();
-                        next.answer_buttons = if index == 1 { AnswerButtons::Prominent } else { AnswerButtons::Subtle };
-                        this.apply_appearance(next, true, cx);
-                    }, cx),
-                false))
+            .child(pair(
+                self.line("settings_task_list", None, true,
+                    segmented("task-list", &[tr("settings_task_list_hide"), tr("settings_task_list_progress")], a.task_list as usize, true,
+                        |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.task_list = index == 1; this.apply_appearance(next, true, cx); }, cx),
+                    false),
+                self.line("settings_table_chart", None, true,
+                    segmented("table-chart", &[tr("settings_table_chart_hide"), tr("settings_table_chart_show")], a.table_chart as usize, true,
+                        |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.table_chart = index == 1; this.apply_appearance(next, true, cx); }, cx),
+                    false),
+            ))
+            .child(pair(
+                self.line("settings_ask_highlight", Some(tr("settings_ask_highlight_desc")), true,
+                    segmented("ask-highlight", &[tr("settings_ask_highlight_accent"), tr("settings_ask_highlight_amber")], (a.ask_highlight == AskHighlight::Amber) as usize, true,
+                        |this: &mut Hangar, index, _: &mut Window, cx| {
+                            let mut next = appearance::get();
+                            next.ask_highlight = if index == 1 { AskHighlight::Amber } else { AskHighlight::Accent };
+                            this.apply_appearance(next, true, cx);
+                        }, cx),
+                    false),
+                self.line("settings_answer_buttons", Some(tr("settings_answer_buttons_desc")), true,
+                    segmented("answer-buttons", &[tr("settings_answer_buttons_subtle"), tr("settings_answer_buttons_prominent")],
+                        (a.answer_buttons == AnswerButtons::Prominent) as usize, true,
+                        |this: &mut Hangar, index, _: &mut Window, cx| {
+                            let mut next = appearance::get();
+                            next.answer_buttons = if index == 1 { AnswerButtons::Prominent } else { AnswerButtons::Subtle };
+                            this.apply_appearance(next, true, cx);
+                        }, cx),
+                    false),
+            ))
             .child(self.mark(self.line("settings_composer_pills", Some(tr("settings_composer_pills_desc")), true,
                 segmented("composer-pills", &[tr("settings_composer_pills_bordered"), tr("settings_composer_pills_ghost")],
                     (a.composer_pills == appearance::ComposerPills::Ghost) as usize, true,
@@ -667,18 +819,26 @@ impl Hangar {
             |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.sidebar_height = if index == 1 { SidebarHeight::Content } else { SidebarHeight::Full }; this.apply_appearance(next, true, cx); }, cx);
         let sidebar_body = div().pb(px(4.))
             .child(self.sublabel("settings_collapsed_nav")).child(navigation)
-            .child(self.line("settings_sidebar_density", Some(tr("settings_sidebar_density_hint")), conversations_nav,
-                segmented("sidebar-density", &[tr("settings_sidebar_normal"), tr("settings_sidebar_compact")], a.sidebar_compact as usize, conversations_nav,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.sidebar_compact = index == 1; this.apply_appearance(next, true, cx); }, cx),
-                true))
-            .child(self.line("settings_row_layout", Some(tr("settings_row_layout_hint")), true,
-                Button::new("row-layout-open").outline().small().icon(IconName::SlidersHorizontal).label(tr("settings_row_layout_open"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_row_editor(window, cx))).into_any_element(),
-                true))
-            .child(self.line("settings_tabs_detail", Some(tr("settings_tabs_only")), tabs_nav,
-                segmented("tabs-detail", &[tr("settings_sidebar_compact"), tr("settings_tabs_full")], a.tabs_full as usize, tabs_nav,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_full = index == 1; this.apply_appearance(next, true, cx); }, cx),
-                true))
+            .child(pair(
+                self.line("settings_sidebar_density", Some(tr("settings_sidebar_density_hint")), conversations_nav,
+                    segmented("sidebar-density", &[tr("settings_sidebar_normal"), tr("settings_sidebar_compact")], a.sidebar_compact as usize, conversations_nav,
+                        |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.sidebar_compact = index == 1; this.apply_appearance(next, true, cx); }, cx),
+                    true),
+                self.line("settings_row_layout", Some(tr("settings_row_layout_hint")), true,
+                    Button::new("row-layout-open").outline().small().icon(IconName::SlidersHorizontal).label(tr("settings_row_layout_open"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_row_editor(window, cx))).into_any_element(),
+                    true),
+            ))
+            .child(pair(
+                self.line("settings_tabs_detail", Some(tr("settings_tabs_only")), tabs_nav,
+                    segmented("tabs-detail", &[tr("settings_sidebar_compact"), tr("settings_tabs_full")], a.tabs_full as usize, tabs_nav,
+                        |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_full = index == 1; this.apply_appearance(next, true, cx); }, cx),
+                    true),
+                self.line("settings_tab_preview", Some(tr("settings_tab_preview_hint")), tabs_nav,
+                    segmented("tab-preview", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tab_preview as usize, tabs_nav,
+                        |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tab_preview = index == 1; this.apply_appearance(next, true, cx); }, cx),
+                    true),
+            ))
             .child(self.line("settings_tab_width", Some(tr("settings_tab_width_hint")), tabs_nav, {
                 const WIDTHS: [appearance::TabWidth; 3] = [appearance::TabWidth::Classic, appearance::TabWidth::Auto, appearance::TabWidth::Custom];
                 // Na caixa ao vivo o campo desce para a linha de baixo, e as três opções avançam sobre o recuo: não cabem sem ele.
@@ -696,22 +856,20 @@ impl Hangar {
                         .child(div().text_size(px(12.5)).text_color(theme::muted()).child("px"))))
                     .into_any_element()
             }, true))
-            .child(self.line("settings_tab_preview", Some(tr("settings_tab_preview_hint")), tabs_nav,
-                segmented("tab-preview", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tab_preview as usize, tabs_nav,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tab_preview = index == 1; this.apply_appearance(next, true, cx); }, cx),
-                true))
             .child(self.line("settings_session_order", Some(tr("settings_session_order_hint")), !conversations_nav,
                 segmented("session-order", &[tr("settings_session_order_auto"), tr("settings_session_order_manual")], a.manual_order as usize, !conversations_nav,
                     |this: &mut Hangar, index, _: &mut Window, cx| this.set_manual_order(index == 1, cx), cx),
                 true))
-            .child(self.line("settings_tabs_working_first", Some(tr("settings_tabs_working_first_hint")), auto_tabs,
-                segmented("tabs-working-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_working_first as usize, auto_tabs,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_working_first = index == 1; this.apply_appearance(next, true, cx); }, cx),
-                true))
-            .child(self.line("settings_tabs_recent_first", Some(tr("settings_tabs_recent_first_hint")), auto_tabs,
-                segmented("tabs-recent-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_recent_first as usize, auto_tabs,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_recent_first = index == 1; this.apply_appearance(next, true, cx); }, cx),
-                true))
+            .child(pair(
+                self.line("settings_tabs_working_first", Some(tr("settings_tabs_working_first_hint")), auto_tabs,
+                    segmented("tabs-working-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_working_first as usize, auto_tabs,
+                        |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_working_first = index == 1; this.apply_appearance(next, true, cx); }, cx),
+                    true),
+                self.line("settings_tabs_recent_first", Some(tr("settings_tabs_recent_first_hint")), auto_tabs,
+                    segmented("tabs-recent-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_recent_first as usize, auto_tabs,
+                        |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_recent_first = index == 1; this.apply_appearance(next, true, cx); }, cx),
+                    true),
+            ))
             .child(self.line("settings_sidebar_height", Some(tr("settings_only_floating")), floating, height, false))
             .child(self.line("settings_sidebar_grouping", Some(tr("settings_sidebar_grouping_desc")), !a.navigation.tabs(),
                 segmented("sidebar-grouping", &[tr("sidebar_group_none"), tr("sidebar_group_project"), tr("sidebar_group_machine_short")],
@@ -752,16 +910,40 @@ impl Hangar {
             .children(top)
             .when_some(body_note, |el, note| el.child(note.mt_3()))
             .children(style)
-            .when(!wide && !live, |el| el.child(self.conversation_sample().mt(px(18.))))
-            // Com a prévia ao lado, a primeira seção é a primeira coisa do corpo: sem margem acima dela.
-            .child(self.section(SECTIONS[0], IconName::Layers, (!live).then(|| tr("settings_themes_desc")), None, themes_body, cx).when(wide, |el| el.mt(px(0.))))
-            .child(self.section(SECTIONS[1], IconName::Monitor, None, None, theme_body, cx))
-            .child(self.section(SECTIONS[2], IconName::Palette, None, mode_head, color_body, cx))
-            .child(self.section(SECTIONS[3], IconName::Image, None, None, background_body, cx))
-            .child(self.section(SECTIONS[4], IconName::BookOpen, (!live).then(|| tr("settings_reading_desc")), None, reading_body, cx))
-            .child(self.section(SECTIONS[5], IconName::Type, None, None, text_body, cx))
-            .child(self.section(SECTIONS[6], IconName::MessageSquare, None, None, conversation_body, cx))
-            .child(self.section(SECTIONS[7], IconName::PanelLeft, None, None, sidebar_body, cx));
-        SettingsPage::new(header, body)
+            .when(!wide && !live, |el| el.child(self.conversation_sample().mt(px(18.))));
+        let cards = div().flex().flex_col().flex_shrink_0()
+            .child(self.section(0, IconName::Layers, (!live).then(|| tr("settings_themes_desc")), None, themes_body, cx).when(wide, |el| el.mt(px(0.))))
+            .child(self.section(1, IconName::Monitor, None, None, theme_body, cx))
+            .child(self.section(2, IconName::Palette, None, mode_head, color_body, cx))
+            .child(self.section(3, IconName::Image, None, None, background_body, cx))
+            .child(self.section(4, IconName::BookOpen, (!live).then(|| tr("settings_reading_desc")), None, reading_body, cx))
+            .child(self.section(5, IconName::Type, None, None, text_body, cx))
+            .child(self.section(6, IconName::MessageSquare, None, None, conversation_body, cx))
+            .child(self.section(7, IconName::PanelLeft, None, None, sidebar_body, cx));
+        SettingsPage::new(header, body.child(self.track_sections(cards, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_tracks_the_scroll_and_reaches_a_short_final_card() {
+        let cards = [-40., 180., 470.].map(|y| Bounds::new(point(px(0.), px(y)), size(px(800.), px(200.))));
+        assert_eq!(visible_section(&cards, px(40.), px(-80.), px(420.)), 0);
+        assert_eq!(visible_section(&cards, px(90.), px(-130.), px(420.)), 1);
+        assert_eq!(visible_section(&cards, px(90.), px(-420.), px(420.)), 2);
+        assert_eq!(visible_section(&cards, px(0.), px(0.), px(0.)), 0);
+    }
+
+    #[test]
+    fn paired_controls_reserve_room_for_larger_text_and_the_preview() {
+        let panel = 1594.;
+        assert_eq!(appearance_width(panel, true), 1154.);
+        assert!(pair_fits(appearance_width(panel, true), 0));
+        assert!(!pair_fits(appearance_width(panel, true), 4));
+        assert!(!pair_fits(appearance_width(1086., true), 0));
+        assert!(!pair_fits(LIVE_WIDTH, 0));
     }
 }

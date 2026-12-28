@@ -224,23 +224,27 @@ impl Hangar {
         let id = intern_id(&entry.id);
         let family: SharedString = entry.fonts.ui.clone().unwrap_or_else(|| theme::ui_font().to_owned()).into();
         let mark = if active && custom {
-            Some(div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::accent_dim()).text_size(px(10.5)).text_color(theme::accent_text())
-                .child(tr("themes_custom")).into_any_element())
+            None
         } else if active {
             Some(chrome::small_icon(IconName::Check, 14., theme::accent_text()).into_any_element())
         } else if entry.is_user() {
             Some(div().flex_shrink_0().text_size(px(10.5)).text_color(theme::faint()).child(tr("themes_user")).into_any_element())
         } else { None };
-        div().id(SharedString::from(format!("theme-card-{id}"))).w(px(if live { 104. } else { 150. })).p(px(6.)).flex().flex_col().gap(px(6.))
+        div().id(SharedString::from(format!("theme-card-{id}"))).min_w_0().when(live, |el| el.w(px(104.))).p(px(6.)).flex().flex_col().gap(px(6.))
             .rounded(px(12.)).border_2().border_color(if active { theme::accent() } else { transparent_black() })
             .when(!active, |el| el.hover(|style| style.bg(theme::hover())))
             .cursor_pointer()
             // Focável, a GPUI entrega Enter e Espaço como clique.
             .focusable().tab_stop(true).role(Role::Button).aria_selected(active).aria_label(entry.name.clone())
             .focus_visible(|el| el.border_color(theme::accent_focus()))
-            .when(!(active && custom) && !entry.description.is_empty(), |el| { let tip = entry.description.clone(); el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)) })
-            .when(active && custom, |el| el.tooltip(|window, cx| Tooltip::new(tr("themes_custom_hint")).build(window, cx)))
-            .child(art)
+            .tooltip({
+                let mut tip = entry.name.clone();
+                let description = if active && custom { tr("themes_custom_hint") } else { entry.description.clone() };
+                if !description.is_empty() { tip.push_str(&format!("\n{description}")); }
+                move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .child(art.relative().when(active && custom, |el| el.child(div().absolute().left(px(4.)).bottom(px(4.)).px(px(5.))
+                .rounded_full().bg(theme::raised()).text_size(px(10.5)).text_color(theme::text()).child(tr("themes_custom")))))
             .child(div().flex().items_center().gap(px(6.)).px(px(2.))
                 .child(div().flex_1().min_w_0().truncate().font_family(family).text_size(px(13.)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text()).child(entry.name.clone()))
@@ -250,13 +254,22 @@ impl Hangar {
     }
 
     /// Corpo da seção Temas: a galeria, as ações e a área que aceita o arquivo arrastado.
-    pub(super) fn themes_body(&self, a: &Appearance, inset: Pixels, live: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn themes_body(&self, a: &Appearance, inset: Pixels, width: f32, cx: &mut Context<Self>) -> Div {
         let active = themes::active_id(a);
         let custom = themes::customized(a);
         let entries = themes::all();
         let current = themes::find(active);
-        let cards = div().px(inset).flex().flex_wrap().gap(px(if live { 6. } else { 10. }))
-            .children(entries.iter().map(|entry| self.theme_card(entry, entry.id == active, custom, live, cx)));
+        let live = self.settings_ui.live;
+        let columns = gallery_columns(width - 2. * f32::from(inset) - 2., a.ui_text_offset);
+        let cards = div().px(inset)
+            .map(|el| if live { el.flex().flex_wrap().gap(px(6.)) } else { el.grid().grid_cols(columns).gap(px(CARD_GAP)) })
+            .children(entries.iter().map(|entry| self.theme_card(entry, entry.id == active, custom, live, cx)))
+            .when(!live, |el| el.child(Button::new("theme-drop").ghost().w_full().h_auto().min_h(px(108.))
+                .rounded(px(12.)).border_1().border_dashed().border_color(theme::border_strong())
+                .accessibility_label(tr("themes_import")).on_click(cx.listener(|this, _, window, cx| this.pick_theme_file(window, cx)))
+                .child(div().w_full().min_w_0().flex().flex_col().items_center().gap(px(6.))
+                    .child(chrome::small_icon(IconName::Download, 18., theme::accent_text()))
+                    .child(div().w_full().whitespace_normal().text_center().text_size(px(12.)).text_color(theme::muted()).child(tr("themes_drop_hint"))))));
         let cards = if live { cards } else { popup::anchor(cards, crate::tour::anchors::THEMES_GALLERY) };
         let problems = themes::problems();
         let button = |id: &'static str, key: &'static str, icon: IconName| Button::new(id).outline().small().icon(icon).label(tr(key));
@@ -288,11 +301,11 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, window, cx| this.export_theme(id, window, cx))))
                     .when(entry.is_user(), |el| {
                         let name = entry.name.clone();
-                        el.child(button("theme-delete", "themes_delete", IconName::Trash)
+                        el.child(button("theme-delete", "themes_delete", IconName::Trash).when(!live, |el| el.ml_auto())
                             .on_click(cx.listener(move |this, _, window, cx| this.delete_theme(id, name.clone(), window, cx))))
                     })
             })
-            .child(div().flex_1().min_w(px(160.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("themes_drop_hint")));
+            .when(live, |el| el.child(div().flex_1().min_w(px(160.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("themes_drop_hint"))));
         div().pb(px(14.)).flex().flex_col().gap(px(12.))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -303,6 +316,27 @@ impl Hangar {
             .children(save_row)
             .when(!problems.is_empty(), |el| el.child(div().px(inset).text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal()
                 .child(tr("themes_broken").replace("{list}", &problems.join("; ")))))
+    }
+}
+
+const CARD_GAP: f32 = 12.;
+
+fn gallery_columns(available: f32, text_offset: u8) -> u16 {
+    let minimum = 172. + 10. * f32::from(text_offset);
+    ((available + CARD_GAP) / (minimum + CARD_GAP)).floor().clamp(1., 6.) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gallery_columns, super::appearance_width};
+
+    #[test]
+    fn eleven_themes_and_import_fit_two_rows_beside_the_preview() {
+        let inner = appearance_width(1594., true) - 34.;
+        assert_eq!(gallery_columns(inner, 0), 6);
+        assert_eq!(gallery_columns(inner, 4), 5);
+        assert_eq!(gallery_columns(352., 0), 1);
+        assert_eq!(gallery_columns(356., 0), 2);
     }
 }
 
