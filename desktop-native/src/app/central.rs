@@ -1858,6 +1858,11 @@ impl Hangar {
                 .cloned()
         };
 
+        let mut spans = self.current_widget_spans();
+        if let Some(drag) = &self.central.resize_drag && drag.preview_span != drag.start_span {
+            spans.insert(drag.id.clone(), drag.preview_span);
+        }
+        let span = |id: &str| spans.get(id).copied().unwrap_or_else(|| bento::default_span(id));
         let mut visible_items: Vec<(String, WidgetSpan)> = Vec::new();
         for id in &order {
             let show = match id.as_str() {
@@ -1877,7 +1882,7 @@ impl Hangar {
                 _ => false,
             };
             if show {
-                visible_items.push((id.clone(), self.span_for_widget(id)));
+                visible_items.push((id.clone(), span(id)));
             }
         }
         let visible_ids: Vec<String> = visible_items.iter().map(|(id, _)| id.clone()).collect();
@@ -1898,13 +1903,9 @@ impl Hangar {
             let mut inbox = visible_ids.iter().any(|id| id == "attention-inbox")
                 .then(|| self.render_central_attention_inbox(&live_sessions, cx));
             let pending = inbox.as_ref().map_or(0, |(count, _)| *count);
-            let mut spans = self.current_widget_spans();
-            if let Some(drag) = &self.central.resize_drag && drag.preview_span != drag.start_span {
-                spans.insert(drag.id.clone(), drag.preview_span);
-            }
             let automatic = preferred_cols == 0;
             // Na grade automática, reserve o cabeçalho, a faixa de perfis e os três intervalos entre linhas.
-            let row_h = if automatic && spans.is_empty() && grid_cols == 6 {
+            let row_h = if automatic && grid_cols == 6 {
                 ((min_stage_h - 210. - bento::GRID_GAP * 3.) / 4.).clamp(146., bento::ROW_HEIGHT)
             } else {
                 bento::ROW_HEIGHT
@@ -1925,7 +1926,7 @@ impl Hangar {
                         let preview_items: Vec<(String, WidgetSpan)> = next_order
                             .iter()
                             .filter(|id| visible_ids.iter().any(|v| v == *id))
-                            .map(|id| (id.clone(), self.span_for_widget(id)))
+                            .map(|id| (id.clone(), span(id)))
                             .collect();
                         let preview_layout = arrange(&preview_items);
                         preview_layout.placed.into_iter().find(|c| c.id == dragged)
@@ -2467,7 +2468,7 @@ impl Hangar {
         let compact = avail_w < 860.;
         let (logo_w, logo_h) = if avail_w >= 1400. {
             (100., 80.)
-        } else if avail_w >= 960. {
+        } else if !compact {
             (88., 72.)
         } else {
             (116., 82.)

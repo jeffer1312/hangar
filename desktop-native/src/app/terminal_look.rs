@@ -125,7 +125,7 @@ pub(super) fn fold_header(id: SharedString, title: String, open: bool, live: boo
     } else { fold_lead(live).into_any_element() };
     let note = (flagged && !count_below).then(|| failure_badge(failed));
     let label = super::rows::tree_header_title(title.clone(), if flagged { failed } else { 0 });
-    div().flex().gap(px(8.)).child(lead)
+    div().flex().gap(px(if count_below { 18. } else { 8. })).child(lead)
         .child(Button::new(id).ghost().flex_1().min_w_0().h_auto().p_0().justify_start().toggled(open)
             .accessibility_label(label)
             .child(div().w_full().flex().items_center().gap(px(8.)).font_family(theme::MONO).text_size(px(12.5)).line_height(px(19.))
@@ -147,7 +147,7 @@ pub(super) fn fold_sub(text: String, color: Hsla) -> AnyElement { fold_sub_with(
 /// A linha `⎿` com uma ação no fim (o "ver saída" da falha, na conversa nova).
 fn fold_sub_with(text: String, color: Hsla, action: Option<AnyElement>, failures: Option<usize>) -> AnyElement {
     div().flex().when(action.is_some(), |el| el.items_center().flex_wrap()).gap(px(8.)).gap_y(px(4.))
-        .pl(px(FOLD_SUB_INDENT)).font_family(theme::MONO).text_size(px(12.5)).line_height(px(19.))
+        .pl(px(if action.is_some() { FOLD_SUB_INDENT + 10. } else { FOLD_SUB_INDENT })).font_family(theme::MONO).text_size(px(12.5)).line_height(px(19.))
         .children(failures.map(failure_badge))
         .child(div().flex_none().text_color(theme::faint()).child("⎿"))
         .child(div().min_w_0().truncate().text_color(color).child(text))
@@ -587,7 +587,10 @@ impl Hangar {
             rows.push(div().flex().flex_col()
                 .when(highlight, |el| {
                     let (fill, border, _) = theme::alert_surface(theme::Alert::Danger);
-                    el.gap(px(8.)).py(px(10.)).pr(px(12.)).rounded(px(9.)).bg(fill).border_1().border_color(border)
+                    // O trilho continua centrado na primeira linha. Só o conteúdo à direita recebe o fundo.
+                    el.relative().gap(px(8.)).pb(px(8.)).pr(px(12.))
+                        .child(div().absolute().left(px(FOLD_SUB_INDENT - 2.)).right_0().top(px(-4.)).bottom_0()
+                            .rounded(px(9.)).bg(fill).border_1().border_color(border))
                 })
                 .children(block).into_any_element());
             if open { for tool in folded { rows.push(self.render_terminal_tool(*tool, row, cx)); } }

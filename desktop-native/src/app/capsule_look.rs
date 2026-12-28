@@ -535,9 +535,8 @@ impl Hangar {
     /// mesmo lugar volta a ser o resumo.
     fn work_line_header(&self, row: &str, open: bool, done: &[String], cx: &mut Context<Self>) -> Button {
         let toggle_key = row.to_owned();
-        let (line, action) = self.work_line(done);
         // O tempo ao vivo é pintado fora da linha e precisa de uma largura reservada.
-        let clock_slot = self.turn_start().is_some() && !self.in_tab_preview && !self.working_in_footer_bar();
+        let (line, action, clock_slot) = self.work_line(done);
         Button::new(SharedString::from(format!("work-line-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))

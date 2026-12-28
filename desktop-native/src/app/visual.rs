@@ -233,10 +233,22 @@ fn preview_width(inner: f32, expanded: bool) -> (f32, bool) {
 
 /// Miniatura de um print de `size` (largura, altura); sem a imagem, a caixa vazia. A novidade desenha a mesma.
 pub(crate) fn thumb_view(image: Option<Arc<RenderImage>>, w: f32, (width, height): (u32, u32)) -> Div {
-    let ratio = if width > 0 && height > 0 { (height as f32 / width as f32).clamp(0.3, 1.) } else { 0.625 };
-    let h = (w * ratio).round();
+    preview_image(image, w, (width, height), false)
+}
+
+fn preview_height(w: f32, (width, height): (u32, u32), expanded: bool) -> f32 {
+    let ratio = if width > 0 && height > 0 { height as f32 / width as f32 } else { 0.625 };
+    (w * ratio.clamp(0.3, if expanded { 2.5 } else { 1. })).round()
+}
+
+fn preview_image(image: Option<Arc<RenderImage>>, w: f32, size: (u32, u32), expanded: bool) -> Div {
+    let h = preview_height(w, size, expanded);
     let frame = div().relative().flex_none().w(px(w)).h(px(h)).overflow_hidden().rounded(px(4.)).border_1().border_color(theme::border_strong()).bg(theme::inset());
-    match image { Some(image) => frame.child(super::work_review::cover(image, w, h, 0.)), None => frame }
+    match image {
+        Some(image) if expanded => frame.child(img(image).size_full().object_fit(ObjectFit::Contain)),
+        Some(image) => frame.child(super::work_review::cover(image, w, h, 0.)),
+        None => frame,
+    }
 }
 
 fn changed_text(pair: &Pair) -> String { changed_label(pair.changed) }
@@ -647,7 +659,7 @@ impl Hangar {
             let expanded = self.visual.expanded_pair.as_ref() == Some(&id);
             let (width, stacked) = preview_width(inner, expanded);
             let image = |shot, label| div().flex_none().flex().flex_col().items_center().gap(px(6.))
-                .child(thumb(shot, width, pair))
+                .child(preview_image(shot, width, (pair.width, pair.height), expanded))
                 .child(div().text_size(px(12.)).text_color(theme::muted()).child(tr_shared(label, &[])));
             let previews = div().flex_shrink_0().flex().items_center().gap(px(PREVIEW_GAP)).when(stacked, |el| el.flex_col())
                 .child(image(before, "visual_before"))
@@ -746,6 +758,13 @@ mod tests {
 
     fn pair(id: &str, created_at: u64) -> Pair {
         Pair { id: id.into(), url: format!("http://localhost:5173/{id}"), created_at, ..Default::default() }
+    }
+
+    #[test]
+    fn expanding_a_phone_capture_preserves_its_portrait_ratio() {
+        let size = (390, 844);
+        assert_eq!(preview_height(195., size, true), 422.);
+        assert_eq!(preview_height(64., size, false), 64.);
     }
 
     #[test]

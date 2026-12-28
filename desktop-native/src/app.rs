@@ -7465,7 +7465,7 @@ impl Hangar {
     /// O que acontece agora numa linha só, de altura fixa: marca, ação, tempo, o que o trecho já fez (`done`) e tokens. O
     /// texto que muda não remede a lista. Marca e segundos animam fora da conversa guardada (`working_mark_float`); aqui
     /// ficam só os lugares deles.
-    fn work_line(&self, done: &[String]) -> (Div, String) {
+    fn work_line(&self, done: &[String]) -> (Div, String, bool) {
         let tool = self.doing_tool();
         let label = self.chat.state.label.as_deref();
         let live_label = doing_label(tool.as_ref(), label);
@@ -7493,7 +7493,7 @@ impl Hangar {
                     chrome::ElapsedLook::Work { size: 14.5, done: done.len() })),
                 None => line.child(chrome::work_details(&done, &tokens)),
             };
-            return (line, action);
+            return (line, action, since.is_some());
         }
         let rest: Vec<String> = done.iter().cloned().chain(tokens).collect();
         let rest = (!rest.is_empty()).then(|| SharedString::from(rest.join(" · ")));
@@ -7503,7 +7503,7 @@ impl Hangar {
             // Sem começo conhecido não há segundos, mas o resto vale sozinho.
             None => el.when_some(rest, |el, rest| el.child(div().min_w_0().truncate().pt(px(1.)).text_size(px(11.)).text_color(theme::faint()).child(rest))),
         });
-        (line, action)
+        (line, action, since.is_some())
     }
 
     fn is_tasks_row(&self, index: usize) -> bool { matches!(self.prefix_items().get(index), Some(Item::Tasks { .. })) }

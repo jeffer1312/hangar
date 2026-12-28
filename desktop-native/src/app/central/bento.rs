@@ -146,7 +146,8 @@ pub(super) fn balance_pairs(layout: &mut BentoLayout, pending: usize, saved: &BT
             other.col == card.col && other.col_span == card.col_span && other.row == card.row_span
         }) else { continue };
         if saved.contains_key(&next.id) { continue; }
-        let freed = (card.height - target).max(0.);
+        // Ao redimensionar, o cartão volta à grade. Ceder menos de um passo mantém o sentido do primeiro gesto.
+        let freed = (card.height - target).max(0.).min((layout.row_pitch - GRID_GAP).max(0.));
         card.height -= freed;
         next.y -= freed;
         next.height += freed;
@@ -301,6 +302,26 @@ mod tests {
             assert_eq!(layout.placed[0].height + GRID_GAP, below.y);
             assert_eq!(below.y + below.height + GRID_GAP, layout.placed[4].y);
             for i in [1, 3, 4] { assert_eq!(layout.placed[i], original.placed[i]); }
+        }
+    }
+
+    #[test]
+    fn first_resize_moves_both_sides_of_an_automatic_pair_in_the_requested_direction() {
+        for row_height in [146., ROW_HEIGHT] {
+            let cards = ["quotas", "machine", "attention-inbox", "usage", "usage-breakdown", "memory-map"]
+                .map(|id| (id.to_owned(), default_span(id)));
+            let mut auto = pack_bento(&cards, 6, 1360., row_height, GRID_GAP);
+            balance_pairs(&mut auto, 0, &BTreeMap::new());
+            for i in [2, 5] {
+                for direction in [-1., 1.] {
+                    let mut manual = cards.clone();
+                    manual[i].1 = resize_delta_to_span(cards[i].1, 0., direction * auto.row_pitch, auto.col_pitch, auto.row_pitch, 6);
+                    let mut resized = pack_bento(&manual, 6, 1360., row_height, GRID_GAP);
+                    balance_pairs(&mut resized, 0, &BTreeMap::from([manual[i].clone()]));
+                    let delta = resized.placed[i].height - auto.placed[i].height;
+                    assert!(delta * direction > 0., "card {i}, height {row_height}, delta {delta}");
+                }
+            }
         }
     }
 

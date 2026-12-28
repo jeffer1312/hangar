@@ -3,7 +3,7 @@
 use super::chrome;
 use crate::{i18n, theme};
 use chrono::{Datelike, Local, Timelike};
-use gpui_kit::*;
+use gpui_kit::{prelude::FluentBuilder, *};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[derive(IntoElement)]
