@@ -706,27 +706,34 @@ async fn codex_preparation(st: &AppState, account_id: &str, isolated: bool) -> R
     let account = st.accounts.resolve(crate::accounts::Provider::Codex,account_id).map_err(refused)?;
     let prepared = crate::accounts::AccountService::prepared(&account);
     let status = st.accounts.prepare_for_session(&account,crate::accounts::http::bridge(st).ok()).await.map_err(refused)?;
-    if isolated && !prepared {
-        return Err(OpenError::new(503,"codex_account_preparing","a conta Codex ainda não terminou o primeiro preparo; repita a rodada da bancada quando ele terminar"));
-    }
+    if isolated && !prepared { return Err(isolated_refusal(&status)); }
     Ok(preparation_warning(&status, prepared))
+}
+
+/// 409: a bancada devolve a execução à fila com o motivo. O 503 ela lê como "não sei se abriu" e registra falha do agente.
+fn isolated_refusal(status: &Value) -> OpenError {
+    let reason = if status["status"] == "error" { format!("o primeiro preparo da conta Codex falhou{}", issue_codes(status)) }
+        else { "a conta Codex ainda não terminou o primeiro preparo".to_owned() };
+    OpenError::new(409,"codex_account_preparing",format!("{reason}; a bancada isolada mediria sem os plugins e as skills"))
+}
+
+/// Os códigos das pendências sem repetição, entre parênteses; sem nenhum, vazio.
+fn issue_codes(status: &Value) -> String {
+    let mut codes: Vec<&str> = Vec::new();
+    for code in status["issues"].as_array().into_iter().flatten().filter_map(|issue| issue["code"].as_str()) {
+        if !codes.contains(&code) { codes.push(code); }
+    }
+    if codes.is_empty() { String::new() } else { format!(" ({})", codes.join(", ")) }
 }
 
 /// `prepared` = algum preparo desta conta já terminou; antes disso ela pode abrir sem os plugins e as skills.
 fn preparation_warning(status: &Value, prepared: bool) -> Option<String> {
-    let codes = || {
-        let mut codes: Vec<&str> = Vec::new();
-        for code in status["issues"].as_array().into_iter().flatten().filter_map(|issue| issue["code"].as_str()) {
-            if !codes.contains(&code) { codes.push(code); }
-        }
-        if codes.is_empty() { String::new() } else { format!(" ({})", codes.join(", ")) }
-    };
     match (status["status"].as_str(), prepared) {
         (Some("partial"), _) => Some(format!("a sincronização da conta Codex terminou com pendências{}; a sessão abriu assim mesmo. \
-            Confira a sincronização da conta", codes())),
+            Confira a sincronização da conta", issue_codes(status))),
         (Some("error"), prepared) => {
             tracing::warn!(code = "codex_account_opened_after_error", "a conta Codex abriu com o preparo anterior em erro");
-            (!prepared).then(|| format!("a última sincronização da conta Codex falhou{}; a sessão abriu assim mesmo e pode estar sem plugins e skills", codes()))
+            (!prepared).then(|| format!("a última sincronização da conta Codex falhou{}; a sessão abriu assim mesmo e pode estar sem plugins e skills", issue_codes(status)))
         }
         (Some("ready"), _) | (_, true) => None,
         _ => Some("os plugins e as skills da conta Codex ainda estão sincronizando ao fundo; a sessão abriu assim mesmo e pode estar sem eles".to_owned()),
@@ -1202,6 +1209,15 @@ mod tests {
         let warnings = super::exit_warnings(&errs);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("par"), "{warnings:?}");
+    }
+
+    /// A bancada só devolve a execução à fila com 409; a mensagem diz se o preparo falhou.
+    #[test]
+    fn an_isolated_bench_session_is_refused_with_the_reason() {
+        let failed = super::isolated_refusal(&serde_json::json!({"status": "error", "issues": [{"code": "x_failed"}]}));
+        let running = super::isolated_refusal(&serde_json::json!({"status": "running", "issues": []}));
+        for error in [&failed, &running] { assert_eq!((error.status, error.code), (409, Some("codex_account_preparing"))); }
+        assert!(failed.msg.contains("x_failed") && !running.msg.contains("falhou"));
     }
 
     /// O preparo com pendência vira aviso com o código de cada uma; o pronto não avisa, e o erro só avisa
