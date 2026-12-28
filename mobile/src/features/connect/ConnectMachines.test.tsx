@@ -151,7 +151,7 @@ beforeEach(async () => {
       settings = { ...settings, apple: null };
       return json(settings);
     }
-    if (url.pathname === '/v1/accounts/apple' || url.pathname === '/v1/accounts/deletion-apple') return json({ nonce: 'n1' });
+    if (['/v1/accounts/apple', '/v1/accounts/deletion-apple', '/v1/accounts/email-apple'].includes(url.pathname)) return json({ nonce: 'n1' });
     if (url.pathname === '/v1/accounts/apple/finish') {
       settings = { ...settings, apple: { email: 'ana@icloud.example', removable: true } };
       return json(settings);
@@ -277,20 +277,26 @@ describe('conta sem computador', () => {
     deviceStatus = 'approved';
     emailState = { email, pending: null };
     settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
-    await render();
-    await shown();
-    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_email()));
-    expect(el.textContent).not.toContain(m.connect_email_banner());
+    withAppleBinary();
+    await onIphone(async () => {
+      await render();
+      await shown();
+      await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_email()));
+      expect(el.textContent).not.toContain(m.connect_email_banner());
 
-    await press(m.connect_email_add());
-    expect(el.querySelector(`input[aria-label="${m.connect_email_current_password()}"]`)).toBeNull();
-    await type(m.connect_email(), 'ana@example.com');
-    const send = [...el.querySelectorAll('[role="button"]')].filter((b) => ([m.connect_email_add(), m.connect_email_change()] as string[]).includes(b.getAttribute('aria-label') ?? '')).at(-1) as HTMLElement;
-    await act(async () => send.click());
-    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_code_hint({ email: 'ana@example.com' })));
-    await type(m.connect_email_code(), '123456');
-    await press(m.comum_confirmar());
-    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_sign_in({ name: 'ana@example.com' })));
+      await vi.waitFor(() => expect(button(m.connect_email_add())).toBeTruthy());
+      await press(m.connect_email_add());
+      expect(el.querySelector(`input[aria-label="${m.connect_email_current_password()}"]`)).toBeNull();
+      await type(m.connect_email(), 'ana@example.com');
+      const send = [...el.querySelectorAll('[role="button"]')].filter((b) => ([m.connect_email_add(), m.connect_email_change()] as string[]).includes(b.getAttribute('aria-label') ?? '')).at(-1) as HTMLElement;
+      await act(async () => send.click());
+      await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_code_hint({ email: 'ana@example.com' })));
+      await type(m.connect_email_code(), '123456');
+      await press(m.comum_confirmar());
+      await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_sign_in({ name: 'ana@example.com' })));
+    });
+    const sent = vi.mocked(fetch).mock.calls.find(([input, init]) => new URL(String(input)).pathname === '/v1/accounts/email' && init?.method === 'PUT');
+    expect(JSON.parse(String(sent![1]!.body))).toEqual({ name: 'acme', email: 'ana@example.com', apple: { identity_token: 'id-token', authorization_code: 'auth-code' } });
   });
 
   it('liberada, não pede liberação nem mostra o código', async () => {
@@ -826,13 +832,14 @@ describe('excluir conta', () => {
     success.mockRestore();
   });
 
-  it('conta sem senha: não oferece trocar a senha, e é excluída pelo código do e-mail', async () => {
+  it('conta sem senha: não oferece trocar senha nem e-mail, e é excluída pelo código do e-mail', async () => {
     deviceStatus = 'approved';
     settings = { require_approval: false, has_password: false };
     mocks.vault.set('cp_connect_account_v1', JSON.stringify({ name: 'acme', token: 'account-token', serviceUrl: CONNECT_SERVICE_URL }));
     machinesFail = false;
     await render();
     await vi.waitFor(() => expect(button(m.connect_password_title())).toBeUndefined());
+    expect(button(m.connect_email_change())).toBeUndefined();
     await act(async () => button(m.connect_delete_account())!.click());
     expect(el.querySelector(`input[aria-label="${m.connect_delete_account_password()}"]`)).toBeNull();
 
@@ -853,7 +860,7 @@ describe('excluir conta', () => {
     emailState = { email: null, pending: null };
     settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
     await open();
-    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_delete_account_needs_email()));
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_delete_account_on_iphone()));
     expect(button(m.connect_reset_send())).toBeUndefined();
     expect(confirmButton()).toBeUndefined();
   });

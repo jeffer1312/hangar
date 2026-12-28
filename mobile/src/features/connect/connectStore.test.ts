@@ -1223,16 +1223,21 @@ describe('entrada no iPhone', () => {
     expect(events).toEqual([]);
   });
 
-  it('conta sem senha troca o e-mail pela credencial do aparelho, e a confirmação também a leva', async () => {
-    const calls = service(({ url }) => (url.pathname === '/v1/accounts/email/confirm' ? empty() : url.pathname === '/v1/accounts/email' ? json({ email: null, pending: null }) : undefined));
+  it('conta que só a Apple abre cadastra o e-mail com a prova dela, e fechar a folha não pede código', async () => {
+    let taken = false;
+    const calls = service(({ url, method }) => (url.pathname === '/v1/accounts/email-apple' ? json({ nonce: 'n1' })
+      : url.pathname !== '/v1/accounts/email' ? undefined
+        : method === 'GET' ? json({ email: null, pending: null }) : taken ? json({ error: 'x', reason: 'email_taken' }, 409) : new Response(null, { status: 202 })));
     await open();
-    useConnect.setState({ settings: { ...settings, has_password: false } });
-    await connect().changeEmail('acme', '', 'ana@example.com');
-    await connect().confirmEmail('acme', '123456');
-    expect(calls.filter((call) => call.url.pathname.startsWith('/v1/accounts/email') && call.method !== 'GET').map((call) => [call.method, call.device, call.body])).toEqual([
-      ['PUT', 'ad1:ad-secret', { name: 'acme', email: 'ana@example.com' }],
-      ['POST', 'ad1:ad-secret', { name: 'acme', code: '123456' }],
+    ios.signIn.mockRejectedValueOnce(cancelled());
+    expect(await connect().addEmailWithApple('ana@example.com')).toBe(false);
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+    expect(await connect().addEmailWithApple('ana@example.com')).toBe(true);
+    expect(calls.filter((call) => call.method === 'PUT').map((call) => [call.url.pathname, call.device, call.body])).toEqual([
+      ['/v1/accounts/email', 'ad1:ad-secret', { name: 'acme', email: 'ana@example.com', apple: { identity_token: 'id-token', authorization_code: 'auth-code' } }],
     ]);
+    taken = true;
+    await expect(connect().addEmailWithApple('ana@example.com')).rejects.toThrow(m.connect_email_taken());
   });
 
   it('recusa do próprio iPhone não vira erro de rede', async () => {

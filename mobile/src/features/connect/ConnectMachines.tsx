@@ -17,7 +17,7 @@ import { Toggle } from '../assistant/AssistantPageParts';
 import { ownServers, useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
 import { accessRequests, accountPhones, deviceLegend, looksLikeEmail, machineLegend, needsEntry, readInstallCode, requestLegend,
-  testGroup, useConnect } from './connectStore';
+  testGroup, useConnect, type ConnectState } from './connectStore';
 import { legendProps } from './ConnectLegend';
 import { EmailCodeStep, validCode } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
@@ -161,14 +161,18 @@ function RequireApproval() {
   </>;
 }
 
-/** Com o que a pessoa entra no computador; `null` na conta sem senha que só tem um endereço que ela não digita: nenhum, ou o
- *  de repasse da Apple. */
-function useComputerLogin() {
-  return useConnect(({ email, settings, account }) => {
-    if (email?.email && !email.email.endsWith(APPLE_RELAY)) return email.email;
-    if (settings?.google) return settings.google.email;
-    return email && settings?.has_password === false ? null : email?.email ?? account?.name ?? '';
-  });
+/** Conta sem senha nem e-mail que a pessoa conheça: nenhum, ou o de repasse da Apple. */
+const onlyAppleOpens = ({ email, settings }: ConnectState) =>
+  settings?.has_password === false && !!settings.apple && !!email && (!email.email || email.email.endsWith(APPLE_RELAY));
+
+/** Com o que a pessoa entra no computador, onde não há Apple; `null`: ainda não tem com o quê. */
+const computerLogin = (s: ConnectState) =>
+  onlyAppleOpens(s) ? s.settings?.google?.email ?? null : s.email?.email ?? s.settings?.google?.email ?? s.account?.name ?? '';
+
+/** A troca de e-mail pede a senha ou, na conta que só a Apple abre, a folha dela neste aparelho. */
+function useEmailEditable() {
+  const appleHere = !!useAppleLogin();
+  return useConnect((s) => s.settings?.has_password !== false || (appleHere && onlyAppleOpens(s)));
 }
 
 /** Conta sem e-mail não recupera a senha: o aviso pode ser adiado por uma semana, por conta. Com um pendente, a linha da conta já diz. */
@@ -233,7 +237,8 @@ const spelled = (code: string) => code.replace('-', '').split('').join(' ');
 /** Os passos que faltam a quem criou a conta pelo celular. */
 function InstallFirst({ onEmail }: { onEmail: () => void }) {
   const router = useRouter();
-  const login = useComputerLogin();
+  const login = useConnect(computerLogin);
+  const emailEditable = useEmailEditable();
   const c = useSettingsColors();
   const code = useInstallCode();
   const pending = useConnect((s) => s.device?.status === 'pending');
@@ -249,7 +254,7 @@ function InstallFirst({ onEmail }: { onEmail: () => void }) {
         <DemoButton kind="link" label={m.connect_step_command()} onPress={() => router.push('/install' as never)} />
       </Step>
       {login === null ? <Step n={3} title={m.connect_step_email()} text={m.connect_step_email_body()}>
-        <DemoButton label={m.connect_email_add()} onPress={onEmail} />
+        {emailEditable ? <DemoButton label={m.connect_email_add()} onPress={onEmail} /> : null}
       </Step> : <Step n={3} title={m.connect_step_sign_in({ name: login })} text={m.connect_step_sign_in_body()} />}
       {pending ? <Step n={4} title={m.install_release_title()} text={m.connect_step_release_body()}>
         {code ? <Text selectable accessibilityLabel={spelled(code)} style={[styles.installCode, { color: c.text }]}>{code}</Text> : null}
@@ -491,6 +496,7 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
   const name = useConnect((s) => s.account?.name);
   // A troca de senha pede a atual, que a conta aberta pelo e-mail, pelo Google ou pela Apple não tem.
   const withPassword = useConnect((s) => s.settings?.has_password !== false);
+  const emailEditable = useEmailEditable();
   const email = useConnect((s) => s.email);
   const emailError = useConnect((s) => s.emailError);
   const emailSupported = useConnect((s) => s.emailSupported);
@@ -515,7 +521,7 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
       {withApple ? <AppleRow action={action} /> : null}
       {withGoogle ? <GoogleRow action={action} /> : null}
       {/* O aviso no topo já traz "Cadastrar e-mail": a linha não repete o botão. */}
-      {!emailSupported || bannerShown ? null : <TourAnchor id="connect-email">
+      {!emailSupported || bannerShown || !emailEditable ? null : <TourAnchor id="connect-email">
         <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
       </TourAnchor>}
       {withPassword ? <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} /> : null}
@@ -547,7 +553,7 @@ function DeleteAccountSheet({ appleHere, onClose }: { appleHere: boolean; onClos
   const [codeChosen, setCodeChosen] = useState(false);
   const byApple = useConnect((s) => appleHere && s.settings?.has_password === false && !!s.settings.apple);
   // Sem senha, sem e-mail que receba o código e sem a Apple neste aparelho, nada aqui prova que é o dono.
-  const needsEmail = useConnect((s) => !byApple && s.settings?.has_password === false && s.email?.email === null);
+  const elsewhere = useConnect((s) => !byApple && s.settings?.has_password === false && s.email?.email === null);
   const byCode = !byApple && (codeChosen || hasPassword === false);
   const [password, setPassword] = useState('');
   const [requestId, setRequestId] = useState('');
@@ -590,14 +596,14 @@ function DeleteAccountSheet({ appleHere, onClose }: { appleHere: boolean; onClos
       <InfoNotice text={m.connect_delete_account_body({ name })} />
       {byCode || byApple ? null : <Field label={m.connect_delete_account_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry
         textContentType="password" autoComplete="current-password" returnKeyType="go" onSubmitEditing={submit} />}
-      {needsEmail ? <Notice text={m.connect_delete_account_needs_email()} /> : null}
+      {elsewhere ? <Notice text={m.connect_delete_account_on_iphone()} /> : null}
       {requestId ? <>
         <MachineHelp>{m.login_code_sent({ email: name })}</MachineHelp>
         <Field label={m.connect_email_code()} value={code} onChangeText={setCode} editable={!action.busy} keyboardType="number-pad"
           textContentType="oneTimeCode" autoComplete="one-time-code" maxLength={6} returnKeyType="go" onSubmitEditing={submit} />
       </> : null}
       <Notice text={action.error} error />
-      {needsEmail ? null : <View style={machineStyles.actions}>
+      {elsewhere ? null : <View style={machineStyles.actions}>
         {byCode || (hasPassword === undefined && canUseCode) ? <Pill label={requestId ? m.connect_email_resend() : m.connect_reset_send()} disabled={action.busy} onPress={sendCode} /> : null}
         {byCode && !requestId ? null : <Pill danger label={action.busy ? m.mobile_machines_busy() : byApple ? m.connect_delete_account_apple() : m.connect_delete_account_confirm()} disabled={!ready} onPress={submit} />}
       </View>}
@@ -620,14 +626,18 @@ function EmailSheet({ onClose, onConfirmed }: { onClose: () => void; onConfirmed
   const submit = () => {
     if (!ready) return;
     void action.run(async () => {
-      try { await useConnect.getState().changeEmail(name, password, email); }
-      catch (error) { haptic.error(); throw error; }
+      const { changeEmail, addEmailWithApple } = useConnect.getState();
+      try {
+        if (withPassword) await changeEmail(name, password, email);
+        else if (!await addEmailWithApple(email)) return false;
+      } catch (error) { haptic.error(); throw error; }
       haptic.success();
-    }, () => setSentTo(email.trim()));
+      return true;
+    }, (sent) => { if (sent) setSentTo(email.trim()); });
   };
   return <MachineSheet title={title} onClose={onClose}>
     <View style={machineStyles.content}>
-      {sentTo ? <EmailCodeStep name={name} email={sentTo} password={password} onDone={() => { keptClear(k('')); onConfirmed(); }} onLater={onClose} /> : <>
+      {sentTo ? <EmailCodeStep name={name} email={sentTo} password={withPassword ? password : null} onDone={() => { keptClear(k('')); onConfirmed(); }} onLater={onClose} /> : <>
         <Field label={m.connect_email()} value={email} onChangeText={setEmail} editable={!action.busy} keyboardType="email-address"
           textContentType="emailAddress" autoComplete="email" returnKeyType={withPassword ? 'next' : 'go'} onSubmitEditing={withPassword ? undefined : submit} />
         {withPassword ? <Field label={m.connect_email_current_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry

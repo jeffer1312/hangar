@@ -2,11 +2,11 @@ import { create } from 'zustand';
 import { Linking, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
-import { accountEmail, accountSettings, addMachine, approveAccountDevice, askHelp as askServiceHelp, changeAccountPassword, changeEmail as changeAccountEmail, changeEmailByDevice,
+import { accountEmail, accountSettings, addMachine, approveAccountDevice, askHelp as askServiceHelp, changeAccountPassword, changeEmail as changeAccountEmail, changeEmailByApple,
   confirmEmail as confirmAccountEmail, confirmLoginCode as confirmServiceLoginCode, confirmPasswordReset, CONNECT_SERVICE_URL, deleteAccount as deleteServiceAccount,
   denyAccountDevice, deviceStatus, endAccountSessions, finishAppleLink, finishAppleLogin, finishGoogleLink, finishGoogleLogin, installCode, listAccountDevices, listMachines, lookupName,
   intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestDeletionCode as requestServiceDeletionCode, requestLoginCode,
-  requestPasswordReset, revokeAccountDevice, setRequireApproval as setServiceRequireApproval, signInAnywhere as signInByName, signUp, startAppleDeletion, startAppleLink, startAppleLogin,
+  requestPasswordReset, revokeAccountDevice, setRequireApproval as setServiceRequireApproval, signInAnywhere as signInByName, signUp, startAppleDeletion, startAppleEmail, startAppleLink, startAppleLogin,
   startGoogleLink, startGoogleLogin, unlinkApple as unlinkServiceApple, unlinkGoogle as unlinkServiceGoogle, upgradeToDevice } from '@hangar/core';
 import type { AccountDeletionProof, AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, AccountSettings, ConnectMachine, HelpTurn, Server, SignedIn } from '@hangar/core';
 import { validInstallField, vouchAccountDevice } from '../machines/api';
@@ -103,6 +103,8 @@ export interface ConnectState {
   refreshEmail(): Promise<void>;
   /** Pela senha, não pelo token; o e-mail novo fica pendente até o código. */
   changeEmail(name: string, password: string, email: string): Promise<void>;
+  /** Na conta que só a Apple abre, a folha dela no lugar da senha; `false`: folha fechada. */
+  addEmailWithApple(email: string): Promise<boolean>;
   confirmEmail(name: string, code: string): Promise<void>;
   /** Convidada não recupera aqui (erro com o motivo); conta, e-mail ou nome desconhecido recebem a mesma resposta. */
   requestReset(login: string): Promise<void>;
@@ -932,18 +934,27 @@ export const useConnect = create<ConnectState>((set, get) => {
       }
     },
     async changeEmail(rawName, password, email) {
-      const name = normalizeGuestUser(rawName);
-      const { account, settings } = get();
+      try { await changeAccountEmail(CONNECT_SERVICE_URL, normalizeGuestUser(rawName), password, email.trim()); }
+      catch (error) { throw new Error(failure(error, 'email')); }
+      if (get().account?.name === normalizeGuestUser(rawName)) void get().refreshEmail();
+    },
+    async addEmailWithApple(email) {
+      const { account } = get();
+      if (!account) throw new Error(m.connect_session_ended());
+      const same = () => get().account?.token === account.token;
       try {
-        if (account?.name === name && settings?.has_password === false) await changeEmailByDevice(sessionOf(account), name, email.trim());
-        else await changeAccountEmail(CONNECT_SERVICE_URL, name, password, email.trim());
-      } catch (error) { throw new Error(failure(error, 'email')); }
-      if (get().account?.name === name) void get().refreshEmail();
+        const answer = await requestAppleProof(await startAppleEmail(sessionOf(account)));
+        if (!answer || !same()) return false;
+        await changeEmailByApple(sessionOf(account), account.name, email.trim(), answer.proof);
+      } catch (error) {
+        // O endereço recusado não é falha da Apple.
+        throw [409, 422].includes(statusOf(error) ?? 0) ? new Error(failure(error, 'email')) : appleFailure(error, m.connect_apple_failed());
+      }
+      if (same()) void get().refreshEmail();
+      return same();
     },
     async confirmEmail(rawName, code) {
-      const { account } = get();
-      const name = normalizeGuestUser(rawName);
-      try { await confirmAccountEmail(CONNECT_SERVICE_URL, name, code.trim(), account?.name === name ? sessionOf(account) : undefined); }
+      try { await confirmAccountEmail(CONNECT_SERVICE_URL, normalizeGuestUser(rawName), code.trim()); }
       catch (error) { throw new Error(failure(error, 'email')); }
       // O e-mail novo pode desfazer o vínculo do Google do antigo.
       if (get().account?.name === normalizeGuestUser(rawName)) await Promise.all([get().refreshEmail(), get().refreshSettings()]);

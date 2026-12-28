@@ -16869,5 +16869,5 @@
   "connect_delete_account_apple": "Confirm with Apple and delete",
   "connect_step_email": "Add your email",
   "connect_step_email_body": "You use it to sign in on the computer, in Settings › Connect.",
-  "connect_delete_account_needs_email": "To delete the account, add an email to it first: the confirmation code goes there."
+  "connect_delete_account_on_iphone": "To delete this account, open Hangar on the iPhone where you signed in with Apple."
 }
