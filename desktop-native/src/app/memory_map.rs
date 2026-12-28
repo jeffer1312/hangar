@@ -87,8 +87,8 @@ pub(super) struct MemoryMap {
     off: bool,
     read_at: Option<Instant>,
     graphs: HashMap<String, Arc<Graph>>,
-    /// Mostra também as notas sem ligação.
-    loose: bool,
+    /// Esconde as notas sem ligação.
+    hide_loose: bool,
     /// Os lugares sendo arrumados fora da tela.
     building: HashSet<String>,
 }
@@ -141,9 +141,9 @@ impl Hangar {
     /// O mapa do lugar. Sem ele, ou com ele velho, manda calcular fora da tela; o velho fica à vista até o novo ficar pronto.
     fn memory_map_graph(&mut self, place: &Arc<Place>, cx: &mut Context<Self>) -> Option<Arc<Graph>> {
         let known = self.memory_map.graphs.get(&place.id).cloned();
-        if known.as_ref().is_some_and(|g| g.loose == self.memory_map.loose && Arc::ptr_eq(&g.source, place)) { return known; }
+        if known.as_ref().is_some_and(|g| g.loose != self.memory_map.hide_loose && Arc::ptr_eq(&g.source, place)) { return known; }
         if self.memory_map.building.insert(place.id.clone()) {
-            let (place, connection, loose) = (place.clone(), self.connection, self.memory_map.loose);
+            let (place, connection, loose) = (place.clone(), self.connection, !self.memory_map.hide_loose);
             let task = cx.background_executor().spawn(async move { Graph::build(place, loose) });
             cx.spawn(async move |this, cx| {
                 let graph = Arc::new(task.await);
@@ -152,7 +152,7 @@ impl Hangar {
                     let map = &mut this.memory_map;
                     map.building.remove(&graph.place.id);
                     // O lugar ou a escolha das soltas mudou no meio da conta: o próximo desenho pede a do novo.
-                    if graph.loose == map.loose && map.places.ok().is_some_and(|places| places.iter().any(|p| Arc::ptr_eq(p, &graph.source))) {
+                    if graph.loose != map.hide_loose && map.places.ok().is_some_and(|places| places.iter().any(|p| Arc::ptr_eq(p, &graph.source))) {
                         map.graphs.insert(graph.place.id.clone(), graph);
                     }
                     cx.notify();
@@ -223,7 +223,7 @@ impl Hangar {
     /// Outra conexão é outra memória; a página aberta fica e lê a nova.
     pub(super) fn reset_memory_map_connection(&mut self) {
         let map = std::mem::take(&mut self.memory_map);
-        self.memory_map = MemoryMap { open: map.open, search: map.search, loose: map.loose, _search_events: map._search_events, ..Default::default() };
+        self.memory_map = MemoryMap { open: map.open, search: map.search, hide_loose: map.hide_loose, _search_events: map._search_events, ..Default::default() };
     }
 
     /// Abre a nota no explorador da Memória.
@@ -236,7 +236,7 @@ impl Hangar {
     }
 
     fn toggle_map_loose(&mut self, cx: &mut Context<Self>) {
-        self.memory_map.loose = !self.memory_map.loose;
+        self.memory_map.hide_loose = !self.memory_map.hide_loose;
         cx.notify();
     }
 
@@ -305,7 +305,7 @@ impl Hangar {
             });
         let search = self.memory_map.search.as_ref().map(|input| Input::new(input).small().w(px(240.)).cleanable(true)
             .aria_label(tr("memory_map_search")).prefix(chrome::small_icon(IconName::Search, 13., theme::faint())));
-        let (found, spin) = { let view = view.read(cx); (view.found_counts(), view.spin) };
+        let (found, spin) = { let view = view.read(cx); (view.found_counts(), view.spinning) };
         // Sem ligação nenhuma, as soltas são o mapa: não há o que esconder.
         let loose = graph.unlinked;
         let hideable = loose > 0 && loose < graph.source.notes.len();
@@ -322,8 +322,8 @@ impl Hangar {
             .child(div().text_size(px(12.5)).text_color(theme::muted()).child(counts))
             .child(div().flex_1())
             .when(hideable, |el| el.child(Button::new("memory-map-loose").outline().small()
-                .icon(if self.memory_map.loose { IconName::EyeOff } else { IconName::Eye })
-                .label(tr(if self.memory_map.loose { "memory_map_hide_loose" } else { "memory_map_show_loose" }))
+                .icon(if self.memory_map.hide_loose { IconName::Eye } else { IconName::EyeOff })
+                .label(tr(if self.memory_map.hide_loose { "memory_map_show_loose" } else { "memory_map_hide_loose" }))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_map_loose(cx)))))
             // Com "reduzir movimento" o mapa não gira: o botão não teria o que fazer.
             .child(Button::new("memory-map-spin").outline().small().disabled(cx.reduce_motion())

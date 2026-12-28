@@ -39,12 +39,12 @@ pub(crate) struct Graph {
     pub(super) order: Vec<usize>,
     /// Quantas notas do lugar não têm ligação, no desenho ou não.
     pub(super) unlinked: usize,
-    /// Do centro até onde ficam quase todas as notas ligadas: as poucas de fora não encolhem o mapa.
+    /// Do centro até onde ficam quase todas as notas do desenho: as poucas de fora não encolhem o mapa.
     reach: f32,
 }
 
 impl Graph {
-    /// Sem `loose`, as notas sem ligação ficam de fora: em volta das outras, elas formam um anel que não diz nada.
+    /// Sem `loose`, as notas sem ligação ficam de fora.
     pub(crate) fn build(source: Arc<Place>, loose: bool) -> Self {
         let count = source.notes.len();
         let links: Vec<[usize; 2]> = source.links.iter().copied().filter(|[a, b]| *a < count && *b < count && a != b).collect();
@@ -65,7 +65,7 @@ impl Graph {
         order.sort_by_key(|&i| std::cmp::Reverse(degree[i]));
         let radius = degree.iter().map(|&d| 3. + (d as f32).sqrt() * 1.7).collect();
         let at = settle(n, &links, &degree);
-        let mut far: Vec<f32> = (0..n).filter(|&i| links.is_empty() || degree[i] > 0).map(|i| at[i].0.hypot(at[i].1)).collect();
+        let mut far: Vec<f32> = at.iter().map(|p| p.0.hypot(p.1)).collect();
         far.sort_by(f32::total_cmp);
         let reach = far.get(far.len() * 97 / 100).copied().unwrap_or(0.) + 25.;
         let tones = place.notes.iter().map(|note| Tone::of(&place.id, &note.kind)).collect();
@@ -104,6 +104,8 @@ fn linked_only(place: &Place, links: &[[usize; 2]], linked: &[bool]) -> (Arc<Pla
 
 const MIN_ZOOM: f32 = 0.04;
 const MAX_ZOOM: f32 = 5.;
+/// Pixels em volta do meio da área onde o arrasto não gira.
+const PIVOT: f32 = 8.;
 
 /// O ponto do mapa no meio da área, o zoom e o giro.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -126,6 +128,14 @@ impl Camera {
     pub(super) fn drag(&mut self, from: Pos, to: Pos, size: Pos) {
         let (a, b) = (self.to_world(from, size), self.to_world(to, size));
         (self.x, self.y) = (self.x + a.0 - b.0, self.y + a.1 - b.1);
+    }
+
+    /// Quanto o mapa gira em volta do meio da área para acompanhar o ponteiro.
+    pub(super) fn turn(from: Pos, to: Pos, size: Pos) -> f32 {
+        let (a, b) = ((from.0 - size.0 / 2., from.1 - size.1 / 2.), (to.0 - size.0 / 2., to.1 - size.1 / 2.));
+        // Encostado no meio, um pixel de mouse viraria meia volta.
+        if a.0.hypot(a.1) < PIVOT || b.0.hypot(b.1) < PIVOT { return 0.; }
+        (a.0 * b.1 - a.1 * b.0).atan2(a.0 * b.0 + a.1 * b.1)
     }
 
     /// Aproxima ou afasta sem tirar do lugar o ponto sob o ponteiro.
@@ -360,6 +370,19 @@ mod tests {
         camera.drag((200., 100.), (320., 260.), size);
         let (x, y) = camera.to_screen(held, size);
         assert!((x - 320.).abs() < 1e-2 && (y - 260.).abs() < 1e-2, "{x} {y}");
+    }
+
+    #[test]
+    fn turning_takes_the_point_along_with_the_pointer() {
+        let size = (800., 500.);
+        let mut camera = Camera { x: 5., y: 5., scale: 1.3, angle: 0.4 };
+        // Mesma distância do meio, passando pelo lado esquerdo, onde o ângulo dá a volta.
+        let (from, to) = ((280., 160.), (280., 340.));
+        let held = camera.to_world(from, size);
+        camera.angle += Camera::turn(from, to, size);
+        let (x, y) = camera.to_screen(held, size);
+        assert!((x - to.0).abs() < 1e-2 && (y - to.1).abs() < 1e-2, "{x} {y}");
+        assert_eq!(Camera::turn((401., 250.), (399., 250.), size), 0.);
     }
 
     #[test]
