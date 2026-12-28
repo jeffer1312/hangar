@@ -213,6 +213,9 @@ const server = { id: 'srv1', label: 'fixture-server', baseUrl: 'https://fixture.
 let root: Root;
 let container: HTMLDivElement;
 
+const show = (paused: boolean) => act(async () => root.render(React.createElement(WorkingMarkPaused.Provider, { value: paused },
+  React.createElement(SessionList, { onClose: vi.fn() }))));
+
 async function mount(props: Partial<React.ComponentProps<typeof SessionList>> = {}) {
   await act(async () => {
     root.render(React.createElement(SessionList, { onClose: vi.fn(), ...props }));
@@ -320,8 +323,6 @@ describe('SessionList', () => {
     document.body.append(container);
     const other = document.createElement('input');
     document.body.append(other);
-    const show = (paused: boolean) => act(async () => root.render(React.createElement(WorkingMarkPaused.Provider, { value: paused },
-      React.createElement(SessionList, { onClose: vi.fn() }))));
     await show(false);
     const search = container.querySelector<HTMLInputElement>('input[aria-label="lista_filtrar"]')!;
     search.focus();
@@ -399,8 +400,6 @@ describe('SessionList', () => {
 
   it('coberta pela conversa, a troca de seção não anima, nem depois ao voltar', async () => {
     waitingOnTop();
-    const show = (paused: boolean) => act(async () => root.render(React.createElement(WorkingMarkPaused.Provider, { value: paused },
-      React.createElement(SessionList, { onClose: vi.fn() }))));
     await show(false);
     const row = useSessions.getState().rows[0];
     const setState = (state: 'working' | 'idle') => act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'a', state }] }));
