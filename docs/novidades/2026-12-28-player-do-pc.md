@@ -6,7 +6,7 @@ sistema: linux, windows
 experimente: Toque uma música ou um vídeo no computador e olhe o rodapé da barra lateral.
 animacao: player-do-pc
 ancora: music-player
-app: 34
+app: 35
 ---
 
 O que toca no seu computador aparece no rodapé da barra lateral: capa, nome da faixa, tocar, pausar, pular, posição e volume. Funciona com qualquer app que mostre a música nos controles de mídia do sistema, como Spotify, VLC ou o navegador, sem login.
