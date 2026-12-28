@@ -1511,7 +1511,7 @@ if [ "$QR_MOSTRADO" = 1 ]; then
 else
   echo "   2. No celular: abra o app Hangar e digite $URL_FIM e o token."
 fi
-echo "      O app: iPhone na App Store; Android em Configurações > Instalar no celular, no app do computador."
+echo "      O app: App Store (iPhone) ou Google Play (Android)."
 ITEM=3
 [ "$QUER_TAILSCALE" = 1 ] && { echo "   $ITEM. No celular: instale o app Tailscale e entre com a MESMA conta do PC."; ITEM=$((ITEM + 1)); }
 if [ "$ACESSO" = connect ]; then

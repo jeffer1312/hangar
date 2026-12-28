@@ -94,21 +94,6 @@ pub const GLYPH_MEMORY_SEARCH: &str = "memory/search.svg";
 pub const GLYPH_MEMORY_READ: &str = "memory/read.svg";
 pub const GLYPH_MEMORY_FORGET: &str = "memory/forget.svg";
 
-/// Prints do guia de instalação no Android (`app::devices`), pelo caminho `install-guide/<arquivo>`.
-macro_rules! install_guide {
-    ($($name:literal),* $(,)?) => {
-        fn install_guide(path: &str) -> Option<&'static [u8]> {
-            match path.strip_prefix("install-guide/")? { $($name => Some(include_bytes!(concat!("../assets/install-guide/", $name))),)* _ => None }
-        }
-    };
-}
-
-install_guide!("android-01-abrir-navegador.png", "android-02-baixando.png", "android-03-abrir-arquivo.png", "android-04-aviso-fonte.png",
-    "android-05-permitir-fonte.png", "android-06-instalar.png", "android-07-instalando.png", "android-08-abrir-app.png", "android-09-app-aberto.png",
-    "android-10-deslizar-para-cima.png", "android-11-abrir-configuracoes.png", "android-12-apps.png", "android-13-hangar.png",
-    "android-14-notificacoes.png", "android-15-ligar-notificacoes.png", "android-16-voltar.png", "android-17-uso-da-bateria.png",
-    "android-18-segundo-plano.png", "android-19-sem-restricoes.png", "android-20-pronto.png");
-
 /// Logos dos serviços do catálogo de integrações (Simple Icons, CC0), pelo `brand.icon` que o servidor manda.
 fn integration_logo(path: &str) -> Option<&'static [u8]> {
     macro_rules! logos { ($($name:literal),*) => {{ $(if path == concat!("integrations/", $name, ".svg") {
@@ -143,6 +128,8 @@ impl AssetSource for AppAssets {
             "providers/opencode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/opencode.svg")))),
             "editors/vscode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/vscode.svg")))),
             "editors/zed.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/zed.svg")))),
+            "stores/apple.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/stores/apple.svg")))),
+            "stores/android.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/stores/android.svg")))),
             GLYPH_MEMORY => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/memory.svg")))),
             GLYPH_INTEGRATIONS => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/integrations.svg")))),
             GLYPH_ASSISTANT => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/settings/assistant.svg")))),
@@ -153,7 +140,7 @@ impl AssetSource for AppAssets {
             GLYPH_MEMORY_FORGET => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/memory-forget.svg")))),
             _ => {}
         }
-        if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }
+        if let Some(bytes) = fileicons::load(path).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }
         if let Some(bytes) = ExtraIcons.load(path)? { return Ok(Some(bytes)); }
         gpui_kit::assets::Assets.load(path)
     }
