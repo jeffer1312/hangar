@@ -115,12 +115,17 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings, onOpenRepo 
     ) });
   }
   const measurementId = (item: typeof items[number]) => `${fontScale}:${item.spoken}`;
+  const minGap = theme.base.space[1];
   const widths = fitComposerItems(items.filter(item => measured[item.key] != null)
-    .map(item => ({ ...item, width: measured[item.key] })), availableWidth);
+    .map(item => ({ ...item, width: measured[item.key] })), availableWidth, minGap);
+  // A separação só usa a sobra depois de reservar os dados que já cabiam.
+  const visible = Object.values(widths);
+  const free = availableWidth - visible.reduce((sum, width) => sum + width, 0);
+  const gap = visible.length < 2 ? minGap : Math.max(minGap, Math.min(theme.base.space[3], Math.floor(free / (visible.length - 1))));
 
   return (
     <View style={styles.line}>
-      <View testID="composer-status-items" style={styles.items} onLayout={event => {
+      <View testID="composer-status-items" style={[styles.items, { gap }]} onLayout={event => {
         const width = event.nativeEvent.layout.width;
         setAvailableWidth(previous => previous === width ? previous : width);
       }}>
@@ -160,7 +165,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     flexWrap: 'nowrap',
     alignItems: 'center',
-    gap: theme.base.space[1],
     minWidth: 0,
     minHeight: 44,
   },
