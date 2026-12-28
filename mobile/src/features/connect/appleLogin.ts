@@ -19,14 +19,11 @@ export async function loadAppleLogin(): Promise<AppleModule | null> {
 /** `null` também enquanto confere. */
 export function useAppleLogin(): AppleModule | null {
   const [apple, setApple] = useState<AppleModule | null>(null);
-  const probe = ((globalThis as { appleProbe?: unknown[] }).appleProbe ??= []);
-  probe.push(['render', !!apple]);
   useEffect(() => {
     let alive = true;
-    probe.push(['effect', Platform.OS]);
-    loadAppleLogin().then((found) => { probe.push(['found', alive, !!found]); if (alive && found) setApple(found); probe.push(['set']); },
-      (error: unknown) => { probe.push(['failed', String(error)]); registrarDiag({ evento: 'connect.apple_failed', nivel: 'aviso', codigo: 'connect_apple_unavailable' }); });
-    return () => { probe.push(['cleanup']); alive = false; };
+    loadAppleLogin().then((found) => { if (alive && found) setApple(found); },
+      () => { registrarDiag({ evento: 'connect.apple_failed', nivel: 'aviso', codigo: 'connect_apple_unavailable' }); });
+    return () => { alive = false; };
   }, []);
   return apple;
 }

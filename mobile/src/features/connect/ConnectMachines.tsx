@@ -170,8 +170,7 @@ const computerLogin = (s: ConnectState) =>
   onlyAppleOpens(s) ? null : s.email?.email ?? s.account?.name ?? '';
 
 /** A troca de e-mail pede a senha ou, na conta que só a Apple abre, a folha dela neste aparelho. */
-function useEmailEditable() {
-  const appleHere = !!useAppleLogin();
+function useEmailEditable(appleHere: boolean) {
   return useConnect((s) => s.settings?.has_password !== false || (appleHere && onlyAppleOpens(s)));
 }
 
@@ -238,7 +237,7 @@ const spelled = (code: string) => code.replace('-', '').split('').join(' ');
 function InstallFirst({ onEmail }: { onEmail: () => void }) {
   const router = useRouter();
   const login = useConnect(computerLogin);
-  const emailEditable = useEmailEditable();
+  const emailEditable = useEmailEditable(!!useAppleLogin());
   const c = useSettingsColors();
   const code = useInstallCode();
   const pending = useConnect((s) => s.device?.status === 'pending');
@@ -496,11 +495,11 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
   const name = useConnect((s) => s.account?.name);
   // A troca de senha pede a atual, que a conta aberta pelo e-mail, pelo Google ou pela Apple não tem.
   const withPassword = useConnect((s) => s.settings?.has_password !== false);
-  const emailEditable = useEmailEditable();
+  const appleHere = !!useAppleLogin();
+  const emailEditable = useEmailEditable(appleHere);
   const email = useConnect((s) => s.email);
   const emailError = useConnect((s) => s.emailError);
   const emailSupported = useConnect((s) => s.emailSupported);
-  const appleHere = !!useAppleLogin();
   // No iPhone o Google só aparece ao lado da Apple, como na entrada.
   const withGoogle = useConnect((s) => (Platform.OS === 'android' || appleHere) && !!s.settings?.google_available);
   // Já vinculada, a linha aparece em qualquer aparelho, para desvincular.

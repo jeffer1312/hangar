@@ -475,8 +475,6 @@ async function onIphone(work: () => Promise<void>) {
   Platform.OS = 'ios';
   try { await work(); } finally { Platform.OS = os; }
 }
-/** A tela já perguntou antes: quando esta resposta chega, a dela também chegou. */
-const appleReady = () => act(async () => { expect(await loadAppleLogin()).toBeTruthy(); });
 const withAppleBinary = () => {
   ios.modules = { ExponentConstants: { manifest: { ios: { usesAppleSignIn: true } } }, ExpoAppleAuthentication: {}, ExpoWebBrowser: {} };
 };
@@ -494,14 +492,7 @@ describe('vincular a Apple', () => {
     withAppleBinary();
     await onIphone(async () => {
       await render();
-      await appleReady();
-      const probe = (globalThis as { appleProbe?: unknown[] }).appleProbe!;
-      await vi.waitFor(() => expect(link()).toBeTruthy()).catch(async () => {
-        const before = JSON.stringify(probe.slice(-40));
-        const { settings: loaded, device } = useConnect.getState();
-        await act(async () => { useConnect.setState({ emailError: 'fixture' }); });
-        throw new Error(JSON.stringify({ before, after: probe.slice(-6), linkAfterStore: !!link(), loaded, device, text: el.textContent }));
-      });
+      await vi.waitFor(() => expect(link()).toBeTruthy());
       expect(button(`${m.connect_google_link()}, ${m.connect_google()}`)).toBeTruthy();
       await act(async () => link()!.click());
       await vi.waitFor(() => expect(unlink()).toBeTruthy());
@@ -884,7 +875,6 @@ describe('excluir conta', () => {
     settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
     await onIphone(async () => {
       await open();
-      await appleReady();
       await vi.waitFor(() => expect(button(m.connect_delete_account_apple())).toBeTruthy());
       expect(el.querySelector(`input[aria-label="${m.connect_delete_account_password()}"]`)).toBeNull();
       expect(button(m.connect_reset_send())).toBeUndefined();
