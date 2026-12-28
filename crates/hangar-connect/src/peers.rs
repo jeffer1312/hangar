@@ -13,11 +13,12 @@ use reqwest::header::CONTENT_TYPE;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 
 use super::ConnectError;
 use super::config::{valid_host, valid_label};
 use super::devices::{PENDING_TTL, Refusal, Store};
-use super::state::{Linked, service_base};
+use super::state::{Linked, PreviousName, service_base};
 use super::supervisor::off_thread;
 
 /// A descoberta segura uma tela aberta: serviço fora não pode prender o Tailscale junto.
@@ -136,22 +137,37 @@ pub fn expected_host(linked: &Linked, id: &str) -> Option<String> {
     linked.host.split_once('.').map(|(_, rest)| format!("{id}.{rest}"))
 }
 
-/// A linha que outra máquina guarda desta (`GET /api/peers` de lá) com um endereço que esta já não tem, na mesma conta: ela
-/// foi religada com outro nome. A que o dono desligou lá não conta.
-pub fn former_address(linked: &Linked, row: &Value) -> bool {
-    let host = row["base_url"].as_str().and_then(|raw| reqwest::Url::parse(raw).ok()).and_then(|url| url.host_str().map(str::to_owned));
-    row["enabled"] != false && host.is_some_and(|host| host != linked.host
-        && host.split_once('.').is_some_and(|(id, _)| expected_host(linked, id).as_deref() == Some(host.as_str())))
+/// O nome que esta máquina tinha nesta conta antes de ser religada com o de agora.
+#[derive(Clone)]
+pub struct FormerName { host: String, until: u64 }
+
+impl FormerName {
+    pub fn of(linked: &Linked, previous: &PreviousName) -> Option<Self> {
+        let host = expected_host(linked, &previous.machine_id).filter(|host| previous.account == linked.account && *host != linked.host)?;
+        Some(Self { host, until: previous.until })
+    }
+
+    /// A linha que outra máquina guarda desta (`GET /api/peers` de lá) ainda no nome antigo. A que o dono desligou lá não conta.
+    pub fn held_by(&self, row: &Value) -> bool {
+        row["enabled"] != false && row["base_url"].as_str().and_then(host_of).as_deref() == Some(self.host.as_str())
+    }
+
+    /// A ligação é do nome antigo, e caiu com ele. Numa feita depois, a recusa é de quem a revogou, e nada religa sozinho.
+    pub fn covers(&self, issued_at: u64) -> bool { issued_at <= self.until }
 }
 
 /// O nome na conta de uma máquina do `peers.json` que fala com esta só pela credencial da conta. A desligada pelo dono, a de
 /// outra conta e a própria ficam de fora.
 pub fn account_peer(linked: &Linked, entry: &Value) -> Option<String> {
     if entry["connect"] != true || entry["enabled"] == false { return None; }
-    let url = reqwest::Url::parse(entry["base_url"].as_str()?).ok()?;
-    let host = url.host_str()?;
+    let host = host_of(entry["base_url"].as_str()?)?;
     let (id, _) = host.split_once('.')?;
-    (id != linked.machine_id && valid_label(id) && expected_host(linked, id).as_deref() == Some(host)).then(|| id.to_owned())
+    (id != linked.machine_id && valid_label(id) && expected_host(linked, id).as_deref() == Some(host.as_str())).then(|| id.to_owned())
+}
+
+// Host com ponto final é o mesmo host para o DNS.
+fn host_of(raw: &str) -> Option<String> {
+    reqwest::Url::parse(raw).ok()?.host_str().map(|host| host.trim_end_matches('.').to_lowercase())
 }
 
 fn domain_of(host: &str) -> Option<&str> {
@@ -160,8 +176,6 @@ fn domain_of(host: &str) -> Option<&str> {
 
 /// `url` é endereço de máquina do Connect? `link` é o endereço desta máquina, se ela estiver ligada.
 pub fn on_connect_host(link: Option<&str>, url: &str) -> bool {
-    // Host com ponto final é o mesmo host para o DNS.
-    let host_of = |raw: &str| reqwest::Url::parse(raw).ok().and_then(|url| url.host_str().map(|host| host.trim_end_matches('.').to_lowercase()));
     let Some(host) = host_of(url) else { return false };
     let under = |domain: &str| host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.'));
     under(DEFAULT_DOMAIN) || link.and_then(host_of).is_some_and(|own| domain_of(&own).is_some_and(under))
@@ -306,6 +320,7 @@ pub struct PeerLinker {
     /// O `CP_SERVER_ID` desta máquina: a chave dela no `peers.json` da outra.
     pub server_id: String,
     pub links: Links,
+    pub former: Option<FormerName>,
     /// Grava a entrada no `peers.json` desta máquina. Roda fora do executor assíncrono.
     pub save: Arc<dyn Fn(&Value) -> Result<(), ConnectError> + Send + Sync>,
 }
@@ -313,16 +328,15 @@ pub struct PeerLinker {
 impl PeerLinker {
     /// Em tarefa própria: o cartão leva minutos. `false`: esta ligação já está em curso. O andamento
     /// sai em `Links::list`.
-    pub fn start(self, id: String) -> bool {
+    pub fn start(self, id: String) -> bool { self.run(id).is_some() }
+
+    /// Como [`Self::start`], com o desfecho.
+    pub fn run(self, id: String) -> Option<JoinHandle<Result<Value, ConnectError>>> {
         if !self.links.begin(&id) {
-            return false;
+            return None;
         }
         let (links, watched) = (self.links.clone(), id.clone());
-        watch_link(links, watched, tokio::spawn(async move {
-            let outcome = self.link_account_machine(&id).await;
-            self.links.finish(&id, &outcome);
-        }));
-        true
+        Some(watch_link(links, watched, tokio::spawn(async move { self.link_account_machine(&id).await })))
     }
 
     /// Devolve a entrada gravada, com a forma do `peers.json` mais o `id` que é a chave dela.
@@ -366,9 +380,14 @@ impl PeerLinker {
             sent => return sent.map(drop),
         }
         let rows: Vec<Value> = fetch(http.get(&peers).bearer_auth(token)).await?;
-        if !rows.iter().any(|row| row["id"] == self.server_id.as_str() && former_address(&self.linked, row)) { return Err(Failure::Refused(409)); }
+        let old = |row: &Value| row["id"] == self.server_id.as_str() && self.former.as_ref().is_some_and(|former| former.held_by(row));
+        if !rows.iter().any(old) { return Err(Failure::Refused(409)); }
         fetch::<Value>(http.delete(format!("{peers}/{}", self.server_id)).bearer_auth(token)).await?;
-        send().await.map(drop)
+        // Sem a entrada antiga nem a nova, B deixaria de conhecer esta máquina.
+        match send().await {
+            Ok(_) => Ok(()),
+            Err(_) => send().await.map(drop),
+        }
     }
 
     /// Guarda o token de B no `peers.json` desta máquina e emite a credencial de volta.
@@ -408,11 +427,13 @@ async fn revoke_on_peer(http: &reqwest::Client, reach: &str, device_id: &str, to
 }
 
 /// Tarefa que entra em pânico não chega ao `finish`: a linha ficaria em `Requesting`, e `begin` recusaria ligar de novo.
-fn watch_link(links: Links, id: String, link: tokio::task::JoinHandle<()>) -> tokio::task::JoinHandle<()> {
+fn watch_link(links: Links, id: String, link: JoinHandle<Result<Value, ConnectError>>) -> JoinHandle<Result<Value, ConnectError>> {
     tokio::spawn(async move {
-        if link.await.is_err() {
-            links.finish(&id, &Err(ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_peer_interrupted", "a ligação com a outra máquina parou no meio; ligue de novo")));
-        }
+        let outcome = link.await.unwrap_or_else(|_| {
+            Err(ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_peer_interrupted", "a ligação com a outra máquina parou no meio; ligue de novo"))
+        });
+        links.finish(&id, &outcome);
+        outcome
     })
 }
 
@@ -478,16 +499,22 @@ mod tests {
         }
     }
 
+    fn former(account: &str, machine_id: &str) -> Option<FormerName> {
+        FormerName::of(&linked("https://connect.hangar.dev.br"), &PreviousName { account: account.into(), machine_id: machine_id.into(), until: 100 })
+    }
+
     #[test]
-    fn only_an_old_address_of_this_machine_in_the_same_account_is_replaced() {
-        let own = linked("https://connect.hangar.dev.br");
+    fn only_what_was_linked_under_the_old_name_is_linked_again() {
+        assert!(former("acme", "pc-a").is_none(), "o nome é o mesmo");
+        assert!(former("outra", "nome-antigo").is_none());
+        let old = former("acme", "nome-antigo").unwrap();
+        assert!(old.covers(100) && !old.covers(101), "ligada depois, a recusa é de quem a revogou");
         let row = |url: &str| json!({"id": "pc", "base_url": url});
-        assert!(former_address(&own, &row("https://nome-antigo.acme.hangar.dev.br")));
-        assert!(!former_address(&own, &row("https://pc-a.acme.hangar.dev.br")), "já é o endereço de agora");
-        for other in ["https://nome-antigo.outra.hangar.dev.br", "https://pc.tail.ts.net", "sem-endereco"] {
-            assert!(!former_address(&own, &row(other)), "{other}");
+        assert!(old.held_by(&row("https://nome-antigo.acme.hangar.dev.br")));
+        for other in ["https://pc-a.acme.hangar.dev.br", "https://pc-c.acme.hangar.dev.br", "https://nome-antigo.outra.hangar.dev.br", "sem-endereco"] {
+            assert!(!old.held_by(&row(other)), "{other}");
         }
-        assert!(!former_address(&own, &json!({"base_url": "https://nome-antigo.acme.hangar.dev.br", "enabled": false})), "desligada pelo dono de lá");
+        assert!(!old.held_by(&json!({"base_url": "https://nome-antigo.acme.hangar.dev.br", "enabled": false})), "desligada pelo dono de lá");
     }
 
     #[test]
@@ -502,13 +529,13 @@ mod tests {
         assert_eq!(account_peer(&own, &json!({"base_url": "https://pc-b.acme.hangar.dev.br", "connect": true, "enabled": false})), None);
     }
 
-    /// Religada com outro nome, esta máquina troca a entrada antiga dela em B; a de outra conta fica, e a entrega falha.
+    /// Religada com outro nome, esta máquina troca a entrada antiga dela em B; a de outra máquina fica, e a entrega falha.
     #[tokio::test]
     async fn the_handover_replaces_the_entry_with_the_old_address() {
         use axum::extract::Path;
         use axum::response::IntoResponse;
         use axum::routing::{delete, get};
-        for (saved, delivered) in [("https://nome-antigo.acme.hangar.dev.br", true), ("https://pc.outra.hangar.dev.br", false)] {
+        for (saved, delivered) in [("https://nome-antigo.acme.hangar.dev.br", true), ("https://pc-c.acme.hangar.dev.br", false)] {
             let book = Arc::new(Mutex::new(Some(saved.to_owned())));
             let (read, put, gone) = (book.clone(), book.clone(), book.clone());
             let app = axum::Router::new()
@@ -531,7 +558,7 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let dir = tempfile::tempdir().unwrap();
             let linker = PeerLinker { linked: linked("https://connect.hangar.dev.br"), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
-                server_id: "pc".into(), links: Links::default(), save: Arc::new(|_| Ok(())) };
+                server_id: "pc".into(), links: Links::default(), former: former("acme", "nome-antigo"), save: Arc::new(|_| Ok(())) };
             let handed = json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br", "token": "volta", "connect": true});
             let sent = linker.hand_over(&client(LINK_TIMEOUT).unwrap(), &reach, "credencial", &handed).await;
             server.abort();
@@ -603,7 +630,7 @@ mod tests {
     async fn a_panic_in_the_link_ends_it_as_failed() {
         let links = Links::default();
         assert!(links.begin("pc-b"));
-        watch_link(links.clone(), "pc-b".into(), tokio::spawn(async { panic!("ligação caiu") })).await.unwrap();
+        watch_link(links.clone(), "pc-b".into(), tokio::spawn(async { panic!("ligação caiu") })).await.unwrap().unwrap_err();
         assert_eq!(links.list()[0].stage, Stage::Failed, "a linha sai de `Requesting`");
         assert_eq!(links.list()[0].code, Some("connect_peer_interrupted"));
         assert!(links.begin("pc-b"), "dá para ligar de novo");

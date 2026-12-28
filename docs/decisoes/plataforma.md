@@ -663,8 +663,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
   conta toda, e quem acabou de provar o e-mail (código ou Google) entra sem liberação, salvo com "exigir aprovação". Todo
   app adiciona sozinho os computadores da conta; o que a pessoa tirou do app não volta sozinho
-  ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). Credencial recusada (401) com o aparelho ou a
-  máquina ainda liberados na conta é refeita sozinha, com 10 min entre duas, no app e entre computadores
+  ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). Credencial recusada (401) com o
+  aparelho ainda liberado na conta é refeita sozinha pelo app, com 10 min entre duas; entre computadores, só a feita com o nome antigo
   ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
   ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
@@ -9674,10 +9674,13 @@ notebook e o celular, sem que ninguém tivesse trocado token.
   liberação dela não há bilhete. Antes a recusada contava como "no app" e esperava um toque que ninguém sabia dar.
 - **Só o que a pessoa tirou do app fica fora.** A recusa deixou de entrar nessa lista.
 - **10 minutos entre duas entradas no mesmo computador**, para um que recusa a credencial que acabou de dar não virar laço.
-- **Entre computadores, quem é recusado pede de novo** (`connect_route::relink`), e tira do outro lado a entrada com o endereço
-  antigo dele: aparelho não troca endereço de par salvo (`peers_other_address`), só apaga e grava de novo.
+- **Entre computadores, só se refaz a ligação feita com o nome antigo** (`connect_route::relink`, `FormerName`). A máquina que o
+  dono tira em Máquinas também passa a recusar, e o 401 não diz o motivo: religar sempre desfaria a escolha dele. O nome antigo vem
+  de `last-link.json`, e a ligação precisa ser de antes dele. A entrada antiga do outro lado é apagada e gravada de novo, porque
+  aparelho não troca endereço de par salvo (`peers_other_address`).
 - **O celular tirado da conta oferece "Entrar de novo"**, não "Pedir liberação de novo": o código ou o Google provam quem é e o
-  liberam na hora. Voltar sozinho deixaria um celular roubado voltar também.
+  liberam na hora. Voltar sozinho deixaria um celular roubado voltar também. O nativo segue com "Pedir liberação de novo": lá a
+  conta também é lida pelo Hangar do próprio computador.
 
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)
 

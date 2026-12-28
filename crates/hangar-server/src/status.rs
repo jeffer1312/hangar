@@ -479,7 +479,7 @@ pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInf
             Ok(Ok(Some(body))) => json_no_store(body.to_string()),
             Ok(Ok(None)) => peer_failed(None),
             Ok(Err(error)) => {
-                if matches!(error, crate::groups::peers::PeerError::Refused { status: 401, .. }) { crate::machine_peers::connect_route::relink(&st, &id); }
+                if matches!(error, crate::groups::peers::PeerError::Refused { status: 401, .. }) { crate::machine_peers::connect_route::relink(&st, &id, true); }
                 peer_failed(Some(&error))
             }
             Err(_) => crate::session_write::detail(StatusCode::BAD_GATEWAY, "status_peer_unreachable",

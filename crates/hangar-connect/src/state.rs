@@ -210,10 +210,19 @@ fn last_link(dir: &Path) -> Option<LastLink> {
 
 /// O nome que esta máquina teve e a conta dele: quem a religa pede o mesmo, senão ela viraria outro computador.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct PreviousName { pub account: String, pub machine_id: String }
+pub struct PreviousName {
+    pub account: String,
+    pub machine_id: String,
+    /// Quando ela saiu dele, em segundos Unix.
+    #[serde(skip)]
+    pub until: u64,
+}
 
 pub fn previous_name(dir: &Path) -> Option<PreviousName> {
-    last_link(dir).map(|last| PreviousName { account: last.account, machine_id: last.machine_id })
+    let last = last_link(dir)?;
+    // O arquivo só é escrito ao desligar.
+    let until = std::fs::metadata(dir.join(LAST_FILE)).and_then(|file| file.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(PreviousName { account: last.account, machine_id: last.machine_id, until })
 }
 
 /// O hash da chave anterior, quando o pedido volta ao nome que esta máquina já teve nesta conta.
@@ -392,7 +401,8 @@ mod tests {
         super::write(dir.path(), &linked).unwrap();
         super::remove(dir.path()).unwrap();
         assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-a")), Some(super::key_hash(&linked.machine_key)));
-        assert_eq!(super::previous_name(dir.path()), Some(super::PreviousName { account: "acme".into(), machine_id: "pc-a".into() }));
+        let previous = super::previous_name(dir.path()).unwrap();
+        assert_eq!((previous.account.as_str(), previous.machine_id.as_str()), ("acme", "pc-a"));
         assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-b")), None);
         assert_eq!(super::previous_key(dir.path(), &request("outra", "pc-a")), None);
         let kept = std::fs::read_to_string(dir.path().join(super::LAST_FILE)).unwrap();

@@ -896,9 +896,7 @@ impl Hangar {
     /// O pedido de ligar o servidor de `api` à conta, comum às telas; `done` recebe a resposta.
     fn sign_in_link(&mut self, api: Api, name: &str, account: SavedAccount, window: &mut Window, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Window, &mut Context<Self>) + 'static) {
-        let here = api.is_loopback();
-        let before = self.account.this.as_ref().filter(|_| here).and_then(|computer| computer.previous_in(&account.name));
-        let base = before.unwrap_or_else(|| link_name(name));
+        let (here, base) = (api.is_loopback(), link_name(name));
         if here { self.account.linking = Some(base.clone()); }
         let (tx, rx) = futures::channel::oneshot::channel();
         self.runtime.spawn(async move { let _ = tx.send(link_this_computer(&api, &account.name, &account.session.token, &base).await); });

@@ -199,7 +199,7 @@ function DeviceState() {
   // Sem a conta, a tela volta à entrada: o código ou o Google provam de novo quem é, e o aparelho entra liberado.
   if (status === 'revoked') return <>
     <Notice text={m.connect_device_revoked_notice()} error />
-    <MachineGroup><MachineRow title={m.connect_reenter()} action onPress={tap(() => useConnect.getState().signOut().catch((e: Error) => toast.erro(e.message)))} /></MachineGroup>
+    <MachineGroup><MachineRow title={m.connect_reenter()} action onPress={tap(() => useConnect.getState().signOut().catch((e: Error) => { toast.erro(e.message); }))} /></MachineGroup>
   </>;
   return null;
 }

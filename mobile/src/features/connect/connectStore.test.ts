@@ -929,6 +929,7 @@ describe('aparelho da conta', () => {
     expect(registers(calls)).toEqual([]);
 
     await connect().signOut();
+    expect(vault.has(DEVICE_KEY)).toBe(false);
     await connect().confirmLoginCode('req1', 'ana@example.com', '123456');
     expect(connect().device).toEqual({ id: 'ad10', secret: 'ad10-secret', status: 'approved' });
   });
@@ -1240,6 +1241,8 @@ describe('listas e legendas da tela', () => {
     expect(missingMachines([{ ...online, device_status: 'pending' }, { ...online, device_status: 'approved' }], [])).toHaveLength(1);
     expect(missingMachines([online], [entry])).toEqual([]);
     expect(missingMachines([online], [{ ...entry, disabled: true }])).toEqual([online]);
+    // De volta à senha guardada depois da recusa: a credencial da conta também se refaz.
+    expect(missingMachines([online], [{ ...entry, credential: undefined, connectOff: true }])).toEqual([online]);
   });
 
   it('computador: no ar com a cidade, desligado com quando e onde foi visto', () => {

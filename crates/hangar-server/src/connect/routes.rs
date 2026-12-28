@@ -540,11 +540,18 @@ async fn app_ticket(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     }
 }
 
-pub(crate) fn peer_linker(st: &AppState, linked: Linked, store: crate::machine_peers::store::Store) -> PeerLinker {
-    PeerLinker { linked, devices: st.connect_devices.clone(), server_id: st.current_server_id(), links: st.connect_supervisor.peer_links().clone(),
-        save: Arc::new(move |entry: &Value| store.put_from(entry, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
-            ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
-        })) }
+/// `renews`: a chave e o token da entrada que a ligação refaz sozinha; tirada ou trocada pelo dono no caminho, ela fica como ele deixou.
+pub(crate) async fn peer_linker(st: &AppState, linked: Linked, store: crate::machine_peers::store::Store, renews: Option<(String, String)>) -> PeerLinker {
+    let former = st.connect_supervisor.previous_name().await.and_then(|previous| peers::FormerName::of(&linked, &previous));
+    PeerLinker { linked, devices: st.connect_devices.clone(), server_id: st.current_server_id(), links: st.connect_supervisor.peer_links().clone(), former,
+        save: Arc::new(move |entry: &Value| {
+            if let Some((id, token)) = &renews && (entry["id"] != id.as_str() || store.tolerant().get(id).is_none_or(|kept| kept["token"] != token.as_str())) {
+                return Err(ConnectError::new(StatusCode::CONFLICT, "connect_peer_entry_changed", format!("a entrada de '{id}' mudou durante a ligação")));
+            }
+            store.put_from(entry, entry["connect_return_device"].as_str()).map(|_| ()).map_err(|failure| {
+                ConnectError::new(StatusCode::from_u16(failure.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), failure.code, failure.msg)
+            })
+        }) }
 }
 
 /// Volta na hora com 202. O aparelho do dono também liga: a credencial emitida aqui vai direto à outra
@@ -570,7 +577,7 @@ async fn link_peer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         return error(&headers, StatusCode::CONFLICT, "peers_other_address", "essa máquina já está em outro endereço");
     }
     drop(book);
-    if !peer_linker(&st, linked, store).start(id.clone()) {
+    if !peer_linker(&st, linked, store, None).await.start(id.clone()) {
         return error(&headers, StatusCode::CONFLICT, "connect_peer_linking", "esta ligação já está em curso");
     }
     reply(&headers, StatusCode::ACCEPTED, json!({"machine_id": id, "stage": "requesting"}))

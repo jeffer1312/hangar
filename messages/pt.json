@@ -11091,7 +11091,7 @@
   "connect_machine_added": "Neste aparelho",
   "connect_error_install_id": "Não deu para ler o identificador deste celular no cofre. Tente de novo.",
   "connect_install_code_no_random": "Este celular não gera um identificador seguro, então não há código. Confira pelo nome do aparelho.",
-  "connect_refused_help": "A entrada deste aparelho foi recusada ou revogada. Peça de novo e aprove na máquina.",
+  "connect_refused_help": "O acesso deste aparelho foi recusado. Se a conta ainda o libera, ele volta sozinho em alguns minutos.",
   "connect_reenter": "Entrar de novo",
   "connect_reenter_unknown": "A máquina {name} não está nesta conta. Entre na conta dela para pedir de novo.",
   "connect_reenter_offline": "A máquina {name} está fora do ar. Tente de novo quando ela voltar.",

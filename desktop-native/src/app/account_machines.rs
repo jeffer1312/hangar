@@ -51,10 +51,8 @@ fn memory_key(host: &str) -> Option<String> {
 
 /// Os endereços do Connect de uma entrada da lista: o dela e o do terceiro caminho.
 pub(super) fn connect_hosts(entry: &ServerEntry) -> Vec<String> {
-    [Some(entry.address.as_str()), entry.connect.as_ref().map(|route| route.url.as_str())].into_iter().flatten().filter_map(address_host).collect()
+    [Some(entry.address.as_str()), entry.connect.as_ref().map(|route| route.url.as_str())].into_iter().flatten().filter_map(crate::voice::host_of).collect()
 }
-
-fn address_host(address: &str) -> Option<String> { url::Url::parse(address).ok()?.host_str().map(str::to_owned) }
 
 /// A entrada de um computador que ainda não terminou. `next`: quando tenta de novo sozinho (segundos Unix); sem ele, só pelo
 /// toque da pessoa.
@@ -245,11 +243,6 @@ fn previous_link(status: &Value) -> Option<(String, String)> {
 }
 
 impl ThisComputer {
-    /// O nome que ele tinha em `account`: religado com outro, viraria mais um computador na conta.
-    pub(super) fn previous_in(&self, account: &str) -> Option<String> {
-        self.previous.as_ref().filter(|(owner, _)| owner == account).map(|(_, name)| name.clone())
-    }
-
     /// `host` é ele antes de sair da conta.
     fn was(&self, host: &str) -> bool {
         self.host.is_none() && self.previous.as_ref().is_some_and(|(account, name)| split_host(host) == Some((name, account)))
@@ -371,7 +364,7 @@ pub(in crate::app) struct AccountWatch {
     memory_failing: bool,
     pub(super) list: Option<Result<Vec<ConnectMachine>, String>>,
     pub(super) this: Option<ThisComputer>,
-    /// Por endereço: o pedido que ainda não terminou, e quando cada um entrou, para o brilho da linha.
+    /// Por endereço: o pedido que ainda não terminou, e quando cada um entrou, para o brilho da linha e a espera da reentrada.
     attempts: HashMap<String, Attempt>,
     added_at: HashMap<String, Instant>,
     /// Os endereços salvos que recusaram a credencial deste app (401), até a máquina aceitar uma.
@@ -554,8 +547,13 @@ impl Hangar {
     fn inside(&self, host: &str) -> bool { self.in_app_list(host) && !self.refuses(host) }
 
     fn refuses(&self, host: &str) -> bool {
-        self.servers.iter().any(|entry| !entry.disabled && !entry.invite && address_host(&entry.address).as_deref() == Some(host)
+        self.servers.iter().any(|entry| !entry.disabled && !entry.invite && crate::voice::host_of(&entry.address).as_deref() == Some(host)
             && self.account.refused.contains(&super::servers::norm(&entry.address)))
+    }
+
+    /// Reconectar trocaria o que a pessoa está digitando: a mensagem da fila em edição, ou outro servidor no diálogo de conexão.
+    fn typing_connection(&self, address: &str, cx: &Context<Self>) -> bool {
+        self.queue_edit_active() || self.connection_dialog && super::servers::norm(&self.address.read(cx).value()) != address
     }
 
     fn is_this_host(&self, host: &str) -> bool {
@@ -625,7 +623,7 @@ impl Hangar {
                         let entry = this.keep_entered(entry, machine_id, cx);
                         let address = super::servers::norm(&entry.address);
                         // Aberta e recusada, ela (ou a conversa dela na tela) segue com a credencial antiga até reconectar.
-                        if this.account.refused.remove(&address) {
+                        if this.account.refused.remove(&address) && !this.typing_connection(&address, cx) {
                             if this.is_active_key(&address) { this.activate_server(entry, window, cx); }
                             else if this.open_key().as_deref() == Some(address.as_str()) && let Some(session) = this.selected.clone()
                                 && let Ok(api) = crate::api::Api::new(&entry.address, &entry.token) { this.open_session(Some(api), session, window, cx); }
@@ -703,6 +701,7 @@ impl Hangar {
         (account.waiting, account.blocked, account.requesting) = (None, false, false);
         account.attempts.clear();
         account.tries.clear();
+        account.added_at.clear();
     }
 
     /// "Pedir liberação de novo", depois de a conta tirar o acesso deste app.
@@ -882,8 +881,7 @@ mod tests {
     fn a_computer_off_the_account_keeps_the_name_it_had_there() {
         let status = serde_json::json!({"linked": false, "previous": {"account": "jeff", "machine_id": "notebook"}});
         let this = ThisComputer { previous: previous_link(&status), read: true, ..ThisComputer::default() };
-        assert_eq!(this.previous_in("jeff").as_deref(), Some("notebook"));
-        assert_eq!(this.previous_in("outra"), None, "em outra conta o nome é livre");
+        assert_eq!(this.previous, Some(("jeff".to_owned(), "notebook".to_owned())));
         assert!(this.was("notebook.jeff.hangar.dev.br"), "a linha dele na conta não entra como outro computador");
         for other in [HOST, "notebook.outra.hangar.dev.br"] { assert!(!this.was(other), "{other}"); }
         let linked = ThisComputer { host: Some(HOST.into()), ..this };

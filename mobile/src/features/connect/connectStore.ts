@@ -272,7 +272,7 @@ export async function readInstallCode(): Promise<string> {
 /** Máquinas da conta ligadas, liberadas e fora deste aparelho, ou que recusaram a credencial dele: quem o libera é a conta. */
 export function missingMachines(machines: ConnectMachine[] | null, servers: Server[]): ConnectMachine[] {
   const own = ownServers(servers);
-  return (machines ?? []).filter((machine) => machine.online && machine.device_status !== 'pending' && !own.some((server) => sameMachine(server, machine) && !needsEntry(server)));
+  return (machines ?? []).filter((machine) => machine.online && machine.device_status !== 'pending' && !own.some((server) => sameMachine(server, machine) && !needsEntry(server) && !server.connectOff));
 }
 
 export function sameMachine(server: Server, machine: ConnectMachine): boolean {
@@ -425,8 +425,8 @@ export const useConnect = create<ConnectState>((set, get) => {
   let settingsTurn = 0;
   // Os que saíram do app com uma entrada em voo: ela não os traz de volta.
   const dropped = new Map<string, number>();
-  /** Quando cada endereço entregou a última credencial. */
-  const enteredAt = new Map<string, number>();
+  /** A partir de quando cada endereço, tendo recusado a credencial que deu, pode dar outra sozinho. */
+  const reenterAt = new Map<string, number>();
 
   const sessionOf = (account: ConnectAccount): AccountSession => {
     const device = get().device;
@@ -569,7 +569,7 @@ export const useConnect = create<ConnectState>((set, get) => {
     for (const machine of missingMachines(machines, servers)) {
       const entry = get().entries[machine.machine_id];
       if (removedFromApp(machine) || (entry && !entry.retryAt)) continue;
-      const wait = Math.max(entry?.retryAt ?? 0, (enteredAt.get(machine.host) ?? -REENTER_AFTER_MS) + REENTER_AFTER_MS) - Date.now();
+      const wait = Math.max(entry?.retryAt ?? 0, reenterAt.get(machine.host) ?? 0) - Date.now();
       if (wait > 0) next = Math.min(next, wait);
       else void requestEntry(machine);
     }
@@ -592,7 +592,7 @@ export const useConnect = create<ConnectState>((set, get) => {
       if (dropped.get(id) !== droppedBefore) return null;
       // O token sai uma vez só e a máquina é desta pessoa: guarda mesmo se a conta mudou.
       const saved = useServers.getState().addConnected(server);
-      enteredAt.set(machine.host, Date.now());
+      reenterAt.set(machine.host, Date.now() + REENTER_AFTER_MS);
       if (sameAccount()) setEntry(id, null);
       return saved;
     } catch (error) {
@@ -642,7 +642,7 @@ export const useConnect = create<ConnectState>((set, get) => {
     try { await SecureStore.setItemAsync(KEY, JSON.stringify(account)); }
     catch { throw new Error(m.connect_error_vault()); }
     vouched.clear();
-    enteredAt.clear();
+    reenterAt.clear();
     set({ account, machines: null, machinesError: '', entries: {}, device: null, deviceError: '', devices: noDevices, notice: '',
       email: email ? { email, pending: null } : null, emailError: '', emailSupported: true, entered, googleWaiting: false, googleTaken: '', settings: null });
     void get().refreshMachines();
@@ -878,8 +878,11 @@ export const useConnect = create<ConnectState>((set, get) => {
     },
     async signOut() {
       authTurn++;
-      try { await SecureStore.deleteItemAsync(KEY); }
-      catch { throw new Error(m.connect_error_vault()); }
+      try {
+        // O revogado não serve à próxima entrada: guardado, a senha voltaria a ele em vez de pedir a liberação de outro.
+        if (get().device?.status === 'revoked') await SecureStore.deleteItemAsync(DEVICE_KEY);
+        await SecureStore.deleteItemAsync(KEY);
+      } catch { throw new Error(m.connect_error_vault()); }
       signedOut('');
     },
     async endSessions() {
