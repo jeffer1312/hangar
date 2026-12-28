@@ -1240,6 +1240,14 @@ describe('entrada no iPhone', () => {
     await expect(connect().addEmailWithApple('ana@example.com')).rejects.toThrow(m.connect_email_taken());
   });
 
+  it('sessão encerrada ao cadastrar o e-mail pela Apple sai da conta', async () => {
+    service(({ url }) => (url.pathname === '/v1/accounts/email-apple' ? json({ error: 'x', reason: null }, 401) : undefined));
+    await open();
+    await expect(connect().addEmailWithApple('ana@example.com')).rejects.toThrow(m.connect_session_ended());
+    expect(connect()).toMatchObject({ account: null, notice: m.connect_session_ended() });
+    expect(events).toEqual([]);
+  });
+
   it('recusa do próprio iPhone não vira erro de rede', async () => {
     service();
     ios.signIn.mockRejectedValue(Object.assign(new Error('fixture'), { code: 'ERR_REQUEST_UNKNOWN' }));

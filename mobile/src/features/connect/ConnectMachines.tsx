@@ -167,7 +167,7 @@ const onlyAppleOpens = ({ email, settings }: ConnectState) =>
 
 /** Com o que a pessoa entra no computador, onde não há Apple; `null`: ainda não tem com o quê. */
 const computerLogin = (s: ConnectState) =>
-  onlyAppleOpens(s) ? s.settings?.google?.email ?? null : s.email?.email ?? s.settings?.google?.email ?? s.account?.name ?? '';
+  onlyAppleOpens(s) ? null : s.email?.email ?? s.account?.name ?? '';
 
 /** A troca de e-mail pede a senha ou, na conta que só a Apple abre, a folha dela neste aparelho. */
 function useEmailEditable() {

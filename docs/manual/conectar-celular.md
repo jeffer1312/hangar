@@ -16,8 +16,8 @@ Funciona no 4G e em qualquer Wi-Fi, sem VPN e sem mexer no roteador.
 1. No computador, abra o Hangar e toque em **Entrar com Google**, ou digite o seu e-mail e o código que chega nele. Se ele já
    mostra as suas sessões, a mesma entrada fica em **Configurações › Máquinas e acesso › Connect**.
 2. No celular, entre do mesmo jeito, com o mesmo e-mail. No iPhone, o app da App Store também entra com a Apple.
-   Se você já tem conta, entre pelo código ou pelo Google e vincule a Apple depois. Se começou pela Apple, cadastre um e-mail na tela
-   **Connect** do celular: é com ele que você entra no computador.
+   Se você já tem conta, entre pelo código ou pelo Google e vincule a Apple depois. Se começou pela Apple e a tela **Connect**
+   do celular pedir um e-mail, cadastre: é com ele que você entra no computador.
 3. Os computadores da conta aparecem e conectam sozinhos. Repita o passo 1 em cada computador novo: ele aparece em todos os
    aparelhos. O que está desligado mostra **Entra quando ligar**.
 

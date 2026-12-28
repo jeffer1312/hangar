@@ -259,7 +259,7 @@ ligue em **Configurações › Máquinas e acesso › Connect** (o assistente de
 oferece isso); no celular, entre com a mesma conta. Com o Google ou com o código que chega no
 e-mail, os computadores aparecem e conectam sozinhos; com a senha, libere o celular uma vez em
 qualquer aparelho que já está na conta. No iPhone, o app da App Store também entra com a Apple e com o Google; o do SideStore, só pelo código ou pela senha.
-Quem entra pela Apple cadastra um e-mail na tela Connect para entrar no computador.
+Quem entra pela Apple cadastra um e-mail na tela Connect, quando ela pedir, para entrar no computador.
 Passo a passo no manual: [Conectar o celular](manual/conectar-celular.md).
 
 Quem já tem conta liga o Google a ela em **Vincular**, na linha **Google** da tela Connect (computador,

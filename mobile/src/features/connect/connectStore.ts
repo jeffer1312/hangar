@@ -947,8 +947,16 @@ export const useConnect = create<ConnectState>((set, get) => {
         if (!answer || !same()) return false;
         await changeEmailByApple(sessionOf(account), account.name, email.trim(), answer.proof);
       } catch (error) {
+        const status = statusOf(error);
+        const { code } = error as { code?: string };
+        if (status === 401 && code !== 'connect_wrong_code' && code !== 'connect_wrong_password') {
+          await sessionEnded(account);
+          throw new Error(m.connect_session_ended());
+        }
+        // A conta já ganhou senha ou e-mail por outro aparelho: a tela relê e volta a pedir a senha.
+        if (code === 'connect_wrong_password' && same()) void Promise.all([get().refreshEmail(), get().refreshSettings()]);
         // O endereço recusado não é falha da Apple.
-        throw [409, 422].includes(statusOf(error) ?? 0) ? new Error(failure(error, 'email')) : appleFailure(error, m.connect_apple_failed());
+        throw code === 'connect_wrong_password' || [409, 422].includes(status ?? 0) ? new Error(failure(error, 'email')) : appleFailure(error, m.connect_apple_failed());
       }
       if (same()) void get().refreshEmail();
       return same();
