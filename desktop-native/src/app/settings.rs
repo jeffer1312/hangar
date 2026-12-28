@@ -1511,7 +1511,8 @@ impl Hangar {
         // O atalho de seção só vale sem busca: os dois disputariam o mesmo pedido de rolagem.
         let jump = self.settings_ui.hit.is_none() && self.settings_ui.jump == Some(key);
         if !hit && !jump { return el; }
-        el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_here(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone()))
+        let target = (self.settings == Some(Page::Appearance)).then(|| self.settings_ui.appearance_section.target.clone());
+        el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_marked(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone(), target))
     }
 
     /// O destaque da busca para o que mora no cabeçalho fixo: não há o que rolar até ela; o corpo volta ao topo, onde a página
@@ -1649,12 +1650,17 @@ const REVEAL_MARGIN: f32 = 96.;
 
 /// Rola a página até o elemento (`relative`) que leva este filho, uma vez por pedido em `reveal`.
 pub(super) fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl IntoElement {
+    reveal_marked(scroll, reveal, None)
+}
+
+fn reveal_marked(scroll: ScrollHandle, reveal: Rc<Cell<bool>>, target: Option<Rc<Cell<Option<Pixels>>>>) -> impl IntoElement {
     canvas(move |bounds, window, _| {
         if !reveal.get() { return; }
         let area = scroll.bounds();
         // O contêiner ainda não foi medido neste desenho: tenta de novo no próximo.
         if area.size.height <= px(0.) { window.refresh(); return; }
         let (offset, max) = (scroll.offset(), scroll.max_offset());
+        if let Some(target) = &target { target.set(Some(bounds.top())); }
         let y = (offset.y - (bounds.top() - area.top()) + px(REVEAL_MARGIN)).clamp(-max.y, px(0.));
         scroll.set_offset(point(offset.x, y));
         reveal.set(false);

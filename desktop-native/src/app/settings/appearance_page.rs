@@ -12,6 +12,8 @@ pub(super) struct SectionSelection {
     /// Um clique escolhe um cartão que pode não ser o primeiro visível.
     pinned_at: Option<Pixels>,
     tabs: ScrollHandle,
+    /// A posição da linha antes da rolagem identifica o cartão mesmo quando ela para no fim.
+    pub(super) target: Rc<Cell<Option<Pixels>>>,
 }
 
 impl SectionSelection {
@@ -26,6 +28,10 @@ fn visible_section(cards: &[Bounds<Pixels>], top: Pixels, offset: Pixels, max: P
     // A última seção pode ser curta demais para encostar no topo.
     if max > px(1.) && offset <= -max + px(1.) { return cards.len().saturating_sub(1); }
     cards.iter().rposition(|card| card.top() <= top + px(REVEAL_MARGIN + 1.)).unwrap_or(0)
+}
+
+fn section_at(cards: &[Bounds<Pixels>], target: Pixels) -> Option<usize> {
+    cards.iter().position(|card| card.top() <= target && target < card.bottom())
 }
 
 fn pair_fits(width: f32, text_offset: u8) -> bool {
@@ -308,30 +314,22 @@ impl Hangar {
     fn track_sections(&self, cards: Div, cx: &mut Context<Self>) -> Div {
         let ui = &self.settings_ui;
         let scroll = ui.scroll.clone();
-        let reveal = ui.reveal.clone();
-        let pending = reveal.get();
-        let jump = ui.jump.filter(|_| ui.hit.is_none()).and_then(|key| SECTIONS.iter().position(|&s| s == key));
+        let target = ui.appearance_section.target.clone();
         let (current, pinned) = (ui.appearance_section.index, ui.appearance_section.pinned_at);
         let view = cx.entity().downgrade();
         cards.on_children_prepainted(move |bounds, _, cx| {
             if bounds.len() != SECTIONS.len() { return; }
-            let y = scroll.offset().y;
-            // A busca ou o atalho já moveu a página, mas as medidas ainda são as do quadro anterior.
-            let moved = pending && !reveal.get();
-            if !moved && pinned == Some(y) { return; }
-            let visible = visible_section(&bounds, scroll.bounds().top(), y, scroll.max_offset().y);
-            if !moved && pinned.is_none() && visible == current { return; }
+            let (area, y) = (scroll.bounds(), scroll.offset().y);
+            let chosen = target.take().and_then(|top| section_at(&bounds, top));
+            let still_visible = bounds[current].top() < area.bottom() && bounds[current].bottom() > area.top();
+            if chosen.is_none() && pinned == Some(y) && still_visible { return; }
+            let index = chosen.unwrap_or_else(|| visible_section(&bounds, area.top(), y, scroll.max_offset().y));
+            if chosen.is_none() && pinned.is_none() && index == current { return; }
             let view = view.clone();
             cx.defer(move |cx| {
                 let _ = view.update(cx, |this, cx| {
                     if this.settings != Some(Page::Appearance) { return; }
-                    let selection = &mut this.settings_ui.appearance_section;
-                    if moved {
-                        if let Some(index) = jump { selection.select(index, Some(y)); }
-                        else { selection.pinned_at = None; }
-                    } else {
-                        selection.select(visible, None);
-                    }
+                    this.settings_ui.appearance_section.select(index, chosen.map(|_| y));
                     cx.notify();
                 });
             });
@@ -349,12 +347,12 @@ impl Hangar {
             }))
     }
 
-    fn conversation_sample(&self) -> Div {
+    fn conversation_sample(&self, cx: &App) -> Div {
         div().p(px(14.)).flex().flex_col().gap(px(10.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::inset())
             .child(div().flex().justify_end().child(conversation_text(div(), true).px(px(12.)).py(px(8.)).rounded(px(16.)).bg(theme::user_bubble())
                 .child(tr("settings_preview_question"))))
             .child(conversation_text(div(), false).child(tr("settings_preview_answer")))
-            .child(div().font_family(theme::MONO).text_size(px(12.5)).child("npm run check"))
+            .child(div().font_family(cx.theme().mono_font_family.clone()).text_size(cx.theme().mono_font_size).child("npm run check"))
     }
 
     /// Chamadas de ferramenta no estilo escolhido, a lista de tarefas e a tabela: onde a seção Conversa aparece.
@@ -406,8 +404,8 @@ impl Hangar {
                     sample_value(area.family(&a, window, cx).to_string(), px_label(area.px(area.size(&a))))
                 }))
                 .child(sample_value(tr("settings_line_height"), format!("{}%", a.line_height)))
-                .child(self.conversation_sample()),
-            _ => div().flex().flex_col().gap(px(12.)).child(div().h(px(92.)).child(sample_art(section, &a))).child(self.conversation_sample()),
+                .child(self.conversation_sample(cx)),
+            _ => div().flex().flex_col().gap(px(12.)).child(div().h(px(92.)).child(sample_art(section, &a))).child(self.conversation_sample(cx)),
         };
         div().flex().flex_col().gap(px(16.))
             .child(preview_card(section, sample))
@@ -704,10 +702,12 @@ impl Hangar {
             ));
 
         // Fonte e tamanho na mesma linha; a busca pelo tamanho ("Tamanho do código") destaca a linha da fonte.
-        let type_row = |area: Area, title: &'static str, description: &'static str, size_key: &'static str| {
+        let [text_custom, code_custom, terminal_custom] = Area::ALL.map(|area| {
+            self.settings_ui.custom_sizes.iter().find(|(a, _)| *a == area).map(|(_, input)| input)
+                .filter(|_| area.custom_shown(self.settings_ui.custom_open.contains(&area)))
+        });
+        let type_row = |area: Area, custom: Option<&Entity<InputState>>, title: &'static str, description: &'static str, size_key: &'static str| {
             let (_, font, size) = self.settings_ui.type_picks.iter().find(|(a, ..)| *a == area).expect("every area has pickers");
-            let custom = self.settings_ui.custom_sizes.iter().find(|(a, _)| *a == area).map(|(_, input)| input)
-                .filter(|_| area.custom_shown(self.settings_ui.custom_open.contains(&area)));
             let control = div().flex().items_center().gap_2()
                 .child(Select::new(font).id(SharedString::from(format!("font-{area:?}"))).small().w(px(if live { 172. } else { 200. }))
                     .menu_width(px(260.)).search_placeholder(tr("settings_font_search")).accessibility_label(tr(title)))
@@ -717,18 +717,17 @@ impl Hangar {
             self.mark(self.line(title, Some(tr(description)), true, control, false), size_key)
         };
         // O tamanho personalizado acrescenta um campo ao lado dos dois seletores.
-        let allow_fonts = paired && [Area::Code, Area::Terminal].into_iter()
-            .all(|area| !area.custom_shown(self.settings_ui.custom_open.contains(&area)));
+        let allow_fonts = paired && code_custom.is_none() && terminal_custom.is_none();
         let text_body = div().pb(px(4.))
-            .child(type_row(Area::Text, "settings_font", "settings_font_desc", "settings_text_size"))
+            .child(type_row(Area::Text, text_custom, "settings_font", "settings_font_desc", "settings_text_size"))
             .child(self.mark(self.line("settings_ui_text", Some(tr("settings_ui_text_desc")), true,
                 segmented("ui-text", &(0..=4u8).map(|n| if n == 0 { tr("settings_ui_text_normal") } else { format!("+{n}") }).collect::<Vec<_>>(),
                     usize::from(a.ui_text_offset), true,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.ui_text_offset = index as u8; this.apply_appearance(next, true, cx); }, cx),
                 true), "settings_ui_text"))
             .child(paired_lines(allow_fonts,
-                type_row(Area::Code, "settings_code_font", "settings_code_font_desc", "settings_code_size"),
-                type_row(Area::Terminal, "settings_terminal_font", "settings_terminal_font_desc", "settings_terminal_size"),
+                type_row(Area::Code, code_custom, "settings_code_font", "settings_code_font_desc", "settings_code_size"),
+                type_row(Area::Terminal, terminal_custom, "settings_terminal_font", "settings_terminal_font_desc", "settings_terminal_size"),
             ))
             .child(pair(
                 self.slider_line("settings_line_height", None, Knob::Line, true, &a, false, cx),
@@ -894,6 +893,8 @@ impl Hangar {
                 .child(top_button("appearance-live", "settings_live", IconName::Eye).on_click(cx.listener(|this, _, window, cx| {
                     this.settings_ui.live = true;
                     this.settings_ui.hit = None;
+                    let index = this.settings_ui.appearance_section.index;
+                    if index != 0 { this.jump_to(SECTIONS[index]); }
                     this.root_focus.focus(window, cx);
                     cx.notify();
                 })))
@@ -910,7 +911,7 @@ impl Hangar {
             .children(top)
             .when_some(body_note, |el, note| el.child(note.mt_3()))
             .children(style)
-            .when(!wide && !live, |el| el.child(self.conversation_sample().mt(px(18.))));
+            .when(!wide && !live, |el| el.child(self.conversation_sample(cx).mt(px(18.))));
         let cards = div().flex().flex_col().flex_shrink_0()
             .child(self.section(0, IconName::Layers, (!live).then(|| tr("settings_themes_desc")), None, themes_body, cx).when(wide, |el| el.mt(px(0.))))
             .child(self.section(1, IconName::Monitor, None, None, theme_body, cx))
@@ -934,6 +935,8 @@ mod tests {
         assert_eq!(visible_section(&cards, px(40.), px(-80.), px(420.)), 0);
         assert_eq!(visible_section(&cards, px(90.), px(-130.), px(420.)), 1);
         assert_eq!(visible_section(&cards, px(90.), px(-420.), px(420.)), 2);
+        // A busca achou uma linha da penúltima seção, embora a rolagem tenha batido no fim.
+        assert_eq!(section_at(&cards, px(359.)), Some(1));
         assert_eq!(visible_section(&cards, px(0.), px(0.), px(0.)), 0);
     }
 
