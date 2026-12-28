@@ -914,6 +914,33 @@ async fn arq35_recent_cap_1_without_index_opens_only_the_newest() {
     assert_eq!(opened, [RESERVE, MTIMES[13]].iter().map(|rel| h.home.join(rel)).collect());
 }
 
+/// As pastas da nova conversa vêm das mais usadas para as menos; o convidado não recebe o uso, que diria onde o dono trabalha.
+#[tokio::test]
+async fn new_conversation_folders_come_by_usage_for_the_owner_only() {
+    let h = Harness::build(Mode::Index, |home| {
+        // Criadas da mais usada para a sem uso: pela data da pasta, a ordem seria a contrária.
+        for name in ["web", "api", "idle"] { std::fs::create_dir_all(home.join("projects").join(name)).unwrap(); }
+        let transcripts = home.join(".claude-a/projects/-projects");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        for (i, name) in ["web", "web", "api"].iter().enumerate() {
+            let line = json!({"type": "user", "uuid": format!("u{i}"), "cwd": home.join("projects").join(name),
+                "message": {"role": "user", "content": "oi"}});
+            std::fs::write(transcripts.join(format!("00000000-0000-4000-8000-00000000000{i}.jsonl")), format!("{line}\n")).unwrap();
+        }
+    }, &[("CP_SCAN_ROOTS", "{HOME}/projects")]).await;
+    let route = format!("/api/fs/scan?root={}", h.dir("projects"));
+    let (status, body) = h.get(&route).await;
+    assert_eq!(status, 200, "{body}");
+    let names: Vec<&str> = body["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["web", "api", "idle"]);
+    let token = h.guest(&h.dir("projects"));
+    let (status, body) = h.get_as(token, &route).await;
+    assert_eq!(status, 200, "{body}");
+    let entries = body["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().all(|e| e.get("usage").is_none()), "{body}");
+}
+
 /// ARQ-06: a conta do processo fora do catálogo entra por último, sem pasta de conta nem rótulo.
 #[tokio::test]
 async fn arq06_server_account_outside_the_catalog_has_no_label() {

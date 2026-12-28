@@ -28,6 +28,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `packages/core/src/letteredQuestions.fixtures.json`. [Motivo](#letras-marcadas-entram-depois-do-texto-28122026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa pelo renderizador de Markdown do cliente. Texto com
   `**` e `##` à mostra é bug, não estilo.
+- **As pastas da nova conversa vêm das mais usadas para as menos, e quem ordena é o servidor.** `GET /api/fs/scan` manda `usage`
+  em cada pasta; empate e pasta sem conversa seguem pela data. O convidado não recebe `usage`. Os atalhos "Recentes" continuam
+  pela última atividade. [Motivo](#pastas-mais-usadas-primeiro-28122026).
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
 - **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
   disponibilidade do servidor.** Hoje a Bancada de agentes: o `available` do evento `bench` e do overview (alguma
@@ -3286,3 +3289,16 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Nome da máquina.** O nome automático era o primeiro pedaço do endereço, e `127.0.0.1` virava "127". Agora é o nome do computador no loopback e o IP
   inteiro nos outros; "127" e "192" já gravados se consertam ao ler o arquivo.
 - **Sem prova ainda.** A tela aberta num computador de verdade, com o login de cada assistente: a compilação é do CI, e a folha da galeria não foi feita.
+
+## Pastas mais usadas primeiro (28/12/2026)
+
+- **Caso.** A lista vinha pela data de modificação da pasta, que muda com um arquivo criado na raiz e não com o trabalho dentro dela: repositório
+  parado ficava na frente do usado todo dia. O dono pediu as mais usadas primeiro, no celular e no desktop.
+- **Medida.** As conversas do índice da busca, de todos os agentes: cada uma vale 1 e perde metade do peso a cada 14 dias desde a última atividade.
+  Conta na pasta dela, nas de cima e no repositório principal da worktree, viva ou apagada pelo Hangar. Ler 1.384 conversas do índice levou 3 ms.
+- **Subagente do Codex não conta.** O rollout dele copia as mensagens de quem o abriu: eram 24 dos 115 com mensagem de usuário numa máquina.
+- **Prazo de 2 s, uma ordenação por vez.** O histórico cita pastas de qualquer disco, e uma montagem de rede parada prenderia a lista. Passou do prazo,
+  ela sai na ordem da data.
+- **O que ficou.** A data ordena quem não tem conversa e desempata; worktrees seguem dentro do repositório; "Recentes" segue pela última atividade;
+  a busca em todas as pastas segue a ordem das raízes.
+- **Convidado.** Continua na ordem da data: a ordem por uso contaria a ele em que pastas o dono trabalha.
