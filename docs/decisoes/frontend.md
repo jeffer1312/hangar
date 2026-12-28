@@ -402,6 +402,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   quem manda `changes: true` no `/cmd` (o MCP e o `hangar-preview`, em todo verbo: quem escolhe onde vale é o app); sem o campo a resposta é a de sempre. Diferença e `form`
   nunca renumeram as refs, e nenhum leitor mostra valor nem tamanho de senha.
   [Decisão](#navegador-embutido-ação-diz-o-que-mudou-e-abertura-espera-a-página-23122026).
+- **Assistente próprio: a página roda num Chromium só dela, e o microfone é só da origem configurada.** No Chrome completo e
+  no Ardia vale a permissão por origem do CDP (`Browser.setPermission`). O `chrome-headless-shell` a ignora: ele leva a opção
+  que libera o microfone para o processo inteiro, e toda resposta de documento de outra origem sai com
+  `Permissions-Policy: microphone=()` (`mic_guard`), com service worker desviado: o documento que ele entrega não passa pela
+  trava. O `foreign_guard` tira a API dos documentos sem resposta de rede (`blob:`) e, no macOS, dos quadros de fora. Câmera e
+  tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
+  `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
+  [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
 
 ### Eventos SSE do chat
 
@@ -416,6 +424,41 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Assistente próprio: microfone e faixa no nativo (28/12/2026)
+
+Em Configurações › Assistente a pessoa troca o Assistente do Hangar pela página de um assistente dela: a aba, entre as barras
+do app, e a faixa, uma página de fundo transparente que `hangar://assistant/talk` mostra por cima de qualquer tela.
+
+**Permissão, medida com Chromium 159 (28/12/2026)**, chamando `getUserMedia` na origem permitida e em outra:
+
+| Motor | Permissão dada pelo CDP | Outra origem |
+|---|---|---|
+| Chrome completo e Ardia (`--headless`) | abre | `NotAllowedError` |
+| `chrome-headless-shell` | `NotSupportedError` | `NotSupportedError` |
+| `chrome-headless-shell` com `--use-fake-ui-for-media-stream` | abre | abre, mesmo com a permissão negada |
+| O mesmo, com `Permissions-Policy: microphone=()` nas outras origens | abre | `NotAllowedError`, também em iframe com `allow="microphone *"` |
+
+**Service worker**, no mesmo dia: um site de fora que respondia a navegação pelo service worker dele abria o microfone, porque
+essa resposta não pausa no `Fetch`. `Network.setBypassServiceWorker` fecha, mas só com `Network.enable` antes. O mesmo valia
+para o site que navegava para um `blob:` dele: ali um script que roda antes dos da página retira `getUserMedia`, e resistiu a
+iframe vazio, `srcdoc` e `blob:`. A janela de `window.open` escapava, por isso o script também não a devolve.
+
+**`Fetch.continueResponse` sem `responsePhrase`** recusa código fora do padrão (522 de um túnel), e a carga fica presa.
+
+**Som**, com microfone e saída virtuais num PipeWire à parte: os três motores captam o tom tocado no microfone, tocam a saída
+e cancelam o eco (de -31 dB para -75 a -84 dB só com o som da própria página no microfone, sem perder o tom de quem fala).
+
+**Foco emulado é obrigatório.** Sem ele, no Ardia, a página nasce `hidden` e o `<audio>` dela nunca começa a tocar; com
+`Emulation.setFocusEmulationEnabled`, que o motor já liga, toca. Por isso a página do assistente nunca é congelada fora da tela.
+
+**Um processo à parte**, e não o do painel, porque a opção do `chrome-headless-shell` valeria para todo site aberto nele, e
+porque a conversa começa pelo atalho, sem clique na página (`--autoplay-policy`). O preço é um perfil próprio
+(`chromium-assistant`): o login do painel não vale nele.
+
+No Windows a página é pintada como a da conversa, numa WebView2 com pasta própria e `PermissionRequested` por origem. No macOS é
+janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
+fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
 
 ## Entrar com a Apple e com o Google no iPhone (28/12/2026)
 
@@ -453,15 +496,23 @@ O que os clientes ouvem em `/events`:
 ## Mapa da memória na Central (28/12/2026)
 
 Cartão da Central com as notas da memória e as ligações entre elas; o clique abre a página inteira. O dono pediu o grafo do Obsidian, girando
-e sem círculo perfeito.
+e sem círculo perfeito. No mesmo dia, depois de ver o mapa num plano que só rodava como um disco: "tem que ser 1 objeto 3d".
 
-- **Sem círculo:** com um centro só, os grupos pequenos fecham um anel em volta do maior. Cada grupo ligado tem o seu centro e a sua força
+- **É um objeto em três dimensões.** Cada nota tem x, y e z; arrastar rola o mapa como uma bola sob a mão, para os lados e para cima e para
+  baixo. Um ângulo só, com as notas num plano, não atende. A profundidade vem de quatro coisas juntas: perspectiva, frente mais viva que o
+  fundo, brilho nas bolinhas e pintura do fundo para a frente, em 8 camadas.
+- **Mover e aproximar seguram a nota na profundidade dela.** Pela profundidade do meio, a nota da frente fugia do ponteiro. E o clique segue a
+  pintura: com destaque, as acesas cobrem as outras; sem ele, a da frente cobre a de trás.
+- **A repulsão cai com o quadrado da distância**, e não com a distância, como no d3: em volume, a do d3 virou uma poeira de raio 1.800 com
+  942 notas, em que as bolinhas sumiam; com a nova, o raio é 550.
+- **Sem bola perfeita:** com um centro só, os grupos pequenos fecham uma casca em volta do maior. Cada grupo ligado tem o seu centro e a sua força
   (`memory_map/layout.rs`, `anchors`), sempre iguais para as mesmas notas.
 - **Notas sem ligação aparecem desde o começo**, com um botão para escondê-las. Nasceram escondidas, porque num projeto real eram 346 de 901;
   o dono pediu o contrário no mesmo dia. Escondidas, a busca conta as que achou entre elas.
 - **Arrastar gira**, no cartão e na página, e soltar em movimento dá embalo. Na página, mover o mapa é com o botão direito ou o do meio.
-- **As bolinhas são um traço por cor, não `paint_quad`:** ele encaixa cada uma no pixel inteiro, e no giro lento elas tremiam. Com 912 notas
-  e 726 ligações, montar o quadro leva cerca de 0,6 ms no Linux. O cartão anda a 30 passos por segundo, como os logos; a página, a 60.
+- **As bolinhas são um traço por cor, não `paint_quad`:** ele encaixa cada uma no pixel inteiro, e no giro lento elas tremiam. O custo
+  é o número de arcos: com 4 arcos nas bolinhas menores que 6 px, em vez de 8, o mapa em 3D custa o mesmo que o plano. Medido com 950 notas numa
+  tela virtual, rodadas alternadas de 10 s: página, 16% de um núcleo antes e 16 a 18% depois; cartão, 11 a 15% antes e 10 a 11% depois. O cartão anda a 30 passos por segundo, como os logos; a página, a 60.
 - **Resumo de sessão fica de fora:** é relato de conversa, não conhecimento ligado.
 - **A rota lê só o índice** (`Store::outline`), sem abrir os arquivos, para não segurar a trava que a busca dos agentes também usa.
 - **Memória desligada ou servidor sem a rota:** o cartão não aparece.

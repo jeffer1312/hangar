@@ -1,7 +1,7 @@
 //! Vídeo tocado dentro do app (`hangar_video`, sobre a libmpv): o quadro e os controles. Quem abre escolhe onde o
 //! player mora (o visor ou um tutorial) e passa o endereço já resolvido: caminho local, MP4 público do Hangar ou a rota do servidor, que a
 //! libmpv só alcança pela ponte local (`proxy`), a única que leva o token.
-mod proxy;
+pub(crate) mod proxy;
 mod surface;
 
 pub use proxy::Upstream;

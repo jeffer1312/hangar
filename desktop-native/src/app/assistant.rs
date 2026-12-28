@@ -225,7 +225,7 @@ pub(super) struct Assistant {
     seq: u64,
     machines: Vec<Machine>,
     /// Máquinas sem a resposta da última pergunta: até ela chegar, vale a anterior (reabrir não volta ao "Carregando").
-    pending: HashSet<String>,
+    pub(super) pending: HashSet<String>,
     /// A máquina dona (`key`).
     pub(super) owner: Option<String>,
     messages: Remote<Rc<Vec<Message>>>,

@@ -1568,7 +1568,7 @@ impl BrowserPanel {
         let fetch = cx.background_executor().spawn(async move { crate::browser::chrome_import::credentials_for(&page) });
         cx.spawn(async move |this, cx| {
             let Some((user, pass)) = fetch.await.into_iter().next() else { return };
-            let js = crate::browser::chrome_import::inject_login_js(&origin, &user, &pass);
+            let js = crate::browser::inject_login_js(&origin, &user, &pass);
             let params = serde_json::json!({"expression": js, "returnByValue": true});
             // SPA desenha o formulário depois do carregamento: tenta algumas vezes, para na que achou o campo de senha.
             for wait in [0u64, 1500, 4000] {
@@ -3040,22 +3040,12 @@ impl BrowserPanel {
         self.cursor_probe.0 = true;
         let (x, y) = (f32::from(p.x), f32::from(p.y));
         // O cursor e a área visível na mesma pergunta: zoom de SPA ou de pinça chega aqui sem esperar uma carga.
-        let js = format!("(()=>{{const k=(()=>{{const e=document.elementFromPoint({x},{y});if(!e)return 'default';const c=getComputedStyle(e).cursor;if(c!=='auto')return c;const t=e.tagName;if(e.isContentEditable||t==='TEXTAREA'||(t==='INPUT'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color)$/i.test(e.type)))return 'text';return 'default'}})();return {{cursor:k,view:{VIEWPORT}}}}})()");
+        let js = format!("(()=>({{cursor:{},view:{VIEWPORT}}}))()", cursor_at(x, y));
         let call = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js, "returnByValue": true}));
         cx.spawn(async move |this, cx| {
             let value = call.await.ok().map(|r| r["result"]["value"].clone()).unwrap_or_default();
             let zoom = viewport_of(&value["view"]);
-            let style = match value["cursor"].as_str() {
-                Some("pointer") => CursorStyle::PointingHand,
-                Some("text" | "vertical-text") => CursorStyle::IBeam,
-                Some("crosshair") => CursorStyle::Crosshair,
-                Some("grab") => CursorStyle::OpenHand,
-                Some("grabbing" | "move") => CursorStyle::ClosedHand,
-                Some("ew-resize" | "col-resize") => CursorStyle::ResizeLeftRight,
-                Some("ns-resize" | "row-resize") => CursorStyle::ResizeUpDown,
-                Some("not-allowed" | "no-drop") => CursorStyle::OperationNotAllowed,
-                _ => CursorStyle::Arrow,
-            };
+            let style = cursor_style(value["cursor"].as_str());
             let _ = this.update(cx, |this, cx| {
                 this.cursor_probe.0 = false;
                 if let Some(z) = zoom { this.page_zoom = z; }
@@ -3690,12 +3680,17 @@ impl Hangar {
     /// `(visível, coberta)`: coberta = estaria à vista, não fosse uma camada por cima.
     fn browser_visible(&self, window: &mut Window, cx: &mut App) -> (bool, bool) {
         if self.window_tray.hidden { return (false, false); }
-        let covered = cfg!(not(target_os = "linux")) && (self.connection_dialog || self.search.open || self.popup_open()
-            || window.has_active_dialog(cx) || window.has_active_sheet(cx) || !window.notifications(cx).is_empty());
+        let covered = cfg!(not(target_os = "linux")) && self.layer_on_top(window, cx);
         let in_view = self.side_width(window).is_some() && !self.main_expanded()
             && !self.side_menu_shown() && !self.subagent_tab_open() && self.side_tab() == SideTab::Browser
             && self.settings.is_none() && !self.work_page_open();
         (in_view && !covered, in_view && covered)
+    }
+
+    /// Algo do app por cima do conteúdo: a página em janela filha do sistema o cobriria.
+    pub(super) fn layer_on_top(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.connection_dialog || self.search.open || self.popup_open()
+            || window.has_active_dialog(cx) || window.has_active_sheet(cx) || !window.notifications(cx).is_empty()
     }
 
     /// A sessão aberta é de outra máquina: o navegador dela mora no app de lá, e aqui só se vê a tela dele.
@@ -4313,10 +4308,31 @@ fn may_copy(gesture: Option<(TabId, Duration)>, tab: TabId, now: Duration) -> bo
 /// Uma abertura de app por aba a cada `EXTERNAL_PACE`: página que repete `location = 'zoommtg:…'` não abre o app sem parar.
 const EXTERNAL_PACE: Duration = Duration::from_secs(2);
 
-/// A aba pode abrir app agora, dado quando abriu o último; tempos contados do início do processo.
-fn external_paced(last: Option<Duration>, now: Duration) -> bool { last.is_none_or(|at| now.saturating_sub(at) >= EXTERNAL_PACE) }
+/// Expressão que devolve o cursor CSS do elemento no ponto `x`,`y` da página.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn cursor_at(x: f32, y: f32) -> String {
+    format!("(()=>{{const e=document.elementFromPoint({x},{y});if(!e)return 'default';const c=getComputedStyle(e).cursor;if(c!=='auto')return c;const t=e.tagName;if(e.isContentEditable||t==='TEXTAREA'||(t==='INPUT'&&!/^(button|submit|reset|checkbox|radio|file|image|range|color)$/i.test(e.type)))return 'text';return 'default'}})()")
+}
 
-static EXTERNAL_EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+#[cfg(not(target_os = "macos"))]
+pub(super) fn cursor_style(css: Option<&str>) -> CursorStyle {
+    match css {
+        Some("pointer") => CursorStyle::PointingHand,
+        Some("text" | "vertical-text") => CursorStyle::IBeam,
+        Some("crosshair") => CursorStyle::Crosshair,
+        Some("grab") => CursorStyle::OpenHand,
+        Some("grabbing" | "move") => CursorStyle::ClosedHand,
+        Some("ew-resize" | "col-resize") => CursorStyle::ResizeLeftRight,
+        Some("ns-resize" | "row-resize") => CursorStyle::ResizeUpDown,
+        Some("not-allowed" | "no-drop") => CursorStyle::OperationNotAllowed,
+        _ => CursorStyle::Arrow,
+    }
+}
+
+/// A aba pode abrir app agora, dado quando abriu o último; tempos contados do início do processo.
+pub(super) fn external_paced(last: Option<Duration>, now: Duration) -> bool { last.is_none_or(|at| now.saturating_sub(at) >= EXTERNAL_PACE) }
+
+pub(super) static EXTERNAL_EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
 
 thread_local! {
     /// Última abertura de app por navegador e aba.
@@ -4339,12 +4355,14 @@ impl BrowserPanel {
     }
 }
 
-fn open_external(url: &str, cx: &mut App) {
+pub(super) fn open_external(url: &str, cx: &mut App) {
     if url.starts_with("hangar://") {
         // Convite e par só entram pelo link que a pessoa abriu ou colou: a página não põe o diálogo na frente dela.
         if super::invite::opens_invite_dialog(url) {
             return crate::log_line("nav: link hangar:// de convite ou par vindo de pagina recusado");
         }
+        // Abrir o microfone do assistente é da pessoa, pelo atalho dela.
+        if super::own_assistant::is_talk_link(url) { return crate::log_line("nav: link hangar:// do assistente vindo de pagina recusado"); }
         if let Some(links) = cx.try_global::<crate::AppLinks>() { let _ = links.0.try_send(url.to_owned()); }
         return;
     }

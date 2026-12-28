@@ -711,7 +711,7 @@ impl Hangar {
     }
 
     /// O interruptor de todas as máquinas e a troca de máquina se excluem: um não começa com o outro em voo.
-    fn assistant_switching(&self) -> bool { self.assistant.busy.contains("master") || self.assistant.busy.contains("move") }
+    pub(in crate::app) fn assistant_switching(&self) -> bool { self.assistant.busy.contains("master") || self.assistant.busy.contains("move") }
 
     /// Grava o que a pessoa acabou de mexer em `field` na máquina da página; o aviso velho dali sai.
     fn patch_page(&mut self, field: Field, patch: Value, after: After, cx: &mut Context<Self>) {
@@ -1100,6 +1100,13 @@ impl Hangar {
         if let Some(key) = self.assistant_owner().map(|m| m.key.clone()) && self.assistant.page.zap_line_for.as_ref() != Some(&key) {
             self.load_assistant_zap_line(key, cx);
         }
+        // No lugar dele, o próprio: a página inteira é do Assistente do Hangar, que fica desligado.
+        if self.own_assistant_chosen() {
+            let errors: Vec<String> = self.assistant.page.errors.iter().map(|(_, error)| error.clone()).collect();
+            return SettingsPage::bare(div().py(px(28.)).flex().flex_col().gap(px(16.))
+                .children(errors.into_iter().map(|error| settings_alert_banner(theme::Alert::Danger, error)))
+                .child(self.render_own_assistant_card(window, cx)).into_any_element());
+        }
         let running = self.assistant_running();
         // Só a rodada que a dona mostrou rodando termina; o pedido do "Rodar agora" voltar não diz nada da rodada.
         let round = self.assistant_round_running();
@@ -1132,7 +1139,13 @@ impl Hangar {
                 }
             }
         };
-        SettingsPage::bare(body)
+        SettingsPage::bare(div().flex().flex_col().child(div().pt(px(28.)).child(self.render_own_assistant_card(window, cx))).child(body).into_any_element())
+    }
+
+    /// O resultado de ligar ou desligar pedido pela troca para o assistente próprio.
+    pub(in crate::app) fn assistant_switch_failed(&mut self, error: Option<String>) {
+        self.assistant.page.touch(Field::Master);
+        if let Some(error) = error { self.assistant.page.fail(Field::Master, error); }
     }
 
     fn render_assistant_page_body(&mut self, key: &str, status: &Status, running: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1255,7 +1268,10 @@ impl Hangar {
             let _ = weak.update(cx, |this, cx| {
                 this.assistant.page.touch(Field::Master);
                 this.set_assistant_everywhere(next, window, cx, move |this, result, _, cx| match result {
-                    Ok(()) => this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx),
+                    Ok(()) => {
+                        this.own_resume_settled();
+                        this.page_toast(tr(if next { "assistant_page_on_everywhere" } else { "assistant_page_off_everywhere" }), cx);
+                    }
                     Err(error) => this.assistant.page.fail(Field::Master, error),
                 })
             });

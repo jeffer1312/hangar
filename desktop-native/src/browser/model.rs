@@ -3,6 +3,8 @@ use std::net::IpAddr;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageState {
+    /// O documento à vista é a página de erro do navegador, também quando a própria página se recarregou.
+    pub unreachable: bool,
     pub url: Option<String>,
     pub title: String,
     pub loading: bool,
@@ -123,7 +125,7 @@ pub fn allowed_request(address: &str) -> bool {
 }
 
 /// Função da página: o texto marcado no campo dado ou, fora de campo, na página; nunca o de senha.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub const SELECTED_TEXT: &str = "(a=>{if(a&&a.type==='password')return '';if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA')&&a.selectionStart!=null)return a.value.slice(a.selectionStart,a.selectionEnd);return String(getSelection())})";
 
 /// Esquemas que ficam no navegador: web, documentos dele e páginas internas. O script da página usa a mesma lista.
