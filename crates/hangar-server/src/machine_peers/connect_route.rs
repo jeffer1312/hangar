@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{Error, Service};
 use super::network::revoke_device;
 use super::store::{Book, is_device_entry};
-use crate::connect::peers::{AccountMachine, account_machines, on_connect_host};
+use crate::connect::peers::{AccountMachine, account_machines, account_peer, former_address, on_connect_host};
 use crate::groups::peers::PeerError;
 use crate::routes::AppState;
 
@@ -261,6 +261,38 @@ async fn enroll(service: &Service, id: &str, link: &str, machines: &[AccountMach
     Err(failure)
 }
 
+/// `id` recusou a credencial da conta (401) ou guarda esta máquina num endereço que ela já não tem: religada, ela virou outro
+/// computador na conta, e tirar o antigo leva junto o que ele abria. Quem decide é a conta: liberadas as duas, as credenciais
+/// nascem de novo; revogada uma delas, o serviço recusa o pedido.
+pub fn relink(st: &Arc<AppState>, id: &str) {
+    tokio::spawn(relink_peer(st.clone(), id.to_owned()));
+}
+
+async fn relink_peer(st: Arc<AppState>, id: String) {
+    let store = match Service::from_state(&st) {
+        Ok(service) => service.store,
+        Err(failure) => return report(&st, &id, failure.code, "a configuração das máquinas não foi lida"),
+    };
+    let Ok(Some(linked)) = st.connect_supervisor.read_linked().await else { return };
+    let (book, key) = (store.clone(), id.clone());
+    let Ok(Some(entry)) = tokio::task::spawn_blocking(move || book.tolerant().get(&key).cloned()).await else { return };
+    let Some(machine) = account_peer(&linked, &entry) else { return };
+    // Sem identificador a outra máquina não tem onde guardar a credencial de volta.
+    if st.current_server_id().is_empty() { return; }
+    let Some(slot) = Slot::claim(&store.path, &id) else { return };
+    match crate::connect::routes::peer_linker(&st, linked, store).link_account_machine(&machine).await {
+        Ok(_) => {
+            tracing::info!(code = "connect.peer_relinked", peer = %id, "a ligação com '{id}' foi refeita pela conta");
+            drop(slot);
+        }
+        Err(failure) => {
+            tracing::warn!(code = "connect.peer_relink_failed", reason = failure.code, peer = %id, "a ligação com '{id}' não foi refeita: {}", failure.msg);
+            report(&st, &id, failure.code, "a ligação com a máquina não foi refeita pela conta");
+            drop(slot.fail());
+        }
+    }
+}
+
 /// C5: outra máquina avisa que o Connect dela ficou pronto. A chave do `peers.json` é o id da máquina; só a entrada
 /// dela roda, sem a espera de uma falha anterior, que era de quando lá ainda não havia Connect.
 pub async fn linked_notice(st: &Arc<AppState>, service: &Service, body: &Value) -> Result<Value, Error> {
@@ -298,14 +330,26 @@ async fn announce(st: Arc<AppState>) {
         return report(&st, "", "peers_read_failed", "a lista de máquinas não foi lida");
     };
     let body = json!({"server_id": id});
+    let linked = st.connect_supervisor.read_linked().await.ok().flatten().map(Arc::new);
     let filled = |value: &Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
     for (peer, entry) in &book {
         if !entry.is_object() || entry["enabled"] == false { continue }
         let (Some(base), Some(token)) = (filled(&entry["base_url"]), filled(&entry["token"])) else { continue };
-        let (peer, body) = (peer.clone(), body.clone());
+        let linked = linked.clone().filter(|linked| account_peer(linked, entry).is_some());
+        let (st, id, peer, body) = (st.clone(), id.clone(), peer.clone(), body.clone());
         tokio::spawn(async move {
             let base = base.trim_end_matches('/');
-            if let Err(e) = crate::share::pairs::call(base, Some(&token), Method::POST, "/api/peers/connect-linked", Some(&body)).await {
+            let told = crate::share::pairs::call(base, Some(&token), Method::POST, "/api/peers/connect-linked", Some(&body)).await;
+            if let Some(linked) = linked {
+                let old = match &told {
+                    Err(PeerError::Refused { status: 401, .. }) => true,
+                    Ok(_) => crate::share::pairs::call(base, Some(&token), Method::GET, "/api/peers", None).await.ok().and_then(|(_, rows)| rows)
+                        .is_some_and(|rows| rows.as_array().into_iter().flatten().any(|row| row["id"] == id.as_str() && former_address(&linked, row))),
+                    Err(_) => false,
+                };
+                if old { return relink(&st, &peer); }
+            }
+            if let Err(e) = told {
                 tracing::warn!(code = "connect.peer_notice_failed", reason = code_of(&e), peer = %peer, "'{peer}' não soube do Connect daqui: {}", e.text(&peer));
             }
         });

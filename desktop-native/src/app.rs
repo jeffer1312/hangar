@@ -3494,6 +3494,7 @@ impl Hangar {
                 });
                 let selected_before = self.selected.clone();
                 let fresh = self.list_fresh(&self.active_key());
+                self.account.credential_answered(self.active_key(), false);
                 self.list_error = None;
                 self.list_down_since = None;
                 self.first_list_arrived(true, window);
@@ -3550,6 +3551,7 @@ impl Hangar {
                     let key = self.active_key();
                     self.set_login_expiring(&key, Vec::new(), cx);
                 }
+                if error.status == Some(401) { self.account.credential_answered(self.active_key(), true); }
                 self.pending_open = None;
                 self.first_list_arrived(false, window);
                 if self.auth_lost(&error) {

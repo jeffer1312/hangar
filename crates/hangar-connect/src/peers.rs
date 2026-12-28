@@ -136,6 +136,24 @@ pub fn expected_host(linked: &Linked, id: &str) -> Option<String> {
     linked.host.split_once('.').map(|(_, rest)| format!("{id}.{rest}"))
 }
 
+/// A linha que outra máquina guarda desta (`GET /api/peers` de lá) com um endereço que esta já não tem, na mesma conta: ela
+/// foi religada com outro nome. A que o dono desligou lá não conta.
+pub fn former_address(linked: &Linked, row: &Value) -> bool {
+    let host = row["base_url"].as_str().and_then(|raw| reqwest::Url::parse(raw).ok()).and_then(|url| url.host_str().map(str::to_owned));
+    row["enabled"] != false && host.is_some_and(|host| host != linked.host
+        && host.split_once('.').is_some_and(|(id, _)| expected_host(linked, id).as_deref() == Some(host.as_str())))
+}
+
+/// O nome na conta de uma máquina do `peers.json` que fala com esta só pela credencial da conta. A desligada pelo dono, a de
+/// outra conta e a própria ficam de fora.
+pub fn account_peer(linked: &Linked, entry: &Value) -> Option<String> {
+    if entry["connect"] != true || entry["enabled"] == false { return None; }
+    let url = reqwest::Url::parse(entry["base_url"].as_str()?).ok()?;
+    let host = url.host_str()?;
+    let (id, _) = host.split_once('.')?;
+    (id != linked.machine_id && valid_label(id) && expected_host(linked, id).as_deref() == Some(host)).then(|| id.to_owned())
+}
+
 fn domain_of(host: &str) -> Option<&str> {
     host.split_once('.')?.1.split_once('.').map(|(_, domain)| domain)
 }
@@ -332,10 +350,25 @@ impl PeerLinker {
             }
         };
         let handed = json!({"id": self.server_id, "base_url": format!("https://{}", self.linked.host), "token": back, "connect": true});
-        fetch::<Value>(post(&http, format!("{reach}/api/peers"), &handed).bearer_auth(&token)).await.map_err(|_| {
+        self.hand_over(&http, &reach, &token, &handed).await.map_err(|_| {
             ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_handover_failed", "a outra máquina não recebeu a credencial de volta; anuncie de novo para repetir")
         })?;
         Ok(entry)
+    }
+
+    /// Entrega a B a credencial de volta. B não deixa um aparelho trocar o endereço de uma máquina salva (409): a entrada com
+    /// o endereço que esta teve antes sai de lá e entra de novo com o de agora.
+    async fn hand_over(&self, http: &reqwest::Client, reach: &str, token: &str, handed: &Value) -> Result<(), Failure> {
+        let peers = format!("{reach}/api/peers");
+        let send = || fetch::<Value>(post(http, peers.as_str(), handed).bearer_auth(token));
+        match send().await {
+            Err(Failure::Refused(409)) => {}
+            sent => return sent.map(drop),
+        }
+        let rows: Vec<Value> = fetch(http.get(&peers).bearer_auth(token)).await?;
+        if !rows.iter().any(|row| row["id"] == self.server_id.as_str() && former_address(&self.linked, row)) { return Err(Failure::Refused(409)); }
+        fetch::<Value>(http.delete(format!("{peers}/{}", self.server_id)).bearer_auth(token)).await?;
+        send().await.map(drop)
     }
 
     /// Guarda o token de B no `peers.json` desta máquina e emite a credencial de volta.
@@ -442,6 +475,69 @@ mod tests {
         assert!(on_connect_host(own, "https://pc-b.acme.conn.example.com."));
         for other in ["https://pc-b.tail.ts.net", "http://100.64.0.1:8765", "https://nothangar.dev.br", "sem-endereco"] {
             assert!(!on_connect_host(own, other), "{other}");
+        }
+    }
+
+    #[test]
+    fn only_an_old_address_of_this_machine_in_the_same_account_is_replaced() {
+        let own = linked("https://connect.hangar.dev.br");
+        let row = |url: &str| json!({"id": "pc", "base_url": url});
+        assert!(former_address(&own, &row("https://nome-antigo.acme.hangar.dev.br")));
+        assert!(!former_address(&own, &row("https://pc-a.acme.hangar.dev.br")), "já é o endereço de agora");
+        for other in ["https://nome-antigo.outra.hangar.dev.br", "https://pc.tail.ts.net", "sem-endereco"] {
+            assert!(!former_address(&own, &row(other)), "{other}");
+        }
+        assert!(!former_address(&own, &json!({"base_url": "https://nome-antigo.acme.hangar.dev.br", "enabled": false})), "desligada pelo dono de lá");
+    }
+
+    #[test]
+    fn only_machines_reached_by_the_account_credential_are_linked_again() {
+        let own = linked("https://connect.hangar.dev.br");
+        let entry = |url: &str| json!({"base_url": url, "token": "t", "connect": true});
+        assert_eq!(account_peer(&own, &entry("https://pc-b.acme.hangar.dev.br")).as_deref(), Some("pc-b"));
+        for other in ["https://pc-a.acme.hangar.dev.br", "https://pc-b.outra.hangar.dev.br", "https://pc-b.tail.ts.net"] {
+            assert_eq!(account_peer(&own, &entry(other)), None, "{other}");
+        }
+        assert_eq!(account_peer(&own, &json!({"base_url": "https://pc-b.acme.hangar.dev.br", "token": "senha"})), None, "senha do dono não é credencial da conta");
+        assert_eq!(account_peer(&own, &json!({"base_url": "https://pc-b.acme.hangar.dev.br", "connect": true, "enabled": false})), None);
+    }
+
+    /// Religada com outro nome, esta máquina troca a entrada antiga dela em B; a de outra conta fica, e a entrega falha.
+    #[tokio::test]
+    async fn the_handover_replaces_the_entry_with_the_old_address() {
+        use axum::extract::Path;
+        use axum::response::IntoResponse;
+        use axum::routing::{delete, get};
+        for (saved, delivered) in [("https://nome-antigo.acme.hangar.dev.br", true), ("https://pc.outra.hangar.dev.br", false)] {
+            let book = Arc::new(Mutex::new(Some(saved.to_owned())));
+            let (read, put, gone) = (book.clone(), book.clone(), book.clone());
+            let app = axum::Router::new()
+                .route("/api/peers", get(move || async move {
+                    json!([{"id": "pc", "base_url": *read.lock().unwrap()}]).to_string()
+                }).post(move |body: String| async move {
+                    let asked = serde_json::from_str::<Value>(&body).unwrap()["base_url"].as_str().unwrap().to_owned();
+                    let mut saved = put.lock().unwrap();
+                    if saved.as_ref().is_some_and(|known| *known != asked) { return StatusCode::CONFLICT.into_response(); }
+                    *saved = Some(asked);
+                    "[]".into_response()
+                }))
+                .route("/api/peers/{id}", delete(move |Path(id): Path<String>| async move {
+                    assert_eq!(id, "pc");
+                    *gone.lock().unwrap() = None;
+                    "[]"
+                }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let reach = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let dir = tempfile::tempdir().unwrap();
+            let linker = PeerLinker { linked: linked("https://connect.hangar.dev.br"), devices: Arc::new(Store::new(dir.path().to_path_buf(), None)),
+                server_id: "pc".into(), links: Links::default(), save: Arc::new(|_| Ok(())) };
+            let handed = json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br", "token": "volta", "connect": true});
+            let sent = linker.hand_over(&client(LINK_TIMEOUT).unwrap(), &reach, "credencial", &handed).await;
+            server.abort();
+            assert_eq!(sent.is_ok(), delivered, "{saved}");
+            let kept = if delivered { "https://pc-a.acme.hangar.dev.br" } else { saved };
+            assert_eq!(book.lock().unwrap().as_deref(), Some(kept));
         }
     }
 

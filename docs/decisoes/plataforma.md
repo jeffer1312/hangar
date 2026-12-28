@@ -663,7 +663,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
   conta toda, e quem acabou de provar o e-mail (código ou Google) entra sem liberação, salvo com "exigir aprovação". Todo
   app adiciona sozinho os computadores da conta; o que a pessoa tirou do app não volta sozinho
-  ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
+  ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). Credencial recusada (401) com o aparelho ou a
+  máquina ainda liberados na conta é refeita sozinha, com 10 min entre duas, no app e entre computadores
+  ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
   ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
@@ -9658,6 +9660,24 @@ um computador que via os outros sem ser visto. O dono escolheu entrar com Google
   nenhum, só o vínculo muda, e ela continua abrindo pelo e-mail.
 - **O vínculo cai com quem o pôs.** "Não fui eu" desfaz o vínculo feito pelo aparelho recusado ou por onde ele entrou, e recuperar a
   senha desfaz o de outro e-mail (com aviso por e-mail): senão o invasor voltaria por ele.
+
+## Acesso recusado se refaz pela conta (28/12/2026)
+
+No primeiro dia da entrada pelo Google, o notebook do dono foi religado à conta e virou `notebook-jefferson` ao lado do
+`notebook` que já existia. Ele tirou o repetido da conta, e em um minuto os outros computadores recusavam o app, o Hangar do
+notebook e o celular, sem que ninguém tivesse trocado token.
+
+- **O computador volta com o nome que já tinha naquela conta.** O cliente escolhia o nome pelo sistema operacional, e o
+  `only_new` só reconhece a máquina pelo nome pedido. `GET /api/connect` diz o nome anterior (`previous`) enquanto ela está fora.
+- **401 com a conta liberando não é revogação deliberada.** A credencial em cada computador fica presa a um aparelho da conta, e
+  tirar um leva junto tudo o que ele abriu. Quem revoga de propósito o faz na conta, e a conta continua sendo a trava: sem a
+  liberação dela não há bilhete. Antes a recusada contava como "no app" e esperava um toque que ninguém sabia dar.
+- **Só o que a pessoa tirou do app fica fora.** A recusa deixou de entrar nessa lista.
+- **10 minutos entre duas entradas no mesmo computador**, para um que recusa a credencial que acabou de dar não virar laço.
+- **Entre computadores, quem é recusado pede de novo** (`connect_route::relink`), e tira do outro lado a entrada com o endereço
+  antigo dele: aparelho não troca endereço de par salvo (`peers_other_address`), só apaga e grava de novo.
+- **O celular tirado da conta oferece "Entrar de novo"**, não "Pedir liberação de novo": o código ou o Google provam quem é e o
+  liberam na hora. Voltar sozinho deixaria um celular roubado voltar também.
 
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)
 

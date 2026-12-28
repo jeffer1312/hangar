@@ -523,6 +523,12 @@ impl Supervisor {
         read
     }
 
+    /// Para o app religar esta máquina com o nome que ela tinha.
+    pub async fn previous_name(&self) -> Option<state::PreviousName> {
+        let dir = self.dir.clone();
+        off_thread(move || Ok(state::previous_name(&dir))).await.ok().flatten()
+    }
+
     pub async fn linked(&self) -> Option<Linked> {
         self.read_linked().await.ok().flatten()
     }
