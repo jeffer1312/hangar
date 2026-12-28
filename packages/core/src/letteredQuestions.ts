@@ -189,18 +189,19 @@ export interface LetteredEntry {
 }
 
 const NONE: LetteredPicks = new Map();
+const LETTERS = 'ABCDEF';
 const answerOf = (number: number | null, letters: string) => `${number ?? ''}${letters}`;
 const joinAround = (head: string, tail: string) => [head.trimEnd(), tail.trimStart()].filter(Boolean).join(' ');
 
 /**
- * Onde está a resposta da pergunta no rascunho, ou o que a pessoa deixou dela (`1AC` que virou `1A`). Sem número, vale a
- * mais perto de `near`, e o que sobrou só no próprio lugar.
+ * Onde está a resposta da pergunta no rascunho, ou como a pessoa a deixou (`1AC` que virou `1A` ou `1ABC`). Sem número,
+ * vale a mais perto de `near`, e o que sobrou só no próprio lugar.
  */
 function answerAt(text: string, number: number | null, letters: string, near = 0): [number, number] | null {
   const answer = answerOf(number, letters);
   const words = [...text.matchAll(/[^\s,.;:!?()…—–]+/g)].map((m) => ({ at: m.index, word: m[0] }));
   const distance = (at: number) => (number === null ? Math.abs(at - near) : at);
-  const left = new RegExp(`^${number ?? ''}(?=.)${[...letters].map((letter) => `${letter}?`).join('')}$`);
+  const left = new RegExp(`^${number ?? ''}(?=.)${[...(number === null ? letters : LETTERS)].map((letter) => `${letter}?`).join('')}$`);
   const found = words.filter(({ word }) => word === answer).sort((a, b) => distance(a.at) - distance(b.at))[0]
     ?? words.find(({ at, word }) => left.test(word) && (number !== null || at === near));
   return found ? [found.at, found.at + found.word.length] : null;
@@ -215,7 +216,8 @@ function mergeLettered(draft: string, before: LetteredPicks, after: LetteredPick
   let text = draft.trim() ? draft : '';
   let at: number | undefined;
   const steps: string[] = [];
-  for (const number of [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => (a ?? 0) - (b ?? 0))) {
+  // As que saem vêm antes: a posição guardada da resposta sem número já conta com elas fora.
+  for (const number of [...[...before.keys()].filter((n) => !after.has(n)), ...[...after.keys()].sort((a, b) => (a ?? 0) - (b ?? 0))]) {
     const [old, letters] = [before.get(number), after.get(number)];
     const answer = letters && answerOf(number, letters);
     const found = old ? answerAt(text, number, old, near) : null;

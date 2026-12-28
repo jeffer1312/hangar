@@ -1,6 +1,6 @@
 //! A escolha das letras na última resposta e a resposta curta (`1A 2B`) que o composer recebe. Quais perguntas e
 //! letras existem é do `hangar_api::lettered`, o mesmo que o servidor usa para marcar a sessão esperando a escolha.
-use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
+use std::{collections::BTreeMap, ops::Range};
 
 pub use hangar_api::lettered::{cuts, parse};
 
@@ -81,7 +81,8 @@ pub fn all_picked(numbers: &[Option<u8>], picks: &LetteredPicks) -> bool {
 fn merge(draft: &str, before: &LetteredPicks, after: &LetteredPicks, near: Option<usize>, steps: &mut Vec<String>) -> Option<usize> {
     let mut text = if draft.trim().is_empty() { String::new() } else { draft.to_owned() };
     let mut placed = None;
-    for number in before.keys().chain(after.keys()).copied().collect::<BTreeSet<_>>() {
+    // As que saem vêm antes: a posição guardada da resposta sem número já conta com elas fora.
+    for number in before.keys().filter(|number| !after.contains_key(number)).chain(after.keys()).copied() {
         let answer = after.get(&number).map(|letters| answer_of(number, letters));
         let found = before.get(&number).and_then(|letters| answer_at(&text, number, letters, near.unwrap_or(0)));
         let at = found.as_ref().map(|found| found.start);
@@ -101,8 +102,8 @@ fn merge(draft: &str, before: &LetteredPicks, after: &LetteredPicks, near: Optio
     placed
 }
 
-/// Onde está a resposta da pergunta no rascunho, ou o que a pessoa deixou dela (`1AC` que virou `1A`). Sem número, vale a
-/// mais perto de `near`, e o que sobrou só no próprio lugar.
+/// Onde está a resposta da pergunta no rascunho, ou como a pessoa a deixou (`1AC` que virou `1A` ou `1ABC`). Sem número,
+/// vale a mais perto de `near`, e o que sobrou só no próprio lugar.
 fn answer_at(text: &str, number: Option<u8>, letters: &str, near: usize) -> Option<Range<usize>> {
     let edge = |c: char| c.is_whitespace() || ",.;:!?()…—–".contains(c);
     let mut from = 0;
@@ -113,7 +114,7 @@ fn answer_at(text: &str, number: Option<u8>, letters: &str, near: usize) -> Opti
     }).filter(|(_, word)| !word.is_empty()).collect();
     let (answer, prefix) = (answer_of(number, letters), answer_of(number, ""));
     let left = |word: &str| word.strip_prefix(prefix.as_str()).is_some_and(|word| {
-        let mut rest = letters.chars();
+        let mut rest = if number.is_some() { "ABCDEF" } else { letters }.chars();
         !word.is_empty() && word.chars().all(|c| rest.any(|letter| letter == c))
     });
     words.iter().filter(|(_, word)| *word == answer).min_by_key(|(at, _)| if number.is_none() { at.abs_diff(near) } else { *at })
@@ -150,6 +151,10 @@ mod tests {
         assert_eq!(picks.pick("m1", None, 'A', ""), ["A"]);
         assert_eq!(picks.pick("m2", None, 'B', "A"), ["B"]);
         assert_eq!(compose(&picks.picks), "B");
+        picks.pick("m3", Some(1), 'A', "");
+        picks.pick("m3", Some(2), 'B', "1A");
+        assert_eq!(picks.pick("m4", None, 'A', "1A 2B").last().unwrap(), "A");
+        assert_eq!(picks.pick("m4", None, 'B', "A ou A e pronto"), ["AB ou A e pronto"]);
     }
 
     #[test]

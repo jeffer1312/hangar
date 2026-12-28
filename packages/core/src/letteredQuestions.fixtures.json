@@ -683,6 +683,22 @@
       ]
     },
     {
+      "name": "an answer the person added a letter to is replaced",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "1AB obs",
+          "number": 1,
+          "letter": "C",
+          "expected": "1AC obs"
+        }
+      ]
+    },
+    {
       "name": "what is left of a partly erased answer without number is replaced",
       "steps": [
         {

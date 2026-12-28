@@ -25,6 +25,11 @@ describe('perguntas com letras', () => {
     const second = pickLettered(first.entry, 'm2', null, 'B', 'A');
     expect(second.steps.at(-1)).toBe('B');
     expect([...second.entry.picks]).toEqual([[null, 'B']]);
+    const one = pickLettered(undefined, 'm3', 1, 'A', '');
+    const two = pickLettered(one.entry, 'm3', 2, 'B', '1A');
+    const single = pickLettered(two.entry, 'm4', null, 'A', '1A 2B');
+    expect(single.steps.at(-1)).toBe('A');
+    expect(pickLettered(single.entry, 'm4', null, 'B', 'A ou A e pronto').steps.at(-1)).toBe('AB ou A e pronto');
   });
 
   it('o trecho de cada pergunta acaba depois da última opção e da continuação dela', () => {
