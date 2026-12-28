@@ -495,7 +495,13 @@ describe('vincular a Apple', () => {
     await onIphone(async () => {
       await render();
       await appleReady();
-      await vi.waitFor(() => expect(link()).toBeTruthy());
+      const probe = (globalThis as { appleProbe?: unknown[] }).appleProbe!;
+      await vi.waitFor(() => expect(link()).toBeTruthy()).catch(async () => {
+        const before = JSON.stringify(probe.slice(-40));
+        const { settings: loaded, device } = useConnect.getState();
+        await act(async () => { useConnect.setState({ emailError: 'fixture' }); });
+        throw new Error(JSON.stringify({ before, after: probe.slice(-6), linkAfterStore: !!link(), loaded, device, text: el.textContent }));
+      });
       expect(button(`${m.connect_google_link()}, ${m.connect_google()}`)).toBeTruthy();
       await act(async () => link()!.click());
       await vi.waitFor(() => expect(unlink()).toBeTruthy());
