@@ -63,16 +63,19 @@ export function SettingsHeaderTitle({ title, server, onOpenServer }: { title: st
       {server.canSwitch ? <Icon name="ChevronDown" size={12} color={c.muted} /> : null}
     </View>
   );
-  if (!server.canSwitch) {
-    return <View style={styles.block}>{name}<View accessible accessibilityLabel={server.connectionLabel}>{where}</View></View>;
-  }
   return (
-    <Pressable style={styles.block} onPress={onOpenServer}
-      accessibilityRole="button" accessibilityLabel={`${title}, ${server.connectionLabel}`}
-      accessibilityHint={m.native_settings_switch_server()}>
-      {name}
-      {where}
-    </Pressable>
+    <View style={styles.block}>
+      <View pointerEvents="none">{name}</View>
+      {server.canSwitch ? (
+        <Pressable style={styles.picker} onPress={onOpenServer}
+          // O toque cobre o título, mas o leitor de tela continua anunciando a conexão separadamente.
+          hitSlop={{ top: 44, bottom: 8 }}
+          accessibilityRole="button" accessibilityLabel={server.connectionLabel}
+          accessibilityHint={m.native_settings_switch_server()}>
+          {where}
+        </Pressable>
+      ) : <View accessible accessibilityLabel={server.connectionLabel}>{where}</View>}
+    </View>
   );
 }
 
@@ -93,6 +96,7 @@ export function SettingsHeaderAction({ icon, label, onPress }: { icon: IconName;
 const styles = StyleSheet.create((theme) => ({
   block: { alignItems: 'center', justifyContent: 'center', minHeight: 44, maxWidth: 220 },
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
+  picker: { alignSelf: 'stretch', alignItems: 'center' },
   server: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full },
   serverLabel: { flexShrink: 1, fontSize: theme.base.text.xs },

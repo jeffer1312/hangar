@@ -21,8 +21,9 @@ it('o título abre a troca de máquina só quando há outra disponível', async 
   try {
     await act(async () => render(true));
     const control = host.querySelector('button')!;
-    expect(control.getAttribute('aria-label')).toContain(server.connectionLabel);
-    expect(control.textContent).toContain(m.config_modal_titulo());
+    expect(host.querySelector('[role="header"]')?.textContent).toBe(m.config_modal_titulo());
+    expect(control.getAttribute('aria-label')).toBe(server.connectionLabel);
+    expect(control.textContent).toBe(server.label);
     await act(async () => control.click());
     expect(open).toHaveBeenCalledTimes(1);
     await act(async () => render(false));
