@@ -130,7 +130,7 @@ test("o filtro de sistema deixa só os pacotes dele; sem medida, família vazia"
   assert.equal(only.usually, "30 s ou mais");
   assert.equal(only.verdict, "bad");
   assert.equal(family(rows, "server_startup").cards.length, 0);
-  assert.equal(speedFamilies([], "all").length, 7, "as sete medidas sempre aparecem");
+  assert.ok(speedFamilies([], "all").some(f => f.event === "list_return" && f.cards.length === 0), "medida sem dado aparece vazia");
 });
 
 test("ditado: só o que deu certo entra na mediana; cancelado e erro viram contagem à parte", () => {

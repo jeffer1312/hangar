@@ -1,6 +1,9 @@
 import { afterEach, vi } from 'vitest';
 import { resetKept } from './features/config/keptState';
 
+// Módulo nativo do app: o `expo` de verdade não carrega fora do Metro.
+vi.mock('../modules/app-memory', () => ({ default: null }));
+
 // O estado guardado das configurações sobrevive à tela de propósito; entre testes ele vazaria.
 afterEach(() => resetKept());
 
