@@ -232,6 +232,7 @@ it('a descrição comprida ganha uma segunda linha no celular e conserva o texto
     expect(edit.getAttribute('aria-label')).toContain(description);
     expect(edit.querySelector('span')?.dataset.lines).toBe(header === 'phone' ? '2' : '1');
     expect(title()?.contains(edit)).toBe(false);
+    if (header === 'phone') expect(parseFloat(edit.style.minHeight)).toBeGreaterThanOrEqual(44);
   }
 });
 

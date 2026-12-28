@@ -189,7 +189,10 @@ it('avisa antes de expandir o grupo real, mas não ao recolher', () => {
   try {
     act(() => root.render(createElement(ToolGroup, { parts, resultOf: () => null, onAbrir: () => {}, onExpand })));
     const head = container.querySelector('button')!;
+    const inset = head.style.marginLeft;
+    expect(parseFloat(head.style.minHeight)).toBeGreaterThanOrEqual(44);
     act(() => head.click());
+    expect(head.style.marginLeft).toBe(inset);
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('first-thought');
     act(() => head.click());

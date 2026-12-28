@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as Haptics from 'expo-haptics';
-import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, useWindowDimensions, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { broadcast, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, isSubagent } from '@hangar/core';
@@ -63,6 +63,7 @@ import { contextRefsKey, contextRefsSnapshot, reconcileSessionContextRefs, remov
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 
 interface Props {
+  roomy?: boolean;
   serverId: string;
   name: string;
   draft?: string;
@@ -173,10 +174,8 @@ const dictatedOf = (draft: ConversationDraft | null): DictatedText | null =>
   (draft && (draft.recordings?.length || draft.spans) ? draft : null);
 
 
-export function Composer({ serverId, name, draft, returned, onReturnedAdopted, settingsRequest, onSettingsRequestConsumed, firstInputId, firstInputSent = false, sessionProvider, headless = false, onStop, stopping = false, queuePanel: queueList }: Props) {
+export function Composer({ serverId, name, roomy = false, draft, returned, onReturnedAdopted, settingsRequest, onSettingsRequestConsumed, firstInputId, firstInputSent = false, sessionProvider, headless = false, onStop, stopping = false, queuePanel: queueList }: Props) {
   const { theme } = useUnistyles();
-  const { width } = useWindowDimensions();
-  const roomy = width >= 360;
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const inputRef = useRef<TextInput>(null);
   const restoreFocus = useRef(false);

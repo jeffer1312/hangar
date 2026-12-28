@@ -158,6 +158,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const owner = useServers((s) => s.servers.some((x) => x.id === serverId && !x.invite && !x.removed));
   // Sem mods, a conversa passa sob o vidro; com eles, a lista precisa parar antes da faixa.
   const [dockH, setDockH] = useState(0);
+  const [roomyComposer, setRoomyComposer] = useState(false);
   const [modsH, setModsH] = useState(0);
   // Pelo conteúdo, não só pela medida: espremidos pela caixa de mensagem, os mods podem medir 0 e a lista pularia.
   const modsVisible = useMods(s => s.visible);
@@ -871,7 +872,11 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             />
           )}
         </View>
-        <ComposerDock onLayout={(e) => setDockH(e.nativeEvent.layout.height)}>
+        <ComposerDock onLayout={({ nativeEvent: { layout } }) => {
+          setDockH(layout.height);
+          // No tablet os painéis podem deixar a conversa mais estreita que a tela do celular.
+          setRoomyComposer(layout.width >= 360);
+        }}>
         {!servidorSumiu && !dead && stateEvent?.codex_commands?.length
           ? <CodexCommandsChip commands={stateEvent.codex_commands} onPress={onAbrirAgentes} /> : null}
         {sseRecusado && !servidorSumiu && !codexPreThread ? (
@@ -918,7 +923,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             : (
               <>
                 <PairAccessRequestBanner serverId={serverId} name={name} />
-                <MemoComposer key={rota} serverId={serverId} name={name} draft={draft?.route === rota ? draft.text : undefined}
+                <MemoComposer key={rota} serverId={serverId} name={name} roomy={roomyComposer} draft={draft?.route === rota ? draft.text : undefined}
                           returned={returned?.route === rota ? returned.value : undefined}
                           onReturnedAdopted={onReturnedAdopted}
                           settingsRequest={settingsRequest?.route === rota ? settingsRequest : null}

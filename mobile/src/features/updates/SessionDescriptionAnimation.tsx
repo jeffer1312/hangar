@@ -78,7 +78,7 @@ export function SessionDescriptionAnimation({ width }: { width: number }) {
     {/* Altura da linha reservada: o cabeçalho não pula quando a descrição entra. */}
     <View style={styles.descriptionRow}>
       {frame.saved ? <Animated.View entering={enter}>
-        <SessionDescriptionLine text={demo} numberOfLines={2} />
+        <SessionDescriptionLine text={demo} phone />
       </Animated.View> : null}
     </View>
     {/* Altura reservada para a folha: o cartão não muda de tamanho entre os passos. */}
