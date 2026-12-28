@@ -1969,7 +1969,7 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
   `opencode.jsonc` aceita vírgula sobrando; arquivo com comentários é deixado como está, com linha `erro:` e o
   JSON pronto para colar em `mcp.servers`, para não apagá-los — o `mcp-register` sai 0 e o instalador conta a
   pendência (saída 3), sem travar a atualização; o registro do hcu grava o Claude, pula o OpenCode e devolve
-  `erro_computer_control_opencode_comments` com a entrada pronta (valores de `environment` mascarados).
+  `erro_computer_control_opencode_comments` com a entrada pronta (segredos e variáveis da pessoa mascarados com `***`, caminhos e modelos visíveis, e aviso para trocar os `***`).
   `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` e `XDG_CONFIG_HOME` são respeitados tanto pelo `mcp-register` quanto
   pelo registro do hcu. O `mcp-register` cria a pasta e o `opencode.json` em toda máquina (mesmo sem OpenCode
   aberto); o hcu registra o dele quando a pasta existe, então a máquina sem OpenCode fica com o `opencode.json`

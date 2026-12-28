@@ -45,7 +45,7 @@ pub fn write_entry(
     let known = known_from(paths, active)?;
     let previous = crate::state::env_of(known.as_ref(), paths, enabled)?;
     let env = managed_env(paths, &entry.agent_config, previous, &jev()?);
-    crate::opencode::preflight_set(paths, &entry.command, &env)?;
+    crate::opencode::preflight(paths)?;
     let wanted = json!({"command": entry.command, "args": [], "env": env.clone()});
     let mut written = Written::default();
     for file in files {
@@ -192,9 +192,9 @@ pub(crate) fn register_entry(
         None => rewrite(&Map::new(), &main)?,
     };
     if let Value::Object(main_map) = &main_entry
-        && let Some((command, env)) = opencode_parts(main_map)
+        && let Some((command, _)) = opencode_parts(main_map)
     {
-        preflight_opencode_auto(paths, &command, &env)?;
+        preflight_opencode_auto(paths, &command)?;
     }
     let mut written = Written::default();
     for file in files {
@@ -253,11 +253,11 @@ fn opencode_auto_skip(paths: &Paths, command: &str) -> Result<bool, Error> {
     Ok(existing.is_none() && opencode_marker(paths).exists())
 }
 
-fn preflight_opencode_auto(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<(), Error> {
+fn preflight_opencode_auto(paths: &Paths, command: &str) -> Result<(), Error> {
     if crate::opencode::file(paths).is_none() || opencode_auto_skip(paths, command)? {
         return Ok(());
     }
-    crate::opencode::preflight_set(paths, command, env)
+    crate::opencode::preflight(paths)
 }
 
 fn sync_opencode_auto(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<bool, Error> {
@@ -281,7 +281,7 @@ pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
     for file in &files {
         checked_servers(&file.path, &file.data)?;
     }
-    crate::opencode::preflight_remove(paths)?;
+    crate::opencode::preflight(paths)?;
     let mut written = Written::default();
     if let Some(active) = files.first().and_then(|file| file.entry.clone()) {
         // A guardada é só a cópia da última entrada ativa: não precisa ser lida.
@@ -333,7 +333,7 @@ pub fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
     if let Some(entry) = crate::files::parked_entry(paths)? {
         env_in(&entry, &parked)?;
     }
-    crate::opencode::preflight_sync_jev(paths, jev)?;
+    crate::opencode::preflight(paths)?;
     for (path, env) in &pending {
         keep_old_llm(paths, path, env, jev)?;
     }
@@ -869,7 +869,10 @@ mod tests {
         assert_eq!(error.code, "erro_computer_control_opencode_comments");
         assert!(error.msg.contains("hangar-computer-control"), "{}", error.msg);
         assert!(!error.msg.contains("fixture-key"), "chave vazou: {}", error.msg);
+        assert!(error.msg.contains("\"HCC_AGENTS_DIR\":\""), "o caminho fica no trecho: {}", error.msg);
+        assert!(!error.msg.contains("\"HCC_AGENTS_DIR\":\"***\""), "caminho mascarado: {}", error.msg);
         assert!(error.msg.contains("***"), "{}", error.msg);
+        assert!(error.msg.contains("troque os `***` pelos valores reais"), "{}", error.msg);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
         assert!(std::fs::read_to_string(paths.main_file()).unwrap().contains(NAME), "o Claude precisa ficar ligado");
         remove_entry(&paths).unwrap();

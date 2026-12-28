@@ -67,6 +67,10 @@ fn invalid(path: &Path, detail: &str) -> Error {
     Error::read(path, "json_invalid", format!("{}: {detail}", path.display()), WarnCause::new("json_invalid"))
 }
 
+/// Chaves sem segredo que o trecho deixa prontas; todo o resto vira `***` para não vazar chave nem
+/// variável da pessoa no diário, e a mensagem manda trocar.
+const PRINTABLE_ENV: [&str; 5] = ["HCC_AGENT_CONFIG", "HCC_AGENTS_DIR", "JEV_MODEL", "LLM_MODEL", "LLM_EFFORT"];
+
 fn comments_error(path: &Path, entry: Option<&Map<String, Value>>) -> Error {
     let mut message = format!(
         "{} tem comentários JSONC; não regravo para não apagá-los — edite `mcp.servers` à mão",
@@ -74,13 +78,20 @@ fn comments_error(path: &Path, entry: Option<&Map<String, Value>>) -> Error {
     );
     if let Some(entry) = entry {
         let mut safe = entry.clone();
+        let mut masked = false;
         if let Some(Value::Object(environment)) = safe.get_mut("environment") {
-            for value in environment.values_mut() {
-                *value = json!("***");
+            for (key, value) in environment.iter_mut() {
+                if !PRINTABLE_ENV.contains(&key.as_str()) {
+                    *value = json!("***");
+                    masked = true;
+                }
             }
         }
         if let Ok(entry) = serde_json::to_string(&Value::Object(safe)) {
             message.push_str(&format!(" e acrescente `\"{NAME}\": {entry}`"));
+        }
+        if masked {
+            message.push_str(" (troque os `***` pelos valores reais)");
         }
     }
     Error {
@@ -191,25 +202,11 @@ fn apply_change(data: &mut Map<String, Value>, comments: bool, path: &Path, chan
 
 /// Só arquivo inválido ou estrutura que não seja objeto recusa antes dos `.claude.json`; comentários
 /// JSONC são um aviso que só aparece se houver mudança a fazer no OpenCode, depois do Claude gravado.
-fn preflight(paths: &Paths) -> Result<(), Error> {
+pub(crate) fn preflight(paths: &Paths) -> Result<(), Error> {
     let Some(file) = file(paths) else { return Ok(()) };
     let raw = crate::files::read_raw(&file)?;
     read_config(&file, raw.as_deref())?;
     Ok(())
-}
-
-/// Valida o arquivo do OpenCode antes de qualquer gravação nos `.claude.json`; erro aqui não deixa o
-/// Claude pela metade.
-pub(crate) fn preflight_set(paths: &Paths, _command: &str, _env: &Map<String, Value>) -> Result<(), Error> {
-    preflight(paths)
-}
-
-pub(crate) fn preflight_remove(paths: &Paths) -> Result<(), Error> {
-    preflight(paths)
-}
-
-pub(crate) fn preflight_sync_jev(paths: &Paths, _jev: &Map<String, Value>) -> Result<(), Error> {
-    preflight(paths)
 }
 
 /// Grava (ou atualiza) a entrada local com o comando e o ambiente dados, preservando as opções e as
