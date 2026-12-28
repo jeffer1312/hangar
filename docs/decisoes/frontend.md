@@ -352,6 +352,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Navegador embutido
 
+- **O agente usa o navegador embutido; `agent-browser` só com autorização do dono, pedida antes de cada uso.** Vale com o
+  app fechado, em subagente e em filha. Nenhum texto entregue ao agente (bloco do `CLAUDE.md`, ajuda do MCP, skill, mensagem de erro) o oferece
+  como saída livre. [Decisão](#agent-browser-só-com-autorização-do-dono-28122026).
 - **Aba ativa do navegador embutido é UMA só, compartilhada entre painel e CLI**; `--aba` age em
   outra sem trocar o que está na tela. O sidecar do navegador é ADITIVO: `url`/`targetId` no topo
   são os da aba ativa, e é só isso que o backend lê.
@@ -3345,3 +3348,15 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **O que ficou.** A data ordena quem não tem conversa e desempata; worktrees seguem dentro do repositório; "Recentes" segue pela última atividade;
   a busca em todas as pastas segue a ordem das raízes.
 - **Convidado.** Continua na ordem da data: a ordem por uso contaria a ele em que pastas o dono trabalha.
+
+## agent-browser só com autorização do dono (28/12/2026)
+
+- **Caso.** Uma sessão dividiu a conferência de telas entre quatro subagentes e mandou cada um abrir o seu `agent-browser`. Os quatro Chromes
+  somavam cerca de 2,3 núcleos e até 7,5 GB (soma dos processos no `ps`, com memória compartilhada contada mais de uma vez), por mais de 20 minutos. O dono: "o
+  agente browser mata meu PC", "não pode usar ele sem permissão".
+- **Causa.** O bloco do `CLAUDE.md` e a ajuda do MCP liberavam o `agent-browser` para "vários navegadores", e as mensagens de app fechado diziam
+  "o agent-browser serve". O aviso contrário do hook vai só na mensagem do dono: o pedido que a sessão escreve ao subagente não o leva.
+- **Escolha.** Pedir autorização em todo caso, inclusive com o app fechado. Em paralelo, uma filha para cada, que tem o navegador
+  dela; subagentes usam o da sessão um por vez. Uma aba por subagente ficou de fora: `open`, `login`, `folha` e `close` não respeitam `--aba`, e
+  um agiria na página do outro.
+- **Limite.** É instrução, não trava: nada impede o comando de rodar.
