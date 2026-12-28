@@ -9022,7 +9022,7 @@
   "conversa_ja_aberta": "This conversation is already open in session {sessao}.",
   "conversa_ja_aberta_sem_nome": "This conversation is already open in another session.",
   "config_geral_lead": "Language and session list on this device. Applies here only.",
-  "config_aparencia_show_sections": "Show all Appearance sections",
+  "config_appearance_show_sections": "Show all Appearance sections",
   "config_aparencia_lead": "How Hangar looks on this device. Applies here only.",
   "aparencia_efeito_aplicando": "Applying the effect to the image… Pick another to cancel.",
   "aparencia_efeito_erro": "Background effect not applied: {reason}. The image stays without an effect.",

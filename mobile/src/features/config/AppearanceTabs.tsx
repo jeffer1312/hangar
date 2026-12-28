@@ -53,7 +53,7 @@ export function AppearanceTabs({ current, compact, onPick, onExpand }: TabProps)
             );
           })}
           {compact ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={m.config_aparencia_show_sections()} onPress={onExpand}
+            <Pressable accessibilityRole="button" accessibilityLabel={m.config_appearance_show_sections()} onPress={onExpand}
               style={({ pressed }) => [styles.expand, { borderLeftColor: c.border }, pressed && { backgroundColor: c.hover }]}>
               <Icon name="ChevronDown" size={16} color={c.muted} />
             </Pressable>
@@ -88,6 +88,12 @@ export function useAppearanceSections() {
     const active = atEnd && chosenAtEnd.current ? chosenAtEnd.current : visibleSection(offsets.current, top + height + gap, atEnd);
     if (fixed !== pinned) setPinned(fixed);
     if (active !== current) setCurrent(active);
+  }
+
+  function onScrollBeginDrag() {
+    // Um gesto pode interromper o salto antes de o cartão escolhido chegar ao fim.
+    chosenAtEnd.current = null;
+    setExpanded(false);
   }
 
   function onScroll({ nativeEvent: e }: NativeSyntheticEvent<NativeScrollEvent>) {
@@ -143,7 +149,7 @@ export function useAppearanceSections() {
       <AppearanceTabs current={current} onPick={jump} compact={!expanded} onExpand={() => setExpanded(true)} />
     </Animated.View>
   ) : undefined;
-  return { scroll, scrollSize, onScroll, at, shortcuts, floatingHeader };
+  return { scroll, scrollSize, onScroll, onScrollBeginDrag, at, shortcuts, floatingHeader };
 }
 
 const styles = StyleSheet.create((theme) => ({

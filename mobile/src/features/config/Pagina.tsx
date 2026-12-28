@@ -27,6 +27,7 @@ export function Pagina<T>({
   refreshControl,
   list,
   onScroll,
+  onScrollBeginDrag,
   contentStyle,
   floatingHeader,
   footer,
@@ -43,6 +44,7 @@ export function Pagina<T>({
   list?: Pick<FlatListProps<T>, 'data' | 'renderItem' | 'keyExtractor'>;
   /** Para a tela que só anima o que está à vista. */
   onScroll?: ScrollViewProps['onScroll'];
+  onScrollBeginDrag?: ScrollViewProps['onScrollBeginDrag'];
   contentStyle?: ScrollViewProps['contentContainerStyle'];
   /** Mantém os atalhos sob o cabeçalho transparente sem alterar as posições dos cartões. */
   floatingHeader?: ReactElement;
@@ -102,6 +104,7 @@ export function Pagina<T>({
         stickyHeaderIndices={stickyHeaderIndices}
         refreshControl={refreshControl}
         onScroll={(event) => { page.onScroll(event); onScroll?.(event); }}
+        onScrollBeginDrag={onScrollBeginDrag}
         onLayout={(event) => { size.current.frame = event.nativeEvent.layout.height; }}
         onContentSizeChange={contentSized}
         scrollEventThrottle={floatingHeader ? 50 : 100}

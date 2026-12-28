@@ -56,7 +56,7 @@ it.each([['ios', 100], ['android', 0]] as const)('mantém os atalhos e desconta 
     expect(tabs().map(button => button.textContent)).toEqual([
       m.native_settings_background_group(), m.native_settings_reading_group(), m.native_settings_text_group(),
     ]);
-    await act(async () => el.querySelector<HTMLButtonElement>(`[aria-label="${m.config_aparencia_show_sections()}"]`)!.click());
+    await act(async () => el.querySelector<HTMLButtonElement>(`[aria-label="${m.config_appearance_show_sections()}"]`)!.click());
     expect(tabs()).toHaveLength(8);
     await act(async () => tabs().find(b => b.textContent === m.config_tema_curto())!.click());
     expect(scroll.scrollTo).toHaveBeenLastCalledWith({ y: 420 - 62 - inset, animated: false });
@@ -77,6 +77,15 @@ it.each([['ios', 100], ['android', 0]] as const)('mantém os atalhos e desconta 
     await act(async () => page.onScroll(end));
     expect(selected()).toBe(m.row_options_title());
     await act(async () => page.onScroll(scrollTo(1500 - 62 - inset)));
+    await act(async () => page.onScroll(end));
+    expect(selected()).toBe(m.tablet_landscape());
+
+    // Interromper o salto antes de chegar ao fim cancela o destino antigo.
+    await act(async () => page.onScroll(scrollTo(-inset)));
+    await act(async () => tabs().find(b => b.textContent === m.row_options_title())!.click());
+    await act(async () => page.onScroll(scrollTo(1000)));
+    await act(async () => page.onScrollBeginDrag());
+    await act(async () => page.onScroll(scrollTo(900)));
     await act(async () => page.onScroll(end));
     expect(selected()).toBe(m.tablet_landscape());
   } finally {
