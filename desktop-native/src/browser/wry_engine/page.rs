@@ -39,13 +39,34 @@ pub(super) struct Page {
 /// Espera depois do último clique de zoom antes de reiniciar o screencast.
 const ZOOM_SETTLE_MS: u64 = 120;
 
+/// O que a página pintada mostra.
+enum Shows { Document, Site(String), Assistant(crate::browser::AssistantSite) }
+
 impl Starter {
+    /// A página do assistente próprio, numa pasta só dela, que guarda o login. O microfone abre só para a origem
+    /// configurada; a página e o app conversam por `window.hangarAssistant` (`assistant_script`).
+    pub fn start_assistant(self, site: crate::browser::AssistantSite, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
+        let opened = self.open(Shows::Assistant(site.clone()), 1280., events);
+        async move {
+            let engine = opened?;
+            let cdp = engine.page.as_ref().map(|page| page.cdp.clone()).ok_or("motor do assistente sem CDP")?;
+            // Antes do endereço: o `ready` da página não pode sair sem ninguém ouvindo.
+            cdp.call("Runtime.enable", json!({})).await?;
+            cdp.call("Runtime.addBinding", json!({"name": "hangarHost"})).await?;
+            let style = site.style();
+            cdp.call("Emulation.setDefaultBackgroundColorOverride", style.backdrop()).await?;
+            if let Some(media) = style.media() { cdp.call("Emulation.setEmulatedMedia", media).await?; }
+            engine.load(&site.url);
+            Ok(engine)
+        }
+    }
+
     /// Documento do agente posto direto na página. Sem `style.background` o fundo é transparente; com ele, opaco nessa cor.
     pub fn start_page(self, html: Rc<str>, width: f32, style: crate::browser::PageStyle, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         // O WebView2 nasce aqui, fora de qualquer empréstimo da App (ver `start`).
         let timers = self.background.clone();
-        let opened = self.open(None, width, events);
+        let opened = self.open(Shows::Document, width, events);
         async move {
             let engine = opened?;
             let (cdp, settling) = engine.page.as_ref().map(|page| (page.cdp.clone(), page.settling.clone())).ok_or("motor da pagina sem CDP")?;
@@ -74,24 +95,28 @@ impl Starter {
 
     /// Site de verdade na conversa: o perfil do painel (cookies e login) e navegação livre dentro dele.
     pub fn start_url(self, url: String, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
-        std::future::ready(self.open(Some(url), 728., events))
+        std::future::ready(self.open(Shows::Site(url), 728., events))
     }
 
-    fn open(self, url: Option<String>, width: f32, events: async_channel::Sender<Event>) -> Result<Engine, String> {
-        let site = url.is_some();
+    fn open(self, shows: Shows, width: f32, events: async_channel::Sender<Event>) -> Result<Engine, String> {
+        let site = !matches!(shows, Shows::Document);
+        let microphone = match &shows { Shows::Assistant(site) => Some(site.origin.clone()), _ => None };
+        let assistant = microphone.is_some();
         // Estado único da página: endereço do site e diálogo aberto saem juntos, um não apaga o outro.
         let state: Rc<RefCell<model::PageState>> = Rc::default();
         // O documento tem pasta própria, sem os cookies do painel.
-        let mut context = WebContext::new(crate::appearance::dir().map(|dir| dir.join(if site { "browser" } else { "pages" })));
+        let mut context = WebContext::new(crate::appearance::dir().map(|dir| dir.join(if assistant { "assistant" } else if site { "browser" } else { "pages" })));
+        // O assistente tem pasta só dele, então pode ter argumento a mais: a conversa abre pelo atalho, sem clique na página.
+        let args = if assistant { format!("{BROWSER_ARGS} --autoplay-policy=no-user-gesture-required") } else { BROWSER_ARGS.to_owned() };
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_visible(false).with_focused(false).with_additional_browser_args(BROWSER_ARGS).with_transparent(true)
+            .with_visible(false).with_focused(false).with_additional_browser_args(args).with_transparent(true)
             .with_bounds(Rect {
                 position: LogicalPosition::new(PARKED_X, 0.0).into(),
                 size: LogicalSize::new(width as f64, 600.0).into(),
             })
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
-        let builder = match url {
-            Some(url) => {
+        let builder = match shows {
+            Shows::Site(url) => {
                 let (loaded, page_state) = (events.clone(), state.clone());
                 builder.with_initialization_script(SAME_TAB).with_url(url)
                     .with_navigation_handler(|url| model::allowed_request(&url))
@@ -103,18 +128,35 @@ impl Starter {
                     })
             }
             // O documento já chega pelo CDP: a página não navega para outro (link vai pela ponte).
-            None => builder.with_navigation_handler(|_| false),
+            Shows::Document => builder.with_navigation_handler(|_| false),
+            // O endereço entra depois, com o CDP ouvindo (`start_assistant`).
+            Shows::Assistant(site) => {
+                let (loaded, page_state, external) = (events.clone(), state.clone(), events.clone());
+                builder.with_initialization_script(SAME_TAB)
+                    .with_initialization_script(NO_SCREEN)
+                    .with_initialization_script(crate::browser::assistant_script(&site, "window.hangarHost(m)"))
+                    .with_navigation_handler(move |url| match model::external_url(&url) {
+                        Some(app) => { let _ = external.try_send(Event::External(app)); false }
+                        None => model::allowed_request(&url),
+                    })
+                    .with_on_page_load_handler(move |event, url| {
+                        let mut page = page_state.borrow_mut();
+                        (page.url, page.loading) = (Some(url), matches!(event, wry::PageLoadEvent::Started));
+                        super::send(&loaded, &page);
+                    })
+            }
         };
         let view = builder.build_as_child(&self).map_err(|e| e.to_string())?;
         // Escondida de verdade (`SW_HIDE`) o WebView2 para de gerar quadros; estacionada visível, ninguém a vê.
         view.set_visible(true).map_err(|e| e.to_string())?;
         refuse_downloads(&view, &state, &events);
+        if let Some(origin) = microphone { answer_permissions(&view, origin)?; }
         let cdp = Rc::new(Cdp::new(view.webview()));
         let (acks, pending) = async_channel::unbounded::<Value>();
         let frames = Frames::new(events.clone(), Box::new(move |id| { let _ = acks.try_send(id); }));
         let sink = frames.clone();
         cdp.on("Page.screencastFrame", move |params| sink.frame(params))?;
-        if !site {
+        if !site || assistant {
             let host = events.clone();
             cdp.on("Runtime.bindingCalled", move |params| {
                 if params["name"] == "hangarHost" { let _ = host.try_send(Event::Host(params["payload"].as_str().unwrap_or("").to_owned())); }
@@ -147,8 +189,15 @@ impl Starter {
             })?;
         }
         let dead = Rc::new(Cell::new(false));
-        let fell = dead.clone();
-        cdp.on("Inspector.targetCrashed", move |_| fell.set(true))?;
+        {
+            let (fell, state, events) = (dead.clone(), state.clone(), events.clone());
+            cdp.on("Inspector.targetCrashed", move |_| {
+                fell.set(true);
+                let mut page = state.borrow_mut();
+                (page.loading, page.dialog, page.error) = (false, None, Some(crate::i18n::tr("browser_err_crashed")));
+                super::send(&events, &page);
+            })?;
+        }
         cdp.fire("Page.enable", json!({}));
         cdp.fire("Inspector.enable", json!({}));
         // Várias páginas abertas não disputam o foco: a página finge estar sempre focada.
@@ -360,6 +409,46 @@ fn refuse_downloads(view: &wry::WebView, state: &Rc<RefCell<model::PageState>>, 
     let mut token = 0i64;
     // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
     if let Err(e) = unsafe { core.add_DownloadStarting(&refuse, &mut token) } { eprintln!("[pagina] download sem recusa: {}", e.message()); }
+}
+
+/// Todo documento do assistente nasce sem a captura de tela.
+const NO_SCREEN: &str = "(()=>{if(typeof MediaDevices!=='undefined'&&'getDisplayMedia' in MediaDevices.prototype)Object.defineProperty(MediaDevices.prototype,'getDisplayMedia',{value:()=>Promise.reject(new DOMException('','NotAllowedError')),writable:false,configurable:false})})()";
+
+/// Microfone para a origem do assistente, sem perguntar; para qualquer outra, e câmera e tela para todas, não. Sem o ouvinte
+/// a WebView2 perguntaria numa caixa fora da tela: a página não abre.
+fn answer_permissions(view: &wry::WebView, origin: String) -> Result<(), String> {
+    use windows::core::Interface;
+    use webview2_com::{PermissionRequestedEventHandler, ScreenCaptureStartingEventHandler, Microsoft::Web::WebView2::Win32::{ICoreWebView2_27, COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY}};
+    let answer = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+        // SAFETY: thread da interface, dona do WebView2, dentro do evento que trouxe os argumentos.
+        unsafe { args.PermissionKind(&mut kind)?; }
+        let asked = super::read_text(|p| unsafe { args.Uri(p) });
+        let ours = url::Url::parse(&asked).is_ok_and(|u| u.origin().ascii_serialization() == origin);
+        let state = match kind {
+            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE if ours => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE | COREWEBVIEW2_PERMISSION_KIND_CAMERA => COREWEBVIEW2_PERMISSION_STATE_DENY,
+            _ => return Ok(()),
+        };
+        // SAFETY: idem.
+        unsafe { args.SetState(state) }
+    }));
+    let mut token = 0i64;
+    // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
+    unsafe { view.webview().add_PermissionRequested(&answer, &mut token) }.map_err(|e| format!("permissao do microfone sem ouvinte: {}", e.message()))?;
+    let refuse = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| match args {
+        // SAFETY: thread da interface, dentro do evento que trouxe os argumentos.
+        Some(args) => unsafe { args.SetCancel(true) },
+        None => Ok(()),
+    }));
+    // No runtime antigo, sem esta interface, quem recusa é só o `NO_SCREEN`.
+    if let Ok(core) = view.webview().cast::<ICoreWebView2_27>() {
+        // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
+        if let Err(e) = unsafe { core.add_ScreenCaptureStarting(&refuse, &mut token) } { crate::log_line(&format!("assistant: screen capture not refused: {}", e.message())); }
+    }
+    Ok(())
 }
 
 /// Escala fixa: a WebView2 não segue o monitor, que a página está fora dele.

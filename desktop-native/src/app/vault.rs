@@ -13,11 +13,11 @@ impl Policy {
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
-struct Entry {
-    id: String,
-    name: String,
+pub(super) struct Entry {
+    pub(super) id: String,
+    pub(super) name: String,
     #[serde(default)]
-    username: Option<String>,
+    pub(super) username: Option<String>,
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
@@ -26,7 +26,7 @@ struct Entry {
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
-struct Status {
+pub(super) struct Status {
     role: String,
     #[serde(default)]
     owner: Option<String>,
@@ -185,11 +185,7 @@ impl VaultPage {
             let status = result.map_err(|e| vault_failure(&e))
                 .and_then(|v| serde_json::from_value::<Status>(v).map_err(|_| tr("invalid_response")));
             if let Ok(status) = &status {
-                this.writer = match (status.role.as_str(), &status.owner_url) {
-                    ("owner", _) => Some(this.api.clone()),
-                    ("remote", Some(url)) => this.hangar.upgrade().and_then(|h| h.read(cx).vault_owner_api(url)),
-                    _ => None,
-                };
+                this.writer = this.hangar.upgrade().and_then(|h| h.read(cx).vault_keeper(&this.api, status));
                 if status.state == "open" { this.load_entries(window, cx); }
             }
             if status_seq == this.status_seq { this.status = Some(status); }
@@ -732,6 +728,15 @@ impl Hangar {
         // O cabeçalho sai da própria página: os cliques dele voltam a ela, como os do corpo.
         let header = page.update(cx, |page, cx| page.header(cx));
         SettingsPage::new(header, page)
+    }
+
+    /// Quem guarda as senhas, visto do cofre de `api`: ela mesma ou a dona para a qual aponta.
+    pub(super) fn vault_keeper(&self, api: &Api, status: &Status) -> Option<Api> {
+        match (status.role.as_str(), &status.owner_url) {
+            ("owner", _) => Some(api.clone()),
+            ("remote", Some(url)) => self.vault_owner_api(url),
+            _ => None,
+        }
     }
 
     /// A máquina deste aparelho que é a dona, pelo endereço que o `peers.json` do servidor conectado dá a ela.

@@ -1014,6 +1014,8 @@ impl Hangar {
         self.clear_hover();
         // Clique vindo de dentro da conversa ao lado: a aberta é a principal.
         self.leave_tab_preview_event();
+        // Também quando a escolhida já era a aberta: a aba do assistente cobria a conversa.
+        self.own_assistant_leave(cx);
         if self.selected_target().as_ref() != Some(target) && self.target_session(target).is_some_and(SessionInfo::is_subagent) { return self.open_subagent(target, window, cx); }
         if let Some(session) = self.select_target(target, window, cx) { self.focus_composer_for(&session, window, cx); }
     }

@@ -572,31 +572,6 @@ mod passwords {
         Ok(dir)
     }
 
-    /// JS que preenche o primeiro campo de senha VISÍVEL e o texto/email antes dele. Valor como literal JSON (nunca
-    /// concatenado na string do script): senha com aspas, barra ou template não vira código. Devolve `true` se achou.
-    /// Antes de tudo confere a origem: entre a leitura e a injeção a aba pode ter ido para outro site.
-    pub fn inject_login_js(origin: &str, user: &str, pass: &str) -> String {
-        let arg = serde_json::json!({"origem": origin, "usuario": user, "senha": pass}).to_string();
-        let mut js = String::from("(() => { const {origem, usuario, senha} = ");
-        js.push_str(&arg);
-        js.push_str(
-            r#";
-    if (location.protocol !== 'https:' || location.origin !== origem) return false;
-    const vis = (el) => el && el.offsetParent !== null && !el.disabled && !el.readOnly;
-    const inputs = [];
-    const walk = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'INPUT') inputs.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
-    walk(document);
-    const pw = inputs.find((el) => el.type === 'password' && vis(el));
-    if (!pw) return false;
-    const set = (el, v) => { const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
-    set(pw, senha);
-    if (usuario) { const before = inputs.slice(0, inputs.indexOf(pw)); const user = before.reverse().find((el) => vis(el) && /^(text|email|tel|)$/i.test(el.type)); if (user) set(user, usuario); }
-    return true;
-})()"#,
-        );
-        js
-    }
-
     /// Perfis a ler: o padrão e o "For Account", no Chrome e no Ardia (Ardia primeiro quando o Beta está ligado).
     fn login_data_dbs() -> Vec<PathBuf> {
         let chrome = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
@@ -813,7 +788,7 @@ mod passwords {
 
         #[test]
         fn inject_js_embeds_values_as_json_literal() {
-            let js = inject_login_js("https://x.com", "me@x.com", "a\"b\\c");
+            let js = crate::browser::inject_login_js("https://x.com", "me@x.com", "a\"b\\c");
             assert!(js.contains(r#""origem":"https://x.com""#));
             assert!(js.contains("location.origin !== origem) return false"));
             assert!(js.contains(r#""usuario":"me@x.com""#));
@@ -848,7 +823,7 @@ mod passwords {
 }
 
 #[cfg(target_os = "linux")]
-pub use passwords::{credentials_for, inject_login_js};
+pub use passwords::credentials_for;
 
 #[cfg(target_os = "linux")]
 #[path = "disk_cookies.rs"]
