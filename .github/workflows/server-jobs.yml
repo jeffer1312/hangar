@@ -241,11 +241,21 @@ jobs:
       - if: inputs.branch == 'main' || inputs.branch == 'beta'
         run: echo ok > "$RUNNER_TEMP/$PARTE"
       - if: inputs.branch == 'main' || inputs.branch == 'beta'
+        id: marca
+        continue-on-error: true
         uses: actions/upload-artifact@v4
-        with:
+        with: &marca-parte
           name: testes-parte-${{ matrix.sistema.platform }}-${{ matrix.parte }}
           path: ${{ runner.temp }}/${{ matrix.parte }}
           retention-days: 1
+          # O envio que estourou o prazo pode ter criado o artefato, e o segundo esbarraria no nome repetido.
+          overwrite: true
+      # A action desiste na hora com erro de DNS ou de conexão, e a parte inteira teria de rodar de novo.
+      - if: steps.marca.outcome == 'failure'
+        run: sleep 30
+      - if: steps.marca.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with: *marca-parte
       # Chave nova não substitui a velha: sem apagar, cada mudança no Cargo.lock deixava outra cópia até o teto
       # de 10 GB do repositório, e o GitHub despejava o cache que a main estava usando. Por último e sem
       # derrubar o job: falha aqui só deixa as cópias antigas, com aviso. Só apaga com a chave nova já gravada
@@ -428,11 +438,20 @@ jobs:
         with:
           path: *cache-perfil
           key: ${{ steps.cache-perfil.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@v4
-        with:
+      # Segunda tentativa pelo mesmo motivo da marca dos testes.
+      - id: binarios
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with: &binarios-sistema
           name: server-${{ matrix.platform }}
           path: crates/out/*
           retention-days: 1
+          overwrite: true
+      - if: steps.binarios.outcome == 'failure'
+        run: sleep 30
+      - if: steps.binarios.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with: *binarios-sistema
       - name: Apagar cópias antigas do cache
         if: *grava-perfil
         continue-on-error: true
