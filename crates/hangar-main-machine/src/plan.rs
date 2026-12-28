@@ -242,6 +242,10 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
             }
         }
         let fresh = release.is_some();
+        // Já igual, por fora da liberação: ela não segura mais as edições de depois.
+        if let Some(release) = release.filter(|release| release.missing && here.is_some() && here == there) {
+            plan.seen.push((entry.to_owned(), release.number));
+        }
         let copied = main.released.get(entry).filter(|release| release.missing);
         if let (Some(release), Some(mine), Some(theirs)) = (copied, here, there)
             && mine != theirs
@@ -805,6 +809,10 @@ mod tests {
             assert_eq!(kinds(&away.round(&mut main)), [(SKILL, Kind::Changed)]);
         }
         assert_eq!(away.get(SKILL), Some("1"));
+        away.set(SKILL, "outra editada");
+        away.round(&mut main);
+        main.set(SKILL, "3");
+        assert_eq!(away.round(&mut main).led, [SKILL], "igualada à mão, volta a seguir");
     }
 
     #[test]

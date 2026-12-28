@@ -47,7 +47,7 @@ pub struct Snapshot {
     pub names: BTreeMap<Entry, String>,
     /// O que cada entrada faz, quando ela diz.
     pub about: BTreeMap<Entry, String>,
-    /// Variáveis e MCP com endereço que só existe nesta máquina ou na rede dela.
+    /// Variáveis, MCP e tabelas do Codex com endereço que só existe nesta máquina ou na rede dela.
     pub local: BTreeSet<Entry>,
     pub exec_unknown: bool,
 }
@@ -268,6 +268,7 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         let value = match item {
             "claude_env" => &data["env"][key],
             "claude_mcp" => &data["servers"][key],
+            "codex" => &data["config"][key.strip_prefix("config:").unwrap_or(key)],
             _ => &Value::Null,
         };
         if has_local_url(value) {
@@ -301,7 +302,12 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
 
 fn has_local_url(value: &Value) -> bool {
     match value {
-        Value::String(text) => portable::local_url(text),
+        Value::String(text) => {
+            // `--url=http://localhost:3000` e `HTTPS_PROXY=127.0.0.1:8080` também são endereços.
+            let value = text.rsplit_once('=').map_or(text.as_str(), |(_, value)| value);
+            let port = value.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+            [text, value].into_iter().any(portable::local_url) || port && portable::local_url(&format!("http://{value}"))
+        }
         Value::Array(all) => all.iter().any(has_local_url),
         Value::Object(all) => all.values().any(has_local_url),
         _ => false,

@@ -589,7 +589,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   entra numa delas e nos rótulos do core e do nativo. Do segundo grupo vem sozinho (`Plan::led`) só o que a principal editou com a
   cópia daqui parada no último acerto, ou criou depois da primeira comparação. Espera a pessoa o que foi editado aqui, nasceu fora da
   principal, sumiu de um lado, já faltava ou diferia na primeira vez, está em "Deixar como está", foi desfeito, difere de uma
-  principal que voltou de backup ou não pôde ser gravado (`State::rewound`), e a variável ou o MCP com endereço local. A pasta
+  principal que voltou de backup ou não pôde ser gravado (`State::rewound`), e a variável, o MCP ou a tabela do Codex com endereço local. A pasta
   `skills/synced` não se compara: o Claude Code a baixa da conta e a regrava em cada máquina.
   [Motivo](#a-principal-manda-sozinha-27122026). O toque vira uma liberação na principal, com o hash e um número: cada máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
