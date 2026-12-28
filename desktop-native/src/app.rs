@@ -52,6 +52,9 @@ mod capsule_look;
 mod nested_scroll;
 mod memory_card;
 pub(crate) mod memory_map;
+mod own_assistant;
+pub(crate) use own_assistant::{mode_option, opening_pill, topbar_button as own_topbar_button};
+pub(crate) use settings::page_kit::seg as settings_seg;
 mod footer_bar;
 mod git;
 mod grouping;
@@ -1669,6 +1672,7 @@ pub struct Hangar {
     worktrees: worktrees::Worktrees,
     reviews: reviews::Reviews,
     assistant: assistant::Assistant,
+    own_assistant: own_assistant::OwnAssistant,
     mission: mission::Mission,
     memory_map: memory_map::MemoryMap,
     artifacts: artifacts::Artifacts,
@@ -1822,6 +1826,7 @@ impl Hangar {
         cx.defer_in(window, |this, _, cx| this.sync_tray(cx));
         cx.defer_in(window, |this, _, cx| this.start_presence(cx));
         cx.defer_in(window, |this, window, cx| this.start_night(window, cx));
+        cx.defer_in(window, |this, window, cx| this.start_own_assistant(window, cx));
         cx.defer_in(window, |this, window, cx| this.start_account_watch(window, cx));
         cx.defer_in(window, |this, _, cx| this.start_client_telemetry(cx));
         let tray_owner = cx.weak_entity();
@@ -1850,6 +1855,9 @@ impl Hangar {
                     } else if invite::opens_invite_dialog(&link) {
                         this.show_from_tray(window, cx);
                         this.open_invite_dialog(Some(link), window, cx);
+                    } else if own_assistant::is_talk_link(&link) && this.own_assistant_active() {
+                        this.show_from_tray(window, cx);
+                        this.assistant_talk(window, cx);
                     } else {
                         crate::log_line(&format!("links: {} sem destino no app", link.split(['?', '#']).next().unwrap_or("")));
                     }
@@ -2076,7 +2084,7 @@ impl Hangar {
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), account: Default::default(), connect: connect::Connect::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
-            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), memory_map: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
+            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), own_assistant: Default::default(), mission: Default::default(), memory_map: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
             window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), night: Default::default(), client_telemetry,
@@ -2287,6 +2295,11 @@ impl Hangar {
 
     /// Custos, Worktrees, Revisões, modo noite ou o mapa da memória no lugar da conversa.
     pub(super) fn work_page_open(&self) -> bool {
+        self.other_work_page_open() || self.own_assistant.open
+    }
+
+    /// As de cima menos a aba do assistente próprio, que sai quando uma delas entra.
+    fn other_work_page_open(&self) -> bool {
         self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.night_page_open() || self.memory_map.open
     }
 
@@ -12817,7 +12830,8 @@ impl Render for Hangar {
         let costs_page = self.costs.view.is_some();
         // Worktrees, Revisões, Mission Control e o mapa da memória: páginas por cima da conversa, sem a lista ao lado.
         self.assistant_yield();
-        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open || self.night_page_open() || self.memory_map.open;
+        self.own_assistant_yield(cx);
+        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open || self.night_page_open() || self.memory_map.open || self.own_assistant.open;
         let navigation = appearance::get().navigation;
         let (tabs, bottom_tabs) = (navigation.tabs(), navigation == appearance::Navigation::BottomTabs);
         let cutout = chat_background && page.is_none() && !costs_page && !tool_page && (desktop_window || floating);
@@ -12972,7 +12986,8 @@ impl Render for Hangar {
             .children(self.render_send_flight(window, cx));
         // Visor de arquivos ou cartão de contexto expandido: sem a lista de sessões e sem o painel direito.
         let files_expanded = self.main_expanded();
-        let list_hidden = page.is_some() || costs_page || tool_page || files_expanded;
+        // A aba do assistente próprio fica entre as duas barras: a de abas continua no lugar.
+        let list_hidden = page.is_some() || costs_page || tool_page && !(self.own_assistant.open && tabs) || files_expanded;
         // Lista fora da tela (página, abas, trilho): as posições guardadas envelhecem, e na volta ela
         // deslizaria do lugar antigo. Esquecidas, ela volta parada.
         if list_hidden || tabs || (self.rail() && self.rail_progress().is_none()) {
@@ -13231,6 +13246,7 @@ impl Render for Hangar {
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.night_page_open() { this.night_back(window, cx); cx.stop_propagation(); return; }
                 if this.memory_map_escape(window, cx) { cx.stop_propagation(); return; }
+                if this.own_assistant.open { this.close_own_assistant(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
                 if this.assistant.open {
                     // O Peek de menção e o menu da frase de um cartão fecham antes da página.
@@ -13324,6 +13340,12 @@ impl Render for Hangar {
                 _ if self.memory_map.open => el.child(self.render_memory_map(cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
+                (None, Some(bar)) if tabs && self.own_assistant.open => {
+                    let body = self.render_own_assistant();
+                    el.flex_col().map(|el| if bottom_tabs { el.child(body).child(bar) } else { el.child(bar).child(body) })
+                        .child(self.working_mark_float(panes::Area::Nav, WORKING_FADE, cx.reduce_motion()))
+                }
+                (None, _) if self.own_assistant.open => el.child(self.render_own_assistant()),
                 (None, Some(bar)) if tabs => {
                     let body = div().flex_1().min_h_0().flex().when(floating, |el| el.gap(px(10.))).child(content).when_some(side, |el, side| el.child(side));
                     el.flex_col().map(|el| if bottom_tabs { el.child(body).child(bar) } else { el.child(bar).child(body) })
@@ -13350,6 +13372,7 @@ impl Render for Hangar {
             // Na raiz, fora da área guardada da barra: dentro dela, fechar a prévia derrubava o reaproveitamento do GPUI.
             .children(self.render_tab_preview(window, cx))
             .children(if preview_popup { self.render_tab_preview_popup(window, cx) } else { None })
+            .children(self.render_own_strip(window, cx))
             .children(self.render_dictation_overlay(cx))
             .children(self.render_search(window, cx))
             .children(self.render_owned_plan_review_overlay(window, cx))

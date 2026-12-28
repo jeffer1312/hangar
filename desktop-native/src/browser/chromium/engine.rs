@@ -646,6 +646,34 @@ impl Starter {
         }
     }
 
+    /// A página do assistente próprio, num Chromium só dela, com o login guardado no perfil dele. O microfone abre só para a
+    /// origem configurada, sem perguntar; a página e o app conversam por `window.hangarAssistant` (`assistant_script`).
+    pub fn start_assistant(self, site: crate::browser::AssistantSite, events: async_channel::Sender<Event>)
+        -> impl Future<Output = Result<Engine, String>> + use<> {
+        async move {
+            let engine = self.fresh(Kind::Assistant, async |browser| {
+                if browser.is_shell() { browser.guard_microphone(&site.origin); } else {
+                    self.browser_call(browser, "Browser.setPermission",
+                        json!({"origin": site.origin, "permission": {"name": "microphone"}, "setting": "granted"})).await?;
+                }
+                let engine = self.open(browser, Context::Profile, None, events.clone(), None).await?;
+                let script = crate::browser::assistant_script(&site.origin, "window.hangarHost(m)");
+                let style = crate::browser::PageStyle { background: (!site.transparent).then_some((255, 255, 255)), dark: Some(site.dark) };
+                let mut calls = vec![
+                    ("Runtime.enable", json!({})),
+                    ("Runtime.addBinding", json!({"name": "hangarHost"})),
+                    ("Page.addScriptToEvaluateOnNewDocument", json!({"source": script})),
+                    ("Emulation.setDefaultBackgroundColorOverride", style.backdrop()),
+                ];
+                calls.extend(style.media().map(|media| ("Emulation.setEmulatedMedia", media)));
+                for (method, params) in calls { answer(&self.background, method, engine.session.call(method, params)).await?; }
+                Ok(engine)
+            }).await?;
+            engine.load(&site.url);
+            Ok(engine)
+        }
+    }
+
     /// Página da conversa: alvo num contexto próprio (sem os cookies do painel) e documento posto direto, sem travar a
     /// interface. Sem `style.background` o fundo é transparente; com ele, opaco nessa cor.
     pub fn start_page(self, html: Rc<str>, width: f32, style: crate::browser::PageStyle, events: async_channel::Sender<Event>)
@@ -921,6 +949,19 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
     });
 }
 
+/// A resposta de um documento que não é da origem do assistente, com o microfone, a câmera e a tela negados pela política
+/// da própria página. `None` deixa a resposta como veio.
+fn mic_guard(origin: &str, paused: &Value) -> Option<Value> {
+    let status = paused["responseStatusCode"].as_i64()?;
+    let url = url::Url::parse(paused["request"]["url"].as_str()?).ok()?;
+    // Redirecionamento não vira documento: o destino passa por aqui de novo.
+    if (300..400).contains(&status) || url.origin().ascii_serialization() == origin { return None; }
+    let mut headers: Vec<Value> = paused["responseHeaders"].as_array().into_iter().flatten()
+        .filter(|h| !h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("permissions-policy"))).cloned().collect();
+    headers.push(json!({"name": "Permissions-Policy", "value": "microphone=(), camera=(), display-capture=()"}));
+    Some(json!({"requestId": paused["requestId"], "responseCode": status, "responseHeaders": headers}))
+}
+
 /// Para onde o documento redireciona (`Location`, já resolvido contra o endereço pedido), lido na pausa da resposta.
 fn redirect_target(paused: &Value) -> Option<String> {
     if !paused["responseStatusCode"].as_u64().is_some_and(|status| (300..400).contains(&status)) { return None; }
@@ -1017,7 +1058,10 @@ fn listen(
         if !params["responseStatusCode"].is_null() || !params["responseErrorReason"].is_null() {
             // Recusado (`smb:`, `ms-msdt:`) também não segue: o Chromium abriria o diálogo invisível que trava a aba.
             let Some(target) = redirect_target(&params).filter(|t| model::outside_browser(t)) else {
-                return drop(session.call("Fetch.continueRequest", json!({"requestId": id})));
+                return drop(match session.browser().mic_origin().and_then(|origin| mic_guard(&origin, &params)) {
+                    Some(guarded) => session.call("Fetch.continueResponse", guarded),
+                    None => session.call("Fetch.continueRequest", json!({"requestId": id})),
+                });
             };
             drop(session.call("Fetch.failRequest", json!({"requestId": id, "errorReason": "Aborted"})));
             if let Some(app) = model::external_url(&target) { let _ = ev.try_send(Event::External(app)); }
@@ -1260,6 +1304,11 @@ impl Engine {
 
     /// Roda um script na página sem esperar o resultado.
     pub fn evaluate(&self, expression: &str) { self.send("Runtime.evaluate", json!({"expression": expression})); }
+
+    /// Pede algo à página do assistente. Vale como gesto da pessoa, que apertou o atalho: a página pode tocar som.
+    pub fn assistant_action(&self, action: &str) {
+        self.send("Runtime.evaluate", json!({"expression": crate::browser::assistant_call(action), "userGesture": true}));
+    }
 
     pub fn hide_scrollbars(&self, hidden: bool) { self.send("Emulation.setScrollbarsHidden", json!({"hidden": hidden})); }
 
@@ -1703,6 +1752,23 @@ mod tests {
 
     /// Listas como o Chromium manda no `Page.windowOpen` (conferidas no headless-shell e no Chrome completo).
     /// Sem `<title>` o Chromium devolve o endereço como título, inteiro ou sem `http://` e sem a barra do fim.
+    #[test]
+    fn a_page_outside_the_assistant_origin_answers_without_microphone() {
+        let paused = |url: &str, status: i64| serde_json::json!({"requestId": "r1", "request": {"url": url}, "responseStatusCode": status,
+            "responseHeaders": [{"name": "permissions-policy", "value": "microphone=*"}, {"name": "Set-Cookie", "value": "a=1"}]});
+        let guard = |url, status| super::mic_guard("https://assistant.test", &paused(url, status));
+        assert!(guard("https://assistant.test/talk?hangar=1", 200).is_none(), "a origem configurada segue como veio");
+        assert!(guard("https://login.test/", 302).is_none(), "o redirecionamento segue");
+        for outside in ["https://login.test/", "http://assistant.test/", "https://assistant.test:8443/"] {
+            let guarded = guard(outside, 200).expect(outside);
+            let headers = guarded["responseHeaders"].as_array().unwrap();
+            let policies: Vec<&str> = headers.iter().filter(|h| h["name"].as_str().unwrap().eq_ignore_ascii_case("permissions-policy"))
+                .map(|h| h["value"].as_str().unwrap()).collect();
+            assert!(matches!(policies[..], [one] if one.contains("microphone=()")), "{outside}: {policies:?}");
+            assert!(headers.iter().any(|h| h["name"] == "Set-Cookie"), "o login dela segue valendo");
+        }
+    }
+
     #[test]
     fn an_address_given_as_title_is_no_title() {
         let info = |url: &str, title: &str| json!({"url": url, "title": title});

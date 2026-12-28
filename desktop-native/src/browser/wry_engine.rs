@@ -80,6 +80,13 @@ const BROWSER_ARGS: &str = concat!(
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion ",
     "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
 
+/// Os do assistente próprio, que tem pasta só dele: a conversa abre pelo atalho, sem clique na página.
+#[cfg(target_os = "windows")]
+const ASSISTANT_ARGS: &str = concat!(
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion ",
+    "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows ",
+    "--autoplay-policy=no-user-gesture-required");
+
 fn send(events: &async_channel::Sender<Event>, state: &model::PageState) {
     let _ = events.try_send(Event::State(state.clone()));
 }
@@ -151,6 +158,52 @@ impl Starter {
     /// página vão a `downloads` (Windows).
     pub fn start(&self, events: async_channel::Sender<Event>, downloads: DownloadSink) -> Result<Engine, String> {
         self.build(events, downloads, Opener::default())
+    }
+
+    /// A página do assistente próprio como janela filha, com o microfone só para a origem configurada: o wry não diz quem
+    /// pediu, e vale a página que está à vista.
+    #[cfg(target_os = "macos")]
+    pub fn start_assistant(self, site: super::AssistantSite, events: async_channel::Sender<Event>) -> impl std::future::Future<Output = Result<Engine, String>> + use<> {
+        std::future::ready(self.open_assistant(site, events))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_assistant(self, site: super::AssistantSite, events: async_channel::Sender<Event>) -> Result<Engine, String> {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        const MESSAGE: &str = "hangar-assistant:";
+        let mut context = WebContext::new(None);
+        let state = Rc::new(RefCell::new(model::PageState::default()));
+        let trusted = Arc::new(AtomicBool::new(false));
+        let (on_load, on_ipc, external) = ((state.clone(), events.clone(), trusted.clone(), site.origin.clone()), events.clone(), events.clone());
+        let view = WebViewBuilder::new_with_web_context(&mut context).with_visible(false).with_focused(false).with_transparent(site.transparent)
+            .with_initialization_script(USER_INPUT).with_initialization_script(SAME_TAB)
+            .with_initialization_script(super::assistant_script(&site.origin, &format!("window.ipc.postMessage('{MESSAGE}'+m)")))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_ipc_handler(move |req| {
+                let event = match req.body().as_str() {
+                    "hangar-escape" => Event::Escape,
+                    body => match body.strip_prefix(MESSAGE) { Some(message) => Event::Host(message.to_owned()), None => return },
+                };
+                let _ = on_ipc.try_send(event);
+            })
+            .with_permission_handler(move |kind| match kind {
+                wry::PermissionKind::Microphone if trusted.load(Ordering::Relaxed) => wry::PermissionResponse::Allow,
+                wry::PermissionKind::Microphone | wry::PermissionKind::Camera | wry::PermissionKind::DisplayCapture => wry::PermissionResponse::Deny,
+                _ => wry::PermissionResponse::Default,
+            })
+            .with_navigation_handler(move |url| match model::external_url(&url) {
+                Some(app) => { let _ = external.try_send(Event::External(app)); false }
+                None => model::allowed_request(&url),
+            })
+            .with_on_page_load_handler(move |event, url| {
+                let (state, events, trusted, origin) = &on_load;
+                trusted.store(url::Url::parse(&url).is_ok_and(|u| u.origin().ascii_serialization() == *origin), Ordering::Relaxed);
+                let mut page = state.borrow_mut();
+                (page.url, page.loading, page.error) = (Some(url), matches!(event, PageLoadEvent::Started), None);
+                send(events, &page);
+            })
+            .with_url(&site.url).build_as_child(&self).map_err(|e| e.to_string())?;
+        Ok(Engine { view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead: Rc::default() })
     }
 
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
@@ -743,6 +796,13 @@ impl Engine {
             None => self.report(self.view.evaluate_script(expression)),
         }
     }
+    /// Pede algo à página do assistente; no Windows vale como gesto da pessoa, que apertou o atalho.
+    pub fn assistant_action(&self, action: &str) {
+        let call = super::assistant_call(action);
+        #[cfg(target_os = "windows")]
+        if let Some(page) = &self.page { return page.cdp.fire("Runtime.evaluate", serde_json::json!({"expression": call, "userGesture": true})); }
+        self.report(self.view.evaluate_script(&call));
+    }
     /// Atualiza a cor de fundo padrão da página da conversa (opaca atrás do cartão, ou transparente).
     #[cfg(target_os = "windows")]
     pub fn set_page_style(&self, style: crate::browser::PageStyle) {
@@ -764,6 +824,13 @@ impl Engine {
     /// guardado ainda mostraria a antiga).
     #[cfg(target_os = "windows")]
     pub fn texture_replaced(&self) -> bool { self.page.as_ref().is_some_and(|page| page.frames.commit()) }
+    #[cfg(not(target_os = "windows"))]
+    pub fn evaluate(&self, expression: &str) { self.report(self.view.evaluate_script(expression)); }
+    /// A textura e a confirmação do quadro são do motor pintado; aqui a página é janela filha.
+    #[cfg(not(target_os = "windows"))]
+    pub fn frame_seen(&self) {}
+    #[cfg(not(target_os = "windows"))]
+    pub fn texture_replaced(&self) -> bool { false }
     #[cfg(not(target_os = "windows"))]
     pub fn mouse(&self, _kind: Pointer, _button: MouseButton, _at: Point<Pixels>, _clicks: usize, _modifiers: &Modifiers) {}
     #[cfg(not(target_os = "windows"))]

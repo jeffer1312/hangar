@@ -755,6 +755,7 @@ impl Hangar {
         self.close_reviews(window, cx);
         self.close_night(window, cx);
         self.close_memory_map(window, cx);
+        self.close_own_assistant(window, cx);
         self.close_mission(window, cx);
         self.close_settings(window, cx);
     }

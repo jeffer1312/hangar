@@ -150,7 +150,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 89] = [
+pub const TIPS: [Tip; 90] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
@@ -222,6 +222,7 @@ pub const TIPS: [Tip; 89] = [
     sighted(step("integrations-remote", anchors::INTEGRATIONS_REMOTE, "tour_tip_integrations_remote_title", "tour_tip_integrations_remote_body")),
     sighted(step("central-home", anchors::TOPBAR_CENTRAL, "tour_tip_central_home_title", "tour_tip_central_home_body")),
     sighted(step("assistant", anchors::TOPBAR_ASSISTANT, "tour_tip_assistant_title", "tour_tip_assistant_body")),
+    sighted(step("own-assistant", anchors::OWN_ASSISTANT, "tour_tip_own_assistant_title", "tour_tip_own_assistant_body")),
     sighted(step("central-composer", anchors::CENTRAL_COMPOSER, "tour_tip_central_composer_title", "tour_tip_central_composer_body")),
     sighted(step("central-memory-map", anchors::CENTRAL_MEMORY_MAP, "tour_tip_central_memory_map_title", "tour_tip_central_memory_map_body")),
     sighted(step("ext-float-mark", anchors::EXT_FLOAT_MARK, "tour_tip_ext_float_mark_title", "tour_tip_ext_float_mark_body")),

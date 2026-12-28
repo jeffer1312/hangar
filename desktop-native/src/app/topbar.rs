@@ -239,8 +239,8 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| { this.close_assistant(window, cx); this.open_central(window, cx) }))
         });
         // O Assistente fica no Beta: fora dele, nem o botão nem a dica presa a ele.
-        let assistant = self.assistant_beta(cx)
-            .then(|| popup::anchor(control(self.render_assistant_button(online, cx)), crate::tour::anchors::TOPBAR_ASSISTANT));
+        let assistant = if self.own_assistant_active() { Some(control(self.render_own_assistant_button(cx)).into_any_element()) } else { self.assistant_beta(cx)
+            .then(|| popup::anchor(control(self.render_assistant_button(online, cx)), crate::tour::anchors::TOPBAR_ASSISTANT).into_any_element()) };
         // Colada, a barra continua a lateral que está embaixo dela: a de conversas tem superfície própria.
         let page_open = self.page_open();
         let wall = if !page_open && appearance::get().navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 }

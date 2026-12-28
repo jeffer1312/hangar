@@ -1100,6 +1100,13 @@ impl Hangar {
         if let Some(key) = self.assistant_owner().map(|m| m.key.clone()) && self.assistant.page.zap_line_for.as_ref() != Some(&key) {
             self.load_assistant_zap_line(key, cx);
         }
+        // No lugar dele, o próprio: a página inteira é do Assistente do Hangar, que fica desligado.
+        if self.own_assistant_chosen() {
+            let errors: Vec<String> = self.assistant.page.errors.iter().map(|(_, error)| error.clone()).collect();
+            return SettingsPage::bare(div().py(px(28.)).flex().flex_col().gap(px(16.))
+                .children(errors.into_iter().map(|error| settings_alert_banner(theme::Alert::Danger, error)))
+                .child(self.render_own_assistant_card(window, cx)).into_any_element());
+        }
         let running = self.assistant_running();
         // Só a rodada que a dona mostrou rodando termina; o pedido do "Rodar agora" voltar não diz nada da rodada.
         let round = self.assistant_round_running();
@@ -1132,7 +1139,13 @@ impl Hangar {
                 }
             }
         };
-        SettingsPage::bare(body)
+        SettingsPage::bare(div().flex().flex_col().child(div().pt(px(28.)).child(self.render_own_assistant_card(window, cx))).child(body).into_any_element())
+    }
+
+    /// O resultado de ligar ou desligar pedido pela troca para o assistente próprio.
+    pub(in crate::app) fn assistant_switch_failed(&mut self, error: Option<String>) {
+        self.assistant.page.touch(Field::Master);
+        if let Some(error) = error { self.assistant.page.fail(Field::Master, error); }
     }
 
     fn render_assistant_page_body(&mut self, key: &str, status: &Status, running: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

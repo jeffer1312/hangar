@@ -1,0 +1,387 @@
+//! Uma página do assistente próprio na tela: a aba ou a faixa. O motor fica de pé com ela fora da tela, para a conversa
+//! seguir e o atalho responder na hora; escondida, ela só deixa de mandar quadros.
+use super::*;
+use crate::browser::{Engine, Event as Heard, Pointer};
+#[cfg(not(target_os = "macos"))]
+use crate::app::{browser::{SELECTION, cursor_at, cursor_style}, page_card::{Running, dialog_box, forward_key}};
+use std::{cell::Cell, rc::Rc};
+
+/// O que a página conta ao app.
+pub(super) enum Said {
+    Ready,
+    Closed,
+    /// O ícone dela, em PNG.
+    Icon(Vec<u8>),
+    /// Esc na faixa.
+    Escape,
+    /// Carregou sem dar sinal de pronta: pode ser a tela de login.
+    Waiting,
+    /// Não abriu, ou caiu.
+    Failed,
+}
+
+/// Mensagem de `window.hangarAssistant`. Entrada de página: o que não é conhecido não vale nada.
+#[derive(Debug, PartialEq)]
+enum Message { Ready, Closed, Icon(Vec<u8>) }
+
+/// O ícone é um PNG de 64 px: bem abaixo disto.
+const ICON_MAX: usize = 128 * 1024;
+
+fn parse(raw: &str) -> Option<Message> {
+    if raw.len() > ICON_MAX { return None; }
+    let message: Value = serde_json::from_str(raw).ok()?;
+    match message["type"].as_str()? {
+        "ready" => Some(Message::Ready),
+        "closed" => Some(Message::Closed),
+        "icon" => {
+            use base64::Engine as _;
+            let png = message["data"].as_str()?.strip_prefix("data:image/png;base64,")?;
+            base64::engine::general_purpose::STANDARD.decode(png).ok().map(Message::Icon)
+        }
+        _ => None,
+    }
+}
+
+/// O motor vivo: aqui a página é janela filha, sem quadro nem caixa de diálogo desenhados pelo app.
+#[cfg(target_os = "macos")]
+struct Running { engine: Rc<Engine>, _drain: Task<()>, framed: bool }
+
+pub(super) struct Page {
+    site: AssistantSite,
+    window: AnyWindowHandle,
+    running: Option<Running>,
+    pub(super) focus: FocusHandle,
+    origin: Rc<Cell<Point<Pixels>>>,
+    pressed: bool,
+    loading: bool,
+    /// A página à vista é da origem configurada: só dela as mensagens valem.
+    home: bool,
+    ready: bool,
+    /// Pedido de conversa feito antes de ela estar pronta.
+    wanted: bool,
+    error: Option<String>,
+    #[cfg(not(target_os = "macos"))]
+    cursor: CursorStyle,
+    /// Pergunta do cursor em curso, e o último ponto do mouse.
+    #[cfg(not(target_os = "macos"))]
+    probe: (bool, Option<Point<Pixels>>),
+    /// O login do cofre já foi enviado nesta vida: senha recusada não é tentada de novo.
+    #[cfg(not(target_os = "macos"))]
+    signed: bool,
+    seq: u64,
+    _start: Task<()>,
+}
+
+impl EventEmitter<Said> for Page {}
+
+impl Page {
+    pub(super) fn new(site: AssistantSite, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let handle = window.window_handle();
+        let page = cx.new(|cx| Self {
+            site, window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
+            loading: false, home: false, ready: false, wanted: false, error: None,
+            #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
+            #[cfg(not(target_os = "macos"))] probe: (false, None),
+            #[cfg(not(target_os = "macos"))] signed: false,
+            seq: 0, _start: Task::ready(()),
+        });
+        page.update(cx, |page, cx| page.start(window, cx));
+        page
+    }
+
+    pub(super) fn ready(&self) -> bool { self.ready }
+
+    fn engine(&self) -> Option<&Rc<Engine>> { self.running.as_ref().map(|r| &r.engine) }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.seq += 1;
+        (self.running, self.error, self.ready, self.loading) = (None, None, false, true);
+        cx.notify();
+        let starter = match Engine::prepare(window, cx) { Ok(starter) => starter, Err(error) => return self.fail(error, cx) };
+        // Sem limite: o motor manda com `try_send` e quadro perdido não volta.
+        let (events, received) = async_channel::unbounded();
+        let (site, seq) = (self.site.clone(), self.seq);
+        // Fora de qualquer empréstimo da App: no Windows o motor roda um laço de mensagens aninhado ao nascer.
+        self._start = cx.spawn(async move |this, cx| {
+            let engine = starter.start_assistant(site, events).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.seq != seq { return; }
+                match engine {
+                    Ok(engine) => {
+                        let drain = cx.spawn(async move |this, cx| {
+                            while let Ok(event) = received.recv().await {
+                                if this.update(cx, |this, cx| this.heard(event, cx)).is_err() { break; }
+                            }
+                        });
+                        #[cfg(not(target_os = "macos"))]
+                        let running = Running { engine: Rc::new(engine), _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: None };
+                        #[cfg(target_os = "macos")]
+                        let running = Running { engine: Rc::new(engine), _drain: drain, framed: true };
+                        this.running = Some(running);
+                        cx.notify();
+                    }
+                    Err(error) => this.fail(error, cx),
+                }
+            });
+        });
+    }
+
+    fn fail(&mut self, error: String, cx: &mut Context<Self>) {
+        crate::log_line(&format!("assistant: page did not open: {error}"));
+        (self.error, self.loading, self.ready) = (Some(error), false, false);
+        cx.emit(Said::Failed);
+        cx.notify();
+    }
+
+    /// Começa ou encerra a conversa (a página alterna). Ainda não pronta, o pedido espera por ela.
+    pub(super) fn talk(&mut self) {
+        match self.engine().filter(|_| self.ready) {
+            Some(engine) => engine.assistant_action("talk"),
+            None => self.wanted = true,
+        }
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.wanted = false;
+        if let Some(engine) = self.engine() { engine.assistant_action("stop"); }
+    }
+
+    /// Carrega de novo a que não ficou pronta e não está a caminho disso (login vencido, servidor que estava fora).
+    pub(super) fn revive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ready || self.loading { return; }
+        match self.engine().filter(|engine| engine.alive()) {
+            Some(engine) => { engine.reload(); self.loading = true; }
+            None => self.start(window, cx),
+        }
+    }
+
+    /// A aba reaberta tenta de novo só o que caiu ou não abriu: parada no login, ela fica como a pessoa a deixou.
+    pub(super) fn revive_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.error.take().is_some() || self.engine().is_some_and(|engine| !engine.alive()) { self.ready = false; self.revive(window, cx); }
+    }
+
+    pub(super) fn hide(&self) { if let Some(engine) = self.engine() { engine.hide(); } }
+
+    fn heard(&mut self, event: Heard, cx: &mut Context<Self>) {
+        match event {
+            #[cfg(not(target_os = "macos"))]
+            Heard::Frame => {
+                let window = self.window;
+                let Some(running) = &mut self.running else { return };
+                let (first, replaced) = running.frame_arrived(window, cx);
+                // Mesma textura com conteúdo novo: basta a raiz redesenhar.
+                if first || replaced || !crate::motion::tick_root(cx) { cx.notify(); }
+            }
+            Heard::State(state) => {
+                let was = std::mem::replace(&mut self.loading, state.loading);
+                // Outro documento a caminho: o pronto do anterior não vale para ele.
+                if state.loading && !was { self.ready = false; }
+                self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
+                if state.error.is_some() && self.error != state.error { cx.emit(Said::Failed); }
+                self.error = state.error;
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let window = self.window;
+                    if let Some(running) = &mut self.running {
+                        let had = running.dialog.is_some();
+                        // A caixa levou o foco; fechada, ele volta para a página.
+                        if running.set_dialog(state.dialog, window, cx) && had && running.dialog.is_none() {
+                            let focus = self.focus.clone();
+                            let _ = cx.update_window(window, |_, window, cx| window.focus(&focus, cx));
+                        }
+                    }
+                }
+                if was && !self.loading && !self.ready && self.error.is_none() { cx.emit(Said::Waiting); }
+                cx.notify();
+            }
+            Heard::Host(raw) if self.home => match parse(&raw) {
+                Some(Message::Ready) => {
+                    self.ready = true;
+                    if std::mem::take(&mut self.wanted) { self.talk(); }
+                    cx.emit(Said::Ready);
+                }
+                Some(Message::Closed) => cx.emit(Said::Closed),
+                Some(Message::Icon(png)) => cx.emit(Said::Icon(png)),
+                None => {}
+            },
+            Heard::External(url) => crate::app::browser::open_external(&url, cx),
+            Heard::Escape if self.site.transparent => cx.emit(Said::Escape),
+            Heard::Closed => { self.running = None; self.fail(tr("browser_err_closed"), cx); }
+            _ => {}
+        }
+    }
+
+    /// Entra com o login do cofre, se a página à vista é da origem configurada e tem campo de senha vazio.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn sign_in(&mut self, user: &str, password: &str, cx: &mut Context<Self>) {
+        if self.signed || self.ready || !self.home { return; }
+        let Some(engine) = self.engine() else { return };
+        let fill = crate::browser::inject_login_js(&self.site.origin, user, password);
+        // O envio sai depois de a página processar os campos: formulário de framework lê o estado dele, não o do DOM.
+        let script = format!("(()=>{{const p=[...document.querySelectorAll('input[type=password]')];if(p.some(e=>e.value)||!{fill})return false;\
+            setTimeout(()=>{{const f=[...document.querySelectorAll('input[type=password]')].find(e=>e.value&&e.form);if(f)f.form.requestSubmit()}},150);return true}})()");
+        let (cdp, seq) = (engine.cdp(), self.seq);
+        cx.spawn(async move |this, cx| {
+            // A página desenha o formulário depois de carregar.
+            for wait in [0u64, 1500, 4000] {
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                if !this.read_with(cx, |this, _| this.seq == seq && this.home && !this.ready && !this.signed).unwrap_or(false) { return; }
+                match cdp.call("Runtime.evaluate", json!({"expression": script, "returnByValue": true})).await {
+                    Ok(done) if done["result"]["value"] == true => { let _ = this.update(cx, |this, _| this.signed = true); return; }
+                    // Sem o detalhe: a expressão tem a senha.
+                    Ok(done) if !done["exceptionDetails"].is_null() => return crate::log_line("assistant: sign-in script failed on the page"),
+                    Ok(_) => {}
+                    Err(_) => return crate::log_line("assistant: sign-in script did not run"),
+                }
+            }
+        }).detach();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn dialog_open(&self) -> bool { self.running.as_ref().is_some_and(|r| r.dialog.is_some()) }
+    #[cfg(target_os = "macos")]
+    fn dialog_open(&self) -> bool { false }
+
+    fn pointer(&mut self, kind: Pointer, button: MouseButton, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
+        if self.dialog_open() { return; }
+        match kind {
+            Pointer::Down => self.pressed = true,
+            // Soltura de um arrasto que não começou nesta página não é dela.
+            Pointer::Up if !std::mem::take(&mut self.pressed) => return,
+            _ => {}
+        }
+        if let Some(engine) = self.engine() { engine.mouse(kind, button, at - self.origin.get(), clicks, modifiers); }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open() { return; }
+        let k = &event.keystroke;
+        // Na aba o Esc é da página, que sai da conversa em tela cheia com ele.
+        if self.site.transparent && k.key == "escape" { cx.stop_propagation(); return cx.emit(Said::Escape); }
+        let Some(engine) = self.engine().cloned() else { return };
+        cx.stop_propagation();
+        // A página tem área de transferência própria: a seleção é lida antes da tecla, que no Ctrl+X a apaga.
+        if (k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift && matches!(k.key.as_str(), "c" | "x")) || (k.modifiers.control && k.key == "insert") {
+            let read = engine.cdp().call("Runtime.evaluate", json!({"expression": SELECTION, "returnByValue": true}));
+            cx.spawn(async move |_, cx| if let Ok(read) = read.await && let Some(text) = read["result"]["value"].as_str().filter(|t| !t.is_empty()) {
+                cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
+            }).detach();
+        }
+        forward_key(&engine, k, cx);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn probe_cursor(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.probe.1 = Some(at);
+        if self.probe.0 { return; }
+        let Some(engine) = self.engine() else { return };
+        let p = at - self.origin.get();
+        let read = engine.cdp().call("Runtime.evaluate", json!({"expression": cursor_at(f32::from(p.x), f32::from(p.y)), "returnByValue": true}));
+        self.probe.0 = true;
+        cx.spawn(async move |this, cx| {
+            let css = read.await.ok().map(|r| r["result"]["value"].clone()).unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.probe.0 = false;
+                let style = cursor_style(css.as_str());
+                if this.cursor != style { this.cursor = style; cx.notify(); }
+                // O mouse andou durante a pergunta: pergunta de novo pelo ponto novo.
+                if this.probe.1 != Some(at) && let Some(now) = this.probe.1 { this.probe_cursor(now, cx); }
+            });
+        }).detach();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn answer_dialog(&mut self, accept: bool, cx: &mut Context<Self>) {
+        let Some(call) = self.running.as_ref().and_then(|r| r.answer_dialog(accept, cx)) else { return };
+        cx.spawn(async move |this, cx| if let Err(error) = call.await {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(running) = &mut this.running { running.dialog_failed(&error); }
+                cx.notify();
+            });
+        }).detach();
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(target_os = "macos"))]
+        if self.site.dark != theme::is_dark() {
+            self.site.dark = theme::is_dark();
+            let style = crate::browser::PageStyle { background: (!self.site.transparent).then_some((255, 255, 255)), dark: Some(self.site.dark) };
+            if let Some(engine) = self.engine() { engine.set_page_style(style); }
+        }
+        let framed = self.running.as_ref().is_some_and(|r| r.framed);
+        let cover = |id: &'static str, body: Div| div().id(id).absolute().inset_0().flex().flex_col().items_center().justify_center().gap(px(12.)).p(px(24.))
+            .bg(theme::background()).text_size(px(13.)).text_color(theme::muted()).text_center().whitespace_normal().child(body);
+        // A faixa não cobre a conversa com aviso: quem a chamou abre a aba, que mostra o erro.
+        let over = match &self.error {
+            _ if self.site.transparent => None,
+            Some(error) => Some(cover("own-assistant-error", div().max_w(px(480.)).text_color(theme::danger_text()).child(error.clone())).role(Role::Alert)
+                .child(press("own-assistant-retry", Look::Plain).child(tr("retry")).on_click(cx.listener(|this, _, window, cx| {
+                    this.error = None;
+                    this.revive(window, cx);
+                    cx.notify();
+                })))),
+            None if !framed => Some(cover("own-assistant-loading", div().child(tr("loading"))).role(Role::Status)),
+            None => None,
+        };
+        let place = self.engine().filter(|_| self.error.is_none()).cloned().map(|engine| {
+            let origin = self.origin.clone();
+            canvas(|_, _, _| {}, move |bounds, _, window, _| { origin.set(bounds.origin); engine.place(bounds, window); }).absolute().inset_0()
+        });
+        #[cfg(not(target_os = "macos"))]
+        let dialog = self.running.as_ref().and_then(|r| r.dialog.as_ref())
+            .map(|d| dialog_box("own-assistant", d, cx.listener(|this, accept: &bool, _, cx| this.answer_dialog(*accept, cx))));
+        #[cfg(target_os = "macos")]
+        let dialog: Option<AnyElement> = None;
+        let up = |button| cx.listener(move |this: &mut Self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>| this.pointer(Pointer::Up, button, event.position, event.click_count, &event.modifiers));
+        let page = div().id("own-assistant-page").relative().size_full().overflow_hidden().track_focus(&self.focus).key_context("BrowserPage")
+            .role(Role::Application).aria_label(tr("own_assistant_page"))
+            .children(place).children(over).children(dialog)
+            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if this.dialog_open() || !matches!(event.button, MouseButton::Left | MouseButton::Right | MouseButton::Middle) { return; }
+                window.focus(&this.focus, cx);
+                this.pointer(Pointer::Down, event.button, event.position, event.click_count, &event.modifiers);
+            }))
+            .on_mouse_up(MouseButton::Left, up(MouseButton::Left)).on_mouse_up_out(MouseButton::Left, up(MouseButton::Left))
+            .on_mouse_up(MouseButton::Right, up(MouseButton::Right)).on_mouse_up_out(MouseButton::Right, up(MouseButton::Right))
+            .on_mouse_up(MouseButton::Middle, up(MouseButton::Middle)).on_mouse_up_out(MouseButton::Middle, up(MouseButton::Middle))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _cx| {
+                this.pointer(Pointer::Move, MouseButton::Left, event.position, 0, &event.modifiers);
+                #[cfg(not(target_os = "macos"))]
+                this.probe_cursor(event.position, _cx);
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                let Some(engine) = this.engine() else { return };
+                // O mesmo passo do painel do navegador: 3 linhas de 17,78 px por giro, com o sinal oposto ao da GPUI.
+                let delta = event.delta.pixel_delta(px(17.78));
+                engine.scroll(event.position - this.origin.get(), point(-delta.x, -delta.y), &event.modifiers);
+                cx.stop_propagation();
+            }));
+        #[cfg(not(target_os = "macos"))]
+        let page = page.cursor(self.cursor).on_key_down(cx.listener(Self::on_key))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                if this.dialog_open() { return; }
+                if let Some(engine) = this.engine() { engine.key(false, &event.keystroke); cx.stop_propagation(); }
+            }));
+        page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ICON_MAX, Message, parse};
+
+    #[test]
+    fn only_the_known_messages_of_the_page_count() {
+        assert_eq!(parse(r#"{"type":"ready"}"#), Some(Message::Ready));
+        assert_eq!(parse(r#"{"type":"closed","extra":1}"#), Some(Message::Closed));
+        assert_eq!(parse(r#"{"type":"icon","data":"data:image/png;base64,iVBORw=="}"#), Some(Message::Icon(vec![0x89, b'P', b'N', b'G'])));
+        for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        let huge = format!(r#"{{"type":"icon","data":"data:image/png;base64,{}"}}"#, "A".repeat(ICON_MAX));
+        assert_eq!(parse(&huge), None);
+    }
+}

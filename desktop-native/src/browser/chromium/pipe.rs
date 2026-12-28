@@ -194,25 +194,27 @@ pub struct Browser {
     /// `localhost` de lá não se misturam com os daqui. Vivem enquanto o processo vive.
     proxied: RefCell<HashMap<u16, Shared<LocalBoxFuture<'static, Result<String, String>>>>>,
     downloads: RefCell<Downloads>,
+    /// Assistente próprio no `chrome-headless-shell`, que não tem permissão por origem: a única que pode abrir o microfone.
+    mic_origin: RefCell<Option<String>>,
     _drain: RefCell<Option<Task<()>>>,
 }
 
 /// Qual Chromium compartilhado: o do painel e dos sites (perfil com cookies e login) ou o das páginas que o agente
-/// publica na conversa, que só abrem contextos próprios.
+/// publica na conversa, que só abrem contextos próprios, ou o do assistente próprio, com o login dele e o microfone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
-pub enum Kind { Panel, Pages }
+pub enum Kind { Panel, Pages, Assistant }
 
 impl Kind {
     /// O painel fica em 1 e emula a escala da janela por alvo. As páginas da conversa usam a escala nativa da janela
     /// (passada ao abrir), evitando o downscale bilinear da GPU que borra texto e multiplica pixels.
     fn resolve_scale(self, requested: f32) -> f32 {
-        match self { Kind::Panel => 1.0, Kind::Pages => launch::valid_scale(requested) }
+        match self { Kind::Panel => 1.0, Kind::Pages | Kind::Assistant => launch::valid_scale(requested) }
     }
 
-    fn folder(self) -> &'static str { match self { Kind::Panel => "chromium", Kind::Pages => "chromium-pages" } }
+    fn folder(self) -> &'static str { match self { Kind::Panel => "chromium", Kind::Pages => "chromium-pages", Kind::Assistant => "chromium-assistant" } }
 
-    /// Só o painel baixa: as páginas da conversa recusam.
+    /// Só o painel baixa: as páginas da conversa e a do assistente recusam.
     fn downloads(self) -> bool { self == Kind::Panel }
 }
 
@@ -364,7 +366,7 @@ const PANEL_SWAP_HOLD: Duration = Duration::from_secs(15);
 
 /// Thread que espera o Chromium anterior soltar o `SingletonLock` do perfil; um `spawn` imediato aguarda ela antes de
 /// abrir outro processo na mesma pasta (evita saída com código 21 `RESULT_CODE_PROFILE_IN_USE`).
-static EXITING: Mutex<[Option<Arc<Exit>>; 2]> = Mutex::new([None, None]);
+static EXITING: Mutex<[Option<Arc<Exit>>; 3]> = Mutex::new([None, None, None]);
 
 /// A saída de um Chromium que todos os `Starter::browser` do mesmo perfil esperam, não só o primeiro.
 #[derive(Default)]
@@ -387,7 +389,7 @@ struct Finish(Arc<Exit>);
 impl Drop for Finish { fn drop(&mut self) { self.0.finish(); } }
 
 thread_local! {
-    static SHARED: RefCell<[Weak<Browser>; 2]> = RefCell::new([Weak::new(), Weak::new()]);
+    static SHARED: RefCell<[Weak<Browser>; 3]> = RefCell::new([Weak::new(), Weak::new(), Weak::new()]);
     static PAGES_HOLD: RefCell<Option<(Rc<Browser>, Task<()>)>> = const { RefCell::new(None) };
     static PANEL_HOLD: RefCell<Option<(Rc<Browser>, Task<()>)>> = const { RefCell::new(None) };
 }
@@ -468,7 +470,7 @@ impl Browser {
             }
         }
         // As páginas da conversa não fazem login: usam o shell leve quando instalado, mesmo com `full_chrome`/`ardia_browser` ligado.
-        let bin = if kind == Kind::Panel { launch::find_panel()? } else { launch::find_for(false)?.to_path_buf() };
+        let bin = if kind == Kind::Pages { launch::find_for(false)?.to_path_buf() } else { launch::find_panel()? };
         let profile = Self::profile(kind)?;
         // Cookies trazidos do Chrome são do perfil do painel; o das páginas nem guarda login.
         let carry = (kind == Kind::Panel).then(|| super::carry::prepare(&profile)).flatten();
@@ -572,7 +574,7 @@ impl Browser {
 
     /// Processo, thread de leitura e entrega dos eventos; nenhuma espera pelo CDP.
     fn spawn(bin: &Path, profile: &Path, kind: Kind, scale: f32, executor: &ForegroundExecutor, background: &BackgroundExecutor) -> Result<Rc<Browser>, String> {
-        let launched = launch::spawn(bin, profile, scale, kind == Kind::Panel)
+        let launched = launch::spawn(bin, profile, scale, kind != Kind::Pages, kind == Kind::Assistant)
             .map_err(|e| format!("o Chromium ({}) nao abriu: {e}", bin.display()))?;
         let wire = Wire::new(launched.writer, Some(launched.child), launch::is_ardia(bin).then(|| background.clone()));
         let (events, received) = async_channel::unbounded::<Value>();
@@ -584,7 +586,7 @@ impl Browser {
             wire, kind, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
             ardia_sync: RefCell::new(None), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
-            downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
+            downloads: RefCell::new(Downloads::new()), mic_origin: RefCell::default(), _drain: RefCell::new(None),
         });
         let weak = Rc::downgrade(&browser);
         *browser._drain.borrow_mut() = Some(executor.spawn(async move {
@@ -604,6 +606,11 @@ impl Browser {
     pub fn is_shell(&self) -> bool { self.is_shell }
 
     pub fn version(&self) -> Value { self.version.borrow().clone() }
+
+    /// Daqui em diante só `origin` abre o microfone, valendo para as próximas cargas (`mic_guard`).
+    pub fn guard_microphone(&self, origin: &str) { *self.mic_origin.borrow_mut() = Some(origin.to_owned()); }
+
+    pub fn mic_origin(&self) -> Option<String> { self.mic_origin.borrow().clone() }
 
     /// Solta a sessão temporária criada pelo `Target.setAutoAttach` depois que o alvo já recebeu a sessão própria.
     pub fn release_auto_session(&self, target: &str) {
@@ -1150,7 +1157,7 @@ impl Port {
     /// Chromium de verdade num perfil descartável, sem a interface: os eventos dela são descartados.
     #[cfg(test)]
     pub(in crate::browser) fn launch(profile: &Path) -> (Port, Child) {
-        let launched = launch::spawn(launch::find().unwrap(), profile, 1.0, true).unwrap();
+        let launched = launch::spawn(launch::find().unwrap(), profile, 1.0, true, false).unwrap();
         let wire = Wire::new(launched.writer, None, None);
         // O processo fica com o teste; o fim dele não vai ao diário de quem roda.
         wire.asked.store(true, Ordering::SeqCst);
@@ -1203,7 +1210,7 @@ impl Session {
             wire, kind: Kind::Panel, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(), ardia_sync: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
-            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
+            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), mic_origin: RefCell::default(), _drain: RefCell::default(),
         });
         (Rc::new(Self { browser, id: id.into(), viewport: Viewport::default() }), reader)
     }
@@ -1484,7 +1491,7 @@ mod tests {
     fn page_mode_png_frames_keep_the_transparent_background() {
         let bin = launch::find_for(false).unwrap();
         let profile = std::env::temp_dir().join(format!("hangar-page-proof-{}", std::process::id()));
-        let launched = launch::spawn(bin, &profile, 1.0, false).unwrap();
+        let launched = launch::spawn(bin, &profile, 1.0, false, false).unwrap();
         let wire = Wire::new(launched.writer, None, None);
         wire.asked.store(true, Ordering::SeqCst);
         let (events, _received) = async_channel::unbounded();
@@ -1791,7 +1798,7 @@ mod tests {
                 "product": "HeadlessChrome/157.0.8103.78",
                 "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.8103.78 Safari/537.36",
             })),
-            auto_sessions: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
+            auto_sessions: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), mic_origin: RefCell::default(), _drain: RefCell::default(),
         };
         // Anexo manual (`waitingForDebugger: false`) não dispara override nem resume.
         browser.dispatch(json!({

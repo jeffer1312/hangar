@@ -178,6 +178,15 @@ pub fn args(bin: &Path, profile: &Path, scale: f32, keep_background_active: bool
     args
 }
 
+/// O que o processo do assistente próprio tem a mais: a conversa abre pelo atalho, sem clique na página, e o microfone. O
+/// `chrome-headless-shell` recusa o microfone mesmo com a permissão dada pelo CDP, e a opção que o abre vale para toda
+/// página: nele quem prende o microfone à origem configurada é o `mic_guard`. Os outros motores seguem a permissão.
+fn assistant_args(bin: &Path) -> Vec<&'static str> {
+    let mut args = vec!["--autoplay-policy=no-user-gesture-required"];
+    if is_shell(bin) { args.push("--use-fake-ui-for-media-stream"); }
+    args
+}
+
 /// O Chromium lê de `writer` (fd 3 dele) e escreve em `reader` (fd 4 dele).
 pub struct Launched {
     pub child: Child,
@@ -185,7 +194,7 @@ pub struct Launched {
     pub writer: PipeWriter,
 }
 
-pub fn spawn(bin: &Path, profile: &Path, scale: f32, keep_background_active: bool) -> io::Result<Launched> {
+pub fn spawn(bin: &Path, profile: &Path, scale: f32, keep_background_active: bool, assistant: bool) -> io::Result<Launched> {
     // O perfil guarda cookies e sessões logadas: só o dono entra.
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -196,7 +205,7 @@ pub fn spawn(bin: &Path, profile: &Path, scale: f32, keep_background_active: boo
     let (reader, their_out) = io::pipe()?;
     let (fd_in, fd_out) = (their_in.as_raw_fd(), their_out.as_raw_fd());
     let mut command = Command::new(bin);
-    command.args(args(bin, profile, scale, keep_background_active)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log_file());
+    command.args(args(bin, profile, scale, keep_background_active)).args(if assistant { assistant_args(bin) } else { Vec::new() }).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log_file());
     // SAFETY: só chamadas async-signal-safe entre o fork e o exec.
     unsafe {
         command.pre_exec(move || {
@@ -271,6 +280,14 @@ mod tests {
         let managed_bin = exe(&managed_dir, "ardia");
         assert_eq!(find_ardia_in(Some(&home), &[&sys_bin]), Some(managed_bin));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_shell_opens_the_microphone_by_flag() {
+        let flag = "--use-fake-ui-for-media-stream";
+        assert!(assistant_args(Path::new("/x/chrome-headless-shell")).contains(&flag));
+        assert!(!assistant_args(Path::new("/usr/lib/ardia/ardia")).contains(&flag));
+        assert!(!args(Path::new("/x/chrome-headless-shell"), Path::new("/p"), 1.0, true).iter().any(|a| a == flag), "o painel nunca a leva");
     }
 
     #[test]

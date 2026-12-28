@@ -67,6 +67,7 @@ mod new_chat_mode;
 mod new_conversation;
 mod no_project;
 mod new_folder_root;
+mod own_assistant;
 mod password_vault;
 mod placement_suggest;
 mod plugins;
@@ -166,6 +167,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "custos-limite-contas" => Some(costs_limit::render),
         "historico-compositor" => Some(composer_history::render),
         "computer-steps" => Some(computer_steps::render),
+        "assistente-proprio" => Some(own_assistant::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
