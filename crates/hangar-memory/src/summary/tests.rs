@@ -1506,7 +1506,7 @@ fn a_resumed_conversation_opens_another_summary_after_the_idle_one_was_deleted()
     old.revision += 1;
     old.updated_at -= chrono::Duration::days(IDLE_DAYS + 1);
     store.publish_replica(&old).unwrap();
-    store.delete(&old.id, old.revision).unwrap();
+    store.delete_batch(&[(old.id.clone(), old.revision)]).unwrap();
 
     // Segue do ponto em que o apagado parou, noutro ID.
     let mut next = Capture::begin(&store, "key-a", "tema").unwrap();
@@ -1521,4 +1521,24 @@ fn a_resumed_conversation_opens_another_summary_after_the_idle_one_was_deleted()
     assert!(summaries[0].id != old.id && summaries[0].body.contains("Segundo trecho"));
     // A captura seguinte continua a vigente.
     assert!(Capture::begin(&store, "key-a", "tema").unwrap().waiting());
+}
+
+#[test]
+fn memory_summary_learns_again_a_topic_the_dream_deleted_but_not_one_the_person_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    for topic in ["sonho", "pessoa"] {
+        let note = Draft { id: Some(format!("notes/{topic}")), title: "Antiga".into(), body: "Antes.".into(), ..Default::default() };
+        store.save(note).unwrap();
+    }
+    store.delete_batch(&[("notes/sonho".into(), 1)]).unwrap();
+    store.delete("notes/pessoa", 1).unwrap();
+    let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+    batch.observe("m1", Role::User, "contexto do lote");
+    let review = review_of(&store, &batch, "Resumo do lote");
+    let entry = |topic: &str| json!({"kind":"note","topic":topic,"title":topic,"body":"Fato novo.","sources":[1],"confidence":0.9});
+    let reply = json!({"entries": [entry("sonho"), entry("pessoa")]});
+    assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap().saved, 1);
+    let learned = store.current_notes().unwrap().into_iter().find(|n| n.body.contains("Fato novo.")).unwrap();
+    assert!(learned.id.starts_with("notes/sonho-"), "{}", learned.id);
 }

@@ -320,6 +320,14 @@ pub(crate) fn deleted_revision(root: &Path, id: &str) -> Result<Option<u64>, Err
     Ok(Some(rev))
 }
 
+/// Se o commit da exclusão é o de uma nota só.
+pub(crate) fn deleted_alone(root: &Path, id: &str) -> Result<bool, Error> {
+    let Some(sha) = read_ref(root, &format!("refs/hangar/notes/{id}/deleted"))? else {
+        return Ok(false);
+    };
+    Ok(!run_str(root, &["show", "-s", "--format=%s", &sha])?.starts_with(DELETE_BATCH))
+}
+
 /// Quando a nota foi excluída nesta máquina.
 pub(crate) fn deleted_at(root: &Path, id: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
     let Some(sha) = read_ref(root, &format!("refs/hangar/notes/{id}/deleted"))? else {
@@ -627,9 +635,11 @@ fn apply_undo_batch(
     run_with_stdin(root, &["update-ref", "--stdin"], refs.as_bytes()).map(drop)
 }
 
+const DELETE_BATCH: &str = "memory(delete-batch)";
+
 fn apply_delete_batch(root: &Path, items: &[(String, u64)], indexes: &okf::RenderedIndexes) -> io::Result<()> {
     // Uma linha por nota: é da mensagem que sai a revisão que cada uma tinha.
-    let mut message = format!("memory(delete-batch): {} notes\n", items.len());
+    let mut message = format!("{DELETE_BATCH}: {} notes\n", items.len());
     let mut refs = String::new();
     for (id, revision) in items {
         message.push_str(&format!("\nmemory(delete): {id} r{revision}"));

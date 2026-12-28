@@ -237,6 +237,15 @@ fn retryable(db: &Connection, store: &Store) -> Result<Vec<String>, Error> {
         .collect())
 }
 
+/// As mais novas, com as fixadas antes; o relatório do Sonho não é assunto do projeto.
+pub(super) fn newest(db: &Connection, limit: usize) -> Result<Vec<String>, Error> {
+    let mut rows = db.prepare_cached(
+        "SELECT id FROM notes WHERE NOT (id LIKE 'sessions/dream-%' AND coalesce(evidence, '') LIKE 'Sonho %')
+         ORDER BY pinned DESC, updated DESC, id LIMIT ?",
+    )?;
+    Ok(rows.query_map([limit as i64], |row| row.get(0))?.collect::<Result<_, _>>()?)
+}
+
 /// A nota que atende por um nome: a do arquivo vence a do título; no empate, a de menor ID.
 const NAMED: &str = "SELECT id FROM names WHERE name=links.target ORDER BY by_title, id LIMIT 1";
 
@@ -563,8 +572,8 @@ fn insert_note(db: &Connection, note: &Note) -> Result<(), Error> {
         db.execute("INSERT INTO links VALUES (?, ?, 'name')", params![note.id, name])?;
     }
     let file = note.id.rsplit('/').next().unwrap_or(&note.id);
-    for (name, by_title) in [(super::slugify(file), false), (super::slugify(&note.title), true)] {
-        if !name.is_empty() {
+    for (name, by_title) in [(super::slug_of(file), false), (super::slug_of(&note.title), true)] {
+        if let Some(name) = name {
             db.execute("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", params![name, note.id, by_title])?;
         }
     }

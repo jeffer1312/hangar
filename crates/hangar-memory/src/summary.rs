@@ -799,7 +799,7 @@ impl Capture {
     }
 
     /// Onde parou o resumo excluído mais novo desta conversa, se ele já estava parado há [IDLE_DAYS] quando saiu. O
-    /// que a pessoa apagou com a conversa em uso continua sem recaptura.
+    /// que a pessoa apagou continua sem recaptura.
     fn idle_since(store: &Store, gone: &[(bool, String)]) -> Result<Option<Evidence>, Error> {
         let mut last: Option<crate::store::Note> = None;
         for (_, id) in gone {
@@ -809,6 +809,9 @@ impl Capture {
             }
         }
         let Some(last) = last else { return Ok(None) };
+        if store.deleted_by_person(&last.id)? {
+            return Ok(None);
+        }
         let gone_at = store.deleted_at(&last.id)?;
         Ok(Some(last)
             .filter(|note| gone_at.is_some_and(|at| !in_use_at(note, at)))
@@ -967,6 +970,12 @@ fn write_entries(
         if shown.is_none() {
             for _ in 0..SUFFIX_ATTEMPTS {
                 match store.get(&entry_id) {
+                    // Saiu pelo Sonho, que junta e eleva: o que a conversa ensina de novo ainda entra. A que a pessoa
+                    // apagou continua sem voltar.
+                    Err(Error::NotFound) if store.is_deleted(&entry_id)? && !store.deleted_by_person(&entry_id)? => {
+                        let suffix = fingerprint(format!("{entry_id}:x").as_bytes());
+                        entry_id = slug_id(asked, &slug, Some(&suffix[..8]));
+                    }
                     Ok(existing) if existing.validity != Validity::Current => {
                         let suffix = fingerprint(format!("{entry_id}:{}", existing.revision).as_bytes());
                         entry_id = slug_id(asked, &slug, Some(&suffix[..8]));

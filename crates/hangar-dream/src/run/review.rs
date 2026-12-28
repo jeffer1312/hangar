@@ -22,8 +22,8 @@ pub struct Source {
     pub links: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backlinks: Vec<String>,
-    /// Não pode sair agora: resumo de conversa mexida há pouco, que a captura ainda reescreve, ou nota de camada
-    /// que um projeto cita.
+    /// Não pode sair agora: resumo de conversa mexida há pouco, que a captura ainda reescreve, nota de camada
+    /// que um projeto cita ou nota que uma fixada cita.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_use: bool,
 }
@@ -139,6 +139,7 @@ const RETIRED: &str = "a nota já saiu por outra ação da resposta";
 const REWRITTEN: &str = "outra ação da resposta já reescreveu a nota";
 const CYCLE: &str = "fecharia um ciclo de substituições";
 const CHANGED: &str = "a nota mudou ou ficou indisponível durante a revisão";
+const UNPROMOTED: &str = "o que ela ensina não foi promovido";
 const LAYER_CLOSED: &str = "a camada de destino não abriu";
 
 impl Dropped {
@@ -201,6 +202,15 @@ impl Analysis {
     pub fn drop_citing(&mut self, changed: &BTreeSet<String>) {
         self.changed.extend(changed.iter().cloned());
         self.drop_items(|item| item.ids.iter().any(|id| changed.contains(id)).then_some(CHANGED));
+    }
+
+    /// O resumo cuja promoção caiu fica: apagá-lo perderia o que ia ser guardado. Chamar depois dos outros cortes.
+    pub fn keep_unpromoted(&mut self) {
+        let lost: BTreeSet<String> = self.dropped.iter().filter(|d| d.label == "promote").flat_map(|d| d.ids.clone()).collect();
+        self.drop_items(|item| match &item.action {
+            Some(ConsolidationAction::Retire { id, .. }) if lost.contains(id) => Some(UNPROMOTED),
+            _ => None,
+        });
     }
 
     /// Tira só as elevações para camada que não abre: o resto do que cita a mesma nota vale.
@@ -707,9 +717,10 @@ impl Checker<'_> {
                     _ => return Err(UNKNOWN_LAYER),
                 };
                 let title = collapse_ws(&src.title);
-                if src.pinned {
+                if src.pinned || src.in_use {
+                    let which = if src.pinned { "fixada" } else { "em uso" };
                     lines.push(format!(
-                        "- Elevação sugerida (fixada) para {destination} — {title} ([{id}](/{id}.md) v{})",
+                        "- Elevação sugerida ({which}) para {destination} — {title} ([{id}](/{id}.md) v{})",
                         src.revision
                     ));
                     return Ok((lines, None));

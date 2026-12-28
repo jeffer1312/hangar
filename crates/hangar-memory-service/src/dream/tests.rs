@@ -318,6 +318,7 @@ fn a_place_left_unwritten_is_named_with_code_and_machines() {
         before: Default::default(),
         after: Default::default(),
         retired: Default::default(),
+        relinked: Default::default(),
         written: error.is_none(),
         error: error.map(Into::into),
     };
@@ -619,6 +620,7 @@ async fn an_unreadable_record_fails_alone_in_the_detail_and_in_the_undo() {
             written: true,
             error: None,
             retired: Default::default(),
+            relinked: Default::default(),
         }],
         cursors_before: Default::default(),
         last_dream_before: None,

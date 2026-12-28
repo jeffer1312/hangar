@@ -2679,11 +2679,22 @@ notas nunca lidas. Uma rodada por noite lia de 50 a 100 inéditas, menos do que 
 - **`[[nota]]` conta como ligação.** O índice resolve o nome pelo arquivo ou pelo título, como o Obsidian. No mesmo
   acervo, as ligações lidas foram de 6.573 para 11.726.
 
+- **O que segura uma nota.** `Source.in_use` cobre o resumo recente, a de camada citada por projeto e a citada por nota
+  fixada, que não é reescrita. O resumo só sai depois que a promoção do que ele ensina foi gravada.
+- **Assunto que o Sonho tirou volta a ser aprendido.** A captura dá outro ID ao tema de nota apagada em lote; o que a
+  pessoa apagou, uma a uma (`git::deleted_alone`), continua sem voltar.
+- **Trocar só o link não muda a autoria.** A evidência fica, e `PlaceChange.relinked` diz ao Desfazer que a mudança é da rodada.
+- **Relatórios antigos viram um só.** Ao sair, eles passam a lista das notas vigentes já lidas a um relatório novo: sem ela,
+  a máquina que assumisse o Sonho pagaria a leitura de tudo. A abertura das sessões não mostra relatório (`Store::newest`).
+- **As contas são relidas a cada rodada.** Acabar o orçamento depois de rodadas que valeram encerra a noite sem erro.
+
 Antes de apagar, o registro da noite já lista tudo o que sai: a queda no meio ainda se desfaz. Se alguém editou a nota
 entre duas rodadas da mesma noite, o Desfazer devolve essa edição, e não a versão de antes da noite.
 
 Limites: o Desfazer recria as notas uma a uma, e uma noite que apagou centenas demora para voltar. O teto em dólar só
-conhece o gasto do pagador do Sonho; quando quem revê é o OpenRouter ou a API própria da Memória, vale o limite de rodadas.
+conhece o gasto do pagador do Sonho; quando quem revê é o OpenRouter ou a API própria da Memória, vale o limite de rodadas. A
+exclusão que chega de outra máquina não diz de quem partiu: a nota esquecida à mão numa máquina pode ser aprendida de novo na
+outra, se uma conversa nova ensinar o mesmo assunto.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
