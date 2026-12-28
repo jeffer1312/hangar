@@ -1541,11 +1541,7 @@ impl Hangar {
             }))
             .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings_page_appearance")))
             .child(chrome::icon_button("live-page", IconName::Maximize, tr("settings_live_back"), cx)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.settings_ui.live = false;
-                    this.root_focus.focus(window, cx);
-                    cx.notify();
-                })))
+                .on_click(cx.listener(|this, _, window, cx| this.set_appearance_live(false, window, cx))))
             .child(chrome::icon_button("live-close", IconName::Close, tr("close"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))));
         let body = self.render_appearance(false, LIVE_WIDTH - 24., cx).into_body();

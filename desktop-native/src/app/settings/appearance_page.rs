@@ -295,6 +295,23 @@ impl Hangar {
             }))
     }
 
+    /// A caixa ao vivo empilha os controles. A mesma posição em pixels cairia em outro cartão.
+    pub(super) fn set_appearance_live(&mut self, live: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ui = &mut self.settings_ui;
+        ui.live = live;
+        ui.hit = None;
+        let index = ui.appearance_section.index;
+        if index == 0 {
+            ui.jump = None;
+            ui.reveal.set(false);
+            ui.scroll.set_offset(point(px(0.), px(0.)));
+        } else {
+            self.jump_to(SECTIONS[index]);
+        }
+        self.root_focus.focus(window, cx);
+        cx.notify();
+    }
+
     /// Atalhos para as seções: a página é longa e a busca só acha uma linha por vez. Mora fora da rolagem, sempre à vista.
     pub(in crate::app) fn section_tabs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = &self.settings_ui.appearance_section;
@@ -890,14 +907,8 @@ impl Hangar {
         // Na caixa ao vivo o cabeçalho é dela (`render_live`): o Voltar ao padrão e o aviso continuam no corpo.
         let (top, body_note) = if live { (Some(self.mark(div().pt(px(12.)).flex().justify_end().child(reset), top_key)), note) } else {
             let actions = div().flex().flex_wrap().items_center().gap_2()
-                .child(top_button("appearance-live", "settings_live", IconName::Eye).on_click(cx.listener(|this, _, window, cx| {
-                    this.settings_ui.live = true;
-                    this.settings_ui.hit = None;
-                    let index = this.settings_ui.appearance_section.index;
-                    if index != 0 { this.jump_to(SECTIONS[index]); }
-                    this.root_focus.focus(window, cx);
-                    cx.notify();
-                })))
+                .child(top_button("appearance-live", "settings_live", IconName::Eye)
+                    .on_click(cx.listener(|this, _, window, cx| this.set_appearance_live(true, window, cx))))
                 .child(import)
                 .child(reset);
             header = header.action(self.mark_fixed(actions, top_key)).toolbar(self.section_tabs(cx)).when_some(note, |header, note| header.note(note));
