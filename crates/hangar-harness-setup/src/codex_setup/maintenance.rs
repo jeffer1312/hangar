@@ -65,7 +65,8 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
             Ok(status) => {
                 partial |= status["status"] == "partial";
                 if status["status"] == "error" {
-                    missed = true;
+                    // O primeiro preparo que der certo já copia a escolha dos hooks: sem ele, repetir aqui não acabaria.
+                    missed |= AccountService::prepared(&account);
                     tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo");
                 }
             }

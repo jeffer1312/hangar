@@ -4928,7 +4928,9 @@ espera apareceu como `HTTP 499`.
 - **Custo aceito**: a primeira sessão de uma conta nova pode abrir sem os plugins e as skills.
 - **Recusa que ficou**: conta que não existe ou não é do Hangar, conta em login, saída ou exclusão (`account_busy`), que
   ficaria sem dono debaixo da sessão, e a sessão isolada da bancada em conta sem a marca, que mediria sem plugins e skills
-  sem dizer.
+  sem dizer. Essa sai na abertura: recusada só na subida ao fundo, a bancada esperaria o prazo inteiro sem saber o motivo.
+- **Plugin que chega depois**: o app-server já aberto o enxerga. Num processo do codex-cli 0.177.4 com `CODEX_HOME` vazio, a
+  segunda conversa listou as 3 skills e as 4 de plugin gravadas depois da primeira, igual a um processo novo.
 - **Nova tentativa**: cada abertura pede o preparo que falta, e a manutenção ao fundo refaz o que falhou ou foi cortado; a conta
   que nunca foi pedida continua por conta da abertura.
 - **Instruções do projeto**: a confiança da pasta e o `AGENTS.override.md` valem também na conta ainda não preparada, sem

@@ -680,7 +680,7 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
     let verified_coord = crate::coordination_beta::enabled(st);
     let child_line = child_of.is_some_and(|parent| super::prefix_child_line_for(&mut resolved, parent, verified_coord));
     if let super::Account::Codex { account_id } = &resolved.spec.account {
-        match codex_preparation(st,account_id).await {
+        match codex_preparation(st,account_id,resolved.spec.bench_isolation.is_some()).await {
             Ok(warning) => resolved.warnings.extend(warning),
             Err(error) => return Decision::Refused(error),
         }
@@ -699,12 +699,16 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
     }
 }
 
-/// Pede o preparo da conta Codex ao fundo; o que falta nela volta como aviso, nunca como recusa.
-async fn codex_preparation(st: &AppState, account_id: &str) -> Result<Option<String>,OpenError> {
+/// Pede o preparo da conta Codex ao fundo; o que falta nela volta como aviso, nunca como recusa. Só a sessão isolada
+/// da bancada (`isolated`) recusa a conta sem o primeiro preparo, e aqui: recusada na subida, a bancada só veria o prazo.
+async fn codex_preparation(st: &AppState, account_id: &str, isolated: bool) -> Result<Option<String>,OpenError> {
     let refused = |error: crate::accounts::catalog::AccountError| OpenError::new(error.status,error.code,error.message);
     let account = st.accounts.resolve(crate::accounts::Provider::Codex,account_id).map_err(refused)?;
     let prepared = crate::accounts::AccountService::prepared(&account);
     let status = st.accounts.prepare_for_session(&account,crate::accounts::http::bridge(st).ok()).await.map_err(refused)?;
+    if isolated && !prepared {
+        return Err(OpenError::new(503,"codex_account_preparing","a conta Codex ainda não terminou o primeiro preparo; repita a rodada da bancada quando ele terminar"));
+    }
     Ok(preparation_warning(&status, prepared))
 }
 

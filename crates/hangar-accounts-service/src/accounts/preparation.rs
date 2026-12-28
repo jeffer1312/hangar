@@ -265,7 +265,10 @@ impl AccountService {
                 running()
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.stored_status(account, &key)
+                let stored = self.stored_status(account, &key);
+                if stored["status"] != "running" { return stored; }
+                // Gravado sem rodada em memória é de um servidor que caiu; a que começou agora já está no mapa.
+                self.preparations.lock().unwrap().get(&key).map_or_else(|| failed("account_prepare_interrupted"), |state| state.result.clone())
             }
             Err(_) => failed("account_prepare_invalid"),
         }
