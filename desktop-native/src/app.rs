@@ -508,7 +508,8 @@ pub(crate) fn composer_control_row(left: impl IntoIterator<Item = AnyElement>, r
 fn control_groups(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, action: impl IntoElement, roomy: bool) -> Div {
     let gap = if roomy { 8. } else { 4. };
     div().w_full().flex().flex_wrap().items_center().gap(px(gap)).gap_y(px(4.))
-        .child(div().max_w_full().flex().flex_wrap().items_center().gap(px(gap)).children(left))
+        .child(div().flex().items_center().gap(px(gap))
+            .map(|el| if roomy { el.max_w_full().flex_wrap() } else { el.flex_shrink_0() }).children(left))
         .child(div().ml_auto().max_w_full().min_w_0().flex().flex_wrap().justify_end().items_center().gap(px(gap)).gap_y(px(4.))
             .children(right)
             .child(div().ml(px(6.)).child(action)))
@@ -12806,6 +12807,8 @@ impl Render for Hangar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Vive até o fim do desenho: as âncoras da raiz deste quadro valem a partir dele (`popup::RootFrame`).
         let _anchors = popup::root_frame();
+        // O cabeçalho e a lista precisam decidir juntos onde fica o histórico neste quadro.
+        COLUMN_FRAME.set(f32::from(window.viewport_size().width));
         self.display_scale = window.scale_factor();
         self.leave_tab_preview_event();
         self.sync_a11y_retain(window, cx);
@@ -13043,8 +13046,6 @@ impl Render for Hangar {
             .or_else(|| self.opening_side_width(window).map(|width| div().h_full().flex_shrink_0().relative().opacity(shown).top(px(rise))
                 .when(chat_background, |el| el.bg(theme::background().alpha(1.))).child(self.render_opening_side(width)).into_any_element()));
         let side = side.filter(|_| !files_expanded);
-        // Antes das áreas guardadas desenharem: elas leem a coluna daqui.
-        COLUMN_FRAME.set(f32::from(window.viewport_size().width));
         let dialog_top = window.viewport_size().height / 10.;
         let dialog_width = (window.viewport_size().width - px(32.)).min(px(480.));
         let entry = self.render_entry(cx);

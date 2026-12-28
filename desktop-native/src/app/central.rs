@@ -3675,7 +3675,7 @@ impl Hangar {
                     let is_review = item.is_review;
                     let (headline, context) = if is_review { (item.title, item.detail) } else { (item.detail, item.title) };
                     div()
-                        .id(SharedString::from(format!("central-att-item-{is_review}-{}-{}", target.server, target.name)))
+                        .id(SharedString::from(format!("central-att-item-{is_review}-{}", target.id())))
                         .px(px(8.))
                         .py(px(6.))
                         .rounded(px(5.))
@@ -4054,7 +4054,7 @@ impl Hangar {
                                 let machine = self.machine_tag_of(server_key).name;
                                 let target = sidebar::Target { server: server_key.clone(), name: session.name.clone() };
                                 div()
-                                    .id(SharedString::from(format!("central-fleet-sess-{server_key}-{}", session.name)))
+                                    .id(SharedString::from(format!("central-fleet-sess-{}", target.id())))
                                     .px(px(8.))
                                     .py(px(5.))
                                     .rounded_md()
