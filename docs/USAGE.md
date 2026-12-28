@@ -1651,9 +1651,9 @@ curl -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:8765/api/sync/s
 ### Máquina principal: a mesma configuração em todas
 
 Com duas ou mais máquinas no app, o Hangar pergunta, ao abrir, qual delas é a **principal**. Dali em diante, o que você
-mudar em qualquer uma passa pela principal e chega às outras.
+mudar na principal chega às outras sozinho. Ajustes, chaves e regras podem ser mudados em qualquer uma.
 
-| Vai sozinho | Só vai quando você manda | Fica em cada máquina |
+| Vai de qualquer máquina para todas | Vai da principal para as outras | Fica em cada máquina |
 |---|---|---|
 | Ajustes do Hangar (voz, ditado, atalhos, avisos, padrões das sessões novas) | Skills, agentes, comandos e estilos | Login das contas |
 | Chaves de API e provedores | Hooks e plugins | Serviço instalado na própria máquina ou na rede de casa |
@@ -1669,8 +1669,12 @@ Hangar guarda uma cópia do que foi trocado.
 **Deixar uma separada.** Em **Configurações → Máquinas**, abra a máquina e desligue **Receber ajustes da principal**. Ela não
 recebe nem manda nada. Ligando de novo, vale o que está na principal.
 
-**Decidir o que é diferente.** Skills, plugins e o resto da coluna do meio esperam você. Depois de ligar as máquinas, se elas não
-forem iguais, o Hangar mostra um cartão para cada tipo de coisa e pergunta o que fazer. Nada é copiado antes de você confirmar:
+**Skills, plugins e o resto da coluna do meio** saem sozinhos da principal: o que você cria ou edita nela chega às outras em
+alguns minutos, e cada máquina guarda uma cópia da versão que saiu em `~/.hangar/config-sync/backups/`. O Hangar só pergunta quando
+a outra máquina também mudou a mesma coisa, quando algo nasceu fora da principal, quando algo foi apagado ou quando não deu para
+gravar em alguma.
+
+**Decidir o que é diferente.** Depois de ligar as máquinas, se elas não forem iguais, o Hangar mostra um cartão para cada tipo de coisa e pergunta o que fazer. Nada é copiado antes de você confirmar:
 
 - **O que a principal não tem:** **Deixar só lá** (já vem marcado), **Trazer para todas** ou **Apagar de lá**.
 - **O que só a principal tem:** **Mandar para as outras** (já vem marcado) ou **Não mandar**. O que foi apagado em outra máquina
@@ -1687,11 +1691,12 @@ dias. Se uma máquina ficar desligada enquanto você desfaz mais de 50 mudanças
 as máquinas atualizadas.
 
 **Decidir depois** fecha a tela sem mudar nada. O aviso **Falta decidir** continua em Configurações, e **Ver e decidir**, em
-**Máquinas**, abre de novo. O que você mandou deixar como está só volta a aparecer se mudar.
+**Máquinas**, abre de novo. O que você mandou deixar como está nunca é trocado sozinho, e só volta a
+aparecer se mudar.
 
 Se não der certo em alguma máquina, o motivo aparece ali e nada é tentado de novo até você tocar.
 
-**Quando a mesma coisa muda em duas máquinas ao mesmo tempo**, vale a versão da principal. Um aviso em **Máquinas** diz o que foi
+**Quando o mesmo ajuste, chave ou regra muda em duas máquinas ao mesmo tempo**, vale a versão da principal. Um aviso em **Máquinas** diz o que foi
 trocado e em que pasta ficou a outra versão. Copie de lá o que quiser de volta e toque em **Entendi**.
 
 **Apagar.** Apagar em uma máquina não apaga nas outras: a diferença volta a aparecer para você decidir. **Apagar de lá** tira das

@@ -13,11 +13,14 @@ use std::{
 };
 
 use hangar_core::ids::{random_hex, sha256_hex};
-use hangar_main_machine::{Choice, Difference, Entry, Release, ReleaseAction, Role, State, clear_batches, is_automatic, load_choice, load_state, receive_choice, rename, update_state};
+use hangar_main_machine::{Choice, Difference, Entry, Release, ReleaseAction, Role, State, clear_batches, load_choice, load_state, receive_choice, rename, update_state};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 
-use crate::{config_sync::entries::Snapshot, routes::AppState};
+use crate::{
+    config_sync::{bundle::Bundle, entries::Snapshot},
+    routes::AppState,
+};
 
 const STEPS: [&str; 3] = ["settings", "keys", "rules"];
 
@@ -146,9 +149,13 @@ impl MainMachine {
         self.wake.notify_one();
     }
 
-    /// O que só vai com o toque é conferido na próxima leitura, sem esperar a hora.
+    /// Skill, hook, plugin e o resto que se confere por hora: a próxima leitura olha de novo.
     pub fn remeasure(&self) {
         lock(&self.cache).measure_again();
+    }
+
+    pub(crate) fn sent(&self, bundle: &Bundle, keys: &Map<String, Value>) {
+        lock(&self.cache).sent(bundle, keys);
     }
 
     fn touch(&self) {
@@ -304,11 +311,7 @@ fn publish(st: &Arc<AppState>) -> io::Result<Option<Published>> {
 fn publish_with(st: &Arc<AppState>, before: &State) -> io::Result<Option<Published>> {
     let (snapshot, changes) = snapshot::read_counted(st);
     let whole = sha256_hex(&serde_json::to_vec(&snapshot)?);
-    // A trilha alcança poucos passos: um log dentro da pasta de uma skill não pode gastá-los.
     let mut alone = snapshot.clone();
-    alone.sides.retain(|entry, _| is_automatic(entry));
-    alone.plain.retain(|entry, _| is_automatic(entry));
-    alone.unread.retain(|entry, _| is_automatic(entry));
     alone.carries.clear();
     alone.about.clear();
     let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &alone))?);

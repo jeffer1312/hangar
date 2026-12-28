@@ -583,9 +583,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
   plugins que vem junto de um plugin também não troca a de mesmo nome.
   [Motivo](#deixar-todas-iguais-só-copia-o-que-falta-27122026).
-- **Ajustes, chaves e regras vão sozinhos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex só com o toque.**
-  As duas listas são `AUTOMATIC` (`hangar-main-machine/src/plan.rs`) e `HEAVY` (`main_machine/snapshot.rs`); item novo entra
-  numa delas e nos rótulos do core e do nativo. O toque vira uma liberação na principal, com o hash e um número: cada
+- **Ajustes, chaves e regras vão sozinhos nos dois sentidos; skill, agente, hook, plugin, MCP, variável, ajuste do Claude e Codex,
+  só da principal para as outras.** As duas listas são `AUTOMATIC` e `FROM_MAIN` (`hangar-main-machine/src/plan.rs`); item novo
+  entra numa delas e nos rótulos do core e do nativo. Do segundo grupo vem sozinho (`Plan::led`) só o que a principal editou com a
+  cópia daqui parada no último acerto, ou criou depois da primeira comparação. Espera a pessoa o que foi editado aqui, nasceu fora da
+  principal, sumiu de um lado, já faltava na primeira vez, está em "Deixar como está", foi desfeito, difere de uma principal que
+  voltou de backup ou não pôde ser gravado (`State::rewound`). [Motivo](#a-principal-manda-sozinha-27122026). O toque vira uma liberação na principal, com o hash e um número: cada
   máquina a aplica uma vez, também a que estava desligada, e a edição posterior volta a ser diferença. "Deixar como está" vale
   até um dos lados mudar. Ficam em cada máquina (`portable.rs`): serviço, provedor e chave em endereço local, pasta, editor,
   comando, contas, `CLAUDE.local.md` e o bloco do Hangar no `CLAUDE.md`. Serviço externo é uma entrada só (endereço, chave e
@@ -1903,8 +1906,8 @@ sincronizada ou marcada com "Deixar como está".
   limparia as outras máquinas. O mesmo vale para principal reinstalada e leitura que falhou.
 - **A trilha descobre a volta no tempo.** O `counter` de um backup restaurado alcança de novo o número de antes. Cada passo
   leva uma marca aleatória, e quem segue confere se a última que viu está entre as 1000 guardadas. Máquina que ficou mais
-  passos que isso sem falar com a principal também confere tudo à mão. Só o que vai sozinho gasta passos: um log dentro da
-  pasta de uma skill esgotaria a trilha.
+  passos que isso sem falar com a principal também confere tudo à mão. Tudo o que vai sozinho gasta passos, também a skill: sem
+  isso, a principal que volta de um backup mandaria a skill velha por cima da nova.
 - **Um serviço, uma entrada.** Endereço, chave e modelo em entradas soltas podiam terminar com o endereço de uma máquina e a
   chave de outra, isto é, a chave de um provedor mandada a outro.
 - **A mesma chave com dois ids.** Cada máquina criou o cadastro de chaves com um id aleatório. Na primeira vez, quem segue
@@ -1921,8 +1924,8 @@ sincronizada ou marcada com "Deixar como está".
   em falha com tudo no lugar. Por isso cada máquina diz quais scripts cada hook, MCP e barra de status leva, e o que só um lado
   tem fica sem linha própria enquanto todos os que o usam diferirem (na lista, a caminho ou em "Deixar como está"). O script que já vai com um arquivo de `hooks/` ou com uma skill aparece uma vez só. O plugin só conta como igual depois de instalado: o
   `enabledPlugins` é gravado no fim.
-- **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e o que
-  espera o toque é conferido a cada 5 min. Medido em
+- **Parado, custa um `stat` por arquivo e um pedido pequeno por minuto.** Só o item cujo arquivo mudou é relido, e skill, hook,
+  plugin e o resto de `FROM_MAIN` são conferidos a cada 5 min. Medido em
   27/12/2026 num notebook Linux, com 17 mil arquivos de skills e regras (995 MB): parado, a principal usou 36 ms de CPU por
   minuto e a que recebe 39, contra 33 sem principal escolhida, e cerca de 123 MB de memória contra 109. O primeiro acerto levou 2,8 s.
 
@@ -1987,6 +1990,28 @@ Limites conhecidos:
 - O MCP posto à mão no Codex de uma máquina e vindo do Claude na outra não vai para ela: o pedido falha se não houver outro junto.
 - Com uma máquina em versão anterior, as variáveis ainda aparecem como diferença até ela atualizar.
 - Com a sincronização do Codex desligada depois de já ter rodado, o registro antigo continua valendo: o que ele lista não é comparado.
+
+## A principal manda sozinha (27/12/2026)
+
+Skill, hook, plugin e MCP só iam com o toque. Na mesma noite em que tudo ficou igual, uma skill editada na principal oito minutos
+depois já aparecia em "Falta decidir", e cada edição nova trazia a pergunta de volta. Decisão do dono: a principal manda sozinha o
+que for editado ou criado nela, com cópia da versão que sair, e a pergunta fica para o que tem duas respostas possíveis.
+
+- **Só num sentido.** A edição feita em outra máquina continua sendo pergunta: levá-la à principal sozinha a espalharia para todas.
+- **A primeira comparação não traz nada.** O que falta aqui pode ter sido apagado de propósito, e nada distingue os dois casos.
+  Fica marcado em `rewound` e continua perguntando até ficar igual ou ser respondido.
+- **"Deixar só lá" e "Cada uma com a sua" valem até um lado mudar, e aí volta a pergunta**, nunca a troca.
+- **Desfeito não volta.** O que o desfazer tirou daqui e a principal ainda tem viria de novo na rodada seguinte.
+- **O que não entra vira pergunta.** Hook recusado porque o script daqui é outro, ou plugin que não instala, não é tentado para
+  sempre: aparece em "Falta decidir", e o toque diz o motivo.
+- **O script que só um hook usa vem com o hook**, como no toque (`hide_carried`).
+- **Editada durante o envio.** A principal só confere as skills a cada 5 min. O pacote que sai diferente do anunciado a faz conferir
+  de novo já, senão quem segue recusaria a versão nova até a hora seguinte.
+
+Limites conhecidos:
+- Uma edição leva até cerca de 6 min para chegar: 5 da conferência e 1 da volta.
+- Máquina fora por mais de 1000 mudanças da principal pergunta tudo o que ficou diferente.
+- Pasta de skill que grava o próprio estado nela muda sozinha, e vai a cada conferência.
 
 ## Deixar todas iguais só copia o que falta (27/12/2026)
 

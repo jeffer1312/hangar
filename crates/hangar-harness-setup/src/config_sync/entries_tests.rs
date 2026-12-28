@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use hangar_main_machine::{MainView, Side, State, plan};
+use hangar_main_machine::{MainView, ReleaseAction, Side, State, plan};
 use serde_json::{Value, json};
 
 use super::{
@@ -736,11 +736,12 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     };
     let shown = |here: &Snapshot, main: &Snapshot, ignored: &[&str], coming: &[&str]| -> Vec<String> {
         let compared = compare(here, main, &BTreeMap::new());
-        let mut found = plan(&compared.here, &MainView { sides: &compared.main, released: &compared.released }, &State::default()).differences;
-        found.retain(|found| !ignored.contains(&found.entry.as_str()) && !coming.contains(&found.entry.as_str()));
+        let mut decided = plan(&compared.here, &MainView { sides: &compared.main, released: &compared.released }, &State::default());
+        decided.differences.retain(|found| !ignored.contains(&found.entry.as_str()) && !coming.contains(&found.entry.as_str()));
+        decided.releases = coming.iter().map(|entry| ((*entry).to_owned(), ReleaseAction::Take, 1)).collect();
         let ignored = ignored.iter().map(|entry| ((*entry).to_owned(), (None, None))).collect();
-        hide_carried(&mut found, here, main, &compared, &coming.iter().copied().collect(), &ignored);
-        found.into_iter().map(|found| found.entry).collect()
+        hide_carried(&mut decided, here, main, &compared, &ignored);
+        decided.differences.into_iter().map(|found| found.entry).collect()
     };
     let gate = ("Stop", "bin/gate.sh");
     let (with, without) = (machine(&[gate], true), machine(&[], false));
@@ -748,6 +749,12 @@ fn a_script_of_one_side_shows_only_when_nobody_listed_brings_it() {
     assert_eq!(shown(&without, &with, &[], &[]), [HOOK], "nos dois sentidos");
     assert!(shown(&with, &without, &[HOOK], &[]).is_empty(), "deixado o hook, ninguém usaria o script");
     assert!(shown(&without, &with, &[], &[HOOK]).is_empty(), "o hook já está a caminho");
+    let compared = compare(&without, &with, &BTreeMap::new());
+    let state = State { first_done: ["claude_hooks".to_owned()].into(), ..State::default() };
+    let mut decided = plan(&compared.here, &MainView { sides: &compared.main, released: &compared.released }, &state);
+    assert_eq!(decided.led, [HOOK, GATE]);
+    hide_carried(&mut decided, &without, &with, &compared, &BTreeMap::new());
+    assert_eq!(decided.led, [HOOK], "o que vem sozinho também leva o script");
     // Outro hook difere, mas não é ele que usa o script que falta.
     let broken = machine(&[gate], false);
     let other = machine(&[gate, ("Start", "bin/watch.sh")], true);

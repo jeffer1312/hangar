@@ -84,7 +84,8 @@ pub struct State {
     pub main_store: String,
     /// A última marca da trilha da principal que esta máquina viu.
     pub main_mark: String,
-    /// A principal voltou no tempo (backup antigo) e estas ficaram diferentes: só mudam com a escolha da pessoa.
+    /// Só mudam com a escolha da pessoa, até ficarem iguais: a principal voltou no tempo (backup antigo), um lote foi desfeito, já
+    /// faltavam aqui na primeira vez ou a troca sozinha falhou.
     pub rewound: BTreeSet<Entry>,
     /// Itens cuja primeira comparação com esta principal já terminou.
     pub first_done: BTreeSet<String>,
@@ -173,6 +174,10 @@ impl State {
         let name = || entry.to_owned();
         self.base.extend(before.base.clone().map(|agreed| (name(), agreed)));
         self.ignored.extend(before.ignored.clone().map(|pair| (name(), pair)));
+        // Sem isto, o que a principal tem e o lote trouxe viria sozinho de novo.
+        if !crate::plan::is_automatic(entry) {
+            self.rewound.insert(name());
+        }
         for (was, marks) in [(before.held, &mut self.held), (before.first, &mut self.first), (before.rewound, &mut self.rewound)] {
             if was {
                 marks.insert(name());
@@ -180,14 +185,11 @@ impl State {
         }
     }
 
-    /// A entrada não pôde voltar: o que é automático passa a esperar a pessoa, para a principal não trocar o que ficou aqui.
+    /// A entrada não pôde voltar: passa a esperar a pessoa, para a principal não trocar o que ficou aqui.
     pub fn doubt(&mut self, entry: &str) {
         self.blocked.remove(entry);
-        if !crate::plan::is_automatic(entry) {
-            return;
-        }
         self.rewound.insert(entry.to_owned());
-        if !self.base.contains_key(entry) {
+        if crate::plan::is_automatic(entry) && !self.base.contains_key(entry) {
             self.held.insert(entry.to_owned());
         }
     }

@@ -1,5 +1,5 @@
-//! O que só anda com o toque: o pedido da pessoa vira uma ordem à principal, que grava a entrada como ela escolheu e a
-//! libera; cada máquina aplica a liberação uma vez.
+//! O que muda em mais de um lugar anda com o toque: o pedido da pessoa vira uma ordem à principal, que grava a entrada como ela escolheu e a
+//! libera; cada máquina aplica a liberação uma vez. O que mudou só na principal vem sem pedido.
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::Duration};
 
 use hangar_main_machine::{Conflict, Difference, Entry, Pair, Reason, Release, ReleaseAction, Role, Side, load_state, update_state};
@@ -682,6 +682,40 @@ async fn close_waiting(st: &Arc<AppState>, releases: &[(Entry, ReleaseAction, u6
 /// Por entrada: a liberação e a revisão da principal com que ela não pôde ser aplicada, e quantas vezes.
 pub(super) type Tries = BTreeMap<Entry, ((u64, String), u32)>;
 
+/// Algo mudou no meio: a próxima comparação decide de novo, até a mesma falha se repetir com a principal parada.
+fn later(tried: &mut Tries, entry: &str, number: u64, revision: &str, code: &str) -> bool {
+    if code == BUSY {
+        return true;
+    }
+    if ![CHANGED, MISSING].contains(&code) {
+        return false;
+    }
+    let now = (number, revision.to_owned());
+    let (at, count) = tried.entry(entry.to_owned()).or_default();
+    if *at != now {
+        (*at, *count) = (now, 0);
+    }
+    *count += 1;
+    *count < TRIES
+}
+
+/// Traz a versão que a comparação viu na principal e a grava aqui.
+async fn take(
+    st: &Arc<AppState>,
+    standing: &Standing,
+    entry: &Entry,
+    expected: Option<String>,
+    remote: &Remote,
+    batch: Option<&str>,
+) -> Result<Result<Written, Failure>, &'static str> {
+    Ok(match cycle::bundle_of(st, &standing.choice.main, std::slice::from_ref(entry), true).await {
+        Ok(bundle) if released_content(entry, &bundle, remote) => put(st, entry, bundle, expected, batch).await,
+        Ok(_) => Err(CHANGED.into()),
+        Err(Stop::Round(cause)) => return Err(cause),
+        Err(stop) => Err(stop.into()),
+    })
+}
+
 /// Aplica o que a principal liberou. `true`: algo foi tentado, e vale comparar de novo já.
 pub(super) async fn apply_released(
     st: &Arc<AppState>,
@@ -709,30 +743,12 @@ pub(super) async fn apply_released(
         let before = expected.clone();
         let taken = match action {
             ReleaseAction::Delete => put(st, entry, erasing(entry), expected, batch).await,
-            ReleaseAction::Take => match cycle::bundle_of(st, &standing.choice.main, std::slice::from_ref(entry), true).await {
-                Ok(bundle) if released_content(entry, &bundle, remote) => put(st, entry, bundle, expected, batch).await,
-                Ok(_) => Err(CHANGED.into()),
-                Err(Stop::Round(cause)) => return Err(cause),
-                Err(stop) => Err(stop.into()),
-            },
+            ReleaseAction::Take => take(st, standing, entry, expected, remote, batch).await?,
         };
-        // Algo mudou no meio: a próxima comparação decide de novo, e a liberação continua valendo.
         let code = taken.as_ref().err().map_or("", |failure| failure.code.as_str());
-        if code == BUSY {
+        if later(tried, entry, *number, &remote.revision, code) {
             coming |= !leans(entry);
             continue;
-        }
-        if [CHANGED, MISSING].contains(&code) {
-            let now = (*number, remote.revision.clone());
-            let (at, count) = tried.entry(entry.clone()).or_default();
-            if *at != now {
-                (*at, *count) = (now, 0);
-            }
-            *count += 1;
-            if *count < TRIES {
-                coming |= !leans(entry);
-                continue;
-            }
         }
         let blocked = code == SCRIPT;
         if blocked && coming {
@@ -779,6 +795,46 @@ pub(super) async fn apply_released(
         turn(st, entry, &id, taken.map_or_else(Phase::Failed, |_| Phase::Done(Receipt::default())));
     }
     Ok(!releases.is_empty())
+}
+
+/// Traz o que mudou só na principal, sem toque. `true`: algo foi tentado, e vale comparar de novo já.
+pub(super) async fn apply_led(
+    st: &Arc<AppState>,
+    standing: &Standing,
+    led: &[Entry],
+    compared: &Compared,
+    remote: &Remote,
+    tried: &mut Tries,
+) -> Result<bool, &'static str> {
+    let mut ordered: Vec<_> = led.iter().collect();
+    ordered.sort_by_key(|entry| !brings(entry));
+    let mut coming = false;
+    for entry in ordered {
+        if !cycle::still(st, standing).await {
+            return Ok(true);
+        }
+        let expected = cycle::hash_of(&compared.here, entry);
+        let taken = take(st, standing, entry, expected, remote, None).await?.map(|written| written.hashes);
+        if let Err(failure) = &taken
+            && (later(tried, entry, 0, &remote.revision, &failure.code) || failure.code == SCRIPT && coming)
+        {
+            coming |= !leans(entry);
+            continue;
+        }
+        tried.remove(entry);
+        let name = entry.clone();
+        let recorded = blocking(st, move |st| {
+            update_state(&st.accounts.env.home, |state| match taken {
+                Ok(hashes) => state.settle(&name, hashes),
+                Err(Failure { code, detail }) => {
+                    tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: o que mudou nela não entrou aqui, e espera a pessoa");
+                    state.rewound.insert(name);
+                }
+            })
+        });
+        recorded.await.map_err(cycle::local)?;
+    }
+    Ok(!led.is_empty())
 }
 
 /// O começo do id de um toque dado em outra máquina.

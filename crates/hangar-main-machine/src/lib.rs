@@ -8,5 +8,5 @@ mod state;
 
 pub use choice::{Choice, Role, choose, choice_path, load_choice, receive_choice, rename};
 pub use journal::{Batch, Content, Failed, Record, batch_file, clear_batches, edit_batch, list_batches, load_batch, note, prune, reopen, valid_batch, write_pack};
-pub use plan::{Difference, Kind, MainView, Plan, ReleaseAction, Side, Sides, follow, is_automatic, plan};
+pub use plan::{Difference, FROM_MAIN, Kind, MainView, Plan, ReleaseAction, Side, Sides, follow, is_automatic, plan};
 pub use state::{Agreed, Conflict, Entry, Pair, Reason, Release, Settlement, State, load_state, state_path, update_state};

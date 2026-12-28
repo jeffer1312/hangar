@@ -526,8 +526,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
                 }
                 let mut plan = decide(&compared.here, &view, state);
                 plan.record(state);
-                let coming = plan.releases.iter().map(|(entry, ..)| entry.as_str()).collect();
-                entries::hide_carried(&mut plan.differences, &here, &remote.snapshot, &compared, &coming, &state.ignored);
+                entries::hide_carried(&mut plan, &here, &remote.snapshot, &compared, &state.ignored);
                 Ok(plan)
             })??;
             let mut unread = remote.snapshot.unread.clone();
@@ -643,7 +642,9 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     live.failures = failures;
     st.main_machine.show(live);
     // Por último: instalar um plugin leva minutos, e o que vai sozinho não espera por ele.
-    Ok(differences::apply_released(st, standing, &plan.releases, &compared, &remote, &mut memory.tried).await? || again)
+    let released = differences::apply_released(st, standing, &plan.releases, &compared, &remote, &mut memory.tried).await?;
+    let led = differences::apply_led(st, standing, &plan.led, &compared, &remote, &mut memory.tried).await?;
+    Ok(released || led || again)
 }
 
 /// O que as telas veem agora desta principal.

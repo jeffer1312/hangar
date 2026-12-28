@@ -10,7 +10,7 @@ use hangar_config_bundle::{
 };
 pub use hangar_config_bundle::apply::{can_delete, landing, mirrored, place, put_back};
 use hangar_core::path_markers::HEAVY_DIRS;
-use hangar_main_machine::{Difference, Entry, Pair, Release, Side, Sides, load_state, update_state};
+use hangar_main_machine::{Entry, Pair, Plan, Release, Side, Sides, load_state, update_state};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -222,33 +222,26 @@ fn has_own_entry(ctx: &Context, key: &str) -> bool {
 }
 
 /// Tira das diferenças o script que só um lado tem e que chega junto com quem o usa. Sozinho, ele seria gravado onde
-/// ninguém o usa, e a conferência não o acharia. `coming` são as liberações desta rodada.
-pub fn hide_carried(
-    differences: &mut Vec<Difference>,
-    here: &Snapshot,
-    main: &Snapshot,
-    compared: &Compared,
-    coming: &BTreeSet<&str>,
-    ignored: &BTreeMap<Entry, Pair>,
-) {
-    let listed: BTreeSet<Entry> = differences.iter().map(|found| found.entry.clone()).collect();
-    differences.retain(|found| {
-        let of = match (&found.here, &found.main) {
+/// ninguém o usa, e a conferência não o acharia. Vale também para o que viria sozinho da principal.
+pub fn hide_carried(plan: &mut Plan, here: &Snapshot, main: &Snapshot, compared: &Compared, ignored: &BTreeMap<Entry, Pair>) {
+    let listed = plan.differences.iter().map(|found| &found.entry);
+    let coming = plan.releases.iter().map(|(entry, ..)| entry).chain(&plan.led);
+    let open: BTreeSet<Entry> = listed.chain(coming).chain(ignored.keys()).cloned().collect();
+    let alone = |entry: &Entry| {
+        let of = match (compared.here.get(entry), compared.main.get(entry)) {
             (Some(_), None) => here,
             (None, Some(_)) => main,
             _ => return true,
         };
         // A pessoa já decidiu sobre o próprio script: é nesta linha que ela volta atrás.
-        if ignored.contains_key(&found.entry) {
+        if ignored.contains_key(entry) {
             return true;
         }
-        let mut users = of.carries.iter().filter(|(_, scripts)| scripts.contains(&found.entry)).map(|(user, _)| user).peekable();
-        let open = |user: &Entry| {
-            compared.here.get(user) != compared.main.get(user)
-                && (listed.contains(user) || coming.contains(user.as_str()) || ignored.contains_key(user))
-        };
-        users.peek().is_none() || !users.all(open)
-    });
+        let mut users = of.carries.iter().filter(|(_, scripts)| scripts.contains(entry)).map(|(user, _)| user).peekable();
+        users.peek().is_none() || !users.all(|user| compared.here.get(user) != compared.main.get(user) && open.contains(user))
+    };
+    plan.differences.retain(|found| alone(&found.entry));
+    plan.led.retain(alone);
 }
 
 /// Os itens que só vão com o toque: valem os hashes do manifesto da cópia manual.
