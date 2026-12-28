@@ -76,9 +76,63 @@ const EXTERNAL_SCHEMES_JS: &str = r#"(() => {
     window.open = function (u, ...rest) { if (u != null && outside(String(u))) { go(String(u)); return null; } return open.call(this, u, ...rest); };
 })();"#;
 
-/// O script com a lista de `model::BROWSER_SCHEMES`: uma lista só decide o que fica na página e o que vai ao sistema.
+/// Endereço inventado que leva ao app o texto copiado pela página, pelo mesmo caminho do `EXTERNAL_SCHEMES_JS`.
+const COPY_SCHEME: &str = "hangar-copy:";
+
+/// O Chromium sem janela tem área de transferência própria: o que a página copia não chega à do sistema. O texto sai
+/// numa navegação cancelada, escondida dos ouvintes do site. Sem `currentEntry` (página vazia, origem opaca) o
+/// `navigate` não dispara e a navegação sairia de verdade.
+const COPY_JS: &str = r#"(() => {
+    if (!globalThis.navigation) return;
+    navigation.addEventListener('navigate', (e) => { if (e.cancelable && e.destination.url.startsWith('__COPY__')) { e.preventDefault(); e.stopImmediatePropagation(); } });
+    const send = (text) => {
+        if (!text || !navigation.currentEntry) return;
+        const r = navigation.navigate('__COPY__' + encodeURIComponent(String(text).toWellFormed()));
+        r.committed.catch(() => {}); r.finished.catch(() => {});
+    };
+    const clipboard = globalThis.Clipboard?.prototype;
+    if (clipboard) {
+        const { writeText, write } = clipboard;
+        // Sem janela o Chromium pode negar a permissão que o Chrome dá no clique; o texto sai do mesmo jeito.
+        const granted = async (original, self, args) => {
+            const clicked = navigator.userActivation.isActive;
+            try { await original.apply(self, args); } catch (e) { if (!clicked || e.name !== 'NotAllowedError') throw e; }
+        };
+        Object.assign(clipboard, {
+            async writeText(text) { await granted(writeText, this, arguments); send(text); },
+            async write(items) {
+                await granted(write, this, arguments);
+                const item = Array.from(items).find((i) => i.types.includes('text/plain'));
+                if (item) item.getType('text/plain').then((b) => b.text()).then(send).catch(() => {});
+            },
+        });
+    }
+    const selected = () => {
+        const a = document.activeElement;
+        if (a?.type === 'password') return '';
+        if ((a?.tagName === 'INPUT' || a?.tagName === 'TEXTAREA') && a.selectionStart != null) return a.value.slice(a.selectionStart, a.selectionEnd);
+        return String(getSelection());
+    };
+    for (const type of ['copy', 'cut']) addEventListener(type, (e) => {
+        const data = e.clipboardData;
+        if (!e.isTrusted || !data) return;
+        const text = selected();
+        let own;
+        const setData = data.setData;
+        data.setData = (kind, value) => { if (/^text(\/plain.*)?$/i.test(kind)) own = String(value); return setData.call(data, kind, value); };
+        queueMicrotask(() => send(e.defaultPrevented ? own : text));
+    }, true);
+})();"#;
+
+/// O texto que o `COPY_JS` mandou num endereço.
+fn copied_text(url: &str) -> Option<String> {
+    crate::composer::percent_decode(url.strip_prefix(COPY_SCHEME)?).filter(|text| !text.is_empty())
+}
+
+/// Os scripts da página de site. O de copiar vem antes: o dele não passa pelo dos endereços externos. A lista é a de
+/// `model::BROWSER_SCHEMES`: uma só decide o que fica na página e o que vai ao sistema.
 static EXTERNAL_SCHEMES: LazyLock<String> =
-    LazyLock::new(|| EXTERNAL_SCHEMES_JS.replace("__KEPT__", &format!("'{}'", model::BROWSER_SCHEMES.join("|"))));
+    LazyLock::new(|| COPY_JS.replace("__COPY__", COPY_SCHEME) + "\n" + &EXTERNAL_SCHEMES_JS.replace("__KEPT__", &format!("'{}'", model::BROWSER_SCHEMES.join("|"))));
 
 /// Pool compartilhado de decodificação de quadros PNG: mantém poucas threads fixas em vez de uma por aba/cartão.
 struct FramePool {
@@ -1043,7 +1097,9 @@ fn listen(
     if !block_documents {
         let ev = events.clone();
         let _ = session.on("Page.frameScheduledNavigation", move |params| {
-            if let Some(app) = params["url"].as_str().and_then(model::external_url) { let _ = ev.try_send(Event::External(app)); }
+            let Some(url) = params["url"].as_str() else { return };
+            if let Some(text) = copied_text(url) { let _ = ev.try_send(Event::Copied(text)); }
+            else if let Some(app) = model::external_url(url) { let _ = ev.try_send(Event::External(app)); }
         });
     }
     // O diálogo fica aberto até alguém responder: o agente (verbo `dialog`) ou a pessoa (caixa do painel). Testar
@@ -1789,10 +1845,33 @@ mod tests {
         ]);
     }
 
+    /// O texto copiado pela página chega inteiro (acento, quebra de linha, `%`) e não é aberto como endereço de app.
+    #[::gpui::test]
+    fn text_copied_by_the_page_reaches_the_app_and_is_not_opened(cx: &mut ::gpui::TestAppContext) {
+        use std::{cell::{Cell, RefCell}, rc::Rc};
+        use crate::browser::Event;
+        let (session, _reader) = super::Session::contract_peer("S");
+        let (events, received) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(crate::browser::model::PageState::default()));
+        let executor = cx.foreground_executor().clone();
+        let _publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), false, None, false, true, &Rc::new(Cell::new(false)));
+        for url in ["hangar-copy:ol%C3%A1%0A100%25%20certo", "hangar-copy:"] {
+            session.contract_event("Page.frameScheduledNavigation", json!({"frameId": "MAIN", "reason": "scriptInitiated", "url": url}));
+        }
+        let (mut copied, mut opened) = (vec![], vec![]);
+        while let Ok(event) = received.try_recv() {
+            match event { Event::Copied(text) => copied.push(text), Event::External(url) => opened.push(url), _ => {} }
+        }
+        assert_eq!(copied, ["olá\n100% certo"]);
+        assert!(opened.is_empty(), "{opened:?}");
+    }
+
     /// A página cancela exatamente o que o app manda ao sistema: o script leva a lista do `model`.
     #[test]
     fn the_page_script_keeps_the_same_schemes_the_app_keeps() {
         assert!(!super::EXTERNAL_SCHEMES.contains("__KEPT__"));
+        assert!(!super::EXTERNAL_SCHEMES.contains("__COPY__"));
+        assert!(super::EXTERNAL_SCHEMES.contains(super::COPY_SCHEME));
         assert!(super::EXTERNAL_SCHEMES.contains(&crate::browser::model::BROWSER_SCHEMES.join("|")));
     }
 

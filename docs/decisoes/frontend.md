@@ -386,6 +386,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Chromium sem janela, o esquema externo abre um diálogo invisível que trava tecla e clique da aba. A página não manda
   `hangar://convite/` nem `hangar://par/`; o resto do `hangar://` volta à fila de links do próprio app.
   [Decisão](#navegador-embutido-endereço-de-app-da-máquina-vai-ao-sistema-15122026).
+- **No Linux, o que a página copia vai à área de transferência do sistema só até 5 s depois de um clique ou tecla da pessoa
+  naquela aba.** Clique do agente e página sozinha não trocam o que a pessoa copiou. O texto sai por navegação cancelada
+  (`COPY_JS`), sem `Runtime.enable` nem binding em página de site.
+  [Decisão](#navegador-embutido-no-linux-o-botão-copiar-da-página-chega-ao-sistema-28122026).
 - **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
   O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
   teto antes de recusar. [Medição](#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
@@ -3317,3 +3321,17 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   dela; subagentes usam o da sessão um por vez. Uma aba por subagente ficou de fora: `open`, `login`, `folha` e `close` não respeitam `--aba`, e
   um agiria na página do outro.
 - **Limite.** É instrução, não trava: nada impede o comando de rodar.
+
+## Navegador embutido no Linux: o botão "Copiar" da página chega ao sistema (28/12/2026)
+
+- **Caso.** O dono tocou em "Copiar" numa página aberta no navegador da sessão e nada foi copiado. O Chromium sem janela tem área de
+  transferência própria, e só o Ctrl+C do painel escrevia na do sistema.
+- **Mecanismo.** O script `COPY_JS` acompanha `writeText`, `write` e os eventos `copy` e `cut`, e manda o texto numa navegação cancelada para
+  `hangar-copy:`, que chega pelo `Page.frameScheduledNavigation`, o caminho que os endereços de app já usavam. O site não vê essa navegação.
+  O painel só aceita a cópia até 5 s depois de um gesto da pessoa na aba, o prazo que o Chrome dá à página.
+- **Medição.** `chrome-headless-shell` 158 isolado, com o script real: `writeText` com acento e quebra de linha, `write` com `ClipboardItem`,
+  `execCommand('copy')` de um campo e com `setData` próprio, Ctrl+C e um texto de 600 mil letras chegaram inteiros. A página seguiu no lugar e
+  recebendo tecla. Sem gesto, `writeText` continuou recusado. Esse Chromium negou `writeText` mesmo com clique, e por isso o script segue quando a
+  recusa é de permissão e houve gesto.
+- **Fica de fora.** Imagem copiada, `iframe` de outro site ou de origem opaca, e texto que passe de 2 MB no endereço. Windows e macOS usam a área de
+  transferência do próprio sistema. A cópia dentro do app aberto não foi testada.

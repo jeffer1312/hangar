@@ -521,6 +521,9 @@ pub(super) struct BrowserPanel {
     downloads_unseen: bool,
     /// Página em que o dono marcou o antes ("Marcar antes"); nela o botão vira "Comparar", que fecha o par.
     visual_marked: Option<String>,
+    /// Aba e hora (`EXTERNAL_EPOCH`) do último clique ou tecla da pessoa na página.
+    #[cfg(target_os = "linux")]
+    gesture: Cell<Option<(TabId, Duration)>>,
     /// Falha do último "Marcar antes" ou "Comparar", na barra até o próximo clique.
     visual_note: Option<String>,
     /// Pedido de marcar em curso: o botão espera.
@@ -747,6 +750,8 @@ impl BrowserPanel {
             #[cfg(not(target_os = "macos"))] relayed: Rc::new(Cell::new(1)), #[cfg(not(target_os = "macos"))] screencast: RefCell::default(),
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
             visual_marked: None, visual_note: None, visual_busy: false,
+            #[cfg(target_os = "linux")]
+            gesture: Cell::new(None),
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
             #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] import_tab: None, #[cfg(not(target_os = "macos"))] import_seq: 0, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
@@ -1290,6 +1295,8 @@ impl BrowserPanel {
             Event::NewTab(new) => return self.page_opened_tab(tab, new, window, cx),
             // Vale para aba escondida também: o pedido veio da página, que não sai do lugar.
             Event::External(url) => return self.open_external(tab, &url, cx),
+            #[cfg(target_os = "linux")]
+            Event::Copied(text) => return self.page_copied(tab, text, cx),
             Event::TabKey(key) => return self.tab_key(key, window, cx),
             event => event,
         };
@@ -1340,7 +1347,11 @@ impl BrowserPanel {
 
     #[cfg(target_os = "linux")]
     fn receive_popup(&mut self, tab: TabId, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
-        if let crate::browser::Event::External(url) = event { return self.open_external(tab, &url, cx); }
+        let event = match event {
+            crate::browser::Event::External(url) => return self.open_external(tab, &url, cx),
+            crate::browser::Event::Copied(text) => return self.page_copied(tab, text, cx),
+            event => event,
+        };
         if self.tabs.active() != Some(tab) {
             match event {
                 crate::browser::Event::Closed => {
@@ -2243,6 +2254,22 @@ impl BrowserPanel {
         cx.notify();
     }
 
+    /// A pessoa clicou ou teclou na página da aba da tela: ela pode copiar por `COPY_WINDOW`.
+    #[cfg(target_os = "linux")]
+    fn mark_gesture(&self) {
+        if let Some(tab) = self.tabs.active() { self.gesture.set(Some((tab, EXTERNAL_EPOCH.elapsed()))); }
+    }
+
+    /// A página copiou um texto. Só vale logo depois de um gesto da pessoa nela: site sozinho e clique do agente não
+    /// trocam o que ela tem copiado.
+    #[cfg(target_os = "linux")]
+    fn page_copied(&self, tab: TabId, text: String, cx: &mut Context<Self>) {
+        if !may_copy(self.gesture.get(), tab, EXTERNAL_EPOCH.elapsed()) {
+            return crate::log_line("nav: copia pedida pela pagina sem gesto da pessoa; recusada");
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
     #[cfg(target_os = "linux")]
     fn copy_selection(&self, cx: &mut Context<Self>) {
         let Some(cdp) = self.cdp.clone() else { return };
@@ -3113,6 +3140,8 @@ impl BrowserPanel {
         // meio abririam menu e aba nela.
         #[cfg(not(target_os = "macos"))]
         if self.pick.on && kind != Pointer::Move && button != MouseButton::Left { return; }
+        #[cfg(target_os = "linux")]
+        if kind != Pointer::Move { self.mark_gesture(); }
         if let Some(engine) = self.engine() { engine.mouse(kind, button, self.page_point(at), clicks, modifiers); }
     }
 
@@ -3218,6 +3247,8 @@ impl BrowserPanel {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 #[cfg(not(target_os = "macos"))]
                 this.user_input(cx);
+                #[cfg(target_os = "linux")]
+                this.mark_gesture();
                 if let Some(engine) = this.engine() {
                     let k = &event.keystroke;
                     // O Chromium sem janela tem área de transferência própria: colar lê a do sistema e digita o texto.
@@ -4278,6 +4309,16 @@ impl BrowserPanel {
     }
 }
 
+/// O prazo do Chrome para a página copiar depois de um gesto (`navigator.userActivation`).
+#[cfg(target_os = "linux")]
+const COPY_WINDOW: Duration = Duration::from_secs(5);
+
+/// A página da aba `tab` pode copiar em `now`, dados a aba e a hora do último gesto da pessoa.
+#[cfg(target_os = "linux")]
+fn may_copy(gesture: Option<(TabId, Duration)>, tab: TabId, now: Duration) -> bool {
+    gesture.is_some_and(|(at, when)| at == tab && now.saturating_sub(when) <= COPY_WINDOW)
+}
+
 /// Uma abertura de app por aba a cada `EXTERNAL_PACE`: página que repete `location = 'zoommtg:…'` não abre o app sem parar.
 const EXTERNAL_PACE: Duration = Duration::from_secs(2);
 
@@ -4347,6 +4388,17 @@ mod tests {
         assert!(super::external_paced(None, Duration::from_secs(5)), "a primeira abre");
         assert!(!super::external_paced(Some(Duration::from_secs(5)), Duration::from_millis(6_500)), "repetida em 1,5 s não abre");
         assert!(super::external_paced(Some(Duration::from_secs(5)), Duration::from_secs(7)), "depois de 2 s abre de novo");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_copies_only_right_after_a_gesture_in_its_own_tab() {
+        use std::time::Duration;
+        let clicked = Some((1, Duration::from_secs(10)));
+        assert!(super::may_copy(clicked, 1, Duration::from_secs(12)), "logo depois do clique");
+        assert!(!super::may_copy(clicked, 1, Duration::from_secs(16)), "gesto antigo");
+        assert!(!super::may_copy(clicked, 2, Duration::from_secs(12)), "gesto noutra aba");
+        assert!(!super::may_copy(None, 1, Duration::from_secs(12)), "agente ou página sozinha");
     }
 
     #[test]
