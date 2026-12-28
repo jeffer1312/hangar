@@ -15,6 +15,22 @@ pub fn real_text(path: &str) -> String {
     std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
+/// O arquivo de verdade atrás de uma cadeia de links: gravar nele deixa o link como link.
+pub fn through_links(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => match std::fs::read_link(&current) {
+                Ok(target) if target.is_absolute() => current = target,
+                Ok(target) => current = current.parent().map_or(target.clone(), |dir| dir.join(&target)),
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    current
+}
+
 /// Os dois caminhos levam ao mesmo arquivo existente (links e grafias resolvidos).
 pub fn same_file(left: &Path, right: &Path) -> bool {
     matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)

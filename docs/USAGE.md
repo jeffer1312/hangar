@@ -741,16 +741,22 @@ login OAuth nativo por código de dispositivo: o Hangar mostra um endereço HTTP
 marca o login como concluído depois da confirmação do Codex. **Chave de API** segue o caminho
 separado de cadastro de chave para provedores; ela não é login OAuth da assinatura ChatGPT.
 
-A conta padrão usa o `CODEX_HOME` atual. Cada conta adicional recebe seu próprio `CODEX_HOME` e,
-ao ser preparada, herda seletivamente preferências, referências de agentes/skills/hooks e plugins
+A conta padrão usa o `CODEX_HOME` atual, e cada conta adicional recebe o seu.
+
+**No Linux**, as contas dividem a configuração da padrão por atalho: modelo, instruções, agentes, skills, hooks e plugins são os
+mesmos, e uma troca de configuração numa conta vale em todas. Skill nova na padrão chega às outras na próxima
+sincronização ao fundo. A skill criada ou o agente mudado numa conta adicional fica só nela; se a padrão ganhar uma skill com o
+mesmo nome, vale a da padrão, e a outra fica guardada como abaixo. Login, histórico, sessões e plugins remotos continuam de cada conta. Uma conta que já
+existia só troca as pastas dela quando nenhum Codex estiver aberto nela, e o que ela tinha fica guardado em `.hangar-before-links`,
+na pasta da conta. Conta com provedor, endereço, forma de login ou pasta de banco próprios no `config.toml` continua com a cópia abaixo.
+
+**No Windows e no macOS**, a conta adicional, ao ser preparada, herda seletivamente preferências, referências de agentes/skills/hooks e plugins
 da conta padrão. A autenticação, o histórico, as sessões, os rollouts, os bancos locais, caches e
 o estado de confiança ficam no diretório da conta escolhida. Uma preparação parcial ou com erro
 mostra as pendências; o Hangar não aprova hooks automaticamente. Se aparecer o aviso de confiança,
 confirme os itens no próprio Codex antes de usar a conta.
 
-Os plugins continuam instalados por conta. O Hangar não liga o cache da secundária ao da padrão por
-symlink: o Codex exige que o catálogo embutido pertença ao `CODEX_HOME` atual, e compartilhar o cache
-permitiria que uma atualização numa conta alterasse o código executado pela outra.
+Com a cópia, os plugins continuam instalados por conta.
 
 Ao criar uma sessão pelo Hangar, escolha **Codex** e a conta no campo **Conta do Codex**. A conta
 padrão vem marcada quando está disponível, mas a seleção é explícita e acompanha a criação até o

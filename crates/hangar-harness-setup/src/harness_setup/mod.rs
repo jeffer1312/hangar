@@ -208,12 +208,13 @@ pub fn sync_hooks(service: &AccountService) -> Value {
     result
 }
 
-/// A conta padrão e as adicionais; catálogo ilegível deixa só a padrão.
+/// A conta padrão e as adicionais com `hooks.json` próprio; catálogo ilegível deixa só a padrão.
 fn codex_homes(service: &AccountService) -> Vec<std::path::PathBuf> {
     let mut homes = vec![service.env.codex_default.clone()];
     if let Ok(accounts) = service.snapshot(hangar_accounts_service::accounts::Provider::Codex) {
         // Antes do primeiro preparo, um hooks.json nosso viraria conflito com o herdado.
-        homes.extend(accounts.into_iter().filter(|account| !account.is_default && AccountService::prepared(account)).map(|account| account.home));
+        homes.extend(accounts.into_iter().filter(|account| !account.is_default && AccountService::prepared(account)
+            && !hangar_codex_account_sync::links::active(&account.home)).map(|account| account.home));
     }
     homes
 }

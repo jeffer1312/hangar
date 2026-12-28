@@ -242,6 +242,7 @@
   "codex_account_source_destination_conflict": "A origem e o destino da conta entram em conflito.",
   "codex_account_source_sync_incomplete": "A atualização da conta padrão terminou com pendências; esta conta pode ter herdado uma versão anterior.",
   "codex_account_changed_during_prepare": "A conta mudou durante a preparação. Tente novamente.",
+  "codex_account_links_waiting": "As contas do Codex dividem a configuração, e a mudança espera nenhum Codex aberto nesta conta.",
   "codex_account_destination_invalid": "O diretório de destino da conta é inválido.",
   "codex_account_local_change": "Uma alteração local da conta foi preservada.",
   "codex_account_mcp_auth_excluded": "Uma credencial do MCP não foi copiada para esta conta.",
