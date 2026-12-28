@@ -72,18 +72,24 @@ impl Hangar {
     fn set_own_config(&mut self, next: Config, window: &mut Window, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.own_assistant.config, next);
         let now = &self.own_assistant.config;
-        if before == *now { return; }
+        if before == *now {
+            // Escolher de novo o do Hangar repete o religar que falhou.
+            if !now.on && now.resume { self.hand_over(window, cx); }
+            return;
+        }
         let (was, active, chosen) = (before.active(), now.active(), before.on != now.on);
         let moved = before.url != now.url;
         // Página de outro endereço, ou modo desligado: as abertas saem, e com elas o microfone.
         if !active || moved || before.strip_url != now.strip_url || before.login != now.login {
             self.drop_strip(window, cx);
+            self.own_assistant_leave(cx);
             (self.own_assistant.tab, self.own_assistant.strip_page) = (None, None);
         }
         if moved {
             if let Some(old) = self.own_assistant.icon.take() { cx.drop_image(old, None); }
             self.own_assistant.icon_png.clear();
-            if let Some(path) = file("assistant-icon.png") { let _ = std::fs::remove_file(path); }
+            self.own_assistant.icon_read = true;
+            store_icon(&self.runtime, None);
         }
         if chosen || active != was { self.hand_over(window, cx); }
         self.save_own_assistant();

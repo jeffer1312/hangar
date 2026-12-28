@@ -76,6 +76,8 @@ pub(super) struct OwnAssistant {
     icon: Option<Arc<RenderImage>>,
     /// O PNG de onde ele veio: a página o manda a cada carga.
     icon_png: Vec<u8>,
+    /// O arquivo do ícone já foi lido, ou é de outro endereço e está saindo do disco.
+    icon_read: bool,
     pub(super) open: bool,
     /// A conversa aberta quando a aba entrou: outra no lugar a fecha.
     selected: Option<SessionKey>,
@@ -99,12 +101,29 @@ pub(super) struct OwnAssistant {
 fn file(name: &str) -> Option<std::path::PathBuf> { Some(appearance::dir()?.join(name)) }
 
 /// O PID do app em `assistant.pid`, só enquanto ele atende o atalho: quem o aperta decide por aqui se chama o app.
-fn publish(on: bool) {
-    let Some(path) = file("assistant.pid") else { return };
+/// Diz se o disco ficou de acordo.
+fn publish(on: bool) -> bool {
+    let Some(path) = file("assistant.pid") else { return false };
     let own = std::process::id().to_string();
     let result = if on { std::fs::write(&path, format!("{own}\n")) }
         else if std::fs::read_to_string(&path).is_ok_and(|pid| pid.trim() == own) { std::fs::remove_file(&path) } else { Ok(()) };
-    if let Err(error) = result { crate::log_line(&format!("assistant: {}: {error}", path.display())); }
+    if let Err(error) = &result { crate::log_line(&format!("assistant: {}: {error}", path.display())); }
+    result.is_ok()
+}
+
+/// O ícone no disco (`None` o apaga), na ordem em que as trocas foram pedidas: a gravação que se atrasou não repõe o velho.
+fn store_icon(runtime: &tokio::runtime::Runtime, png: Option<Vec<u8>>) {
+    static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use std::sync::atomic::Ordering;
+    let Some(path) = file("assistant-icon.png") else { return };
+    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    runtime.spawn_blocking(move || {
+        let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if TURN.load(Ordering::SeqCst) != turn { return; }
+        let result = match png { Some(png) => std::fs::write(&path, png), None if path.exists() => std::fs::remove_file(&path), None => Ok(()) };
+        if let Err(error) = result { crate::log_line(&format!("assistant: icon not saved: {error}")); }
+    });
 }
 
 /// O botão do assistente próprio na barra de cima, sem o clique; a novidade desenha o mesmo.
@@ -146,8 +165,8 @@ impl Hangar {
     /// O modo ligou, desligou ou mudou de endereço: publica quem atende o atalho e deixa a faixa a caminho.
     fn own_assistant_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.own_assistant_active();
-        if std::mem::replace(&mut self.own_assistant.published, active) != active { publish(active); }
-        if active && self.own_assistant.icon.is_none() && let Some(png) = file("assistant-icon.png").and_then(|path| std::fs::read(path).ok()) {
+        if self.own_assistant.published != active && publish(active) { self.own_assistant.published = active; }
+        if active && !std::mem::replace(&mut self.own_assistant.icon_read, true) && let Some(png) = file("assistant-icon.png").and_then(|path| std::fs::read(path).ok()) {
             (self.own_assistant.icon, self.own_assistant.icon_png) = (crate::media::decode(&png, 64, 64, None), png);
         }
         self.redraw(panes::Area::Top, cx);
@@ -191,7 +210,13 @@ impl Hangar {
             Said::Escape => self.leave_strip(window, cx),
             Said::Icon(png) => self.keep_own_icon(png.clone(), cx),
             Said::Waiting => self.own_sign_in(page, cx),
-            Said::Failed => if strip && self.own_assistant.strip != Strip::Down { self.strip_gave_up(window, cx); },
+            Said::Failed if strip => match self.own_assistant.strip {
+                Strip::Opening | Strip::Up => self.strip_gave_up(window, cx),
+                // Já estava saindo a pedido da pessoa: a aba não abre no lugar.
+                Strip::Leaving => { self.drop_strip(window, cx); self.own_assistant.strip_page = None; }
+                Strip::Down => {}
+            },
+            Said::Failed => {}
         }
     }
 
@@ -200,9 +225,7 @@ impl Hangar {
         let Some(icon) = crate::media::decode(&png, 64, 64, None) else { return };
         self.own_assistant.icon_png = png.clone();
         if let Some(old) = self.own_assistant.icon.replace(icon) { cx.drop_image(old, None); }
-        if let Some(path) = file("assistant-icon.png") {
-            self.runtime.spawn_blocking(move || if let Err(error) = std::fs::write(&path, png) { crate::log_line(&format!("assistant: icon not saved: {error}")); });
-        }
+        store_icon(&self.runtime, Some(png));
         self.redraw(panes::Area::Top, cx);
         cx.notify();
     }
@@ -287,6 +310,8 @@ impl Hangar {
     pub(super) fn open_own_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connection_dialog || self.own_assistant.open { return; }
         let Some(site) = self.own_assistant.config.site() else { return };
+        // A aba toma o lugar da faixa, inclusive da que ainda vinha: pronta depois, ela subiria por cima com o microfone.
+        if matches!(self.own_assistant.strip, Strip::Opening | Strip::Up) { self.leave_strip(window, cx); }
         self.close_pages(window, cx);
         self.work_review.close_full();
         self.close_popups();
@@ -319,9 +344,10 @@ impl Hangar {
         if other || self.selected_key() != self.own_assistant.selected { self.own_assistant_leave(cx); }
     }
 
-    /// Janela na bandeja: ninguém vê os quadros.
-    pub(super) fn hide_own_assistant(&self, cx: &App) {
-        for (page, _) in self.own_assistant.tab.iter().chain(&self.own_assistant.strip_page) { page.read(cx).hide(); }
+    /// Janela na bandeja: ninguém vê os quadros, e o pedido que ainda esperava a página não abre o microfone escondido.
+    pub(super) fn hide_own_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.own_assistant.strip == Strip::Opening { self.leave_strip(window, cx); }
+        for (page, _) in self.own_assistant.tab.iter().chain(&self.own_assistant.strip_page) { page.update(cx, |page, _| page.leave()); }
     }
 
     pub(super) fn render_own_assistant(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -115,6 +115,8 @@ impl Page {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seq += 1;
         (self.running, self.error, self.down, self.ready, self.loading) = (None, None, false, false, true);
+        #[cfg(not(target_os = "macos"))]
+        { self.signed = false; }
         cx.notify();
         // Sem o segredo, qualquer quadro da página falaria com o app.
         if self.site.token.is_empty() { return self.fail("no randomness".into(), cx); }
@@ -283,7 +285,11 @@ impl Page {
         let error = error.or_else(|| self.down.then(|| tr("own_assistant_down")));
         let new = error.is_some() && self.error != error;
         self.error = error;
-        if self.error.is_some() { self.ready = false; }
+        if self.error.is_some() {
+            self.ready = false;
+            // Janela filha: por cima, ela esconderia o aviso e o botão.
+            if cfg!(target_os = "macos") { self.hide(); }
+        }
         if new { cx.emit(Said::Failed); }
     }
 
@@ -300,7 +306,7 @@ impl Page {
         // O envio sai depois de a página processar os campos: formulário de framework lê o estado dele, não o do DOM. O
         // campo pode estar num shadow root aberto, como no preenchimento.
         let script = format!("(()=>{{const all=r=>[...r.querySelectorAll('*')].flatMap(e=>[e,...(e.shadowRoot?all(e.shadowRoot):[])]),\
-            p=()=>all(document).filter(e=>e.matches('input[type=password]'));if(p().some(e=>e.value)||!{fill})return false;\
+            p=()=>all(document).filter(e=>e.matches('input[type=password]')&&e.offsetParent!==null&&!e.disabled&&!e.readOnly);if(p().some(e=>e.value)||!{fill})return false;\
             setTimeout(()=>{{const f=p().find(e=>e.value&&e.form);if(f)f.form.requestSubmit()}},150);return true}})()");
         let (cdp, seq) = (engine.cdp(), self.seq);
         cx.spawn(async move |this, cx| {

@@ -142,7 +142,7 @@ impl Hangar {
         // Pausa screencasts de navegadores e páginas da conversa enquanto a janela está na bandeja.
         self.sync_browser(window, cx);
         self.pages.hide_all();
-        self.hide_own_assistant(cx);
+        self.hide_own_assistant(window, cx);
         self.client_telemetry.hidden(Instant::now());
         self.presence_leave();
         // Na bandeja ninguém lê o ícone nem a página: a conexão do retrato fecha já, sem esperar o próximo evento.

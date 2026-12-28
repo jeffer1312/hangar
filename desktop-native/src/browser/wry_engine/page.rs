@@ -410,10 +410,11 @@ fn refuse_downloads(view: &wry::WebView, state: &Rc<RefCell<model::PageState>>, 
     if let Err(e) = unsafe { core.add_DownloadStarting(&refuse, &mut token) } { eprintln!("[pagina] download sem recusa: {}", e.message()); }
 }
 
-/// Microfone para a origem do assistente, sem perguntar; para qualquer outra, e câmera para todas, não. Sem o ouvinte a
-/// WebView2 perguntaria numa caixa fora da tela: a página não abre.
+/// Microfone para a origem do assistente, sem perguntar; para qualquer outra, e câmera e tela para todas, não. Sem o ouvinte
+/// a WebView2 perguntaria numa caixa fora da tela: a página não abre.
 fn answer_permissions(view: &wry::WebView, origin: String) -> Result<(), String> {
-    use webview2_com::{PermissionRequestedEventHandler, Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+    use windows::core::Interface;
+    use webview2_com::{PermissionRequestedEventHandler, ScreenCaptureStartingEventHandler, Microsoft::Web::WebView2::Win32::{ICoreWebView2_27, COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
         COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY}};
     let answer = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
@@ -432,7 +433,18 @@ fn answer_permissions(view: &wry::WebView, origin: String) -> Result<(), String>
     }));
     let mut token = 0i64;
     // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
-    unsafe { view.webview().add_PermissionRequested(&answer, &mut token) }.map_err(|e| format!("permissao do microfone sem ouvinte: {}", e.message()))
+    unsafe { view.webview().add_PermissionRequested(&answer, &mut token) }.map_err(|e| format!("permissao do microfone sem ouvinte: {}", e.message()))?;
+    let refuse = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| match args {
+        // SAFETY: thread da interface, dentro do evento que trouxe os argumentos.
+        Some(args) => unsafe { args.SetCancel(true) },
+        None => Ok(()),
+    }));
+    // Runtime antigo sem esta interface segue com o seletor de tela dele, em que a pessoa escolhe.
+    if let Ok(core) = view.webview().cast::<ICoreWebView2_27>() {
+        // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
+        if let Err(e) = unsafe { core.add_ScreenCaptureStarting(&refuse, &mut token) } { crate::log_line(&format!("assistant: screen capture not refused: {}", e.message())); }
+    }
+    Ok(())
 }
 
 /// Escala fixa: a WebView2 não segue o monitor, que a página está fora dele.
