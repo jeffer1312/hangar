@@ -848,8 +848,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **"Na conversa" entra no turno sem cortá-lo, só onde o turno é do processo.** O `/input` com
   `"delivery":"conversation"` (nunca junto de `steer:true` nem do Jev: 422) grava a linha com a marca
   `conversation` (`AppendConversation`) e, com turno, a orienta sem `now`: no Claude sem terminal a CLI
-  a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`. No
-  Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
+  a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`; no
+  OpenCode, pelo prompt com `"delivery":"steer"`, que também entra no turno em curso sem cortar o
+  trabalho (o cliente já tratava OpenCode assim, mas o caminho do servidor o mandava para a fila).
+  No Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
   de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. Com
   `/goal`, `/plan`, `/pwd` e `/cwd` do Codex, a resposta também diz `conversation: false` e o controle
   é executado sem criar uma entrada na fila. O eco `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
