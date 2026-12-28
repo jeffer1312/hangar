@@ -661,7 +661,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   em `~/.hangar/guest-accounts.json` (crate `hangar-guest-accounts`, rotas `/api/guest-accounts` do
   dono), fora da configuração compartilhada; o login delas não depende da Sincronização e faz uma
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
-  conta toda, e quem acabou de provar o e-mail (código ou Google) entra sem liberação, salvo com "exigir aprovação". Todo
+  conta toda, e quem acabou de provar quem é (código, Google ou Apple) entra sem liberação, salvo com "exigir aprovação". Todo
   app adiciona sozinho os computadores da conta; o que a pessoa tirou do app não volta sozinho
   ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). Credencial recusada (401) com o
   aparelho ainda liberado na conta é refeita sozinha pelo app, com 10 min entre duas; entre computadores, só a feita com o nome antigo
@@ -9652,7 +9652,8 @@ um computador que via os outros sem ser visto. O dono escolheu entrar com Google
   tira do serviço, e religar criaria um segundo computador.
 - **A conta é seguida pelo login de origem, não pela sessão.** Entrar de novo no mesmo app abre outra sessão; seguir só a sessão
   deixava escapar do "Não fui eu" quem entrasse três vezes.
-- **iPhone sem o botão do Google.** A loja exige a entrada da Apple junto; as duas entram no mesmo build.
+- **iPhone sem o botão do Google** até a entrada da Apple existir, porque a loja exige as duas juntas. Superado no dia seguinte:
+  [Apple e Google no iPhone](frontend.md#entrar-com-a-apple-e-com-o-google-no-iphone-28122026).
 - **O Google se vincula à conta aberta pelo identificador fixo dele, não pelo e-mail**, e o vínculo vem antes do e-mail na entrada:
   quem criou a conta com outro endereço entra na de sempre. Só aparelho liberado vincula, e quem entra por ele entra liberado,
   salvo com "exigir aprovação". O Google do próprio e-mail da conta fica vinculado na primeira entrada e não se desvincula, porque o e-mail abriria a mesma conta.

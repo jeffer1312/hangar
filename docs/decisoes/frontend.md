@@ -332,6 +332,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   copia os arquivos para a pasta do app e deixa em `stores/sharedIntake.ts`; quem recolhe é o campo de destino. A
   extensão do iPhone só existe no build da App Store (`HANGAR_IOS_SHARE`), e o JS roda no binário sem ela.
   [Motivo](#compartilhar-para-o-hangar-26122026).
+- **No iPhone, Apple e Google aparecem juntos ou nenhum dos dois, e só no build da App Store (`HANGAR_IOS_APPLE`).** Quem decide é
+  `connect/appleLogin.ts`, pelo `usesAppleSignIn` gravado no binário, nunca pelo `Constants.expoConfig`, que vem da OTA. O Google abre
+  por cima do app (`openAuthSessionAsync`), não no Safari; no Android ele segue no navegador. `expo-apple-authentication` e
+  `expo-web-browser` só por `import()` depois dessa conferência. Conta que só a Apple abre cadastra o e-mail com a folha dela, no lugar da senha.
+  [Motivo](#entrar-com-a-apple-e-com-o-google-no-iphone-28122026).
 - **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
   não tem servidor. O texto nunca promete uso sem limite: diz para instalar no computador e usar as assinaturas da pessoa. Conta do
   Connect sem computador mostra os passos de instalação, nunca "Esperando liberação": sem outro aparelho, não há quem libere.
@@ -401,6 +406,25 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Entrar com a Apple e com o Google no iPhone (28/12/2026)
+
+- **Caso.** O iPhone só entrava pelo código do e-mail. A loja exige a Apple ao lado do Google e recusa login que abre o Safari.
+- **`native-9` mantido.** Os dois módulos nativos só são importados quando o binário os tem, e o app já instalado continua só com o
+  e-mail. Subir o runtime cortaria a OTA de quem já tem o app, nas duas plataformas.
+- **Como a tela sabe em que binário está.** O IPA do SideStore também leva o módulo, e o `isAvailableAsync` dele devolve sempre
+  `true` no iOS: sem a permissão, o erro só viria depois do toque. O `app.config` gravado no binário, lido direto do módulo
+  `ExponentConstants`, diz se o build saiu com ela.
+- **A permissão entra sozinha.** Com o pacote instalado, o Expo põe o `com.apple.developer.applesignin` em todo build, com ou sem
+  `usesAppleSignIn`. Por isso o `plugins/withoutAppleSignIn.js` a tira fora do perfil da loja.
+- **E-mail que já tem conta.** O serviço não junta a Apple a uma conta existente, porque ela não prova que é a mesma pessoa. A tela
+  preenche o e-mail e manda entrar pelo código e vincular depois.
+- **Conta sem um e-mail que a pessoa conheça.** Quem esconde o e-mail, ou tem Apple ID com Gmail, ganha uma conta que não abriria no
+  computador, onde não há Apple. O passo 3 da tela pede para cadastrar um e-mail antes, com a prova da Apple: só o aparelho
+  liberado não basta, porque um celular deixado aberto trocaria o e-mail e, por ele, a senha da conta.
+- **Exclusão pela Apple** sempre que a conta não tem senha e o aparelho tem a Apple: o código por e-mail dependeria do repasse dela.
+- **Sem prova ainda.** Em aparelho: tudo. Antes do build de loja, Sign in with Apple precisa estar ligado no App ID, e
+  `hangar.dev.br` registrado na Apple como remetente, senão os códigos não chegam a quem escondeu o e-mail.
 
 ## App fechava na conversa com a lista animando por baixo (28/12/2026)
 

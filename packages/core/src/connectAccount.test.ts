@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { accountEmail, addMachine, approveAccountDevice, askHelp, changeAccountPassword, changeEmail, confirmEmail, confirmLoginCode, confirmPasswordReset, deleteAccount, denyAccountDevice, deviceStatus,
-  endAccountSessions, finishGoogleLink, finishGoogleLogin, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestLoginCode, requestPasswordReset, revokeAccountDevice, setRequireApproval, signIn, startGoogleLink, startGoogleLogin, unlinkGoogle,
+  endAccountSessions, finishAppleLink, finishAppleLogin, finishGoogleLink, finishGoogleLogin, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestLoginCode, requestPasswordReset, revokeAccountDevice, setRequireApproval, signIn, startAppleDeletion, startAppleLink, startAppleLogin, startGoogleLink, startGoogleLogin, unlinkApple, unlinkGoogle,
   openMachineEvents, parseMachineOnline, signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
 import { _resetRotasForTests } from './rota';
@@ -389,7 +389,8 @@ describe('aparelho da conta', () => {
   });
 
   it('vincula e desvincula o Google com a credencial do aparelho', async () => {
-    const settings = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana@gmail.com', removable: true } };
+    const settings = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana@gmail.com', removable: true },
+      apple_available: false, apple: null };
     const answers: unknown[] = [{ url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' }, settings, { taken: 'bia@gmail.com' }, { ...settings, google: null }];
     const calls = network(() => json(answers.shift()));
     expect(await startGoogleLink(released, 'c', 'hangar://connect-login')).toContain('state=s');
@@ -401,9 +402,50 @@ describe('aparelho da conta', () => {
     expect(calls.map(credential)).toEqual(Array(4).fill(['Bearer account-token', 'ad1', 'ad-secret']));
   });
 
+  const proof = { identityToken: 'id-token', authorizationCode: 'auth-code' };
+  const proofBody = { identity_token: 'id-token', authorization_code: 'auth-code' };
+
+  it('entra pela Apple com o nonce do serviço', async () => {
+    const calls = network((url) => (url.pathname === '/v1/login/apple' ? json({ nonce: 'n1' }) : json({ token: 't', name: 'c1', created: true })));
+    expect(await startAppleLogin(SERVICE)).toBe('n1');
+    expect(await finishAppleLogin(SERVICE, proof)).toEqual({ account: { serviceUrl: SERVICE, token: 't', name: 'c1' }, name: 'c1', created: true });
+    expect(calls.map((call) => [call.method, call.url.pathname, call.body])).toEqual([['POST', '/v1/login/apple', {}], ['POST', '/v1/login/apple/finish', proofBody]]);
+    network(() => json({}));
+    await expect(startAppleLogin(SERVICE)).rejects.toMatchObject({ code: 'connect_response_invalid' });
+  });
+
+  it.each([[503, 'apple_unavailable'], [409, 'apple_email_has_account']])('recusa %i da Apple sai com o código do motivo', async (status, reason) => {
+    network(() => json({ error: 'x', reason }, status));
+    await expect(finishAppleLogin(SERVICE, proof)).rejects.toMatchObject({ code: `connect_${reason}`, status });
+  });
+
+  it('vincula e desvincula a Apple com a credencial do aparelho', async () => {
+    const settings = { require_approval: false, has_password: true, google_available: true, google: null, apple_available: true,
+      apple: { email: 'ana@icloud.com', removable: true } };
+    const answers: unknown[] = [{ nonce: 'n1' }, settings, { taken: 'bia@icloud.com' }, { ...settings, apple: null }];
+    const calls = network(() => json(answers.shift()));
+    expect(await startAppleLink(released)).toBe('n1');
+    expect(await finishAppleLink(released, proof)).toEqual({ settings });
+    expect(await finishAppleLink(released, proof)).toEqual({ taken: 'bia@icloud.com' });
+    expect((await unlinkApple(released)).apple).toBeNull();
+    expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual(['POST /v1/accounts/apple', 'POST /v1/accounts/apple/finish',
+      'POST /v1/accounts/apple/finish', 'DELETE /v1/accounts/apple']);
+    expect(calls[1].body).toEqual(proofBody);
+    expect(calls.map(credential)).toEqual(Array(4).fill(['Bearer account-token', 'ad1', 'ad-secret']));
+  });
+
+  it('exclui pela Apple a conta que só entra por ela', async () => {
+    const calls = network((url) => (url.pathname === '/v1/accounts/deletion-apple' ? json({ nonce: 'n1' }) : new Response(null, { status: 204 })));
+    expect(await startAppleDeletion(session)).toBe('n1');
+    await deleteAccount(session, { apple: proof });
+    expect(calls.map((call) => [call.method, call.url.pathname, call.auth, call.body])).toEqual([
+      ['POST', '/v1/accounts/deletion-apple', 'Bearer account-token', {}], ['DELETE', '/v1/accounts', 'Bearer account-token', { apple: proofBody }]]);
+  });
+
   it('exige aprovação e recusa quem entrou com a credencial do aparelho', async () => {
     const calls = network((url) => (url.pathname.endsWith('/settings') ? json({ require_approval: true, has_password: false }) : new Response(null, { status: 204 })));
-    expect(await setRequireApproval(released, true)).toEqual({ require_approval: true, has_password: false, google_available: false, google: null });
+    expect(await setRequireApproval(released, true)).toEqual({ require_approval: true, has_password: false, google_available: false, google: null,
+      apple_available: false, apple: null });
     await denyAccountDevice(released, 'a/b');
     expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual(['PUT /v1/accounts/settings', 'POST /v1/devices/a%2Fb/deny']);
     expect(calls.map(credential)).toEqual([['Bearer account-token', 'ad1', 'ad-secret'], ['Bearer account-token', 'ad1', 'ad-secret']]);

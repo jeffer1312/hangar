@@ -29,6 +29,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     ...config,
     ...(dev ? { name: 'Hangar Dev' } : {}),
     plugins: [...(config.plugins ?? []), ...shareIntoApp()],
+    // Fica gravado no binário, e é por ele que a tela sabe se mostra o botão (src/features/connect/appleLogin.ts).
+    ios: { ...config.ios, ...(process.env.HANGAR_IOS_APPLE === '1' ? { usesAppleSignIn: true } : {}) },
     android: {
       ...config.android,
       ...(dev ? { package: 'com.hangar.mobile.dev' } : {}),

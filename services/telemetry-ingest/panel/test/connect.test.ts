@@ -49,6 +49,7 @@ test("formas de entrar: o e-mail só aparece quando foi usado ou é a única", (
   const at = local(1, 9), of = (more: Partial<ConnectAccount>) => methods(account("ana", at, more));
   assert.deepEqual(of({ google_linked_at: at, email_confirmed: true }), ["google"]);
   assert.deepEqual(of({ google_linked_at: at, email_confirmed: true, last_email_login: at }), ["google", "email"]);
+  assert.deepEqual(of({ apple_linked_at: at, email_confirmed: true }), ["apple"]);
   assert.deepEqual(of({ email_confirmed: true }), ["email"]);
   assert.deepEqual(of({ email_confirmed: true, has_password: true }), ["password"]);
   assert.deepEqual(of({}), []);

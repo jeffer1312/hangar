@@ -10,9 +10,10 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 export const validCode = (code: string) => /^\d{6}$/.test(code.trim());
 
-/** Código de 6 dígitos que confirma o e-mail. Reenviar repete a troca com a mesma senha: é ela que manda outro código. */
+/** Código de 6 dígitos que confirma o e-mail. Reenviar repete a troca com a mesma senha, que é quem manda outro código;
+ *  `null`: a conta não tem senha, e a prova é a folha da Apple. */
 export function EmailCodeStep({ name, email, password, onDone, onLater }: {
-  name: string; email: string; password: string; onDone: () => void; onLater: () => void;
+  name: string; email: string; password: string | null; onDone: () => void; onLater: () => void;
 }) {
   const c = useSettingsColors();
   const [code, setCode] = useState('');
@@ -29,8 +30,11 @@ export function EmailCodeStep({ name, email, password, onDone, onLater }: {
   const resend = () => {
     haptic.selection();
     void action.run(async () => {
-      try { await useConnect.getState().changeEmail(name, password, email); }
-      catch (error) { haptic.error(); throw error; }
+      const { changeEmail, addEmailWithApple } = useConnect.getState();
+      try {
+        if (password !== null) await changeEmail(name, password, email);
+        else if (!await addEmailWithApple(email)) return;
+      } catch (error) { haptic.error(); throw error; }
       haptic.success();
     }, () => setCode(''));
   };

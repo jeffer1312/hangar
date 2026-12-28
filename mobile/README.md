@@ -42,7 +42,7 @@ cópia própria no app: o checador de tipos leria as ~3.000 chaves em dobro.
 |---|---|---|
 | `preview` | uso diário: APK Android e iOS ad hoc, instalação interna, sem Metro | caminho de instalação deste README |
 | `development` | `developmentClient: true`, carrega o JS do Metro | iPhone sem conta paga: ver "iPhone com Apple ID gratuito" |
-| `production` | loja, canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) e com o Compartilhar (`HANGAR_IOS_SHARE`) | só com ok do dono: `eas submit --platform android --id <build>` envia direto à produção da Play, que publica assim que o Google aprova, com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
+| `production` | loja, canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) e com o Compartilhar (`HANGAR_IOS_SHARE`) e com a entrada pela Apple (`HANGAR_IOS_APPLE`) | só com ok do dono: `eas submit --platform android --id <build>` envia direto à produção da Play, que publica assim que o Google aprova, com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
 
 ## Atualizações OTA (EAS Update)
 
@@ -133,9 +133,13 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
 
 - **Compartilhar no iOS**: a extensão `com.hangar.mobile.expo-sharing-extension` tem App ID e perfil próprios, e os dois App IDs usam o App Group
   `group.com.hangar.mobile`, já registrados. O Expo cria e liga os dois sozinho, mas só com o login de um Apple ID da equipe; com a chave da App Store Connect ele
-  pula essa parte. Para refazer sem gerar build: `(cd mobile && HANGAR_IOS_PUSH=1 HANGAR_IOS_SHARE=1 npx eas-cli@28.5.0 credentials:configure-build --platform ios --profile production)`.
+  pula essa parte. Para refazer sem gerar build: `(cd mobile && HANGAR_IOS_PUSH=1 HANGAR_IOS_SHARE=1 HANGAR_IOS_APPLE=1 npx eas-cli@28.5.0 credentials:configure-build --platform ios --profile production)`.
   Para só conferir que a extensão compila, rode o **iOS dev build** em Debug com `share` ligado
   ([motivo](../docs/decisoes/frontend.md#compartilhar-para-o-hangar-26122026)).
+- **Entrada com a Apple no iOS**: precisa de Sign in with Apple ligado no App ID `com.hangar.mobile`, antes do build de loja. Como no push, o
+  build com `--non-interactive` não liga a capacidade: ligue no portal da Apple ou pelo comando acima, com login da equipe. Lá também fica `hangar.dev.br` como remetente de e-mail
+  (Services, Sign in with Apple for Email Communication): sem ele, quem esconde o e-mail não recebe os códigos
+  ([motivo](../docs/decisoes/frontend.md#entrar-com-a-apple-e-com-o-google-no-iphone-28122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.
 

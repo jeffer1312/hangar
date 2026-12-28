@@ -3,18 +3,21 @@ import type { ConnectAccount, ConnectEvent, ConnectOverview } from "./types";
 
 const DAY = 86_400_000;
 
-export type Method = "google" | "email" | "password";
-export const METHOD: Record<Method, string> = { google: "Google", email: "E-mail", password: "Senha" };
+export type Method = "google" | "apple" | "email" | "password";
+export const METHOD: Record<Method, string> = { google: "Google", apple: "Apple", email: "E-mail", password: "Senha" };
 
 // O que a pessoa fez, quando deu certo e quando não deu.
 const ACTION: Record<string, [string, string]> = {
   login: ["Entrou com senha", "Tentou entrar com senha"],
   login_email: ["Entrou com código do e-mail", "Tentou entrar com código do e-mail"],
   login_google: ["Entrou pelo Google", "Tentou entrar pelo Google"],
+  login_apple: ["Entrou pela Apple", "Tentou entrar pela Apple"],
   login_code: ["Pediu código por e-mail", "Pediu código por e-mail"],
   signup: ["Criou a conta com senha", "Tentou criar a conta com senha"],
   link_google: ["Vinculou o Google", "Tentou vincular o Google"],
   unlink_google: ["Desvinculou o Google", "Tentou desvincular o Google"],
+  link_apple: ["Vinculou a Apple", "Tentou vincular a Apple"],
+  unlink_apple: ["Desvinculou a Apple", "Tentou desvincular a Apple"],
   email_change: ["Pediu para trocar o e-mail", "Tentou trocar o e-mail"],
   email_confirm: ["Confirmou o e-mail", "Tentou confirmar o e-mail"],
   reset_request: ["Pediu código para trocar a senha", "Pediu código para trocar a senha"],
@@ -27,6 +30,7 @@ const ACTION: Record<string, [string, string]> = {
 const EVENT_METHOD: Record<string, Method> = {
   login: "password", signup: "password", reset_request: "password", reset_confirm: "password", password_change: "password",
   login_email: "email", login_code: "email", login_google: "google", link_google: "google", unlink_google: "google",
+  login_apple: "apple", link_apple: "apple", unlink_apple: "apple",
 };
 export const eventMethod = (kind: string): Method | null => EVENT_METHOD[kind] ?? null;
 
@@ -60,10 +64,11 @@ const OUTCOME: Record<string, [string, Tone]> = {
 };
 // O mesmo resultado, com o nome certo para aquela ação.
 const OUTCOME_OF: Record<string, string> = {
-  "login|ok": "Entrou", "login_email|ok": "Entrou", "login_google|ok": "Entrou",
-  "link_google|ok": "Vinculado", "unlink_google|ok": "Desvinculado", "email_confirm|ok": "Confirmado",
+  "login|ok": "Entrou", "login_email|ok": "Entrou", "login_google|ok": "Entrou", "login_apple|ok": "Entrou",
+  "link_google|ok": "Vinculado", "unlink_google|ok": "Desvinculado", "link_apple|ok": "Vinculado", "unlink_apple|ok": "Desvinculado", "email_confirm|ok": "Confirmado",
   "login_email|denied": "Código inválido", "reset_confirm|denied": "Código inválido", "email_confirm|denied": "Código inválido",
-  "signup|taken": "Nome já em uso", "link_google|taken": "Já em outra conta",
+  "signup|taken": "Nome já em uso", "link_google|taken": "Já em outra conta", "link_apple|taken": "Já em outra conta",
+  "login_apple|taken": "E-mail já tem conta",
 };
 export const outcome = (o: string, kind = ""): [string, Tone] => {
   const [label, tone] = OUTCOME[o] ?? [o, "warn"];
@@ -79,7 +84,7 @@ export const nameLabel = (n: string) => (n === "<guest>" ? "convidado" : n === "
 // Nestas, o e-mail é só o aviso: a ação já tinha sido feita.
 const MAIL_IS_NOTICE = new Set(["signup", "email_confirm", "reset_confirm", "password_change"]);
 // Quem entra sem senha cria a conta na primeira entrada.
-const CREATED: Record<string, string> = { login_google: "Criou a conta pelo Google", login_email: "Criou a conta com código do e-mail" };
+const CREATED: Record<string, string> = { login_google: "Criou a conta pelo Google", login_apple: "Criou a conta pela Apple", login_email: "Criou a conta com código do e-mail" };
 export function action(kind: string, result: string) {
   if (result === "created" && CREATED[kind]) return CREATED[kind];
   const done = outcome(result)[1] === "ok" || (MAIL_FAILED.has(result) && MAIL_IS_NOTICE.has(kind));
@@ -90,7 +95,8 @@ export function action(kind: string, result: string) {
 export function methods(a: ConnectAccount): Method[] {
   const out: Method[] = [];
   if (a.google_linked_at) out.push("google");
-  if (a.email_confirmed && (a.last_email_login || (!a.google_linked_at && !a.has_password))) out.push("email");
+  if (a.apple_linked_at) out.push("apple");
+  if (a.email_confirmed && (a.last_email_login || (!out.length && !a.has_password))) out.push("email");
   if (a.has_password) out.push("password");
   return out;
 }

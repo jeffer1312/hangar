@@ -13,6 +13,13 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async (key: string) => { mocks.vault.delete(key); },
 }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
+// A fronteira nativa do iPhone: os módulos do binário e a folha da Apple.
+const ios = vi.hoisted(() => ({ modules: {} as Record<string, unknown> }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: (name: string) => ios.modules[name] ?? null }));
+vi.mock('expo-apple-authentication', () => ({
+  AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 },
+  signInAsync: async () => ({ identityToken: 'id-token', authorizationCode: 'auth-code', email: null }),
+}));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
   return { useFocusEffect: (effect: () => () => void) => useEffect(effect, [effect]), useRouter: () => ({ push: mocks.push, replace: mocks.replace }) };
@@ -40,6 +47,7 @@ vi.mock('react-native', async (original) => ({ ...await original<typeof import('
 }));
 
 import { useServers } from '../../stores/servers';
+import { loadAppleLogin } from './appleLogin';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectMachines } from './ConnectMachines';
 import { hasDemo } from '../../net/demo';
@@ -69,7 +77,8 @@ let deletedWith: string | null = null;
 let deleteSessionDead = false;
 // E-mail do Google que o serviço diz abrir outra conta.
 let googleTaken = '';
-type Settings = { require_approval: boolean; has_password: boolean; google_available?: boolean; google?: { email: string; removable: boolean } | null };
+type Settings = { require_approval: boolean; has_password: boolean; google_available?: boolean; google?: { email: string; removable: boolean } | null;
+  apple_available?: boolean; apple?: { email: string; removable: boolean } | null };
 let settings: Settings = { require_approval: false, has_password: true };
 // Segura a resposta do DELETE até o teste soltar: abre a janela de trocar de conta no meio.
 let deleteGate: Promise<void> | null = null;
@@ -104,6 +113,7 @@ beforeEach(async () => {
   deletedWith = null;
   deleteSessionDead = false;
   googleTaken = '';
+  ios.modules = {};
   settings = { require_approval: false, has_password: true };
   deleteGate = null;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -137,6 +147,15 @@ beforeEach(async () => {
       settings = { ...settings, google: { email: 'ana.lima@example.com', removable: true } };
       return json(settings);
     }
+    if (url.pathname === '/v1/accounts/apple' && init?.method === 'DELETE') {
+      settings = { ...settings, apple: null };
+      return json(settings);
+    }
+    if (['/v1/accounts/apple', '/v1/accounts/deletion-apple', '/v1/accounts/email-apple'].includes(url.pathname)) return json({ nonce: 'n1' });
+    if (url.pathname === '/v1/accounts/apple/finish') {
+      settings = { ...settings, apple: { email: 'ana@icloud.example', removable: true } };
+      return json(settings);
+    }
     if (url.pathname === '/v1/accounts/deletion-code') return json({ request_id: 'req1' });
     if (url.pathname === '/v1/devices/ad1') return json({ status: deviceStatus });
     const removing = /^\/v1\/machines\/([^/]+)$/.exec(url.pathname)?.[1];
@@ -146,12 +165,16 @@ beforeEach(async () => {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === '/v1/accounts' && init?.method === 'DELETE') {
-      const { password, email_code } = JSON.parse(String(init.body));
+      const { password, email_code, apple } = JSON.parse(String(init.body));
       if (deleteGate) await deleteGate;
       if (deleteSessionDead) return json({ error: 'não autorizado', reason: null }, 401);
       if (email_code) {
         if (email_code.request_id !== 'req1' || email_code.code !== '123456') return json({ error: 'código', reason: 'wrong_code' }, 401);
         deletedWith = 'code';
+        return new Response(null, { status: 204 });
+      }
+      if (apple) {
+        deletedWith = apple.identity_token;
         return new Response(null, { status: 204 });
       }
       if (password !== ACCOUNT_PASSWORD) return json({ error: 'senha incorreta', reason: 'wrong_password' }, 401);
@@ -245,6 +268,35 @@ describe('conta sem computador', () => {
     await press(m.connect_step_command());
     await press(m.demo_question());
     expect(mocks.push.mock.calls).toEqual([['/install'], ['/help']]);
+  });
+
+  it.each([
+    ['sem e-mail', null],
+    ['com o e-mail escondido pela Apple', 'x1@privaterelay.appleid.com'],
+  ])('conta sem senha %s cadastra um e-mail antes de entrar no computador, sem pedir senha', async (_case, email) => {
+    deviceStatus = 'approved';
+    emailState = { email, pending: null };
+    settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
+    withAppleBinary();
+    await onIphone(async () => {
+      await render();
+      await shown();
+      await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_email()));
+      expect(el.textContent).not.toContain(m.connect_email_banner());
+
+      await vi.waitFor(() => expect(button(m.connect_email_add())).toBeTruthy());
+      await press(m.connect_email_add());
+      expect(el.querySelector(`input[aria-label="${m.connect_email_current_password()}"]`)).toBeNull();
+      await type(m.connect_email(), 'ana@example.com');
+      const send = [...el.querySelectorAll('[role="button"]')].filter((b) => ([m.connect_email_add(), m.connect_email_change()] as string[]).includes(b.getAttribute('aria-label') ?? '')).at(-1) as HTMLElement;
+      await act(async () => send.click());
+      await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_code_hint({ email: 'ana@example.com' })));
+      await type(m.connect_email_code(), '123456');
+      await press(m.comum_confirmar());
+      await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_sign_in({ name: 'ana@example.com' })));
+    });
+    const sent = vi.mocked(fetch).mock.calls.find(([input, init]) => new URL(String(input)).pathname === '/v1/accounts/email' && init?.method === 'PUT');
+    expect(JSON.parse(String(sent![1]!.body))).toEqual({ name: 'acme', email: 'ana@example.com', apple: { identity_token: 'id-token', authorization_code: 'auth-code' } });
   });
 
   it('liberada, não pede liberação nem mostra o código', async () => {
@@ -407,15 +459,56 @@ describe('vincular o Google', () => {
     expect(el.textContent).not.toContain(m.connect_google());
   });
 
-  it('no iPhone a linha fica para depois', async () => {
-    const Platform = (await import('react-native')).Platform as { OS: string };
-    const os = Platform.OS;
-    Platform.OS = 'ios';
-    try {
+  it('no iPhone sem a Apple no binário a linha não aparece', async () => {
+    await onIphone(async () => {
       await render();
       await settled();
+      await act(async () => { expect(await loadAppleLogin()).toBeNull(); });
       expect(el.textContent).not.toContain(m.connect_google());
-    } finally { Platform.OS = os; }
+    });
+  });
+});
+
+async function onIphone(work: () => Promise<void>) {
+  const Platform = (await import('react-native')).Platform as { OS: string };
+  const os = Platform.OS;
+  Platform.OS = 'ios';
+  try { await work(); } finally { Platform.OS = os; }
+}
+const withAppleBinary = () => {
+  ios.modules = { ExponentConstants: { manifest: { ios: { usesAppleSignIn: true } } }, ExpoAppleAuthentication: {}, ExpoWebBrowser: {} };
+};
+
+describe('vincular a Apple', () => {
+  const link = () => button(`${m.connect_google_link()}, ${m.connect_apple()}`);
+  const unlink = () => button(`${m.connect_google_unlink()}, ${m.connect_apple()}`);
+  beforeEach(() => {
+    deviceStatus = 'approved';
+    machinesFail = false;
+    settings = { ...settings, google_available: true, google: null, apple_available: true, apple: null };
+  });
+
+  it('no iPhone vincula e desvincula, com o Google ao lado', async () => {
+    withAppleBinary();
+    await onIphone(async () => {
+      await render();
+      await vi.waitFor(() => expect(link()).toBeTruthy());
+      expect(button(`${m.connect_google_link()}, ${m.connect_google()}`)).toBeTruthy();
+      await act(async () => link()!.click());
+      await vi.waitFor(() => expect(unlink()).toBeTruthy());
+      expect(el.textContent).toContain('ana@icloud.example');
+      await act(async () => unlink()!.click());
+      await vi.waitFor(() => expect(link()).toBeTruthy());
+    });
+  });
+
+  it('em outro aparelho a linha só aparece vinculada, e some ao desvincular', async () => {
+    settings = { ...settings, apple: { email: 'ana@icloud.example', removable: true } };
+    await render();
+    await vi.waitFor(() => expect(unlink()).toBeTruthy());
+    await act(async () => unlink()!.click());
+    await vi.waitFor(() => expect(el.textContent).not.toContain('ana@icloud.example'));
+    expect(link()).toBeUndefined();
   });
 });
 
@@ -760,6 +853,35 @@ describe('excluir conta', () => {
     await act(async () => confirmButton()!.click());
     await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
     expect(deletedWith).toBe('code');
+  });
+
+  it('sem senha, e-mail nem a Apple neste aparelho, diz o que falta em vez de mandar código', async () => {
+    deviceStatus = 'approved';
+    emailState = { email: null, pending: null };
+    settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
+    await open();
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_delete_account_on_iphone()));
+    expect(button(m.connect_reset_send())).toBeUndefined();
+    expect(confirmButton()).toBeUndefined();
+  });
+
+  it.each([
+    ['sem e-mail', null],
+    ['com o e-mail escondido', 'x1@privaterelay.appleid.com'],
+  ])('conta %s que entra pela Apple é excluída com ela, sem pedir senha nem código', async (_case, email) => {
+    withAppleBinary();
+    deviceStatus = 'approved';
+    emailState = { email, pending: null };
+    settings = { require_approval: false, has_password: false, apple_available: true, apple: { email: 'ana@icloud.example', removable: false } };
+    await onIphone(async () => {
+      await open();
+      await vi.waitFor(() => expect(button(m.connect_delete_account_apple())).toBeTruthy());
+      expect(el.querySelector(`input[aria-label="${m.connect_delete_account_password()}"]`)).toBeNull();
+      expect(button(m.connect_reset_send())).toBeUndefined();
+      await act(async () => button(m.connect_delete_account_apple())!.click());
+      await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    });
+    expect(deletedWith).toBe('id-token');
   });
 
   it('senha errada mantém a conta e a folha aberta com o erro', async () => {
