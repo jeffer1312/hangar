@@ -3296,6 +3296,9 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   parado ficava na frente do usado todo dia. O dono pediu as mais usadas primeiro, no celular e no desktop.
 - **Medida.** As conversas do índice da busca, de todos os agentes: cada uma vale 1 e perde metade do peso a cada 14 dias desde a última atividade.
   Conta na pasta dela, nas de cima e no repositório principal da worktree, viva ou apagada pelo Hangar. Ler 1.384 conversas do índice levou 3 ms.
+- **Subagente do Codex não conta.** O rollout dele copia as mensagens de quem o abriu: eram 24 dos 115 com mensagem de usuário numa máquina.
+- **Prazo de 2 s, uma ordenação por vez.** O histórico cita pastas de qualquer disco, e uma montagem de rede parada prenderia a lista. Passou do prazo,
+  ela sai na ordem da data.
 - **O que ficou.** A data ordena quem não tem conversa e desempata; worktrees seguem dentro do repositório; "Recentes" segue pela última atividade;
   a busca em todas as pastas segue a ordem das raízes.
 - **Convidado.** Continua na ordem da data: a ordem por uso contaria a ele em que pastas o dono trabalha.

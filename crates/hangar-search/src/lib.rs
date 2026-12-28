@@ -696,11 +696,15 @@ impl Index {
         })
     }
 
-    /// A pasta e a última atividade (segundos) de cada conversa com mensagem de usuário, fora as internas; sem índice ou
-    /// com erro, nenhuma (o erro vai ao log).
+    /// A pasta e a última atividade (segundos) de cada conversa com mensagem de usuário, fora as internas e as dos
+    /// subagentes do Codex, que copiam as mensagens de quem os abriu; sem índice ou com erro, nenhuma (o erro vai ao log).
     pub fn cwd_activity(&self) -> Vec<(String, f64)> {
-        self.read_all("SELECT cwd, mtime_ns FROM files WHERE cwd <> '' AND has_user = 1 AND COALESCE(internal, 0) = 0",
-            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as f64 / 1e9)), "pastas: uso no índice ilegível, ordem pela data")
+        let rows: Vec<(String, f64, Option<String>)> = self.read_all(
+            "SELECT cwd, mtime_ns, CASE provider WHEN 'codex' THEN path END FROM files \
+             WHERE cwd <> '' AND has_user = 1 AND COALESCE(internal, 0) = 0",
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as f64 / 1e9, r.get(2)?)), "pastas: uso no índice ilegível, ordem pela data");
+        rows.into_iter().filter(|(_, _, codex)| !codex.as_deref().is_some_and(|path| codex_subagent(Path::new(path))))
+            .map(|(cwd, at, _)| (cwd, at)).collect()
     }
 
     /// Todos os transcripts indexados numa leitura só (o Arquivo lista milhares); erro dá vazio e o
@@ -723,6 +727,11 @@ impl Index {
         }
         Some(watch::spawn(self.clone()))
     }
+}
+
+/// O rollout é de um subagente: a primeira linha diz quem o abriu.
+fn codex_subagent(path: &Path) -> bool {
+    archive_list::header(path, 1, |o| (!o["payload"]["source"]["subagent"].is_null()).then(String::new)).is_some()
 }
 
 /// As contas do servidor: as do catálogo e a do processo por último, sem repetir pelo caminho

@@ -241,13 +241,14 @@ pub fn try_removed_at(file: &Path) -> std::io::Result<HashMap<String, String>> {
         .collect())
 }
 
-/// O repositório principal de uma pasta de trabalho, com o mapa de remoções já lido: a sumida só pelo mapa, sem varrer as
-/// vizinhas como `main_of_missing`. Fora de repositório, a própria pasta.
+/// O repositório principal de uma pasta de trabalho, que pode já não existir, com o mapa de remoções já lido e sem varrer
+/// as vizinhas como `main_of_missing`. A worktree removida vale pelo mapa mesmo que a pasta dela tenha ficado; fora de
+/// repositório, a própria pasta.
 pub fn main_of(path: &str, removed: &HashMap<String, String>) -> String {
-    match repo_root_of(path).filter(|_| is_dir(path)) {
-        Some(root) => main_repo_of(&root),
-        None => Path::new(path).ancestors().find_map(|dir| removed.get(dir.to_str()?)).cloned().unwrap_or_else(|| path.to_owned()),
-    }
+    Path::new(path).ancestors()
+        .find_map(|dir| removed.get(dir.to_str()?).filter(|_| !dir.join(".git").exists())).cloned()
+        .or_else(|| repo_root_of(path).map(|root| main_repo_of(&root)))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// Pasta sumida: o repo que ainda a lista, pelo mapa de remoções, pela irmã ou subindo.

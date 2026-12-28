@@ -1,21 +1,50 @@
 //! Ordem das pastas da nova conversa: as mais usadas primeiro, pelas conversas que o índice da busca já conhece.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hangar_workspace::{real, worktrees};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use crate::Index;
 
 /// Uma conversa parada há este tempo vale metade de uma de agora: o projeto largado desce sozinho.
 const HALF_LIFE_SECS: f64 = 14.0 * 86_400.0;
 
+/// O quanto a lista espera pela ordem por uso antes de sair na ordem que já tem.
+const DEADLINE: Duration = Duration::from_secs(2);
+/// Uma ordenação por vez: a presa num disco de rede parado não junta outra thread a cada lista aberta.
+static RANKING: Semaphore = Semaphore::const_new(1);
+
 /// Dá `usage` a cada pasta da varredura e põe as mais usadas primeiro. Empate, inclusive o de quem não tem conversa,
-/// mantém a ordem que veio (a data da pasta). Lê o disco: fora do executor.
-pub fn sort_by_usage(index: &Index, entries: &mut [Value]) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    rank(entries, &index.cwd_activity(), &worktrees::removed(), now);
+/// mantém a ordem que veio (a data da pasta). O histórico cita pastas de qualquer disco: passou do prazo, a lista volta
+/// como veio.
+pub async fn sort_by_usage(index: &Index, entries: Vec<Value>) -> Vec<Value> {
+    let index = index.clone();
+    within(&RANKING, DEADLINE, entries, move |entries| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        rank(entries, &index.cwd_activity(), &worktrees::removed(), now);
+    }).await
+}
+
+async fn within(turn: &'static Semaphore, deadline: Duration, entries: Vec<Value>, sort: impl FnOnce(&mut [Value]) + Send + 'static) -> Vec<Value> {
+    let mut sorted = entries.clone();
+    let work = async {
+        let permit = turn.acquire().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            sort(&mut sorted);
+            sorted
+        }).await.ok()
+    };
+    match tokio::time::timeout(deadline, work).await {
+        Ok(Some(sorted)) => sorted,
+        _ => {
+            tracing::warn!("pastas: a ordem por uso não ficou pronta, lista na ordem da data");
+            entries
+        }
+    }
 }
 
 fn rank(entries: &mut [Value], activity: &[(String, f64)], removed: &HashMap<String, String>, now: f64) {
@@ -83,5 +112,30 @@ mod tests {
         let removed = HashMap::from([(root.join("away/gone-y").to_string_lossy().into_owned(), root.join("gone").to_string_lossy().into_owned())]);
         let activity = [(root.join("away/live-x"), 0.0), (root.join("away/gone-y/src"), 1.0)];
         assert_eq!(order(&root, &["other", "gone", "live"], &activity, &removed), ["live", "gone", "other"]);
+    }
+
+    #[test]
+    fn a_missing_subfolder_and_a_leftover_folder_still_count_for_the_repository() {
+        // `packages` sumiu da worktree viva; `left` foi removida pelo Hangar e a pasta ficou, dentro de outro repositório.
+        let (_dir, root) = folders(&["other", "live/.git/worktrees/x", "main", "away/.git", "away/live-x", "away/left"]);
+        std::fs::write(root.join("away/live-x/.git"), format!("gitdir: {}\n", root.join("live/.git/worktrees/x").display())).unwrap();
+        let removed = HashMap::from([(root.join("away/left").to_string_lossy().into_owned(), root.join("main").to_string_lossy().into_owned())]);
+        let activity = [(root.join("away/live-x/packages/foo"), 0.0), (root.join("away/left"), 1.0)];
+        assert_eq!(order(&root, &["other", "main", "live"], &activity, &removed), ["live", "main", "other"]);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_disk_returns_the_list_as_it_came_and_does_not_pile_up() {
+        static TURN: Semaphore = Semaphore::const_new(1);
+        let entries = vec![json!({"name": "a"}), json!({"name": "b"})];
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        // O prazo é o caminho testado: a primeira fica presa até o teste soltar, e a segunda nem começa.
+        let first = within(&TURN, Duration::from_millis(50), entries.clone(), move |list| { let _ = stalled.recv(); list.reverse(); }).await;
+        assert_eq!(first, entries);
+        let second = within(&TURN, Duration::from_millis(50), entries.clone(), |_| panic!("começou com outra presa")).await;
+        assert_eq!(second, entries);
+        drop(release);
+        let third = within(&TURN, Duration::from_secs(30), entries.clone(), |list| list.reverse()).await;
+        assert_eq!(third, [entries[1].clone(), entries[0].clone()]);
     }
 }

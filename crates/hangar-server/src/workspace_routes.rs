@@ -603,12 +603,8 @@ async fn run(
         execute(st, op, ingress).await?
     };
     // O convidado segue na ordem da data: o uso contaria a ele em que pastas o dono trabalha.
-    if tail == "/api/fs/scan" && ctx["guest"] != true && let Some(mut entries) = result["entries"].as_array_mut().map(std::mem::take) {
-        let index = st.search.clone();
-        result["entries"] = tokio::task::spawn_blocking(move || {
-            hangar_search::folder_usage::sort_by_usage(&index, &mut entries);
-            Value::Array(entries)
-        }).await.map_err(|_| hangar_workspace::unavailable("pânico na leitura"))?;
+    if tail == "/api/fs/scan" && ctx["guest"] != true && let Some(entries) = result["entries"].as_array_mut().map(std::mem::take) {
+        result["entries"] = Value::Array(hangar_search::folder_usage::sort_by_usage(&st.search, entries).await);
     }
     if tail == "git/files" {
         let cwd = git_cwd(&ctx).unwrap_or("");
