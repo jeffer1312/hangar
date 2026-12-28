@@ -91,6 +91,8 @@ node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subage
   build e subir servidor ou app. Etapa de outra regra ou skill que compile ou abra o app (novidade, galeria,
   atualização real) continua devida, mas espera o pedido. Pedido ver funcionando: a prova é o uso real (abrir a
   tela, clicar, rodar o fluxo). Pedido o completo: `npm run check` na raiz e `vitest` inteiro.
+- **Build de prova: o de desenvolvimento** (sem `--release`). Release pede motivo forte, como medir desempenho, e
+  aviso ao dono antes de compilar.
 - **Subagente nunca compila nem testa.**
 
 **Quem trava o PR é o CI (`merge-gate`), não a máquina**; o push não é bloqueado aqui, e os testes acima
