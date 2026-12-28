@@ -452,6 +452,17 @@ e cancelam o eco (de -31 dB para -75 a -84 dB só com o som da própria página 
 **Foco emulado é obrigatório.** Sem ele, no Ardia, a página nasce `hidden` e o `<audio>` dela nunca começa a tocar; com
 `Emulation.setFocusEmulationEnabled`, que o motor já liga, toca. Por isso a página do assistente nunca é congelada fora da tela.
 
+**Login (28/12/2026).** Três travas no primeiro login de um porteiro OAuth, reproduzidas e corrigidas:
+
+- Aba e faixa no login ao mesmo tempo: o porteiro guarda um `state` por perfil, e o pedido da segunda invalida o da primeira
+  ("state mismatch"). Só uma página fica no login: a aba manda sair a faixa que ainda não entrou, e a faixa não carrega
+  enquanto a aba não estiver pronta.
+- Página parada no erro do login, noutra origem ou na mesma: recarregar o repete. Enquanto ela não fica pronta, F5, a barra da
+  aba e a volta da faixa vão ao endereço configurado.
+- Chave de acesso no Linux: sem janela, o Chrome completo e o Ardia nunca respondem ao `navigator.credentials.get` e ignoram o
+  clique do mouse enquanto isso; o `chrome-headless-shell` recusa na hora. O `NO_PASSKEY` tira a API, e a página oferece outra
+  forma de entrar. Prova só no `chrome-headless-shell` não mostra esse defeito.
+
 **Um processo à parte**, e não o do painel, porque a opção do `chrome-headless-shell` valeria para todo site aberto nele, e
 porque a conversa começa pelo atalho, sem clique na página (`--autoplay-policy`). O preço é um perfil próprio
 (`chromium-assistant`): o login do painel não vale nele.

@@ -133,6 +133,16 @@ cut(window,'open',u=>{{if(u)location.href=u;return null}});
 }})()"#)
 }
 
+/// O Chromium sem janela não tem onde pedir a chave de acesso: o Chrome completo e o Ardia esperam para sempre e, no meio
+/// tempo, ignoram o clique na página. Sem a API, ela oferece outra forma de entrar; quem não confere recebe a recusa na hora.
+#[cfg(target_os = "linux")]
+pub const NO_PASSKEY: &str = r#"(()=>{
+delete self.PublicKeyCredential;
+const c=self.CredentialsContainer&&CredentialsContainer.prototype;
+if(c)for(const k of ['get','create']){const own=c[k];Object.defineProperty(c,k,{configurable:true,writable:true,value:function(o){
+return o&&o.publicKey?Promise.reject(new DOMException('','NotAllowedError')):own.apply(this,arguments)}})}
+})()"#;
+
 /// O pedido do app à página: `talk` ou `stop`.
 pub fn assistant_call(action: &str) -> String {
     format!("window.dispatchEvent(new CustomEvent('hangar-assistant',{{detail:{{action:{}}}}}))", serde_json::Value::from(action))

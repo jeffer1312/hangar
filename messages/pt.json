@@ -16892,6 +16892,8 @@
   "native_own_assistant_url_sub": "Abre na aba, com o login guardado. Só o site deste endereço e o da faixa podem usar o microfone.",
   "native_own_assistant_strip": "Endereço da faixa (opcional)",
   "native_own_assistant_strip_sub": "Página de fundo transparente que o atalho mostra por cima da tela em que você está. Sem ela, o atalho abre a aba.",
+  "native_own_assistant_away": "Você está em {host}, fora da página do assistente.",
+  "native_own_assistant_back": "Voltar ao assistente",
   "native_own_assistant_down": "A página do assistente não respondeu. Tente de novo.",
   "native_own_assistant_login": "Senha do cofre (opcional)",
   "native_own_assistant_login_sub": "Preenche o login da página quando ele vencer. Sem ela, você entra pela própria tela.",

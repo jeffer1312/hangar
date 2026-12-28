@@ -19,6 +19,8 @@ const READY_WAIT: Duration = Duration::from_secs(8);
 const LEAVE_WAIT: Duration = Duration::from_millis(1200);
 /// A faixa carrega com o app já de pé, para o primeiro atalho não esperar por ela.
 const WARM_UP: Duration = Duration::from_secs(5);
+/// Quanto a faixa que deu lugar à aba segura o motor: a aba já o pegou bem antes.
+const HAND_OVER: Duration = Duration::from_secs(5);
 /// A faixa mostra a página ancorada na base; mais alta que isto ela só cobriria a conversa.
 const STRIP_HEIGHT: f32 = 560.;
 
@@ -59,13 +61,13 @@ enum Strip {
 #[derive(Debug, PartialEq)]
 enum Talk { Tab, OpenTab, OpenStrip, CloseStrip, Nothing }
 
-fn talk(tab_open: bool, has_strip: bool, strip: Strip) -> Talk {
+fn talk(tab_open: bool, can_strip: bool, strip: Strip) -> Talk {
     match strip {
         Strip::Opening | Strip::Up => Talk::CloseStrip,
         // A conversa anterior ainda se despede: o `closed` dela fecharia a nova.
         Strip::Leaving => Talk::Nothing,
         _ if tab_open => Talk::Tab,
-        _ if has_strip => Talk::OpenStrip,
+        _ if can_strip => Talk::OpenStrip,
         _ => Talk::OpenTab,
     }
 }
@@ -172,7 +174,7 @@ impl Hangar {
         self.redraw(panes::Area::Top, cx);
         self.own_assistant.warm = (active && self.own_assistant.strip_page.is_none() && self.own_assistant.config.strip().is_some()).then(|| cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(WARM_UP).await;
-            let _ = this.update_in(cx, |this, window, cx| { this.own_strip_page(window, cx); });
+            let _ = this.update_in(cx, |this, window, cx| if !this.own_tab_signing_in(cx) { this.own_strip_page(window, cx); });
         }));
     }
 
@@ -191,6 +193,8 @@ impl Hangar {
         let heard = cx.subscribe_in(&page, window, move |this, page, said: &Said, window, cx| this.own_page_said(strip, page, said, window, cx));
         (page, heard)
     }
+
+    fn own_tab_signing_in(&self, cx: &App) -> bool { self.own_assistant.tab.as_ref().is_some_and(|(page, _)| page.read(cx).signing_in()) }
 
     fn own_strip_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Page>> {
         if self.own_assistant.strip_page.is_none() {
@@ -234,7 +238,10 @@ impl Hangar {
     pub(super) fn assistant_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Estas telas ocupam a janela inteira: a conversa abriria o microfone sem ninguém ver.
         if self.setup.is_some() || self.welcome_shown() { return crate::log_line("assistant: talk refused, first-run screen open"); }
-        match talk(self.own_assistant.open, self.own_assistant.config.strip().is_some(), self.own_assistant.strip) {
+        // Com a aba no login, a faixa pediria outro, que invalida o dela; a que já entrou não pede nada.
+        let entered = self.own_assistant.strip_page.as_ref().is_some_and(|(page, _)| page.read(cx).ready());
+        let can_strip = self.own_assistant.config.strip().is_some() && (entered || !self.own_tab_signing_in(cx));
+        match talk(self.own_assistant.open, can_strip, self.own_assistant.strip) {
             Talk::CloseStrip => self.leave_strip(window, cx),
             Talk::OpenStrip => self.open_strip(window, cx),
             Talk::Nothing => {}
@@ -312,6 +319,13 @@ impl Hangar {
         let Some(site) = self.own_assistant.config.site() else { return };
         // A aba toma o lugar da faixa, inclusive da que ainda vinha: pronta depois, ela subiria por cima com o microfone.
         if matches!(self.own_assistant.strip, Strip::Opening | Strip::Up) { self.leave_strip(window, cx); }
+        // Duas páginas no login ao mesmo tempo trocam o segredo uma da outra: a que ainda não entrou sai, e volta quando a aba
+        // ficar pronta.
+        if self.own_assistant.strip_page.as_ref().is_some_and(|(page, _)| !page.read(cx).ready())
+            && let Some((page, _)) = self.own_assistant.strip_page.take() && page.update(cx, |page, _| page.retire()) {
+            // A última página leva o processo junto, e a aba esperaria um novo subir.
+            cx.spawn(async move |_, cx| { cx.background_executor().timer(HAND_OVER).await; drop(page); }).detach();
+        }
         self.close_pages(window, cx);
         self.work_review.close_full();
         self.close_popups();
@@ -398,7 +412,7 @@ mod tests {
     fn the_shortcut_goes_to_the_tab_in_sight_and_to_the_strip_elsewhere() {
         assert_eq!(talk(true, true, Strip::Down), Talk::Tab, "a aba à vista recebe o pedido, com ou sem faixa");
         assert_eq!(talk(false, true, Strip::Down), Talk::OpenStrip);
-        assert_eq!(talk(false, false, Strip::Down), Talk::OpenTab, "sem endereço de faixa, a aba");
+        assert_eq!(talk(false, false, Strip::Down), Talk::OpenTab, "sem faixa que possa abrir, a aba");
         for up in [Strip::Opening, Strip::Up] { assert_eq!(talk(false, true, up), Talk::CloseStrip); }
         assert_eq!(talk(false, true, Strip::Leaving), Talk::Nothing);
     }

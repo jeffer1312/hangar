@@ -730,6 +730,7 @@ impl Starter {
                     ("Runtime.enable", json!({})),
                     ("Runtime.addBinding", json!({"name": "hangarHost"})),
                     ("Page.addScriptToEvaluateOnNewDocument", json!({"source": script})),
+                    ("Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser::NO_PASSKEY})),
                     ("Emulation.setDefaultBackgroundColorOverride", style.backdrop()),
                 ];
                 calls.extend(style.media().map(|media| ("Emulation.setEmulatedMedia", media)));
