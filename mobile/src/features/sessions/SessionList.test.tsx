@@ -397,6 +397,23 @@ describe('SessionList', () => {
     expect(calls.layoutAnimation).toHaveBeenCalledTimes(2);
   });
 
+  it('coberta pela conversa, a troca de seção não anima, nem depois ao voltar', async () => {
+    waitingOnTop();
+    const show = (paused: boolean) => act(async () => root.render(React.createElement(WorkingMarkPaused.Provider, { value: paused },
+      React.createElement(SessionList, { onClose: vi.fn() }))));
+    await show(false);
+    const row = useSessions.getState().rows[0];
+    const setState = (state: 'working' | 'idle') => act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'a', state }] }));
+    await setState('working');
+    calls.layoutAnimation.mockClear();
+    await show(true);
+    await setState('idle');
+    await show(false);
+    expect(calls.layoutAnimation).not.toHaveBeenCalled();
+    await setState('working');
+    expect(calls.layoutAnimation).toHaveBeenCalledTimes(1);
+  });
+
   it('com uma máquina rotula as paradas só quando há sessão no topo', async () => {
     await mount();
     const row = useSessions.getState().rows[0];
