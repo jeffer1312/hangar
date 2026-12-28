@@ -1,6 +1,7 @@
 # site
 
 Landing page de `hangar.dev.br`: PT em `/`, EN em `/en/`, gerada em `site/public/` (fora do git).
+`/codigo` e `email-arcs.png` são dos e-mails do serviço do Connect: o botão "Copiar código" abre a página com o código no `#`.
 `/telemetria` e `/en/telemetry` saem de `docs/telemetria.md` a cada build: mudou o doc, publique o site de novo.
 
 ## Gerar e ver

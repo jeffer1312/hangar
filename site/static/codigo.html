@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#050506">
+<title>Copiar código · Hangar</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+:root{color-scheme:dark;--bg:#050506;--ink:#f5f5f3;--mute:#a0a1a9;--hot:#ff9f0a;--on-hot:#160b00;--ok:#7be8b8;--out:cubic-bezier(.22,1,.36,1)}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{background:var(--bg);-webkit-text-size-adjust:100%}
+body{position:relative;display:flex;flex-direction:column;min-height:100vh;min-height:100svh;margin:0;overflow-x:clip;background:var(--bg);color:var(--ink);font:400 18px/1.5 "Host Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+h1,p{margin:0}
+.brand{display:inline-flex;align-items:center;gap:10px;align-self:flex-start;margin:12px clamp(20px,4.4vw,72px);padding:9px 0;color:inherit;font-weight:600;letter-spacing:-.02em;text-decoration:none}
+.brand svg{color:var(--ok)}
+main{position:relative;z-index:1;width:100%;max-width:640px;margin:0 auto;padding:clamp(48px,13svh,132px) clamp(20px,4.4vw,72px) 40px}
+h1{font-size:18px;font-weight:400;line-height:1.5;color:var(--mute)}
+#code{margin:4px 0 28px;font-size:clamp(52px,17.4vw,116px);font-weight:600;line-height:1.1;letter-spacing:.04em;font-variant-numeric:tabular-nums;white-space:nowrap;-webkit-user-select:all;user-select:all}
+button{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;padding:0 24px;border:0;border-radius:17px;background:var(--hot);color:var(--on-hot);font:inherit;font-weight:600;letter-spacing:-.01em;cursor:pointer;transition:scale .2s var(--out),background-color .25s,color .25s}
+button:active{scale:.97}
+button.done{background:var(--ok);color:#06251a}
+#status{min-height:54px;margin-top:16px;color:var(--mute)}
+.big{color:var(--ink);font-size:clamp(34px,9vw,56px);font-weight:600;line-height:1.05;letter-spacing:-.04em;text-wrap:balance}
+.big+p{margin-top:18px;color:var(--mute);max-width:26em}
+.roof{display:block;width:min(300px,62vw);margin:auto clamp(20px,4.4vw,72px) 0 auto}
+a:focus-visible,button:focus-visible{outline:2px solid var(--hot);outline-offset:3px;border-radius:17px}
+@media (min-width:600px){button{width:auto;min-width:220px}}
+@media (prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<a class="brand" href="/"><svg width="26" height="26" viewBox="0 0 200 200" aria-hidden="true"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"><path d="M 34.18 138 A 76 76 0 1 1 165.82 138"/><path d="M 49.59 116.38 A 53 53 0 1 1 150.41 116.38"/><path d="M 70.16 103.14 A 30 30 0 1 1 129.84 103.14"/></g></svg>Hangar</a>
+<main>
+<section id="ready" hidden>
+<h1>Seu código do Hangar</h1>
+<p id="code"></p>
+<button type="button" id="copy">Copiar</button>
+<p id="status" role="status"></p>
+</section>
+<section id="missing">
+<h1 class="big">Este link está sem o código</h1>
+<p>Volte ao e-mail do Hangar e toque de novo em Copiar código, ou copie o número direto de lá.</p>
+</section>
+</main>
+<svg class="roof" viewBox="17 33 166 83" fill="none" stroke="url(#fade)" stroke-width="13" aria-hidden="true"><defs><linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="0" y1="17" x2="0" y2="100"><stop stop-color="#7be8b8"/><stop offset="1" stop-color="#7be8b8" stop-opacity=".28"/></linearGradient></defs><g transform="translate(0 16)"><path d="M 34.18 138 A 76 76 0 1 1 165.82 138"/><path d="M 49.59 116.38 A 53 53 0 1 1 150.41 116.38"/><path d="M 70.16 103.14 A 30 30 0 1 1 129.84 103.14"/></g></svg>
+<script>
+const $ = id => document.getElementById(id);
+const say = (done, text) => {
+  $('copy').textContent = done ? 'Copiado' : 'Copiar';
+  $('copy').className = done ? 'done' : '';
+  $('status').textContent = text;
+};
+const copied = () => say(true, 'Volte ao Hangar e cole o código.');
+
+function select() {
+  const range = document.createRange();
+  range.selectNodeContents($('code'));
+  getSelection().removeAllRanges();
+  getSelection().addRange(range);
+}
+
+async function copy() {
+  try {
+    await navigator.clipboard.writeText($('code').textContent);
+    return copied();
+  } catch {}
+  select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  if (ok) { getSelection().removeAllRanges(); return copied(); }
+  say(false, 'O navegador não deixou copiar. Segure o dedo no número e escolha Copiar.');
+}
+
+function open() {
+  const code = location.hash.slice(1);
+  const valid = /^[0-9]{6}$/.test(code);
+  $('ready').hidden = !valid;
+  $('missing').hidden = valid;
+  if (!valid) return;
+  $('code').textContent = code;
+  say(false, 'Ele vale por 15 minutos.');
+  // Tira o código da barra de endereço e do voltar; o histórico ainda pode guardar a visita, e ele já terá vencido.
+  history.replaceState(null, '', location.pathname);
+  navigator.clipboard?.writeText(code).then(copied, () => {});
+}
+
+$('copy').addEventListener('click', copy);
+addEventListener('hashchange', open);
+open();
+</script>
+</body>
+</html>
