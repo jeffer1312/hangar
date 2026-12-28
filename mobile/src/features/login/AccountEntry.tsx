@@ -6,6 +6,7 @@ import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
 import { useSettingsColors } from '../config/colors';
 import { looksLikeEmail, useConnect } from '../connect/connectStore';
+import { useAppleLogin } from '../connect/appleLogin';
 import { GoogleMark } from '../connect/GoogleMark';
 import { useGoogleWaiting } from '../connect/useGoogleWaiting';
 import { useMachineAction } from '../machines/parts';
@@ -15,13 +16,16 @@ import { messageStyles } from './messageStyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const CODE_LENGTH = 6;
+const BUTTON_HEIGHT = 52;
 
-/** Entrada pelo Google ou pelo código do e-mail. `children`: as outras formas de entrar.
+/** Entrada pela Apple, pelo Google ou pelo código do e-mail. `children`: as outras formas de entrar.
  *  `onPassword`: o convidado, ou o serviço sem estas entradas, segue pela senha, com o motivo quando há. */
 export function AccountEntry({ notice, children, onPassword }: {
   notice: string; children: ReactNode; onPassword: (email: string, reason: string) => void;
 }) {
-  const { theme } = useUnistyles();
+  const { theme, rt } = useUnistyles();
+  // No iPhone a loja exige a Apple ao lado do Google: binário sem ela mostra só o e-mail.
+  const apple = useAppleLogin();
   const [email, setEmail] = useState('');
   const [focused, setFocused] = useState(false);
   const [others, setOthers] = useState(false);
@@ -48,13 +52,29 @@ export function AccountEntry({ notice, children, onPassword }: {
       catch (error) { haptic.error(); throw error; }
     }, (started) => { if (!started) onPassword(email.trim(), ''); });
   };
+  const signInApple = () => {
+    haptic.selection();
+    void action.run(async () => {
+      try {
+        const result = await useConnect.getState().signInApple();
+        if (result.kind !== 'taken') return;
+        if (result.email) setEmail(result.email);
+        throw new Error(m.login_apple_email_taken());
+      } catch (error) { haptic.error(); throw error; }
+    }, () => {});
+  };
   if (sent) return <CodeEntry sent={sent} onResent={(requestId) => setSent({ ...sent, requestId })} onBack={() => setSent(null)} />;
   return <View style={styles.page}>
     <LoginHeader />
     {notice ? <Text accessibilityRole="alert" style={[messageStyles.errorText, styles.center]}>{notice}</Text> : null}
     <View style={styles.form}>
-      {/* Fora do Android a loja exigiria também a entrada da Apple. */}
-      {Platform.OS === 'android' ? <>
+      {/* O botão oficial não tem estado desligado: ocupado, ele só deixa de receber o toque. */}
+      {apple ? <View pointerEvents={action.busy ? 'none' : 'auto'} style={action.busy && styles.dim}>
+        <apple.AppleAuthenticationButton onPress={signInApple} cornerRadius={theme.base.radius.md} style={{ height: BUTTON_HEIGHT }}
+          buttonType={apple.AppleAuthenticationButtonType.SIGN_IN}
+          buttonStyle={rt.themeName === 'light' ? apple.AppleAuthenticationButtonStyle.BLACK : apple.AppleAuthenticationButtonStyle.WHITE} />
+      </View> : null}
+      {Platform.OS === 'android' || apple ? <>
         <Pressable accessibilityRole="button" accessibilityLabel={m.login_google()} accessibilityState={{ disabled: action.busy }} disabled={action.busy} onPress={google}
           style={({ pressed }) => [styles.google, (pressed || action.busy) && styles.dim]}>
           <GoogleMark />
@@ -147,7 +167,7 @@ const styles = StyleSheet.create((theme) => ({
   page: { gap: theme.base.space[6] },
   form: { gap: theme.base.space[3] },
   center: { textAlign: 'center' },
-  google: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[3],
+  google: { minHeight: BUTTON_HEIGHT, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[3],
     borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.text.primary },
   googleText: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.bg.base },
   dim: { opacity: 0.7 },

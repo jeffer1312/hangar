@@ -157,6 +157,21 @@ describe('native-4: tablet, ditado em segundo plano e push', () => {
     }
   }, 60_000);
 
+  it('a entrada com a Apple sai só no perfil da App Store, com a marca que a tela lê no binário', async () => {
+    const { build } = easConfig as { build: Record<string, { env?: Record<string, string> }> };
+    expect(Object.keys(build).filter((name) => build[name].env?.HANGAR_IOS_APPLE)).toEqual(['production']);
+    const entitlement = 'com.apple.developer.applesignin';
+    expect(native.entitlements).not.toHaveProperty(entitlement);
+    expect(config.ios?.usesAppleSignIn).toBeUndefined();
+    vi.stubEnv('HANGAR_IOS_APPLE', '1');
+    try {
+      expect((await generatedNative(['ios'])).entitlements[entitlement]).toEqual(['Default']);
+      expect(getConfig(projectRoot).exp.ios?.usesAppleSignIn).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
   it('lê o google-services.json do ambiente do EAS', () => {
     const previous = process.env.GOOGLE_SERVICES_JSON;
     process.env.GOOGLE_SERVICES_JSON = '/tmp/x.json';

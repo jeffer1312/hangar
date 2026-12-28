@@ -1,11 +1,11 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, AppState, Platform, Pressable, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import Constants from 'expo-constants';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { AccountDevice, ConnectMachine, Server } from '@hangar/core';
+import type { AccountDevice, ConnectMachine, LinkedLogin, Server } from '@hangar/core';
 import { keptClear, useKept, useKeptPage } from '../config/keptState';
 import { InfoNotice } from '../config/InfoNotice';
 import { Pill } from '../config/PageHeader';
@@ -22,6 +22,8 @@ import { legendProps } from './ConnectLegend';
 import { EmailCodeStep, validCode } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
 import { ComputerDetail } from './ComputerDetail';
+import { useAppleLogin } from './appleLogin';
+import { AppleMark } from './AppleMark';
 import { GoogleMark } from './GoogleMark';
 import { useGoogleWaiting } from './useGoogleWaiting';
 import { MachineState, addToApp, stateLabel, useMachineStatus } from './MachineState';
@@ -418,20 +420,22 @@ function AccountPhones() {
   </>;
 }
 
-/** O Google que também abre esta conta. No iPhone fica para depois, como o botão da entrada. */
-function GoogleRow({ action }: { action: ReturnType<typeof useMachineAction> }) {
+/** O Google ou a Apple que também abre esta conta. `login` `undefined`: ajuste ainda não lido. */
+function LinkedLoginRow({ title, mark, login, waiting = false, action, onLink, onUnlink }: {
+  title: string; mark: ReactNode; login: LinkedLogin | null | undefined; waiting?: boolean; action: ReturnType<typeof useMachineAction>;
+  onLink: () => Promise<void>; onUnlink: () => Promise<void>;
+}) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const google = useConnect((s) => s.settings?.google);
-  const linking = useGoogleWaiting() && !google;
+  const linking = waiting && !login;
   const reduced = useReducedMotion();
   const flash = useSharedValue(0);
-  // `undefined` é o ajuste ainda não lido: só o vínculo feito agora pisca.
-  const before = useRef(google);
+  // Só o vínculo feito agora pisca.
+  const before = useRef(login);
   useEffect(() => {
-    if (google && before.current === null && !reduced) flash.value = withSequence(withTiming(1, { duration: 400 }), withTiming(0, { duration: 1200 }));
-    before.current = google;
-  }, [google, reduced, flash]);
+    if (login && before.current === null && !reduced) flash.value = withSequence(withTiming(1, { duration: 400 }), withTiming(0, { duration: 1200 }));
+    before.current = login;
+  }, [login, reduced, flash]);
   const flashing = useAnimatedStyle(() => ({ opacity: flash.value }));
   const run = (work: () => Promise<void>) => {
     haptic.selection();
@@ -440,32 +444,49 @@ function GoogleRow({ action }: { action: ReturnType<typeof useMachineAction> }) 
       catch (error) { haptic.error(); throw error; }
     }, () => {});
   };
-  const label = google ? m.connect_google_unlink() : m.connect_google_link();
+  const label = login ? m.connect_google_unlink() : m.connect_google_link();
   return <View>
-    <Animated.View pointerEvents="none" style={[styles.googleFlash, { backgroundColor: withAlpha(theme.tokens.status.success, 0.16) }, flashing]} />
+    <Animated.View pointerEvents="none" style={[styles.linkFlash, { backgroundColor: withAlpha(theme.tokens.status.success, 0.16) }, flashing]} />
     {/* Só o texto é tocável: desvincular age direto, e a linha inteira pegaria toque sem querer. */}
-    <MachineRow title={m.connect_google()} leading={<GoogleMark size={26} />}
+    <MachineRow title={title} leading={mark}
       // O espaço guarda a altura da linha enquanto a dica some.
-      description={google ? google.email : linking ? ' ' : m.connect_google_hint_short()}
-      trailing={linking ? <Text accessibilityLiveRegion="polite" style={[styles.googleAction, { color: c.accentText }]}>{m.connect_google_linking()}</Text>
-        : google && !google.removable ? null
-          : <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${m.connect_google()}`} accessibilityState={{ disabled: action.busy }}
-            disabled={action.busy} hitSlop={14} onPress={() => run(google ? useConnect.getState().unlinkGoogle : useConnect.getState().linkGoogle)}
+      description={login ? login.email : linking ? ' ' : m.connect_google_hint_short()}
+      trailing={linking ? <Text accessibilityLiveRegion="polite" style={[styles.linkAction, { color: c.accentText }]}>{m.connect_google_linking()}</Text>
+        : login && !login.removable ? null
+          : <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${title}`} accessibilityState={{ disabled: action.busy }}
+            disabled={action.busy} hitSlop={14} onPress={() => run(login ? onUnlink : onLink)}
             style={({ pressed }) => ({ opacity: pressed || action.busy ? 0.5 : 1 })}>
-            <Text style={[styles.googleAction, { color: google ? c.muted : c.accentText }]}>{label}</Text>
+            <Text style={[styles.linkAction, { color: login ? c.muted : c.accentText }]}>{label}</Text>
           </Pressable>} />
   </View>;
 }
 
+function GoogleRow({ action }: { action: ReturnType<typeof useMachineAction> }) {
+  const { linkGoogle, unlinkGoogle } = useConnect.getState();
+  return <LinkedLoginRow title={m.connect_google()} mark={<GoogleMark size={26} />} login={useConnect((s) => s.settings?.google)}
+    waiting={useGoogleWaiting()} action={action} onLink={linkGoogle} onUnlink={unlinkGoogle} />;
+}
+
+function AppleRow({ action }: { action: ReturnType<typeof useMachineAction> }) {
+  const { linkApple, unlinkApple } = useConnect.getState();
+  return <LinkedLoginRow title={m.connect_apple()} mark={<AppleMark size={26} />} login={useConnect((s) => s.settings?.apple)}
+    action={action} onLink={linkApple} onUnlink={unlinkApple} />;
+}
+
 function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShown: boolean }) {
   const name = useConnect((s) => s.account?.name);
-  // A troca de senha e a de e-mail pedem a senha, que a conta aberta pelo e-mail ou pelo Google não tem.
+  // A troca de senha e a de e-mail pedem a senha, que a conta aberta pelo e-mail, pelo Google ou pela Apple não tem.
   const withPassword = useConnect((s) => s.settings?.has_password !== false);
   const email = useConnect((s) => s.email);
   const emailError = useConnect((s) => s.emailError);
   const emailSupported = useConnect((s) => s.emailSupported);
-  const withGoogle = useConnect((s) => Platform.OS === 'android' && !!s.settings?.google_available);
+  const appleHere = !!useAppleLogin();
+  // No iPhone o Google só aparece ao lado da Apple, como na entrada.
+  const withGoogle = useConnect((s) => (Platform.OS === 'android' || appleHere) && !!s.settings?.google_available);
+  // Já vinculada, a linha aparece em qualquer aparelho, para desvincular.
+  const withApple = useConnect((s) => !!s.settings?.apple || (appleHere && !!s.settings?.apple_available));
   const googleTaken = useConnect((s) => s.googleTaken);
+  const appleTaken = useConnect((s) => s.appleTaken);
   const [changing, setChanging] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const action = useMachineAction();
@@ -477,6 +498,7 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
       {!emailSupported || email?.email && !email.pending ? null : <MachineRow title={m.connect_email()}
         value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
         description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />}
+      {withApple ? <AppleRow action={action} /> : null}
       {withGoogle ? <GoogleRow action={action} /> : null}
       {/* O aviso no topo já traz "Cadastrar e-mail": a linha não repete o botão. */}
       {!emailSupported || bannerShown || !withPassword ? null : <TourAnchor id="connect-email">
@@ -489,6 +511,9 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
         <MachineRow title={m.connect_delete_account()} danger action disabled={action.busy} onPress={() => setDeleting(true)} />
       </TourAnchor>
     </MachineGroup>
+    {withApple && appleTaken ? <View style={messageStyles.errorBox}>
+      <Text accessibilityRole="alert" style={messageStyles.errorText}>{m.connect_apple_taken({ email: appleTaken })}</Text>
+    </View> : null}
     {withGoogle && googleTaken ? <View style={messageStyles.errorBox}>
       <Text accessibilityRole="alert" style={messageStyles.errorText}>{m.connect_google_taken({ email: googleTaken })}</Text>
     </View> : null}
@@ -496,17 +521,19 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
     <Notice text={emailError} error />
     <Notice text={action.error} error />
     {changing ? <PasswordSheet onClose={() => setChanging(false)} /> : null}
-    {deleting ? <DeleteAccountSheet onClose={() => setDeleting(false)} /> : null}
+    {deleting ? <DeleteAccountSheet appleHere={appleHere} onClose={() => setDeleting(false)} /> : null}
   </>;
 }
 
-function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
+function DeleteAccountSheet({ appleHere, onClose }: { appleHere: boolean; onClose: () => void }) {
   const name = useConnect((s) => s.email?.email ?? s.account?.name ?? '');
   const hasPassword = useConnect((s) => s.settings?.has_password);
   // Aparelho não liberado não lê o ajuste: com e-mail na conta, o código fica à mão ao lado da senha.
   const canUseCode = useConnect((s) => !!s.email?.email);
   const [codeChosen, setCodeChosen] = useState(false);
-  const byCode = codeChosen || hasPassword === false;
+  // Sem senha e sem e-mail que receba o código, só a Apple prova que é o dono.
+  const byApple = useConnect((s) => appleHere && s.settings?.has_password === false && !!s.settings.apple && s.email?.email === null);
+  const byCode = !byApple && (codeChosen || hasPassword === false);
   const [password, setPassword] = useState('');
   const [requestId, setRequestId] = useState('');
   const [code, setCode] = useState('');
@@ -516,7 +543,7 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
   const closed = useRef(false);
   useEffect(() => () => { closed.current = true; }, []);
   const action = useMachineAction();
-  const ready = !action.busy && (byCode ? !!requestId && validCode(code) : !!password);
+  const ready = !action.busy && (byApple || (byCode ? !!requestId && validCode(code) : !!password));
   const sendCode = () => {
     haptic.selection();
     void action.run(async () => {
@@ -535,7 +562,10 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
     if (!ready) return;
     void action.run(async () => {
       let result;
-      try { result = await useConnect.getState().deleteAccount(byCode ? { requestId, code: code.trim() } : password, closeFirst); }
+      try {
+        const { deleteAccount, deleteAccountWithApple } = useConnect.getState();
+        result = await (byApple ? deleteAccountWithApple(closeFirst) : deleteAccount(byCode ? { requestId, code: code.trim() } : password, closeFirst));
+      }
       catch (error) { haptic.error(); throw error; }
       if (result === 'deleted') haptic.success();
     }, () => {});
@@ -543,7 +573,7 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
   return <MachineSheet title={m.connect_delete_account()} onClose={onDismiss} onCloseTap={() => setOpen(false)} open={open}>
     <View style={machineStyles.content}>
       <InfoNotice text={m.connect_delete_account_body({ name })} />
-      {byCode ? null : <Field label={m.connect_delete_account_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry
+      {byCode || byApple ? null : <Field label={m.connect_delete_account_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry
         textContentType="password" autoComplete="current-password" returnKeyType="go" onSubmitEditing={submit} />}
       {requestId ? <>
         <MachineHelp>{m.login_code_sent({ email: name })}</MachineHelp>
@@ -553,7 +583,7 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
       <Notice text={action.error} error />
       <View style={machineStyles.actions}>
         {byCode || (hasPassword === undefined && canUseCode) ? <Pill label={requestId ? m.connect_email_resend() : m.connect_reset_send()} disabled={action.busy} onPress={sendCode} /> : null}
-        {byCode && !requestId ? null : <Pill danger label={action.busy ? m.mobile_machines_busy() : m.connect_delete_account_confirm()} disabled={!ready} onPress={submit} />}
+        {byCode && !requestId ? null : <Pill danger label={action.busy ? m.mobile_machines_busy() : byApple ? m.connect_delete_account_apple() : m.connect_delete_account_confirm()} disabled={!ready} onPress={submit} />}
       </View>
     </View>
   </MachineSheet>;
@@ -629,8 +659,8 @@ const styles = StyleSheet.create((theme) => ({
   headerTitle: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
   headerSub: { fontSize: theme.base.text.sm },
   menu: { gap: theme.base.space[4], paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[2] },
-  googleFlash: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
-  googleAction: { ...theme.type.control },
+  linkFlash: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  linkAction: { ...theme.type.control },
   waiting: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[4] },
   waitingText: { flex: 1, minWidth: 0 },
   release: { gap: theme.base.space[3] },

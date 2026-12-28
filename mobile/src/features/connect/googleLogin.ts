@@ -16,6 +16,13 @@ export function newGooglePair(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
+/** iPhone: abre o Google por cima do app e devolve o endereço de retorno; `null` quando a pessoa fecha. */
+export async function openGoogleSession(url: string): Promise<string | null> {
+  const { openAuthSessionAsync } = await import('expo-web-browser');
+  const result = await openAuthSessionAsync(url, GOOGLE_REDIRECT);
+  return result.type === 'success' ? result.url : null;
+}
+
 /** Pedido aberto no navegador. `link`: o nome da conta que vai ganhar o Google; sem ele, é a entrada. */
 export type PendingGoogle = { verifier: string; link?: string };
 

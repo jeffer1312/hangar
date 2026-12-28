@@ -15,16 +15,17 @@ Funciona no 4G e em qualquer Wi-Fi, sem VPN e sem mexer no roteador.
 
 1. No computador, abra o Hangar e toque em **Entrar com Google**, ou digite o seu e-mail e o código que chega nele. Se ele já
    mostra as suas sessões, a mesma entrada fica em **Configurações › Máquinas e acesso › Connect**.
-2. No celular, entre do mesmo jeito, com o mesmo e-mail. No iPhone, use o código.
+2. No celular, entre do mesmo jeito, com o mesmo e-mail. No iPhone, o app da App Store também entra com a Apple.
 3. Os computadores da conta aparecem e conectam sozinhos. Repita o passo 1 em cada computador novo: ele aparece em todos os
    aparelhos. O que está desligado mostra **Entra quando ligar**.
 
 Se preferir a senha, toque em **Outras formas de entrar**. Quem entra com ela pela primeira vez espera ser liberado: em qualquer
 aparelho que já está na conta, abra a tela **Connect**, confira se o código é o mesmo e toque em **Liberar**.
 
-Já tem conta e quer entrar com o Google? Na tela **Connect**, toque em **Vincular** na linha **Google** (no computador ou no
-Android) e escolha a sua conta dele, que pode ter outro e-mail. Daí em diante **Entrar com Google** abre a conta de sempre, e a
+Já tem conta e quer entrar com o Google? Na tela **Connect**, toque em **Vincular** na linha **Google** (no computador, no
+Android ou no app da App Store) e escolha a sua conta dele, que pode ter outro e-mail. Daí em diante **Entrar com Google** abre a conta de sempre, e a
 senha continua valendo. Recuperar a senha desfaz o vínculo com um Google de outro e-mail: vincule de novo.
+No iPhone, a linha **Apple** funciona do mesmo jeito.
 
 Quando alguém entra na sua conta, os outros aparelhos avisam. Se não foi você, toque em **Não fui eu**. Para liberar cada um à
 mão, ligue **Exigir aprovação de novos aparelhos** na tela **Connect**.
