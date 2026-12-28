@@ -808,6 +808,8 @@ impl Supervisor {
         {
             let mut live = lock(&self.live);
             live.host = Some(linked.host.clone());
+            // A subida que falhou deixou a causa aqui, e `start` só a limparia depois da resposta.
+            live.start_error = None;
             live.active = true;
         }
         self.stages.next_attempt();
