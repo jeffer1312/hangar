@@ -160,9 +160,9 @@ hangar-preview objetivo "cadastrar serviço e salvar" --dados '{"nome":"Exames"}
   fechado: tente uma única vez após 15 s (pode ser atualização), sem repetir `open` em laço; persistiu,
   pergunte uma vez ao usuário se ele abre o app ou autoriza o agent-browser (com `close` no fim). Sem
   autorização, siga sem navegador.
-- **Vários ao mesmo tempo:** uma sessão filha para cada, que tem o navegador dela. Subagentes dividem o
-  da sessão: um por vez, ou uma aba para cada (`tab new <url>`, depois `--aba <id>` em todo verbo). Cada
-  um fecha só a sua (`tab close <id>`): o `close` ignora a aba e derruba as de todos.
+- **Vários ao mesmo tempo:** subagentes dividem o navegador da sessão, então um por vez: a aba ativa é a
+  mesma para todos. Em paralelo, uma sessão filha para cada, que tem o navegador dela. Os logins são os
+  mesmos em todas as sessões: dois usuários do mesmo site ao mesmo tempo pedem outro navegador, com autorização.
 - **Recuperação de falha:** (1) confira se a ação já surtiu efeito (especialmente envio de
   formulário; `ok: click` não prova efeito — confirme com `wait`); (2) renove `snapshot` ou
   aguarde com `wait`; (3) ação sem efeito → inspecione `console` e

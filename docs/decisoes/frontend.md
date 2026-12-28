@@ -3313,6 +3313,7 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   agente browser mata meu PC", "não pode usar ele sem permissão".
 - **Causa.** O bloco do `CLAUDE.md` e a ajuda do MCP liberavam o `agent-browser` para "vários navegadores", e as mensagens de app fechado diziam
   "o agent-browser serve". O aviso contrário do hook vai só na mensagem do dono: o pedido que a sessão escreve ao subagente não o leva.
-- **Escolha.** Pedir autorização em todo caso, inclusive com o app fechado. Vários ao mesmo tempo: uma filha para cada, que tem o navegador
-  dela, ou uma aba por subagente (`--aba`), que fecha só a sua: o `close` ignora a aba e derruba as de todos.
+- **Escolha.** Pedir autorização em todo caso, inclusive com o app fechado. Em paralelo, uma filha para cada, que tem o navegador
+  dela; subagentes usam o da sessão um por vez. Uma aba por subagente ficou de fora: `open`, `login`, `folha` e `close` não respeitam `--aba`, e
+  um agiria na página do outro.
 - **Limite.** É instrução, não trava: nada impede o comando de rodar.
