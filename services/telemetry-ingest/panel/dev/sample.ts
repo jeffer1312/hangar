@@ -403,7 +403,7 @@ export function connect(): ConnectOverview {
   e(60 * 3, "login", "marina", "ok", "189.40.71.3");
   e(14, "login", "jeffersonfelizardo", "ok", "100.64.12.4");
   e(15, "lookup", "jeffersonfelizardo", "account", "100.64.12.4");
-  e(60 * 3, "login_google", "beatriz", "ok", "201.17.98.40");
+  e(60 * 3, "login_google", "beatriz", "created", "201.17.98.40");
   e(60 * 5, "link_google", "jeffersonfelizardo", "ok", "100.64.12.4");
   e(60 * 6, "login_code", "<email>", "sent", "187.9.140.2");
   e(60 * 6 - 1, "login_email", "<email>", "denied", "187.9.140.2");

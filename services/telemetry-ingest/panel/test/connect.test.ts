@@ -1,7 +1,7 @@
 // Roda com `npm test`: falhas de entrada do Connect juntas por tipo, nome e resultado.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountGroup, connectView, eventAction, eventDay, failureGroups, lastUse, methods, runs, sortAccounts } from "../src/lib/connect.ts";
+import { accountGroup, action, connectView, eventDay, failureGroups, lastUse, methods, runs, sortAccounts } from "../src/lib/connect.ts";
 import type { ConnectAccount, ConnectEvent } from "../src/lib/types.ts";
 
 const ev = (at: string, kind: string, name: string, outcome: string, ip = "1.1.1.1"): ConnectEvent => ({ at, kind, name, ip, outcome });
@@ -27,7 +27,7 @@ test("lista cortada com a mais antiga dentro da janela marca a contagem como pis
   assert.deepEqual([connectView({ ...o, events_total: 2 }, now).cut24h], [false]);
 });
 
-test("resumo conta online, liberados, pendentes e falhas das últimas 24 h", () => {
+test("resumo conta contas desativadas e falhas das últimas 24 h", () => {
   const m = (online: boolean, status: "approved" | "pending" | null) => ({ name: "pc", created_at: "", last_seen: null, online, status });
   const d = (status: "approved" | "pending") => ({ name: "cel", status, created_at: "", approved_at: null });
   const v = connectView({
@@ -38,7 +38,7 @@ test("resumo conta online, liberados, pendentes e falhas das últimas 24 h", () 
     events: [ev("2026-11-30T11:00:00Z", "login", "ana", "wrong_password"), ev("2026-11-30T10:00:00Z", "lookup", "zed", "none"), ev("2026-11-28T11:00:00Z", "login", "ana", "error"), ev("2026-11-30T11:00:00Z", "login", "ana", "ok")],
     events_total: 4,
   }, now);
-  assert.deepEqual({ ...v, groups: v.groups.length }, { accounts: 2, new7d: 0, new30d: 0, google: 0, used7d: 0, inactive: 1, machines: 2, online: 1, devices: 2, pending: 1, fails24h: 1, groups: 2, cut24h: false, cut7d: false });
+  assert.deepEqual({ ...v, groups: v.groups.length }, { accounts: 2, new7d: 0, new30d: 0, google: 0, used7d: 0, inactive: 1, fails24h: 1, groups: 2, cut24h: false, cut7d: false });
 });
 
 const local = (day: number, hour: number, month = 11, year = 2026) => new Date(year, month, day, hour).toISOString();
@@ -67,11 +67,13 @@ test("último uso é o mais recente entre a entrada e os aparelhos", () => {
   assert.equal(lastUse(account("ana", local(1, 9))), null);
 });
 
-test("entrada sem senha no instante em que a conta nasceu é criação de conta", () => {
-  const born = "2026-11-30T11:00:00Z", at = (time: string, kind: string, outcome = "ok") => eventAction(ev(time, kind, "ana", outcome), born);
-  assert.equal(at("2026-11-30T11:00:01Z", "login_google"), "Criou a conta pelo Google");
-  assert.equal(at("2026-11-30T12:00:00Z", "login_google"), "Entrou pelo Google");
-  assert.equal(at("2026-11-30T12:00:00Z", "login_google", "cancelled"), "Tentou entrar pelo Google");
-  // A conta foi criada; só o e-mail dela não saiu.
-  assert.equal(at("2026-11-30T12:00:00Z", "signup", "mail_failed"), "Criou a conta com senha");
+test("a frase diz só o que aconteceu, e e-mail de aviso que não saiu não é falha de entrada", () => {
+  assert.equal(action("login_google", "created"), "Criou a conta pelo Google");
+  assert.equal(action("login_google", "ok"), "Entrou pelo Google");
+  assert.equal(action("login_google", "cancelled"), "Tentou entrar pelo Google");
+  // Conta criada, só o e-mail dela não saiu; no pedido de exclusão, sem o código nada foi apagado.
+  assert.equal(action("signup", "mail_failed"), "Criou a conta com senha");
+  assert.equal(action("delete_account", "mail_failed"), "Tentou apagar a conta");
+  const lost = ["followup", "signup", "login_code"].map(kind => ev("2026-11-30T11:00:00Z", kind, "ana", "mail_failed"));
+  assert.deepEqual(failureGroups(lost, 0).map(g => g.kind), ["login_code"]);
 });
