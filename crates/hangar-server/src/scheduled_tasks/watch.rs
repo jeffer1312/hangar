@@ -1462,7 +1462,7 @@ mod tests {
         let long = "a".repeat(REPLY_MAX_CHARS + 1);
         assert_eq!(of(&[&long, "Não", "  Pode  encerrar ", ""]), Some(vec!["Pode encerrar".to_owned()]));
         assert_eq!(of(&["Pode", &long]), None);
-        for letters in ["C", "B)", "1A 2B"] { assert_eq!(of(&["Não mescla", letters]), Some(vec![]), "{letters}: a contrária não vira a sugerida"); }
+        for letters in ["C", "B)", "1A 2B", "1AC 2B"] { assert_eq!(of(&["Não mescla", letters]), Some(vec![]), "{letters}: a contrária não vira a sugerida"); }
         assert_eq!(of(&["A primeira"]), Some(vec!["A primeira".to_owned()]));
     }
 

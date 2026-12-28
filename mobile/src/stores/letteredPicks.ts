@@ -1,8 +1,5 @@
 import { create } from 'zustand';
-import type { LetteredPicks } from '@hangar/core';
-
-/** Letras marcadas na última resposta de uma conversa e o texto que elas puseram no campo, para trocá-lo no próximo toque. */
-export interface LetteredEntry { message: string; picks: LetteredPicks; composed: string }
+import type { LetteredEntry } from '@hangar/core';
 
 export const useLetteredPicks = create<Partial<Record<string, LetteredEntry>>>(() => ({}));
 

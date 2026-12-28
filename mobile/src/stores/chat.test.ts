@@ -2391,7 +2391,7 @@ test('snapshot incerto com outra edição exige recuperação sem fazer POST', a
 
 test('envio com letras que falha com o campo já mexido guarda as letras para o Recuperar', async () => {
   writeDraft('srv1', 'sess', { version: 1, text: '1A 2B', revision: 1, transcript: null, attachments: [], submission: null });
-  const entry = { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]), composed: '1A 2B' };
+  const entry = { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]) };
   useLetteredPicks.setState({ 'srv1::sess': entry });
   await expect(submitConversationDraft('srv1', 'sess', '1A 2B', async () => {
     const typedAfter = readDraft('srv1', 'sess')!;

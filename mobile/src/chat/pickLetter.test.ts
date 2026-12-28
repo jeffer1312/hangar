@@ -26,17 +26,19 @@ beforeEach(() => {
   useLetteredPicks.setState({}, true);
 });
 
-it('cada toque marca, troca ou desmarca a letra e o campo acompanha, sem perder o que foi digitado', () => {
+it('cada toque marca ou desmarca a letra e o campo acompanha, sem perder o que foi digitado', () => {
   typed('obs');
   pickLetter('s', 'n', 'm1', 1, 'A');
-  expect(text()).toBe('1A obs');
+  expect(text()).toBe('obs 1A');
+  typed('obs 1A quero o azul');
   pickLetter('s', 'n', 'm1', 2, 'B');
-  expect(text()).toBe('1A 2B obs');
+  expect(text()).toBe('obs 1A quero o azul 2B');
   pickLetter('s', 'n', 'm1', 1, 'C');
-  expect(text()).toBe('1C 2B obs');
+  expect(text()).toBe('obs 1AC quero o azul 2B');
+  pickLetter('s', 'n', 'm1', 1, 'A');
   pickLetter('s', 'n', 'm1', 1, 'C');
-  expect(text()).toBe('2B obs');
-  expect(store.updates).toBe(4);
+  expect(text()).toBe('obs quero o azul 2B');
+  expect(store.updates).toBe(5);
   expect(useLetteredPicks.getState()['s::n']!.picks.get(2)).toBe('B');
 });
 
@@ -53,7 +55,7 @@ it('depois do envio, o que a pessoa digitar igual à resposta não é trocado', 
   forgetLetteredPicks('s', 'n');
   typed('A sim');
   pickLetter('s', 'n', 'm1', null, 'B');
-  expect(text()).toBe('B A sim');
+  expect(text()).toBe('A sim B');
 });
 
 it('envio que falhou devolve as letras com o texto: o próximo toque troca a resposta, sem duplicar', () => {
@@ -64,7 +66,7 @@ it('envio que falhou devolve as letras com o texto: o próximo toque troca a res
   typed('1A 2B');
   restoreLetteredPicks('s', 'n', sent!);
   pickLetter('s', 'n', 'm1', 1, 'C');
-  expect(text()).toBe('1C 2B');
+  expect(text()).toBe('1AC 2B');
 });
 
 it('editando uma mensagem da fila, o toque não marca a letra nem mexe no rascunho guardado', () => {
@@ -89,4 +91,14 @@ it('o Recuperar traz as letras do envio que falhou, mas não por cima de letras 
   const fresh = useLetteredPicks.getState()['s::n'];
   recoverLetteredPicks('s', 'n', '1A');
   expect(useLetteredPicks.getState()['s::n']).toBe(fresh);
+});
+
+it('o ditado entre duas respostas segue acompanhado quando um toque mexe nas duas', () => {
+  pickLetter('s', 'n', 'm1', 1, 'A');
+  pickLetter('s', 'n', 'm1', 2, 'B');
+  typed('1A quero o azul');
+  store.draft = { ...store.draft!, spans: { text: '1A quero o azul', list: [{ id: 'd1', start: 3, end: 15, typed: [], joined: false }] } };
+  pickLetter('s', 'n', 'm1', 1, 'C');
+  expect(text()).toBe('1AC quero o azul 2B');
+  expect(store.draft?.spans?.list).toMatchObject([{ id: 'd1', start: 4, end: 16, typed: [] }]);
 });
