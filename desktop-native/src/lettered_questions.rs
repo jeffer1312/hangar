@@ -1,16 +1,50 @@
 //! A escolha das letras na última resposta e a resposta curta (`1A 2B`) que o composer recebe. Quais perguntas e
 //! letras existem é do `hangar_api::lettered`, o mesmo que o servidor usa para marcar a sessão esperando a escolha.
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
 
 pub use hangar_api::lettered::{cuts, parse};
 
-/// Letras escolhidas na última resposta de uma sessão e o texto que elas puseram no composer.
+/// Letras escolhidas na última resposta de uma sessão e o que elas puseram no composer.
 #[derive(Default)]
 pub struct Picks {
     pub message: String,
     /// As letras de cada pergunta, em ordem alfabética (`AC`).
     pub picks: BTreeMap<Option<u8>, String>,
-    pub composed: String,
+    composed: String,
+    /// Onde ficou a resposta da pergunta sem número: a letra sozinha se confunde com uma palavra do comentário.
+    at: Option<usize>,
+    undone: Option<Undone>,
+}
+
+/// O rascunho de antes de a pergunta ficar sem letra: a próxima letra dela entra no mesmo lugar.
+struct Undone {
+    number: Option<u8>,
+    text: String,
+    draft: String,
+    composed: String,
+    at: Option<usize>,
+}
+
+impl Picks {
+    /// Marca ou desmarca a letra e devolve o rascunho com a resposta.
+    pub fn pick(&mut self, message: &str, number: Option<u8>, letter: char, draft: &str) -> String {
+        // Resposta nova recomeça a escolha; o texto que a anterior pôs no composer segue conhecido, para ser trocado.
+        if self.message != message {
+            *self = Picks { message: message.to_owned(), composed: std::mem::take(&mut self.composed), at: self.at, ..Default::default() };
+        }
+        toggle(&mut self.picks, number, letter);
+        let (draft, previous, near) = match self.undone.take().filter(|undone| undone.number == number && undone.text == draft) {
+            Some(undone) => (undone.draft, undone.composed, undone.at),
+            None => (draft.to_owned(), std::mem::take(&mut self.composed), self.at),
+        };
+        self.composed = compose(&self.picks);
+        let (text, at) = merge(&draft, &previous, &self.composed, near);
+        self.at = at;
+        if !self.picks.contains_key(&number) {
+            self.undone = Some(Undone { number, text: text.clone(), draft, composed: previous, at: near });
+        }
+        text
+    }
 }
 
 pub fn compose(picks: &BTreeMap<Option<u8>, String>) -> String {
@@ -19,7 +53,7 @@ pub fn compose(picks: &BTreeMap<Option<u8>, String>) -> String {
 }
 
 /// Marca a letra junto das outras da mesma pergunta, ou a desmarca quando já estava marcada.
-pub fn toggle(picks: &mut BTreeMap<Option<u8>, String>, number: Option<u8>, letter: char) {
+fn toggle(picks: &mut BTreeMap<Option<u8>, String>, number: Option<u8>, letter: char) {
     let letters = picks.entry(number).or_default();
     match letters.find(letter) {
         Some(at) => { letters.remove(at); }
@@ -38,48 +72,57 @@ pub fn all_picked(numbers: &[Option<u8>], picks: &BTreeMap<Option<u8>, String>) 
 }
 
 /// O rascunho com as respostas de `next`: a pergunta que já tinha resposta em `previous` a troca onde ela estiver, e a
-/// que ainda não tinha entra no fim, depois do que a pessoa escreveu.
-pub fn merge(draft: &str, previous: &str, next: &str) -> String {
-    let mut pending: Vec<&str> = next.split_whitespace().collect();
+/// que ainda não tinha entra no fim, depois do que a pessoa escreveu. Devolve também onde ficou a resposta sem número.
+fn merge(draft: &str, previous: &str, next: &str, near: Option<usize>) -> (String, Option<usize>) {
+    let (before, after) = (answers_of(previous), answers_of(next));
     let mut text = if draft.trim().is_empty() { String::new() } else { draft.to_owned() };
-    for old in previous.split_whitespace() {
-        let Some(found) = answer_at(&text, old) else { continue };
-        let (head, tail) = (&text[..found.start], &text[found.end..]);
-        // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
-        text = match pending.iter().position(|answer| question_of(answer) == question_of(old)) {
-            Some(at) => format!("{head}{}{tail}", pending.remove(at)),
-            None => join_around(head, tail),
+    let mut placed = None;
+    for number in before.keys().chain(after.keys()).copied().collect::<BTreeSet<_>>() {
+        let answer = after.get(&number).copied();
+        let found = before.get(&number).and_then(|old| answer_at(&text, old, near.unwrap_or(0)));
+        let at = match (&found, answer) {
+            // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
+            (Some(found), Some(answer)) => { text.replace_range(found.clone(), answer); found.start }
+            (Some(found), None) => { text = join_around(&text[..found.start], &text[found.end..]); continue; }
+            (None, Some(answer)) => {
+                if !text.chars().next_back().is_none_or(char::is_whitespace) { text.push(' '); }
+                text.push_str(answer);
+                text.len() - answer.len()
+            }
+            (None, None) => continue,
         };
+        if number.is_none() { placed = Some(at); }
     }
-    for answer in pending {
-        if !text.chars().next_back().is_none_or(char::is_whitespace) { text.push(' '); }
-        text.push_str(answer);
-    }
-    text
+    (text, placed)
 }
 
-fn question_of(answer: &str) -> &str {
-    &answer[..answer.len() - answer.trim_start_matches(|c: char| c.is_ascii_digit()).len()]
+/// O número da pergunta e as letras de uma resposta (`2BC`).
+fn split_answer(answer: &str) -> (&str, &str) {
+    answer.split_at(answer.len() - answer.trim_start_matches(|c: char| c.is_ascii_digit()).len())
 }
 
-/// Onde está a resposta `answer` no rascunho, ou o que a pessoa deixou dela (`1AC` que virou `1A`).
-fn answer_at(text: &str, answer: &str) -> Option<Range<usize>> {
-    if let Some(at) = word_at(text, answer) { return Some(at..at + answer.len()); }
-    let number = question_of(answer);
-    if number.is_empty() { return None; }
-    let left = text.split_whitespace().find(|word| question_of(word) == number
-        && word.len() > number.len() && word[number.len()..].chars().all(|c| ('A'..='F').contains(&c)))?;
-    word_at(text, left).map(|at| at..at + left.len())
+fn answers_of(composed: &str) -> BTreeMap<Option<u8>, &str> {
+    composed.split_whitespace().map(|answer| (split_answer(answer).0.parse().ok(), answer)).collect()
 }
 
-/// Onde `word` aparece como palavra inteira: no fim do texto, onde o clique a põe, senão a primeira. Uma frase que
-/// começa com "A" antes da resposta `A` não é tomada por ela.
-fn word_at(text: &str, word: &str) -> Option<usize> {
-    if word.is_empty() { return None; }
-    let whole = |at: usize| text[..at].chars().next_back().is_none_or(char::is_whitespace)
-        && text[at + word.len()..].chars().next().is_none_or(char::is_whitespace);
-    let last = text.trim_end().strip_suffix(word).map(str::len).filter(|&at| whole(at));
-    last.or_else(|| text.match_indices(word).map(|(at, _)| at).find(|&at| whole(at)))
+/// Onde está a resposta `answer` no rascunho, ou o que a pessoa deixou dela (`1AC` que virou `1A`). Sem número, vale a
+/// mais perto de `near`, e o que sobrou só no próprio lugar.
+fn answer_at(text: &str, answer: &str, near: usize) -> Option<Range<usize>> {
+    let edge = |c: char| c.is_whitespace() || ",.;:!?()…—–".contains(c);
+    let mut from = 0;
+    let words: Vec<(usize, &str)> = text.split_inclusive(edge).map(|piece| {
+        let at = from;
+        from += piece.len();
+        (at, piece.trim_end_matches(edge))
+    }).filter(|(_, word)| !word.is_empty()).collect();
+    let (number, letters) = split_answer(answer);
+    let left = |word: &str| word.strip_prefix(number).is_some_and(|word| {
+        let mut rest = letters.chars();
+        !word.is_empty() && word.chars().all(|c| rest.any(|letter| letter == c))
+    });
+    words.iter().filter(|(_, word)| *word == answer).min_by_key(|(at, _)| if number.is_empty() { at.abs_diff(near) } else { *at })
+        .or_else(|| words.iter().find(|(at, word)| left(word) && (!number.is_empty() || *at == near)))
+        .map(|(at, word)| *at..at + word.len())
 }
 
 fn join_around(head: &str, tail: &str) -> String {
@@ -92,12 +135,25 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn merge_matches_the_shared_cases() {
+    fn taps_match_the_shared_cases() {
         let fixtures: Value = serde_json::from_str(include_str!("../../packages/core/src/letteredQuestions.fixtures.json")).unwrap();
-        for case in fixtures["merges"].as_array().unwrap() {
-            let field = |name: &str| case[name].as_str().unwrap();
-            assert_eq!(merge(field("draft"), field("previous"), field("next")), field("expected"), "{}", field("name"));
+        for case in fixtures["taps"].as_array().unwrap() {
+            let (mut picks, mut text) = (Picks::default(), String::new());
+            for step in case["steps"].as_array().unwrap() {
+                let number = step["number"].as_u64().map(|n| n as u8);
+                let letter = step["letter"].as_str().unwrap().chars().next().unwrap();
+                text = picks.pick("m1", number, letter, step["draft"].as_str().unwrap_or(&text));
+                assert_eq!(text, step["expected"].as_str().unwrap(), "{}", case["name"]);
+            }
         }
+    }
+
+    #[test]
+    fn a_new_reply_restarts_the_choice_and_replaces_the_old_answer() {
+        let mut picks = Picks::default();
+        assert_eq!(picks.pick("m1", None, 'A', ""), "A");
+        assert_eq!(picks.pick("m2", None, 'B', "A"), "B");
+        assert_eq!(compose(&picks.picks), "B");
     }
 
     fn picks(items: &[(Option<u8>, &str)]) -> BTreeMap<Option<u8>, String> {

@@ -693,17 +693,9 @@ impl Hangar {
     /// Marca ou desmarca a letra e leva a resposta ao composer: no lugar da que a pergunta já tinha, senão no fim do texto.
     fn pick_letter(&mut self, message: String, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return; };
-        let entry = self.lettered_picks.entry(key).or_default();
-        // Resposta nova recomeça a escolha; o texto que a anterior pôs no composer segue conhecido, para ser trocado.
-        if entry.message != message {
-            *entry = crate::lettered_questions::Picks { message: message.clone(), composed: std::mem::take(&mut entry.composed), ..Default::default() };
-        }
-        crate::lettered_questions::toggle(&mut entry.picks, number, letter);
-        let next = crate::lettered_questions::compose(&entry.picks);
-        let previous = std::mem::replace(&mut entry.composed, next.clone());
+        let draft = self.composer.read(cx).value().to_string();
+        let text = self.lettered_picks.entry(key).or_default().pick(&message, number, letter, &draft);
         self.composer.update(cx, |input, cx| {
-            let draft = input.value().to_string();
-            let text = crate::lettered_questions::merge(&draft, &previous, &next);
             let end = text.len();
             input.set_value(text, window, cx);
             // O `set_value` leva o cursor ao começo: o comentário sobre a letra iria para antes dela.

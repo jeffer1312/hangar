@@ -565,7 +565,11 @@ comentava e marcava a da segunda via o `2B` ir para antes do comentário. Agora 
 agente lê o comentário logo depois da letra a que ele se refere.
 
 O texto não diz se a pergunta aceita uma ou várias opções, então toda pergunta aceita várias: trocar de letra passou a ser
-marcar a nova e desmarcar a antiga. Várias letras saem num trecho só (`1AC`), em ordem alfabética.
+marcar a nova e desmarcar a antiga, em qualquer ordem, sem a resposta sair do lugar. Várias letras saem num trecho só
+(`1AC`), em ordem alfabética.
+
+Na pergunta sem número a resposta é só a letra, e "A" e "E" também são palavras do comentário: o app guarda a posição em que
+a pôs e troca a mais perto dela, em vez de trocar a primeira que encontrar.
 
 ## O que só a web usava saiu do servidor e do core (26/12/2026)
 

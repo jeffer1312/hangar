@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from './letteredQuestions.fixtures.json';
-import { composeLettered, letteredComplete, letteredCuts, mergeLettered, toggleLettered } from './letteredQuestions';
+import { composeLettered, letteredComplete, letteredCuts, pickLettered, toggleLettered, type LetteredEntry } from './letteredQuestions';
 
 const questions = (text: string) => letteredCuts(text).map(([, question]) => question);
 
@@ -9,8 +9,22 @@ describe('perguntas com letras', () => {
     expect(questions(text)).toEqual(expected);
   });
 
-  it.each(fixtures.merges)('merge: $name', ({ draft, previous, next, expected }) => {
-    expect(mergeLettered(draft, previous, next)).toBe(expected);
+  it.each(fixtures.taps)('toques: $name', ({ steps }) => {
+    let entry: LetteredEntry | undefined;
+    let text = '';
+    for (const { number, letter, expected, ...step } of steps) {
+      const result = pickLettered(entry, 'm1', number, letter, step.draft ?? text);
+      entry = result.entry;
+      text = result.steps.at(-1)!;
+      expect(text).toBe(expected);
+    }
+  });
+
+  it('resposta nova recomeça a escolha e troca o que a anterior pôs no rascunho', () => {
+    const first = pickLettered(undefined, 'm1', null, 'A', '');
+    const second = pickLettered(first.entry, 'm2', null, 'B', 'A');
+    expect(second.steps.at(-1)).toBe('B');
+    expect([...second.entry.picks]).toEqual([[null, 'B']]);
   });
 
   it('o trecho de cada pergunta acaba depois da última opção e da continuação dela', () => {

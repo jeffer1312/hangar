@@ -487,97 +487,302 @@
       ]
     }
   ],
-  "merges": [
+  "taps": [
     {
-      "name": "a replaced answer keeps the line breaks after it",
-      "draft": "1A\n\nObservação",
-      "previous": "1A",
-      "next": "1B",
-      "expected": "1B\n\nObservação"
-    },
-    {
-      "name": "a replaced answer in the middle keeps the separators",
-      "draft": "Nota:\n1A\nfim",
-      "previous": "1A",
-      "next": "1B",
-      "expected": "Nota:\n1B\nfim"
-    },
-    {
-      "name": "what is left of a partly erased answer is replaced",
-      "draft": "1A",
-      "previous": "1A 2B",
-      "next": "1C 2B",
-      "expected": "1C 2B"
-    },
-    {
-      "name": "a partly erased answer keeps what was typed",
-      "draft": "1A obs",
-      "previous": "1A 2B",
-      "next": "1C 2B",
-      "expected": "1C obs 2B"
-    },
-    {
-      "name": "the first answer of an empty draft",
-      "draft": "",
-      "previous": "",
-      "next": "1A",
-      "expected": "1A"
+      "name": "the first answer of an empty field",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        }
+      ]
     },
     {
       "name": "a new answer goes after what was typed",
-      "draft": "1A quero o azul",
-      "previous": "1A",
-      "next": "1A 2B",
-      "expected": "1A quero o azul 2B"
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "1A quero o azul",
+          "number": 2,
+          "letter": "B",
+          "expected": "1A quero o azul 2B"
+        }
+      ]
+    },
+    {
+      "name": "what was typed before the first answer stays before it",
+      "steps": [
+        {
+          "draft": "obs",
+          "number": 1,
+          "letter": "A",
+          "expected": "obs 1A"
+        }
+      ]
     },
     {
       "name": "a new answer keeps the line break typed before it",
-      "draft": "1A quero o azul\n",
-      "previous": "1A",
-      "next": "1A 2B",
-      "expected": "1A quero o azul\n2B"
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "1A quero o azul\n",
+          "number": 2,
+          "letter": "B",
+          "expected": "1A quero o azul\n2B"
+        }
+      ]
     },
     {
       "name": "a second letter joins the answer where it is",
-      "draft": "1A quero o azul 2B",
-      "previous": "1A 2B",
-      "next": "1AC 2B",
-      "expected": "1AC quero o azul 2B"
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "number": 2,
+          "letter": "B",
+          "expected": "1A 2B"
+        },
+        {
+          "draft": "1A quero o azul 2B",
+          "number": 1,
+          "letter": "C",
+          "expected": "1AC quero o azul 2B"
+        }
+      ]
+    },
+    {
+      "name": "letters come out in order",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "C",
+          "expected": "1C"
+        },
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1AC"
+        },
+        {
+          "number": 1,
+          "letter": "B",
+          "expected": "1ABC"
+        },
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1BC"
+        }
+      ]
+    },
+    {
+      "name": "the line breaks around an answer stay",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "Nota:\n1A\n\nfim",
+          "number": 1,
+          "letter": "B",
+          "expected": "Nota:\n1AB\n\nfim"
+        }
+      ]
     },
     {
       "name": "an answer without its letters leaves only the typed text",
-      "draft": "1A obs",
-      "previous": "1A",
-      "next": "",
-      "expected": "obs"
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "Nota: 1A fim",
+          "number": 1,
+          "letter": "A",
+          "expected": "Nota: fim"
+        }
+      ]
     },
     {
-      "name": "an answer removed from the middle joins the text around it",
-      "draft": "Nota: 1A fim",
-      "previous": "1A",
-      "next": "",
-      "expected": "Nota: fim"
+      "name": "swapping the only letter keeps the place of the answer",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "1A quero o azul",
+          "number": 2,
+          "letter": "B",
+          "expected": "1A quero o azul 2B"
+        },
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "quero o azul 2B"
+        },
+        {
+          "number": 1,
+          "letter": "C",
+          "expected": "1C quero o azul 2B"
+        }
+      ]
     },
     {
-      "name": "what is left of an answer with two letters is replaced",
-      "draft": "1A obs",
-      "previous": "1AC",
-      "next": "1ABC",
-      "expected": "1ABC obs"
+      "name": "an answer erased by hand comes back at the end",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "obs",
+          "number": 2,
+          "letter": "B",
+          "expected": "obs 1A 2B"
+        }
+      ]
+    },
+    {
+      "name": "what is left of a partly erased answer is replaced",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "number": 1,
+          "letter": "C",
+          "expected": "1AC"
+        },
+        {
+          "draft": "1A obs",
+          "number": 1,
+          "letter": "B",
+          "expected": "1ABC obs"
+        }
+      ]
+    },
+    {
+      "name": "what is left of a partly erased answer without number is replaced",
+      "steps": [
+        {
+          "number": null,
+          "letter": "A",
+          "expected": "A"
+        },
+        {
+          "number": null,
+          "letter": "C",
+          "expected": "AC"
+        },
+        {
+          "draft": "A obs",
+          "number": null,
+          "letter": "B",
+          "expected": "ABC obs"
+        }
+      ]
+    },
+    {
+      "name": "a word made of the number and other letters is not the answer",
+      "steps": [
+        {
+          "number": 2,
+          "letter": "B",
+          "expected": "2B"
+        },
+        {
+          "draft": "manter o 2FA ligado",
+          "number": 2,
+          "letter": "C",
+          "expected": "manter o 2FA ligado 2BC"
+        }
+      ]
+    },
+    {
+      "name": "punctuation next to the answer does not hide it",
+      "steps": [
+        {
+          "number": 1,
+          "letter": "A",
+          "expected": "1A"
+        },
+        {
+          "draft": "1A, quero azul",
+          "number": 1,
+          "letter": "C",
+          "expected": "1AC, quero azul"
+        }
+      ]
     },
     {
       "name": "a word that only starts like the answer is not it",
-      "draft": "Abacaxi",
-      "previous": "A",
-      "next": "B",
-      "expected": "Abacaxi B"
+      "steps": [
+        {
+          "number": null,
+          "letter": "A",
+          "expected": "A"
+        },
+        {
+          "draft": "Abacaxi",
+          "number": null,
+          "letter": "B",
+          "expected": "Abacaxi AB"
+        }
+      ]
     },
     {
-      "name": "a sentence starting with the same letter is not the answer",
-      "draft": "A cor azul A",
-      "previous": "A",
-      "next": "AB",
-      "expected": "A cor azul AB"
+      "name": "a comment starting with the same letter is not the answer",
+      "steps": [
+        {
+          "draft": "A cor azul",
+          "number": null,
+          "letter": "A",
+          "expected": "A cor azul A"
+        },
+        {
+          "draft": "A cor azul A porque sim",
+          "number": null,
+          "letter": "B",
+          "expected": "A cor azul AB porque sim"
+        }
+      ]
+    },
+    {
+      "name": "a comment ending with the same letter is not the answer",
+      "steps": [
+        {
+          "number": null,
+          "letter": "A",
+          "expected": "A"
+        },
+        {
+          "draft": "A mas sem apagar o que tem na A",
+          "number": null,
+          "letter": "B",
+          "expected": "AB mas sem apagar o que tem na A"
+        }
+      ]
     }
   ]
 }

@@ -92,3 +92,13 @@ it('o Recuperar traz as letras do envio que falhou, mas não por cima de letras 
   recoverLetteredPicks('s', 'n', '1A');
   expect(useLetteredPicks.getState()['s::n']).toBe(fresh);
 });
+
+it('o ditado entre duas respostas segue acompanhado quando um toque mexe nas duas', () => {
+  pickLetter('s', 'n', 'm1', 1, 'A');
+  pickLetter('s', 'n', 'm1', 2, 'B');
+  typed('1A quero o azul');
+  store.draft = { ...store.draft!, spans: { text: '1A quero o azul', list: [{ id: 'd1', start: 3, end: 15, typed: [], joined: false }] } };
+  pickLetter('s', 'n', 'm1', 1, 'C');
+  expect(text()).toBe('1AC quero o azul 2B');
+  expect(store.draft?.spans?.list).toMatchObject([{ id: 'd1', start: 4, end: 16, typed: [] }]);
+});
