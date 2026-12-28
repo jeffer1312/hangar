@@ -244,7 +244,7 @@ impl ThisComputer {
     }
 
     /// Pode ser este computador, pelo nome com que ele entraria na conta: adicionado, ele estaria na lista duas vezes.
-    fn may_be(&self, host: &str, name: &str) -> bool { self.unread() && split_host(host).is_some_and(|(machine, _)| machine.starts_with(name)) }
+    fn may_be(&self, host: &str, name: &str) -> bool { self.unread() && split_host(host).is_some_and(|(machine, _)| is_name_of(machine, name)) }
 }
 
 /// `Search` pergunta ao sistema pelo serviço instalado.
@@ -280,6 +280,12 @@ fn numbered_name(base: &str, n: usize) -> String {
     format!("{}{suffix}", kept.trim_end_matches('-'))
 }
 
+/// Até que número a ligação tenta quando o nome já é de outro computador.
+const LAST_NUMBER: usize = 9;
+
+/// `machine` é `base` ou um dos números que a ligação lhe daria; "casamento" não é "casa".
+fn is_name_of(machine: &str, base: &str) -> bool { (1..=LAST_NUMBER).any(|n| numbered_name(base, n) == machine) }
+
 /// Liga o Hangar de `api` à conta com a sessão do app e devolve o estado do Connect dele. Nome já usado por outro computador nunca
 /// é tomado: tenta o seguinte.
 pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, base: &str) -> Result<Value, Failure> {
@@ -287,8 +293,8 @@ pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, ba
     loop {
         let body = json!({"service_url": CONNECT_SERVICE_URL, "account": account, "session_token": token, "only_new": true,
             "machine_name": numbered_name(base, n), "create_account": false});
-        match api.server_send(reqwest::Method::POST, &["connect", "link"], Some(body), 180).await {
-            Err(error) if n < 9 && error.code.as_deref() == Some("connect_machine_taken") => n += 1,
+        match api.server_send_private(&super::connect::LINK_PATH, body, 180).await {
+            Err(error) if n < LAST_NUMBER && error.code.as_deref() == Some("connect_machine_taken") => n += 1,
             reply => return reply,
         }
     }
@@ -511,7 +517,7 @@ impl Hangar {
 
     fn is_this_host(&self, host: &str) -> bool {
         self.account.this.as_ref().and_then(|this| this.host.as_deref()) == Some(host)
-            || self.account.linking.as_deref().is_some_and(|base| split_host(host).is_some_and(|(machine, _)| machine.starts_with(base)))
+            || self.account.linking.as_deref().is_some_and(|base| split_host(host).is_some_and(|(machine, _)| is_name_of(machine, base)))
     }
 
     fn kept_out(&self, host: &str) -> bool {
@@ -728,6 +734,8 @@ impl Hangar {
             let result = rx.await.unwrap_or_else(|_| Err(tr_shared("connect_error_unavailable", &[])));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.account.denying.remove(&newcomer.key);
+                // Saiu da conta na espera: a lista e o que está guardado já não são dela.
+                if this.account.epoch != epoch { return; }
                 match result {
                     Ok((before, after)) => {
                         this.change_memory(|memory| { memory.dismissed.insert(newcomer.key.clone()); }, window, cx);
@@ -735,9 +743,9 @@ impl Hangar {
                         let read = after.is_some();
                         let after = after.unwrap_or_else(|| before.iter().filter(|row| !newcomer.machine || row.machine_id != newcomer.name).cloned().collect());
                         let entries = this.entries_at(&gone_hosts(&before, &after));
-                        if !entries.is_empty() { this.drop_entries(&entries, cx); }
+                        if !entries.is_empty() { this.drop_entries(&entries, window, cx); }
                         // Uma leitura que saiu antes da recusa traria de volta quem acabou de sair.
-                        if read && this.account.epoch == epoch {
+                        if read {
                             (this.account.list, this.account.reading, this.account.reads) = (Some(Ok(after)), false, this.account.reads + 1);
                         }
                         window.push_notification(Notification::success(tr_shared("connect_not_me_done", &[("name", &newcomer.name)])), cx);
@@ -756,8 +764,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, blocked_by, connect_hosts, enters_alone, gone_hosts, memory_key, newcomers,
-        numbered_name, read_memory, retry_minutes, standing, unreleased};
+    use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, blocked_by, connect_hosts, enters_alone, gone_hosts, is_name_of, memory_key,
+        newcomers, numbered_name, read_memory, retry_minutes, standing, unreleased};
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
     use hangar_connect_client::{AccountDevice, Code, ConnectMachine, DeviceStatus, Error};
@@ -807,7 +815,9 @@ mod tests {
         let stopped = || ThisComputer { unreachable: true, ..ThisComputer::default() };
         for this in [silent(), stopped()] {
             assert!(this.may_be(HOST, "casa") && this.may_be("casa-2.jeff.hangar.dev.br", "casa"), "ele mesmo entraria como se fosse outro");
-            assert!(!this.may_be("vps.jeff.hangar.dev.br", "casa"), "os outros não esperam por ele");
+            for other in ["vps.jeff.hangar.dev.br", "casamento.jeff.hangar.dev.br", "casa-nova.jeff.hangar.dev.br", "casa-10.jeff.hangar.dev.br"] {
+                assert!(!this.may_be(other, "casa"), "os outros não esperam por ele: {other}");
+            }
         }
         assert!(!ThisComputer { api: api(), read: true, ..ThisComputer::default() }.may_be(HOST, "casa"), "lido, quem diz é o endereço dele");
         assert!(!ThisComputer::default().may_be(HOST, "casa"), "sem Hangar aqui não há o que confundir");
@@ -864,6 +874,7 @@ mod tests {
         let long = format!("{}-b", "a".repeat(29));
         assert_eq!(numbered_name(&"a".repeat(32), 2), format!("{}-2", "a".repeat(30)));
         assert_eq!(numbered_name(&long, 2), format!("{}-2", "a".repeat(29)), "sem hífen dobrado, que o serviço recusa");
+        assert!(is_name_of(&numbered_name(&long, 2), &long), "o nome cortado para caber ainda é deste");
     }
 
     #[test]

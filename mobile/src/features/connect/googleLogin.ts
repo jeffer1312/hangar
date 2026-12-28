@@ -18,8 +18,16 @@ export function newGooglePair(): { verifier: string; challenge: string } {
 
 export const savePendingGoogle = (verifier: string) => SecureStore.setItemAsync(KEY, JSON.stringify({ verifier, at: Date.now() }));
 
-/** O segredo do pedido aberto, uma vez só: sai do cofre antes de ser usado. Vencido ou estragado é como não haver pedido. */
-export async function takePendingGoogle(): Promise<string | null> {
+let taking: Promise<unknown> = Promise.resolve();
+/** O segredo do pedido aberto, uma vez só: sai do cofre antes de ser usado. Vencido ou estragado é como não haver pedido.
+ *  Um de cada vez, senão dois retornos juntos leriam o mesmo antes de ele sair. */
+export function takePendingGoogle(): Promise<string | null> {
+  const mine = taking.then(take, take);
+  taking = mine;
+  return mine;
+}
+
+async function take(): Promise<string | null> {
   const raw = await SecureStore.getItemAsync(KEY);
   if (raw === null) return null;
   await SecureStore.deleteItemAsync(KEY);

@@ -116,7 +116,7 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
       </ScrollView>
       <View style={styles.foot}>
         {/* Antes de ler o login, o convite para entrar piscaria para quem já entrou. */}
-        {connectReady ? <ConnectFooter name={connectEmail ?? connect?.name ?? null} email={null} onPress={() => go('/connect')} /> : <View style={styles.footSpacer} />}
+        {connectReady ? <ConnectFooter name={connect ? connectEmail ?? connect.name : null} email={null} onPress={() => go('/connect')} /> : <View style={styles.footSpacer} />}
         <Pressable onPress={() => go('/config')} style={styles.circle} hitSlop={4}
           accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()}>
           <Icon name="Settings" size={22} color={ink} />

@@ -11,11 +11,10 @@ import * as m from '@hangar/core/src/paraglide/messages';
 export function useMachineStatus(machine: ConnectMachine): MachineStatus {
   // O mapa inteiro, e não só a linha: tirar e adicionar mudam a memória guardada, que não redesenha sozinha.
   const entries = useConnect((s) => s.entries);
-  const account = useConnect((s) => s.account);
   const access = useConnect((s) => (s.device?.status === 'pending' || s.device?.status === 'revoked' ? 'blocked'
     : !s.device && s.deviceError ? 'unknown' : 'ok'));
   const server = useServers((s) => ownServers(s.servers).find((candidate) => sameMachine(candidate, machine)));
-  return machineStatus(machine, { server, entry: entries[machine.machine_id], access, removed: !!account && removedFromApp(account, machine) });
+  return machineStatus(machine, { server, entry: entries[machine.machine_id], access, removed: removedFromApp(machine) });
 }
 
 /** Pelo toque: vibra conforme entrou ou falhou. */

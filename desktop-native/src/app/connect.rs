@@ -486,6 +486,9 @@ pub(super) fn link_button_label(saving: bool, relink: bool, create: bool) -> Str
 /// O `GET /api/connect`: a página e o assistente leem o estado pela mesma rota e prazo.
 pub(super) async fn read_status(api: &Api) -> Result<Value, Failure> { api.server_read(&["connect"], &[], 10).await }
 
+/// A rota que liga o servidor à conta.
+pub(super) const LINK_PATH: [&str; 2] = ["connect", "link"];
+
 /// Os aparelhos da conta, com os pedidos de acesso (`GET /api/connect/account-devices`).
 pub(super) async fn read_account_devices(api: &Api) -> Result<Value, Failure> { api.server_read(&["connect", "account-devices"], &[], 10).await }
 
@@ -518,6 +521,7 @@ pub(super) fn failure_text(error: &Failure) -> String {
         Some("connect_email_taken") => tr_shared("connect_email_taken", &[]),
         Some("connect_preview_port_refused") => tr("connect_preview_port_refused"),
         Some("connect_not_running") => tr("ports_link_connect_off"),
+        Some("connect_link_insecure") => tr_shared("integrations_validation_url_insecure", &[]),
         Some("port_not_http") => tr("ports_not_page"),
         Some("connect_account_machine_pending") => tr_shared("connect_device_waiting_release", &[]),
         Some("connect_account_machine_unknown" | "connect_account_machine_revoked") => tr("connect_account_machine_unknown"),
@@ -1445,6 +1449,11 @@ impl Hangar {
         cx.notify();
     }
 
+    /// O servidor entra na conta pela sessão do app, e o caminho até ele não a mostra à rede; senão, só a senha.
+    fn takes_session(&self) -> bool {
+        self.connect.status.ok().is_some_and(|status| status.link_session) && self.api.as_ref().is_some_and(|api| api.sends_privately(&LINK_PATH))
+    }
+
     /// O e-mail foi provado na página: o servidor a ligar, com as etapas já na tela.
     pub(super) fn connect_link_started(&mut self) -> Option<Api> {
         let api = self.api.clone().filter(|_| !self.connect.saving)?;
@@ -1908,7 +1917,7 @@ impl Hangar {
         let label = link_button_label(saving, relink, create);
         let email_ok = link_form_ready(form, create, cx);
         // Com a entrada pelo e-mail na abertura, só daqui se chega ao outro formulário.
-        let other = !relink && self.connect.status.ok().is_some_and(|status| status.link_session);
+        let other = !relink && self.takes_session();
         Some(settings_box().p_5().gap_3()
             .child(div().flex().items_center().gap_2()
                 .child(connect_mark("connect-form-mark", 24., false, true))
@@ -2195,7 +2204,7 @@ impl Hangar {
                     None if self.connect.by_session => page.child(link_steps(0, None, None, cx.reduce_motion())),
                     None => {
                         // O cartão de conexão aberto por cima usa a mesma entrada.
-                        let sign_in = (status.link_session && !self.connection_dialog).then(|| self.render_link_entry(LinkPlace::Page, window, cx));
+                        let sign_in = (self.takes_session() && !self.connection_dialog).then(|| self.render_link_entry(LinkPlace::Page, window, cx));
                         page.child(self.render_connect_hero(sign_in, cx))
                     }
                     Some(entry) => page.children(self.render_connect_form(entry, false, cx)),
@@ -3002,6 +3011,8 @@ mod tests {
         crate::i18n::english_in_this_thread(false);
         let refused = Failure { code: Some("connect_port_is_main".into()), ..Failure::local("porta 8768 é a do servidor") };
         assert_eq!(failure_text(&refused), tr_shared("connect_failed_port", &[]));
+        let refused = Failure { code: Some("connect_link_insecure".into()), ..Failure::local("connect_link_insecure") };
+        assert_eq!(failure_text(&refused), tr_shared("integrations_validation_url_insecure", &[]));
     }
 
     #[test]

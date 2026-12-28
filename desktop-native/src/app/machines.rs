@@ -925,11 +925,18 @@ impl Hangar {
     pub(super) fn forget_entries(&mut self, entry_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let hosts = self.servers.iter().filter(|s| entry_ids.contains(&s.id)).flat_map(super::account_machines::connect_hosts).collect();
         self.keep_out(hosts, window, cx);
-        self.drop_entries(entry_ids, cx);
+        self.drop_entries(entry_ids, window, cx);
     }
 
     /// Só tira da lista, sem anotar que a pessoa tirou.
-    pub(super) fn drop_entries(&mut self, entry_ids: &[String], cx: &mut Context<Self>) {
+    pub(super) fn drop_entries(&mut self, entry_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        // Ainda conectada, a gravação da lista a devolveria ao arquivo: sai como no "Remover".
+        if self.servers.iter().any(|s| entry_ids.contains(&s.id) && self.is_active_key(&servers::norm(&s.address))) {
+            if !self.leave_connection(Leave::Remove, entry_ids, window, cx) {
+                window.push_notification(Notification::error(tr("machines_remove_error")), cx);
+            }
+            return;
+        }
         self.servers.retain(|s| !entry_ids.contains(&s.id));
         for id in entry_ids { self.machines.ids.remove(id); self.machines.reasons.remove(id); }
         self.servers_rev += 1;
@@ -1802,12 +1809,20 @@ impl Hangar {
     /// Sair apaga o arquivo das conexões; remover tira dele só esta máquina. Nos dois a conexão acaba. Falso quando o disco
     /// recusou; aí nada muda na tela além do aviso.
     fn forget_connection(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.machines.leave_error = None;
         let leaving = if leave == Leave::Remove { connected_entries(&self.machine_lines()) } else { Vec::new() };
+        let hosts = self.servers.iter().filter(|s| leaving.contains(&s.id)).flat_map(super::account_machines::connect_hosts).collect();
+        let left = self.leave_connection(leave, &leaving, window, cx);
+        if left { self.keep_out(hosts, window, cx); }
+        left
+    }
+
+    /// `leaving`: as entradas que saem junto com a conexão, no Remover.
+    fn leave_connection(&mut self, leave: Leave, leaving: &[String], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.machines.leave_error = None;
         let removed = saved_connection_path().map_or(Ok(()), |path| save_in_order(&LAST_SAVE, save_ticket(), || match (leave, &self.saved_unread) {
             // O arquivo ainda não foi lido: a lista da memória não tem as outras máquinas, e gravá-la as apagaria.
             (Leave::Remove, Some(reason)) => Err(std::io::Error::other(reason.clone())),
-            (Leave::Remove, None) => forget_saved(&path, &self.servers, &leaving, &self.readded),
+            (Leave::Remove, None) => forget_saved(&path, &self.servers, leaving, &self.readded),
             (Leave::SignOut, _) => match std::fs::remove_file(path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
@@ -1823,7 +1838,7 @@ impl Hangar {
         self.drop_connection(window, cx);
         (self.api, self.server, self.unsaved_connection) = (None, None, None);
         // Só depois de a conexão acabar: com ela ativa, a gravação da lista devolveria a máquina ao arquivo.
-        if leave == Leave::Remove { self.forget_entries(&leaving, window, cx); }
+        if leave == Leave::Remove { self.drop_entries(leaving, window, cx); }
         // Com a conta guardada, os computadores dela voltariam sozinhos na próxima abertura.
         else { self.sign_in_forget(window, cx); }
         self.reset_device(window, cx);

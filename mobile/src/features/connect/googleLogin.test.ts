@@ -22,8 +22,7 @@ it('o desafio é o SHA-256 do segredo em base64url, e cada pedido tem o seu', ()
 
 it('o segredo guardado sai uma vez só', async () => {
   await savePendingGoogle('fixture-verifier');
-  expect(await takePendingGoogle()).toBe('fixture-verifier');
-  expect(await takePendingGoogle()).toBeNull();
+  expect(await Promise.all([takePendingGoogle(), takePendingGoogle()])).toEqual(['fixture-verifier', null]);
 });
 
 it('depois de dez minutos o pedido não vale mais', async () => {

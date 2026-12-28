@@ -10,7 +10,9 @@ import { toast } from '../../ui/Toast';
 import { markNoticeSeen, newDeviceNotices, noticeSeen, since, useConnect } from './connectStore';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Ao abrir o app e ao voltar a ele, relê a conta: os computadores que faltam entram, e quem entrou sozinho nela vira aviso. */
+const READ_EVERY_MS = 60_000;
+
+/** Ao abrir o app, ao voltar a ele e a cada minuto com ele aberto, relê a conta: os computadores que faltam entram, e quem entrou sozinho nela vira aviso. */
 export function ConnectWatch() {
   const { theme } = useUnistyles();
   const { success, error: danger } = theme.tokens.status;
@@ -22,7 +24,9 @@ export function ConnectWatch() {
     sync();
     const tracker = createForegroundReturnTracker(AppState.currentState);
     const sub = AppState.addEventListener('change', (state) => { if (tracker.onChange(state).returnedFromBackground) sync(); });
-    return () => sub.remove();
+    // O aviso de computador ligado só vem com algum servidor em falha: sem a volta, o novo esperaria reabrir o app.
+    const timer = setInterval(() => { if (AppState.currentState === 'active') sync(); }, READ_EVERY_MS);
+    return () => { sub.remove(); clearInterval(timer); };
   }, [listReady]);
 
   useEffect(() => {

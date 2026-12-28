@@ -11,7 +11,7 @@ import { Notice } from '../machines/parts';
 import { ConnectMark } from './ConnectHero';
 import { ConnectMachines, useAccountPolling } from './ConnectMachines';
 import { MachineState, useMachineStatus } from './MachineState';
-import { useConnect } from './connectStore';
+import { sameMachine, useConnect } from './connectStore';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** A conta aberta: logo depois de entrar, "Você entrou"; no resto, os computadores e os ajustes dela.
@@ -42,11 +42,12 @@ function Entered({ created, onContinue, onPassword }: { created: boolean; onCont
   const loading = useConnect((s) => s.loadingMachines);
   useAccountPolling();
   const empty = machines?.length === 0;
+  const allIn = useServers((s) => !!machines?.every((machine) => ownServers(s.servers).some((server) => !server.disabled && sameMachine(server, machine))));
   return <View style={styles.page}>
     <View style={styles.header}>
       <ConnectMark size={64} />
       <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.connect_entered_title()}</Text>
-      {machines?.length ? <Text style={[styles.subtitle, { color: c.muted }]}>{m.connect_entered_subtitle()}</Text> : null}
+      {machines?.length ? <Text style={[styles.subtitle, { color: c.muted }]}>{allIn ? m.connect_entered_subtitle() : m.connect_computers_title()}</Text> : null}
       {empty ? <Text style={[styles.subtitle, { color: c.muted }]}>{m.connect_entered_empty()}</Text> : null}
     </View>
     {machines === null && !error ? <Text accessibilityLiveRegion="polite" style={[styles.subtitle, { color: c.muted }]}>{m.comum_carregando()}</Text> : null}

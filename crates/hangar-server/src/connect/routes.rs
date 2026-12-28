@@ -662,12 +662,18 @@ async fn account_settings_save(State(st): State<Arc<AppState>>, ConnectInfo(peer
     }
 }
 
-/// Os aparelhos locais do que saiu caem na próxima leitura da conta: a resposta não diz quais foram.
+/// A resposta não diz quem mais saiu: a conta é relida para os aparelhos locais deles caírem já. Falhou, a leitura
+/// periódica os tira.
 async fn account_device_deny(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     match account_devices::deny(&linked, &id).await {
-        Ok(()) => reply(&headers, StatusCode::OK, json!({"ok": true})),
+        Ok(()) => {
+            if account_devices::apply_revocations(&linked, &st.connect_devices).await.is_err() {
+                tracing::warn!(code = "connect_deny_local_pending", "recusa aceita; os aparelhos locais saem na próxima leitura da conta");
+            }
+            reply(&headers, StatusCode::OK, json!({"ok": true}))
+        }
         Err(failure) => failed(&headers, failure.into()),
     }
 }

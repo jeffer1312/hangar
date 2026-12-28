@@ -13,7 +13,8 @@ caminhos abaixo. Dá para usar mais de um no mesmo celular.
 
 Funciona no 4G e em qualquer Wi-Fi, sem VPN e sem mexer no roteador.
 
-1. No computador, abra o Hangar e toque em **Entrar com Google**, ou digite o seu e-mail e o código que chega nele.
+1. No computador, abra o Hangar e toque em **Entrar com Google**, ou digite o seu e-mail e o código que chega nele. Se ele já
+   mostra as suas sessões, a mesma entrada fica em **Configurações › Máquinas e acesso › Connect**.
 2. No celular, entre do mesmo jeito, com o mesmo e-mail. No iPhone, use o código.
 3. Os computadores da conta aparecem e conectam sozinhos. Repita o passo 1 em cada computador novo: ele aparece em todos os
    aparelhos. O que está desligado mostra **Entra quando ligar**.

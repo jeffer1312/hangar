@@ -22,7 +22,7 @@ const KEY = 'cp_connect_account_v1';
 // Fora da chave da conta: sair e entrar de novo reaproveita o aparelho já liberado.
 const DEVICE_KEY = 'cp_connect_device_v1';
 const DEVICES_TIMEOUT_MS = 15_000;
-// O que a pessoa tirou deste app, por serviço, conta e endereço do computador: sobrevive a sair e entrar.
+// O que a pessoa tirou deste app, pelo endereço do computador, que já traz a conta: sobrevive a sair e entrar.
 const REMOVED_KEY = 'cp_connect_removed_v1';
 const NOTICE_SEEN_KEY = 'cp_connect_notice_seen_v1';
 // Espera entre as tentativas de adicionar sozinho; a última se repete.
@@ -202,8 +202,8 @@ const retryable = (error: unknown) => {
 };
 
 const accountKey = (prefix: string, account: ConnectAccount, id: string) => `${prefix}:${account.serviceUrl}|${account.name}|${id}`;
-export const removedFromApp = (account: ConnectAccount, machine: ConnectMachine) =>
-  prefs.getBoolean(accountKey(REMOVED_KEY, account, machine.host)) === true;
+const removedKey = (host: string) => `${REMOVED_KEY}:${host}`;
+export const removedFromApp = (machine: ConnectMachine) => prefs.getBoolean(removedKey(machine.host)) === true;
 export const noticeSeen = (account: ConnectAccount, key: string) => prefs.getBoolean(accountKey(NOTICE_SEEN_KEY, account, key)) === true;
 export const markNoticeSeen = (account: ConnectAccount, key: string) => prefs.set(accountKey(NOTICE_SEEN_KEY, account, key), true);
 
@@ -416,6 +416,12 @@ export const useConnect = create<ConnectState>((set, get) => {
   // Sessão que acabou de provar o e-mail: por ela o aparelho entra liberado.
   let provenToken = '';
   let addTimer: ReturnType<typeof setTimeout> | undefined;
+  // Entrar em outra conta ou sair muda o número: a confirmação que ainda estava no caminho não reabre a anterior.
+  let authTurn = 0;
+  // Mudar o ajuste muda o número: a leitura que saiu antes traria o valor antigo.
+  let settingsTurn = 0;
+  // Os que saíram do app com uma entrada em voo: ela não os traz de volta.
+  const dropped = new Map<string, number>();
 
   const sessionOf = (account: ConnectAccount): AccountSession => {
     const device = get().device;
@@ -558,7 +564,7 @@ export const useConnect = create<ConnectState>((set, get) => {
     let next = Infinity;
     for (const machine of missingMachines(machines, servers)) {
       const entry = get().entries[machine.machine_id];
-      if (removedFromApp(account, machine) || (entry && !entry.retryAt)) continue;
+      if (removedFromApp(machine) || (entry && !entry.retryAt)) continue;
       const wait = (entry?.retryAt ?? 0) - Date.now();
       if (wait > 0) next = Math.min(next, wait);
       else void requestEntry(machine);
@@ -572,12 +578,14 @@ export const useConnect = create<ConnectState>((set, get) => {
     const { phase, fails = 0 }: Partial<MachineEntry> = entries[id] ?? {};
     if (!account || !machine.online || phase === 'asking' || phase === 'waiting') return null;
     setEntry(id, { phase: 'asking' });
+    const droppedBefore = dropped.get(id);
     // A entrada é da conta que pediu: trocada no meio da espera, o resultado não marca a conta nova.
     const sameAccount = () => get().account?.token === account.token;
     try {
       const install = await installId();
       const server = await addMachine(sessionOf(account), machine, deviceName(),
         () => { if (sameAccount()) setEntry(id, { phase: 'waiting' }); }, install.id);
+      if (dropped.get(id) !== droppedBefore) return null;
       // O token sai uma vez só e a máquina é desta pessoa: guarda mesmo se a conta mudou.
       const saved = useServers.getState().addConnected(server);
       if (sameAccount()) setEntry(id, null);
@@ -596,6 +604,7 @@ export const useConnect = create<ConnectState>((set, get) => {
 
   // Fora da conta (ou deste app) a entrada guardada só ficaria recusando.
   function dropServers(machine: ConnectMachine) {
+    dropped.set(machine.machine_id, (dropped.get(machine.machine_id) ?? 0) + 1);
     const servers = useServers.getState();
     for (const server of ownServers(servers.servers).filter((candidate) => sameMachine(candidate, machine))) servers.remove(server.id);
   }
@@ -624,6 +633,7 @@ export const useConnect = create<ConnectState>((set, get) => {
   /** `email`: o que esta entrada acabou de provar. */
   async function adopt(session: AccountSession, name: string, entered: ConnectState['entered'] = null, email = '') {
     const account = { ...session, name: normalizeGuestUser(name) };
+    authTurn++;
     try { await SecureStore.setItemAsync(KEY, JSON.stringify(account)); }
     catch { throw new Error(m.connect_error_vault()); }
     vouched.clear();
@@ -684,9 +694,11 @@ export const useConnect = create<ConnectState>((set, get) => {
       const email = normalizeGuestUser(rawEmail);
       // A conta guardada é lida antes: lida depois, a leitura atrasada apagaria a que esta entrada abre.
       await get().load();
+      const turn = authTurn;
       let signed: SignedIn;
       try { signed = await confirmServiceLoginCode(CONNECT_SERVICE_URL, requestId, email, code); }
       catch (error) { throw new Error(failure(error, 'code')); }
+      if (turn !== authTurn) return;
       await adoptProven(signed, email);
     },
     async startGoogle() {
@@ -714,6 +726,7 @@ export const useConnect = create<ConnectState>((set, get) => {
       catch { throw new Error(m.connect_error_vault()); }
       if (!verifier) return 'ignored';
       set({ googleWaiting: false });
+      const turn = authTurn;
       if (!code) throw new Error((GOOGLE_ERRORS[refusal ?? ''] ?? m.login_google_failed)());
       let signed: SignedIn;
       try { signed = await finishGoogleLogin(CONNECT_SERVICE_URL, code, verifier); }
@@ -721,6 +734,7 @@ export const useConnect = create<ConnectState>((set, get) => {
         // Aqui o código é o do navegador, não o que a pessoa digita.
         throw new Error(statusOf(error) === 401 ? m.login_google_failed() : failure(error, 'code'));
       }
+      if (turn !== authTurn) return 'ignored';
       await adoptProven(signed);
       return 'done';
     },
@@ -787,6 +801,7 @@ export const useConnect = create<ConnectState>((set, get) => {
       return { kind: 'account' };
     },
     async signOut() {
+      authTurn++;
       try { await SecureStore.deleteItemAsync(KEY); }
       catch { throw new Error(m.connect_error_vault()); }
       signedOut('');
@@ -855,22 +870,19 @@ export const useConnect = create<ConnectState>((set, get) => {
       const { account, entries } = get();
       const phase = entries[machine.machine_id]?.phase;
       if (!account || phase === 'asking' || phase === 'waiting') return null;
-      prefs.remove(accountKey(REMOVED_KEY, account, machine.host));
+      prefs.remove(removedKey(machine.host));
       // O toque recomeça a contagem das falhas; desligado, a linha passa a dizer que ele entra quando ligar.
       setEntry(machine.machine_id, null);
       return requestEntry(machine);
     },
     removeFromApp(machine) {
-      const { account } = get();
-      if (!account) return;
-      prefs.set(accountKey(REMOVED_KEY, account, machine.host), true);
+      prefs.set(removedKey(machine.host), true);
       dropServers(machine);
       setEntry(machine.machine_id, null);
     },
     forgetServer(server) {
-      const { account } = get();
       const host = server.connectHost ?? hostOf(server);
-      if (account && host) prefs.set(accountKey(REMOVED_KEY, account, host), true);
+      if (host) prefs.set(removedKey(host), true);
       useServers.getState().remove(server.id);
     },
     async reenter(server) {
@@ -948,7 +960,8 @@ export const useConnect = create<ConnectState>((set, get) => {
     async refreshSettings() {
       const { account } = get();
       if (!account) return;
-      const same = () => get().account?.token === account.token;
+      const turn = settingsTurn;
+      const same = () => get().account?.token === account.token && turn === settingsTurn;
       try {
         const settings = await accountSettings(sessionOf(account));
         if (same()) set({ settings });
@@ -964,8 +977,10 @@ export const useConnect = create<ConnectState>((set, get) => {
     async setRequireApproval(on) {
       const { account } = get();
       if (!account) throw new Error(m.connect_session_ended());
+      settingsTurn++;
       try {
         const settings = await setServiceRequireApproval(sessionOf(account), on);
+        settingsTurn++;
         if (get().account?.token === account.token) set({ settings });
       } catch (error) { throw new Error(failure(error, 'machine')); }
     },

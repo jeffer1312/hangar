@@ -456,7 +456,8 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
   const hasPassword = useConnect((s) => s.settings?.has_password);
   // Aparelho não liberado não lê o ajuste: com e-mail na conta, o código fica à mão ao lado da senha.
   const canUseCode = useConnect((s) => !!s.email?.email);
-  const [byCode, setByCode] = useState(hasPassword === false);
+  const [codeChosen, setCodeChosen] = useState(false);
+  const byCode = codeChosen || hasPassword === false;
   const [password, setPassword] = useState('');
   const [requestId, setRequestId] = useState('');
   const [code, setCode] = useState('');
@@ -472,7 +473,7 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
     void action.run(async () => {
       try { return await useConnect.getState().requestDeletionCode(); }
       catch (error) { haptic.error(); throw error; }
-    }, (id) => { setByCode(true); setRequestId(id); setCode(''); });
+    }, (id) => { setCodeChosen(true); setRequestId(id); setCode(''); });
   };
   // A folha nativa desmontada ainda aberta fica presa na tela: ela fecha antes de a conta sair e a tela trocar.
   const closeFirst = () => closed.current ? Promise.resolve() : new Promise<void>((resolve) => {

@@ -941,17 +941,20 @@ impl Hangar {
         let Some(account) = self.sign_in.saved.as_ref().and_then(|s| s.account.clone()) else { return };
         self.sign_in_restart(None);
         self.account_left();
+        let wizard = self.sign_in_wizard();
         let api = match place {
             LinkPlace::Page => self.connect_link_started(),
-            LinkPlace::Setup => self.sign_in_wizard().and_then(|wizard| wizard.update(cx, |wizard, cx| wizard.link_started(cx))),
+            LinkPlace::Setup => wizard.as_ref().and_then(|wizard| wizard.update(cx, |wizard, cx| wizard.link_started(cx))),
         };
+        // A resposta é do assistente que pediu: fechado, ela não vai para o que abriu depois.
+        let wizard = wizard.map(|wizard| wizard.downgrade());
         let Some(api) = api else { return self.read_connect_account(window, cx) };
         let name = if api.is_loopback() { super::invite::computer_name().unwrap_or_default() } else { self.vault_machine_label(&self.active_key(), cx) };
         let saved = self.connect_send_later();
         self.sign_in_link(api, &name, account, window, cx, move |this, result, window, cx| match place {
             LinkPlace::Page => { this.runtime.spawn(saved(ConnectReply::Saved(result))); }
-            LinkPlace::Setup => if let Some(wizard) = this.sign_in_wizard() {
-                wizard.update(cx, |wizard, cx| wizard.linked(result, false, window, cx));
+            LinkPlace::Setup => if let Some(wizard) = &wizard {
+                let _ = wizard.update(cx, |wizard, cx| wizard.linked(result, false, window, cx));
             },
         });
         // Os outros computadores não esperam a ligação deste.
@@ -1041,10 +1044,7 @@ impl Hangar {
             }
             Reply::NoGoogle => {
                 self.sign_in.stage = Stage::Form;
-                match self.sign_in.place {
-                    Some(_) => self.sign_in_by_password(String::new(), Some(tr_shared("login_password_only", &[])), window, cx),
-                    None => self.sign_in.error = Some(tr_shared("connect_error_google_unavailable", &[])),
-                }
+                self.sign_in_by_password(String::new(), Some(tr_shared("login_password_only", &[])), window, cx);
             }
             Reply::EmailCode { resent, result } => {
                 self.sign_in.busy = false;
@@ -1343,7 +1343,8 @@ impl Hangar {
                 // O Hangar daqui aparece antes de entrar na conta, e fica quando não entra.
                 let apart = here.is_some_and(|here| here.api.is_some()) && !machines.iter().any(|(_, standing)| *standing == Standing::This);
                 let others = machines.iter().any(|(_, standing)| *standing != Standing::This);
-                let text = tr_shared(if others { "connect_entered_subtitle" } else { "connect_entered_empty" }, &[]);
+                let all_in = machines.iter().all(|(_, standing)| matches!(standing, Standing::This | Standing::InApp));
+                let text = tr_shared(if !others { "connect_entered_empty" } else if all_in { "connect_entered_subtitle" } else { "connect_computers_title" }, &[]);
                 let hold = *hold;
                 card.child(div().text_center().child(muted(text)))
                     .children(apart.then(|| entered_row("this", super::invite::computer_name().unwrap_or_else(|| tr("connect_computer_this")), standing_label(&Standing::This, true)

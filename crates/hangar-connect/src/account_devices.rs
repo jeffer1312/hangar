@@ -142,9 +142,15 @@ pub async fn revoke(linked: &Linked, id: &str) -> Result<(), Failure> {
 pub async fn deny(linked: &Linked, id: &str) -> Result<(), Failure> {
     checked(id)?;
     let (client, session) = connect(linked)?;
-    match client.deny_account_device(&session, id).await.map_err(Failure::from) {
-        Err(Failure::DeviceUnknown) => Ok(()),
-        other => other,
+    client.deny_account_device(&session, id).await.or_else(deny_outcome)
+}
+
+/// Só o 404 do próprio serviço diz que o aparelho já saiu; o de quem está no caminho, ou de serviço sem a rota, não tirou nada.
+fn deny_outcome(error: Error) -> Result<(), Failure> {
+    match error.status() {
+        Some(404) if error.from_service() => Ok(()),
+        Some(404) => Err(Failure::Failed(404)),
+        _ => Err(error.into()),
     }
 }
 
@@ -209,6 +215,13 @@ pub async fn apply_revocations_from(rows: &[AccountDevice], devices: &Arc<Store>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Não fui eu" que não chegou ao serviço não pode parecer feito.
+    #[test]
+    fn only_the_service_says_the_denied_device_is_already_gone() {
+        assert!(matches!(deny_outcome(Error::new(Code::ConnectRequestFailed, Some(404))), Err(Failure::Failed(404))));
+        assert!(matches!(deny_outcome(Error::new(Code::ConnectSameLogin, Some(409))), Err(Failure::SameLogin)));
+    }
 
     #[test]
     fn a_revoked_answer_to_the_list_refuses_this_machine() {

@@ -54,8 +54,8 @@ export function LoginScreen() {
   // O estado `busy` só chega no próximo render: dois toques seguidos passariam os dois.
   const inFlight = useRef(false);
   useEffect(() => { void useConnect.getState().load(); }, []);
-  // O retorno do Google abre a conta por outra tela, com esta embaixo.
-  useEffect(() => { if (entered) setAccountOpen(true); }, [entered]);
+  // O retorno do Google abre a conta por outra tela, com esta embaixo. Nos outros modos quem abre é quem concluiu.
+  useEffect(() => { if (entered && mode === 'entry') setAccountOpen(true); }, [entered, mode]);
 
   const openPassword = (login = '', reason = '') => {
     if (login) setName(login);

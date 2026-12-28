@@ -970,6 +970,18 @@ describe('retorno do Google', () => {
     expect(finishes(calls).map((call) => call.body)).toEqual([{ code: 'fixture-code', verifier: 'fixture-verifier' }]);
   });
 
+  it('sair enquanto o Google responde não reabre a conta', async () => {
+    network({ machines: [], route: ({ url }) => {
+      if (url.pathname !== '/v1/login/google/finish') return undefined;
+      void connect().signOut();
+      return json({ token: 'google-token', name: 'k3x9', created: false });
+    } });
+    await savePendingGoogle('fixture-verifier');
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(connect().account).toBeNull();
+    expect(vault.has(ACCOUNT_KEY)).toBe(false);
+  });
+
   it('desistência no navegador diz o motivo e gasta o pedido', async () => {
     const calls = google();
     await savePendingGoogle('fixture-verifier');
