@@ -535,14 +535,15 @@ impl Hangar {
     /// mesmo lugar volta a ser o resumo.
     fn work_line_header(&self, row: &str, open: bool, done: &[String], cx: &mut Context<Self>) -> Button {
         let toggle_key = row.to_owned();
-        let (line, action) = self.work_line(done);
+        // O tempo ao vivo é pintado fora da linha e precisa de uma largura reservada.
+        let (line, action, clock_slot) = self.work_line(done);
         Button::new(SharedString::from(format!("work-line-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
             .w_full().h_auto().px(px(4.)).py(px(0.)).rounded(px(8.)).toggled(open)
             .accessibility_label(done.iter().fold(action, |label, item| format!("{label} · {item}")))
             .child(div().w_full().flex().items_center().gap(px(10.))
-                .child(line.flex_1().min_w_0())
+                .child(line.min_w_0().when(clock_slot || !appearance::conversation_beta(), |el| el.flex_1()))
                 .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)))
     }
@@ -634,13 +635,15 @@ impl Hangar {
         let clock_el = summary.duration.filter(|_| !live).map(|d| div().font_family(theme::CODE_MONO).text_size(px(11.5))
             .text_color(theme::muted()).child(chrome::format_elapsed(d)));
 
+        let beta = appearance::conversation_beta();
         let header = if hosts_work_line { self.work_line_header(row, open, &done, cx) } else { Button::new(SharedString::from(format!("capsule-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
             .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
             .accessibility_label(a11y_label)
-            .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
-                .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).overflow_hidden()
+            .child(div().w_full().flex().items_center().gap(px(if beta { 16. } else { 10. }))
+                .when(!beta, |el| el.justify_between())
+                .child(div().min_w_0().when(!beta, |el| el.flex_1()).flex().items_center().gap(px(8.)).overflow_hidden()
                     .child(chrome::brain_badge(24., 15., pulse_slot))
                     .child(headline_el)
                     .when(!shown_meta.is_empty(), |el| {

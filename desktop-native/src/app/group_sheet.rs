@@ -196,7 +196,7 @@ impl Hangar {
 
     /// Chips do compositor: o do grupo (só o glifo sem grupo; com um par, o nome e o estado dele; com mais, "grupo (n)") e,
     /// agrupada, o "mandar pro grupo".
-    pub(super) fn render_group_chips(&self, session: &SessionInfo, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_group_chips(&self, session: &SessionInfo, label_width: f32, cx: &mut Context<Self>) -> Div {
         let peers = self.live_peers(&session.name);
         let label = match peers.as_slice() {
             [] => None,
@@ -210,7 +210,7 @@ impl Hangar {
             .hover(theme::hover()).active(theme::hover())).flex_shrink_0().h(px(22.)).px(px(6.)).rounded(px(6.));
         let chip = quiet("composer-group").tooltip(tip).accessibility_label(web("composer_pareamento_sessoes"))
             .child(div().flex().items_center().gap(px(5.)).text_xs().text_color(color).child(glyph(13., color))
-                .when_some(label, |el, label| el.child(div().max_w(px(160.)).truncate().child(label)))
+                .when_some(label, |el, label| el.child(div().max_w(px(label_width)).truncate().child(label)))
                 .when_some(paired_state, |el, state| el.child(dot(&state).size(px(7.)))))
             .on_click(cx.listener(|this, _, window, cx| this.open_group_sheet(window, cx)));
         let on = self.selected_key().is_some_and(|key| self.group_targets(&key, "").is_some());

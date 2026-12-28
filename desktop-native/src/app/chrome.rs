@@ -494,7 +494,7 @@ impl Elapsed {
 
 /// O que já foi feito e, mais apagados, os tokens: faltando lugar, corta sem passar do fim da linha.
 pub fn work_details(done: &str, tokens: &str) -> Div {
-    div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(10.)).whitespace_nowrap().text_size(px(12.5))
+    div().min_w_0().overflow_hidden().flex().items_center().gap(px(12.)).whitespace_nowrap().text_size(px(12.5))
         .when(!done.is_empty(), |el| el.child(div().flex_none().text_color(theme::muted()).child(done.to_owned())))
         .when(!tokens.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::faint()).child(tokens.to_owned())))
 }
