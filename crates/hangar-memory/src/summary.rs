@@ -983,7 +983,9 @@ fn write_entries(
                     // Saiu pelo Sonho, que junta e eleva: o que a conversa ensina de novo ainda entra. A que a pessoa
                     // apagou continua sem voltar.
                     Err(Error::NotFound) if store.is_deleted(&entry_id)? && !store.deleted_by_person(&entry_id)? => {
-                        let suffix = fingerprint(format!("{entry_id}:x").as_bytes());
+                        // O mesmo sufixo de quando ela estava arquivada: o tema segue numa nota só.
+                        let revision = store.deleted_revision(&entry_id)?.unwrap_or_default();
+                        let suffix = fingerprint(format!("{entry_id}:{revision}").as_bytes());
                         entry_id = slug_id(asked, &slug, Some(&suffix[..8]));
                     }
                     Ok(existing) if existing.validity != Validity::Current => {

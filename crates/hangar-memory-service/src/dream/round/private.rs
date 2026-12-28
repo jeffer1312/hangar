@@ -767,6 +767,7 @@ fn reopen_sweep(state: &mut State, config: &Config, pid: &str, listed: &Listed) 
 /// O que uma rodada deixou para a decisão de abrir outra na mesma noite.
 struct Round {
     counts: NoteCounts,
+    cost: f64,
     /// Deu por lida alguma nota que não estava: sem isso, outra rodada releria e pagaria o mesmo.
     advanced: bool,
     /// O provedor da assinatura que respondeu no lugar do pagador do Sonho.
@@ -811,7 +812,8 @@ async fn night(
         progress::project(idx, |p| p.notes = Some(total));
         // Gravado a cada rodada: a queda do servidor no meio da noite não faz pagar de novo o que já foi lido.
         state.save(&ctx.paths.state()).map_err(|_| "dream_state_unwritable")?;
-        if !round.advanced || record.cost_usd >= ctx.config.project_cap_usd {
+        // Com menos folga que o custo da última, a próxima seria cortada no meio: paga e sem resultado.
+        if !round.advanced || ctx.config.project_cap_usd - record.cost_usd < round.cost.max(f64::EPSILON) {
             break;
         }
         // A assinatura não informa custo: sem folga na semana, a próxima rodada fica para outra noite.
@@ -1271,7 +1273,7 @@ async fn review(
     entry.last_cost_usd = record.cost_usd;
     ctx.st.embeddings.changed();
     ctx.st.memory_sync.wake.notify_one();
-    Ok(Some(Round { counts, advanced, subscription }))
+    Ok(Some(Round { counts, cost, advanced, subscription }))
 }
 
 /// O que a revisão lê: as notas do lote e, num projeto, o catálogo das camadas.
@@ -1733,12 +1735,13 @@ fn held_by_projects(ctx: &Ctx<'_>, generation: u64, pid: &str) -> Held {
         .ok())
 }
 
-/// Apaga o que está arquivado desde antes de `limit`.
+/// Apaga o que o Sonho arquivou antes de `limit`.
 fn drop_archived(ctx: &Ctx<'_>, generation: u64, pid: &str, limit: chrono::DateTime<chrono::Utc>) -> Result<(), String> {
-    with_store(&ctx.st.hangar_dir, generation, pid, false, |store| {
-        let old = store.archived_before(limit)?;
-        if old.is_empty() { Ok(()) } else { store.delete_batch(&old) }
-    })
+    let dir = &ctx.st.hangar_dir;
+    let store = with_root_store(dir, generation, pid, false, |root, _| open_checked(root, pid, false))?;
+    // Ler o acervo fica fora da trava, como na revisão.
+    let old = store.archived_before(limit).map_err(failure)?;
+    if old.is_empty() { Ok(()) } else { with_store(dir, generation, pid, false, |store| store.delete_batch(&old)) }
 }
 
 /// O relatório de cada noite sai do acervo depois do prazo: sem isso, eles viram o maior volume dele.
@@ -1961,8 +1964,14 @@ fn apply_actions(
                 let Some(old) = live.get(old_id).cloned() else {
                     continue;
                 };
-                let Some((newer, _, _)) = target_of(layers, live, &old.id, new_id)? else {
-                    continue;
+                // A substituta que saiu antes neste lote leva à que ficou no lugar dela.
+                let end = leaving.moved.end_of(new_id).filter(|end| *end != old_id).map(str::to_owned);
+                let Some(end) = end else { continue };
+                let newer = if leaving.moved.contains(new_id) {
+                    end
+                } else {
+                    let Some((newer, _, _)) = target_of(layers, live, &old.id, &end)? else { continue };
+                    newer
                 };
                 if refused.contains(old_id) || old.pinned || old.validity != Validity::Current {
                     continue;
@@ -2098,11 +2107,12 @@ pub(in crate::dream) fn show_review(dir: &Path, generation: u64, record: &mut Ru
         });
         match shown {
             Ok((before, mut after, skipped, passing)) => {
-                place.retired.retain(|id| after.contains_key(id));
-                // A arquivada mantém o texto: no detalhe, o depois vazio é o que diz que ela saiu.
-                for id in place.retired.iter().filter(|id| before.contains_key(*id)) {
-                    after.insert(id.clone(), String::new());
+                // A arquivada mantém o texto: no detalhe, o depois vazio é o que diz que ela saiu. A criada e arquivada na
+                // mesma noite não aparece.
+                for id in &place.retired {
+                    if before.contains_key(id) { after.insert(id.clone(), String::new()); } else { after.remove(id); }
                 }
+                place.retired.retain(|id| after.contains_key(id));
                 (place.before, place.after) = (before, after);
                 if skipped > 0 {
                     // Com `written`, o `dream_io` é desta leitura: o gravado na noite vem sem ele.
@@ -2145,6 +2155,22 @@ fn shown_notes(
     for (id, text) in &place.after {
         let history = match store.history_view(id) {
             Ok(history) => history,
+            // Arquivada pela rodada e já apagada: o texto de antes ainda está no histórico.
+            Err(Error::NotFound) if place.retired.contains(id) => {
+                let snap = place.before.get(id).and_then(|raw| serde_json::from_str::<UndoSnapshot>(raw).ok());
+                match snap.map(|snap| store.dropped_version(id, snap.before_revision)) {
+                    Some(Ok(note)) => {
+                        before.insert(id.clone(), note.body);
+                        after.insert(id.clone(), String::new());
+                    }
+                    None | Some(Err(Error::NotFound)) => {}
+                    Some(Err(error)) => {
+                        skipped += 1;
+                        passing |= !matches!(error, Error::Unreadable(_) | Error::Invalid);
+                    }
+                }
+                continue;
+            }
             Err(Error::NotFound) => continue,
             Err(error) => {
                 skipped += 1;

@@ -1531,7 +1531,7 @@ fn memory_summary_learns_again_a_topic_the_dream_deleted_but_not_one_the_person_
         let note = Draft { id: Some(format!("notes/{topic}")), title: "Antiga".into(), body: "Antes.".into(), ..Default::default() };
         store.save(note).unwrap();
     }
-    store.delete_batch(&[("notes/sonho".into(), 1)]).unwrap();
+    store.archive_batch(&[("notes/sonho".into(), 1)]).unwrap();
     store.delete("notes/pessoa", 1).unwrap();
     let mut batch = Capture::begin(&store, "life", "tema").unwrap();
     batch.observe("m1", Role::User, "contexto do lote");
@@ -1541,6 +1541,13 @@ fn memory_summary_learns_again_a_topic_the_dream_deleted_but_not_one_the_person_
     assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap().saved, 1);
     let learned = store.current_notes().unwrap().into_iter().find(|n| n.body.contains("Fato novo.")).unwrap();
     assert!(learned.id.starts_with("notes/sonho-"), "{}", learned.id);
+    // Apagada a arquivada, o tema continua na mesma nota.
+    store.delete_batch(&[("notes/sonho".into(), 2)]).unwrap();
+    let mut batch = Capture::begin(&store, "outra", "tema").unwrap();
+    batch.observe("m2", Role::User, "contexto do lote");
+    let reply = json!({"entries": [{"kind":"note","topic":"sonho","title":"sonho","body":"Fato mais novo.","sources":[1],"confidence":0.9}]});
+    review_of(&store, &batch, "Resumo do lote").commit(&store, "claude", "conv2", &reply.to_string()).unwrap();
+    assert_eq!(store.current_notes().unwrap().iter().filter(|n| n.id.starts_with("notes/sonho")).count(), 1);
 }
 
 #[test]

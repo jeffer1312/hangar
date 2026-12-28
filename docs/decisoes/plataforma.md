@@ -2669,7 +2669,8 @@ proibia de aposentar, 1.751 estavam aposentadas e seguiam no disco, e os dois ma
 notas nunca lidas. Uma rodada por noite lia de 50 a 100 inéditas, menos do que nascia num dia cheio.
 
 - **Arquivar por 3 dias e apagar.** Arquivada, a nota já não aparece na busca, na abertura das sessões, nas ligações nem
-  no mapa. No começo da noite, a que está arquivada há mais de 3 dias é apagada, também a que alguém arquivou à mão; a fixada fica.
+  no mapa. No começo da noite, a que está arquivada há mais de 3 dias é apagada. O prazo vale só para o que o próprio Sonho arquivou (o commit diz): a
+  arquivada à mão ou por uma importação tem o desfazer dela e fica, como a fixada.
   A primeira versão apagava na hora, e o Desfazer precisava recriar a nota com outro ID a partir do Git, com risco de confundi-la
   com outra de mesmo nome. Arquivada, ela volta com o mesmo ID. Passado o prazo, a noite não se desfaz mais.
 - **Resumo de sessão.** O que tem mais de 7 dias sem mudança entra na faxina. O limite existe porque a captura ainda

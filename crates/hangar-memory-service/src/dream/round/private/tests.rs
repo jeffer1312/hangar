@@ -2645,6 +2645,10 @@ async fn dream_private_the_archive_is_deleted_when_its_time_is_up_and_the_run_no
     assert!(store.is_deleted("notes/sai").unwrap());
     assert_eq!(store.get("notes/fica").unwrap().validity, Validity::Current);
     assert_eq!(undo(&app.hangar_dir, generation, &record, &saved), Err("dream_memory_changed".into()));
+    // O detalhe da noite continua mostrando o que saiu.
+    show_review(&app.hangar_dir, generation, &mut record);
+    let place = &record.places[0];
+    assert_eq!((place.before["notes/sai"].as_str(), place.after["notes/sai"].as_str()), ("Passos.", ""));
 }
 
 /// As ações de um lote sobre `live`, com o que a rodada recusou.
@@ -2670,7 +2674,7 @@ fn dream_private_a_superseded_source_leaves_after_its_promotion() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     let mut live = BTreeMap::new();
-    for (id, kind) in [("sessions/velha", Kind::Summary), ("notes/nova", Kind::Note)] {
+    for (id, kind) in [("sessions/velha", Kind::Summary), ("notes/nova", Kind::Note), ("notes/final", Kind::Note)] {
         let note = store.save(Draft { id: Some(id.into()), title: id.into(), body: "Ensina.".into(), kind, ..Draft::default() }).unwrap();
         live.insert(note.id.clone(), note);
     }
@@ -2683,9 +2687,11 @@ fn dream_private_a_superseded_source_leaves_after_its_promotion() {
             title: "Regra".into(),
             body: "Regra.".into(),
         },
+        // A substituta também sai, antes: vale a que ficou no lugar dela.
+        ConsolidationAction::Merge { keep_id: "notes/final".into(), absorb_ids: vec!["notes/nova".into()], title: "Final".into(), body: "Juntas.".into() },
     ];
     assert!(applied(&store, &mut live, &BTreeMap::new(), &actions).is_empty());
-    assert!(store.get("notes/regra").unwrap().body.starts_with("Regra."));
+    assert_eq!(store.get("notes/regra").unwrap().body, "Regra.\n\nOrigem: [sessions/velha](./final.md)");
     assert!(archived(&store, "sessions/velha"));
 }
 
