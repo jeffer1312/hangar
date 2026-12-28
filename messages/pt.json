@@ -13864,6 +13864,8 @@
   "native_memory_map_hide_loose": "Esconder as sem ligação",
   "native_memory_map_found": "Encontradas: {n}",
   "native_memory_map_found_none": "Nenhuma nota com esse nome.",
+  "native_memory_map_found_hidden": "Entre as escondidas: {n}",
+  "native_memory_map_unreadable": "Não consegui ler as notas da memória.",
   "native_memory_map_spin": "Girar",
   "native_memory_map_pause": "Pausar",
   "native_memory_map_fit": "Enquadrar tudo",

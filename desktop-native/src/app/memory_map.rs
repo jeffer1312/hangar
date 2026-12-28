@@ -48,6 +48,12 @@ impl Place {
 #[derive(Deserialize)]
 struct Answer { places: Vec<Place>, #[serde(default)] partial: bool }
 
+/// Nenhum lugar lido e algum com falha é falha, não memória vazia.
+fn read_answer(value: Value) -> Result<Answer, String> {
+    let answer: Answer = serde_json::from_value(value).map_err(|_| tr("invalid_response"))?;
+    if answer.partial && answer.places.is_empty() { Err(tr("memory_map_unreadable")) } else { Ok(answer) }
+}
+
 /// O id que o explorador da Memória usa: nas camadas ele leva o nome delas na frente.
 fn explorer_id(place: &str, note: &str) -> String {
     if matches!(place, PERSONAL | KNOWLEDGE) { format!("{place}:{note}") } else { note.to_owned() }
@@ -77,7 +83,8 @@ pub(super) struct MemoryMap {
     outdated: Option<String>,
     /// Servidor de antes desta rota.
     missing: bool,
-    read_for: Option<u64>,
+    /// A memória está desligada no servidor: não há mapa a oferecer.
+    off: bool,
     read_at: Option<Instant>,
     graphs: HashMap<String, Arc<Graph>>,
     /// Mostra também as notas sem ligação.
@@ -87,8 +94,8 @@ pub(super) struct MemoryMap {
 }
 
 impl Hangar {
-    /// O servidor respondeu e conhece a rota: antes disso, nem o cartão nem a linha do catálogo aparecem.
-    pub(super) fn memory_map_offered(&self) -> bool { self.memory_map.places.value.is_some() && !self.memory_map.missing }
+    /// O servidor respondeu, conhece a rota e tem a memória ligada: antes disso, nem o cartão nem a linha do catálogo aparecem.
+    pub(super) fn memory_map_offered(&self) -> bool { { let map = &self.memory_map; map.places.value.is_some() && !map.missing && !map.off } }
 
     /// Lê o mapa quando ainda não leu nesta conexão ou quando a leitura envelheceu. Chamada a cada desenho de quem o mostra.
     pub(super) fn memory_map_wanted(&mut self, cx: &mut Context<Self>) {
@@ -96,43 +103,45 @@ impl Hangar {
         if map.places.loading { return; }
         let failed = map.outdated.is_some() || matches!(map.places.value, Some(Err(_))) && !map.missing;
         let wait = if failed { RETRY_AFTER } else { FRESH_FOR };
-        if map.read_for == Some(self.connection) && map.read_at.is_some_and(|at| at.elapsed() < wait) { return; }
+        if map.read_at.is_some_and(|at| at.elapsed() < wait) { return; }
         self.load_memory_map(cx);
     }
 
     fn load_memory_map(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let map = &mut self.memory_map;
-        (map.read_for, map.read_at) = (Some(self.connection), Some(Instant::now()));
+        map.read_at = Some(Instant::now());
         let seq = map.places.start();
         self.server_get(vec!["memory".into(), "graph".into()], vec![], 30, cx, move |this, result, cx| {
             let map = &mut this.memory_map;
             if map.places.seq != seq { return; }
             cx.notify();
             map.missing = matches!(&result, Err(e) if matches!(e.status, Some(404 | 405)));
+            map.off = matches!(&result, Err(e) if e.code.as_deref() == Some("memory_disabled"));
             let answer = match result {
-                Ok(value) => serde_json::from_value::<Answer>(value).map_err(|_| tr("invalid_response")),
+                Ok(value) => read_answer(value),
                 Err(e) if map.missing => { eprintln!("mapa da memória: o servidor não tem a rota ({:?})", e.status); Err(tr("memory_map_old_server")) }
-                Err(e) if e.code.as_deref() == Some("memory_disabled") => Err(tr("memory_map_off")),
+                Err(_) if map.off => Err(tr("memory_map_off")),
                 Err(e) => Err(Hangar::fetch_failure(&e)),
             };
             match answer {
                 Ok(answer) => {
                     let places = keep_unchanged(map.places.ok().map(Vec::as_slice).unwrap_or_default(), answer.places);
-                    map.graphs.retain(|_, graph| places.iter().any(|p| Arc::ptr_eq(p, &graph.source)));
+                    map.graphs.retain(|id, _| places.iter().any(|p| &p.id == id));
                     (map.partial, map.outdated) = (answer.partial, None);
                     map.places.finish(seq, Ok(places));
                 }
                 // O mapa já lido continua na tela, com o aviso.
-                Err(error) if !map.missing && map.places.ok().is_some() => (map.places.loading, map.outdated) = (false, Some(error)),
+                Err(error) if !map.missing && !map.off && map.places.ok().is_some() => (map.places.loading, map.outdated) = (false, Some(error)),
                 Err(error) => { map.places.finish(seq, Err(error)); }
             }
         });
     }
 
-    /// O mapa pronto do lugar; sem ele, manda calcular fora da tela e devolve nada até ficar pronto.
+    /// O mapa do lugar. Sem ele, ou com ele velho, manda calcular fora da tela; o velho fica à vista até o novo ficar pronto.
     fn memory_map_graph(&mut self, place: &Arc<Place>, cx: &mut Context<Self>) -> Option<Arc<Graph>> {
-        if let Some(graph) = self.memory_map.graphs.get(&place.id) { return Some(graph.clone()); }
+        let known = self.memory_map.graphs.get(&place.id).cloned();
+        if known.as_ref().is_some_and(|g| g.loose == self.memory_map.loose && Arc::ptr_eq(&g.source, place)) { return known; }
         if self.memory_map.building.insert(place.id.clone()) {
             let (place, connection, loose) = (place.clone(), self.connection, self.memory_map.loose);
             let task = cx.background_executor().spawn(async move { Graph::build(place, loose) });
@@ -150,7 +159,7 @@ impl Hangar {
                 });
             }).detach();
         }
-        None
+        known
     }
 
     /// Para o cartão da Central: o lugar com mais notas e o mapa dele, quando pronto; o erro da leitura no lugar deles.
@@ -169,12 +178,12 @@ impl Hangar {
     }
 
     /// Abre a página no lugar pedido.
-    pub(super) fn open_memory_map(&mut self, place: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_memory_map(&mut self, place: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.connection_dialog { return; }
         self.close_pages(window, cx);
         self.close_popups();
         self.command_panel = false;
-        (self.memory_map.open, self.memory_map.chosen) = (true, place);
+        (self.memory_map.open, self.memory_map.chosen) = (true, Some(place));
         match self.memory_map.search.clone() {
             Some(input) => input.update(cx, |input, cx| input.set_value("", window, cx)),
             None => {
@@ -220,18 +229,14 @@ impl Hangar {
     /// Abre a nota no explorador da Memória.
     fn memory_map_open_note(&mut self, place: String, note: String, window: &mut Window, cx: &mut Context<Self>) {
         let id = explorer_id(&place, &note);
-        let (layer, project) = match place.as_str() {
-            PERSONAL => (MemoryLayer::Personal, None),
-            KNOWLEDGE => (MemoryLayer::Knowledge, None),
-            _ => (MemoryLayer::Project, Some(place)),
-        };
+        let layer = MemoryLayer::of("", Some(&place));
+        let project = (layer == MemoryLayer::Project).then_some(place);
         self.close_memory_map(window, cx);
         self.memory_open_note(layer, id, project, None, window, cx);
     }
 
     fn toggle_map_loose(&mut self, cx: &mut Context<Self>) {
         self.memory_map.loose = !self.memory_map.loose;
-        self.memory_map.graphs.clear();
         cx.notify();
     }
 
@@ -264,7 +269,7 @@ impl Hangar {
         let map = &self.memory_map;
         let body = match (&map.places.value, graph, map.view.clone()) {
             (Some(Err(_)), ..) if map.places.loading => loading_state().into_any_element(),
-            (Some(Err(error)), ..) if map.missing => empty_state(error.clone()).into_any_element(),
+            (Some(Err(error)), ..) if map.missing || map.off => empty_state(error.clone()).into_any_element(),
             (Some(Err(error)), ..) => error_state(error.clone(), cx.listener(|this, _, _, cx| this.retry_memory_map(cx))).into_any_element(),
             (Some(Ok(places)), ..) if places.is_empty() => empty_state(tr("memory_map_empty")).into_any_element(),
             (Some(Ok(_)), Some(graph), Some(view)) => div().size_full().flex().flex_col()
@@ -300,15 +305,15 @@ impl Hangar {
             });
         let search = self.memory_map.search.as_ref().map(|input| Input::new(input).small().w(px(240.)).cleanable(true)
             .aria_label(tr("memory_map_search")).prefix(chrome::small_icon(IconName::Search, 13., theme::faint())));
-        let (found, spin) = { let view = view.read(cx); (view.found_count(), view.spin) };
-        let mut linked = HashSet::new();
-        for &note in graph.links.iter().flatten() { linked.insert(note); }
+        let (found, spin) = { let view = view.read(cx); (view.found_counts(), view.spin) };
         // Sem ligação nenhuma, as soltas são o mapa: não há o que esconder.
-        let loose = graph.source.notes.len() - linked.len();
-        let hideable = loose > 0 && !linked.is_empty();
+        let loose = graph.unlinked;
+        let hideable = loose > 0 && loose < graph.source.notes.len();
         let counts = match found {
-            Some(0) => tr("memory_map_found_none"),
-            Some(n) => tr("memory_map_found").replace("{n}", &dec(n as f64, 0)),
+            Some((0, 0)) => tr("memory_map_found_none"),
+            Some((n, 0)) => tr("memory_map_found").replace("{n}", &dec(n as f64, 0)),
+            Some((n, hidden)) => format!("{} · {}", tr("memory_map_found").replace("{n}", &dec(n as f64, 0)),
+                tr("memory_map_found_hidden").replace("{n}", &dec(hidden as f64, 0))),
             None => format!("{} · {}", counts_line(&graph.source, graph.links.len()), tr("memory_map_loose").replace("{n}", &dec(loose as f64, 0))),
         };
         let (turning, fitting) = (view.clone(), view.clone());
@@ -317,8 +322,8 @@ impl Hangar {
             .child(div().text_size(px(12.5)).text_color(theme::muted()).child(counts))
             .child(div().flex_1())
             .when(hideable, |el| el.child(Button::new("memory-map-loose").outline().small()
-                .icon(if graph.loose { IconName::EyeOff } else { IconName::Eye })
-                .label(tr(if graph.loose { "memory_map_hide_loose" } else { "memory_map_show_loose" }))
+                .icon(if self.memory_map.loose { IconName::EyeOff } else { IconName::Eye })
+                .label(tr(if self.memory_map.loose { "memory_map_hide_loose" } else { "memory_map_show_loose" }))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_map_loose(cx)))))
             // Com "reduzir movimento" o mapa não gira: o botão não teria o que fazer.
             .child(Button::new("memory-map-spin").outline().small().disabled(cx.reduce_motion())
@@ -351,6 +356,12 @@ mod tests {
             "notes": [{"id": "notes/a", "title": "A", "kind": "decision"}, {"id": "notes/b", "title": "B", "kind": "note"}], "links": [[0, 1]]}]})).unwrap();
         assert!(answer.partial);
         assert_eq!((answer.places[0].notes[0].kind.as_str(), answer.places[0].links.as_slice()), ("decision", &[[0, 1]][..]));
+    }
+
+    #[test]
+    fn nothing_read_with_a_failure_is_not_an_empty_memory() {
+        assert!(read_answer(json!({"places": [], "partial": true})).is_err());
+        assert!(read_answer(json!({"places": [], "partial": false})).is_ok_and(|a| a.places.is_empty()));
     }
 
     #[test]

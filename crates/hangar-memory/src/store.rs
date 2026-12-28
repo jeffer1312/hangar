@@ -285,6 +285,20 @@ pub struct Store {
     label: Option<String>,
 }
 
+/// O desenho de um lugar: o que o mapa da memória mostra.
+pub struct Outline {
+    pub notes: Vec<NoteHead>,
+    /// `(de, para)`.
+    pub links: Vec<(String, String)>,
+}
+
+/// Uma nota sem o texto dela.
+pub struct NoteHead {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+}
+
 impl Store {
     /// # Errors
     /// Sem nome de diretório em UTF-8, a captura não pode verificar a pausa do projeto.
@@ -605,13 +619,14 @@ impl Store {
         Ok(SearchHit::new(note, String::new(), incoming, named))
     }
 
-    /// As ligações entre as notas deste lugar, `(de, para)`.
+    /// As notas vigentes, sem os resumos de sessão, e as ligações do lugar.
+    /// Sai do índice, sem abrir os arquivos: a trava fica presa pouco tempo mesmo com milhares de notas.
     ///
     /// # Errors
     /// Falha ao abrir ou refazer o índice.
-    pub fn all_links(&self) -> Result<Vec<(String, String)>, Error> {
+    pub fn outline(&self) -> Result<Outline, Error> {
         let _lock = self.lock()?;
-        index::with_connection(self, |db| index::all_links(db))
+        index::with_connection(self, |db| Ok(Outline { notes: index::note_heads(db)?, links: index::all_links(db)? }))
     }
 
     /// Lê documentos especiais OKF (`index`, `log`, ou `<categoria>/index`, com ou sem `.md`)

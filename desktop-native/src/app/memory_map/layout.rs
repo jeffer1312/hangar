@@ -1,6 +1,6 @@
 //! A física e a câmera do mapa, sem nada de tela: o mesmo modelo do d3-force que o dono aprovou no protótipo, sempre com o
 //! mesmo resultado para as mesmas notas.
-use super::Place;
+use super::{Place, view::Tone};
 use std::sync::Arc;
 
 pub(super) type Pos = (f32, f32);
@@ -30,12 +30,15 @@ pub(crate) struct Graph {
     pub(super) loose: bool,
     pub(super) at: Vec<Pos>,
     pub(super) radius: Vec<f32>,
+    pub(super) tones: Vec<Tone>,
     /// Os pares do servidor que apontam para notas que existem.
     pub(crate) links: Vec<[usize; 2]>,
     /// As vizinhas de cada nota, da mais ligada à menos.
     pub(super) near: Vec<Vec<usize>>,
     /// As notas, da mais ligada à menos.
     pub(super) order: Vec<usize>,
+    /// Quantas notas do lugar não têm ligação, no desenho ou não.
+    pub(super) unlinked: usize,
     /// Do centro até onde ficam quase todas as notas ligadas: as poucas de fora não encolhem o mapa.
     reach: f32,
 }
@@ -43,9 +46,14 @@ pub(crate) struct Graph {
 impl Graph {
     /// Sem `loose`, as notas sem ligação ficam de fora: em volta das outras, elas formam um anel que não diz nada.
     pub(crate) fn build(source: Arc<Place>, loose: bool) -> Self {
-        let place = if loose { source.clone() } else { linked_only(&source) };
+        let count = source.notes.len();
+        let links: Vec<[usize; 2]> = source.links.iter().copied().filter(|[a, b]| *a < count && *b < count && a != b).collect();
+        let mut linked = vec![false; count];
+        for &note in links.iter().flatten() { linked[note] = true; }
+        let unlinked = linked.iter().filter(|on| !**on).count();
+        // Sem ligação nenhuma, as soltas são o mapa.
+        let (place, links) = if loose || unlinked == 0 || unlinked == count { (source.clone(), links) } else { linked_only(&source, &links, &linked) };
         let n = place.notes.len();
-        let links: Vec<[usize; 2]> = place.links.iter().copied().filter(|[a, b]| *a < n && *b < n && a != b).collect();
         let mut near: Vec<Vec<usize>> = vec![Vec::new(); n];
         for &[a, b] in &links {
             near[a].push(b);
@@ -60,7 +68,8 @@ impl Graph {
         let mut far: Vec<f32> = (0..n).filter(|&i| links.is_empty() || degree[i] > 0).map(|i| at[i].0.hypot(at[i].1)).collect();
         far.sort_by(f32::total_cmp);
         let reach = far.get(far.len() * 97 / 100).copied().unwrap_or(0.) + 25.;
-        Self { source, place, loose, at, radius, links, near, order, reach }
+        let tones = place.notes.iter().map(|note| Tone::of(&place.id, &note.kind)).collect();
+        Self { source, place, loose, at, radius, tones, links, near, order, unlinked, reach }
     }
 
     /// A câmera que mostra o mapa inteiro numa área de `size`.
@@ -84,22 +93,13 @@ impl Graph {
     }
 }
 
-/// O lugar só com as notas que têm ligação; sem ligação nenhuma, todas.
-fn linked_only(place: &Arc<Place>) -> Arc<Place> {
-    let n = place.notes.len();
-    let mut new_at = vec![None; n];
-    let links: Vec<[usize; 2]> = place.links.iter().copied().filter(|[a, b]| *a < n && *b < n && a != b).collect();
-    for &note in links.iter().flatten() { new_at[note] = Some(0); }
-    let mut notes = Vec::new();
-    for (i, slot) in new_at.iter_mut().enumerate() {
-        if slot.is_some() {
-            *slot = Some(notes.len());
-            notes.push(place.notes[i].clone());
-        }
-    }
-    if notes.is_empty() || notes.len() == n { return place.clone(); }
-    let links = links.iter().filter_map(|&[a, b]| Some([new_at[a]?, new_at[b]?])).collect();
-    Arc::new(Place { id: place.id.clone(), label: place.label.clone(), notes, links })
+/// O lugar só com as notas que têm ligação, e as ligações nas posições novas.
+fn linked_only(place: &Place, links: &[[usize; 2]], linked: &[bool]) -> (Arc<Place>, Vec<[usize; 2]>) {
+    let mut kept = 0;
+    let new_at: Vec<usize> = linked.iter().map(|&on| { let at = kept; kept += usize::from(on); at }).collect();
+    let notes = place.notes.iter().zip(linked).filter(|(_, on)| **on).map(|(note, _)| note.clone()).collect();
+    let links: Vec<[usize; 2]> = links.iter().map(|&[a, b]| [new_at[a], new_at[b]]).collect();
+    (Arc::new(Place { id: place.id.clone(), label: place.label.clone(), notes, links: links.clone() }), links)
 }
 
 const MIN_ZOOM: f32 = 0.04;

@@ -1,6 +1,7 @@
 //! O desenho do mapa e as duas views que o mostram: a prévia do cartão da Central, só para olhar, e a da página, com
 //! arrastar, zoom e a nota escolhida.
 use super::*;
+use super::rail::preview;
 use super::layout::{Camera, Pos, clip_line};
 use gpui_kit::{ContentMask, PathBuilder, ScrollEvent, TextAlign, TextRun, canvas, fill};
 use std::{cell::Cell, rc::Rc};
@@ -14,12 +15,12 @@ const PICK_SLACK: f32 = 5.;
 
 /// O que a cor de uma nota diz.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Tone { Decision, Solution, Note, Knowledge }
+pub(super) enum Tone { Decision, Solution, Note, Knowledge }
 
 impl Tone {
     const ALL: [Tone; 4] = [Tone::Decision, Tone::Solution, Tone::Note, Tone::Knowledge];
 
-    fn of(place: &str, kind: &str) -> Self {
+    pub(super) fn of(place: &str, kind: &str) -> Self {
         match kind { "decision" => Tone::Decision, "solution" => Tone::Solution, _ if place == KNOWLEDGE => Tone::Knowledge, _ => Tone::Note }
     }
 
@@ -39,10 +40,6 @@ impl Tone {
     }
 }
 
-impl Graph {
-    fn tone(&self, i: usize) -> Tone { Tone::of(&self.place.id, &self.place.notes[i].kind) }
-}
-
 /// Um quadro do mapa.
 pub(crate) struct Scene {
     pub(crate) graph: Arc<Graph>,
@@ -60,6 +57,14 @@ impl Scene {
     /// O mapa inteiro, sem nomes: a prévia do cartão e a miniatura da novidade.
     pub(crate) fn whole(graph: Arc<Graph>, angle: f32) -> Self { Self { graph, camera: None, angle, focus: None, found: None, names: false } }
 
+    /// As notas acesas: a em destaque e as vizinhas dela ou, sem destaque, as que a busca achou.
+    fn highlighted(&self) -> Option<(Option<usize>, &[usize])> {
+        match self.focus {
+            Some(focus) => Some((Some(focus), &self.graph.near[focus])),
+            None => self.found.as_ref().map(|found| (None, found.as_slice())),
+        }
+    }
+
     pub(crate) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let size = extent(bounds);
         if size.0 <= 4. || size.1 <= 4. { return; }
@@ -70,10 +75,7 @@ impl Scene {
         let graph = &self.graph;
         let camera = self.camera.unwrap_or_else(|| graph.fit(size, self.angle));
         let at: Vec<Pos> = graph.at.iter().map(|&p| camera.to_screen(p, size)).collect();
-        let lit: Option<Vec<bool>> = match (self.focus, &self.found) {
-            (Some(focus), _) => Some(graph.near[focus].iter().copied().chain([focus])),
-            _ => None,
-        }.map(|notes| mark(graph.at.len(), notes)).or_else(|| self.found.as_ref().map(|found| mark(graph.at.len(), found.iter().copied())));
+        let lit = self.highlighted().map(|(focus, notes)| mark(graph.at.len(), focus.into_iter().chain(notes.iter().copied())));
         let is_lit = |i: usize| lit.as_ref().is_none_or(|lit| lit[i]);
 
         // Todas as ligações num traço só por cor: uma a uma, cada quadro teria milhares de peças.
@@ -91,7 +93,7 @@ impl Scene {
         };
         if let Some(focus) = self.focus { disc(at[focus], graph.drawn_radius(focus, camera.scale) + 4., theme::accent().opacity(0.4)); }
         for (i, &p) in at.iter().enumerate() {
-            disc(p, graph.drawn_radius(i, camera.scale), graph.tone(i).color().opacity(if is_lit(i) { 1. } else { 0.14 }));
+            disc(p, graph.drawn_radius(i, camera.scale), graph.tones[i].color().opacity(if is_lit(i) { 1. } else { 0.14 }));
         }
         if self.names { self.paint_names(&at, camera.scale, origin, size, window, cx); }
     }
@@ -101,19 +103,15 @@ impl Scene {
         let graph = &self.graph;
         let narrow = size.0 < 600.;
         let most = if self.focus.is_some() { 18 } else if scale < 0.32 { 5 } else { (10. + scale * 14.) as usize };
-        let wanted: Vec<usize> = match (self.focus, &self.found) {
-            (Some(focus), _) => std::iter::once(focus).chain(graph.near[focus].iter().copied()).collect(),
-            (None, Some(found)) => found.to_vec(),
-            _ => graph.order.clone(),
-        };
+        let (first, others) = self.highlighted().unwrap_or((None, &graph.order));
         let mut taken: Vec<[f32; 4]> = Vec::new();
         let mut tries = 0;
-        for i in wanted {
+        for i in first.into_iter().chain(others.iter().copied()) {
             // Medir texto custa: nota demais no mesmo canto não vira centenas de medidas por quadro.
             if taken.len() >= most || tries >= most * 4 { break; }
             let (focused, (x, y)) = (self.focus == Some(i), at[i]);
             if !focused && (x < 0. || y < 0. || x > size.0 || y > size.1) { continue; }
-            let text = short(&graph.place.notes[i].title, if narrow { 28 } else { 44 });
+            let text = preview(&graph.place.notes[i].title, if narrow { 28 } else { 44 });
             if text.is_empty() { continue; }
             tries += 1;
             let mut font = window.text_style().font();
@@ -153,14 +151,6 @@ fn paint_lines<'a>(links: impl Iterator<Item = &'a [usize; 2]>, at: &[Pos], orig
         any = true;
     }
     if any && let Ok(path) = path.build() { window.paint_path(path, color); }
-}
-
-/// O título numa linha, com reticências depois de `most` letras.
-fn short(title: &str, most: usize) -> String {
-    let title = title.replace(['\n', '\r'], " ");
-    if title.chars().count() <= most { return title; }
-    let cut: String = title.chars().take(most - 1).collect();
-    format!("{}…", cut.trim_end())
 }
 
 fn extent(bounds: Bounds<Pixels>) -> Pos { (f32::from(bounds.size.width), f32::from(bounds.size.height)) }
@@ -220,6 +210,8 @@ pub(crate) struct MapView {
     hovered: Option<usize>,
     selected: Option<usize>,
     found: Option<Rc<Vec<usize>>>,
+    /// Quantas das escondidas, as sem ligação, têm o nome buscado.
+    found_hidden: usize,
     /// Qual das achadas o Enter centralizou por último.
     found_at: Option<usize>,
     drag: Option<Drag>,
@@ -231,7 +223,7 @@ impl MapView {
     pub(super) fn new(graph: Arc<Graph>, hangar: WeakEntity<Hangar>, cx: &mut Context<Self>) -> Self {
         chrome::pulse_every(chrome::SMOOTH_TICK, Self::turning, true, cx);
         Self { hangar, graph, camera: Camera::default(), fitted: true, spin: !cx.reduce_motion(), hovered: None, selected: None,
-            found: None, found_at: None, drag: None, bounds: Rc::default(), last: Instant::now() }
+            found: None, found_hidden: 0, found_at: None, drag: None, bounds: Rc::default(), last: Instant::now() }
     }
 
     /// Com uma nota em destaque ou uma busca o giro espera: o alvo não foge do ponteiro.
@@ -265,22 +257,31 @@ impl MapView {
         self.selected = kept.and_then(|id| graph.place.notes.iter().position(|note| note.id == id));
         (self.hovered, self.drag, self.fitted) = (None, None, self.fitted || !same);
         self.graph = graph;
-        self.find(needle, cx);
+        self.search(needle);
+        self.found_at = self.found.as_ref().zip(self.selected).and_then(|(found, note)| found.iter().position(|&i| i == note));
+        cx.notify();
     }
 
     /// A busca pelo título, sem ligar para maiúscula nem acento.
     pub(super) fn find(&mut self, text: &str, cx: &mut Context<Self>) {
-        let needle = mention::fold_text(text.trim());
-        let graph = &self.graph;
-        self.found = (!needle.is_empty()).then(|| Rc::new(graph.order.iter().copied()
-            .filter(|&i| mention::fold_text(&graph.place.notes[i].title).contains(&needle)).collect()));
+        self.search(text);
         self.found_at = None;
         // A nota escolhida apagaria as achadas.
         if self.found.is_some() { self.selected = None; }
         cx.notify();
     }
 
-    pub(super) fn found_count(&self) -> Option<usize> { self.found.as_ref().map(|found| found.len()) }
+    fn search(&mut self, text: &str) {
+        let needle = mention::fold_text(text.trim());
+        let graph = &self.graph;
+        let named = |note: &Note| mention::fold_text(&note.title).contains(&needle);
+        self.found = (!needle.is_empty()).then(|| Rc::new(graph.order.iter().copied().filter(|&i| named(&graph.place.notes[i])).collect::<Vec<_>>()));
+        self.found_hidden = self.found.as_ref().filter(|_| !Arc::ptr_eq(&graph.source, &graph.place))
+            .map_or(0, |found| graph.source.notes.iter().filter(|note| named(note)).count() - found.len());
+    }
+
+    /// Com busca, as achadas no mapa e as achadas entre as escondidas.
+    pub(super) fn found_counts(&self) -> Option<(usize, usize)> { self.found.as_ref().map(|found| (found.len(), self.found_hidden)) }
 
     /// Enter na busca: leva à próxima nota achada e a escolhe.
     pub(super) fn next_found(&mut self, cx: &mut Context<Self>) {
@@ -351,7 +352,7 @@ impl MapView {
     }
 
     fn legend(&self) -> Div {
-        let shown = Tone::ALL.into_iter().filter(|tone| (0..self.graph.at.len()).any(|i| self.graph.tone(i) == *tone));
+        let shown = Tone::ALL.into_iter().filter(|tone| self.graph.tones.contains(tone));
         div().absolute().left(px(14.)).bottom(px(10.)).flex().flex_wrap().gap_x(px(14.)).gap_y(px(4.)).text_size(px(12.5)).text_color(theme::muted())
             .children(shown.map(|tone| div().flex().items_center().gap(px(6.))
                 .child(div().size(px(9.)).flex_shrink_0().rounded_full().bg(tone.color())).child(tone.plural())))
@@ -359,7 +360,7 @@ impl MapView {
 
     /// O painel da nota escolhida: o nome inteiro, o tipo, as ligadas a ela e o caminho para abri-la.
     fn note_panel(&self, note: usize, cx: &mut Context<Self>) -> Div {
-        let (graph, tone) = (&self.graph, self.graph.tone(note));
+        let (graph, tone) = (&self.graph, self.graph.tones[note]);
         let near = &graph.near[note];
         let linked = if near.is_empty() { tr("memory_map_note_alone") } else { tr("memory_map_note_links").replace("{n}", &dec(near.len() as f64, 0)) };
         div().absolute().top(px(12.)).right(px(12.)).w(px(280.)).max_h(relative(0.8)).occlude().flex().flex_col().gap(px(10.)).p(px(14.))
@@ -373,8 +374,8 @@ impl MapView {
             .when(!near.is_empty(), |el| el.child(div().id("memory-map-near").min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.))
                 .children(near.iter().map(|&i| div().id(("memory-map-near", i)).flex().flex_shrink_0().items_center().gap(px(8.)).px(px(6.)).py(px(4.)).rounded(px(6.))
                     .cursor_pointer().hover(|s| s.bg(theme::hover())).text_size(px(12.5))
-                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(graph.tone(i).color()))
-                    .child(div().flex_1().min_w_0().truncate().child(short(&graph.place.notes[i].title, 120)))
+                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(graph.tones[i].color()))
+                    .child(div().flex_1().min_w_0().truncate().child(preview(&graph.place.notes[i].title, 120)))
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)))))))
             .child(Button::new("memory-map-open-note").outline().small().label(tr("tool_memory_open"))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_note(note, window, cx))))
@@ -413,7 +414,7 @@ impl Render for MapView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tone, short};
+    use super::Tone;
 
     #[test]
     fn the_color_says_the_kind_and_knowledge_has_its_own() {
@@ -421,11 +422,5 @@ mod tests {
         assert_eq!(Tone::of("conhecimento", "solution"), Tone::Solution);
         assert_eq!(Tone::of("hangar", "inbox"), Tone::Note);
         assert_eq!(Tone::of("conhecimento", "note"), Tone::Knowledge);
-    }
-
-    #[test]
-    fn a_long_title_is_cut_by_letters() {
-        assert_eq!(short("Decisão", 7), "Decisão");
-        assert_eq!(short("Ação muito longa", 6), "Ação…");
     }
 }

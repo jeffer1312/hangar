@@ -9,7 +9,7 @@ use axum::response::Response;
 use hangar_core::agent_headers;
 use hangar_core::http::json_response;
 use hangar_memory::layer::{self, Layer};
-use hangar_memory::store::{Kind, Store};
+use hangar_memory::store::{Outline, Store};
 use hangar_memory::{Error, project, settings};
 use serde_json::{Value, json};
 
@@ -38,19 +38,22 @@ fn places(st: &MemoryState) -> Result<Value, Error> {
         return Err(Error::Disabled);
     }
     // Sob a trava só a lista, como na de lugares.
-    let stores = settings::with_enabled(&st.hangar_dir, cfg.generation, |root| {
-        let mut stores: Vec<(String, String, Store)> = layer::available(root)
-            .into_iter()
-            .map(|(which, store)| (which.name().to_owned(), which.name().to_owned(), store))
-            .collect();
+    let (stores, mut unreadable) = settings::with_enabled(&st.hangar_dir, cfg.generation, |root| {
+        let mut stores = Vec::new();
+        let mut unreadable = false;
+        for which in Layer::EXTRA {
+            match layer::open(root, which) {
+                Ok(store) => stores.push((which.name().to_owned(), which.name().to_owned(), store)),
+                Err(_) => unreadable = true,
+            }
+        }
         for info in project::list_projects(root)? {
             if Layer::from_id(&info.id).is_none() {
                 stores.push((info.id.clone(), info.label.clone(), Store::with_project(&info.dir, info.id, Some(info.label))));
             }
         }
-        Ok(stores)
+        Ok((stores, unreadable))
     })?;
-    let mut unreadable = false;
     let mut shown = Vec::new();
     for (id, label, store) in stores {
         match graph(&store) {
@@ -73,14 +76,12 @@ fn graph(store: &Store) -> Result<Option<Value>, Error> {
     if !store.path().is_dir() {
         return Ok(None);
     }
-    let mut notes = store.current_notes()?;
-    notes.retain(|note| note.kind != Kind::Summary);
+    let Outline { notes, links } = store.outline()?;
     if notes.is_empty() {
         return Ok(None);
     }
     let at: BTreeMap<&str, usize> = notes.iter().enumerate().map(|(n, note)| (note.id.as_str(), n)).collect();
-    let mut links: Vec<[usize; 2]> = store
-        .all_links()?
+    let mut links: Vec<[usize; 2]> = links
         .iter()
         .filter_map(|(from, to)| {
             let (a, b) = (*at.get(from.as_str())?, *at.get(to.as_str())?);
@@ -96,7 +97,7 @@ fn graph(store: &Store) -> Result<Option<Value>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hangar_memory::store::Draft;
+    use hangar_memory::store::{Draft, Kind};
 
     #[test]
     fn each_pair_shows_once_and_session_summaries_stay_out() {

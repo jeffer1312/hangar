@@ -13,7 +13,7 @@ impl Hangar {
             false,
             place.map(|id| {
                 hud_button("central-memory-map-open", None, Some(tr("memory_map_open")), false, true)
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_memory_map(Some(id.clone()), window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_memory_map(id.clone(), window, cx)))
                     .into_any_element()
             }),
             cx,
@@ -51,7 +51,7 @@ impl Hangar {
                             .cursor_pointer()
                             .hover(|s| s.bg(theme::hover()))
                             .child(div().absolute().inset_0().child(self.memory_map_slot("central-memory-map", look)))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_memory_map(Some(place.id.clone()), window, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_memory_map(place.id.clone(), window, cx))),
                     )
                     .child(
                         div()

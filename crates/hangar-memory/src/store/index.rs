@@ -264,6 +264,14 @@ pub(super) fn named_links(db: &Connection, id: &str) -> Result<Vec<String>, Erro
         .collect())
 }
 
+/// As notas vigentes, sem os resumos de sessão.
+pub(super) fn note_heads(db: &Connection) -> Result<Vec<super::NoteHead>, Error> {
+    let mut rows = db.prepare_cached("SELECT id, title, kind FROM notes WHERE kind <> 'summary' ORDER BY id")?;
+    Ok(rows
+        .query_map([], |row| Ok(super::NoteHead { id: row.get(0)?, title: row.get(1)?, kind: row.get(2)? }))?
+        .collect::<Result<_, _>>()?)
+}
+
 /// Todas as ligações do lugar, `(de, para)`, inclusive as de `[[nome]]`; só entre notas que existem.
 pub(super) fn all_links(db: &Connection) -> Result<Vec<(String, String)>, Error> {
     let mut rows = db.prepare_cached(&format!(

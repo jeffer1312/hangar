@@ -13864,6 +13864,8 @@
   "native_memory_map_hide_loose": "Hide unlinked notes",
   "native_memory_map_found": "Found: {n}",
   "native_memory_map_found_none": "No note with that name.",
+  "native_memory_map_found_hidden": "Among the hidden ones: {n}",
+  "native_memory_map_unreadable": "Couldn't read the memory notes.",
   "native_memory_map_spin": "Spin",
   "native_memory_map_pause": "Pause",
   "native_memory_map_fit": "Fit all",
