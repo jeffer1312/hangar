@@ -699,30 +699,34 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
     }
 }
 
-/// O preparo da conta Codex antes de abrir; o parcial abre e volta como aviso com as pendências.
+/// Pede o preparo da conta Codex ao fundo; o que falta nela volta como aviso, nunca como recusa.
 async fn codex_preparation(st: &AppState, account_id: &str) -> Result<Option<String>,OpenError> {
-    let account = st.accounts.resolve(crate::accounts::Provider::Codex,account_id)
-        .map_err(|error|OpenError::new(error.status,error.code,error.message))?;
-    let bridge = crate::accounts::http::bridge(st)
-        .map_err(|error|OpenError::new(error.status,error.code,error.message))?;
-    let status = st.accounts.prepare_for_session(&account,bridge,std::time::Duration::from_secs(60)).await
-        .map_err(|error|OpenError::new(error.status,error.code,error.message).with_params(error.params))?;
-    Ok(partial_preparation_warning(&status))
+    let refused = |error: crate::accounts::catalog::AccountError| OpenError::new(error.status,error.code,error.message);
+    let account = st.accounts.resolve(crate::accounts::Provider::Codex,account_id).map_err(refused)?;
+    let prepared = crate::accounts::AccountService::prepared(&account);
+    let status = st.accounts.prepare_for_session(&account,crate::accounts::http::bridge(st).ok()).await.map_err(refused)?;
+    Ok(preparation_warning(&status, prepared))
 }
 
-fn partial_preparation_warning(status: &Value) -> Option<String> {
-    if status["status"] == "error" {
-        // Erro de uma rodada anterior: a nova já foi pedida ao fundo, e esta abertura não falhou.
-        tracing::warn!(code = "codex_account_opened_after_error", "a conta Codex abriu com o preparo anterior em erro");
+/// `prepared` = algum preparo desta conta já terminou; antes disso ela pode abrir sem os plugins e as skills.
+fn preparation_warning(status: &Value, prepared: bool) -> Option<String> {
+    let codes = || {
+        let mut codes: Vec<&str> = Vec::new();
+        for code in status["issues"].as_array().into_iter().flatten().filter_map(|issue| issue["code"].as_str()) {
+            if !codes.contains(&code) { codes.push(code); }
+        }
+        if codes.is_empty() { String::new() } else { format!(" ({})", codes.join(", ")) }
+    };
+    match (status["status"].as_str(), prepared) {
+        (Some("partial"), _) => Some(format!("a sincronização da conta Codex terminou com pendências{}; a sessão abriu assim mesmo. \
+            Confira a sincronização da conta", codes())),
+        (Some("error"), prepared) => {
+            tracing::warn!(code = "codex_account_opened_after_error", "a conta Codex abriu com o preparo anterior em erro");
+            (!prepared).then(|| format!("a última sincronização da conta Codex falhou{}; a sessão abriu assim mesmo e pode estar sem plugins e skills", codes()))
+        }
+        (Some("ready"), _) | (_, true) => None,
+        _ => Some("os plugins e as skills da conta Codex ainda estão sincronizando ao fundo; a sessão abriu assim mesmo e pode estar sem eles".to_owned()),
     }
-    if status["status"] != "partial" { return None; }
-    let mut codes: Vec<&str> = Vec::new();
-    for code in status["issues"].as_array().into_iter().flatten().filter_map(|issue| issue["code"].as_str()) {
-        if !codes.contains(&code) { codes.push(code); }
-    }
-    let codes = if codes.is_empty() { String::new() } else { format!(" ({})", codes.join(", ")) };
-    Some(format!("a sincronização da conta Codex terminou com pendências{codes}; a sessão abriu assim mesmo. \
-        Confira a sincronização da conta"))
 }
 
 /// A linha `api.servidor` do middleware de acesso do Python, para o pedido que o Rust atendeu
@@ -1196,15 +1200,20 @@ mod tests {
         assert!(warnings[0].contains("par"), "{warnings:?}");
     }
 
-    /// O preparo parcial vira aviso com o código de cada pendência; o pronto não avisa.
+    /// O preparo com pendência vira aviso com o código de cada uma; o pronto não avisa, e o erro só avisa
+    /// na conta que nunca terminou um preparo.
     #[test]
-    fn a_partial_preparation_warns_with_its_issue_codes() {
+    fn an_unfinished_preparation_warns_with_its_issue_codes() {
         let partial = serde_json::json!({"status": "partial", "issues": [{"code": "codex_account_source_sync_incomplete", "params": {}}]});
-        let warning = super::partial_preparation_warning(&partial).unwrap();
+        let warning = super::preparation_warning(&partial, true).unwrap();
         assert!(warning.contains("codex_account_source_sync_incomplete"), "{warning}");
-        assert_eq!(super::partial_preparation_warning(&serde_json::json!({"status": "ready", "issues": []})), None);
-        assert_eq!(super::partial_preparation_warning(&serde_json::json!({"status": "error", "issues": [{"code": "x"}]})), None);
-        let bare = super::partial_preparation_warning(&serde_json::json!({"status": "partial", "issues": []})).unwrap();
+        assert_eq!(super::preparation_warning(&serde_json::json!({"status": "ready", "issues": []}), true), None);
+        let error = serde_json::json!({"status": "error", "issues": [{"code": "x_failed"}]});
+        assert_eq!(super::preparation_warning(&error, true), None);
+        let warning = super::preparation_warning(&error, false).unwrap();
+        assert!(warning.contains("x_failed"), "{warning}");
+        assert!(super::preparation_warning(&serde_json::json!({"status": "idle", "issues": []}), false).is_some());
+        let bare = super::preparation_warning(&serde_json::json!({"status": "partial", "issues": []}), true).unwrap();
         assert!(!bare.contains("()"), "{bare}");
     }
 

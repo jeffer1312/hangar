@@ -82,15 +82,6 @@ fn issue(code: &str, params: Value) -> Value {
     json!({"code":code,"params":params})
 }
 
-/// Planeja a confiança da pasta sem substituir uma escolha explícita da pessoa.
-pub fn project_trust_edits(current: &Value, cwd: &str) -> Vec<Value> {
-    if current.get("projects").and_then(|projects| projects.get(cwd)).and_then(|project| project.get("trust_level")).is_some() {
-        Vec::new()
-    } else {
-        vec![json!({"keyPath":format!("projects.{}.trust_level",json!(cwd)),"value":"trusted","mergeStrategy":"replace"})]
-    }
-}
-
 /// Seleciona preferências herdáveis; identidade e estado privado nunca entram na projeção.
 ///
 /// # Errors

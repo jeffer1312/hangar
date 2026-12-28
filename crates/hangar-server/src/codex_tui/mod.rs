@@ -105,8 +105,10 @@ async fn run(raw: &[String]) -> i32 {
     if exit.opening && exit.code != 0 {
         // O pane fechado (SIGHUP) ou o `kill-session` não esperam o Enter.
         tokio::select! {
-            () = wait_enter() => {}
+            // A escuta entra antes da frase: um sinal logo depois dela não se perde.
+            biased;
             signal = signals() => return signal.code,
+            () = wait_enter() => {}
         }
     }
     exit.code
@@ -244,7 +246,7 @@ async fn flow(raw: &[String], env: &[(String, String)], life: &mut session::Life
             server: prepare::server_of(env, &home),
         };
         if let Err(reason) = prepare::run(&target, &screen).await {
-            screen.say(&format!("a conta não abriu porque o preparo não foi confirmado ({reason})"));
+            screen.say(&format!("a sessão não abriu: {reason}"));
             return Exit::opening(1);
         }
     }

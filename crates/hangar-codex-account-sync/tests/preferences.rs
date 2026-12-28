@@ -2,17 +2,6 @@ use hangar_codex_account_sync::project_preferences;
 use serde_json::json;
 
 #[test]
-fn project_table_without_trust_is_completed_without_overriding_explicit_choice() {
-    use hangar_codex_account_sync::project_trust_edits;
-    let cwd = "/example/project";
-    let edits = project_trust_edits(&json!({"projects":{cwd:{"custom":"kept"}}}),cwd);
-    assert_eq!(edits,json!([{"keyPath":"projects.\"/example/project\".trust_level","value":"trusted","mergeStrategy":"replace"}]).as_array().unwrap().clone());
-    for choice in ["trusted","untrusted"] {
-        assert!(project_trust_edits(&json!({"projects":{cwd:{"trust_level":choice}}}),cwd).is_empty());
-    }
-}
-
-#[test]
 fn preferences_keep_service_tier_without_copying_account_identity() {
     let (value, issues) = project_preferences(&json!({
         "model":"gpt-model", "service_tier":"fast", "cli_auth_credentials_store":"keyring",

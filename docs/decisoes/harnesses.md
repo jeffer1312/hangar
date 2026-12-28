@@ -773,11 +773,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   antes dessa identidade comum.
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
-- **Só o primeiro preparo de uma conta Codex segura a abertura**, com e sem terminal: sem
-  `.hangar-prepared-v1`, falha (`error`) ou prazo vencido recusam antes de criar a sessão. Com a marca,
-  a sessão abre com o estado gravado, mesmo `partial`, `error` ou com preparo em andamento, e o novo
-  preparo segue ao fundo; só um preparo que terminou bem ou parcial troca a marca, e falha não a apaga.
-  As pendências do `partial` saem em `avisos` e no pane; o `error` anterior, só no log. A confiança do novo `cwd` é local, em toda conta, sem o
+- **O preparo de uma conta Codex nunca segura nem recusa a abertura**, com e sem terminal, nem na primeira vez da
+  conta: a sessão abre com o que a conta já tem, com o preparo parado, em andamento, `partial` ou `error`, e com o
+  servidor fora no lançador do terminal. A abertura só o pede, e ele roda ao fundo. Recusa só a conta em login, saída ou
+  exclusão (`account_busy`) ou que não existe mais, e a sessão isolada da bancada em conta sem a marca. A marca `.hangar-prepared-v1` diz
+  que um preparo já terminou bem ou parcial; falha não a apaga. Pendências do `partial`, e qualquer estado antes da
+  primeira marca, saem em `avisos` e no pane; o `error` de conta já marcada, só no log. A falha do preparo grava
+  `codex_account_prepare_failed` com o motivo. Ver
+  [a entrada](#o-primeiro-preparo-do-codex-não-segura-a-abertura-27122026). A confiança do novo `cwd` é local, em toda conta, sem o
   portão do preparo nem a `.hangar-integracao.lock`. O parcial é reaproveitado por 5 minutos. Ver [a entrada](#preparo-parcial-abre-a-sessão-31102026). O runtime do ECC é conferido antes
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
@@ -4912,6 +4915,24 @@ catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. Uma conta adicional tin
 se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172: `plugin marketplace
 remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
 origem nova some do `plugin list`. A troca de versão do Codex continua na abertura, por escolha do dono.
+
+## O primeiro preparo do Codex não segura a abertura (27/12/2026)
+
+A decisão de 02/12 (a abertura não espera) valia só para conta com a marca `.hangar-prepared-v1`. Conta adicional recém-ligada
+num PC Linux: a primeira abertura voltou 503 `codex_account_preparing` depois de 61,2 s, e a seguinte, 503
+`codex_account_prepare_incomplete` em 25,6 s. Sem a marca, cada tentativa refazia o preparo e recusava de novo; como a conta era a
+primeira na ordem do dono, o `codex` do terminal também caía nela. O motivo da falha não ia a log nenhum. No app, a mesma
+espera apareceu como `HTTP 499`.
+
+- **O login basta para o Codex rodar.** O preparo copia preferências, MCP, skills, hooks e plugins da padrão; faltar isso é aviso.
+- **Custo aceito**: a primeira sessão de uma conta nova pode abrir sem os plugins e as skills.
+- **Recusa que ficou**: conta que não existe ou não é do Hangar, conta em login, saída ou exclusão (`account_busy`), que
+  ficaria sem dono debaixo da sessão, e a sessão isolada da bancada em conta sem a marca, que mediria sem plugins e skills
+  sem dizer.
+- **Nova tentativa**: cada abertura pede o preparo que falta, e a manutenção ao fundo refaz o que falhou ou foi cortado; a conta
+  que nunca foi pedida continua por conta da abertura.
+- **Instruções do projeto**: a confiança da pasta e o `AGENTS.override.md` valem também na conta ainda não preparada, sem
+  esperar o preparo.
 
 ## Lista de plugins do Codex por catálogo (27/12/2026)
 

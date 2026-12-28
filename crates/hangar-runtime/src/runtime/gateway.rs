@@ -402,9 +402,14 @@ async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarg
         }).await.map_err(|_|failure("launch_job"))??
     };
     if target.provider == "codex" {
-        policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
+        let home = env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?;
+        policy.prepare_codex(home).await?;
+        // O envelope da bancada liga por atalho só o que a conta já tem: antes do preparo, mediria sem plugins e skills, calado.
+        if !target.metadata["bench_isolation"].is_null() && !std::path::Path::new(home).join(crate::accounts::preparation::PREPARED_MARKER).is_file() {
+            return Err(RuntimeError::new("codex_account_preparing","a conta Codex ainda não terminou o primeiro preparo; repita a rodada da bancada quando ele terminar"));
+        }
     }
-    // Também no comando reaproveitado (reabertura); no Codex, depois de preparar a conta, que o envelope liga por atalho.
+    // Também no comando reaproveitado (reabertura).
     let program = {
         let (provider,meta,base,env) = (target.provider.clone(),target.metadata.clone(),policy.codex_environment(),env.clone());
         tokio::task::spawn_blocking(move||super::bench_isolation::wrap(&provider,&meta,&base.home,&base.claude_base.join("projects"),&env,program))
