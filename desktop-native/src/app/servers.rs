@@ -356,7 +356,12 @@ impl Hangar {
                 gone = std::mem::take(&mut list.sessions).into_iter().map(|s| s.name).chain(self.linked.forget(&key)).collect();
                 list.error = Some(tr_shared("convite_encerrado", &[]));
             }
-            RemoteUpdate::Sessions(Err(error)) => { list.unreachable = error.status.is_none(); list.error = Some(Self::failure(&error)) }
+            RemoteUpdate::Sessions(Err(error)) => {
+                list.unreachable = error.status.is_none();
+                list.error = Some(Self::failure(&error));
+                // Recusada, a lista termina sem stream, e sem a queda que tiraria o cartão do player.
+                if matches!(error.status, Some(401 | 403 | 410)) { self.clear_music(&key, cx); }
+            }
             // Voltou: o erro da queda sai do cabeçalho.
             RemoteUpdate::Stream(Update::Online) => {
                 changed = !list.online || list.error.is_some();

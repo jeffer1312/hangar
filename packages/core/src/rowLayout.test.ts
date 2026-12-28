@@ -120,6 +120,10 @@ describe('peça escolhida pela pessoa', () => {
     expect(pickedInList(l, 'branch')).toBe(false);
     const from = findPiece(l, 'branch')!;
     expect(pickedInList(edited(moveItem(l, from, ['line1', 1])), 'branch')).toBe(true);
+    expect(pickedInList(edited(moveItem(l, from, [from[0], 0])), 'branch')).toBe(true);
+    // Outra peça posta antes dela muda o índice, não a escolha. A linha cabe cinco: a última sai para ela entrar.
+    const room = edited(moveItem(l, [from[0], slotItems(l, from[0]).length - 1], ['hidden', 0]));
+    expect(pickedInList(edited(moveItem(room, findPiece(room, 'repo')!, [from[0], 0])), 'branch')).toBe(false);
   });
 });
 

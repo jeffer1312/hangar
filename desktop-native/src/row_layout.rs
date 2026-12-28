@@ -361,11 +361,22 @@ impl ViewLayout {
         let factory = match view {
             View::Sidebar => Self::sidebar_default(),
             View::Conversations => Self::conversations_default(),
-            // A faixa sob o nome igual à da Completa é a Completa; mexida, foi a pessoa que pôs a peça ali.
-            View::Tabs => Self::tabs_default(self.items(Slot::Below) == Self::tabs_default(true).items(Slot::Below)),
+            // Na aba Completa outra peça de fábrica acompanha esta sob o nome; sozinha ali, foi a pessoa que a pôs.
+            View::Tabs => {
+                let full = Self::tabs_default(true);
+                let beside = full.items(Slot::Below).iter().any(|i| i.kind() != kind && self.find(i.kind()).is_some_and(|(slot, _)| slot == Slot::Below));
+                if beside { full } else { Self::tabs_default(false) }
+            }
         };
         let place = |layout: &Self| layout.find(kind).map(|(slot, at)| (slot, layout.items(slot)[at]));
-        place(self) != place(&factory)
+        place(self) != place(&factory) || self.reordered(&factory, kind)
+    }
+
+    /// A peça trocou de lado com uma vizinha de fábrica da mesma linha. Só o índice não diz: a peça nova posta antes o muda.
+    fn reordered(&self, factory: &Self, kind: ItemKind) -> bool {
+        let (Some((slot, at)), Some((_, from))) = (self.find(kind), factory.find(kind)) else { return false };
+        factory.items(slot).iter().enumerate().filter(|(_, i)| i.kind() != kind && **i != Item::Spacer)
+            .any(|(n, i)| self.items(slot).iter().position(|p| p.kind() == i.kind()).is_some_and(|now| (now < at) != (n < from)))
     }
 
     pub fn move_item(&mut self, from: (Slot, usize), to: (Slot, usize)) -> Result<ItemKind, Refusal> {
@@ -916,6 +927,20 @@ mod tests {
         let hidden = compact.find(ItemKind::Branch).unwrap();
         compact.move_item(hidden, (Slot::Below, 0)).unwrap();
         assert!(compact.picked(View::Tabs, ItemKind::Branch), "posta sob o nome da aba compacta");
+        let mut full = RowLayout::default_for(true).tabs;
+        let folder = full.find(ItemKind::Folder).unwrap();
+        full.set_item(folder, Folder(LabelLook::NameOnly)).unwrap();
+        assert!(!full.picked(View::Tabs, ItemKind::Branch), "mexer noutra peça não escolhe a branch");
+        let mut s = RowLayout::default_for(true).sidebar;
+        let (slot, _) = s.find(ItemKind::Branch).unwrap();
+        // A linha cabe cinco: a última sai para o Repositório entrar na frente.
+        s.move_item((slot, s.items(slot).len() - 1), (Slot::Hidden, 0)).unwrap();
+        let repo = s.find(ItemKind::Repo).unwrap();
+        s.move_item(repo, (slot, 0)).unwrap();
+        assert!(!s.picked(View::Sidebar, ItemKind::Branch), "peça nova antes dela não a moveu");
+        let at = s.find(ItemKind::Branch).unwrap();
+        s.move_item(at, (slot, 0)).unwrap();
+        assert!(s.picked(View::Sidebar, ItemKind::Branch), "outra posição na mesma linha");
     }
 
     #[test]

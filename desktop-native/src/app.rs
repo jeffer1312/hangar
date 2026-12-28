@@ -3553,6 +3553,7 @@ impl Hangar {
                 if matches!(error.status, Some(401 | 403 | 410)) {
                     let key = self.active_key();
                     self.set_login_expiring(&key, Vec::new(), cx);
+                    self.clear_music(&key, cx);
                 }
                 if error.status == Some(401) { self.account.credential_answered(self.active_key(), true); }
                 self.pending_open = None;

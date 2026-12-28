@@ -163,8 +163,10 @@ impl Feed {
     /// a leitura sai mesmo igual à anterior. `true` quando publicou.
     fn publish(&self, last: &mut Option<Arc<MusicState>>, state: Arc<MusicState>) -> bool {
         let empty = self.tx.borrow().is_none();
+        // Preso até publicar: a parada que limpa o canal não pode cair entre a conferência e o quadro.
+        let control = lock(&self.control);
         if (empty || last.as_ref().is_none_or(|previous| changed(previous, &state)))
-            && lock(&self.control).demand
+            && control.demand
             && let Ok(json) = serde_json::to_string(&*state)
         {
             self.tx.send_replace(Some(json.into()));

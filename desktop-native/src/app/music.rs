@@ -47,6 +47,9 @@ impl Default for Music {
 const ART_BUDGET: usize = 4 * 1024 * 1024;
 /// Esperas entre as tentativas de buscar a capa: uma oscilação da rede não deixa a faixa inteira sem ela.
 const ART_RETRIES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
+/// O passo das setas do teclado na posição e no volume.
+const SEEK_STEP_MS: u64 = 5_000;
+const VOLUME_STEP: u8 = 5;
 /// Estado mais antigo que o da tela por mais que isto não é atraso: o relógio do computador voltou.
 const CLOCK_JUMP_MS: u64 = 5_000;
 /// Lado da capa decodificada: o dobro do maior desenho, para a tela de escala 2.
@@ -82,9 +85,9 @@ impl Music {
         true
     }
 
-    /// O player e a faixa do cartão.
-    fn on_card(&self) -> Option<(String, Option<String>)> {
-        self.current().map(|p| (p.id.clone(), p.track.as_ref().map(|t| t.title.clone())))
+    /// O player e a faixa do cartão: título, artista e duração, que duas faixas podem ter o mesmo título.
+    fn on_card(&self) -> Option<(String, Option<(String, String, Option<u64>)>)> {
+        self.current().map(|p| (p.id.clone(), p.track.as_ref().map(|t| (t.title.clone(), t.artist.clone(), t.duration_ms))))
     }
 
     /// O servidor `server` caiu ou saiu: o cartão que veio dele some até a leitura nova.
@@ -368,14 +371,17 @@ impl Hangar {
     where F: Future<Output = Result<MusicState, Failure>> + Send + 'static {
         if self.music.busy.is_some() { return; }
         let Some(api) = self.music_api() else { self.music.unreachable(action); self.redraw_music(cx); return };
+        let source = self.music.source.clone();
         (self.music.busy, self.music.error) = (Some(action), None);
-        run(&self.runtime, request(api), window, cx, move |this: &mut Hangar, result, _, cx| this.music_answered(action, result, cx));
+        run(&self.runtime, request(api), window, cx, move |this: &mut Hangar, result, _, cx| this.music_answered(action, &source, result, cx));
         self.redraw_music(cx);
     }
 
-    fn music_answered(&mut self, action: Action, result: Result<MusicState, Failure>, cx: &mut Context<Self>) {
+    fn music_answered(&mut self, action: Action, source: &Option<String>, result: Result<MusicState, Failure>, cx: &mut Context<Self>) {
         (self.music.busy, self.music.drag) = (None, None);
         match result {
+            // O servidor saiu com o pedido no ar: a resposta dele não traz o cartão de volta.
+            _ if self.music.source != *source => {}
             Ok(state) => { self.music.accept(state); }
             Err(error) => self.music.fail(action, &error),
         }
@@ -415,6 +421,23 @@ impl Hangar {
             Some((action, command)) if self.music.busy.is_none() => self.music_command(action, command, window, cx),
             _ => { self.music.drag = None; self.redraw_music(cx); }
         }
+    }
+
+    /// Um passo da barra pelo teclado ou pelo leitor de tela: 5 s na posição, 5 no volume.
+    fn music_step(&mut self, bar: Bar, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(state), Some(player)) = (self.music.state.as_ref(), self.music.current()) else { return };
+        let (action, command) = match bar {
+            Bar::Seek => {
+                let Some(at) = position_at(player, state.at_ms, now_ms()) else { return };
+                let end = player.track.as_ref().and_then(|t| t.duration_ms).unwrap_or(u64::MAX);
+                (Action::Seek, Command::Seek { position_ms: if forward { at.saturating_add(SEEK_STEP_MS).min(end) } else { at.saturating_sub(SEEK_STEP_MS) } })
+            }
+            Bar::Volume => {
+                let Some(percent) = player.volume else { return };
+                (Action::Volume, Command::Volume { percent: if forward { percent.saturating_add(VOLUME_STEP).min(100) } else { percent.saturating_sub(VOLUME_STEP) } })
+            }
+        };
+        self.music_command(action, command, window, cx);
     }
 
     /// Cartão, faixa ou nada, pelos botões do próprio player; escondido, o aviso diz onde ele volta.
@@ -518,8 +541,21 @@ impl CardWire for Live<'_, '_> {
     fn bar(&self, el: Stateful<Div>, bar: Bar, enabled: bool) -> Stateful<Div> {
         let bounds = match bar { Bar::Seek => self.hangar.music.seek_bounds.clone(), Bar::Volume => self.hangar.music.volume_bounds.clone() };
         let cx = self.cx;
+        let step = |forward: bool| { let weak = cx.entity().downgrade(); move |window: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |this, cx| this.music_step(bar, forward, window, cx));
+        } };
+        let (more, less) = (step(true), step(false));
         el.child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .when(enabled, |el| el
+                .focusable().tab_stop(true).rounded(px(4.)).focus_visible(|el| el.bg(theme::hover()))
+                .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| more(window, cx))
+                .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| less(window, cx))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() { return; }
+                    let forward = match event.keystroke.key.as_str() { "right" | "up" => true, "left" | "down" => false, _ => return };
+                    this.music_step(bar, forward, window, cx);
+                    cx.stop_propagation();
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     this.music_drag(bar, event.position.x, cx);
                     cx.stop_propagation();
@@ -543,7 +579,8 @@ impl CardWire for Live<'_, '_> {
     }
 
     fn choice(&self, chip: Stateful<Div>, player: String) -> Stateful<Div> {
-        chip.on_click(self.cx.listener(move |this, _, window, cx| this.music_switch(player.clone(), window, cx)))
+        chip.focusable().tab_stop(true).focus_visible(|el| el.bg(theme::hover()).border_color(theme::accent()))
+            .on_click(self.cx.listener(move |this, _, window, cx| this.music_switch(player.clone(), window, cx)))
     }
 }
 
@@ -853,6 +890,12 @@ mod tests {
         assert!(music.drag.is_some(), "a mesma faixa mantém o arrasto");
         music.receive("pc", true, &track(3_000, "B"));
         assert_eq!((music.drag, music.pressing), (None, false));
+        // Mesmo título, outra gravação: a duração é a da faixa nova.
+        (music.drag, music.pressing) = (Some((Bar::Seek, 0.9)), true);
+        let mut live = track(4_000, "B");
+        live["players"][0]["track"]["duration_ms"] = 90_000.into();
+        music.receive("pc", true, &live);
+        assert_eq!(music.drag, None);
     }
 
     #[test]

@@ -45,6 +45,10 @@ pub(crate) fn art_from_bytes(bytes: Vec<u8>) -> Option<Art> {
 pub(crate) async fn art_from_file(path: &Path) -> Option<Art> {
     use tokio::io::AsyncReadExt;
 
+    // Conferido antes de abrir: abrir um FIFO sem escritor prenderia a thread para sempre.
+    if !tokio::fs::metadata(path).await.ok()?.is_file() {
+        return None;
+    }
     let file = tokio::fs::File::open(path).await.ok()?;
     let meta = file.metadata().await.ok()?;
     if !meta.is_file() || meta.len() > MAX_ART_BYTES as u64 {

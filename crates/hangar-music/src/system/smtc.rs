@@ -147,7 +147,7 @@ pub(crate) fn from_smtc(id: PlayerId, app_id: &str, values: &SmtcValues, now_ms:
         duration_ms.map_or(advanced, |d| advanced.min(d))
     });
     // A capa vem como stream, sem endereço: a chave sai da faixa.
-    let art_key = track.as_ref().filter(|_| has_art).map(|_| art_key(values));
+    let art_key = track.as_ref().filter(|_| has_art).map(|_| art_key(&values.title, &values.artist, &values.album));
     let c = values.controls;
     Player {
         id,
@@ -212,10 +212,10 @@ pub(crate) fn seek_ticks(start_ticks: i64, end_ticks: i64, position_ms: u64) -> 
     if end_ticks > start_ticks { wanted.min(end_ticks) } else { wanted }
 }
 
-/// A chave de título, artista e álbum.
-fn art_key(values: &SmtcValues) -> String {
+/// A chave da capa: título, artista e álbum.
+fn art_key(title: &str, artist: &str, album: &str) -> String {
     // O separador impede que "ab" + "c" e "a" + "bc" deem a mesma chave.
-    fnv1a_hex([&values.title, &values.artist, &values.album].into_iter().flat_map(|part| part.bytes().chain([0xff])))
+    fnv1a_hex([title, artist, album].into_iter().flat_map(|part| part.bytes().chain([0xff])))
 }
 
 /// Ticks de 100 ns em milissegundos; negativo vira zero.
@@ -395,12 +395,12 @@ mod reader {
             })
         }
 
-        fn art(&self, id: &PlayerId, _: Option<String>) -> BoxFuture<'_, Result<Option<Art>, MusicError>> {
+        fn art(&self, id: &PlayerId, key: Option<String>) -> BoxFuture<'_, Result<Option<Art>, MusicError>> {
             let id = id.clone();
             Box::pin(async move {
                 let session = self.find(&id).await?;
                 // A capa que some ou não abre no meio da leitura é "sem capa", nunca erro.
-                Ok(match within(&*self.clock, READ_LIMIT, thumbnail(session)).await {
+                Ok(match within(&*self.clock, READ_LIMIT, thumbnail(session, key)).await {
                     Some(Ok(art)) => art,
                     Some(Err(error)) => {
                         tracing::debug!(player = %id.0, %error, "capa SMTC ilegível");
@@ -476,8 +476,15 @@ mod reader {
         if call.await? { Ok(()) } else { Err(MusicError::unsupported("o app recusou o comando").into()) }
     }
 
-    async fn thumbnail(session: Session) -> windows::core::Result<Option<Art>> {
+    async fn thumbnail(session: Session, key: Option<String>) -> windows::core::Result<Option<Art>> {
         let media = session.TryGetMediaPropertiesAsync()?.await?;
+        if let Some(key) = key {
+            // A faixa trocou desde a leitura: a capa nova não pode ficar guardada na chave da antiga.
+            let (title, artist, album) = (media.Title()?.to_string_lossy(), media.Artist()?.to_string_lossy(), media.AlbumTitle()?.to_string_lossy());
+            if key != super::art_key(&title, &artist, &album) {
+                return Ok(None);
+            }
+        }
         let open = match media.Thumbnail() {
             Ok(thumbnail) => thumbnail.OpenReadAsync()?,
             Err(_) => return Ok(None),

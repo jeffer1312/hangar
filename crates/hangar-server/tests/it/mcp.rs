@@ -298,7 +298,7 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
                 assert_eq!(&rust["inputSchema"]["properties"][key], schema, "parâmetro {key} do html_render igual ao Python");
             }
-            assert!(rust["inputSchema"]["properties"]["path"].is_object(), "falta path no html_render");
+            for added in ["path", "before_after"] { assert!(rust["inputSchema"]["properties"][added].is_object(), "falta {added} no html_render"); }
             continue;
         }
         // `link` e `initial_prompt` vieram depois do Python: ligam como filha uma sessão já aberta.
@@ -586,6 +586,8 @@ async fn an_unreadable_guests_file_keeps_an_identified_session_off_the_owner_too
     assert!(!failed(&page), "{page}");
     let read = mcp.call("html_render", json!({"title": "Oi", "path": "/tmp/dono.html"})).await;
     assert!(failed(&read) && first_text(&read).starts_with("sessions_guests_unreadable"), "ler arquivo do disco é do dono: {read}");
+    let read = mcp.call("html_render", json!({"title": "Oi", "before_after": [{"before": "/tmp/a.png", "after": "/tmp/b.png"}]})).await;
+    assert!(failed(&read) && first_text(&read).starts_with("sessions_guests_unreadable"), "ler imagem do disco é do dono: {read}");
     let sent = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
     assert!(failed(&sent) && first_text(&sent).contains("convidados"), "{sent}");
     // Corromper o arquivo não leva a sessão identificada ao que é do dono.
@@ -1082,6 +1084,13 @@ async fn html_render_publishes_for_the_caller() {
     let from_file = mcp.call("html_render", json!({"title": "Arquivo", "path": file})).await;
     assert!(!failed(&from_file), "{from_file}");
     assert_eq!(from_file["structuredContent"]["hangar_page"]["title"], "Arquivo");
+    let shot = dir.path().join("tela.png");
+    std::fs::write(&shot, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]).unwrap();
+    let pair = mcp.call("html_render", json!({"title": "Tela", "before_after": [{"title": "Opções", "before": shot, "after": shot}]})).await;
+    assert!(!failed(&pair), "{pair}");
+    assert_eq!(pair["structuredContent"]["hangar_page"]["title"], "Tela");
+    let gone = mcp.call("html_render", json!({"title": "Tela", "before_after": [{"before": dir.path().join("falta.png"), "after": shot}]})).await;
+    assert!(failed(&gone) && first_text(&gone).starts_with("erro_pagina_imagem_ausente"), "{gone}");
     let secret = dir.path().join("chave.txt");
     std::fs::write(&secret, "x").unwrap();
     for path in [json!(secret), json!("p.html"), json!(dir.path().join("falta.html"))] {

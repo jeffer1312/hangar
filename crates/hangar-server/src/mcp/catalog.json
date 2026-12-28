@@ -745,7 +745,7 @@
  },
  {
   "name": "html_render",
-  "description": "Mostra uma página HTML viva (gráfico, tabela, diagrama, comparação, simulação) dentro desta conversa, acima da resposta final, por `html` ou pelo `path` absoluto do arquivo. Tendência ou comparação de dados, propostas, plano e fluxo saem assim, sem o dono pedir: em texto não basta. Publique antes do texto final, sem anunciar nem repetir a página nele.\n\nConfira com `draft: true`, que devolve o print. A conversa é o único lugar dela. Mockup de tela vai no navegador da sessão, pelo `browser_open`. `url` é só para site de verdade.\n\nA forma é sua: JavaScript, CSS, SVG, canvas, animação, abas, filtros, controles e bibliotecas ou fontes por CDN funcionam. Use o que explicar melhor.\n\nLayout: a página continua o texto da resposta, na largura dela (~360 px no celular a ~1500 px), sobre o fundo da conversa. `html`, `body` e o elemento externo ficam sem cor de fundo, borda, título de página ou margem lateral; por dentro, componha como quiser. O conteúdo define a altura, sem limite: use px, não `vh` nem `height:100%`. Largura fluida; tabela larga em div com `overflow-x:auto`.\n\nTexto, fundos e bordas pelas variáveis do tema, que acompanham claro e escuro; em dados e ilustração, outras cores à vontade: `--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--primary-foreground`, `--success`, `--warning`, `--destructive`, `--info`, `--accent-surface`, `--code-background`, `--chart-1` a `--chart-6`, `--radius`, `--font-sans`, `--font-mono`.\n\n`own_theme`, imagens locais e site: `hangar_help(topic=\"html_render\")`.",
+  "description": "Mostra uma página HTML viva (gráfico, tabela, diagrama, simulação) dentro desta conversa, acima da resposta final, por `html` ou pelo `path` absoluto do arquivo.\n\n**Antes e depois de uma tela** (site, app, celular, relatório): sempre `before_after` com as duas imagens, sem o dono pedir; o Hangar monta a cortina grande.\n\nTendência ou comparação de dados, propostas, plano e fluxo saem assim, sem o dono pedir: em texto não basta. Publique antes do texto final, sem anunciar nem repetir a página nele.\n\nConfira com `draft: true`, que devolve o print. A conversa é o único lugar dela. Mockup de tela vai no navegador da sessão, pelo `browser_open`. `url` é só para site de verdade.\n\nA forma é sua: JavaScript, CSS, SVG, canvas, animação, abas, filtros, controles e bibliotecas ou fontes por CDN funcionam.\n\nLayout: a página continua o texto da resposta, na largura dela (~360 px no celular a ~1500 px), sobre o fundo da conversa. `html`, `body` e o elemento externo ficam sem cor de fundo, borda, título de página ou margem lateral; por dentro, componha como quiser. O conteúdo define a altura, sem limite: use px, não `vh` nem `height:100%`. Largura fluida; tabela larga em div com `overflow-x:auto`.\n\nTexto, fundos e bordas pelas variáveis do tema, que acompanham claro e escuro; em dados e ilustração, outras cores à vontade: `--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--primary-foreground`, `--success`, `--warning`, `--destructive`, `--info`, `--accent-surface`, `--code-background`, `--chart-1` a `--chart-6`, `--radius`, `--font-sans`, `--font-mono`.\n\n`own_theme`, imagens locais e site: `hangar_help(topic=\"html_render\")`.",
   "inputSchema": {
    "properties": {
     "title": {
@@ -775,6 +775,37 @@
      ],
      "default": null,
      "title": "Path"
+    },
+    "before_after": {
+     "description": "Uma entrada por tela: `before` e `after` são caminhos absolutos de imagem; `title` é o nome da tela.",
+     "anyOf": [
+      {
+       "items": {
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "before": {
+          "type": "string"
+         },
+         "after": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "before",
+         "after"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Before After"
     },
     "url": {
      "anyOf": [
@@ -1040,7 +1071,7 @@
  },
  {
   "name": "visual_check",
-  "description": "Compara antes (`state=\"before\"`) e depois (`state=\"after\"`) de mudar o front com diff de pixels (`diff.png`), esperando a tela assentar. Passe `wait_for` (texto ou `css=`) em telas assíncronas. Pedido \"compara a tela\" = `before` com `url`, a mudança, `after`. Detalhes: `hangar_help(topic=\"visual_check\")`.",
+  "description": "Fotografa uma página do navegador antes (`state=\"before\"`) e depois (`state=\"after\"`) de mudar o front e compara os pixels (`diff.png`), esperando a tela assentar. Passe `wait_for` (texto ou `css=`) em telas assíncronas. Pedido \"compara a tela\" = `before` com `url`, a mudança, `after`. O dono vê o par grande por `html_render` com `before_after`. Detalhes: `hangar_help(topic=\"visual_check\")`.",
   "inputSchema": {
    "properties": {
     "state": {

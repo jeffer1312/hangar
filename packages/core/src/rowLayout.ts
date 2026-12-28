@@ -132,7 +132,18 @@ export function pickedInList(view: RowViewLayout, piece: RowPiece): boolean {
     const at = findPiece(v, piece);
     return at ? `${at[0]}:${slotItems(v, at[0])[at[1]].look ?? ''}` : '';
   };
-  return place(view) !== place(listDefault());
+  const factory = listDefault();
+  if (place(view) !== place(factory)) return true;
+  // Trocou de lado com uma vizinha de fábrica da mesma linha. Só o índice não diz: a peça nova posta antes o muda.
+  const now = findPiece(view, piece);
+  const from = findPiece(factory, piece);
+  if (!now || !from) return false;
+  const row = slotItems(view, now[0]);
+  return slotItems(factory, from[0]).some((i, n) => {
+    if (i.piece === piece || i.piece === 'spacer') return false;
+    const at = row.findIndex((p) => p.piece === i.piece);
+    return at >= 0 && (at < now[1]) !== (n < from[1]);
+  });
 }
 
 /** As peças que entraram depois do desenho de antes: começam ocultas. */

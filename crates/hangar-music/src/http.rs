@@ -123,7 +123,7 @@ pub(crate) async fn handle(service: &Arc<MusicService>, method: &Method, path: &
             let Some(player) = query_param(Some(query), "player").filter(|p| !p.is_empty()) else {
                 return invalid("falta o player da capa");
             };
-            match service.art(&PlayerId(player)).await {
+            match service.art(&PlayerId(player), query_param(Some(query), "v").as_deref()).await {
                 Ok(Some(art)) => image(art),
                 Ok(None) => detail(StatusCode::NOT_FOUND, NO_ART, "o player não tem capa", json!({})),
                 // A capa de quem não existe é só uma imagem que não há.

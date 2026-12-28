@@ -795,7 +795,22 @@ fn resumed(info: &Value, server: Option<&str>) -> CallToolResult {
 struct BrowserOpen { url: String, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct HtmlRender { title: String, html: Option<String>, path: Option<String>, url: Option<String>, height: Option<i64>, #[serde(default)] draft: bool,
+struct BeforeAfter { #[serde(default)] title: Option<String>, before: PathBuf, after: PathBuf }
+
+/// A página de antes e depois; a pasta das cópias vive até a publicação.
+async fn before_after_page(screens: Vec<BeforeAfter>) -> Result<(String, tempfile::TempDir), String> {
+    if acting_guest().is_some() { return Err("erro_pagina_invalida: na sessão de convidado passe html, não before_after".into()); }
+    let screens: Vec<_> = screens.into_iter()
+        .map(|s| crate::pages::before_after::Screen { title: s.title.unwrap_or_default(), before: s.before, after: s.after }).collect();
+    tokio::task::spawn_blocking(move || {
+        let spare = tempfile::tempdir().map_err(|e| format!("erro_pagina_invalida: pasta temporária: {e}"))?;
+        let html = crate::pages::before_after::page(&screens, spare.path()).map_err(|e| format!("erro_pagina_invalida: {e}"))?;
+        Ok((html, spare))
+    }).await.map_err(|_| "erro_pagina_invalida: a leitura das imagens caiu no servidor".to_owned())?
+}
+
+#[derive(Deserialize)]
+struct HtmlRender { title: String, html: Option<String>, path: Option<String>, url: Option<String>, before_after: Option<Vec<BeforeAfter>>, height: Option<i64>, #[serde(default)] draft: bool,
     #[serde(default)] own_theme: bool, width: Option<i64>, theme: Option<String>, #[serde(default)] sessao: String }
 
 /// O documento do `path`: o agente que já gravou a página não a reescreve inteira na chamada nem sobe servidor para ela.
@@ -1057,8 +1072,8 @@ impl Tools {
             Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
             // Sessão identificada sem saber de quem é: corromper o arquivo não a leva ao que é do dono.
             Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "hangar_help")
-                // O `path` leria o disco com o acesso do dono.
-                || name == "html_render" && raw.get("path").is_none_or(Value::is_null) => None,
+                // `path` e `before_after` leriam o disco com o acesso do dono.
+                || name == "html_render" && ["path", "before_after"].iter().all(|key| raw.get(*key).is_none_or(Value::is_null)) => None,
             Err(Unknown::Guests(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         if guest.is_some() && !guest_tool(name) {
@@ -1934,9 +1949,14 @@ impl Tools {
         if !voice { super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::MUSIC).await?; }
         let (method, path, body) = music_request(a)
             .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        let sent = method == Method::POST;
         let answer = self.answer((!voice).then_some(me.as_str()), method, &path, body, coded).await;
-        // Um convite ou par feito enquanto o app respondia não recebe o estado do player.
-        if !voice { super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::MUSIC).await?; }
+        // Um convite ou par feito enquanto o app respondia não recebe o estado do player; quem repetisse o comando pularia
+        // outra faixa.
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::MUSIC).await
+                .map_err(|refusal| if sent { format!("{refusal} O comando já foi enviado ao app: não o repita.") } else { refusal })?;
+        }
         answer.map(dict)
     }
 
@@ -2656,21 +2676,29 @@ impl Tools {
     }
 
     async fn html_render(&self, headers: &HeaderMap, a: HtmlRender) -> Outcome {
-        if [a.html.is_some(), a.path.is_some(), a.url.is_some()].into_iter().filter(|given| *given).count() != 1 {
+        if [a.html.is_some(), a.path.is_some(), a.url.is_some(), a.before_after.is_some()].into_iter().filter(|given| *given).count() != 1 {
             fail("erro_pagina_html_ou_url");
-            return Err("erro_pagina_html_ou_url: passe só um: html, path ou url".into());
+            return Err("erro_pagina_html_ou_url: passe só um: before_after, html, path ou url".into());
         }
         let me = self.me(headers, &a.sessao).await?;
-        let html = match a.path {
-            Some(path) => Some(page_file(path).await.inspect_err(|_| fail("erro_pagina_invalida"))?),
-            None => a.html,
+        // A página de antes e depois usa as cores do tema do Hangar.
+        let own_theme = a.own_theme && a.before_after.is_none();
+        let mut _copies = None;
+        let html = match (a.path, a.before_after) {
+            (Some(path), _) => Some(page_file(path).await.inspect_err(|_| fail("erro_pagina_invalida"))?),
+            (None, Some(screens)) => {
+                let (html, copies) = before_after_page(screens).await.inspect_err(|_| fail("erro_pagina_invalida"))?;
+                _copies = Some(copies);
+                Some(html)
+            }
+            (None, None) => a.html,
         };
         let mut payload = json!({"session": me, "title": a.title, "draft": a.draft});
         match (a.url, html) {
             (Some(url), _) => payload["url"] = json!(url),
             (None, html) => payload["html"] = json!(html),
         }
-        if a.own_theme { payload["own_theme"] = json!(true); }
+        if own_theme { payload["own_theme"] = json!(true); }
         for (key, value) in [("height", a.height.map(Value::from)), ("width", a.width.map(Value::from)), ("theme", a.theme.map(Value::from))] {
             if let Some(value) = value { payload[key] = value; }
         }

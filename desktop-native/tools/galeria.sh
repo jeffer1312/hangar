@@ -665,6 +665,8 @@ run_sidebar() {
 }
 
 run_music_player() {
+    # A prévia da novidade abre 3 s depois de o app subir.
+    local PREVIEW_WAIT=3
     local fixture_args=() specs=() st
     [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
     for st in card strip hidden; do specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-musica-$st'|3500"); done

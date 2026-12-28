@@ -197,7 +197,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
     };
   }
   // A conta só no ponto continua dita no leitor de tela, pelo rótulo da aba.
-  const tabLabel = account && pieceShown(view, 'account') ? `${aria}, ${m.sessao_conta({ n: account.label })}` : aria;
+  const tabLabel = [aria, session.repo && pieceShown(view, 'repo') ? session.repo : null,
+    account && pieceShown(view, 'account') ? m.sessao_conta({ n: account.label }) : null].filter(Boolean).join(', ');
   // A linha principal: o que vem antes do nome e logo depois dele fica no título; depois do espaço, no fim da aba.
   const main = slotItems(view, 'main').filter((it) => it.piece === 'spacer' || parts[it.piece]);
   const spacerAt = main.findIndex((it, i) => it.piece === 'spacer' && i > main.findIndex((x) => x.piece === 'name'));

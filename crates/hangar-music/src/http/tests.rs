@@ -140,8 +140,8 @@ async fn http_art_is_served_with_the_mime_the_reader_gave_and_cached_by_art_key(
     let rig = rig(vec![player("a", Playback::Playing)]).await;
     rig.system.set_art(Ok(Some(Art { mime: "image/png", bytes: PNG.into() })));
     call(&rig.service, Method::GET, "/state", "", "").await;
-    for v in ["capa-a", "outro"] {
-        let response = handle(&rig.service, &Method::GET, "/api/music/art", &format!("player=a&v={v}"), b"").await;
+    for query in ["player=a&v=capa-a", "player=a"] {
+        let response = handle(&rig.service, &Method::GET, "/api/music/art", query, b"").await;
         assert_eq!(response.status().as_u16(), 200);
         let headers = response.headers().clone();
         assert_eq!(headers[header::CONTENT_TYPE], "image/png");
@@ -150,6 +150,8 @@ async fn http_art_is_served_with_the_mime_the_reader_gave_and_cached_by_art_key(
         assert_eq!(&raw[..], PNG);
     }
     assert_eq!(rig.system.arts.load(std::sync::atomic::Ordering::SeqCst), 1, "a mesma capa foi lida duas vezes");
+    let (status, _) = call(&rig.service, Method::GET, "/art", "player=a&v=capa-velha", "").await;
+    assert_eq!(status, 404, "a capa de outra versão saiu pela chave pedida");
 
     rig.system.update("a", |p| p.art_key = Some("capa-nova".into()));
     call(&rig.service, Method::GET, "/state", "", "").await;

@@ -818,6 +818,7 @@ impl Hangar {
         if let Some((row, _)) = rows.iter().find(|(name, _)| *name == row) {
             self.settings_ui.hit = Some(row);
             self.settings_ui.reveal.set(true);
+            self.server_config.reveal(row);
         }
         cx.notify();
     }

@@ -236,19 +236,23 @@ impl MusicService {
     }
 
     /// A capa do player, que precisa estar na última leitura. Guarda a última servida pelo `art_key`:
-    /// o cartão a pede de novo a cada abertura, e o leitor relê arquivo ou baixa a URL.
+    /// o cartão a pede de novo a cada abertura, e o leitor relê arquivo ou baixa a URL. `version`: o `art_key` que quem
+    /// pede tem na tela; capa de outra versão não sai, para não ficar guardada na chave errada.
     ///
     /// # Errors
     ///
     /// `music_no_player` (409) com player fora da última leitura ou que fechou; `music_unavailable`
     /// (503) sem leitor ou com o leitor fora.
-    pub async fn art(&self, player: &PlayerId) -> Result<Option<Art>, MusicError> {
+    pub async fn art(&self, player: &PlayerId, version: Option<&str>) -> Result<Option<Art>, MusicError> {
         let system = self.system.as_ref().ok_or_else(no_reader)?;
         let key = lock(&self.last)
             .as_ref()
             .and_then(|state| state.players.iter().find(|p| p.id == *player))
             .map(|p| p.art_key.clone())
             .ok_or_else(|| MusicError::no_player("o player pedido não está na última leitura"))?;
+        if version.is_some_and(|version| key.as_deref() != Some(version)) {
+            return Ok(None);
+        }
         if let Some(key) = &key
             && let Some(cached) = lock(&self.art).as_ref().filter(|c| c.player == *player && c.key == *key)
         {

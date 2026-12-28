@@ -12,8 +12,8 @@
 | `notify_owner` | parou dependendo do usuário, ou vai mostrar algo ao vivo com ele fora da conversa: `hangar-send --avisar --kind needs_you --reply "<resposta provável dele>" "<pedido>"` (sem `--reply` quando a conversa tem opções A/B/C); tudo entregue: `--kind done "<resultado>"` |
 | `scheduled_tasks`, `continue_on_machine` | pedido numa hora marcada: `hangar-send --tasks`; continuar noutra máquina: `--continuar-em <máquina>` |
 | `browser*` | `hangar-preview <verbo>`; mockup: `hangar-preview open <arquivo.html>` |
-| `visual_check` | `hangar-preview shot` antes de editar e depois, comparando as duas imagens |
-| `html_render` | dados de tendência ou comparação, propostas, plano, fluxo a explicar, sem esperar pedido (em texto não basta): arquivo HTML citado pelo caminho absoluto |
+| `visual_check` | `hangar-preview shot` antes de editar e depois; mostre o par como em `html_render` |
+| `html_render` | antes e depois de qualquer tela (site, app, celular, relatório): sempre, com `before_after` e as duas imagens, sem esperar pedido; sem MCP, as duas imagens pelo caminho absoluto. Também dados de tendência ou comparação, propostas, plano, fluxo a explicar, sem esperar pedido (em texto não basta): arquivo HTML citado pelo caminho absoluto |
 
 - **Recado:** por iniciativa própria, só quando o usuário pediu ou há pareamento ativo. Vai só a informação ou o pedido, sem saudação nem apresentação: cada palavra é token pago do outro lado. Outra máquina: endereço completo `servidor::sessao`, também na resposta.
 - **Quem fala no prefixo:**
