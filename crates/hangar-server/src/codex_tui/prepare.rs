@@ -53,12 +53,16 @@ async fn ask(server: &Server, method: reqwest::Method, path: &str) -> Result<ser
         Err(_) => return Err(format!("pedido a 127.0.0.1:{port} falhou")),
     };
     let status = response.status();
-    if status == reqwest::StatusCode::CONFLICT { return Err(BUSY.into()); }
-    if status == reqwest::StatusCode::NOT_FOUND { return Err(GONE.into()); }
-    if !status.is_success() {
-        return Err(format!("HTTP {}", status.as_u16()));
-    }
     let body = response.bytes().await.map_err(|_| "resposta do preparo interrompida")?;
+    if !status.is_success() {
+        // Pelo código, não pelo número: outro programa na porta também responde 404, e a conta existe.
+        let answer: Value = serde_json::from_slice(&body).unwrap_or_default();
+        return Err(match answer["detail"]["code"].as_str() {
+            Some("account_busy") => BUSY.into(),
+            Some("codex_account_not_found") => GONE.into(),
+            _ => format!("HTTP {}", status.as_u16()),
+        });
+    }
     match serde_json::from_slice::<Value>(&body) {
         Ok(Value::Object(result)) => Ok(result),
         _ => Err("resposta do preparo não é o estado da conta".into()),
@@ -193,13 +197,16 @@ mod tests {
         let lines = Lines::new();
         run(&target(home.path(), server), &lines).await.unwrap();
         assert_eq!(lines.all(), ["o preparo da conta não foi pedido (HTTP 500); a sessão abre com o que ela já tem"]);
-        let (server, _) = fake_server(vec![(200, json!({"status": "idle"})), (409, json!({"code": "account_busy"}))]).await;
+        let (server, _) = fake_server(vec![(200, json!({"status": "idle"})), (409, json!({"detail": {"code": "account_busy"}}))]).await;
         assert_eq!(run(&target(home.path(), server), &Lines::new()).await, Err(BUSY.to_owned()));
-        for (status, reason) in [(409, BUSY), (404, GONE)] {
-            let (server, _) = fake_server(vec![(status, json!({}))]).await;
+        for (status, code, reason) in [(409, "account_busy", BUSY), (404, "codex_account_not_found", GONE)] {
+            let (server, _) = fake_server(vec![(status, json!({"detail": {"code": code}}))]).await;
             assert_eq!(run(&target(home.path(), server), &Lines::new()).await, Err(reason.to_owned()));
         }
         assert!(!home.path().join("config.toml").exists(), "a recusa não recria a pasta da conta");
+        // Outro programa na porta: 404 sem o código da conta não recusa.
+        let (server, _) = fake_server(vec![(404, json!({}))]).await;
+        run(&target(home.path(), server), &Lines::new()).await.unwrap();
     }
 
     /// Já preparada: abre com as pendências gravadas, e o preparo é só pedido.
