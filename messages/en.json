@@ -16892,6 +16892,8 @@
   "native_own_assistant_url_sub": "Opens in the tab and stays signed in. Only this site and the strip's can use the microphone.",
   "native_own_assistant_strip": "Strip address (optional)",
   "native_own_assistant_strip_sub": "A page with a transparent background that the shortcut shows over whatever you are looking at. Without it, the shortcut opens the tab.",
+  "native_own_assistant_away": "You're on {host}, away from the assistant's page.",
+  "native_own_assistant_back": "Back to the assistant",
   "native_own_assistant_down": "The assistant's page didn't answer. Try again.",
   "native_own_assistant_login": "Vault password (optional)",
   "native_own_assistant_login_sub": "Fills in the page's sign-in when it expires. Without it, you sign in on the screen itself.",

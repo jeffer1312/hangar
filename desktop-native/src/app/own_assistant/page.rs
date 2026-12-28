@@ -52,6 +52,13 @@ fn parse(raw: &str) -> Option<Message> {
     }
 }
 
+/// Onde a página parou quando está noutra origem (o login, ou o erro dele): o host, para a barra que oferece voltar.
+fn away(url: Option<&str>, home: &str) -> Option<String> {
+    let url = url::Url::parse(url?).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() == home { return None; }
+    url.host_str().map(str::to_owned)
+}
+
 /// O motor vivo: aqui a página é janela filha, sem quadro nem caixa de diálogo desenhados pelo app.
 #[cfg(target_os = "macos")]
 struct Running { engine: Rc<Engine>, _drain: Task<()>, framed: bool }
@@ -70,6 +77,8 @@ pub(super) struct Page {
     loading: bool,
     /// A página à vista é da origem configurada: só dela as mensagens valem.
     home: bool,
+    /// O host de fora em que ela parou.
+    away: Option<String>,
     ready: bool,
     /// Pedido de conversa feito antes de ela estar pronta.
     wanted: bool,
@@ -104,7 +113,7 @@ impl Page {
         let handle = window.window_handle();
         let page = cx.new(|cx| Self {
             site, #[cfg(not(target_os = "macos"))] window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
-            loading: false, home: false, ready: false, wanted: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
+            loading: false, home: false, away: None, ready: false, wanted: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
             #[cfg(not(target_os = "macos"))] signed: false, #[cfg(not(target_os = "macos"))] gesture: None,
@@ -115,6 +124,9 @@ impl Page {
     }
 
     pub(super) fn ready(&self) -> bool { self.ready }
+
+    /// Carregando ou parada no login: o login de outra página no mesmo perfil invalidaria o desta.
+    pub(super) fn signing_in(&self) -> bool { !self.ready && self.error.is_none() && (self.loading || self.away.is_some()) }
 
     fn engine(&self) -> Option<&Rc<Engine>> { self.running.as_ref().map(|r| &r.engine) }
 
@@ -200,6 +212,8 @@ impl Page {
         // A que nunca abriu não tem o que recarregar no WKWebView.
         if cfg!(target_os = "macos") && self.error.is_some() { return self.start(window, cx); }
         match self.engine().filter(|engine| engine.alive()) {
+            // Fora da origem dela, recarregar repetiria o erro do login: volta ao endereço configurado.
+            Some(engine) if self.away.is_some() => engine.load(&self.site.url),
             Some(engine) => engine.reload(),
             None => return self.start(window, cx),
         }
@@ -231,6 +245,7 @@ impl Page {
                 let was = std::mem::replace(&mut self.loading, state.loading);
                 #[cfg(target_os = "macos")]
                 { self.arrived = true; }
+                self.away = away(state.url.as_deref(), &self.site.origin);
                 self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
                 // Em outra origem ou caída, não há quem responda; carga que não troca o documento (download) não a desfaz.
                 if !self.home { (self.ready, self.down) = (false, false); }
@@ -438,7 +453,16 @@ impl Render for Page {
         #[cfg(target_os = "macos")]
         let dialog: Option<AnyElement> = None;
         let up = |button| cx.listener(move |this: &mut Self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>| this.pointer(Pointer::Up, button, event.position, event.click_count, &event.modifiers));
-        let page = div().id("own-assistant-page").relative().size_full().overflow_hidden().track_focus(&self.focus).key_context("BrowserPage")
+        // Na faixa não há barra: parada no login, ela dá lugar à aba.
+        let bar = self.away.as_ref().filter(|_| !self.site.transparent && self.error.is_none()).map(|host| div().id("own-assistant-away").role(Role::Status)
+            .flex_none().w_full().flex().items_center().gap(px(10.)).px(px(12.)).py(px(6.)).bg(theme::surface()).border_b_1().border_color(theme::border())
+            .text_size(px(12.5)).text_color(theme::muted())
+            .child(div().flex_1().min_w_0().truncate().child(tr("own_assistant_away").replace("{host}", host)))
+            .child(press("own-assistant-home", Look::Plain).child(tr("own_assistant_back")).on_click(cx.listener(|this, _, window, cx| {
+                this.reload(window, cx);
+                window.focus(&this.focus, cx);
+            }))));
+        let page = div().id("own-assistant-page").relative().w_full().flex_1().min_h_0().overflow_hidden().track_focus(&self.focus).key_context("BrowserPage")
             .role(Role::Application).aria_label(tr("own_assistant_page"))
             .children(place).children(over).children(dialog)
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -467,13 +491,21 @@ impl Render for Page {
                 if this.dialog_open() { return; }
                 if let Some(engine) = this.engine() { engine.key(false, &event.keystroke); cx.stop_propagation(); }
             }));
-        page
+        div().size_full().flex().flex_col().children(bar).child(page)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_MAX, Message, parse};
+    use super::{ICON_MAX, Message, away, parse};
+
+    #[test]
+    fn a_page_stopped_on_the_sign_in_is_away_from_home() {
+        let home = "https://assistant.test";
+        assert_eq!(away(Some("https://login.test/error?x=1"), home).as_deref(), Some("login.test"));
+        assert_eq!(away(Some("https://assistant.test:8443/"), home).as_deref(), Some("assistant.test"), "outra porta é outra origem");
+        for near in [None, Some("https://assistant.test/error"), Some("about:blank"), Some("")] { assert_eq!(away(near, home), None, "{near:?}"); }
+    }
 
     #[test]
     fn only_the_known_messages_of_the_page_count() {
