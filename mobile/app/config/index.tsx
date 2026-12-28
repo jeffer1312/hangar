@@ -121,6 +121,7 @@ export default function ConfigIndex() {
   return (
     <Screen edges={['left', 'right']}>
       <Stack.Screen options={{
+        headerLeft: () => <SettingsHeaderAction icon="ChevronLeft" label={m.comum_voltar()} onPress={() => router.back()} />,
         headerTitle: () => <SettingsHeaderTitle title={m.config_modal_titulo()} server={server} onOpenServer={openServerSheet} />,
         headerRight: () => <SettingsHeaderAction icon="Search" label={m.native_settings_search()} onPress={openSearch} />,
       }} />

@@ -104,6 +104,7 @@ export default function ConfigGroupScreen() {
     <Screen edges={['left', 'right']}>
       <Stack.Screen options={{
         title,
+        headerLeft: () => <SettingsHeaderAction icon="ChevronLeft" label={m.comum_voltar()} onPress={() => router.back()} />,
         headerTitle: () => <SettingsHeaderTitle title={title} server={server} onOpenServer={openServerSheet} />,
         headerRight: () => <SettingsHeaderAction icon="Search" label={m.native_settings_search()} onPress={openSearch} />,
       }} />

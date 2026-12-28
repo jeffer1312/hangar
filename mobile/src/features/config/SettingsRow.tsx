@@ -12,6 +12,8 @@ type Props = {
   description?: string;
   /** Ícone na caixinha à esquerda; sem ele, a linha usa o ícone da seção (line_with do Rust). */
   icon?: IconName;
+  /** Linha de abertura de seção, com o ícone de destaque e o controle em toda a largura. */
+  section?: boolean;
   onPress?: () => void;
   /** Controle da linha (segmentado, slider, cores): no celular desce para baixo do título. */
   children?: ReactNode;
@@ -27,15 +29,15 @@ type Props = {
 // O Pressable envolve só o bloco ícone+título, nunca a linha inteira: um Pressable com rótulo
 // próprio funde tudo que está dentro dele num nó só de acessibilidade, e o botão de `right`
 // ou do controle some pro leitor de tela.
-export function SettingsRow({ title, description, icon, onPress, children, right, titleBefore, titleAfter, accessibilityLabel }: Props) {
+export function SettingsRow({ title, description, icon, section, onPress, children, right, titleBefore, titleAfter, accessibilityLabel }: Props) {
   const c = useSettingsColors();
   const inLine = !!(titleBefore || titleAfter);
-  const titleText = <Text style={[styles.title, inLine && styles.titleShrink, { color: c.text }]}>{title}</Text>;
+  const titleText = <Text style={[styles.title, section && styles.sectionTitle, inLine && styles.titleShrink, { color: c.text }]}>{title}</Text>;
   const head = (
     <>
       {icon ? (
-        <View style={[styles.iconBox, { borderColor: c.border, backgroundColor: c.inset }]}>
-          <Icon name={icon} size={16} color={c.muted} />
+        <View style={section ? [styles.sectionIcon, { backgroundColor: c.accentDim }] : [styles.iconBox, { borderColor: c.border, backgroundColor: c.inset }]}>
+          <Icon name={icon} size={section ? 17 : 16} color={section ? c.accentText : c.muted} />
         </View>
       ) : null}
       <View style={styles.texts}>
@@ -68,7 +70,7 @@ export function SettingsRow({ title, description, icon, onPress, children, right
         )}
         {right}
       </View>
-      {children ? <View style={icon ? styles.controlIndented : undefined}>{children}</View> : null}
+      {children ? <View style={icon && !section ? styles.controlIndented : undefined}>{children}</View> : null}
     </View>
   );
 }
@@ -78,6 +80,8 @@ const styles = StyleSheet.create((theme) => ({
   headLine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
   head: { flex: 1, minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
   iconBox: { width: ICON_BOX, height: ICON_BOX, borderRadius: theme.base.radius.sm, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  sectionIcon: { width: 32, height: 32, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center' },
+  sectionTitle: { fontWeight: theme.base.weight.semibold },
   texts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   desc: { fontSize: theme.base.text.xs },

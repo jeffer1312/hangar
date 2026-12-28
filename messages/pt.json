@@ -9022,6 +9022,7 @@
   "conversa_ja_aberta": "Esta conversa já está aberta na sessão {sessao}.",
   "conversa_ja_aberta_sem_nome": "Esta conversa já está aberta em outra sessão.",
   "config_geral_lead": "Idioma e lista de sessões neste aparelho. Vale só aqui.",
+  "config_appearance_show_sections": "Mostrar todas as seções de Aparência",
   "config_aparencia_lead": "Como o Hangar aparece neste aparelho. Vale só aqui.",
   "aparencia_efeito_aplicando": "Aplicando o efeito na imagem… Escolha outro para cancelar.",
   "aparencia_efeito_erro": "Efeito de fundo não aplicado: {reason}. A imagem segue sem efeito.",
