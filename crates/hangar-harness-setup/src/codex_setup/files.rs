@@ -180,8 +180,9 @@ async fn edit_config_inner(
 ) -> Result<(), super::native::OperationError> {
     super::cancellation::check(&cancel)?;
     restricted_directory(work_dir).map_err(|e| e.to_string())?;
-    let path = &hangar_core::fs::through_links(path);
+    let link = path;
     for _ in 0..3 {
+        let path = &hangar_core::fs::through_links(link);
         let raw = read(path).map_err(|e| e.to_string())?;
         let current = match raw.as_deref().filter(|b| !b.is_empty()) {
             None => json!({}),
@@ -213,6 +214,9 @@ async fn edit_config_inner(
         native.close().await?;
         let updated = updated?;
         super::cancellation::check(&cancel)?;
+        let _writes = hangar_codex_account_sync::links::CONFIG_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A conta passou a usar o arquivo da padrão durante a edição: refeita lá.
+        if hangar_core::fs::through_links(link) != *path { continue; }
         match write(path, &updated, raw.as_deref(), Some(backups)) {
             Ok(_) => return Ok(()),
             Err(Error::Changed(_)) => continue,

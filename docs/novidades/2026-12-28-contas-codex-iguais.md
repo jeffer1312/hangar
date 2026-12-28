@@ -5,6 +5,6 @@ onde: todos
 sistema: linux
 ---
 
-Modelo, skills, hooks e plugins agora são os mesmos em todas as suas contas do Codex: o que você muda numa vale na hora para as outras.
+Modelo, hooks, plugins e skills da conta principal do Codex agora valem em todas as suas contas, sem cópia: trocou o modelo numa, trocou em todas.
 
-Login, conversas e uso continuam separados. A conta que já existia muda quando não houver nenhum Codex aberto nela, e o que ela tinha de diferente fica guardado na pasta da própria conta.
+Login, conversas e uso continuam separados. Na conta que já existia, a mudança termina quando não houver nenhum Codex aberto nela, e o que ela tinha de diferente fica guardado na pasta da própria conta.

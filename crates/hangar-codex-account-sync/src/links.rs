@@ -1,11 +1,14 @@
 //! Conta Codex adicional por atalho: configuração, skills, hooks e plugins são os da padrão. Login, conversas, bancos e
 //! plugins remotos continuam da conta. Nada fora das listas daqui é tocado.
-use crate::{Error, Native, Paths, issue, object, preparation_status, status, storage};
+use crate::{
+    Error, Native, Paths, engine::{profile_names, source_config}, issue, object, plugins::edit, preparation_status, status, storage,
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 /// Na conta, enquanto ela é por atalho; nasce antes da primeira troca, para uma queda no meio ser retomada.
@@ -24,6 +27,10 @@ const REMOTE_CATALOGS: &[&str] = &[
     "workspace-shared-with-me-private", "workspace-shared-with-me-unlisted",
 ];
 
+/// Segura a gravação do Hangar no `config.toml` de uma conta e a troca dele por atalho: uma no meio da outra se perderia.
+pub static CONFIG_WRITES: Mutex<()> = Mutex::new(());
+const CARRY_ATTEMPTS: usize = 3;
+
 /// A conta usa a padrão por atalho.
 pub fn active(account: &Path) -> bool {
     account.join(MARKER).is_file()
@@ -33,41 +40,47 @@ pub fn active(account: &Path) -> bool {
 pub enum Step {
     /// Segue a cópia.
     Copy,
-    /// Monta ou confere os atalhos; não tira nada debaixo de quem usa a conta.
+    /// Monta ou confere os atalhos, sem tirar pasta da conta.
     Link,
-    /// Troca a cópia pelos atalhos: só com a conta sem processo.
+    /// Tira pastas da conta para pôr os atalhos: só com ela sem processo.
     Convert,
-    /// A padrão passou a ter uma chave que é só dela: volta à cópia, também só com a conta sem processo.
+    /// Há uma chave que é só de uma das contas: volta à cópia, também só com a conta sem processo.
     Undo(&'static str),
 }
 
 /// O que fazer com a conta agora. Fonte ilegível fica com a cópia, que já a relata sem mudar nada.
 pub fn next(paths: Paths<'_>, native: &impl Native) -> Step {
     let linked = active(paths.destination);
-    let Ok(source) = account_bound(paths.source, native) else {
-        return if linked { Step::Link } else { Step::Copy };
-    };
-    if linked {
-        return source.map_or(Step::Link, Step::Undo);
+    let unreadable = if linked { Step::Link } else { Step::Copy };
+    let bound = account_bound(paths.source, native).and_then(|key| match key {
+        Some(key) => Ok(Some(key)),
+        // A chave própria da adicional se perderia com o atalho.
+        None => account_bound(paths.destination, native),
+    });
+    match bound {
+        Err(_) => unreadable,
+        Ok(Some(key)) => if linked { Step::Undo(key) } else { Step::Copy },
+        Ok(None) => match moves_folders(paths) {
+            Ok(false) => Step::Link,
+            Ok(true) => Step::Convert,
+            Err(_) => unreadable,
+        },
     }
-    // A chave própria da adicional se perderia com o atalho.
-    if source.is_some() || !matches!(account_bound(paths.destination, native), Ok(None)) {
-        return Step::Copy;
+}
+
+fn moves_folders(paths: Paths<'_>) -> Result<bool, Error> {
+    if !paths.destination.is_dir() { return Ok(false); }
+    let state = storage::read_state(paths)?;
+    for name in shared_names(&[paths.source, paths.destination])? {
+        if matches!(change(paths, &state, &name)?, Change::Replace | Change::Remove) { return Ok(true); }
     }
-    // Conta nova: ainda não há cópia para tirar do lugar.
-    match storage::read_state(paths) {
-        Ok(state) if object(&state["resources"]).is_empty() && object(&state["plugins"]).is_empty() => Step::Link,
-        _ => Step::Convert,
-    }
+    Ok(false)
 }
 
 /// A primeira chave de identidade ou de provedor do `config.toml`, dos perfis dele e dos `*.config.toml`.
 fn account_bound(home: &Path, native: &impl Native) -> Result<Option<&'static str>, Error> {
-    let mut files = vec!["config.toml".to_owned()];
-    files.extend(profiles(home)?);
-    for name in files {
-        let Some(raw) = storage::read(&home.join(&name))? else { continue };
-        let config = native.parse_toml(std::str::from_utf8(&raw).map_err(|_| Error::Unicode)?).map_err(|_| Error::Toml)?;
+    for name in std::iter::once("config.toml".to_owned()).chain(profile_names(home)?) {
+        let config = source_config(native, home, &name)?;
         let tables = object(&config["profiles"]);
         for table in std::iter::once(&config).chain(tables.values()) {
             if table["cli_auth_credentials_store"].as_str().is_some_and(|store| store != "file") {
@@ -76,7 +89,8 @@ fn account_bound(home: &Path, native: &impl Native) -> Result<Option<&'static st
             if table["model_provider"].as_str().is_some_and(|provider| provider != "openai") {
                 return Ok(Some("model_provider"));
             }
-            for key in ["forced_login_method", "forced_chatgpt_workspace_id", "sqlite_home"] {
+            // Endereço próprio levaria o login de uma conta ao servidor da outra.
+            for key in ["openai_base_url", "chatgpt_base_url", "forced_login_method", "forced_chatgpt_workspace_id", "sqlite_home"] {
                 if table.get(key).is_some() { return Ok(Some(key)); }
             }
         }
@@ -84,8 +98,16 @@ fn account_bound(home: &Path, native: &impl Native) -> Result<Option<&'static st
     Ok(None)
 }
 
-fn profiles(home: &Path) -> Result<BTreeSet<String>, Error> {
-    Ok(children(home)?.into_iter().filter(|name| name.ends_with(".config.toml")).collect())
+/// Os caminhos que a conta divide com a padrão, dos que existem nestas pastas.
+fn shared_names(homes: &[&Path]) -> Result<BTreeSet<String>, Error> {
+    let mut names: BTreeSet<String> = SHARED.iter().map(|name| (*name).to_owned()).collect();
+    for home in homes {
+        names.extend(profile_names(home)?);
+        for dir in SHARED_CHILDREN {
+            names.extend(children(&home.join(dir))?.into_iter().filter(|name| !own(dir, name)).map(|name| format!("{dir}/{name}")));
+        }
+    }
+    Ok(names)
 }
 
 /// Os nomes de uma pasta; a que não existe é vazia, e a ilegível é erro: vazia, os atalhos sairiam.
@@ -105,9 +127,10 @@ fn present(path: &Path) -> Result<bool, Error> {
     }
 }
 
-/// Monta os atalhos que faltam e tira os que perderam o alvo. Repetir não muda nada.
-pub async fn link(paths: Paths<'_>, native: &mut impl Native) -> Value {
-    match try_link(paths, native).await {
+/// Monta os atalhos que faltam e tira os que perderam o alvo. Repetir não muda nada. Com a conta em uso (`free` falso), as
+/// pastas dela ficam onde estão e a mudança segue pendente.
+pub async fn link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Value {
+    match try_link(paths, native, free).await {
         Ok(value) => value,
         Err(error) => failed(paths, &error),
     }
@@ -122,67 +145,75 @@ fn failed(paths: Paths<'_>, error: &Error) -> Value {
     value
 }
 
-async fn try_link(paths: Paths<'_>, native: &mut impl Native) -> Result<Value, Error> {
+async fn try_link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Result<Value, Error> {
     if paths.destination.is_symlink() || !paths.destination.is_dir() {
         return Ok(preparation_status(paths, false));
     }
+    // Quem só usa contas adicionais pode não ter a pasta da padrão.
+    fs::create_dir_all(paths.source)?;
     if fs::canonicalize(paths.source)? == fs::canonicalize(paths.destination)? { return Err(Error::Conflict); }
     let _guard = storage::lock(&paths.destination.join(".hangar-integracao.lock")).await?;
-    let state = storage::read_state(paths)?;
-    let private = storage::private(paths, true)?;
-    let trusted = trusted_folders(paths, native)?;
-    let mut carry = |current: &Value| -> Result<Vec<Value>, String> {
-        let mut edits = Vec::new();
-        // O mesmo valor de quando a chave falta; escrito, a versão anterior do Hangar também aceita a conta.
-        if current.get("cli_auth_credentials_store").is_none() { edits.push(set(&["cli_auth_credentials_store"], "file")); }
-        edits.extend(trusted.iter().filter(|folder| current["projects"].get(folder).is_none())
-            .map(|folder| set(&["projects", folder, "trust_level"], "trusted")));
-        Ok(edits)
-    };
-    native.edit_config(&paths.source.join("config.toml"), &private.join("backups"), &private, &mut carry).await.map_err(|_| Error::Native)?;
-    let source = storage::read(&paths.source.join("config.toml"))?.ok_or(Error::Invalid)?;
-    let source = native.parse_toml(std::str::from_utf8(&source).map_err(|_| Error::Unicode)?).map_err(|_| Error::Toml)?;
+    let mut state = storage::read_state(paths)?;
+    try_carry(paths, native).await?;
+    let source = source_config(native, paths.source, "config.toml")?;
     // Sem ela, o catálogo adicionado pela conta nasceria só na conta.
     fs::create_dir_all(paths.source.join(".tmp/marketplaces"))?;
     fs::write(paths.destination.join(MARKER), b"")?;
 
-    let mut account = Account { paths, state: &state, replaced: None, moved: 0 };
-    adopt_catalogs(paths, &source)?;
-    let mut names: BTreeSet<String> = SHARED.iter().map(|name| (*name).to_owned()).collect();
-    names.extend(profiles(paths.source)?);
-    names.extend(profiles(paths.destination)?);
-    for dir in SHARED_CHILDREN {
-        let mut items = children(&paths.source.join(dir))?;
-        items.extend(children(&paths.destination.join(dir))?);
-        names.extend(items.into_iter().filter(|name| !own(dir, name)).map(|name| format!("{dir}/{name}")));
+    let mut account = Account { paths, state: &state, free, held: false, replaced: None, moved: 0 };
+    let mut attempts = 0;
+    while !account.share_config(native)? {
+        attempts += 1;
+        if attempts > CARRY_ATTEMPTS { return Err(Error::Changed); }
+        try_carry(paths, native).await?;
     }
-    for name in &names { account.share(name)?; }
+    adopt_catalogs(paths, &source)?;
+    for name in shared_names(&[paths.source, paths.destination])? { account.share(&name)?; }
     if let Some(replaced) = &account.replaced {
         tracing::info!(code = "codex_account_linked", account = %paths.destination.display(), replaced = %replaced.display(),
             items = account.moved, "a conta Codex passou a usar a padrão por atalho; o que ela tinha foi guardado");
     }
 
+    if account.held {
+        let public = waiting();
+        state["public"] = public.clone();
+        storage::write_state(paths, &state)?;
+        return Ok(public);
+    }
     let count = |dir: &str| children(&paths.source.join(dir)).map(|names| names.iter().filter(|name| !own(dir, name)).count());
     let inherited = json!({"skills":count("skills")?,"hooks":count("hooks")?+count(".hangar-hooks")?+usize::from(paths.source.join("hooks.json").is_file()),
         "agents":count("agents")?,"plugins":object(&source["plugins"]).len(),"mcps":object(&source["mcp_servers"]).len()});
     let public = status("ready", vec![], false, None, Some(inherited));
     storage::write_state(paths, &json!({"public":public}))?;
-    let mut result = public;
-    result["linked"] = json!(true);
-    Ok(result)
+    Ok(public)
 }
 
-fn set(path: &[&str], value: &str) -> Value {
-    let path: Vec<_> = path.iter().map(|part| Value::from(*part).to_string()).collect();
-    json!({"keyPath":path.join("."),"value":value,"mergeStrategy":"replace"})
+/// Leva à padrão o que o `config.toml` da conta perderia com o atalho. Falha aqui reaparece em `link`, que repete.
+pub async fn carry(paths: Paths<'_>, native: &mut impl Native) {
+    let _ = try_carry(paths, native).await;
+}
+
+async fn try_carry(paths: Paths<'_>, native: &mut impl Native) -> Result<(), Error> {
+    let private = storage::private(paths, true)?;
+    let trusted = trusted_folders(paths, native)?;
+    let mut plan = |current: &Value| -> Result<Vec<Value>, String> {
+        let mut edits = Vec::new();
+        // O mesmo valor de quando a chave falta; escrito, a versão anterior do Hangar também aceita a conta.
+        if current.get("cli_auth_credentials_store").is_none() { edits.push(edit(&["cli_auth_credentials_store"], json!("file"))); }
+        edits.extend(missing(&trusted, current).map(|folder| edit(&["projects", folder, "trust_level"], json!("trusted"))));
+        Ok(edits)
+    };
+    native.edit_config(&paths.source.join("config.toml"), &private.join("backups"), &private, &mut plan).await.map_err(|_| Error::Native)
+}
+
+fn missing<'a>(trusted: &'a [String], config: &'a Value) -> impl Iterator<Item = &'a str> {
+    trusted.iter().map(String::as_str).filter(move |folder| config["projects"].get(folder).is_none())
 }
 
 /// As pastas em que a pessoa já confia nesta conta: sem elas na padrão, o Codex perguntaria de novo.
 fn trusted_folders(paths: Paths<'_>, native: &impl Native) -> Result<Vec<String>, Error> {
-    let path = paths.destination.join("config.toml");
-    if path.is_symlink() { return Ok(Vec::new()); }
-    let Some(raw) = storage::read(&path)? else { return Ok(Vec::new()) };
-    let config = native.parse_toml(std::str::from_utf8(&raw).map_err(|_| Error::Unicode)?).map_err(|_| Error::Toml)?;
+    if fs::read_link(paths.destination.join("config.toml")).is_ok_and(|target| target == paths.source.join("config.toml")) { return Ok(Vec::new()); }
+    let config = source_config(native, paths.destination, "config.toml")?;
     Ok(object(&config["projects"]).iter().filter(|(_, project)| project["trust_level"] == "trusted").map(|(folder, _)| folder.clone()).collect())
 }
 
@@ -210,61 +241,88 @@ fn adopt_catalogs(paths: Paths<'_>, source: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+enum Change {
+    None,
+    /// Perdeu o alvo na padrão.
+    Unlink,
+    /// A herança por cópia o trouxe, e a padrão já não o tem.
+    Remove,
+    Link,
+    File,
+    /// Pasta da conta, ou atalho para outro lugar.
+    Replace,
+}
+
+fn change(paths: Paths<'_>, state: &Value, name: &str) -> Result<Change, Error> {
+    let (source, path) = (paths.source.join(name), paths.destination.join(name));
+    let linked = fs::read_link(&path).is_ok_and(|target| target == source);
+    // Pelo alvo, não só pelo nome: atalho quebrado na padrão não vale a pena repetir na conta.
+    match fs::metadata(&source) {
+        Ok(_) => {}
+        // Só sai o que veio da padrão: o que a pessoa pôs na conta fica.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(if linked { Change::Unlink } else if copied(state, name) && present(&path)? { Change::Remove } else { Change::None });
+        }
+        Err(error) => return Err(error.into()),
+    }
+    // Item da padrão que já aponta para dentro da conta: ligar de volta fecharia um laço.
+    if linked || fs::canonicalize(&source)?.starts_with(fs::canonicalize(paths.destination)?) { return Ok(Change::None); }
+    if linked_parent(paths, name).is_some() { return Ok(Change::Replace); }
+    Ok(match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => Change::File,
+        Ok(_) => Change::Replace,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Change::Link,
+        Err(error) => return Err(error.into()),
+    })
+}
+
+/// A herança por cópia gravou este item, ou algo dentro dele.
+fn copied(state: &Value, name: &str) -> bool {
+    let inside = format!("{name}/");
+    ["resources", "profiles"].iter().any(|kind| object(&state[*kind]).keys().any(|key| key == name || key.starts_with(&inside)))
+}
+
+/// Pasta-mãe que é atalho levaria a escrita para fora da conta. Só a de fora: a de dentro dela já não é da conta.
+fn linked_parent<'a>(paths: Paths<'_>, name: &'a str) -> Option<&'a str> {
+    Path::new(name).ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty() && paths.destination.join(dir).is_symlink())
+        .last().and_then(Path::to_str)
+}
+
 struct Account<'a> {
     paths: Paths<'a>,
     state: &'a Value,
+    free: bool,
+    /// Ficou pasta por trocar.
+    held: bool,
     replaced: Option<PathBuf>,
     moved: usize,
 }
 
 impl Account<'_> {
+    /// `false`: uma abertura gravou a confiança de uma pasta depois da última passagem por `try_carry`.
+    fn share_config(&mut self, native: &impl Native) -> Result<bool, Error> {
+        let _writes = CONFIG_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let trusted = trusted_folders(self.paths, native)?;
+        let source = source_config(native, self.paths.source, "config.toml")?;
+        if missing(&trusted, &source).next().is_some() { return Ok(false); }
+        self.share("config.toml")?;
+        Ok(true)
+    }
+
     fn share(&mut self, name: &str) -> Result<(), Error> {
         let (source, path) = (self.paths.source.join(name), self.paths.destination.join(name));
-        let current = fs::read_link(&path).ok();
-        // Pelo alvo, não só pelo nome: atalho quebrado na padrão não vale a pena repetir na conta.
-        let exists = match fs::metadata(&source) {
-            Ok(_) => true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error.into()),
-        };
-        if !exists {
-            // Só sai o que veio da padrão: o que a pessoa pôs na conta fica.
-            if current.as_deref() == Some(&source) { fs::remove_file(&path)?; } else if self.copied(name) && present(&path)? { self.set_aside(name)?; }
-            return Ok(());
+        match change(self.paths, self.state, name)? {
+            Change::None => return Ok(()),
+            Change::Unlink => return Ok(fs::remove_file(&path)?),
+            Change::Remove | Change::Replace if !self.free => { self.held = true; return Ok(()); }
+            Change::Remove => return self.set_aside(name),
+            Change::Link => {}
+            Change::File => { fs::copy(&path, self.keep(name)?)?; }
+            Change::Replace => self.set_aside(linked_parent(self.paths, name).unwrap_or(name))?,
         }
-        if current.as_deref() == Some(&source) { return Ok(()); }
-        // Item da padrão que já aponta para dentro da conta: ligar de volta fecharia um laço.
-        if fs::canonicalize(&source)?.starts_with(fs::canonicalize(self.paths.destination)?) { return Ok(()); }
-        self.real_parent(name)?;
-        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-            // Troca de uma vez: o Codex que abre agora nunca acha o arquivo ausente.
-            fs::copy(&path, self.keep(name)?)?;
-            let next = path.with_file_name(".hangar-link-next");
-            if present(&next)? { fs::remove_file(&next)?; }
-            symlink(&source, &next)?;
-            fs::rename(&next, &path)?;
-            return Ok(());
-        }
-        if present(&path)? { self.set_aside(name)?; }
-        symlink(&source, &path)?;
-        Ok(())
-    }
-
-    /// A herança por cópia gravou este item, ou algo dentro dele.
-    fn copied(&self, name: &str) -> bool {
-        let inside = format!("{name}/");
-        ["resources", "profiles"].iter().any(|kind| object(&self.state[*kind]).keys().any(|key| key == name || key.starts_with(&inside)))
-    }
-
-    /// Pasta-mãe que é atalho levaria a escrita para fora da conta.
-    fn real_parent(&mut self, name: &str) -> Result<(), Error> {
-        let mut inside = PathBuf::new();
-        for part in Path::new(name).parent().into_iter().flat_map(Path::components) {
-            inside.push(part);
-            let dir = self.paths.destination.join(&inside);
-            if dir.is_symlink() { self.set_aside(&inside.to_string_lossy())?; }
-            fs::create_dir_all(&dir)?;
-        }
+        // Troca de uma vez: o Codex que abre agora nunca acha o arquivo ausente.
+        let (_dir, next) = storage::new_link(&path, &source)?;
+        hangar_core::fs::replace(&next, &path)?;
         Ok(())
     }
 
@@ -315,10 +373,8 @@ pub async fn undo(paths: Paths<'_>) -> Option<Value> {
 
 async fn try_undo(paths: Paths<'_>) -> Result<(), Error> {
     let _guard = storage::lock(&paths.destination.join(".hangar-integracao.lock")).await?;
-    let mut names: BTreeSet<String> = SHARED.iter().map(|name| (*name).to_owned()).collect();
-    names.extend(profiles(paths.destination)?);
-    for dir in SHARED_CHILDREN { names.extend(children(&paths.destination.join(dir))?.into_iter().map(|name| format!("{dir}/{name}"))); }
-    for name in names {
+    let _writes = CONFIG_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    for name in shared_names(&[paths.destination])? {
         let path = paths.destination.join(&name);
         if fs::read_link(&path).ok().as_deref() == Some(&paths.source.join(&name)) { fs::remove_file(&path)?; }
     }
@@ -329,14 +385,7 @@ async fn try_undo(paths: Paths<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// A troca que espera a conta ficar sem uso: a chave que a impede, para a tela.
-pub fn waiting(key: &str) -> Value {
-    let mut value = status("partial", vec![issue("codex_account_provider_divergence", json!({"key":key}))], false, None, None);
-    value["linked"] = json!(true);
-    value
+/// A mudança espera a conta ficar sem processo.
+pub fn waiting() -> Value {
+    status("partial", vec![issue("codex_account_links_waiting", json!({}))], false, None, None)
 }
-
-#[cfg(unix)]
-fn symlink(target: &Path, path: &Path) -> io::Result<()> { std::os::unix::fs::symlink(target, path) }
-#[cfg(not(unix))]
-fn symlink(_target: &Path, _path: &Path) -> io::Result<()> { Err(io::ErrorKind::Unsupported.into()) }

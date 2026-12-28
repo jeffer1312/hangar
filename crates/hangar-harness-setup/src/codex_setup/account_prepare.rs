@@ -2,7 +2,7 @@
 use crate::codex_setup::{
     files, instructions_toml, native::Native as Admin, native_cli::AdminCli, plugins, service::Service, trust,
 };
-use hangar_accounts_service::accounts::{AccountKey, Provider, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup};
+use hangar_accounts_service::accounts::{AccountKey, Provider, bridge::settle_usage, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup};
 use futures_util::future::BoxFuture;
 use hangar_codex_account_sync::{
     ConfigPlan, Native, Paths,
@@ -52,16 +52,30 @@ struct Adapter {
     destination: PathBuf,
 }
 
+const UNUSED_WAIT: Duration = Duration::from_secs(5);
+
 /// A conta por atalho; `None` = segue a cópia. Fora do Linux o Codex por atalho ainda não foi testado.
 async fn by_link(setup: &Service, account: &Account, paths: Paths<'_>, adapter: &mut Adapter) -> Option<Value> {
     if account.is_default || !cfg!(target_os = "linux") { return None; }
     match links::next(paths, adapter) {
         Step::Copy => None,
-        Step::Link => Some(links::link(paths, adapter).await),
-        Step::Convert if unused(setup, account).await => Some(links::link(paths, adapter).await),
-        Step::Convert => None,
-        Step::Undo(_) if unused(setup, account).await => links::undo(paths).await,
-        Step::Undo(key) => Some(links::waiting(key)),
+        Step::Link => Some(links::link(paths, adapter, false).await),
+        Step::Convert => {
+            let mut free = unused(setup, account).await;
+            if free {
+                // Abre um Codex e demora: a conta é conferida de novo antes de sair pasta dela.
+                links::carry(paths, adapter).await;
+                free = unused(setup, account).await;
+            }
+            // Conta já ligada nunca volta à cópia, que gravaria na padrão através dos atalhos.
+            if !free && !links::active(&account.home) { return None; }
+            Some(links::link(paths, adapter, free).await)
+        }
+        Step::Undo(_) if !unused(setup, account).await => Some(links::waiting()),
+        Step::Undo(key) => {
+            tracing::info!(code = "codex_account_unlinked", account = %account.id, key, "a conta Codex voltou à cópia: a chave é só de uma das contas");
+            links::undo(paths).await
+        }
     }
 }
 
@@ -69,7 +83,12 @@ async fn by_link(setup: &Service, account: &Account, paths: Paths<'_>, adapter: 
 async fn unused(setup: &Service, account: &Account) -> bool {
     let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else { return false };
     if let Some(runtime) = &setup.runtime { runtime.drain_codex_pool(&account.home).await; }
-    let facts = setup.accounts.usage(setup.runtime.as_deref(), &key).await;
+    // O app-server que acabou de sair do pool ainda fecha os MCPs dele.
+    let facts = settle_usage(|| async {
+        let mut facts = setup.accounts.usage(setup.runtime.as_deref(), &key).await;
+        facts.sessions.clear();
+        facts
+    }, UNUSED_WAIT).await;
     facts.complete && facts.pids.is_empty()
 }
 

@@ -331,7 +331,7 @@ const BUNDLED_CATALOG:&str = "openai-bundled";
 
 /// Ao subir, o app-server baixa de novo os catálogos Git: o grande estoura o prazo e avisa na conversa, e o plugin que
 /// mudou perde a aprovação dos hooks. Como `local`, ele lê a cópia que a manutenção do Hangar já atualiza ao fundo.
-/// Só na conta preparada, a que a manutenção cobre, e só com a cópia no lugar: sem ela, o catálogo sumiria da lista.
+/// O embutido no Desktop vai com a pasta da própria conta. Só na conta preparada, a que a manutenção cobre, e só com a cópia no lugar: sem ela, o catálogo sumiria da lista.
 /// Fora do comando do pane e da chave do pool: o psmux perde as aspas, e um catálogo novo não troca o app-server aberto.
 pub fn catalog_overrides(codex_home:&Path) -> Vec<String> {
     if !codex_home.join(PREPARED_MARKER).is_file() { return Vec::new(); }

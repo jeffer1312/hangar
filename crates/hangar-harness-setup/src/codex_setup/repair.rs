@@ -40,15 +40,14 @@ pub async fn repair_locked(home: &Path, account: &Path, id: &str, actions: &mut 
     if !actions.available() {return Ok(None);}
     let cache=account.join("plugins/cache/ecc/ecc");
     let mut roots=Vec::new();
-    match std::fs::read_dir(&cache) {
-        _ if linked=>{},
+    if !linked {match std::fs::read_dir(&cache) {
         Ok(entries)=>for entry in entries {
             let path=entry.map_err(|e|e.to_string())?.path();
             if path.is_dir(){roots.push(path);}
         },
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
         Err(e)=>return Err(e.to_string()),
-    }
+    }}
     roots.sort();
     for root in roots {actions.plugin(&root,&backups).await?;}
     actions.open().await?;

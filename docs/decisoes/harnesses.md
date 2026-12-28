@@ -593,7 +593,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Integração nativa do Codex: o Codex converte e o servidor decide quando, ao fundo.** A manutenção
   (`codex_setup/maintenance.rs`) roda com o servidor pronto, de hora em hora e depois de uma abertura
   (nunca a menos de 10 min da anterior): catálogos, integração da padrão e herança das adicionais,
-  nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h. Integração e herança
+  nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h, e a padrão espera também os turnos das contas por
+  atalho, que não têm catálogo próprio a conferir. Integração e herança
   obedecem a `sync_enabled()`; os catálogos, não. O botão Reconciliar força. Fonte inválida nunca
   significa remoção: com algo ilegível na origem, a herança só remove o que sumiu dela de fato, fora do caminho ilegível, e
   o `hooks.json` ou o TOML de agente que ficou na versão anterior segura o que ele chama.
@@ -779,16 +780,18 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conta: a sugestão de plugin relê o catálogo remoto inteiro antes de cada pedido ao modelo. Na bancada, só a limpa fica
   sem ela. Ver [a entrada](#sugestão-de-plugins-do-codex-desligada-28122026).
 - **Em conta preparada, o app-server da sessão não atualiza os catálogos Git**: a subida passa cada um como `local`, apontando para a
-  cópia já baixada, e quem atualiza é a manutenção ao fundo. Vale com e sem terminal, menos na bancada limpa. Ver
+  cópia já baixada, e quem atualiza é a manutenção ao fundo. O `openai-bundled` vai com a pasta da própria conta. Vale com e sem terminal, menos na bancada limpa. Ver
   [a entrada](#catálogo-git-lido-da-cópia-local-na-subida-do-codex-28122026).
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
 - **No Linux, a conta Codex adicional usa a configuração da padrão por atalho, sem cópia** (`hangar-codex-account-sync/links.rs`):
   `config.toml` e perfis, hooks, `agents`, `AGENTS.md`, catálogos, cada skill e o cache de cada catálogo. Trocar o modelo numa troca em
-  todas. Login, conversas, bancos, `skills/.system` e plugins remotos continuam da conta. Nunca vira atalho o `plugins/cache` inteiro, a
-  pasta de versão do plugin nem o `SKILL.md`. A troca da cópia só acontece com a conta sem processo, e o que havia fica em
+  todas; skill nova da padrão chega na passada seguinte, e a criada na adicional fica só nela. Login, conversas, bancos,
+  `skills/.system` e plugins remotos continuam da conta. Nunca vira atalho o `plugins/cache` inteiro, a
+  pasta de versão do plugin nem o `SKILL.md`. Pasta da conta só dá lugar ao atalho com ela sem processo (arquivo troca na hora), e o que havia fica em
   `<conta>/.hangar-before-links/<n>/`. Continua na cópia a conta em que ela ou a padrão tem `cli_auth_credentials_store` diferente de `file`,
-  `model_provider` de outro provedor, `forced_login_method`, `forced_chatgpt_workspace_id` ou `sqlite_home`. Quem grava em arquivo da conta
+  `model_provider` de outro provedor, `openai_base_url`, `chatgpt_base_url`, `forced_login_method`, `forced_chatgpt_workspace_id` ou
+  `sqlite_home`. Quem grava em arquivo da conta
   grava no alvo (`hangar_core::fs::through_links`): trocar o atalho por arquivo separaria as contas. No Windows e no macOS vale a cópia. Ver
   [a entrada](#conta-codex-por-atalho-28122026).
 - **Sessão aberta sem arquivo de conversa responde histórico vazio e mantém a conexão ao vivo, nunca 404** (Pi, omp, Kimi,
@@ -5012,11 +5015,13 @@ Medido no codex-cli 0.177.4, em Linux e com `CODEX_HOME` temporário:
   catálogo, sem os remotos.
 - **Catálogo novo pela adicional** entra no `config.toml` comum, mas o cache nasce só nela. A passada seguinte o leva para a padrão.
 - **`openai-bundled`** só carrega com a origem igual, texto a texto, à pasta da própria conta: vai por `-c` na subida do app-server.
-- **As chaves que seguram a cópia** valeriam para todas as contas. `forced_login_method` de outro método fez o `codex exec` apagar o
+- **As chaves que seguram a cópia** valeriam para todas as contas: um `openai_base_url` levaria o login de uma ao servidor da outra. `forced_login_method` de outro método fez o `codex exec` apagar o
   `auth.json`. Chave que aparece depois da troca desfaz os atalhos, e a cópia volta.
 - **`cli_auth_credentials_store = "file"` é escrito na padrão**: é o valor de quando a chave falta, e a versão anterior do Hangar recusa a
   conta sem ele.
-- **Confiança**: a pasta que só a adicional confiava passa para o arquivo comum. A aprovação de hook continua por conta, porque a chave
+- **Conversão com sessão abrindo**: a conta é conferida de novo depois de gravar a padrão, os arquivos trocam de uma vez, e a troca do
+  `config.toml` divide a trava com a confiança de pasta da abertura (`links::CONFIG_WRITES`).
+- **Confiança**: a pasta em que só a adicional confiava passa para o arquivo comum. A aprovação de hook continua por conta, porque a chave
   dela leva o caminho do `hooks.json`.
 
 Sem prova em conta real, no Windows e no macOS.

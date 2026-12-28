@@ -10,9 +10,8 @@ const MANAGED_BLOCK: &str = "# >>> hangar:";
 /// thread e sem sidecar. Lê o TOML de verdade (tabela escrita de outro jeito também conta) e só
 /// insere a que falta; nunca impede a abertura.
 pub fn pretrust(codex_home: &Path, cwd: &str) {
-    // `_pretrust_lock`: ler e regravar sem ela, duas aberturas juntas perdem a confiança de uma.
-    static PRETRUST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = PRETRUST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Ler e regravar sem ela, duas aberturas juntas perdem a confiança de uma.
+    let _guard = hangar_codex_account_sync::links::CONFIG_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let config = hangar_core::fs::through_links(&codex_home.join("config.toml"));
     let result = (|| -> std::io::Result<()> {
         // O Codex e a integração também gravam este arquivo: texto que mudou desde a leitura é lido de novo.
