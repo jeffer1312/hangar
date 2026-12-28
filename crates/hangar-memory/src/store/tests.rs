@@ -1343,3 +1343,167 @@ fn memory_packed_refs_are_read_again_when_git_replaces_them() {
     pack();
     assert!(matches!(store.get("rota"), Err(Error::NotFound)));
 }
+
+#[test]
+fn named_links_count_like_markdown_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(Draft { title: "Prazo de entrega".into(), ..draft("decisions/prazo", 0, "Dois dias.") }).unwrap();
+    let cited = [("notes/id", "[[decisions/prazo]]"), ("notes/nome", "[[prazo#Regra|o prazo]]"), ("notes/titulo", "[[Prazo de entrega]]")];
+    for (id, body) in cited {
+        store.save(draft(id, 0, body)).unwrap();
+        assert_eq!(store.read_hit(id).unwrap().note.links, ["decisions/prazo"], "{body}");
+    }
+    let mut incoming = store.read_hit("decisions/prazo").unwrap().note.backlinks;
+    incoming.sort();
+    assert_eq!(incoming, cited.map(|(id, _)| id));
+    // Editada para não citar mais, ou apagada, a nota deixa de contar.
+    store.save(draft("notes/nome", 1, "Sem citação.")).unwrap();
+    store.delete("notes/id", 1).unwrap();
+    assert_eq!(store.read_hit("decisions/prazo").unwrap().note.backlinks, ["notes/titulo"]);
+}
+
+#[test]
+fn a_batch_delete_removes_every_note_and_keeps_their_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    for id in ["notes/a", "notes/b", "notes/fica"] {
+        store.save(draft(id, 0, id)).unwrap();
+    }
+    store.save(draft("notes/b", 1, "Segunda.")).unwrap();
+    // Uma revisão que não é a vigente recusa o lote inteiro.
+    assert!(matches!(store.delete_batch(&[("notes/a".into(), 1), ("notes/b".into(), 1)]), Err(Error::Conflict)));
+    assert!(store.get("notes/a").is_ok());
+
+    store.delete_batch(&[("notes/a".into(), 1), ("notes/b".into(), 2)]).unwrap();
+    let left: Vec<String> = store.current_notes().unwrap().into_iter().map(|n| n.id).collect();
+    assert_eq!(left, ["notes/fica"]);
+    assert!(store.is_deleted("notes/a").unwrap() && store.is_deleted("notes/b").unwrap());
+    let kept: Vec<String> = store.deleted_history("notes/b").unwrap().notes.into_iter().map(|n| n.body).collect();
+    assert_eq!(kept, ["Segunda.", "notes/b"]);
+}
+
+#[test]
+fn links_to_a_note_that_left_follow_its_replacement_or_become_text() {
+    let mut moved = super::Moved::default();
+    moved.insert("notes/velha", "Prazo antigo", Some("notes/meio".into()));
+    moved.insert("notes/meio", "Meio", Some("decisions/nova".into()));
+    moved.insert("notes/fim", "Encerrada", None);
+    let cases = [
+        ("Ver [x](velha.md#parte) e [y](/notes/velha.md \"t\").", "Ver [x](../decisions/nova.md) e [y](../decisions/nova.md)."),
+        ("[[velha]], [[Prazo antigo|o prazo]]", "[velha](../decisions/nova.md), [o prazo](../decisions/nova.md)"),
+        ("Era [z](./fim.md) e [[fim]].", "Era z e fim."),
+        ("Regra.\nRelacionado: [z](fim.md)", "Regra."),
+        ("[fica](outra.md) [[outra]] [site](https://velha.md)", "[fica](outra.md) [[outra]] [site](https://velha.md)"),
+    ];
+    for (body, want) in cases {
+        assert_eq!(moved.retarget("notes/a", body), want);
+    }
+    // Com a pasta no nome vale o ID inteiro, e o nome que também é de uma nota que ficou não muda.
+    assert_eq!(moved.retarget("notes/a", "[[decisions/velha]]"), "[[decisions/velha]]");
+    let dir = tempfile::tempdir().unwrap();
+    moved.spare([&Store::new(dir.path()).save(draft("decisions/velha", 0, "Fica.")).unwrap()]);
+    assert_eq!(moved.retarget("notes/a", "[[velha]] [[notes/velha]]"), "[[velha]] [notes/velha](../decisions/nova.md)");
+    // A substituta não ganha link para ela mesma.
+    assert_eq!(moved.retarget("decisions/nova", "Veio de [velha](../notes/velha.md)."), "Veio de velha.");
+}
+
+#[test]
+fn a_folder_in_the_name_picks_that_note_and_a_name_without_letters_picks_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    for id in ["decisions/prazo", "notes/prazo"] {
+        store.save(draft(id, 0, "Dois dias.")).unwrap();
+    }
+    store.save(Draft { title: "Привет".into(), ..draft("notes/outra", 0, "Nada.") }).unwrap();
+    store.save(draft("notes/cita", 0, "[[notes/prazo]] e [[Другая]]")).unwrap();
+    assert_eq!(store.read_hit("notes/cita").unwrap().note.links, ["notes/prazo"]);
+    assert_eq!(store.read_hit("notes/prazo").unwrap().note.backlinks, ["notes/cita"]);
+    let mut moved = super::Moved::default();
+    moved.insert("notes/outra", "Привет", Some("notes/prazo".into()));
+    assert_eq!(moved.retarget("notes/cita", "[[Другая]]"), "[[Другая]]");
+}
+
+#[test]
+fn the_opening_leaves_dream_reports_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("notes/regra", 0, "Regra.")).unwrap();
+    let report = Draft { kind: super::Kind::Summary, evidence: Some("Sonho r1".into()), ..draft("sessions/dream-a1", 0, "Relatório.") };
+    store.save(report).unwrap();
+    let ids: Vec<String> = store.newest(8).unwrap().into_iter().map(|n| n.id).collect();
+    assert_eq!(ids, ["notes/regra"]);
+}
+
+#[test]
+fn a_new_inbox_file_enters_even_with_the_name_of_a_deleted_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let drop_file = |text: &str| {
+        std::fs::create_dir_all(dir.path().join("inbox")).unwrap();
+        std::fs::write(dir.path().join("inbox/ideias.md"), text).unwrap();
+        store.ingest_inbox().unwrap()
+    };
+    let first = drop_file("# Ideias\n\nPrimeira.\n");
+    store.delete_batch(&[(first[0].id.clone(), 1)]).unwrap();
+    let second = drop_file("# Ideias\n\nSegunda.\n");
+    assert_eq!((second.len(), second[0].body.as_str()), (1, "Segunda."));
+    assert_ne!(second[0].id, first[0].id);
+    assert!(store.ingest_inbox().unwrap().is_empty());
+}
+
+#[test]
+fn only_what_the_dream_archived_before_the_limit_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = |id: &str, pinned: bool, validity: super::Validity| {
+        store.save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: "x".into(), pinned, validity, ..Draft::default() }).unwrap();
+    };
+    note("sonho", false, super::Validity::Current);
+    note("fixada", true, super::Validity::Current);
+    note("vigente", false, super::Validity::Current);
+    note("pessoa", false, super::Validity::Superseded);
+    store.archive_batch(&[("notes/sonho".into(), 1), ("notes/fixada".into(), 1)]).unwrap();
+    assert!(store.archived_before(chrono::DateTime::UNIX_EPOCH).unwrap().is_empty());
+    assert_eq!(store.archived_before(chrono::DateTime::<chrono::Utc>::MAX_UTC).unwrap(), [("notes/sonho".to_owned(), 2)]);
+}
+
+#[test]
+fn archiving_keeps_the_text_and_leaves_search_and_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    for id in ["notes/a", "notes/b"] {
+        store.save(Draft { id: Some(id.into()), title: id.into(), body: "Passos.".into(), evidence: Some("conversa".into()), ..Draft::default() }).unwrap();
+    }
+    assert!(matches!(store.archive_batch(&[("notes/a".into(), 1), ("notes/b".into(), 7)]), Err(Error::Conflict)));
+    assert_eq!(store.current_notes().unwrap().len(), 2);
+    store.archive_batch(&[("notes/a".into(), 1)]).unwrap();
+    let note = store.get("notes/a").unwrap();
+    assert_eq!((note.revision, note.validity, note.body.as_str(), note.evidence.as_deref()), (2, super::Validity::Superseded, "Passos.", Some("conversa")));
+    assert_eq!(store.current_notes().unwrap().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["notes/b"]);
+}
+
+#[test]
+fn a_disputed_name_goes_to_the_note_the_index_would_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = |id: &str, title: &str| store.save(Draft { id: Some(id.into()), title: title.into(), body: "x".into(), ..Draft::default() }).unwrap();
+    let mut moved = super::Moved::default();
+    // O nome do arquivo de uma vale antes do título da outra, em qualquer ordem.
+    moved.insert("notes/fila", "Outra coisa", Some("notes/x".into()));
+    moved.insert("notes/z", "Fila", Some("notes/y".into()));
+    assert_eq!(moved.retarget("notes/cita", "[[fila]]"), "[fila](./x.md)");
+    // Uma que ficou só pelo título não toma o nome da que saiu; pelo arquivo, sim.
+    moved.spare([&note("notes/titulo", "Fila")]);
+    assert_eq!(moved.retarget("notes/cita", "[[fila]]"), "[fila](./x.md)");
+    moved.spare([&note("decisions/fila", "Nada")]);
+    assert_eq!(moved.retarget("notes/cita", "[[fila]]"), "[[fila]]");
+}
+
+#[test]
+fn a_related_line_with_more_text_keeps_it() {
+    let mut moved = super::Moved::default();
+    moved.insert("notes/velha", "Velha", None);
+    let body = "Regra.\n\nRelacionado: [velha](velha.md). Rode o rollback antes.\n\nRelacionado: [velha](velha.md)";
+    assert_eq!(moved.retarget("notes/a", body), "Regra.\n\nRelacionado: velha. Rode o rollback antes.\n");
+}

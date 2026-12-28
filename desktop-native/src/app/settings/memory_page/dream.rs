@@ -23,7 +23,7 @@ pub(super) struct DreamUi {
     /// Todas as rodadas lidas na aba Gasto, e não só as primeiras.
     pub(super) all_rounds: bool,
     /// Horário, tetos, chave e a máquina deles como estavam: a troca confirmada vira o aviso no pé da janela.
-    seen: Option<(String, f64, Option<f64>, String, String)>,
+    seen: Option<(String, f64, Option<f64>, String, String, Option<Option<u32>>)>,
 }
 
 /// Por que esta noite não vai sonhar.
@@ -255,10 +255,10 @@ impl Hangar {
         let Some(config) = dream.read(cx).config() else { return };
         let seen = &mut self.settings_ui.memory_page.dream.seen;
         // Roda a cada desenho de qualquer aba: só copia os campos quando um deles mudou.
-        let same = seen.as_ref().is_some_and(|(hour, project_cap, month_cap, key, machine)| *hour == config.hour && *project_cap == config.project_cap_usd
-            && *month_cap == config.month_cap_usd && *key == config.api_key && *machine == config.this_machine);
+        let same = seen.as_ref().is_some_and(|(hour, project_cap, month_cap, key, machine, rounds)| *hour == config.hour && *project_cap == config.project_cap_usd
+            && *month_cap == config.month_cap_usd && *key == config.api_key && *machine == config.this_machine && *rounds == config.rounds_per_night);
         if same { return; }
-        let now = (config.hour.clone(), config.project_cap_usd, config.month_cap_usd, config.api_key.clone(), config.this_machine.clone());
+        let now = (config.hour.clone(), config.project_cap_usd, config.month_cap_usd, config.api_key.clone(), config.this_machine.clone(), config.rounds_per_night);
         let Some(before) = seen.replace(now) else { return };
         // Outra máquina passou a sonhar: são os valores dela, ninguém gravou nada.
         if before.4 != config.this_machine { return; }

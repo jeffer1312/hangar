@@ -20,7 +20,7 @@ use hangar_dream::secrets::scrub;
 
 use crate::Error;
 
-pub use hit::{EvidenceStatus, Origin, SearchHit};
+pub use hit::{EvidenceStatus, Moved, Origin, SearchHit};
 pub use okf::relative_link;
 
 pub const REVIEW_SOURCES: usize = 128;
@@ -51,6 +51,11 @@ pub fn category_dir(kind: Kind) -> &'static str {
 
 /// Normaliza texto livre em um slug ASCII seguro para Concept ID OKF (1..=48 caracteres).
 pub fn slugify(text: &str) -> String {
+    slug_of(text).unwrap_or_else(|| "nota".to_owned())
+}
+
+/// O slug de `text`, ou `None` quando não sobra letra nem número para formar um.
+pub(crate) fn slug_of(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len().min(48));
     let mut last_dash = true;
     for ch in text.chars() {
@@ -78,11 +83,7 @@ pub fn slugify(text: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('-').to_owned();
-    if trimmed.is_empty() || !valid_segment(&trimmed) {
-        "nota".to_owned()
-    } else {
-        trimmed
-    }
+    valid_segment(&trimmed).then_some(trimmed)
 }
 
 /// Gera um Concept ID OKF no formato `<categoria>/<slug>` (com sufixo opcional).
@@ -600,8 +601,9 @@ impl Store {
     pub fn read_hit(&self, id: &str) -> Result<SearchHit, Error> {
         let _lock = self.lock()?;
         let note = self.latest(id)?;
-        let incoming = index::with_connection(self, |db| index::backlinks(db, id))?;
-        Ok(SearchHit::new(note, String::new(), incoming))
+        let (incoming, named) =
+            index::with_connection(self, |db| Ok((index::backlinks(db, id)?, index::named_links(db, id)?)))?;
+        Ok(SearchHit::new(note, String::new(), incoming, named))
     }
 
     /// Lê documentos especiais OKF (`index`, `log`, ou `<categoria>/index`, com ou sem `.md`)
@@ -693,6 +695,21 @@ impl Store {
         git::commit_delete(&self.root, id, expected_revision, &indexes)
     }
 
+    /// [Self::mark_deleted] de várias de uma vez. Chamar com a trava.
+    pub(crate) fn mark_deleted_batch(&self, items: &[(String, u64)]) -> Result<(), Error> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        private_directory(&self.root)?;
+        let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+        for id in &ids {
+            let _ = self.note_path(id)?;
+        }
+        index::invalidate_batch(self, &ids)?;
+        let indexes = self.build_indexes_batch(&[], &ids)?;
+        git::commit_delete_batch(&self.root, items, &indexes)
+    }
+
     /// Exclui o ID de uma nota que nunca entrou aqui, sem tocar no que ocupa o lugar dela. Sem isso, uma
     /// nota criada depois com o mesmo ID ficaria só nesta máquina. Chamar com a trava.
     pub(crate) fn mark_absent_deleted(&self, id: &str) -> Result<(), Error> {
@@ -711,6 +728,16 @@ impl Store {
             .into_iter()
             .map(|hit| hit.note)
             .collect())
+    }
+
+    /// As notas da abertura da sessão: as fixadas e as mais novas, sem os relatórios do Sonho.
+    ///
+    /// # Errors
+    /// Retorna os mesmos erros de [Self::search].
+    pub fn newest(&self, limit: usize) -> Result<Vec<Note>, Error> {
+        let _lock = self.lock()?;
+        let ids = index::with_connection(self, |db| index::newest(db, limit))?;
+        Ok(ids.iter().filter_map(|id| self.latest(id).ok()).collect())
     }
 
     /// Inclui o trecho relevante, a origem e os tipos dos vínculos nas duas direções.
@@ -854,7 +881,7 @@ impl Store {
                     continue;
                 };
                 top_delivered |= rank == 0;
-                hits.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?));
+                hits.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?, index::named_links(db, &id)?));
             }
             Ok(LocalSearch {
                 // A confiança é do primeiro candidato: descartado, a cascata precisa escalar.
@@ -992,11 +1019,12 @@ impl Store {
         for (file_name, path) in raw_files {
             let stem = file_name.strip_suffix(".md").unwrap_or(&file_name);
             let candidate_id = format!("inbox/{stem}");
-            let tracked = {
+            // O arquivo com o nome de uma nota já apagada é outro: ele entra com ID novo.
+            let (gone, tracked) = {
                 let _lock = self.lock()?;
-                valid_id(&candidate_id)
-                    && (git::deleted(&self.root, &candidate_id)?
-                        || !git::revisions(&self.root, &candidate_id)?.is_empty())
+                let valid = valid_id(&candidate_id);
+                let gone = valid && git::deleted(&self.root, &candidate_id)?;
+                (gone, valid && !gone && !git::revisions(&self.root, &candidate_id)?.is_empty())
             };
             if tracked {
                 continue;
@@ -1040,7 +1068,7 @@ impl Store {
             };
             let title = scrub(&title).into_owned();
             let body = scrub(&body).into_owned();
-            let desired_id = if valid_id(&candidate_id) {
+            let desired_id = if !gone && valid_id(&candidate_id) {
                 Some(candidate_id)
             } else {
                 None
@@ -1265,6 +1293,58 @@ impl Store {
         Ok(view)
     }
 
+    /// Arquiva notas num commit só: saem da busca, da abertura e das ligações, com o mesmo ID e o mesmo texto.
+    ///
+    /// # Errors
+    /// [Error::Conflict] se alguma mudou depois da revisão dada; falha de leitura ou escrita.
+    pub fn archive_batch(&self, versions: &[(String, u64)]) -> Result<(), Error> {
+        if versions.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        let now = Utc::now();
+        let conflicts = crate::replica::conflicts(self)?;
+        let mut notes = Vec::with_capacity(versions.len());
+        for (id, revision) in versions {
+            let mut note = self.latest(id)?;
+            if note.revision != *revision || conflicts.contains(id) {
+                return Err(Error::Conflict);
+            }
+            note.revision += 1;
+            note.validity = Validity::Superseded;
+            note.updated_at = now;
+            notes.push(note);
+        }
+        crate::replica::dirty(self)?;
+        let ids: Vec<String> = notes.iter().map(|note| note.id.clone()).collect();
+        index::invalidate_batch(self, &ids)?;
+        let indexes = self.build_indexes_batch(&notes, &[])?;
+        git::commit_batch(&self.root, git::ARCHIVE_BATCH, &notes, &indexes)
+    }
+
+    /// As notas que [Self::archive_batch] arquivou nesta máquina antes de `limit`, com a revisão de cada uma. A arquivada
+    /// à mão ou por uma importação tem o próprio desfazer e fica, como a fixada e a que espera o dono resolver um conflito.
+    ///
+    /// # Errors
+    /// Falha ao abrir o índice ou listar o acervo.
+    pub fn archived_before(&self, limit: DateTime<Utc>) -> Result<Vec<(String, u64)>, Error> {
+        let _lock = self.lock()?;
+        let current = index::with_connection(self, |db| index::ids(db))?;
+        let mut old = Vec::new();
+        for id in self.active_ids()?.into_iter().filter(|id| !current.contains(id)) {
+            // A ilegível não diz se está arquivada.
+            let Ok(note) = self.latest(&id) else { continue };
+            if note.validity == Validity::Superseded && !note.pinned && note.updated_at < limit {
+                old.push((id, note.revision));
+            }
+        }
+        if !old.is_empty() {
+            let (archived, conflicts) = (git::archived(&self.root)?, crate::replica::conflicts(self)?);
+            old.retain(|note| archived.contains(note) && !conflicts.contains(&note.0));
+        }
+        Ok(old)
+    }
+
     /// IDs repetidos invalidam o lote inteiro.
     pub fn delete_batch(&self, versions: &[(String, u64)]) -> Result<(), Error> {
         self.remove_batch(versions, None)
@@ -1319,9 +1399,8 @@ impl Store {
                 git::commit_undo_batch(&self.root, batch, &items, &indexes)?;
             }
         } else {
-            for (id, revision) in pending {
-                self.mark_deleted(id, revision)?;
-            }
+            let items: Vec<(String, u64)> = pending.into_iter().map(|(id, rev)| (id.to_owned(), rev)).collect();
+            self.mark_deleted_batch(&items)?;
         }
         Ok(())
     }
@@ -1349,6 +1428,39 @@ impl Store {
             }
         }
         Ok(view)
+    }
+
+    /// Se a exclusão foi pedida nesta máquina para esta nota só. As do Sonho e as que chegam de outra máquina saem
+    /// em lote: nelas não dá para saber de quem partiu.
+    pub(crate) fn deleted_by_person(&self, id: &str) -> Result<bool, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        git::deleted_alone(&self.root, id)
+    }
+
+    pub(crate) fn deleted_revision(&self, id: &str) -> Result<Option<u64>, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        git::deleted_revision(&self.root, id)
+    }
+
+    /// Uma versão da nota que o Sonho apagou.
+    ///
+    /// # Errors
+    /// [Error::NotFound] se ela não foi excluída ou se foi a pessoa que a esqueceu; versão ausente ou falha de leitura do Git.
+    pub fn dropped_version(&self, id: &str, revision: u64) -> Result<Note, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        if !git::deleted(&self.root, id)? || git::deleted_alone(&self.root, id)? {
+            return Err(Error::NotFound);
+        }
+        read_committed_revision(self, id, revision)
+    }
+
+    pub(crate) fn deleted_at(&self, id: &str) -> Result<Option<DateTime<Utc>>, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        git::deleted_at(&self.root, id)
     }
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {
