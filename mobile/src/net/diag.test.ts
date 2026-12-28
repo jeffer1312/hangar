@@ -10,6 +10,7 @@ const estado = vi.hoisted(() => ({
   changed: undefined as (() => void) | undefined,
 }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' }, AppState: { addEventListener: estado.appState } }));
+vi.mock('./appMemory', () => ({ recordMemory: async () => {}, watchMemoryWarnings: () => {} }));
 vi.mock('expo-updates', () => ({ updateId: 'update-fixture', runtimeVersion: 'native-7' }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 vi.mock('../stores/prefs', () => ({ prefs: { getString: () => undefined } }));

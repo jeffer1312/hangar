@@ -221,7 +221,7 @@ macro_rules! in_period {
 
 /// Os eventos que o bloco Velocidade do painel desenha, com as etapas e a entrega que ele põe junto.
 const SPEED_EVENTS: &[&str] = &[
-    "session_ready", "session_open_step", "session_first_send", "first_reply", "send_ack", "turn_finished", "app_ready", "chat_open",
+    "session_ready", "session_open_step", "session_first_send", "first_reply", "send_ack", "turn_finished", "app_ready", "chat_open", "list_return",
     "server_startup", "server_startup_step", "dictation",
 ];
 

@@ -3338,3 +3338,29 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   recusa é de permissão e houve gesto.
 - **Fica de fora.** Imagem copiada, `iframe` de outro site ou de origem opaca, e texto que passe de 2 MB no endereço. Windows e macOS usam a área de
   transferência do próprio sistema. A cópia dentro do app aberto não foi testada.
+
+## Voltar para a lista lento no Android (28/12/2026)
+
+- **Caso.** Sair da conversa e voltar para a lista demorava e às vezes congelava, piorando com as horas de app aberto. No aparelho, com
+  quase 24 h aberto: 1,9 GB de memória (1,3 GB em swap), 30.737 views alocadas para cerca de 400 na tela e 12 WebViews. Reaberto: 470 MB
+  e 1.473 views. No vídeo da volta, 0,65 s de tela cinza entre a conversa sair e a lista aparecer.
+- **Conversas fechadas presas.** O retrato da memória aponta o `react-native-enriched-markdown` 1.0.2: ele registra um aviso de layout na
+  janela e tenta tirá-lo depois de sair dela, quando o observador já é outro. O aviso fica, segura o texto, e o texto segura a tela. O
+  `mobile/scripts/patch-enriched-markdown.cjs` traz a correção do PR
+  [#731](https://github.com/software-mansion/enriched-markdown/pull/731), publicada na 1.1.0. Atualizar a biblioteca fica para um
+  binário com `runtimeVersion` novo: ela muda o desenho do texto e o JS dela não roda no `native-9`.
+- **Memória nativa presa.** As animações do Reanimated deixam na thread de UI objetos pequenos que seguram a árvore nativa da tela
+  fechada, e o Hermes demora a coletar ([#11501](https://github.com/software-mansion/react-native-reanimated/issues/11501), aberta). O
+  app pede a coleta 1,5 s depois de qualquer tela sair da pilha, fora da transição.
+- **Medido no emulador, na demonstração, 34 visitas.** Views: 356 para 392, contra 2.831 sem o remendo em roteiro parecido. Memória
+  nativa: 101 MB, contra 125 MB sem a coleta.
+- **Cinza.** Era o fundo padrão da janela. A raiz do app agora tem a cor do tema.
+- **Medição.** `lista.returned` a cada volta (tempo, maior congelamento da thread de UI, memória, minutos aberto, conversas fechadas) e
+  `app.memory` a cada 5 min na tela e quando o sistema avisa que falta memória. Os números exatos ficam no diário da máquina; a
+  telemetria leva faixas (`list_return` e `app_memory`). A memória vem do módulo `mobile/modules/app-memory`: PSS com swap no Android,
+  `phys_footprint` no iPhone.
+- **iPhone.** O defeito do texto é do Android (`ViewTreeObserver`). O das animações existe lá também, por relato na mesma issue, e a
+  coleta vale para os dois. A memória do app no iPhone ainda não foi medida: é o que o `app.memory` passa a dizer.
+- **`native-9` mantido.** O remendo não muda o contrato com o JS, e o módulo de memória é opcional. Coleta, cor e tempos chegam por
+  OTA; o remendo e a memória, só com binário novo.
+- **Sem prova ainda.** O tempo da volta no aparelho depois da correção: sai do `lista.returned`.

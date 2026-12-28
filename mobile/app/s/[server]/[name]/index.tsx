@@ -12,6 +12,8 @@ import { useSessions } from '../../../../src/stores/sessions';
 import { useTabletPrefs } from '../../../../src/stores/tabletPrefs';
 import { READING_MAX } from '../../../../src/chat/conversationColumn';
 import { WorkingMarkPaused } from '../../../../src/ui/WorkingMark';
+import { countClosedChat } from '../../../../src/net/appMemory';
+import { chatLeaving } from '../../../../src/net/listReturn';
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -27,6 +29,8 @@ export default function ChatScreen() {
   const togglePanel = useTabletPrefs(s => s.togglePanel);
   const deepStack = useStackPosition() >= 2;
   const navigation = useNavigation();
+  useEffect(() => navigation.addListener('beforeRemove', chatLeaving), [navigation]);
+  useEffect(() => countClosedChat, []);
   const { key } = useRoute();
   const parentNow = useSessions((s) => {
     const row = s.rows.find((r) => r.serverId === serverId && r.name === name);

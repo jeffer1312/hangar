@@ -26,6 +26,8 @@ const TEXT: Record<string, { title: string; explain: string; icon: LucideIcon; u
     icon: Smartphone, unit: ["abertura", "aberturas"], tech: "client · route · servers" },
   chat_open: { title: "Entrar numa conversa que já existe", explain: "Do toque na conversa até ela aparecer desenhada.",
     icon: DoorOpen, unit: ["vez", "vezes"], tech: "client · route · cache · history" },
+  list_return: { title: "Voltar para a lista", explain: "No celular, do toque em voltar até a lista de sessões aparecer.",
+    icon: Smartphone, unit: ["volta", "voltas"], tech: "client · freeze · app_mem · uptime · chats_closed" },
   server_startup: { title: "Ligar o Hangar", explain: "Do servidor começar a subir até responder.",
     icon: Server, unit: ["subida", "subidas"], tech: "server_startup_step" },
   dictation: { title: "Ditado", explain: "Do fim da fala até o texto ficar pronto. Só os ditados que deram certo.",
@@ -203,7 +205,7 @@ function Title({ event }: { event: string }) {
 const SHORT: Record<string, string> = { lt100ms: "<0,1s", lt300ms: "<0,3s", lt1s: "<1s", lt2s: "<2s", lt3s: "<3s", lt5s: "<5s", lt10s: "<10s", lt20s: "<20s", lt30s: "<30s", ge30s: "30s+" };
 
 const PAGE_EVENTS: Record<string, string[]> = { "speed-new": ["session_ready"], "speed-reply": ["first_reply"], "speed-agent": ["session_first_send"],
-  "speed-app": ["app_ready", "chat_open", "server_startup", "dictation"], "speed-other": [] };
+  "speed-app": ["app_ready", "chat_open", "list_return", "server_startup", "dictation"], "speed-other": [] };
 const pageOf = (event: string) => Object.keys(PAGE_EVENTS).find(p => PAGE_EVENTS[p].includes(event)) ?? "speed";
 const CELL: Record<Verdict, string> = { ok: "bg-ok/16 text-ok", warn: "bg-warn/16 text-warn", bad: "bg-destructive/20 text-destructive", few: "bg-muted/60 text-faint" };
 const HEAD: Record<string, string> = { session_ready: "Conversa nova", first_reply: "1ª resposta", session_first_send: "Outro agente", chat_open: "Entrar numa conversa" };
