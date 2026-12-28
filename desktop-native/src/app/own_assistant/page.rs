@@ -52,10 +52,11 @@ fn parse(raw: &str) -> Option<Message> {
     }
 }
 
-/// Onde a página parou quando está noutra origem (o login, ou o erro dele): o host, para a barra que oferece voltar.
+/// Onde a página parou, se não foi no endereço configurado (o login, ou o erro dele, que pode ser na mesma origem): o host,
+/// para a barra que oferece voltar.
 fn away(url: Option<&str>, home: &str) -> Option<String> {
-    let url = url::Url::parse(url?).ok()?;
-    if !matches!(url.scheme(), "http" | "https") || url.origin().ascii_serialization() == home { return None; }
+    let (url, home) = (url::Url::parse(url?).ok()?, url::Url::parse(home).ok()?);
+    if !matches!(url.scheme(), "http" | "https") || url.origin() == home.origin() && url.path() == home.path() { return None; }
     url.host_str().map(str::to_owned)
 }
 
@@ -77,7 +78,7 @@ pub(super) struct Page {
     loading: bool,
     /// A página à vista é da origem configurada: só dela as mensagens valem.
     home: bool,
-    /// O host de fora em que ela parou.
+    /// O host em que a última carga parou fora do endereço configurado.
     away: Option<String>,
     ready: bool,
     /// Pedido de conversa feito antes de ela estar pronta.
@@ -126,7 +127,16 @@ impl Page {
     pub(super) fn ready(&self) -> bool { self.ready }
 
     /// Carregando ou parada no login: o login de outra página no mesmo perfil invalidaria o desta.
-    pub(super) fn signing_in(&self) -> bool { !self.ready && self.error.is_none() && (self.loading || self.away.is_some()) }
+    pub(super) fn signing_in(&self) -> bool { !self.ready && self.error.is_none() }
+
+    /// Sai de cena para outra página entrar no login. Diz se há motor de pé, que a outra aproveita.
+    pub(super) fn retire(&mut self) -> bool {
+        self.seq += 1;
+        let Some(engine) = self.engine() else { return false };
+        engine.stop();
+        engine.hide();
+        true
+    }
 
     fn engine(&self) -> Option<&Rc<Engine>> { self.running.as_ref().map(|r| &r.engine) }
 
@@ -212,8 +222,8 @@ impl Page {
         // A que nunca abriu não tem o que recarregar no WKWebView.
         if cfg!(target_os = "macos") && self.error.is_some() { return self.start(window, cx); }
         match self.engine().filter(|engine| engine.alive()) {
-            // Fora da origem dela, recarregar repetiria o erro do login: volta ao endereço configurado.
-            Some(engine) if self.away.is_some() => engine.load(&self.site.url),
+            // Parada no login, recarregar repetiria o erro dele: volta ao endereço configurado.
+            Some(engine) if !self.ready => engine.load(&self.site.url),
             Some(engine) => engine.reload(),
             None => return self.start(window, cx),
         }
@@ -245,7 +255,8 @@ impl Page {
                 let was = std::mem::replace(&mut self.loading, state.loading);
                 #[cfg(target_os = "macos")]
                 { self.arrived = true; }
-                self.away = away(state.url.as_deref(), &self.site.origin);
+                // No meio dos redirecionamentos a barra piscaria.
+                if !state.loading { self.away = away(state.url.as_deref(), &self.site.url); }
                 self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
                 // Em outra origem ou caída, não há quem responda; carga que não troca o documento (download) não a desfaz.
                 if !self.home { (self.ready, self.down) = (false, false); }
@@ -454,7 +465,7 @@ impl Render for Page {
         let dialog: Option<AnyElement> = None;
         let up = |button| cx.listener(move |this: &mut Self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>| this.pointer(Pointer::Up, button, event.position, event.click_count, &event.modifiers));
         // Na faixa não há barra: parada no login, ela dá lugar à aba.
-        let bar = self.away.as_ref().filter(|_| !self.site.transparent && self.error.is_none()).map(|host| div().id("own-assistant-away").role(Role::Status)
+        let bar = self.away.as_ref().filter(|_| !self.site.transparent && !self.ready && self.error.is_none()).map(|host| div().id("own-assistant-away").role(Role::Status)
             .flex_none().w_full().flex().items_center().gap(px(10.)).px(px(12.)).py(px(6.)).bg(theme::surface()).border_b_1().border_color(theme::border())
             .text_size(px(12.5)).text_color(theme::muted())
             .child(div().flex_1().min_w_0().truncate().child(tr("own_assistant_away").replace("{host}", host)))
@@ -501,10 +512,11 @@ mod tests {
 
     #[test]
     fn a_page_stopped_on_the_sign_in_is_away_from_home() {
-        let home = "https://assistant.test";
+        let home = "https://assistant.test/desk?hangar=1";
         assert_eq!(away(Some("https://login.test/error?x=1"), home).as_deref(), Some("login.test"));
-        assert_eq!(away(Some("https://assistant.test:8443/"), home).as_deref(), Some("assistant.test"), "outra porta é outra origem");
-        for near in [None, Some("https://assistant.test/error"), Some("about:blank"), Some("")] { assert_eq!(away(near, home), None, "{near:?}"); }
+        assert_eq!(away(Some("https://assistant.test:8443/desk"), home).as_deref(), Some("assistant.test"), "outra porta é outra origem");
+        assert!(away(Some("https://assistant.test/oauth2/callback?code=1"), home).is_some(), "o erro do login pode ser na mesma origem");
+        for near in [None, Some("https://assistant.test/desk"), Some("https://assistant.test/desk?tab=2#top"), Some("about:blank"), Some("")] { assert_eq!(away(near, home), None, "{near:?}"); }
     }
 
     #[test]

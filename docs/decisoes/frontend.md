@@ -457,7 +457,8 @@ e cancelam o eco (de -31 dB para -75 a -84 dB só com o som da própria página 
 - Aba e faixa no login ao mesmo tempo: o porteiro guarda um `state` por perfil, e o pedido da segunda invalida o da primeira
   ("state mismatch"). Só uma página fica no login: a aba manda sair a faixa que ainda não entrou, e a faixa não carrega
   enquanto a aba não estiver pronta.
-- Página parada noutra origem: recarregar repete o erro. F5, a barra da aba e a volta da faixa vão ao endereço configurado.
+- Página parada no erro do login, noutra origem ou na mesma: recarregar o repete. Enquanto ela não fica pronta, F5, a barra da
+  aba e a volta da faixa vão ao endereço configurado.
 - Chave de acesso no Linux: sem janela, o Chrome completo e o Ardia nunca respondem ao `navigator.credentials.get` e ignoram o
   clique do mouse enquanto isso; o `chrome-headless-shell` recusa na hora. O `NO_PASSKEY` tira a API, e a página oferece outra
   forma de entrar. Prova só no `chrome-headless-shell` não mostra esse defeito.
