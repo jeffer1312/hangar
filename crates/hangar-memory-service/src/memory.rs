@@ -22,6 +22,7 @@ use hangar_core::agent_headers;
 use crate::host::{AgentSession, MemoryState};
 pub mod claude_models;
 mod forget;
+mod graph;
 pub mod habits;
 mod place;
 mod places;
@@ -106,6 +107,7 @@ pub fn router(st: Arc<MemoryState>) -> Router {
         .route("/api/memory/layer", axum::routing::post(layers::route))
         .route(places::PATH, get(places::route))
         .route(place::PATH, axum::routing::post(place::route))
+        .route(graph::PATH, get(graph::route))
         .route(stats::STATS, get(stats::stats))
         .route(stats::ACTIVITY, get(stats::activity))
         .route(habits::PATH, get(habits::view_route).post(habits::action_route))

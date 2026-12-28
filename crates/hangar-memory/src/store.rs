@@ -605,6 +605,15 @@ impl Store {
         Ok(SearchHit::new(note, String::new(), incoming, named))
     }
 
+    /// As ligações entre as notas deste lugar, `(de, para)`.
+    ///
+    /// # Errors
+    /// Falha ao abrir ou refazer o índice.
+    pub fn all_links(&self) -> Result<Vec<(String, String)>, Error> {
+        let _lock = self.lock()?;
+        index::with_connection(self, |db| index::all_links(db))
+    }
+
     /// Lê documentos especiais OKF (`index`, `log`, ou `<categoria>/index`, com ou sem `.md`)
     /// para permitir navegação do catálogo e auditoria do log pelos agentes.
     /// Retorna `Ok(None)` quando `id` não é um documento especial.
