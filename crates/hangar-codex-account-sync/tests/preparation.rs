@@ -271,6 +271,28 @@ async fn removed_resources_keep_personal_edits_and_report_changed_preparation() 
     );
     assert!(!f.destination.join("skills/b/SKILL.md").exists());
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_source_path_only_keeps_what_it_covers() {
+    let f = Fixture::new();
+    for name in ["hooks/old.py", "skills/gone/SKILL.md", "skills/broken/SKILL.md"] {
+        f.source(name, "managed");
+    }
+    let mut cli = Cli::default();
+    assert_eq!(prepare(f.paths(), false, false, &mut cli).await["status"], "ready");
+    std::fs::remove_file(f.source.join("skills/gone/SKILL.md")).unwrap();
+    std::fs::remove_dir_all(f.source.join("skills/broken")).unwrap();
+    std::fs::remove_file(f.source.join("hooks/old.py")).unwrap();
+    for link in ["skills/broken", "hooks/old.py"] {
+        std::os::unix::fs::symlink(f.source.join("missing"), f.source.join(link)).unwrap();
+    }
+    let result = prepare(f.paths(), false, true, &mut cli).await;
+    assert!(has(&result, "codex_account_source_unreadable"), "{result}");
+    assert!(!f.destination.join("skills/gone/SKILL.md").exists(), "sumiu da origem");
+    for kept in ["skills/broken/SKILL.md", "hooks/old.py"] {
+        assert!(f.destination.join(kept).exists(), "{kept} não pôde ser lido");
+    }
+}
 #[tokio::test]
 async fn cache_invalidates_on_force_source_destination_version_expiry_and_clock() {
     for change in [

@@ -478,6 +478,20 @@ fn executable(path: &Path) -> bool {
 fn executable(_path: &Path) -> bool {
     false
 }
+/// Com a origem lida pela metade, só sai o que sumiu dela de fato, fora do que não pôde ser lido.
+fn removable(relative: &str, source: &Path, source_issues: &[Value]) -> bool {
+    let covered = || {
+        source_issues.iter().filter_map(|issue| issue["params"]["path"].as_str()).any(|path| {
+            relative.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    };
+    let gone = || {
+        fs::symlink_metadata(source.join(relative))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    source_issues.is_empty() || (gone() && !covered())
+}
+
 pub(crate) fn sync(
     files: &Files,
     paths: Paths<'_>,
@@ -485,7 +499,7 @@ pub(crate) fn sync(
     source_snapshot: &Value,
     backups: &Path,
     issues: &mut Vec<Value>,
-    allow_removals: bool,
+    source_issues: &[Value],
 ) -> Value {
     let old = object(previous);
     let mut result = serde_json::Map::new();
@@ -573,7 +587,7 @@ pub(crate) fn sync(
         }
     }
     for (relative, prior) in &old {
-        if !allow_removals {
+        if !removable(relative, paths.source, source_issues) {
             result
                 .entry(relative.clone())
                 .or_insert_with(|| prior.clone());
