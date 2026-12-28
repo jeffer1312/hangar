@@ -332,7 +332,7 @@ impl QueueFollow {
     /// ainda não tinha linha passa a cortar a conversa anterior, e a fila é relida com o corte. Devolve o
     /// erro de abrir o transcript, menos o do que ainda não nasceu; pasta ausente (conta trocada) é erro.
     pub(crate) fn find_start(&mut self, jsonl: &Path) -> Option<io::Error> {
-        if self.min_ts != 0.0 {
+        if self.min_ts != 0.0 || jsonl.as_os_str().is_empty() {
             return None;
         }
         if let Err(e) = std::fs::File::open(jsonl)
@@ -499,6 +499,7 @@ mod tests {
         assert!(follow.find_start(&dir.path().join("sumiu").join("a.jsonl")).is_some(), "pasta da conversa sumida passou calada");
         let jsonl = dir.path().join("a.jsonl");
         assert!(follow.find_start(&jsonl).is_none(), "transcript ainda por nascer virou erro");
+        assert!(follow.find_start(Path::new("")).is_none(), "sessão ainda sem transcript virou erro");
         std::fs::write(&jsonl, "{\"timestamp\":\"2026-10-15T12:00:00Z\"}\n").unwrap();
         assert!(follow.find_start(&jsonl).is_none());
         assert_eq!(follow.min_ts, 1_792_065_600.0);
