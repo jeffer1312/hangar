@@ -651,7 +651,7 @@ impl Watcher {
     /// depois a vida inteira como na morte do pane, mais o shell `term-<nome>` que o app abriu.
     pub async fn kill(&self,registry:&RuntimeRegistry,target:&CodexTerminalTarget) -> Result<Value,RuntimeError> {
         let _round = self.misses.lock().await;
-        if !self.ended_on_its_own(target).await? { self.confirm_life(target).await?; }
+        if let Err(refused) = self.confirm_life(target).await && !self.ended_on_its_own(target).await? { return Err(refused); }
         self.kill_pane(&target.name).await?;
         registry.close(&target.key,target.generation).await?;
         let projection = !registry.has_entry(None,&target.name).await;
@@ -682,7 +682,14 @@ impl Watcher {
             value
         };
         if let Some(target) = registry.codex_terminals().await.into_iter().find(|t|t.name == name) {
-            return Some(self.kill(registry,&target).await.map(|v|with_transcript(v,target.transcript.as_deref())));
+            // Sem sidecar, a conversa atual quem sabe é o ator: `target.transcript` é a da adoção, anterior a um `/new`.
+            let current = match registry.handle(&target.key,target.generation).await {
+                Ok(handle) if transcript.is_none() => handle.view().await.ok()
+                    .and_then(|view|view["rollout_path"].as_str().filter(|path|!path.is_empty()).map(PathBuf::from)),
+                _ => None,
+            };
+            let fallback = current.or_else(||target.transcript.clone());
+            return Some(self.kill(registry,&target).await.map(|v|with_transcript(v,fallback.as_deref())));
         }
         let meta = match read { Ok(meta) => meta?, Err(error) => return Some(Err(error)) };
         if meta.get("headless").is_some_and(truthy) {
@@ -704,9 +711,10 @@ impl Watcher {
     async fn ended_on_its_own(&self,target:&CodexTerminalTarget) -> Result<bool,RuntimeError> {
         let file = codex_sidecar::path(&codex_sidecar::dir(&self.cfg.home),&target.name);
         if !matches!(tokio::task::spawn_blocking(move||codex_sidecar::read(&file)).await,Ok(Ok(None))) { return Ok(false); }
-        let panes = self.cfg.mux.list_panes().await
-            .map_err(|_|RuntimeError::new("close_kill_mux","o multiplexador não respondeu; nada foi encerrado"))?;
-        if panes.iter().any(|p|p.session == target.name || p.session_created == Some(target.terminal.created)) { return Ok(false); }
+        let panes = self.cfg.mux.list_panes().await.map_err(|_|super::close_name::mux_silent())?;
+        // No psmux o id do pane não distingue sessões: o mesmo nascimento já basta para recusar.
+        let maybe_ours = |p:&Pane|cfg!(windows) && p.session_created == Some(target.terminal.created);
+        if panes.iter().any(|p|p.session == target.name || maybe_ours(p)) { return Ok(false); }
         let tui = target.metadata.as_object().and_then(|meta|pid(meta,"tui_pid"));
         Ok(gone(&panes,&target.name,Some((target.terminal.pane.as_str(),target.terminal.created)),tui).await)
     }
