@@ -571,8 +571,20 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (ok, refused) = std::thread::Builder::new().stack_size(STACK).spawn(move || rt.block_on(opencode_meta_router_bodies()))
             .unwrap().join().unwrap();
-        assert!(ok.contains("minha") && ok.contains("chave") && !ok.contains("isError"), "{ok}");
-        assert!(refused.contains("isError") && refused.contains("sessao_desconhecida"), "{refused}");
+        let parse = |body: &str| -> serde_json::Value {
+            serde_json::from_str::<serde_json::Value>(body).ok()
+                .or_else(|| body.lines().filter_map(|l| l.strip_prefix("data:")).filter_map(|d| serde_json::from_str::<serde_json::Value>(d.trim()).ok()).next())
+                .unwrap_or_else(|| panic!("resposta sem JSON: {body}"))
+        };
+        let ok = parse(&ok);
+        let result = &ok["result"];
+        assert_ne!(result["isError"], true, "esperava sucesso: {ok}");
+        assert_eq!(result["structuredContent"]["name"], "minha", "{ok}");
+        assert_eq!(result["structuredContent"]["origem"], "chave", "{ok}");
+        let refused = parse(&refused);
+        assert_eq!(refused["result"]["isError"], true, "esperava recusa: {refused}");
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("sessao_desconhecida"), "{refused}");
     }
 
     async fn bearer_without_session_body() {
