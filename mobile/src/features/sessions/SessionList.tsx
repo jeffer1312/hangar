@@ -591,7 +591,8 @@ export function SessionList({ onClose }: Props) {
   const variosServidores = servers.length > 1;
 
   // Sessão que entra ou sai do topo desliza para o lugar novo em vez de pular. A chave ignora a
-  // busca: digitar não anima. Recolher e abrir animam no próprio toque.
+  // busca: digitar não anima. Recolher e abrir animam no próprio toque. Coberta, a lista não anima: o
+  // `LayoutAnimation` vale para o app inteiro e pegaria as mensagens da conversa aberta por cima.
   const reduced = useReducedMotion();
   const topoKey = useMemo(() => rows
     .filter((r) => !r.outside && (shownState(r) === 'awaiting_input' || r.state === 'working'))
@@ -599,7 +600,7 @@ export function SessionList({ onClose }: Props) {
   const ultimoTopo = useRef(topoKey);
   if (ultimoTopo.current !== topoKey) {
     ultimoTopo.current = topoKey;
-    if (!reduced) animarSecao();
+    if (!reduced && !paused) animarSecao();
   }
 
   const alternarGrupo = useCallback(
