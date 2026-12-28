@@ -48,7 +48,8 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
   `url`, a mudança, `after`; o `after` pode ser chamado de novo no mesmo turno. O `after` devolve
   em `compare` o caminho da comparação em HTML (página inteira, o que mudou marcado), que o dono abre
   pelo cartão e o agente abre com `browser_open`. Tool ausente nos primeiros segundos da sessão: o MCP
-  ainda está conectando; procure de novo.
+  ainda está conectando; procure de novo. Com o par pronto, mostre-o ao dono por `html_render` com
+  `before_after` (as duas imagens por caminho absoluto; vale para qualquer tela, não só site).
 - **`batch`** — várias ações com refs já conhecidas (linhas no stdin; para no 1º erro; ignora
   vazias e `#`; `fill`, `type`, `eval` e `wait` tomam o resto da linha como 1 arg sem aspas).
 

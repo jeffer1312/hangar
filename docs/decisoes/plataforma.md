@@ -990,6 +990,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mesma `links::open_link`. Ao conectar, o aparelho recebe de novo só as páginas que ainda não têm
   cartão no transcript (o id procurado a partir do tamanho do arquivo na publicação). Evidência em
   [plataforma.md](#página-da-conversa-mora-no-rust-e-some-com-a-sessão).
+- **Todo antes e depois de tela é mostrado por `html_render` com `before_after`**, de qualquer app ou aparelho; é parâmetro, e não
+  tool, porque os apps instalados só desenham a página da chamada `html_render`. Evidência em
+  [plataforma.md](#antes-e-depois-grande-na-conversa-com-qualquer-imagem-28122026).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
   NotebookEdit) só com página local aberta; sempre ligado, sem interruptor geral, e só o da conversa (no
@@ -11346,6 +11349,17 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   workflows), a vigia avisa `checks_missing` em 10 min, em vez de esperar calada.
 - **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
   esperando o autor responder a achado que o revisor podia corrigir.
+
+## Antes e depois grande na conversa, com qualquer imagem (28/12/2026)
+
+O dono pediu várias vezes que todo antes e depois saísse numa comparação dentro da conversa. Num ticket as duas imagens já existiam, a
+`visual_check` só fotografa o navegador da sessão, e o agente subiu um servidor para tentar usá-la, sem conseguir.
+
+- **`html_render` com `before_after`** recebe as imagens por caminho e monta a página (`crates/hangar-pages/src/before_after.html`): cortina
+  de arrastar e lado a lado. Vale para qualquer tela: site, app, celular, relatório.
+- **É parâmetro, não ferramenta nova:** os apps instalados só desenham a página da chamada `html_render`; outro nome não apareceria neles.
+- **A `visual_check` continua tirando e medindo** o par do navegador; o relatório dela manda mostrar o par por aqui.
+- **Lê o disco como o dono:** sessão de convidado é recusada, como no `path`.
 
 ## Prints de antes e depois da tela (05/12/2026)
 
