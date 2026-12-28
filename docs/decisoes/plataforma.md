@@ -9676,7 +9676,7 @@ notebook e o celular, sem que ninguém tivesse trocado token.
 - **10 minutos entre duas entradas no mesmo computador**, para um que recusa a credencial que acabou de dar não virar laço.
 - **Entre computadores, só se refaz a ligação feita com o nome antigo** (`connect_route::relink`, `FormerName`). A máquina que o
   dono tira em Máquinas também passa a recusar, e o 401 não diz o motivo: religar sempre desfaria a escolha dele. O nome antigo vem
-  de `last-link.json`, e a ligação precisa ser de antes dele. A entrada antiga do outro lado é apagada e gravada de novo, porque
+  de `last-link.json`, e a ligação precisa ser de antes de a máquina sair dele. Limite: a que o dono tirou antes dessa saída ainda volta uma vez. A entrada antiga do outro lado é apagada e gravada de novo, porque
   aparelho não troca endereço de par salvo (`peers_other_address`).
 - **O celular tirado da conta oferece "Entrar de novo"**, não "Pedir liberação de novo": o código ou o Google provam quem é e o
   liberam na hora. Voltar sozinho deixaria um celular roubado voltar também. O nativo segue com "Pedir liberação de novo": lá a

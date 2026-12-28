@@ -369,6 +369,8 @@ pub(in crate::app) struct AccountWatch {
     added_at: HashMap<String, Instant>,
     /// Os endereços salvos que recusaram a credencial deste app (401), até a máquina aceitar uma.
     refused: HashSet<String>,
+    /// Os que já têm a credencial nova e seguem abertos com a antiga.
+    reconnect: HashSet<String>,
     /// Falhas seguidas de cada um: o tamanho da espera.
     tries: HashMap<String, usize>,
     announced: HashSet<String>,
@@ -530,6 +532,7 @@ impl Hangar {
 
     /// Cada computador ligado da conta que falta neste app ganha um pedido.
     pub(super) fn add_missing(&mut self, source: &AccountSource, machines: &[ConnectMachine], window: &mut Window, cx: &mut Context<Self>) {
+        self.reconnect_entered(window, cx);
         // Antes da primeira leitura deste computador não se sabe se ele é um deles.
         let Some(this) = self.account.this.clone() else { return };
         if self.account_memory().is_none() { return; }
@@ -551,9 +554,19 @@ impl Hangar {
             && self.account.refused.contains(&super::servers::norm(&entry.address)))
     }
 
-    /// Reconectar trocaria o que a pessoa está digitando: a mensagem da fila em edição, ou outro servidor no diálogo de conexão.
-    fn typing_connection(&self, address: &str, cx: &Context<Self>) -> bool {
-        self.queue_edit_active() || self.connection_dialog && super::servers::norm(&self.address.read(cx).value()) != address
+    /// Reabre com a credencial nova o servidor ativo ou a conversa na tela. Trocaria o que a pessoa está digitando (a mensagem da
+    /// fila em edição, ou outro servidor no diálogo de conexão): aí espera a próxima leitura da conta.
+    fn reconnect_entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for address in std::mem::take(&mut self.account.reconnect) {
+            if self.queue_edit_active() || self.connection_dialog && super::servers::norm(&self.address.read(cx).value()) != address {
+                self.account.reconnect.insert(address);
+                continue;
+            }
+            let Some(entry) = self.servers.iter().find(|entry| super::servers::norm(&entry.address) == address).cloned() else { continue };
+            if self.is_active_key(&address) { self.activate_server(entry, window, cx); }
+            else if self.open_key().as_deref() == Some(address.as_str()) && let Some(session) = self.selected.clone()
+                && let Ok(api) = crate::api::Api::new(&entry.address, &entry.token) { self.open_session(Some(api), session, window, cx); }
+        }
     }
 
     fn is_this_host(&self, host: &str) -> bool {
@@ -622,11 +635,9 @@ impl Hangar {
                     Ok(Ok((entry, machine_id))) => {
                         let entry = this.keep_entered(entry, machine_id, cx);
                         let address = super::servers::norm(&entry.address);
-                        // Aberta e recusada, ela (ou a conversa dela na tela) segue com a credencial antiga até reconectar.
-                        if this.account.refused.remove(&address) && !this.typing_connection(&address, cx) {
-                            if this.is_active_key(&address) { this.activate_server(entry, window, cx); }
-                            else if this.open_key().as_deref() == Some(address.as_str()) && let Some(session) = this.selected.clone()
-                                && let Ok(api) = crate::api::Api::new(&entry.address, &entry.token) { this.open_session(Some(api), session, window, cx); }
+                        if this.account.refused.remove(&address) {
+                            this.account.reconnect.insert(address);
+                            this.reconnect_entered(window, cx);
                         }
                         if same_account {
                             this.account.tries.remove(&host);

@@ -25,6 +25,7 @@ use super::supervisor::off_thread;
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const LINK_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL_EVERY: Duration = Duration::from_secs(1);
+const HANDOVER_WAITS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(15)];
 /// Passa do prazo do cartão em B, que responde `denied`; quem vence aqui é B fora do ar até o fim.
 const APPROVAL_PATIENCE: Duration = Duration::from_secs(PENDING_TTL + 60);
 /// Domínio das máquinas do serviço padrão: máquina sem ligação não tem de onde tirar outro.
@@ -137,22 +138,22 @@ pub fn expected_host(linked: &Linked, id: &str) -> Option<String> {
     linked.host.split_once('.').map(|(_, rest)| format!("{id}.{rest}"))
 }
 
-/// O nome que esta máquina tinha nesta conta antes de ser religada com o de agora.
+/// O nome que esta máquina tinha nesta conta até sair dela pela última vez; religada, ela pode ter voltado com outro.
 #[derive(Clone)]
-pub struct FormerName { host: String, until: u64 }
+pub struct FormerName { host: String, now: String, until: u64 }
 
 impl FormerName {
     pub fn of(linked: &Linked, previous: &PreviousName) -> Option<Self> {
-        let host = expected_host(linked, &previous.machine_id).filter(|host| previous.account == linked.account && *host != linked.host)?;
-        Some(Self { host, until: previous.until })
+        let host = expected_host(linked, &previous.machine_id).filter(|_| previous.account == linked.account)?;
+        Some(Self { host, now: linked.host.clone(), until: previous.until })
     }
 
     /// A linha que outra máquina guarda desta (`GET /api/peers` de lá) ainda no nome antigo. A que o dono desligou lá não conta.
     pub fn held_by(&self, row: &Value) -> bool {
-        row["enabled"] != false && row["base_url"].as_str().and_then(host_of).as_deref() == Some(self.host.as_str())
+        self.host != self.now && row["enabled"] != false && row["base_url"].as_str().and_then(host_of).as_deref() == Some(self.host.as_str())
     }
 
-    /// A ligação é do nome antigo, e caiu com ele. Numa feita depois, a recusa é de quem a revogou, e nada religa sozinho.
+    /// A ligação é de antes da saída, e pode ter caído com ela. Numa feita depois, a recusa é de quem a revogou, e nada religa sozinho.
     pub fn covers(&self, issued_at: u64) -> bool { issued_at <= self.until }
 }
 
@@ -384,10 +385,11 @@ impl PeerLinker {
         if !rows.iter().any(old) { return Err(Failure::Refused(409)); }
         fetch::<Value>(http.delete(format!("{peers}/{}", self.server_id)).bearer_auth(token)).await?;
         // Sem a entrada antiga nem a nova, B deixaria de conhecer esta máquina.
-        match send().await {
-            Ok(_) => Ok(()),
-            Err(_) => send().await.map(drop),
+        for wait in HANDOVER_WAITS {
+            if send().await.is_ok() { return Ok(()); }
+            tokio::time::sleep(wait).await;
         }
+        send().await.map(drop)
     }
 
     /// Guarda o token de B no `peers.json` desta máquina e emite a credencial de volta.
@@ -505,7 +507,8 @@ mod tests {
 
     #[test]
     fn only_what_was_linked_under_the_old_name_is_linked_again() {
-        assert!(former("acme", "pc-a").is_none(), "o nome é o mesmo");
+        let same = former("acme", "pc-a").unwrap();
+        assert!(same.covers(100) && !same.held_by(&json!({"id": "pc", "base_url": "https://pc-a.acme.hangar.dev.br"})), "voltou com o mesmo nome: a credencial caiu, o endereço não");
         assert!(former("outra", "nome-antigo").is_none());
         let old = former("acme", "nome-antigo").unwrap();
         assert!(old.covers(100) && !old.covers(101), "ligada depois, a recusa é de quem a revogou");
