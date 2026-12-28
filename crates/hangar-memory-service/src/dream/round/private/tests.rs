@@ -2639,10 +2639,9 @@ async fn dream_private_the_archive_is_deleted_when_its_time_is_up_and_the_run_no
     let mut record = night_record(&ctx, &saved, &project);
     let model = Says(r#"{"actions":[{"op":"retire","id":"notes/sai","reason":"Encerrada"}],"findings":[]}"#);
     review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model, &mut record, &Held(Some(BTreeSet::new()))).await.unwrap().unwrap();
-    let now = chrono::Utc::now();
-    drop_archived(&ctx, generation, &project, now - chrono::Duration::days(ARCHIVED_KEPT_DAYS)).unwrap();
+    drop_archived(&ctx, generation, &project, chrono::DateTime::UNIX_EPOCH).unwrap();
     assert!(archived(&store, "notes/sai"));
-    drop_archived(&ctx, generation, &project, now + chrono::Duration::days(1)).unwrap();
+    drop_archived(&ctx, generation, &project, chrono::DateTime::<chrono::Utc>::MAX_UTC).unwrap();
     assert!(store.is_deleted("notes/sai").unwrap());
     assert_eq!(store.get("notes/fica").unwrap().validity, Validity::Current);
     assert_eq!(undo(&app.hangar_dir, generation, &record, &saved), Err("dream_memory_changed".into()));

@@ -1456,14 +1456,14 @@ fn a_new_inbox_file_enters_even_with_the_name_of_a_deleted_one() {
 fn only_what_was_archived_before_the_limit_is_listed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
-    let limit = chrono::Utc::now() - chrono::Duration::days(3);
-    for (id, days, pinned) in [("velha", 4, false), ("nova", 1, false), ("fixada", 4, true)] {
+    let day = |n: i64| chrono::DateTime::from_timestamp(1_800_000_000 + n * 86_400, 0).unwrap();
+    for (id, days, pinned) in [("velha", 1, false), ("nova", 4, false), ("fixada", 1, true)] {
         let mut note = store.save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: "x".into(), pinned, ..Draft::default() }).unwrap();
-        (note.revision, note.validity, note.updated_at) = (2, super::Validity::Superseded, chrono::Utc::now() - chrono::Duration::days(days));
+        (note.revision, note.validity, note.updated_at) = (2, super::Validity::Superseded, day(days));
         store.publish_replica(&note).unwrap();
     }
     store.save(Draft { id: Some("notes/vigente".into()), title: "v".into(), body: "x".into(), ..Draft::default() }).unwrap();
-    assert_eq!(store.archived_before(limit).unwrap(), [("notes/velha".to_owned(), 2)]);
+    assert_eq!(store.archived_before(day(3)).unwrap(), [("notes/velha".to_owned(), 2)]);
 }
 
 #[test]
