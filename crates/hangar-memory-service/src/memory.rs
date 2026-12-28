@@ -1032,7 +1032,7 @@ async fn execute(
                 other => other,
             };
             let result = if matches!(other, Action::Brief) {
-                let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
+                let notes = store.newest(hangar_memory::brief::MAX_NOTES + 1)?;
                 let personal = layer_notes(&root, Layer::Personal);
                 let knowledge = layer_notes(&root, Layer::Knowledge);
                 let matched = hangar_memory::layer::detect_topics(&path);

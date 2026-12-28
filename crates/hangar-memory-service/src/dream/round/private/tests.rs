@@ -56,7 +56,7 @@ async fn once(
     idx: usize,
     model: &dyn Model,
 ) -> Result<Option<NoteCounts>, String> {
-    Ok(review(ctx, state, pid, listed, generation, idx, model, &mut night_record(ctx, state, pid)).await?.map(|round| round.counts))
+    Ok(review(ctx, state, pid, listed, generation, idx, model, &mut night_record(ctx, state, pid), &held_by_projects(ctx, generation, pid)).await?.map(|round| round.counts))
 }
 
 const REVIEW: &str = r#"[{"kind":"decision","ids":["origin"],"detail":"Conservar o prazo."}]"#;
@@ -1183,7 +1183,7 @@ fn dream_private_keeps_the_undo_reference_when_a_failed_write_cannot_be_reread()
     };
     let mut change = super::super::place("local", "p", None, BTreeMap::new());
     // A releitura mostra que a revisão não saiu: nada entra no registro.
-    assert!(save_recorded(&store, &mut change, Some(&note), draft(5), "Sonho incerto").is_err());
+    assert!(save_recorded(&store, &mut change, Some(&note), draft(5)).is_err());
     assert!(change.after.is_empty() && change.before.is_empty());
 
     // Sem releitura possível, a revisão pode sair na recuperação: o Desfazer precisa alcançá-la.
@@ -1195,7 +1195,6 @@ fn dream_private_keeps_the_undo_reference_when_a_failed_write_cannot_be_reread()
         &mut change,
         Some(&note),
         draft(note.revision),
-        "Sonho incerto",
     );
     assert!(saved.is_err());
     assert_eq!(change.after.get("notes/a").map(String::as_str), Some("v2?"));
@@ -2413,7 +2412,7 @@ async fn dream_private_a_night_goes_on_until_the_notes_or_the_limit_run_out() {
         let mut saved = State::default();
         saved.projects.insert(project.clone(), Default::default());
         let model = Counts(Default::default());
-        assert!(night(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap());
+        assert!(night(&ctx, &[], &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap());
         assert_eq!(model.0.into_inner(), calls, "{limit:?}");
         assert_eq!(inputs(&store, &saved, &project).unwrap().pending.is_empty(), limit.is_none());
     }
@@ -2430,7 +2429,7 @@ async fn dream_private_a_note_that_cited_several_deleted_ones_is_rewritten_once_
         ("cita", "Ver [b](b.md) e [[c]]."),
     ] {
         store
-            .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: body.into(), ..Draft::default() })
+            .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: body.into(), evidence: Some("conversa/1".into()), ..Draft::default() })
             .unwrap();
     }
     let config = config();
@@ -2447,8 +2446,21 @@ async fn dream_private_a_note_that_cited_several_deleted_ones_is_rewritten_once_
     assert_eq!(counts, NoteCounts { new: 1, changed: 1, removed: 2 });
     let citing = store.get("notes/cita").unwrap();
     assert_eq!((citing.revision, citing.body.as_str()), (2, "Ver [b](./a.md) e c."));
+    // Só o link mudou: a nota continua de quem a escreveu, e o Desfazer a reconhece pelo registro.
+    assert_eq!(citing.evidence.as_deref(), Some("conversa/1"));
     // Trocar o link não faz pagar a leitura dela de novo.
     assert!(inputs(&store, &saved, &project).unwrap().pending.is_empty());
+
+    saved.save(&paths.state()).unwrap();
+    // O Desfazer que parou depois de recriar uma das apagadas não a duplica, e os links chegam às duas.
+    let half = store.deleted_version("notes/b", 1).unwrap();
+    store
+        .save(Draft { id: Some(returned_id(&half)), title: half.title, body: half.body, evidence: half.evidence, ..Draft::default() })
+        .unwrap();
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/relink-1/undo", Value::Null).await;
+    assert_eq!((code, &undone["results"][0]["ok"]), (200, &json!(true)), "{undone}");
+    assert_eq!(store.current_notes().unwrap().iter().filter(|n| n.title == "b").count(), 1);
+    assert_eq!(store.get("notes/cita").unwrap().body, "Ver [b](./b-volta.md) e [c](./c-volta.md).");
 }
 
 #[tokio::test]
@@ -2469,9 +2481,9 @@ async fn dream_private_undo_gives_back_what_someone_wrote_between_two_rounds() {
     let trim = |body: &str| {
         Says(json!({"actions": [{"op":"merge","keep_id":"notes/a","absorb_ids":[],"title":"a","body":body}], "findings": []}).to_string())
     };
-    review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &trim("Rodada um."), &mut record).await.unwrap().unwrap();
+    review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &trim("Rodada um."), &mut record, &Held(Some(BTreeSet::new()))).await.unwrap().unwrap();
     write(2, "Da pessoa.");
-    review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &trim("Rodada dois."), &mut record).await.unwrap().unwrap();
+    review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &trim("Rodada dois."), &mut record, &Held(Some(BTreeSet::new()))).await.unwrap().unwrap();
     assert_eq!(store.get("notes/a").unwrap().body, "Rodada dois.");
 
     undo(&app.hangar_dir, generation, &record, &saved).unwrap();
@@ -2519,4 +2531,100 @@ fn dream_private_a_round_that_stops_before_deleting_is_undoable() {
     assert!(plan.to_recreate.is_empty() && plan.to_delete.is_empty());
     let [(id, _, before)] = &plan.to_restore[..] else { panic!("só a gravada volta") };
     assert_eq!((id.as_str(), before.body.as_str()), ("notes/fica", "Corpo de notes/fica."));
+}
+
+#[tokio::test]
+async fn dream_private_a_session_summary_only_leaves_after_what_it_teaches_is_kept() {
+    let _guard = TESTS.lock().await;
+    let (_temp, _app, _paths, _generation, _project, store) = private_app();
+    let mut live = BTreeMap::new();
+    let mut old = store
+        .save(Draft { id: Some("sessions/velha".into()), title: "Velha".into(), body: "Ensina.".into(), kind: Kind::Summary, ..Draft::default() })
+        .unwrap();
+    old.updated_at = chrono::DateTime::UNIX_EPOCH;
+    live.insert(old.id.clone(), old);
+    let retire = ConsolidationAction::Retire { id: "sessions/velha".into(), reason: "Aproveitado".into() };
+    let promote = |body: String| ConsolidationAction::Promote {
+        source_id: "sessions/velha".into(),
+        target_kind: "note".into(),
+        topic: "regra".into(),
+        title: "Regra".into(),
+        body,
+    };
+    let apply = |live: &mut BTreeMap<String, Note>, actions: &[ConsolidationAction]| {
+        apply_actions(
+            &store,
+            actions,
+            &BTreeMap::new(),
+            "Sonho ordem",
+            live,
+            &mut super::super::place("local", "p", None, BTreeMap::new()),
+            &mut layers_at(store.path()),
+            &mut NoteCounts::default(),
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap()
+    };
+    // A promoção que não coube segura o resumo.
+    assert_eq!(apply(&mut live, &[retire.clone(), promote("x".repeat(NOTE_BODY_BYTES))]), ["sessions/velha"]);
+    assert!(store.get("sessions/velha").is_ok());
+    // A ordem da resposta não importa.
+    assert!(apply(&mut live, &[retire, promote("Regra.".into())]).is_empty());
+    assert!(store.is_deleted("sessions/velha").unwrap());
+    assert!(store.get("notes/regra").unwrap().body.starts_with("Regra."));
+}
+
+#[tokio::test]
+async fn dream_private_what_a_pinned_note_cites_stays() {
+    let _guard = TESTS.lock().await;
+    let (_temp, app, paths, generation, project, store) = private_app();
+    for (id, body, pinned) in [("citada", "Passos.", false), ("solta", "Passos.", false), ("guia", "Ver [[citada]].", true)] {
+        store
+            .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: body.into(), pinned, ..Draft::default() })
+            .unwrap();
+    }
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "pinned-1", generation);
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let model = Says(
+        r#"{"actions":[
+            {"op":"retire","id":"notes/citada","reason":"Encerrada"},
+            {"op":"retire","id":"notes/solta","reason":"Encerrada"}
+        ],"findings":[]}"#,
+    );
+    let counts = once(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap().unwrap();
+    assert_eq!(counts.removed, 1);
+    assert!(store.get("notes/citada").is_ok() && store.is_deleted("notes/solta").unwrap());
+}
+
+/// Responde a primeira chamada e depois estoura o teto.
+struct RunsOut(std::sync::atomic::AtomicUsize);
+impl Model for RunsOut {
+    fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+        let first = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first { Ok(Reply { cost_usd: 0.1, text: NOTHING.to_owned() }) } else { Err(ModelError::Budget { cost_usd: 0.1 }) }
+        })
+    }
+}
+
+#[tokio::test]
+async fn dream_private_a_night_that_runs_out_of_budget_after_useful_rounds_is_not_a_failure() {
+    let _guard = TESTS.lock().await;
+    let (_temp, app, paths, generation, project, store) = private_app();
+    for n in 0..130 {
+        store
+            .save(Draft { id: Some(format!("notes/n{n:03}")), title: format!("n{n:03}"), body: "Regra.".into(), ..Draft::default() })
+            .unwrap();
+    }
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "budget-1", generation);
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let model = RunsOut(Default::default());
+    assert!(night(&ctx, &[], &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap());
+    assert!(model.0.into_inner() > 1);
 }

@@ -639,13 +639,7 @@ pub(super) async fn execute(
             break;
         }
         progress::project(idx, |p| p.status = Status::Reading);
-        let (accounts, fallback) = super::night(st, &initial).await;
-        let active = Ctx {
-            accounts: &accounts,
-            fallback: &fallback,
-            ..*ctx
-        };
-        match night(&active, state, &id, &listed, generation, idx, &model).await {
+        match night(ctx, &initial, state, &id, &listed, generation, idx, &model).await {
             Ok(done) => progress::project(idx, |p| p.status = if done { Status::Done } else { Status::Skipped }),
             Err(error) => {
                 let code = crate::dream::code_of(&error);
@@ -769,12 +763,16 @@ struct Round {
     cost: f64,
     /// Deu por lida alguma nota que não estava: sem isso, outra rodada releria e pagaria o mesmo.
     advanced: bool,
+    /// O provedor da assinatura que respondeu no lugar do pagador do Sonho.
+    subscription: Option<String>,
 }
 
 /// As rodadas da noite num projeto: seguem enquanto houver nota sem ler, até o limite de rodadas ou o teto
 /// de gasto do projeto. Todas entram num registro só, para o Desfazer devolver a noite inteira.
+#[allow(clippy::too_many_arguments, reason = "o contexto da rodada mais as contas do começo da noite")]
 async fn night(
     ctx: &Ctx<'_>,
+    start: &[(PathBuf, f64)],
     state: &mut State,
     pid: &str,
     listed: &Listed,
@@ -786,12 +784,20 @@ async fn night(
         return Ok(false);
     }
     drop_old_reviews(ctx, generation, pid)?;
+    let held = held_by_projects(ctx, generation, pid);
     let mut record = night_record(ctx, state, pid);
     let mut total = NoteCounts::default();
     let mut rounds = 0_u32;
     while ctx.config.rounds_per_night.is_none_or(|limit| rounds < limit) && !progress::stopping() {
-        let Some(round) = review(ctx, state, pid, listed, generation, idx, model, &mut record).await? else {
-            break;
+        // As contas são relidas a cada rodada: a foto do começo deixaria a noite passar da folga delas.
+        let (accounts, fallback) = super::night(ctx.st, start).await;
+        let active = Ctx { accounts: &accounts, fallback: &fallback, ..*ctx };
+        let round = match review(&active, state, pid, listed, generation, idx, model, &mut record, &held).await {
+            Ok(Some(round)) => round,
+            Ok(None) => break,
+            // O orçamento acabou depois de rodadas que valeram: a noite termina, não falha.
+            Err(error) if rounds > 0 && (error.starts_with("dream_no_budget") || error.starts_with("dream_budget_exhausted")) => break,
+            Err(error) => return Err(error),
         };
         rounds += 1;
         total += round.counts;
@@ -799,6 +805,12 @@ async fn night(
         // Gravado a cada rodada: a queda do servidor no meio da noite não faz pagar de novo o que já foi lido.
         state.save(&ctx.paths.state()).map_err(|_| "dream_state_unwritable")?;
         if !round.advanced || record.cost_usd + round.cost > ctx.config.project_cap_usd {
+            break;
+        }
+        // A assinatura não informa custo: sem folga na semana, a próxima rodada fica para outra noite.
+        if let Some(provider) = &round.subscription
+            && !super::provider_room(ctx.st, provider).await
+        {
             break;
         }
     }
@@ -832,6 +844,7 @@ async fn review(
     idx: usize,
     model: &dyn Model,
     record: &mut RunRecord,
+    held: &Held,
 ) -> Result<Option<Round>, String> {
     let dir = &ctx.st.hangar_dir;
     if !dreaming(state, ctx.config, pid, listed) {
@@ -856,13 +869,14 @@ async fn review(
         // ilegível continua no acervo e volta com a marca dela.
         let mut known: BTreeSet<String> = current.notes.iter().map(|n| cursor(pid, &n.id)).collect();
         known.extend(store.unreadable_notes()?.iter().map(|n| cursor(pid, &n.id)));
+        // A fixada não é reescrita: a que ela cita também não sai, senão o link dela ficaria apontando para nada.
+        let mut pinned = BTreeSet::new();
+        for note in current.notes.iter().filter(|n| n.pinned) {
+            pinned.extend(store.read_hit(&note.id)?.note.links);
+        }
         let Selection { mut sources, pending, sweep } = select(&store, current, ps.sweep.as_deref())?;
-        if let Some(which) = layer_of(pid) {
-            for id in cited_by_projects(&root, which)? {
-                if let Some(source) = sources.get_mut(&id) {
-                    source.in_use = true;
-                }
-            }
+        for (id, source) in &mut sources {
+            source.in_use |= pinned.contains(id) || held.has(id);
         }
         // Só a revisão de um projeto recebe o catálogo e pode elevar; a de uma camada, não.
         let catalog = match layer_of(pid) {
@@ -907,10 +921,15 @@ async fn review(
     if progress::stopping() {
         return Err("dream_stopped".into());
     }
+    let mut subscription = None;
     let (mut analysis, cost, memory_ai) = match unified {
         Some(Ok(raw)) => {
             let parsed = run::review::parse_reply_with(&sources, catalog.as_ref(), &raw)
                 .map_err(|e| e.to_string())?;
+            subscription = inline.as_ref().and_then(|s| match &s.summary {
+                settings::SummaryMode::Harness { provider } | settings::SummaryMode::Account { provider, .. } => Some(provider.clone()),
+                _ => None,
+            });
             (parsed, 0.0, None)
         }
         failed => {
@@ -1006,6 +1025,7 @@ async fn review(
         };
         analysis.drop_cycles(&sources, promoted_to);
         analysis.drop_overwriting(promoted_to);
+        analysis.keep_unpromoted();
         if !analysis.dropped.is_empty() {
             tracing::warn!(code = "dream_items_dropped", project = %pid, run = %ctx.run_id, reasons = ?analysis.drop_counts(), items = ?analysis.dropped_lines(), "itens da resposta do Sonho ficaram de fora");
         }
@@ -1114,7 +1134,7 @@ async fn review(
                 } else {
                     store.save_review(review, versions)
                 };
-                reconciled(store, &review_id, 1, &evidence_tag, saved, || {
+                reconciled(store, &review_id, 1, Some(&evidence_tag), saved, || {
                     unsettled = true;
                 })
                 .map(|_| ())
@@ -1243,7 +1263,7 @@ async fn review(
     entry.last_cost_usd = record.cost_usd;
     ctx.st.embeddings.changed();
     ctx.st.memory_sync.wake.notify_one();
-    Ok(Some(Round { counts, cost, advanced }))
+    Ok(Some(Round { counts, cost, advanced, subscription }))
 }
 
 /// O que a revisão lê: as notas do lote e, num projeto, o catálogo das camadas.
@@ -1549,14 +1569,14 @@ fn reconciled(
     store: &Store,
     id: &str,
     revision: u64,
-    evidence: &str,
+    evidence: Option<&str>,
     saved: Result<Note, Error>,
     unsettled: impl FnOnce(),
 ) -> Result<Note, Error> {
     saved.or_else(|error| match store.history(id) {
         Ok(history) => history
             .into_iter()
-            .find(|note| note.revision == revision && note.evidence.as_deref() == Some(evidence))
+            .find(|note| note.revision == revision && note.evidence.as_deref() == evidence)
             .ok_or(error),
         Err(Error::NotFound | Error::Invalid) => Err(error),
         Err(_) => {
@@ -1572,12 +1592,12 @@ fn save_recorded(
     change: &mut super::PlaceChange,
     before: Option<&Note>,
     draft: Draft,
-    evidence: &str,
 ) -> Result<Note, Error> {
+    let evidence = draft.evidence.clone();
     let id = draft.id.clone().ok_or(Error::Invalid)?;
     let revision = draft.expected_revision.saturating_add(1);
     let mut unsettled = false;
-    let saved = reconciled(store, &id, revision, evidence, store.save(draft), || {
+    let saved = reconciled(store, &id, revision, evidence.as_deref(), store.save(draft), || {
         unsettled = true;
     });
     let written = match &saved {
@@ -1622,7 +1642,7 @@ impl Leaving {
 }
 
 /// Regrava só o corpo de `note`.
-fn rewrite(store: &Store, change: &mut super::PlaceChange, note: &Note, body: String, evidence: &str) -> Result<Note, Error> {
+fn rewrite(store: &Store, change: &mut super::PlaceChange, note: &Note, body: String, evidence: Option<&str>) -> Result<Note, Error> {
     save_recorded(
         store,
         change,
@@ -1635,9 +1655,8 @@ fn rewrite(store: &Store, change: &mut super::PlaceChange, note: &Note, body: St
             kind: note.kind,
             pinned: note.pinned,
             validity: note.validity,
-            evidence: Some(evidence.to_owned()),
+            evidence: evidence.map(str::to_owned),
         },
-        evidence,
     )
 }
 
@@ -1657,7 +1676,12 @@ fn settle(
         if body == note.body || body.trim().is_empty() || !fits(&body) {
             continue;
         }
-        let saved = rewrite(store, change, note, body, evidence)?;
+        // Só o endereço do link muda: a nota continua de quem a escreveu.
+        let own = note.evidence.clone();
+        if !by_run(own.as_deref(), evidence) {
+            change.relinked.insert(note.id.clone());
+        }
+        let saved = rewrite(store, change, note, body, own.as_deref())?;
         match updated_revisions.get_mut(&saved.id) {
             Some(revision) => *revision = saved.revision,
             None => _ = relinked.insert(saved.id.clone(), (note.revision, saved.revision)),
@@ -1667,16 +1691,34 @@ fn settle(
     Ok(())
 }
 
-/// As notas da camada que algum projeto cita. Elas não saem: a rodada da camada não reescreve os projetos, e o link
-/// deles ficaria apontando para nada.
-fn cited_by_projects(root: &Path, which: Layer) -> Result<BTreeSet<String>, Error> {
-    let mut cited = BTreeSet::new();
-    for info in project::list_projects(root)? {
-        for note in project::open_store(root, &info.id, None)?.current_notes()? {
-            cited.extend(note.links.iter().map(|to| layer::split(to)).filter(|(layer, _)| *layer == which).map(|(_, id)| id.to_owned()));
-        }
+/// As notas de camada que algum projeto cita; `None` = um projeto não pôde ser lido, então pode citar qualquer uma.
+struct Held(Option<BTreeSet<String>>);
+
+impl Held {
+    fn has(&self, id: &str) -> bool {
+        self.0.as_ref().is_none_or(|ids| ids.contains(id))
     }
-    Ok(cited)
+}
+
+/// Na revisão de uma camada, a nota que um projeto cita não sai: a rodada não reescreve os projetos, e o link deles
+/// ficaria apontando para nada. O projeto ilegível só segura as notas; a revisão da camada segue.
+fn held_by_projects(ctx: &Ctx<'_>, generation: u64, pid: &str) -> Held {
+    let Some(which) = layer_of(pid) else { return Held(Some(BTreeSet::new())) };
+    let read = || -> Result<BTreeSet<String>, Error> {
+        let (root, listed) = settings::with_enabled(&ctx.st.hangar_dir, generation, |root| Ok((root.to_path_buf(), project::list_projects(root)?)))?;
+        let mut cited = BTreeSet::new();
+        for info in listed {
+            // O projeto esquecido não abre, e não tem nota que cite nada.
+            let Ok(store) = project::open_store(&root, &info.id, None) else { continue };
+            for note in store.current_notes()? {
+                cited.extend(note.links.iter().map(|to| layer::split(to)).filter(|(layer, _)| *layer == which).map(|(_, id)| id.to_owned()));
+            }
+        }
+        Ok(cited)
+    };
+    Held(read()
+        .inspect_err(|error| tracing::warn!(code = "dream_layer_held", project = %pid, %error, "um projeto não pôde ser lido; nenhuma nota da camada sai nesta noite"))
+        .ok())
 }
 
 /// O relatório de cada noite sai do acervo depois do prazo: sem isso, eles viram o maior volume dele.
@@ -1685,17 +1727,39 @@ fn drop_old_reviews(ctx: &Ctx<'_>, generation: u64, pid: &str) -> Result<(), Str
     let store = with_root_store(dir, generation, pid, false, |root, _| open_checked(root, pid, false))?;
     let limit = chrono::Utc::now() - chrono::Duration::days(REVIEWS_KEPT_DAYS);
     // Ler o acervo fica fora da trava, como na revisão.
-    let old: Vec<(String, u64)> = store
-        .current_notes()
-        .map_err(failure)?
-        .into_iter()
-        .filter(|n| is_dream_review(n) && !n.pinned && n.updated_at < limit)
-        .map(|n| (n.id, n.revision))
-        .collect();
+    let (reviews, notes): (Vec<Note>, Vec<Note>) = store.current_notes().map_err(failure)?.into_iter().partition(is_dream_review);
+    let (old, kept): (Vec<Note>, Vec<Note>) = reviews.into_iter().partition(|n| !n.pinned && n.updated_at < limit);
     if old.is_empty() {
         return Ok(());
     }
-    with_store(dir, generation, pid, false, |store| store.delete_batch(&old))
+    // Outra máquina que passe a sonhar sabe pelos relatórios o que já foi lido: a lista do que segue vigente passa a
+    // um relatório novo, que não cresce com as noites.
+    let mut read: BTreeSet<&String> = old.iter().flat_map(Note::reviewed_versions).collect();
+    for version in kept.iter().flat_map(Note::reviewed_versions) {
+        read.remove(version);
+    }
+    let mut live = Vec::new();
+    for note in &notes {
+        let version = replica::version_hash(note).map_err(failure)?;
+        if read.contains(&version) {
+            live.push(version);
+        }
+    }
+    let gone: Vec<(String, u64)> = old.iter().map(|n| (n.id.clone(), n.revision)).collect();
+    with_store(dir, generation, pid, false, |store| {
+        for versions in live.chunks(REVIEW_SOURCES) {
+            let draft = Draft {
+                id: Some(format!("{SESSION_DREAM_PREFIX}{}", hangar_core::ids::random_hex(12))),
+                title: "Notas já lidas pelo Sonho".into(),
+                body: "Guarda quais notas vigentes o Sonho já leu, no lugar dos relatórios com mais de uma semana.".into(),
+                kind: Kind::Summary,
+                evidence: Some("Sonho notas já lidas".into()),
+                ..Draft::default()
+            };
+            store.save_review(draft, versions.to_vec())?;
+        }
+        store.delete_batch(&gone)
+    })
 }
 
 fn promoted_kind(target_kind: &str) -> Kind {
@@ -1732,7 +1796,9 @@ fn apply_actions(
     // Links que o lote acrescentou: a mesclagem que troca o corpo os leva junto.
     let mut linked: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut leaving = Leaving::default();
-    for action in actions {
+    // As exclusões por último: o resumo só sai depois que o que ele ensina foi guardado.
+    let (last, first): (Vec<_>, Vec<_>) = actions.iter().partition(|a| matches!(a, ConsolidationAction::Retire { .. }));
+    for action in first.into_iter().chain(last) {
         match action {
             ConsolidationAction::Promote {
                 source_id,
@@ -1769,7 +1835,8 @@ fn apply_actions(
                     ));
                 }
                 // A nota de `inbox/` que não é fixada sai: o conteúdo dela está na promovida.
-                let retire = src.kind == Kind::Inbox && !src.pinned && src.id != target_id;
+                let kept = src.pinned || sources.get(source_id).is_some_and(|s| s.in_use);
+                let retire = src.kind == Kind::Inbox && !kept && src.id != target_id;
                 if !fits(&full_body) {
                     refused.push(source_id.clone());
                     continue;
@@ -1787,7 +1854,6 @@ fn apply_actions(
                         evidence: Some(evidence_tag.to_owned()),
                         ..Draft::default()
                     },
-                    evidence_tag,
                 )?;
                 if reuse.is_some() {
                     counts.changed += 1;
@@ -1852,7 +1918,6 @@ fn apply_actions(
                         validity: Validity::Current,
                         evidence: Some(evidence_tag.to_owned()),
                     },
-                    evidence_tag,
                 )?;
                 updated_revisions.insert(saved_keep.id.clone(), saved_keep.revision);
                 live.insert(saved_keep.id.clone(), saved_keep);
@@ -1901,7 +1966,7 @@ fn apply_actions(
                     refused.push(from_id.clone());
                     continue;
                 }
-                let saved = rewrite(store, change, &from, next_body, evidence_tag)?;
+                let saved = rewrite(store, change, &from, next_body, Some(evidence_tag))?;
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
                 counts.changed += 1;
@@ -1939,7 +2004,7 @@ fn apply_actions(
                             refused.push(id.clone());
                             continue;
                         }
-                        let saved = rewrite(store, change, &src, body, evidence_tag)?;
+                        let saved = rewrite(store, change, &src, body, Some(evidence_tag))?;
                         updated_revisions.insert(saved.id.clone(), saved.revision);
                         live.insert(saved.id.clone(), saved);
                         counts.changed += 1;
@@ -1956,10 +2021,9 @@ fn apply_actions(
                                 title: src.title.clone(),
                                 body: src.body.clone(),
                                 kind: src.kind,
-                                evidence: Some(origin.clone()),
+                                evidence: Some(origin),
                                 ..Draft::default()
                             },
-                            &origin,
                         )?;
                         target.titles.insert(src.title.clone(), local.clone());
                         counts.new += 1;
@@ -1972,7 +2036,7 @@ fn apply_actions(
                 let Some(old) = live.get(id).cloned() else {
                     continue;
                 };
-                if old.pinned || in_use(&old) || old.validity != Validity::Current {
+                if refused.contains(id) || old.pinned || in_use(&old) || old.validity != Validity::Current {
                     continue;
                 }
                 leaving.add(change, live, &old, None);
@@ -2152,8 +2216,19 @@ pub(in crate::dream) fn undo(
             // O ID apagado não volta a valer em máquina nenhuma: a nota renasce com outro, e quem a citava segue.
             let mut moved = Moved::default();
             for note in to_recreate {
-                let folder = note.id.split_once('/').map_or_else(|| category_dir(note.kind), |(folder, _)| folder);
-                let id = store.allocate_id_in(folder, &note.title)?;
+                // O ID novo sai do antigo: a repetição de um Desfazer interrompido acha a que já voltou.
+                let back = returned_id(&note);
+                if store.is_deleted(&back)? {
+                    continue;
+                }
+                let id = match store.get(&back) {
+                    Ok(there) if there.title == note.title && there.kind == note.kind => {
+                        moved.insert(&note.id, &note.title, Some(back));
+                        continue;
+                    }
+                    Err(Error::NotFound) => back,
+                    Ok(_) | Err(_) => store.allocate_id_in(folder_of(&note), &note.title)?,
+                };
                 store.save(Draft {
                     id: Some(id.clone()),
                     expected_revision: 0,
@@ -2211,6 +2286,18 @@ pub(in crate::dream) fn undo(
     .map_err(failure)
 }
 
+fn folder_of(note: &Note) -> &str {
+    note.id.split_once('/').map_or_else(|| category_dir(note.kind), |(folder, _)| folder)
+}
+
+/// O ID com que a nota apagada volta.
+fn returned_id(note: &Note) -> String {
+    let name = note.id.split_once('/').map_or(note.id.as_str(), |(_, name)| name);
+    let folder = folder_of(note);
+    let room = 120_usize.saturating_sub(folder.len());
+    format!("{folder}/{}-volta", name[..name.floor_char_boundary(room)].trim_end_matches('-'))
+}
+
 /// Gravada pela rodada: a marca dela, sozinha ou seguida da origem de uma nota elevada.
 fn by_run(evidence: Option<&str>, expected: &str) -> bool {
     evidence.is_some_and(|text| {
@@ -2226,13 +2313,13 @@ struct UndoPlan {
 }
 
 /// O que desfazer num store, validando que nenhuma nota tocada pelo Sonho foi alterada depois.
-/// O que um Desfazer interrompido já devolveu é reconhecido e pulado na nova tentativa.
+/// O que um Desfazer interrompido já devolveu é reconhecido e pulado na nova tentativa; as apagadas entram sempre, e
+/// quem as recria confere pelo ID de volta.
 fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str) -> Result<UndoPlan, Error> {
     let mut to_delete = Vec::new();
     let mut to_restore: Vec<(String, u64, Note)> = Vec::new();
     let mut to_recreate: Vec<Note> = Vec::new();
     let deletes = change.after.values().any(|text| text == DELETED);
-    let current = if deletes { store.current_notes()? } else { Vec::new() };
     for (id, text) in &change.after {
         if text == DELETED {
             let snap = change
@@ -2243,8 +2330,9 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
             if !store.is_deleted(id)? {
                 // A rodada parou antes de apagar: só o que ela já tinha gravado na nota volta.
                 let note = store.get(id)?;
-                if by_run(note.evidence.as_deref(), expected_evidence) {
+                if by_run(note.evidence.as_deref(), expected_evidence) || change.relinked.contains(id) {
                     match snap {
+                        Some(snap) if snap.before_revision == note.revision => {}
                         Some(snap) => {
                             let before = store.history_view(id)?.notes.into_iter().find(|n| n.revision == snap.before_revision);
                             to_restore.push((id.clone(), note.revision, before.ok_or(Error::Unavailable)?));
@@ -2256,11 +2344,7 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
             }
             // Criada e apagada na mesma noite: nada a devolver.
             let Some(snap) = snap else { continue };
-            let note = store.deleted_version(id, snap.before_revision)?;
-            // Um Desfazer interrompido já a recriou.
-            if !current.iter().any(|n| n.title == note.title && n.body == note.body && n.kind == note.kind && n.pinned == note.pinned) {
-                to_recreate.push(note);
-            }
+            to_recreate.push(store.deleted_version(id, snap.before_revision)?);
             continue;
         }
         let (expected_rev, is_unsettled) = recorded_revision(text).unwrap_or((1, false));
@@ -2275,16 +2359,17 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
                 None => return Err(Error::Conflict),
             };
             let note = store.get(id)?;
-            if note.revision == snap.expected_after_revision
-                && note.evidence.as_deref() == Some(expected_evidence)
-            {
+            // A que só teve o link trocado guarda a evidência de quem a escreveu.
+            let ours = note.evidence.as_deref() == Some(expected_evidence)
+                || (change.relinked.contains(id) && note.evidence == before.evidence);
+            if note.revision == snap.expected_after_revision && ours {
                 to_restore.push((id.clone(), snap.expected_after_revision, before));
             } else if is_unsettled && note.revision == snap.before_revision {
                 continue;
             } else if is_unsettled
                 && note.revision > snap.before_revision
                 && note.revision < snap.expected_after_revision
-                && note.evidence.as_deref() == Some(expected_evidence)
+                && ours
             {
                 to_restore.push((id.clone(), note.revision, before));
             } else if !(note.revision == snap.expected_after_revision + 1

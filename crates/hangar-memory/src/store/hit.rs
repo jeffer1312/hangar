@@ -85,6 +85,8 @@ impl Note {
                 relations.insert(resolved);
             }
         }
+        // Com a pasta no nome, o `[[pasta/nota]]` já diz o ID.
+        relations.extend(NAME.captures_iter(&self.body).filter_map(|caps| full_id(&caps[1])).filter(|id| *id != self.id));
         relations.into_iter().collect()
     }
 
@@ -92,8 +94,8 @@ impl Note {
     /// índice os guarda. Quem resolve o nome para uma nota é o índice.
     pub(super) fn named_targets(&self) -> BTreeSet<String> {
         NAME.captures_iter(&self.body)
-            .map(|caps| name_slug(&caps[1]))
-            .filter(|name| !name.is_empty())
+            .filter(|caps| full_id(&caps[1]).is_none())
+            .filter_map(|caps| name_slug(&caps[1]))
             .collect()
     }
 }
@@ -105,9 +107,15 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[\[([^\[\]|#\n]+)(?:#[^\[\]|\n]*)?(?:\|([^\[\]\n]*))?\]\]").expect("expressão de [[nota]]")
 });
 
-fn name_slug(name: &str) -> String {
+fn name_slug(name: &str) -> Option<String> {
     let name = name.trim().trim_end_matches(".md");
-    super::slugify(name.rsplit('/').next().unwrap_or(name))
+    super::slug_of(name.rsplit('/').next().unwrap_or(name))
+}
+
+/// O ID de um `[[pasta/nota]]`; `None` no nome sem pasta ou que não forma um ID.
+fn full_id(name: &str) -> Option<String> {
+    let id = name.trim().trim_end_matches(".md");
+    (id.contains('/') && valid_id(id)).then(|| id.to_owned())
 }
 
 /// Notas que saíram do acervo e, de cada uma, o ID (qualificado, se for de camada) da que ficou no lugar.
@@ -120,7 +128,7 @@ pub struct Moved {
 
 impl Moved {
     pub fn insert(&mut self, id: &str, title: &str, to: Option<String>) {
-        for name in [name_slug(id), super::slugify(title)] {
+        for name in [name_slug(id), super::slug_of(title)].into_iter().flatten() {
             self.names.insert(name, id.to_owned());
         }
         self.ids.insert(id.to_owned(), to);
@@ -129,8 +137,9 @@ impl Moved {
     /// O nome que também é de uma nota que ficou continua sendo dela.
     pub fn spare<'a>(&mut self, staying: impl IntoIterator<Item = &'a Note>) {
         for note in staying {
-            self.names.remove(&name_slug(&note.id));
-            self.names.remove(&super::slugify(&note.title));
+            for name in [name_slug(&note.id), super::slug_of(&note.title)].into_iter().flatten() {
+                self.names.remove(&name);
+            }
         }
     }
 
@@ -140,11 +149,10 @@ impl Moved {
 
     /// Quem saiu, pelo nome de um `[[nota]]`; com a pasta no nome, só o ID inteiro serve.
     fn named(&self, name: &str) -> Option<&str> {
-        let id = name.trim().trim_end_matches(".md");
-        if id.contains('/') {
-            return self.ids.get_key_value(id).map(|(id, _)| id.as_str());
+        match full_id(name) {
+            Some(id) => self.ids.get_key_value(&id).map(|(id, _)| id.as_str()),
+            None => self.names.get(&name_slug(name)?).map(String::as_str),
         }
-        self.names.get(&name_slug(name)).map(String::as_str)
     }
 
     /// Onde o conteúdo de `id` foi parar: a substituta também pode ter saído.

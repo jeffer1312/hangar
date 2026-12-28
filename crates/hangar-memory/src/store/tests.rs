@@ -1407,3 +1407,47 @@ fn links_to_a_note_that_left_follow_its_replacement_or_become_text() {
     // A substituta não ganha link para ela mesma.
     assert_eq!(moved.retarget("decisions/nova", "Veio de [velha](../notes/velha.md)."), "Veio de velha.");
 }
+
+#[test]
+fn a_folder_in_the_name_picks_that_note_and_a_name_without_letters_picks_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    for id in ["decisions/prazo", "notes/prazo"] {
+        store.save(draft(id, 0, "Dois dias.")).unwrap();
+    }
+    store.save(Draft { title: "Привет".into(), ..draft("notes/outra", 0, "Nada.") }).unwrap();
+    store.save(draft("notes/cita", 0, "[[notes/prazo]] e [[Другая]]")).unwrap();
+    assert_eq!(store.read_hit("notes/cita").unwrap().note.links, ["notes/prazo"]);
+    assert_eq!(store.read_hit("notes/prazo").unwrap().note.backlinks, ["notes/cita"]);
+    let mut moved = super::Moved::default();
+    moved.insert("notes/outra", "Привет", Some("notes/prazo".into()));
+    assert_eq!(moved.retarget("notes/cita", "[[Другая]]"), "[[Другая]]");
+}
+
+#[test]
+fn the_opening_leaves_dream_reports_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("notes/regra", 0, "Regra.")).unwrap();
+    let report = Draft { kind: super::Kind::Summary, evidence: Some("Sonho r1".into()), ..draft("sessions/dream-a1", 0, "Relatório.") };
+    store.save(report).unwrap();
+    let ids: Vec<String> = store.newest(8).unwrap().into_iter().map(|n| n.id).collect();
+    assert_eq!(ids, ["notes/regra"]);
+}
+
+#[test]
+fn a_new_inbox_file_enters_even_with_the_name_of_a_deleted_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let drop_file = |text: &str| {
+        std::fs::create_dir_all(dir.path().join("inbox")).unwrap();
+        std::fs::write(dir.path().join("inbox/ideias.md"), text).unwrap();
+        store.ingest_inbox().unwrap()
+    };
+    let first = drop_file("# Ideias\n\nPrimeira.\n");
+    store.delete_batch(&[(first[0].id.clone(), 1)]).unwrap();
+    let second = drop_file("# Ideias\n\nSegunda.\n");
+    assert_eq!((second.len(), second[0].body.as_str()), (1, "Segunda."));
+    assert_ne!(second[0].id, first[0].id);
+    assert!(store.ingest_inbox().unwrap().is_empty());
+}

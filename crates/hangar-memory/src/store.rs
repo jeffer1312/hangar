@@ -51,6 +51,11 @@ pub fn category_dir(kind: Kind) -> &'static str {
 
 /// Normaliza texto livre em um slug ASCII seguro para Concept ID OKF (1..=48 caracteres).
 pub fn slugify(text: &str) -> String {
+    slug_of(text).unwrap_or_else(|| "nota".to_owned())
+}
+
+/// O slug de `text`, ou `None` quando não sobra letra nem número para formar um.
+pub(crate) fn slug_of(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len().min(48));
     let mut last_dash = true;
     for ch in text.chars() {
@@ -78,11 +83,7 @@ pub fn slugify(text: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('-').to_owned();
-    if trimmed.is_empty() || !valid_segment(&trimmed) {
-        "nota".to_owned()
-    } else {
-        trimmed
-    }
+    valid_segment(&trimmed).then_some(trimmed)
 }
 
 /// Gera um Concept ID OKF no formato `<categoria>/<slug>` (com sufixo opcional).
@@ -753,6 +754,16 @@ impl Store {
             .collect())
     }
 
+    /// As notas da abertura da sessão: as fixadas e as mais novas, sem os relatórios do Sonho.
+    ///
+    /// # Errors
+    /// Retorna os mesmos erros de [Self::search].
+    pub fn newest(&self, limit: usize) -> Result<Vec<Note>, Error> {
+        let _lock = self.lock()?;
+        let ids = index::with_connection(self, |db| index::newest(db, limit))?;
+        Ok(ids.iter().filter_map(|id| self.latest(id).ok()).collect())
+    }
+
     /// Inclui o trecho relevante, a origem e os tipos dos vínculos nas duas direções.
     ///
     /// # Errors
@@ -1032,11 +1043,12 @@ impl Store {
         for (file_name, path) in raw_files {
             let stem = file_name.strip_suffix(".md").unwrap_or(&file_name);
             let candidate_id = format!("inbox/{stem}");
-            let tracked = {
+            // O arquivo com o nome de uma nota já apagada é outro: ele entra com ID novo.
+            let (gone, tracked) = {
                 let _lock = self.lock()?;
-                valid_id(&candidate_id)
-                    && (git::deleted(&self.root, &candidate_id)?
-                        || !git::revisions(&self.root, &candidate_id)?.is_empty())
+                let valid = valid_id(&candidate_id);
+                let gone = valid && git::deleted(&self.root, &candidate_id)?;
+                (gone, valid && !gone && !git::revisions(&self.root, &candidate_id)?.is_empty())
             };
             if tracked {
                 continue;
@@ -1080,7 +1092,7 @@ impl Store {
             };
             let title = scrub(&title).into_owned();
             let body = scrub(&body).into_owned();
-            let desired_id = if valid_id(&candidate_id) {
+            let desired_id = if !gone && valid_id(&candidate_id) {
                 Some(candidate_id)
             } else {
                 None
@@ -1388,6 +1400,14 @@ impl Store {
             }
         }
         Ok(view)
+    }
+
+    /// Se a exclusão foi pedida nesta máquina para esta nota só. As do Sonho e as que chegam de outra máquina saem
+    /// em lote: nelas não dá para saber de quem partiu.
+    pub(crate) fn deleted_by_person(&self, id: &str) -> Result<bool, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        git::deleted_alone(&self.root, id)
     }
 
     pub(crate) fn deleted_at(&self, id: &str) -> Result<Option<DateTime<Utc>>, Error> {

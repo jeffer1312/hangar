@@ -358,7 +358,7 @@ pub const WARN_CODES: &[&str] = &[
     "memory_forget_approval_kept", "memory_forget_failed", "memory_forget_links_unreadable",
     "memory_git_recover_failed", "memory_git_write_failed",
     "memory_habits_collect", "memory_habits_cursors", "memory_habits_end", "memory_habits_opening", "memory_habits_queue", "memory_habits_reply",
-    "memory_forget_unavailable", "dream_forget_failed",
+    "memory_forget_unavailable", "dream_forget_failed", "dream_layer_held",
     "dream_items_dropped", "dream_notes_given_up", "dream_count_failed", "dream_count_not_started", "dream_record_unwritable", "dream_memory_ai_failed",
     "dream_record_unreadable", "dream_memory_unreadable", "dream_note_unreadable", "dream_place_unreadable", "dream_note_not_reused",
     "dream_call_unreadable", "dream_folder_scan_failed", "dream_folder_unreadable", "memory_history_unreadable", "memory_import_notes_skipped", "memory_projects_set_aside", "memory_projects_unreadable", "memory_undo_copy_left", "memory_claude_notes_skipped",
