@@ -3,7 +3,7 @@
 use crate::{
     Error, Native, Paths, engine::{profile_names, source_config}, issue, object, plugins::edit, preparation_status, status, storage,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
     fs, io,
@@ -16,11 +16,13 @@ const MARKER: &str = ".hangar-linked-v1";
 /// O que a conta tinha antes, uma pasta por conversão. Na própria conta: trocar de disco impediria mover.
 const REPLACED: &str = ".hangar-before-links";
 const SHARED: &[&str] = &[
-    "config.toml", "hooks.json", "hooks", ".hangar-hooks", "agents", "AGENTS.md", "AGENTS.override.md",
+    "config.toml", "hooks.json", "hooks", ".hangar-hooks", "AGENTS.md", "AGENTS.override.md",
     ".tmp/marketplaces", ".tmp/bundled-marketplaces",
 ];
 /// Pastas em que cada item vira atalho: o Codex regrava `skills/.system` e apaga os plugins remotos que a conta não tem.
-const SHARED_CHILDREN: &[&str] = &["skills", "plugins/cache"];
+const SHARED_CHILDREN: &[&str] = &["skills", "plugins/cache", AGENTS];
+/// Plugin que instala os próprios agentes recusa atalho aqui: o arquivo entra como o mesmo da padrão, por ligação direta.
+const AGENTS: &str = "agents";
 const OWN_SKILLS: &str = ".system";
 const REMOTE_CATALOGS: &[&str] = &[
     "openai-curated-remote", "created-by-me-remote", "workspace-directory", "workspace-shared-with-me",
@@ -184,7 +186,9 @@ async fn try_link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Res
     let inherited = json!({"skills":count("skills")?,"hooks":count("hooks")?+count(".hangar-hooks")?+usize::from(paths.source.join("hooks.json").is_file()),
         "agents":count("agents")?,"plugins":object(&source["plugins"]).len(),"mcps":object(&source["mcp_servers"]).len()});
     let public = status("ready", vec![], false, None, Some(inherited));
-    storage::write_state(paths, &json!({"public":public}))?;
+    // O que não é atalho precisa do registro para sair quando sumir da padrão.
+    let mirrored: Map<_, _> = children(&paths.source.join(AGENTS))?.into_iter().map(|name| (format!("{AGENTS}/{name}"), json!({}))).collect();
+    storage::write_state(paths, &json!({"public":public,"resources":mirrored}))?;
     Ok(public)
 }
 
@@ -245,8 +249,9 @@ enum Change {
     None,
     /// Perdeu o alvo na padrão.
     Unlink,
-    /// A herança por cópia o trouxe, e a padrão já não o tem.
+    /// Veio da padrão, que já não o tem.
     Remove,
+    RemoveFile,
     Link,
     File,
     /// Pasta da conta, ou atalho para outro lugar.
@@ -257,18 +262,22 @@ fn change(paths: Paths<'_>, state: &Value, name: &str) -> Result<Change, Error> 
     let (source, path) = (paths.source.join(name), paths.destination.join(name));
     let linked = fs::read_link(&path).is_ok_and(|target| target == source);
     // Pelo alvo, não só pelo nome: atalho quebrado na padrão não vale a pena repetir na conta.
-    match fs::metadata(&source) {
-        Ok(_) => {}
+    let origin = match fs::metadata(&source) {
+        Ok(origin) => origin,
         // Só sai o que veio da padrão: o que a pessoa pôs na conta fica.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(if linked { Change::Unlink } else if copied(state, name) && present(&path)? { Change::Remove } else { Change::None });
+            return Ok(if linked { Change::Unlink } else if !copied(state, name) || !present(&path)? { Change::None }
+                else if fs::symlink_metadata(&path)?.is_dir() { Change::Remove } else { Change::RemoveFile });
         }
         Err(error) => return Err(error.into()),
-    }
+    };
     // Item da padrão que já aponta para dentro da conta: ligar de volta fecharia um laço.
     if linked || fs::canonicalize(&source)?.starts_with(fs::canonicalize(paths.destination)?) { return Ok(Change::None); }
     if linked_parent(paths, name).is_some() { return Ok(Change::Replace); }
     Ok(match fs::symlink_metadata(&path) {
+        // O mais novo fica: pode ser o plugin que acabou de atualizar o agente nesta conta.
+        Ok(meta) if meta.is_file() && mirrored(name, &source)
+            && (meta.modified()? > origin.modified()? || fs::read(&path)? == fs::read(&source)?) => Change::None,
         Ok(meta) if meta.is_file() => Change::File,
         Ok(_) => Change::Replace,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Change::Link,
@@ -276,7 +285,11 @@ fn change(paths: Paths<'_>, state: &Value, name: &str) -> Result<Change, Error> 
     })
 }
 
-/// A herança por cópia gravou este item, ou algo dentro dele.
+fn mirrored(name: &str, source: &Path) -> bool {
+    Path::new(name).parent() == Some(Path::new(AGENTS)) && source.is_file()
+}
+
+/// O item veio da padrão, inteiro ou em parte.
 fn copied(state: &Value, name: &str) -> bool {
     let inside = format!("{name}/");
     ["resources", "profiles"].iter().any(|kind| object(&state[*kind]).keys().any(|key| key == name || key.starts_with(&inside)))
@@ -315,13 +328,13 @@ impl Account<'_> {
             Change::None => return Ok(()),
             Change::Unlink => return Ok(fs::remove_file(&path)?),
             Change::Remove | Change::Replace if !self.free => { self.held = true; return Ok(()); }
-            Change::Remove => return self.set_aside(name),
+            Change::Remove | Change::RemoveFile => return self.set_aside(name),
             Change::Link => {}
             Change::File => { fs::copy(&path, self.keep(name)?)?; }
             Change::Replace => self.set_aside(linked_parent(self.paths, name).unwrap_or(name))?,
         }
         // Troca de uma vez: o Codex que abre agora nunca acha o arquivo ausente.
-        let (_dir, next) = storage::new_link(&path, &source)?;
+        let (_dir, next) = if mirrored(name, &source) { storage::new_twin(&path, &source)? } else { storage::new_link(&path, &source)? };
         hangar_core::fs::replace(&next, &path)?;
         Ok(())
     }
@@ -376,8 +389,12 @@ async fn try_undo(paths: Paths<'_>) -> Result<(), Error> {
     let _writes = CONFIG_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     for name in shared_names(&[paths.destination])? {
         let path = paths.destination.join(&name);
-        if fs::read_link(&path).ok().as_deref() == Some(&paths.source.join(&name)) { fs::remove_file(&path)?; }
+        let source = paths.source.join(&name);
+        let same = || Ok::<_, Error>(mirrored(&name, &source) && path.is_file() && fs::read(&path)? == fs::read(&source)?);
+        if fs::read_link(&path).is_ok_and(|target| target == source) || same()? { fs::remove_file(&path)?; }
     }
+    let state = storage::read_state(paths)?;
+    if let Some(public) = state.get("public") { storage::write_state(paths, &json!({"public":public}))?; }
     let config = paths.destination.join("config.toml");
     if !present(&config)? { hangar_core::fs::atomic_write(&config, b"cli_auth_credentials_store = \"file\"\n")?; }
     // Por último: uma queda antes daqui volta a desfazer.

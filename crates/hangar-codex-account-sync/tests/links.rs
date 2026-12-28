@@ -55,6 +55,7 @@ fn default_account() -> Fixture {
     f.source("hooks.json", "{}");
     f.source("hooks/run.sh", "exit 0\n");
     f.source("skills/review/SKILL.md", "review");
+    f.source("agents/helper.toml", "name = 'helper'\n");
     f.source("skills/.system/SKILL.md", "do Codex");
     f.source("plugins/cache/team/p/1/plugin.json", "{}");
     f.source("plugins/cache/openai-curated-remote/r/1/plugin.json", "{}");
@@ -217,6 +218,37 @@ async fn config_linked_elsewhere_keeps_its_trusted_folders() {
     assert!(own.is_file());
 }
 
+/// Plugin que instala agentes recusa `agents` e os arquivos dela em atalho.
+#[tokio::test]
+async fn agents_are_plain_files_that_follow_the_default() {
+    let f = default_account();
+    let (default, own) = (f.source.join("agents/helper.toml"), f.destination.join("agents/helper.toml"));
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    for path in [f.destination.join("agents"), own.clone()] { assert!(!path.is_symlink(), "{}", path.display()); }
+    assert_eq!(read(&own), read(&default));
+
+    // Atualizado pelo plugin nesta conta: fica, e nada é guardado.
+    let newer = fs::metadata(&default).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
+    fs::remove_file(&own).unwrap();
+    f.target("agents/helper.toml", "name = 'helper' # conta\n");
+    fs::File::options().write(true).open(&own).unwrap().set_modified(newer).unwrap();
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(read(&own).contains("# conta"));
+    assert!(!f.destination.join(".hangar-before-links").exists());
+
+    f.source("agents/helper.toml", "name = 'helper' # padrão\n");
+    fs::File::options().write(true).open(&default).unwrap().set_modified(newer + std::time::Duration::from_secs(60)).unwrap();
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(read(&own).contains("# padrão"));
+    assert!(read(&f.destination.join(".hangar-before-links/1/agents/helper.toml")).contains("# conta"));
+
+    fs::remove_file(&default).unwrap();
+    f.target("agents/mine.toml", "name = 'mine'\n");
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(!own.exists());
+    assert!(f.destination.join("agents/mine.toml").is_file());
+}
+
 #[tokio::test]
 async fn missing_default_folder_does_not_stop_the_account() {
     let f = Fixture::new();
@@ -282,7 +314,7 @@ async fn undo_leaves_the_account_ready_for_the_copy_and_the_default_untouched() 
     links::link(f.paths(), &mut Cli::default(), true).await;
     assert!(links::undo(f.paths()).await.is_none());
     assert!(!links::active(&f.destination));
-    for name in ["hooks.json", "hooks", "skills/review", "plugins/cache/team"] {
+    for name in ["hooks.json", "hooks", "skills/review", "plugins/cache/team", "agents/helper.toml"] {
         assert!(fs::symlink_metadata(f.destination.join(name)).is_err(), "{name}");
         assert!(f.source.join(name).exists(), "{name}");
     }

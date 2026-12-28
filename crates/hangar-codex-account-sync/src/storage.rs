@@ -127,14 +127,25 @@ pub(crate) fn write(
     hangar_core::fs::replace(tmp.path(), path)?;
     Ok(())
 }
-/// O atalho pronto numa pasta temporária ao lado, para entrar no lugar com uma troca só.
-pub(crate) fn new_link(path: &Path, target: &Path) -> Result<(tempfile::TempDir, PathBuf), Error> {
+/// Lugar numa pasta temporária ao lado, para o item pronto entrar com uma troca só.
+fn beside(path: &Path) -> Result<(tempfile::TempDir, PathBuf), Error> {
     let parent = path.parent().ok_or(Error::Invalid)?;
     fs::create_dir_all(parent)?;
     let tmp = tempfile::Builder::new()
         .prefix(".hook-")
         .tempdir_in(parent)?;
     let temporary = tmp.path().join("hook");
+    Ok((tmp, temporary))
+}
+/// O mesmo arquivo do alvo com outro nome; em outro disco, uma cópia.
+pub(crate) fn new_twin(path: &Path, target: &Path) -> Result<(tempfile::TempDir, PathBuf), Error> {
+    let (tmp, temporary) = beside(path)?;
+    let target = fs::canonicalize(target)?;
+    if fs::hard_link(&target, &temporary).is_err() { fs::copy(&target, &temporary)?; }
+    Ok((tmp, temporary))
+}
+pub(crate) fn new_link(path: &Path, target: &Path) -> Result<(tempfile::TempDir, PathBuf), Error> {
+    let (tmp, temporary) = beside(path)?;
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, &temporary)?;
     #[cfg(windows)]
