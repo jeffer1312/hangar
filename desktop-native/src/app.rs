@@ -12513,6 +12513,7 @@ impl Hangar {
             self.settings_ui.engines_news = Some(note);
             return;
         }
+        if note.anchor == crate::tour::anchors::OWN_ASSISTANT { self.open_settings(settings::Page::Assistant, window, cx); }
         if note.anchor == crate::tour::anchors::PROJECT_FOLDERS { self.open_settings(settings::Page::ProjectFolders, window, cx); }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }

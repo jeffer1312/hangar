@@ -769,7 +769,6 @@ impl Hangar {
                 self.api_keys.snapshot = None;
             }
         }
-        if page == Page::Assistant { self.own_options_opened(); }
         self.settings_ui.live = false;
         self.settings_ui.memory_news = None;
         self.settings_ui.engines_news = None;

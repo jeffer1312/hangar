@@ -16882,7 +16882,7 @@
   "native_own_assistant_name_hint": "Assistente",
   "native_own_assistant_name_sub": "Aparece no botão da barra de cima, com o ícone da página.",
   "native_own_assistant_url": "Endereço da tela",
-  "native_own_assistant_url_sub": "Abre na aba, com o login guardado. Só este endereço pode usar o microfone.",
+  "native_own_assistant_url_sub": "Abre na aba, com o login guardado. Só o site deste endereço e o da faixa podem usar o microfone.",
   "native_own_assistant_strip": "Endereço da faixa (opcional)",
   "native_own_assistant_strip_sub": "Página de fundo transparente que o atalho mostra por cima da tela em que você está. Sem ela, o atalho abre a aba.",
   "native_own_assistant_down": "A página do assistente não respondeu. Tente de novo.",

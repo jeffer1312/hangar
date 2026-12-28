@@ -188,8 +188,15 @@ impl Starter {
             })?;
         }
         let dead = Rc::new(Cell::new(false));
-        let fell = dead.clone();
-        cdp.on("Inspector.targetCrashed", move |_| fell.set(true))?;
+        {
+            let (fell, state, events) = (dead.clone(), state.clone(), events.clone());
+            cdp.on("Inspector.targetCrashed", move |_| {
+                fell.set(true);
+                let mut page = state.borrow_mut();
+                (page.loading, page.dialog, page.error) = (false, None, Some(crate::i18n::tr("browser_err_crashed")));
+                super::send(&events, &page);
+            })?;
+        }
         cdp.fire("Page.enable", json!({}));
         cdp.fire("Inspector.enable", json!({}));
         // Várias páginas abertas não disputam o foco: a página finge estar sempre focada.

@@ -218,7 +218,9 @@ impl Hangar {
             action => {
                 if action == Talk::OpenTab { self.open_own_assistant(window, cx); }
                 // Com o cartão de conexão na frente, a aba não abre.
-                if self.own_assistant.open && let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, _| page.talk()); }
+                if self.own_assistant.open && let Some((page, _)) = &self.own_assistant.tab {
+                    page.update(cx, |page, cx| { page.revive_failed(window, cx); page.talk(); });
+                }
             }
         }
     }
@@ -249,7 +251,11 @@ impl Hangar {
         self.own_assistant.strip = Strip::Leaving;
         self.own_assistant.wait = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(LEAVE_WAIT).await;
-            let _ = this.update_in(cx, |this, window, cx| if this.own_assistant.strip == Strip::Leaving { this.drop_strip(window, cx) });
+            let _ = this.update_in(cx, |this, window, cx| if this.own_assistant.strip == Strip::Leaving {
+                this.drop_strip(window, cx);
+                // Sem o `closed` a tempo, a página sai também: o atrasado fecharia a conversa seguinte.
+                this.own_assistant.strip_page = None;
+            });
         }));
     }
 

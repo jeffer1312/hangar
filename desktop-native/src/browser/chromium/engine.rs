@@ -956,16 +956,19 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
     });
 }
 
-/// A resposta de um documento que não é da origem do assistente, com o microfone, a câmera e a tela negados pela política
-/// da própria página. `None` deixa a resposta como veio.
+/// A resposta de um documento no Chromium do assistente: a câmera e a tela ficam negadas em toda página, pela política dela
+/// mesma, e o microfone também fora da origem configurada. `None` deixa a resposta como veio.
 fn mic_guard(origin: &str, paused: &Value) -> Option<Value> {
     let status = paused["responseStatusCode"].as_i64()?;
     let url = url::Url::parse(paused["request"]["url"].as_str()?).ok()?;
     // Redirecionamento não vira documento: o destino passa por aqui de novo.
-    if (300..400).contains(&status) || url.origin().ascii_serialization() == origin { return None; }
+    if (300..400).contains(&status) { return None; }
+    let own = url.origin().ascii_serialization() == origin;
     let mut headers: Vec<Value> = paused["responseHeaders"].as_array().into_iter().flatten()
-        .filter(|h| !h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("permissions-policy"))).cloned().collect();
-    headers.push(json!({"name": "Permissions-Policy", "value": "microphone=(), camera=(), display-capture=()"}));
+        .filter(|h| own || !h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("permissions-policy"))).cloned().collect();
+    // Na origem configurada a política que a página já tem continua valendo; na chave repetida, a última vence.
+    let value = if own { "camera=(), display-capture=()" } else { "microphone=(), camera=(), display-capture=()" };
+    headers.push(json!({"name": "Permissions-Policy", "value": value}));
     Some(json!({"requestId": paused["requestId"], "responseCode": status, "responseHeaders": headers}))
 }
 
@@ -1764,7 +1767,9 @@ mod tests {
         let paused = |url: &str, status: i64| serde_json::json!({"requestId": "r1", "request": {"url": url}, "responseStatusCode": status,
             "responseHeaders": [{"name": "permissions-policy", "value": "microphone=*"}, {"name": "Set-Cookie", "value": "a=1"}]});
         let guard = |url, status| super::mic_guard("https://assistant.test", &paused(url, status));
-        assert!(guard("https://assistant.test/talk?hangar=1", 200).is_none(), "a origem configurada segue como veio");
+        let own = guard("https://assistant.test/talk?hangar=1", 200).unwrap();
+        let last = own["responseHeaders"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["value"], "camera=(), display-capture=()", "a origem configurada perde a câmera e a tela, não o microfone");
         assert!(guard("https://login.test/", 302).is_none(), "o redirecionamento segue");
         for outside in ["https://login.test/", "http://assistant.test/", "https://assistant.test:8443/"] {
             let guarded = guard(outside, 200).expect(outside);

@@ -153,8 +153,8 @@ impl Starter {
         self.build(events, downloads, Opener::default())
     }
 
-    /// A página do assistente próprio como janela filha, com o microfone só para a origem configurada: o wry não diz quem
-    /// pediu, e vale a página que está à vista.
+    /// A página do assistente próprio como janela filha, com o microfone só para a origem configurada. O wry não diz quem
+    /// pediu: vale a página à vista, e o quadro de outra origem perde o `getUserMedia` antes de qualquer script dele.
     #[cfg(target_os = "macos")]
     pub fn start_assistant(self, site: super::AssistantSite, events: async_channel::Sender<Event>) -> impl std::future::Future<Output = Result<Engine, String>> + use<> {
         std::future::ready(self.open_assistant(site, events))
@@ -163,12 +163,20 @@ impl Starter {
     #[cfg(target_os = "macos")]
     fn open_assistant(self, site: super::AssistantSite, events: async_channel::Sender<Event>) -> Result<Engine, String> {
         use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use wry::WebViewBuilderExtDarwin;
         const MESSAGE: &str = "hangar-assistant:";
+        /// Armazenamento próprio, dividido só entre a aba e a faixa. Antes do macOS 14 o sistema não tem mais de um, e o
+        /// login do painel vale aqui também.
+        const STORE: [u8; 16] = *b"hangar-assistant";
+        let foreign = format!("(()=>{{if(location.origin==={}||typeof MediaDevices==='undefined')return;\
+            Object.defineProperty(MediaDevices.prototype,'getUserMedia',{{value:()=>Promise.reject(new DOMException('','NotAllowedError'))}})}})()",
+            serde_json::Value::from(site.origin.as_str()));
         let mut context = WebContext::new(None);
         let state = Rc::new(RefCell::new(model::PageState::default()));
         let trusted = Arc::new(AtomicBool::new(false));
         let (on_load, on_ipc, external) = ((state.clone(), events.clone(), trusted.clone(), site.origin.clone()), events.clone(), events.clone());
         let view = WebViewBuilder::new_with_web_context(&mut context).with_visible(false).with_focused(false).with_transparent(site.transparent)
+            .with_data_store_identifier(STORE).with_initialization_script_for_main_only(foreign, false)
             .with_initialization_script(USER_INPUT).with_initialization_script(SAME_TAB)
             .with_initialization_script(super::assistant_script(&site, &format!("window.ipc.postMessage('{MESSAGE}'+m)")))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)

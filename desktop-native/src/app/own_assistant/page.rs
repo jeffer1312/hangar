@@ -270,9 +270,11 @@ impl Page {
         if !self.wants_login() { return; }
         let Some(engine) = self.engine() else { return };
         let fill = crate::browser::inject_login_js(&self.site.origin, user, password);
-        // O envio sai depois de a página processar os campos: formulário de framework lê o estado dele, não o do DOM.
-        let script = format!("(()=>{{const p=[...document.querySelectorAll('input[type=password]')];if(p.some(e=>e.value)||!{fill})return false;\
-            setTimeout(()=>{{const f=[...document.querySelectorAll('input[type=password]')].find(e=>e.value&&e.form);if(f)f.form.requestSubmit()}},150);return true}})()");
+        // O envio sai depois de a página processar os campos: formulário de framework lê o estado dele, não o do DOM. O
+        // campo pode estar num shadow root aberto, como no preenchimento.
+        let script = format!("(()=>{{const all=r=>[...r.querySelectorAll('*')].flatMap(e=>[e,...(e.shadowRoot?all(e.shadowRoot):[])]),\
+            p=()=>all(document).filter(e=>e.matches('input[type=password]'));if(p().some(e=>e.value)||!{fill})return false;\
+            setTimeout(()=>{{const f=p().find(e=>e.value&&e.form);if(f)f.form.requestSubmit()}},150);return true}})()");
         let (cdp, seq) = (engine.cdp(), self.seq);
         cx.spawn(async move |this, cx| {
             // A página desenha o formulário depois de carregar.

@@ -94,7 +94,9 @@ impl Hangar {
     /// Deixa o Assistente do Hangar de acordo com a escolha: desliga o que o próprio substitui e religa o que ele tinha
     /// desligado. Com outra troca em voo, espera por ela: o pedido feito no meio se perderia.
     fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.own_assistant.handover = self.assistant_switching().then(|| cx.spawn_in(window, async move |this, cx| {
+        // Também espera a resposta das máquinas: antes dela não se sabe em qual o do Hangar está ligado.
+        let asking = self.own_assistant_active() && self.assistant_owner_api().is_none() && !self.assistant.pending.is_empty();
+        self.own_assistant.handover = (asking || self.assistant_switching()).then(|| cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(200)).await;
             let _ = this.update_in(cx, |this, window, cx| this.hand_over(window, cx));
         }));

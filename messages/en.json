@@ -16882,7 +16882,7 @@
   "native_own_assistant_name_hint": "Assistant",
   "native_own_assistant_name_sub": "Shown on the top bar button, with the page's icon.",
   "native_own_assistant_url": "Screen address",
-  "native_own_assistant_url_sub": "Opens in the tab and stays signed in. Only this address can use the microphone.",
+  "native_own_assistant_url_sub": "Opens in the tab and stays signed in. Only this site and the strip's can use the microphone.",
   "native_own_assistant_strip": "Strip address (optional)",
   "native_own_assistant_strip_sub": "A page with a transparent background that the shortcut shows over whatever you are looking at. Without it, the shortcut opens the tab.",
   "native_own_assistant_down": "The assistant's page didn't answer. Try again.",
