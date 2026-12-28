@@ -1317,6 +1317,53 @@ impl Store {
         Ok(view)
     }
 
+    /// Arquiva notas num commit só: saem da busca, da abertura e das ligações, com o mesmo ID e o mesmo texto.
+    ///
+    /// # Errors
+    /// [Error::Conflict] se alguma mudou depois da revisão dada; falha de leitura ou escrita.
+    pub fn archive_batch(&self, versions: &[(String, u64)]) -> Result<(), Error> {
+        if versions.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        let now = Utc::now();
+        let mut notes = Vec::with_capacity(versions.len());
+        for (id, revision) in versions {
+            let mut note = self.latest(id)?;
+            if note.revision != *revision || crate::replica::has_conflict(self, id)? {
+                return Err(Error::Conflict);
+            }
+            note.revision += 1;
+            note.validity = Validity::Superseded;
+            note.updated_at = now;
+            notes.push(note);
+        }
+        crate::replica::dirty(self)?;
+        let ids: Vec<String> = notes.iter().map(|note| note.id.clone()).collect();
+        index::invalidate_batch(self, &ids)?;
+        let indexes = self.build_indexes_batch(&notes, &[])?;
+        git::commit_batch(&self.root, git::ARCHIVE_BATCH, &notes, &indexes)
+    }
+
+    /// As notas arquivadas desde antes de `limit`, com a revisão de cada uma. A fixada e a que outra máquina mudou ao
+    /// mesmo tempo ficam de fora.
+    ///
+    /// # Errors
+    /// Falha ao abrir o índice ou listar o acervo.
+    pub fn archived_before(&self, limit: DateTime<Utc>) -> Result<Vec<(String, u64)>, Error> {
+        let _lock = self.lock()?;
+        let current = index::with_connection(self, |db| index::ids(db))?;
+        let mut old = Vec::new();
+        for id in self.active_ids()?.into_iter().filter(|id| !current.contains(id)) {
+            // A ilegível não diz se está arquivada.
+            let Ok(note) = self.latest(&id) else { continue };
+            if note.validity == Validity::Superseded && !note.pinned && note.updated_at < limit && !crate::replica::has_conflict(self, &id)? {
+                old.push((id, note.revision));
+            }
+        }
+        Ok(old)
+    }
+
     /// IDs repetidos invalidam o lote inteiro.
     pub fn delete_batch(&self, versions: &[(String, u64)]) -> Result<(), Error> {
         self.remove_batch(versions, None)
@@ -1414,19 +1461,6 @@ impl Store {
         let _lock = self.lock_for(Some(id))?;
         let _ = self.note_path(id)?;
         git::deleted_at(&self.root, id)
-    }
-
-    /// Uma versão de uma nota excluída.
-    ///
-    /// # Errors
-    /// [Error::NotFound] se ela não foi excluída; ID inválido, versão ausente ou falha de leitura do Git.
-    pub fn deleted_version(&self, id: &str, revision: u64) -> Result<Note, Error> {
-        let _lock = self.lock_for(Some(id))?;
-        let _ = self.note_path(id)?;
-        if !git::deleted(&self.root, id)? {
-            return Err(Error::NotFound);
-        }
-        read_committed_revision(self, id, revision)
     }
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {

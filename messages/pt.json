@@ -11882,7 +11882,7 @@
   "dream_row_done": "Sonhou agora · {notes} · US$ {cost}",
   "dream_notes_new": "{n} notas novas",
   "dream_notes_changed": "{n} notas mudaram",
-  "dream_notes_removed": "{n} apagadas",
+  "dream_notes_removed": "{n} arquivadas",
   "dream_notes_none": "nada mudou",
   "dream_folders_title": "Pastas de projetos",
   "dream_folders_none": "nenhuma escolhida, a lista mostra tudo",

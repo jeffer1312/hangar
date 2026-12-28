@@ -1451,3 +1451,57 @@ fn a_new_inbox_file_enters_even_with_the_name_of_a_deleted_one() {
     assert_ne!(second[0].id, first[0].id);
     assert!(store.ingest_inbox().unwrap().is_empty());
 }
+
+#[test]
+fn only_what_was_archived_before_the_limit_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let limit = chrono::Utc::now() - chrono::Duration::days(3);
+    for (id, days, pinned) in [("velha", 4, false), ("nova", 1, false), ("fixada", 4, true)] {
+        let mut note = store.save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: "x".into(), pinned, ..Draft::default() }).unwrap();
+        (note.revision, note.validity, note.updated_at) = (2, super::Validity::Superseded, chrono::Utc::now() - chrono::Duration::days(days));
+        store.publish_replica(&note).unwrap();
+    }
+    store.save(Draft { id: Some("notes/vigente".into()), title: "v".into(), body: "x".into(), ..Draft::default() }).unwrap();
+    assert_eq!(store.archived_before(limit).unwrap(), [("notes/velha".to_owned(), 2)]);
+}
+
+#[test]
+fn archiving_keeps_the_text_and_leaves_search_and_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    for id in ["notes/a", "notes/b"] {
+        store.save(Draft { id: Some(id.into()), title: id.into(), body: "Passos.".into(), evidence: Some("conversa".into()), ..Draft::default() }).unwrap();
+    }
+    assert!(matches!(store.archive_batch(&[("notes/a".into(), 1), ("notes/b".into(), 7)]), Err(Error::Conflict)));
+    assert_eq!(store.current_notes().unwrap().len(), 2);
+    store.archive_batch(&[("notes/a".into(), 1)]).unwrap();
+    let note = store.get("notes/a").unwrap();
+    assert_eq!((note.revision, note.validity, note.body.as_str(), note.evidence.as_deref()), (2, super::Validity::Superseded, "Passos.", Some("conversa")));
+    assert_eq!(store.current_notes().unwrap().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["notes/b"]);
+}
+
+#[test]
+fn a_disputed_name_goes_to_the_note_the_index_would_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = |id: &str, title: &str| store.save(Draft { id: Some(id.into()), title: title.into(), body: "x".into(), ..Draft::default() }).unwrap();
+    let mut moved = super::Moved::default();
+    // O nome do arquivo de uma vale antes do título da outra, em qualquer ordem.
+    moved.insert("notes/fila", "Outra coisa", Some("notes/x".into()));
+    moved.insert("notes/z", "Fila", Some("notes/y".into()));
+    assert_eq!(moved.retarget("notes/cita", "[[fila]]"), "[fila](./x.md)");
+    // Uma que ficou só pelo título não toma o nome da que saiu; pelo arquivo, sim.
+    moved.spare([&note("notes/titulo", "Fila")]);
+    assert_eq!(moved.retarget("notes/cita", "[[fila]]"), "[fila](./x.md)");
+    moved.spare([&note("decisions/fila", "Nada")]);
+    assert_eq!(moved.retarget("notes/cita", "[[fila]]"), "[[fila]]");
+}
+
+#[test]
+fn a_related_line_with_more_text_keeps_it() {
+    let mut moved = super::Moved::default();
+    moved.insert("notes/velha", "Velha", None);
+    let body = "Regra.\n\nRelacionado: [velha](velha.md). Rode o rollback antes.\n\nRelacionado: [velha](velha.md)";
+    assert_eq!(moved.retarget("notes/a", body), "Regra.\n\nRelacionado: velha. Rode o rollback antes.\n");
+}

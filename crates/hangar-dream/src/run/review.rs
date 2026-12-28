@@ -324,7 +324,7 @@ pub const REREAD_VERSION: u32 = 1;
 /// Os critérios dos dois prompts.
 macro_rules! criteria {
     () => {
-        r#"Aja, não só relate: um achado em `findings` vira uma linha no relatório e não limpa nada. O que sai do acervo é apagado de vez, e o volume atrapalha: ninguém relê nota por nota depois. Quando as próprias notas mostram o que fazer e uma ação cobre o caso, responda com a ação e não repita o caso em `findings` (menos a pendência aberta, abaixo).
+        r#"Aja, não só relate: um achado em `findings` vira uma linha no relatório e não limpa nada. O que sai do acervo some da busca na hora e é apagado em 3 dias, e o volume atrapalha: ninguém relê nota por nota depois. Quando as próprias notas mostram o que fazer e uma ação cobre o caso, responda com a ação e não repita o caso em `findings` (menos a pendência aberta, abaixo).
 Critérios:
 - Repetida (a mesma regra escrita com outras palavras também é repetição): `merge`.
 - Andamento (PR aberto ou mesclado, commit feito, tarefa concluída, correção ou resposta pendente, espera por alguém, estado de checkout, validação ou CI, pedido enviado): `retire`, porque não ensina nada a uma sessão futura.

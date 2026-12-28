@@ -143,6 +143,9 @@ struct Reply {
 #[serde(deny_unknown_fields)]
 struct SkippedCursor {
     since: u64,
+    /// Onde parou o resumo apagado que este lote continuava.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<String>,
     cursor: Evidence,
 }
 
@@ -240,6 +243,8 @@ pub struct Capture {
     previous: String,
     pinned: bool,
     cursor: Option<Cursor>,
+    /// O cursor veio de um resumo já apagado, e parou aqui.
+    inherited: Option<String>,
     events: Vec<Event>,
     bytes: usize,
     more: bool,
@@ -268,7 +273,7 @@ impl Capture {
                 known.push((gone, existing));
             }
         }
-        let mut cursor = None;
+        let mut cursor: Option<Cursor> = None;
         // A vigente vale antes das excluídas.
         let id = match known.iter().min_by_key(|(gone, _)| *gone) {
             None => preferred_id,
@@ -281,6 +286,7 @@ impl Capture {
                 None => id.clone(),
             },
         };
+        let inherited = cursor.as_ref().map(|cursor| cursor.original.clone());
         let mut capture = Self {
             id,
             key_hash,
@@ -290,6 +296,7 @@ impl Capture {
             previous: String::new(),
             pinned: false,
             cursor,
+            inherited,
             events: Vec::new(),
             bytes: 0,
             more: false,
@@ -585,6 +592,7 @@ impl Capture {
         let path = self.skipped_path(dir)?;
         let data = SkippedCursor {
             since,
+            after: self.inherited.clone(),
             cursor: Evidence {
                 provider: provider.into(),
                 conversation: conversation.into(),
@@ -606,7 +614,8 @@ impl Capture {
     /// # Errors
     /// Marcador ilegível bloqueia em vez de reenviar o lote já descartado.
     pub fn resume_skipped(&mut self, dir: &Path, since: u64) -> Result<(), Error> {
-        if self.cursor.is_some() || (self.revision > 0 && self.conversation.is_none()) {
+        // O cursor herdado de um resumo apagado ainda anda pelos descartes feitos depois dele.
+        if (self.cursor.is_some() && self.inherited.is_none()) || (self.revision > 0 && self.conversation.is_none()) {
             return Ok(());
         }
         let bytes = match std::fs::read(self.skipped_path(dir)?) {
@@ -623,7 +632,7 @@ impl Capture {
         {
             return Ok(());
         }
-        if skipped.since == since {
+        if skipped.since == since && (self.cursor.is_none() || skipped.after == self.inherited) {
             self.cursor = Some(skipped.cursor.into());
         }
         Ok(())
@@ -798,7 +807,7 @@ impl Capture {
         Ok(CommitOutcome::Saved)
     }
 
-    /// Onde parou o resumo excluído mais novo desta conversa, se ele já estava parado há [IDLE_DAYS] quando saiu. O
+    /// Onde parou o resumo excluído mais novo desta conversa, se ele já estava arquivado ou parado há [IDLE_DAYS] quando saiu. O
     /// que a pessoa apagou continua sem recaptura.
     fn idle_since(store: &Store, gone: &[(bool, String)]) -> Result<Option<Evidence>, Error> {
         let mut last: Option<crate::store::Note> = None;
@@ -814,16 +823,17 @@ impl Capture {
         }
         let gone_at = store.deleted_at(&last.id)?;
         Ok(Some(last)
-            .filter(|note| gone_at.is_some_and(|at| !in_use_at(note, at)))
+            .filter(|note| note.validity != Validity::Current || gone_at.is_some_and(|at| !in_use_at(note, at)))
             .and_then(|note| serde_json::from_str(note.evidence.as_deref()?).ok()))
     }
 
+    /// O arquivado também vale: a conversa retomada antes de ele ser apagado volta a escrever nele.
     fn read_current(
         store: &Store,
         id: &str,
     ) -> Result<Option<(crate::store::Note, Evidence)>, Error> {
         match store.get(id) {
-            Ok(note) if note.kind == Kind::Summary && note.validity == Validity::Current => {
+            Ok(note) if note.kind == Kind::Summary && matches!(note.validity, Validity::Current | Validity::Superseded) => {
                 let evidence: Evidence =
                     serde_json::from_str(note.evidence.as_deref().ok_or(Error::Conflict)?)
                         .map_err(|_| Error::Conflict)?;

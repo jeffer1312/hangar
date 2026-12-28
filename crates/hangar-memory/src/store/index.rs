@@ -261,6 +261,10 @@ pub(super) fn backlinks(db: &Connection, id: &str) -> Result<Vec<String>, Error>
         .collect::<Result<_, _>>()?)
 }
 
+pub(super) fn ids(db: &Connection) -> Result<std::collections::HashSet<String>, Error> {
+    Ok(db.prepare_cached("SELECT id FROM notes")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+}
+
 /// As notas citadas por `[[nome]]`. O nome sem nota fica de fora e passa a valer quando ela existir.
 pub(super) fn named_links(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
     let mut rows = db.prepare_cached(&format!("SELECT DISTINCT ({NAMED}) FROM links WHERE source=? AND kind='name'"))?;

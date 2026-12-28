@@ -416,6 +416,17 @@ async fn recorded_calls_show_steps_without_secrets_and_a_dead_round_reads_as_int
     assert_eq!(status, 404);
 }
 
+#[test]
+fn another_round_numbers_its_calls_after_the_last_one_even_with_a_gap() {
+    use hangar_dream::run::{CallKind, Observer};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("calls");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("3.json"), "{}").unwrap();
+    let recorder = super::progress::Recorder::new(dir, home.path(), 0);
+    assert_eq!(recorder.started(CallKind::Analyzer, "s0-p0.txt", "claude-haiku-5-5", "PEDIDO"), 4);
+}
+
 #[tokio::test]
 async fn an_unreadable_call_file_never_hides_the_other_calls() {
     use hangar_dream::run::{CallKind, Observer};

@@ -219,7 +219,10 @@ pub(crate) fn commit_write(
     )
 }
 
-/// Publica um lote inteiro de notas importadas em um único commit Git e atualização em bloco das refs.
+/// O lote das notas que o Sonho arquiva.
+pub(crate) const ARCHIVE_BATCH: &str = "archive";
+
+/// Publica um lote inteiro de notas, importadas ou arquivadas, em um único commit Git e atualização em bloco das refs.
 pub(crate) fn commit_batch(
     root: &Path,
     batch: &str,
@@ -594,17 +597,18 @@ fn apply_write_batch(
         pathspec.push_str(&p);
         pathspec.push('\n');
     }
-    write_log(
-        root,
-        "Import",
-        &format!("Imported {} note(s) (batch `{batch}`).", notes.len()),
-    )?;
+    let count = notes.len();
+    let (log, entry, message) = if batch == ARCHIVE_BATCH {
+        ("Archive", format!("Archived {count} note(s)."), format!("memory(archive): {count} notes"))
+    } else {
+        ("Import", format!("Imported {count} note(s) (batch `{batch}`)."), format!("memory(import): batch {batch} ({count} notes)"))
+    };
+    write_log(root, log, &entry)?;
     run_with_stdin(
         root,
         &["add", "-A", "--pathspec-from-file=-"],
         pathspec.as_bytes(),
     )?;
-    let message = format!("memory(import): batch {batch} ({} notes)", notes.len());
     run(
         root,
         &["commit", "--no-verify", "--allow-empty", "-m", &message],

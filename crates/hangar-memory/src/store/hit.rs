@@ -118,40 +118,47 @@ fn full_id(name: &str) -> Option<String> {
     (id.contains('/') && valid_id(id)).then(|| id.to_owned())
 }
 
+/// Os nomes por que um `[[nota]]` acha a nota, cada um com a precedência dele.
+fn claims(id: &str, title: &str) -> impl Iterator<Item = (String, (bool, String))> {
+    [(name_slug(id), false), (super::slug_of(title), true)].into_iter().filter_map(move |(name, by_title)| Some((name?, (by_title, id.to_owned()))))
+}
+
 /// Notas que saíram do acervo e, de cada uma, o ID (qualificado, se for de camada) da que ficou no lugar.
 #[derive(Default)]
 pub struct Moved {
     ids: BTreeMap<String, Option<String>>,
-    /// Como um `[[nota]]` pode chamar cada uma.
-    names: BTreeMap<String, String>,
+    /// Como um `[[nota]]` pode chamar cada uma. Disputado, o nome é de quem o índice escolheria: o do arquivo vale
+    /// antes do título, e depois o menor ID.
+    names: BTreeMap<String, (bool, String)>,
 }
 
 impl Moved {
     pub fn insert(&mut self, id: &str, title: &str, to: Option<String>) {
-        for name in [name_slug(id), super::slug_of(title)].into_iter().flatten() {
-            self.names.insert(name, id.to_owned());
+        for (name, claim) in claims(id, title) {
+            match self.names.get(&name) {
+                Some(holder) if *holder <= claim => {}
+                _ => _ = self.names.insert(name, claim),
+            }
         }
         self.ids.insert(id.to_owned(), to);
     }
 
-    /// O nome que também é de uma nota que ficou continua sendo dela.
+    /// O nome que o índice já resolvia para uma nota que ficou continua sendo dela.
     pub fn spare<'a>(&mut self, staying: impl IntoIterator<Item = &'a Note>) {
         for note in staying {
-            for name in [name_slug(&note.id), super::slug_of(&note.title)].into_iter().flatten() {
-                self.names.remove(&name);
+            for (name, claim) in claims(&note.id, &note.title) {
+                if self.names.get(&name).is_some_and(|holder| claim < *holder) {
+                    self.names.remove(&name);
+                }
             }
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
     }
 
     /// Quem saiu, pelo nome de um `[[nota]]`; com a pasta no nome, só o ID inteiro serve.
     fn named(&self, name: &str) -> Option<&str> {
         match full_id(name) {
             Some(id) => self.ids.get_key_value(&id).map(|(id, _)| id.as_str()),
-            None => self.names.get(&name_slug(name)?).map(String::as_str),
+            None => self.names.get(&name_slug(name)?).map(|(_, id)| id.as_str()),
         }
     }
 
@@ -192,7 +199,9 @@ impl Moved {
                 Some(id) => swap(caps.get(2).map_or(&caps[1], |label| label.as_str()).trim(), id),
                 None => caps[0].to_owned(),
             });
-            if lost && line.trim_start().starts_with("Relacionado: [") && !next.contains("](") {
+            // Só a linha que era a referência e mais nada: o que alguém escreveu junto fica.
+            let only_link = || line.trim().strip_prefix("Relacionado: ").is_some_and(|rest| LINK.find(rest).is_some_and(|m| m.as_str() == rest));
+            if lost && only_link() {
                 continue;
             }
             lines.push(next.into_owned());

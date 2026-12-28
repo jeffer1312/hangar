@@ -45,6 +45,8 @@ const NEIGHBORS: usize = 3;
 const SWEEP_NEIGHBORS: usize = 2;
 /// Mesmo piso de cosseno da consulta automática da memória.
 const NEIGHBOR_SCORE: f64 = 0.65;
+/// A nota arquivada é apagada depois deste prazo: é o tempo de desfazer a noite.
+const ARCHIVED_KEPT_DAYS: i64 = 3;
 /// As revisões do Sonho são relatório da noite; passado este prazo, saem do acervo.
 const REVIEWS_KEPT_DAYS: i64 = 7;
 /// Rodadas em que só itens recusados citam a nota até ela contar como lida.
@@ -63,6 +65,8 @@ struct Inputs {
     pending: BTreeSet<String>,
     /// Notas que a faxina já leu nesta revisão: a passada seguinte não paga para relê-las.
     swept: BTreeSet<String>,
+    /// As fixadas, inclusive relatórios do Sonho: o que elas citam não sai.
+    pinned: Vec<String>,
 }
 
 fn is_dream_note(id: &str) -> bool {
@@ -397,6 +401,7 @@ pub(in crate::dream) fn status(
 
 fn inputs(store: &Store, state: &State, pid: &str) -> Result<Inputs, Error> {
     let mut notes = store.current_notes()?;
+    let pinned = notes.iter().filter(|n| n.pinned).map(|n| n.id.clone()).collect();
     let mut reviewed = BTreeSet::new();
     notes.retain(|note| {
         if is_dream_review(note) {
@@ -420,7 +425,7 @@ fn inputs(store: &Store, state: &State, pid: &str) -> Result<Inputs, Error> {
             swept.insert(note.id.clone());
         }
     }
-    Ok(Inputs { notes, pending, swept })
+    Ok(Inputs { notes, pending, swept, pinned })
 }
 
 /// O relatório que o Sonho deixa de cada rodada.
@@ -536,9 +541,11 @@ impl Picker<'_> {
 /// significado completo, os vetores já gravados). O que sobra varre o acervo a partir de `sweep`,
 /// em grupos de parecidas, para rodadas seguidas cobrirem as notas antigas.
 fn select(store: &Store, inputs: Inputs, sweep: Option<&str>) -> Result<Selection, Error> {
-    let Inputs { notes, mut pending, swept } = inputs;
-    // Sem pendentes, só uma faxina já começada continua: o acervo parado não paga rodada toda noite.
-    if pending.is_empty() && sweep.is_none() {
+    let Inputs { notes, mut pending, swept, .. } = inputs;
+    // Sem pendentes, só segue a faxina já começada ou a do resumo cuja conversa parou depois de lido: o acervo parado
+    // não paga rodada toda noite.
+    let idle = || notes.iter().any(|n| n.kind == Kind::Summary && !in_use(n) && !swept.contains(&n.id));
+    if pending.is_empty() && sweep.is_none() && !idle() {
         return Ok(Selection::default());
     }
     let notes: BTreeMap<String, Note> = notes.into_iter().map(|n| (n.id.clone(), n)).collect();
@@ -760,7 +767,6 @@ fn reopen_sweep(state: &mut State, config: &Config, pid: &str, listed: &Listed) 
 /// O que uma rodada deixou para a decisão de abrir outra na mesma noite.
 struct Round {
     counts: NoteCounts,
-    cost: f64,
     /// Deu por lida alguma nota que não estava: sem isso, outra rodada releria e pagaria o mesmo.
     advanced: bool,
     /// O provedor da assinatura que respondeu no lugar do pagador do Sonho.
@@ -783,6 +789,7 @@ async fn night(
     if !dreaming(state, ctx.config, pid, listed) {
         return Ok(false);
     }
+    drop_archived(ctx, generation, pid, chrono::Utc::now() - chrono::Duration::days(ARCHIVED_KEPT_DAYS))?;
     drop_old_reviews(ctx, generation, pid)?;
     let held = held_by_projects(ctx, generation, pid);
     let mut record = night_record(ctx, state, pid);
@@ -804,7 +811,7 @@ async fn night(
         progress::project(idx, |p| p.notes = Some(total));
         // Gravado a cada rodada: a queda do servidor no meio da noite não faz pagar de novo o que já foi lido.
         state.save(&ctx.paths.state()).map_err(|_| "dream_state_unwritable")?;
-        if !round.advanced || record.cost_usd + round.cost > ctx.config.project_cap_usd {
+        if !round.advanced || record.cost_usd >= ctx.config.project_cap_usd {
             break;
         }
         // A assinatura não informa custo: sem folga na semana, a próxima rodada fica para outra noite.
@@ -871,10 +878,11 @@ async fn review(
         known.extend(store.unreadable_notes()?.iter().map(|n| cursor(pid, &n.id)));
         // A fixada não é reescrita: a que ela cita também não sai, senão o link dela ficaria apontando para nada.
         let mut pinned = BTreeSet::new();
-        for note in current.notes.iter().filter(|n| n.pinned) {
-            pinned.extend(store.read_hit(&note.id)?.note.links);
+        for id in &current.pinned {
+            pinned.extend(store.read_hit(id)?.note.links);
         }
         let Selection { mut sources, pending, sweep } = select(&store, current, ps.sweep.as_deref())?;
+        let busy: BTreeSet<String> = sources.iter().filter(|(_, s)| s.in_use && s.kind == "summary").map(|(id, _)| id.clone()).collect();
         for (id, source) in &mut sources {
             source.in_use |= pinned.contains(id) || held.has(id);
         }
@@ -883,9 +891,9 @@ async fn review(
             None if !sources.is_empty() => Some(catalog(&root, &sources)),
             _ => None,
         };
-        Ok((sources, pending, sweep, catalog, known))
+        Ok((sources, pending, sweep, catalog, known, busy))
     };
-    let (sources, pending, sweep, catalog, known) = read().map_err(failure)?;
+    let (sources, pending, sweep, catalog, known, busy) = read().map_err(failure)?;
     if sources.is_empty() {
         // A faxina que chegou ao fim sem nada a ler encerra a passada.
         if ps.sweep.is_some() {
@@ -1020,7 +1028,7 @@ async fn review(
         // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias. A
         // mesma regra do aplicador: só a nota que ele reaproveitaria conta.
         let promoted_to = |target_kind: &str, slug: &str| {
-            reusable_target(store, &sources, promoted_kind(target_kind), slug)
+            reusable_target(store, &sources, &live, promoted_kind(target_kind), slug)
                 .map(|note| note.id)
         };
         analysis.drop_cycles(&sources, promoted_to);
@@ -1093,7 +1101,7 @@ async fn review(
                 &mut counts,
                 &mut updated_revisions,
                 &mut relinked,
-                // Com o registro completo e o projeto apontando para ele, a queda durante a exclusão ainda se desfaz.
+                // Com o registro completo e o projeto apontando para ele, a queda durante o arquivamento ainda se desfaz.
                 &mut |change, layers| {
                     record.places = layers.places(change.clone());
                     super::save_record(ctx.paths, record).map_err(|_| Error::Unavailable)?;
@@ -1107,7 +1115,7 @@ async fn review(
                 } else {
                     analysis.summary_markdown.clone()
                 };
-                // A nota apagada fica no relatório pelo nome, sem link para o que não existe mais.
+                // A nota arquivada fica no relatório pelo nome: o link apontaria para nada quando ela for apagada.
                 let mut gone = Moved::default();
                 for id in &change.retired {
                     gone.insert(id, id, None);
@@ -1214,7 +1222,7 @@ async fn review(
     // O resumo em uso não podia sair: sem marca, a faxina o pega quando a conversa parar.
     let read = sources
         .iter()
-        .filter(|(id, read)| !analysis.cut.contains(*id) && !(read.in_use && read.kind == "summary"))
+        .filter(|(id, _)| !analysis.cut.contains(*id) && !busy.contains(*id))
         .map(|(id, read)| (id, read.revision));
     let mut swept = Vec::new();
     for (id, revision) in read.chain(updated_revisions.iter().map(|(id, rev)| (id, *rev))) {
@@ -1263,7 +1271,7 @@ async fn review(
     entry.last_cost_usd = record.cost_usd;
     ctx.st.embeddings.changed();
     ctx.st.memory_sync.wake.notify_one();
-    Ok(Some(Round { counts, cost, advanced, subscription }))
+    Ok(Some(Round { counts, advanced, subscription }))
 }
 
 /// O que a revisão lê: as notas do lote e, num projeto, o catálogo das camadas.
@@ -1500,10 +1508,15 @@ fn free_id(store: &Store, kind: Kind, slug: &str) -> String {
 fn reusable_target(
     store: &Store,
     sources: &BTreeMap<String, Source>,
+    live: &BTreeMap<String, Note>,
     kind: Kind,
     slug: &str,
 ) -> Option<Note> {
     let base_id = slug_id(kind, slug, None);
+    // A que já saiu neste lote segue vigente no acervo até o fim dele.
+    if !live.contains_key(&base_id) {
+        return None;
+    }
     let seen = sources.get(&base_id).map(|source| source.revision);
     let note = match store.get(&base_id) {
         Ok(note)
@@ -1618,10 +1631,7 @@ fn save_recorded(
     saved
 }
 
-/// Marca do registro para a nota que a rodada apagou.
-const DELETED: &str = "x";
-
-/// Notas que as ações tiraram do acervo: saem todas juntas no fim, com quem as citava já religado.
+/// Notas que as ações arquivaram: saem todas juntas no fim, com quem as citava já religado.
 #[derive(Default)]
 struct Leaving {
     versions: Vec<(String, u64)>,
@@ -1629,12 +1639,14 @@ struct Leaving {
 }
 
 impl Leaving {
-    /// `to` é o ID, qualificado se for de camada, da nota que ficou no lugar. O registro guarda a revisão que o
-    /// Desfazer recria a partir do histórico.
+    /// `to` é o ID, qualificado se for de camada, da nota que ficou no lugar. O registro fica incerto até o lote ser
+    /// gravado; a evidência continua a de quem escreveu a nota.
     fn add(&mut self, change: &mut super::PlaceChange, live: &mut BTreeMap<String, Note>, old: &Note, to: Option<String>) {
-        record_before_snapshot(change, old, old.revision);
-        change.after.insert(old.id.clone(), DELETED.into());
+        let archived = old.revision.saturating_add(1);
+        record_before_snapshot(change, old, archived);
+        change.after.insert(old.id.clone(), format!("v{archived}?"));
         change.retired.insert(old.id.clone());
+        change.relinked.insert(old.id.clone());
         live.remove(&old.id);
         self.versions.push((old.id.clone(), old.revision));
         self.moved.insert(&old.id, &old.title, to);
@@ -1660,7 +1672,7 @@ fn rewrite(store: &Store, change: &mut super::PlaceChange, note: &Note, body: St
     )
 }
 
-/// Leva os links das notas vigentes para as substitutas e apaga as que saíram. Fixada e resumo de sessão não
+/// Leva os links das notas vigentes para as substitutas das que saem. Fixada e resumo de sessão não
 /// são reescritos: a origem do resumo mora na evidência dele.
 fn settle(
     store: &Store,
@@ -1719,6 +1731,14 @@ fn held_by_projects(ctx: &Ctx<'_>, generation: u64, pid: &str) -> Held {
     Held(read()
         .inspect_err(|error| tracing::warn!(code = "dream_layer_held", project = %pid, %error, "um projeto não pôde ser lido; nenhuma nota da camada sai nesta noite"))
         .ok())
+}
+
+/// Apaga o que está arquivado desde antes de `limit`.
+fn drop_archived(ctx: &Ctx<'_>, generation: u64, pid: &str, limit: chrono::DateTime<chrono::Utc>) -> Result<(), String> {
+    with_store(&ctx.st.hangar_dir, generation, pid, false, |store| {
+        let old = store.archived_before(limit)?;
+        if old.is_empty() { Ok(()) } else { store.delete_batch(&old) }
+    })
 }
 
 /// O relatório de cada noite sai do acervo depois do prazo: sem isso, eles viram o maior volume dele.
@@ -1789,16 +1809,22 @@ fn apply_actions(
     counts: &mut NoteCounts,
     updated_revisions: &mut BTreeMap<String, u64>,
     relinked: &mut BTreeMap<String, (u64, u64)>,
-    before_delete: &mut dyn FnMut(&super::PlaceChange, &Layers<'_>) -> Result<(), Error>,
+    before_archive: &mut dyn FnMut(&super::PlaceChange, &Layers<'_>) -> Result<(), Error>,
 ) -> Result<Vec<String>, Error> {
     // Notas cuja anotação passaria do teto: a ação não é aplicada, e a revisão diz isso.
     let mut refused = Vec::new();
     // Links que o lote acrescentou: a mesclagem que troca o corpo os leva junto.
     let mut linked: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut leaving = Leaving::default();
-    // As exclusões por último: o resumo só sai depois que o que ele ensina foi guardado.
-    let (last, first): (Vec<_>, Vec<_>) = actions.iter().partition(|a| matches!(a, ConsolidationAction::Retire { .. }));
-    for action in first.into_iter().chain(last) {
+    // A fonte só sai depois que o que ela ensina foi guardado.
+    let promoted: BTreeSet<&String> = actions.iter().filter_map(|a| match a { ConsolidationAction::Promote { source_id, .. } => Some(source_id), _ => None }).collect();
+    let mut ordered: Vec<&ConsolidationAction> = actions.iter().collect();
+    ordered.sort_by_key(|action| match action {
+        ConsolidationAction::Retire { .. } => 2,
+        ConsolidationAction::Supersede { old_id, .. } if promoted.contains(old_id) => 1,
+        _ => 0,
+    });
+    for action in ordered {
         match action {
             ConsolidationAction::Promote {
                 source_id,
@@ -1817,7 +1843,7 @@ fn apply_actions(
                 // No Conhecimento a nota promovida fica no tema da origem: fora de um tema, ela não
                 // teria lugar na camada.
                 let knowledge = layers.reviewing == Some(Layer::Knowledge);
-                let reuse = if knowledge { None } else { reusable_target(store, sources, kind, target_slug) };
+                let reuse = if knowledge { None } else { reusable_target(store, sources, live, kind, target_slug) };
                 let target_id = match &reuse {
                     Some(note) => note.id.clone(),
                     None if knowledge => {
@@ -1938,7 +1964,7 @@ fn apply_actions(
                 let Some((newer, _, _)) = target_of(layers, live, &old.id, new_id)? else {
                     continue;
                 };
-                if old.pinned || old.validity != Validity::Current {
+                if refused.contains(old_id) || old.pinned || old.validity != Validity::Current {
                     continue;
                 }
                 leaving.add(change, live, &old, Some(newer));
@@ -2046,8 +2072,11 @@ fn apply_actions(
     if !leaving.versions.is_empty() {
         leaving.moved.spare(live.values());
         settle(store, change, live, &leaving, evidence_tag, updated_revisions, relinked)?;
-        before_delete(change, layers)?;
-        store.delete_batch(&leaving.versions)?;
+        before_archive(change, layers)?;
+        store.archive_batch(&leaving.versions)?;
+        for (id, revision) in &leaving.versions {
+            change.after.insert(id.clone(), format!("v{}", revision.saturating_add(1)));
+        }
         counts.removed += leaving.versions.len();
     }
     Ok(refused)
@@ -2068,8 +2097,12 @@ pub(in crate::dream) fn show_review(dir: &Path, generation: u64, record: &mut Ru
             Ok(shown_notes(&store, &run_id, place))
         });
         match shown {
-            Ok((before, after, skipped, passing)) => {
+            Ok((before, mut after, skipped, passing)) => {
                 place.retired.retain(|id| after.contains_key(id));
+                // A arquivada mantém o texto: no detalhe, o depois vazio é o que diz que ela saiu.
+                for id in place.retired.iter().filter(|id| before.contains_key(*id)) {
+                    after.insert(id.clone(), String::new());
+                }
                 (place.before, place.after) = (before, after);
                 if skipped > 0 {
                     // Com `written`, o `dream_io` é desta leitura: o gravado na noite vem sem ele.
@@ -2110,23 +2143,6 @@ fn shown_notes(
     let mut skipped = 0;
     let mut passing = false;
     for (id, text) in &place.after {
-        if text == DELETED {
-            // Apagada pela rodada: o texto de antes vem do histórico, e o de depois é vazio.
-            let Some(snap) = place.before.get(id).and_then(|raw| serde_json::from_str::<UndoSnapshot>(raw).ok()) else { continue };
-            match store.deleted_version(id, snap.before_revision) {
-                Ok(note) => {
-                    before.insert(id.clone(), note.body);
-                    after.insert(id.clone(), String::new());
-                }
-                // Anotada e não apagada: a rodada parou antes.
-                Err(Error::NotFound) => {}
-                Err(error) => {
-                    skipped += 1;
-                    passing |= !matches!(error, Error::Unreadable(_) | Error::Invalid);
-                }
-            }
-            continue;
-        }
         let history = match store.history_view(id) {
             Ok(history) => history,
             Err(Error::NotFound) => continue,
@@ -2212,68 +2228,18 @@ pub(in crate::dream) fn undo(
         }
         // 2) Reverte restaurações e apaga notas criadas pelo Sonho.
         let mut removed = Vec::new();
-        for (place, store, UndoPlan { to_restore, to_delete, to_recreate }) in plans {
-            // O ID apagado não volta a valer em máquina nenhuma: a nota renasce com outro, e quem a citava segue.
-            let mut moved = Moved::default();
-            for note in to_recreate {
-                // O ID novo sai do antigo: a repetição de um Desfazer interrompido acha a que já voltou.
-                let back = returned_id(&note);
-                if store.is_deleted(&back)? {
-                    continue;
-                }
-                let id = match store.get(&back) {
-                    Ok(there) if there.title == note.title && there.kind == note.kind => {
-                        moved.insert(&note.id, &note.title, Some(back));
-                        continue;
-                    }
-                    Err(Error::NotFound) => back,
-                    Ok(_) | Err(_) => store.allocate_id_in(folder_of(&note), &note.title)?,
-                };
-                store.save(Draft {
-                    id: Some(id.clone()),
-                    expected_revision: 0,
-                    title: note.title.clone(),
-                    body: note.body,
-                    kind: note.kind,
-                    pinned: note.pinned,
-                    validity: note.validity,
-                    evidence: note.evidence,
-                })?;
-                moved.insert(&note.id, &note.title, Some(id));
-            }
+        for (place, store, UndoPlan { to_restore, to_delete }) in plans {
             for (id, expected_revision, before) in to_restore {
-                let body = if moved.is_empty() { before.body } else { moved.retarget(&id, &before.body) };
                 store.save(Draft {
                     id: Some(id),
                     expected_revision,
                     title: before.title,
-                    body,
+                    body: before.body,
                     kind: before.kind,
                     pinned: before.pinned,
                     validity: before.validity,
                     evidence: before.evidence,
                 })?;
-            }
-            // As recriadas citam umas às outras, e a fixada ou o resumo que citava uma delas nunca foi reescrito.
-            if !moved.is_empty() {
-                let notes = store.current_notes()?;
-                moved.spare(&notes);
-                for note in notes {
-                    let body = moved.retarget(&note.id, &note.body);
-                    if body == note.body || !fits(&body) || to_delete.iter().any(|(id, _)| *id == note.id) {
-                        continue;
-                    }
-                    store.save(Draft {
-                        id: Some(note.id),
-                        expected_revision: note.revision,
-                        title: note.title,
-                        body,
-                        kind: note.kind,
-                        pinned: note.pinned,
-                        validity: note.validity,
-                        evidence: note.evidence,
-                    })?;
-                }
             }
             if !to_delete.is_empty() {
                 store.delete_batch(&to_delete)?;
@@ -2284,18 +2250,6 @@ pub(in crate::dream) fn undo(
         Ok(removed)
     })
     .map_err(failure)
-}
-
-fn folder_of(note: &Note) -> &str {
-    note.id.split_once('/').map_or_else(|| category_dir(note.kind), |(folder, _)| folder)
-}
-
-/// O ID com que a nota apagada volta.
-fn returned_id(note: &Note) -> String {
-    let name = note.id.split_once('/').map_or(note.id.as_str(), |(_, name)| name);
-    let folder = folder_of(note);
-    let room = 120_usize.saturating_sub(folder.len());
-    format!("{folder}/{}-volta", name[..name.floor_char_boundary(room)].trim_end_matches('-'))
 }
 
 /// Gravada pela rodada: a marca dela, sozinha ou seguida da origem de uma nota elevada.
@@ -2309,44 +2263,15 @@ fn by_run(evidence: Option<&str>, expected: &str) -> bool {
 struct UndoPlan {
     to_restore: Vec<(String, u64, Note)>,
     to_delete: Vec<(String, u64)>,
-    to_recreate: Vec<Note>,
 }
 
 /// O que desfazer num store, validando que nenhuma nota tocada pelo Sonho foi alterada depois.
-/// O que um Desfazer interrompido já devolveu é reconhecido e pulado na nova tentativa; as apagadas entram sempre, e
-/// quem as recria confere pelo ID de volta.
+/// O que um Desfazer interrompido já devolveu é reconhecido e pulado na nova tentativa. A arquivada cujo prazo venceu já
+/// foi apagada: a rodada não se desfaz mais.
 fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str) -> Result<UndoPlan, Error> {
     let mut to_delete = Vec::new();
     let mut to_restore: Vec<(String, u64, Note)> = Vec::new();
-    let mut to_recreate: Vec<Note> = Vec::new();
-    let deletes = change.after.values().any(|text| text == DELETED);
     for (id, text) in &change.after {
-        if text == DELETED {
-            let snap = change
-                .before
-                .get(id)
-                .map(|raw| serde_json::from_str::<UndoSnapshot>(raw).map_err(|_| Error::Unavailable))
-                .transpose()?;
-            if !store.is_deleted(id)? {
-                // A rodada parou antes de apagar: só o que ela já tinha gravado na nota volta.
-                let note = store.get(id)?;
-                if by_run(note.evidence.as_deref(), expected_evidence) || change.relinked.contains(id) {
-                    match snap {
-                        Some(snap) if snap.before_revision == note.revision => {}
-                        Some(snap) => {
-                            let before = store.history_view(id)?.notes.into_iter().find(|n| n.revision == snap.before_revision);
-                            to_restore.push((id.clone(), note.revision, before.ok_or(Error::Unavailable)?));
-                        }
-                        None => to_delete.push((id.clone(), note.revision)),
-                    }
-                }
-                continue;
-            }
-            // Criada e apagada na mesma noite: nada a devolver.
-            let Some(snap) = snap else { continue };
-            to_recreate.push(store.deleted_version(id, snap.before_revision)?);
-            continue;
-        }
         let (expected_rev, is_unsettled) = recorded_revision(text).unwrap_or((1, false));
         if let Some(raw_before) = change.before.get(id) {
             let snap: UndoSnapshot =
@@ -2359,7 +2284,11 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
                 None => return Err(Error::Conflict),
             };
             let note = store.get(id)?;
-            // A que só teve o link trocado guarda a evidência de quem a escreveu.
+            // A conversa retomada reabriu o resumo arquivado, ou alguém tirou a nota do arquivo: ela já está de volta.
+            if change.retired.contains(id) && note.validity == Validity::Current && note.revision > snap.expected_after_revision {
+                continue;
+            }
+            // A arquivada e a que só teve o link trocado guardam a evidência de quem a escreveu.
             let ours = note.evidence.as_deref() == Some(expected_evidence)
                 || (change.relinked.contains(id) && note.evidence == before.evidence);
             if note.revision == snap.expected_after_revision && ours {
@@ -2378,8 +2307,7 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
                     && note.revision > snap.before_revision + 1
                     && note.revision <= snap.expected_after_revision))
                 || note.title != before.title
-                // Com notas recriadas em outro ID, o corpo devolvido já aponta para o novo.
-                || (!deletes && note.body != before.body)
+                || note.body != before.body
                 || note.kind != before.kind
                 || note.pinned != before.pinned
                 || note.validity != before.validity
@@ -2398,13 +2326,15 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
                 }
                 Err(error) => return Err(error),
             };
-            if note.revision != expected_rev || !by_run(note.evidence.as_deref(), expected_evidence) {
+            // Incerta: a rodada pode ter parado antes de arquivar a nota que ela mesma criou.
+            let reached = note.revision == expected_rev || is_unsettled && note.revision < expected_rev;
+            if !reached || !by_run(note.evidence.as_deref(), expected_evidence) {
                 return Err(Error::Conflict);
             }
-            to_delete.push((id.clone(), expected_rev));
+            to_delete.push((id.clone(), note.revision));
         }
     }
-    Ok(UndoPlan { to_restore, to_delete, to_recreate })
+    Ok(UndoPlan { to_restore, to_delete })
 }
 
 #[cfg(test)]
