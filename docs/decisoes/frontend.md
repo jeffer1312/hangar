@@ -3351,7 +3351,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   binário com `runtimeVersion` novo: ela muda o desenho do texto e o JS dela não roda no `native-9`.
 - **Memória nativa presa.** As animações do Reanimated deixam na thread de UI objetos pequenos que seguram a árvore nativa da tela
   fechada, e o Hermes demora a coletar ([#11501](https://github.com/software-mansion/react-native-reanimated/issues/11501), aberta). O
-  app pede a coleta 3 s depois de qualquer tela sair da pilha, fora da transição e da janela em que a volta é medida.
+  app pede a coleta 3 s depois de qualquer tela sair da pilha, fora da transição e da janela em que a volta é medida. A pausa medida no emulador
+  foi de 2 a 6 ms, menos de um quadro.
 - **Medido no emulador, na demonstração, 34 visitas.** Views: 356 para 392, contra 2.831 sem o remendo em roteiro parecido. Memória
   nativa: 101 MB, contra 125 MB sem a coleta.
 - **Cinza.** Era o fundo padrão da janela. A raiz do app agora tem a cor do tema.
