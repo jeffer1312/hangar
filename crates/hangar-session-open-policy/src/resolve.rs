@@ -553,7 +553,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         worktree: branch.map(|branch| WorktreeSpec { branch, new_branch: request.new_branch, base: request.base.clone(), path: None,
             fresh: request.placed && !guest, origin: None }),
         creator: request.creator.clone(), created_at: facts.now(), conversation: None,
-        name_auto: Some(name_auto), rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+        name_auto: Some(name_auto), rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, cwd_origin: None,
         description: None, description_suggestion: None, description_auto_done: false,
         hooks_off: request.disable_hooks, auto_continue_off: request.bench_env.is_some(), scheduled_task: request.scheduled_task.clone(),
         bench_env: request.bench_env,

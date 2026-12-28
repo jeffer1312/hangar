@@ -458,6 +458,10 @@ pub struct SessionSpec {
     pub code_mode: bool,
     pub read_only: bool,
     pub worktree: Option<WorktreeSpec>,
+    /// O repositório principal quando `cwd` é a raiz de uma worktree que o Hangar não criou: com ela apagada, a sessão
+    /// volta a subir nele. Só `record` preenche; a criada pelo Hangar usa `WorktreeSpec::origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_origin: Option<String>,
     pub creator: Option<String>,
     pub created_at: f64,
     /// A conversa com que a vida de agora nasceu (`--session-id`/`--resume` do Claude, o id do Pi e do

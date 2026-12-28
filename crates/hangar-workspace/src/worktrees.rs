@@ -155,6 +155,37 @@ pub fn main_repo_of(root: &str) -> String {
     root.to_owned()
 }
 
+/// O repositório principal de `tree`, só quando `tree` é a raiz de uma worktree e ele a lista: o ponteiro `.git`
+/// da pasta, sozinho, pode ter sido escrito por qualquer um. Submódulo e repositório bare ficam sem resposta. Erro é
+/// leitura que falhou sem ser por ausência: não diz se a pasta é ou não uma worktree.
+pub fn linked_main(tree: &str) -> std::io::Result<Option<String>> {
+    fn present<T>(read: std::io::Result<T>) -> std::io::Result<Option<T>> {
+        match read {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    let dot = Path::new(tree).join(".git");
+    if !present(std::fs::metadata(&dot))?.is_some_and(|found| found.is_file()) { return Ok(None); }
+    std::fs::read(&dot)?;
+    let main = main_repo_of(tree);
+    if main == tree { return Ok(None); }
+    // O ponteiro é de worktree, mas o repositório não está lá (disco desmontado): não dá para desmentir nada.
+    std::fs::metadata(Path::new(&main).join(".git"))?;
+    let real = std::fs::canonicalize(tree).ok();
+    let listed = worktree_paths(&main).iter().any(|path| {
+        let path = Path::new(path);
+        same_path(path, &normpath(Path::new(tree))) || (real.is_some() && std::fs::canonicalize(path).ok() == real)
+    });
+    if listed { return Ok(Some(main)); }
+    // Fora da lista só vale como resposta se a lista inteira pôde ser lida.
+    if let Some(entries) = present(std::fs::read_dir(Path::new(&main).join(".git/worktrees")))? {
+        for entry in entries { present(std::fs::read(entry?.path().join("gitdir")))?; }
+    }
+    Ok(None)
+}
+
 /// `(pasta de administração, worktree)` de `.git/worktrees/*`, na ordem do nome.
 fn admin_entries(main: &str) -> Vec<(PathBuf, String)> {
     let Ok(dir) = std::fs::read_dir(Path::new(main).join(".git").join("worktrees")) else {
