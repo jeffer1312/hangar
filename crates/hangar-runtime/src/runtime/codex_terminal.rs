@@ -651,8 +651,14 @@ impl Watcher {
     /// depois a vida inteira como na morte do pane, mais o shell `term-<nome>` que o app abriu.
     pub async fn kill(&self,registry:&RuntimeRegistry,target:&CodexTerminalTarget) -> Result<Value,RuntimeError> {
         let _round = self.misses.lock().await;
-        self.confirm_life(target).await?;
-        self.kill_pane(&target.name).await?;
+        match self.confirm_life(target).await {
+            Ok(()) => self.kill_pane(&target.name).await?,
+            // O pane já saiu: encerrar pelo nome só poderia atingir outra sessão que o tenha ocupado agora.
+            Err(refused) => {
+                if !self.ended_on_its_own(target).await? { return Err(refused); }
+                self.close_shell(&target.name).await;
+            }
+        }
         registry.close(&target.key,target.generation).await?;
         let projection = !registry.has_entry(None,&target.name).await;
         self.clean(&target.name,&target.endpoint,target.app_pid,Some(target.key.clone()),projection).await;
@@ -682,7 +688,16 @@ impl Watcher {
             value
         };
         if let Some(target) = registry.codex_terminals().await.into_iter().find(|t|t.name == name) {
-            return Some(self.kill(registry,&target).await.map(|v|with_transcript(v,target.transcript.as_deref())));
+            // Sem sidecar, a conversa atual quem sabe é o ator: `target.transcript` é a da adoção, anterior a um `/new`.
+            let fallback = if transcript.is_some() { None } else {
+                let view = match registry.handle(&target.key,target.generation).await { Ok(handle) => handle.view().await, Err(error) => Err(error) };
+                view.inspect_err(|error|tracing::warn!(session=%name,code=%error.code,"conversa atual do Codex não lida ao encerrar; o nome fechado fica sem conversa"))
+                    .ok().and_then(|view|match view["rollout_path"].as_str().filter(|path|!path.is_empty()) {
+                        Some(path) => Some(PathBuf::from(path)),
+                        None => target.transcript.clone().filter(|_|view["thread_id"] == target.thread_id.as_str()),
+                    })
+            };
+            return Some(self.kill(registry,&target).await.map(|v|with_transcript(v,fallback.as_deref())));
         }
         let meta = match read { Ok(meta) => meta?, Err(error) => return Some(Err(error)) };
         if meta.get("headless").is_some_and(truthy) {
@@ -696,6 +711,22 @@ impl Watcher {
             self.clean(name,&c.endpoint,c.app_pid,c.key,projection).await;
         }
         Some(Ok(with_transcript(json!({"closed":true,"killed":true}),None)))
+    }
+
+    /// O lançador apaga o sidecar ao sair, e o `DELETE` do `hangar-codex` pode chegar antes de a vigia fechar
+    /// o ator: falta só a limpeza. A renomeada também não tem sidecar neste nome, mas o pane dela segue vivo;
+    /// com outra sessão já no nome, o encerramento a derrubaria.
+    async fn ended_on_its_own(&self,target:&CodexTerminalTarget) -> Result<bool,RuntimeError> {
+        let file = codex_sidecar::path(&codex_sidecar::dir(&self.cfg.home),&target.name);
+        if !matches!(tokio::task::spawn_blocking(move||codex_sidecar::read(&file)).await,Ok(Ok(None))) { return Ok(false); }
+        let (panes,problem) = self.cfg.mux.list_panes_checked().await.map_err(|_|super::close_name::mux_silent())?;
+        // Linha descartada na leitura não prova que o pane saiu.
+        if problem.is_some() { return Ok(false); }
+        // No psmux o id do pane não distingue sessões: o mesmo nascimento já basta para recusar.
+        let maybe_ours = |p:&Pane|cfg!(windows) && p.session_created == Some(target.terminal.created);
+        if panes.iter().any(|p|p.session == target.name || maybe_ours(p)) { return Ok(false); }
+        let tui = target.metadata.as_object().and_then(|meta|pid(meta,"tui_pid"));
+        Ok(gone(&panes,&target.name,Some((target.terminal.pane.as_str(),target.terminal.created)),tui).await)
     }
 
     /// Encerrar mira a vida, não o nome: logo depois de um renomear (ou com outra sessão no nome antigo) o
@@ -727,11 +758,17 @@ impl Watcher {
             Some(false) => return Err(RuntimeError::new("close_kill_survived","o terminal da sessão não fechou; nada foi encerrado")),
             None => return Err(RuntimeError::new("close_kill_mux","o multiplexador não respondeu; nada foi encerrado")),
         }
+        self.close_shell(name).await;
+        Ok(())
+    }
+
+    /// O shell `term-<nome>` que o app abriu, conferido pela marca dele.
+    async fn close_shell(&self,name:&str) {
+        let mux = crate::state::capture::MuxProcess::new(&self.cfg.mux_program,crate::state::capture::TIMEOUT);
         let hidden = format!("term-{name}");
         if mux.is_hidden(&hidden).await && mux.kill_session(&hidden).await != Some(true) {
             tracing::warn!(session=%name,"shell escondido do Codex com terminal não fechou");
         }
-        Ok(())
     }
 
     /// A vida acabou sem a sessão morrer (renomear, app-server ressubido): só o ator sai.

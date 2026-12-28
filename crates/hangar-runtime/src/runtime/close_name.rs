@@ -34,7 +34,7 @@ pub struct Closing { _claim:NameClaim, _ingress:ClosedIngress }
 
 pub(super) fn unconfirmed(message:&str) -> RuntimeError { RuntimeError::new(KILL_UNCONFIRMED,message) }
 
-fn mux_silent() -> RuntimeError { RuntimeError::new("close_kill_mux","o multiplexador não respondeu; nada foi encerrado") }
+pub(super) fn mux_silent() -> RuntimeError { RuntimeError::new("close_kill_mux","o multiplexador não respondeu; nada foi encerrado") }
 
 fn queue_failed() -> RuntimeError { RuntimeError::new(QUEUE_CLEAR_FAILED,"a sessão foi encerrada, mas a fila dela não foi apagada") }
 

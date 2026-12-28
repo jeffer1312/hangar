@@ -178,7 +178,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Cada sistema do servidor tem o próprio run no CI, e nenhum espera o outro.** O `server.yml` compila só o
   Linux e o `server-windows.yml`, com os mesmos gatilhos, só o Windows; o Package escuta os dois e confere cada
   sistema no workflow dele. Num run só, o `publish` e o Package do Linux esperavam os testes do Windows.
-  [Medição](#servidor-linux-e-windows-em-runs-separados-25112026).
+  Falha do Windows deixa o `Server Windows` vermelho (`experimental: false`): verde, ninguém sabia que o pacote não saiu.
+  [Medição](#servidor-linux-e-windows-em-runs-separados-25112026) e
+  [falha visível](#falha-do-servidor-no-windows-deixa-o-run-vermelho-28122026).
 - **`tmux` do Mac Intel compilado no CI, sem Homebrew (22/12/2026).** O Homebrew não publica mais pacote pronto para
   Intel, e o `brew install tmux` compilava também cmake e openssl: de 29 a 40 min por rodada, e o job estourava os 90 min.
   O `server-jobs.yml` compila só libevent, jemalloc e tmux, com versão e sha256 fixos, em 3 min 30 s (run 51098991409). O
@@ -2346,6 +2348,15 @@ só montou às 21:19. O Linux pronto esperou 25 minutos pelo Windows, que é exp
 existia só para o macOS (30/10/2026); a frase "Falha do Windows não segura a release do Linux" valia para falha, não
 para demora. O Windows foi para o `server-windows.yml`, run próprio com os mesmos gatilhos, e o Package passou a
 escutar os dois e a procurar os artefatos de cada sistema no workflow dele.
+
+## Falha do servidor no Windows deixa o run vermelho (28/12/2026)
+
+O Windows estava marcado como `experimental` (`continue-on-error`), do tempo em que dividia o run com o Linux. Com o run
+próprio, a marca só escondia a falha: entre 26 e 28/12/2026, 7 runs do `Server Windows` na main tiveram um job de testes
+vermelho e terminaram como `success`. O pacote do Windows não saía desses commits, e a tarefa agendada que recebe o webhook
+`workflow_run` do GitHub nunca disparava. O Package dispara no fim do run com qualquer resultado e confere os artefatos,
+então o Linux publica igual. O `native.yml` segue com o Windows `experimental`: lá os dois sistemas dividem o run, e o
+`publish` espera o `build` inteiro.
 
 ## O Atualizar da página Sobre não fica mudo (24/12/2026)
 
