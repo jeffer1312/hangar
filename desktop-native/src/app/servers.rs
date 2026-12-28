@@ -337,9 +337,10 @@ impl Hangar {
         let ended = |error: &Failure| error.status == Some(410) || (invite && super::invite::ends_invite(error.status));
         let Some(list) = self.remote.get_mut(&key) else { return Default::default() };
         match &update {
-            RemoteUpdate::Sessions(Ok(_)) | RemoteUpdate::Stream(Update::Online) => self.account.credential_answered(key.clone(), false),
-            RemoteUpdate::Sessions(Err(error)) | RemoteUpdate::Stream(Update::Offline(error)) if error.status == Some(401) =>
-                self.account.credential_answered(key.clone(), true),
+            RemoteUpdate::Sessions(Ok(_)) | RemoteUpdate::Stream(Update::Online) => { self.account.credential_answered(key.clone(), false); }
+            RemoteUpdate::Sessions(Err(error)) | RemoteUpdate::Stream(Update::Offline(error)) if error.status == Some(401) => {
+                self.account.credential_answered(key.clone(), true);
+            }
             _ => {}
         }
         // Ping e lista igual à de antes não redesenham: cada aviso aqui acordava todas as áreas.
