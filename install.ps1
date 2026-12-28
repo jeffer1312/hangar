@@ -2883,7 +2883,7 @@ Write-Host @"
   O QUE FAZER AGORA
    1. No PC: abra um terminal, digite  $primeiroAgente  e faca o login (so na primeira vez).
    2. $linha2
-      O app: iPhone na App Store; Android em Configuracoes > Instalar no celular, no app do computador.
+      O app: App Store (iPhone) ou Google Play (Android).
 "@
 if ($script:querTailscale -and -not $Update) { Write-Host '   3. No celular: instale o app Tailscale e entre com a MESMA conta do PC.' }
 elseif ($script:accessChoice -eq 'connect' -and -not $Update -and -not $App) {
