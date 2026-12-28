@@ -26,6 +26,8 @@ export function Pagina<T>({
   refreshControl,
   list,
   onScroll,
+  contentStyle,
+  floatingHeader,
   footer,
   bottom,
   followEnd,
@@ -39,6 +41,9 @@ export function Pagina<T>({
   list?: Pick<FlatListProps<T>, 'data' | 'renderItem' | 'keyExtractor'>;
   /** Para a tela que só anima o que está à vista. */
   onScroll?: ScrollViewProps['onScroll'];
+  contentStyle?: ScrollViewProps['contentContainerStyle'];
+  /** Mantém os atalhos sob o cabeçalho transparente sem alterar as posições dos cartões. */
+  floatingHeader?: ReactElement;
   /** Com `list`: o que vem depois da lista (Mostrar mais, ajustes do fim). */
   footer?: ReactElement;
   /** Barra parada embaixo da rolagem. */
@@ -95,17 +100,18 @@ export function Pagina<T>({
         onScroll={(event) => { page.onScroll(event); onScroll?.(event); }}
         onLayout={(event) => { frame.current = event.nativeEvent.layout.height; }}
         onContentSizeChange={contentSized}
-        scrollEventThrottle={100}
+        scrollEventThrottle={floatingHeader ? 50 : 100}
         // Sem isto o iOS limita a rolagem pedida ao recuo manual, que aqui é automático, e a ponta da página não chega.
         scrollToOverflowEnabled
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
-        contentContainerStyle={styles.conteudo}
+        contentContainerStyle={[styles.conteudo, contentStyle]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
         {children}
       </Scroll>}
+      {floatingHeader ? <View style={[styles.floating, { top: cabecalho }]}>{floatingHeader}</View> : null}
       {bottom}
     </Screen>
     </TourHidden.Provider>
@@ -113,6 +119,7 @@ export function Pagina<T>({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  floating: { position: 'absolute', left: theme.base.space[4], right: theme.base.space[4] },
   conteudo: {
     paddingTop: theme.base.space[3],
     paddingHorizontal: theme.base.space[3],

@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Platform, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ownServers, useServers } from '../../stores/servers';
@@ -54,49 +54,47 @@ export function useActiveSettingsServer(): SettingsServerInfo | null {
 /** Título da raiz e dos grupos: o servidor em que as páginas mexem fica embaixo, e tocar troca de servidor. */
 export function SettingsHeaderTitle({ title, server, onOpenServer }: { title: string; server: SettingsServerInfo | null; onOpenServer: () => void }) {
   const c = useSettingsColors();
-  const name = <Text style={[styles.title, { color: c.text }]} numberOfLines={1} accessibilityRole="header">{title}</Text>;
+  const name = <Text style={[styles.title, { color: c.text }]} numberOfLines={1} adjustsFontSizeToFit accessibilityRole="header">{title}</Text>;
   if (!server) return name;
   const where = (
     <View style={styles.server}>
       <View style={[styles.dot, { backgroundColor: server.color }]} />
-      <Text style={[styles.serverLabel, { color: c.muted }]} numberOfLines={1}>{server.label}</Text>
+      <Text style={[styles.serverLabel, { color: c.muted }]} numberOfLines={1} adjustsFontSizeToFit>{server.label}</Text>
       {server.canSwitch ? <Icon name="ChevronDown" size={12} color={c.muted} /> : null}
     </View>
   );
+  if (!server.canSwitch) {
+    return <View style={styles.block}>{name}<View accessible accessibilityLabel={server.connectionLabel}>{where}</View></View>;
+  }
   return (
-    <View style={styles.block}>
+    <Pressable style={styles.block} onPress={onOpenServer}
+      accessibilityRole="button" accessibilityLabel={`${title}, ${server.connectionLabel}`}
+      accessibilityHint={m.native_settings_switch_server()}>
       {name}
-      {server.canSwitch ? (
-        <Pressable
-          onPress={onOpenServer}
-          // O nome cabe na barra; o toque de 44 pt sobe por cima do título.
-          hitSlop={{ top: 20, bottom: 8, left: 24, right: 24 }}
-          accessibilityRole="button"
-          accessibilityLabel={server.connectionLabel}
-          accessibilityHint={m.native_settings_switch_server()}
-        >
-          {where}
-        </Pressable>
-      ) : <View accessible accessibilityLabel={server.connectionLabel}>{where}</View>}
-    </View>
+      {where}
+    </Pressable>
   );
 }
 
-/** Ação da direita do cabeçalho: a busca, o "Como funciona". */
+// No iPhone o vidro da pilha já acrescenta espaço em volta do ícone.
+const ACTION_SIZE = Platform.OS === 'ios' && Number.parseInt(Platform.Version, 10) >= 26 ? 26 : 44;
 export function SettingsHeaderAction({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
   const c = useSettingsColors();
+  const paired = icon === 'Search' || icon === 'ChevronLeft';
+  const side = paired ? ACTION_SIZE : 44;
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={styles.action}>
-      <Icon name={icon} size={20} color={c.text} />
+    <Pressable onPress={onPress} hitSlop={(44 - side) / 2} accessibilityRole="button" accessibilityLabel={label}
+      style={[styles.action, { width: side, height: side }]}>
+      <Icon name={icon} size={icon === 'ChevronLeft' ? 22 : 20} color={paired ? c.accent : c.text} />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  block: { alignItems: 'center', maxWidth: 220 },
-  title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
+  block: { alignItems: 'center', justifyContent: 'center', minHeight: 44, maxWidth: 220 },
+  title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
   server: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full },
-  serverLabel: { flexShrink: 1, fontSize: theme.base.text.xxs },
-  action: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  serverLabel: { flexShrink: 1, fontSize: theme.base.text.xs },
+  action: { alignItems: 'center', justifyContent: 'center' },
 }));
