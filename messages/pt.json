@@ -13831,7 +13831,7 @@
   "native_memory_map_note_alone": "sem ligação",
   "native_memory_map_note_close": "Fechar a nota",
   "native_tour_tip_central_memory_map_title": "Veja como as notas se ligam",
-  "native_tour_tip_central_memory_map_body": "Clique no mapa para abri-lo inteiro, buscar uma nota e ver a que ela está ligada.",
+  "native_tour_tip_central_memory_map_body": "Arraste o mapa para girá-lo. Clique nele para abri-lo inteiro, buscar uma nota e ver a que ela está ligada.",
   "native_central_widget_github_trending": "GitHub Trending",
   "native_central_widget_github_trending_hint": "Top 5 repositórios em alta no GitHub (Hoje ou Semana), sem autenticação.",
   "native_central_widget_github_activity": "GitHub · Atividade",
@@ -16860,5 +16860,15 @@
   "connect_google_unlink": "Desvincular",
   "connect_google_taken": "O Google {email} já abre outra conta, que tem computadores. Nada mudou.",
   "connect_google_cancelled": "O vínculo com o Google foi cancelado.",
-  "connect_google_failed": "O Google não respondeu. Tente vincular de novo."
+  "connect_google_failed": "O Google não respondeu. Tente vincular de novo.",
+  "login_apple_failed": "A Apple não confirmou a entrada. Tente de novo ou use o código por e-mail.",
+  "login_apple_email_taken": "Este e-mail já tem conta no Hangar. Entre com o código por e-mail e vincule a Apple depois, na tela Connect.",
+  "connect_error_apple_unavailable": "A entrada pela Apple está fora do ar. Use o código por e-mail.",
+  "connect_apple": "Apple",
+  "connect_apple_taken": "A Apple {email} já abre outra conta, que tem computadores ou empresa. Nada mudou.",
+  "connect_apple_failed": "A Apple não confirmou. Tente de novo.",
+  "connect_delete_account_apple": "Confirmar com a Apple e excluir",
+  "connect_step_email": "Cadastre o seu e-mail",
+  "connect_step_email_body": "É com ele que você entra no computador, em Configurações › Connect.",
+  "connect_delete_account_on_iphone": "Para excluir esta conta, abra o Hangar no iPhone em que você entrou com a Apple."
 }

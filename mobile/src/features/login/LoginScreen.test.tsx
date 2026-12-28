@@ -12,6 +12,14 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async (key: string) => { mocks.vault.delete(key); },
 }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
+// A fronteira nativa do iPhone: os módulos do binário e a folha da Apple.
+const ios = vi.hoisted(() => ({ modules: {} as Record<string, unknown>, signIn: vi.fn() }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: (name: string) => ios.modules[name] ?? null }));
+vi.mock('expo-apple-authentication', () => ({
+  signInAsync: ios.signIn, AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 },
+  AppleAuthenticationButtonType: { SIGN_IN: 0 }, AppleAuthenticationButtonStyle: { WHITE: 0, WHITE_OUTLINE: 1, BLACK: 2 },
+  AppleAuthenticationButton: ({ onPress }: { onPress: () => void }) => <button aria-label="fixture-apple" onClick={onPress} />,
+}));
 vi.mock('expo-router', () => ({ useFocusEffect: () => {}, useRouter: () => ({ push: mocks.push, replace: mocks.replace }) }));
 vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(),
   TextInput: (p: { accessibilityLabel?: string; value?: string; editable?: boolean; onChangeText?: (t: string) => void }) =>
@@ -42,6 +50,7 @@ vi.mock('./syncCrypto', () => ({
 }));
 
 import { useServers } from '../../stores/servers';
+import { loadAppleLogin } from '../connect/appleLogin';
 import { CONNECT_SERVICE_URL, useConnect } from '../connect/connectStore';
 import { LoginScreen } from './LoginScreen';
 import { hasDemo } from '../../net/demo';
@@ -110,6 +119,8 @@ beforeEach(async () => {
       if (url.pathname === '/v1/login/email/confirm') {
         return JSON.parse(String(init?.body)).code === '123456' ? json({ token: 'code-token', name: 'k3x9', created: true }) : json({}, 401);
       }
+      if (url.pathname === '/v1/login/apple') return json({ nonce: 'n1' });
+      if (url.pathname === '/v1/login/apple/finish') return json({ error: 'x', reason: 'apple_email_has_account' }, 409);
       if (url.pathname === '/v1/accounts/password-reset/confirm') return json({ token: 'reset-token', name: 'acme' });
       if (url.pathname === '/v1/accounts/email') return json({ email: 'ana@example.com', pending: null });
       if (url.pathname === '/v1/devices' && init?.method === 'POST') return json({ device_id: 'ad1', device_secret: 'ad-secret' });
@@ -146,6 +157,70 @@ afterEach(async () => {
 });
 
 const render = () => act(async () => root.render(<LoginScreen />));
+
+describe('Apple e Google na entrada', () => {
+  let platform: { OS: string };
+  let os = '';
+  const full = { ExponentConstants: { manifest: { ios: { usesAppleSignIn: true } } }, ExpoAppleAuthentication: {}, ExpoWebBrowser: {} };
+  const labels = () => [...el.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
+  // A tela já perguntou antes: quando esta resposta chega, a dela também chegou.
+  const withoutApple = () => act(async () => { expect(await loadAppleLogin()).toBeNull(); });
+  beforeEach(async () => {
+    platform = (await import('react-native')).Platform as { OS: string };
+    os = platform.OS;
+    platform.OS = 'ios';
+    ios.modules = full;
+    ios.signIn.mockReset();
+  });
+  afterEach(() => { platform.OS = os; });
+
+  it('no iPhone a Apple vem primeiro e o Google logo abaixo', async () => {
+    await render();
+    await vi.waitFor(() => expect(labels().slice(0, 2)).toEqual(['fixture-apple', m.login_google()]));
+    expect(el.textContent).toContain(m.login_or());
+  });
+
+  it.each([
+    ['app instalado antes dos módulos', { ExponentConstants: { manifest: { ios: {} } } }],
+    ['IPA do SideStore, com o módulo e sem a permissão', { ...full, ExponentConstants: { manifest: { ios: {} } } }],
+  ])('%s mostra só o e-mail', async (_case, modules) => {
+    ios.modules = modules;
+    await render();
+    await withoutApple();
+    expect(button('fixture-apple')).toBeUndefined();
+    expect(button(m.login_google())).toBeUndefined();
+    expect(el.textContent).not.toContain(m.login_or());
+    expect(el.querySelector(`input[aria-label="${m.login_your_email()}"]`)).toBeTruthy();
+  });
+
+  it('o Android continua só com o Google', async () => {
+    platform.OS = 'android';
+    await render();
+    await withoutApple();
+    expect(button(m.login_google())).toBeTruthy();
+    expect(button('fixture-apple')).toBeUndefined();
+  });
+
+  it('fechar a folha da Apple não mostra erro', async () => {
+    ios.signIn.mockRejectedValue(Object.assign(new Error('fixture-cancel'), { code: 'ERR_REQUEST_CANCELED' }));
+    await render();
+    await vi.waitFor(() => expect(button('fixture-apple')).toBeTruthy());
+    await click('fixture-apple');
+    await vi.waitFor(() => expect(ios.signIn).toHaveBeenCalled());
+    await vi.waitFor(() => expect(button(m.login_google())!.disabled).toBe(false));
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('e-mail que já tem conta fica preenchido, com o que fazer', async () => {
+    ios.signIn.mockResolvedValue({ identityToken: 'id-token', authorizationCode: 'auth-code', email: 'ana@example.com' });
+    await render();
+    await vi.waitFor(() => expect(button('fixture-apple')).toBeTruthy());
+    await click('fixture-apple');
+    await vi.waitFor(() => expect(el.textContent).toContain(m.login_apple_email_taken()));
+    expect((el.querySelector(`input[aria-label="${m.login_your_email()}"]`) as HTMLInputElement).value).toBe('ana@example.com');
+    expect(useConnect.getState().account).toBeNull();
+  });
+});
 
 describe('entrar no Hangar', () => {
   const sentCodes = () => vi.mocked(fetch).mock.calls.filter(([input]) => new URL(String(input)).pathname === '/v1/login/email').length;

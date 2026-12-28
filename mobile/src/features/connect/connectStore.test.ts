@@ -18,8 +18,13 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async (key: string) => { vault.delete(key); },
 }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
+// A fronteira nativa do iPhone: os módulos do binário, a folha da Apple e a do Google.
+const ios = vi.hoisted(() => ({ modules: {} as Record<string, unknown>, signIn: vi.fn(), session: vi.fn() }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: (name: string) => ios.modules[name] ?? null }));
+vi.mock('expo-apple-authentication', () => ({ isAvailableAsync: async () => true, signInAsync: ios.signIn, AppleAuthenticationScope: { FULL_NAME: 0, EMAIL: 1 } }));
+vi.mock('expo-web-browser', () => ({ openAuthSessionAsync: ios.session }));
 
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import { useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
 import { savePendingGoogle } from './googleLogin';
@@ -1037,7 +1042,8 @@ describe('retorno do Google', () => {
 });
 
 describe('vínculo com o Google', () => {
-  const linked = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana.lima@example.com', removable: true } };
+  const linked = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana.lima@example.com', removable: true },
+    apple_available: false, apple: null };
   const unlinked = { ...linked, google: null };
   const finishes = (calls: Call[]) => calls.filter((call) => call.url.pathname === '/v1/accounts/google/finish');
   const service = (finish: (call: Call) => Response = () => json(linked)) => network({ machines: [], device: 'approved', route: (call) => {
@@ -1140,6 +1146,181 @@ describe('vínculo com o Google', () => {
     await connect().unlinkGoogle();
     expect(connect().settings).toEqual(unlinked);
     expect(calls.filter((call) => call.method === 'DELETE').map((call) => [call.url.pathname, call.device])).toEqual([['/v1/accounts/google', 'ad1:ad-secret']]);
+  });
+});
+
+describe('entrada no iPhone', () => {
+  const GOOGLE_URL = 'https://accounts.google.com/o/oauth2/v2/auth?state=s';
+  const credential = { identityToken: 'id-token', authorizationCode: 'auth-code', email: 'ana@example.com' };
+  const cancelled = () => Object.assign(new Error('fixture-cancel'), { code: 'ERR_REQUEST_CANCELED' });
+  const settings = { require_approval: false, has_password: true, google_available: true, google: null, apple_available: true, apple: null };
+  const linked = { ...settings, apple: { email: 'ana@example.com', removable: true } };
+  const os = Platform.OS;
+  let events: { evento?: string; codigo?: string }[] = [];
+  const service = (route: (call: Call) => Response | undefined = () => undefined) => network({ machines: [], device: 'approved', route: (call) => {
+    const custom = route(call);
+    if (custom) return custom;
+    const { pathname } = call.url;
+    if (pathname === '/v1/login/google') return json({ url: GOOGLE_URL });
+    if (pathname.endsWith('/login/apple') || pathname.endsWith('/deletion-apple') || (pathname === '/v1/accounts/apple' && call.method === 'POST')) return json({ nonce: 'n1' });
+    if (pathname.endsWith('/login/apple/finish') || pathname.endsWith('/login/google/finish')) return json({ token: 'new-token', name: 'k3x9', created: true });
+    if (pathname === '/v1/accounts/apple/finish') return json(linked);
+    if (pathname === '/v1/accounts/apple' || pathname === '/v1/accounts/settings') return json(settings);
+    return undefined;
+  } });
+  const paths = (calls: Call[]) => calls.map((call) => `${call.method} ${call.url.pathname}`);
+  beforeEach(() => {
+    (Platform as { OS: string }).OS = 'ios';
+    ios.modules = { ExponentConstants: { manifest: { ios: { usesAppleSignIn: true } } }, ExpoAppleAuthentication: {}, ExpoWebBrowser: {} };
+    ios.signIn.mockReset().mockResolvedValue(credential);
+    ios.session.mockReset();
+    events = [];
+    configureDiag({ registrar: (event) => { events.push(event); }, novoReq: () => '' });
+  });
+  afterEach(() => { (Platform as { OS: string }).OS = os; });
+
+  it('a Apple recebe o nonce do serviço, e a prova dela abre a conta', async () => {
+    const calls = service();
+    expect(await connect().signInApple()).toEqual({ kind: 'done' });
+    expect(ios.signIn).toHaveBeenCalledWith({ nonce: 'n1', requestedScopes: [1] });
+    expect(calls.find((call) => call.url.pathname === '/v1/login/apple/finish')?.body).toEqual({ identity_token: 'id-token', authorization_code: 'auth-code' });
+    expect(connect()).toMatchObject({ account: { token: 'new-token', name: 'k3x9' }, entered: { created: true } });
+    expect(paths(calls)).toContain('POST /v1/devices');
+  });
+
+  it('fechar a folha da Apple volta em silêncio', async () => {
+    const calls = service();
+    ios.signIn.mockRejectedValue(cancelled());
+    expect(await connect().signInApple()).toEqual({ kind: 'cancelled' });
+    expect(connect().account).toBeNull();
+    expect(paths(calls)).toEqual(['POST /v1/login/apple']);
+    expect(events).toEqual([]);
+  });
+
+  it('e-mail que já tem conta volta com ele, sem entrar', async () => {
+    service(({ url }) => (url.pathname === '/v1/login/apple/finish' ? json({ error: 'x', reason: 'apple_email_has_account' }, 409) : undefined));
+    expect(await connect().signInApple()).toEqual({ kind: 'taken', email: 'ana@example.com' });
+    ios.signIn.mockResolvedValue({ ...credential, email: null });
+    expect(await connect().signInApple()).toEqual({ kind: 'taken', email: '' });
+    expect(connect().account).toBeNull();
+  });
+
+  it.each([
+    ['serviço sem a chave', '/v1/login/apple', 503, 'apple_unavailable', () => m.connect_error_apple_unavailable()],
+    ['serviço anterior à entrada', '/v1/login/apple', 404, null, () => m.connect_error_apple_unavailable()],
+    ['prova recusada', '/v1/login/apple/finish', 401, null, () => m.login_apple_failed()],
+  ])('%s diz o motivo e vai ao diário', async (_case, path, status, reason, message) => {
+    service(({ url }) => (url.pathname === path ? json({ error: 'x', reason }, status) : undefined));
+    await expect(connect().signInApple()).rejects.toThrow(message());
+    expect(events).toMatchObject([{ evento: 'connect.apple_failed', codigo: String(status) }]);
+  });
+
+  it('sessão encerrada com a folha da Apple aberta sai da conta em vez de culpar a Apple', async () => {
+    service(({ url, method }) => (url.pathname === '/v1/accounts' && method === 'DELETE' ? json({ error: 'x', reason: null }, 401) : undefined));
+    await open();
+    expect(await connect().deleteAccountWithApple()).toBe('session_ended');
+    expect(connect()).toMatchObject({ account: null, notice: m.connect_session_ended() });
+    expect(events).toEqual([]);
+  });
+
+  it('conta que só a Apple abre cadastra o e-mail com a prova dela, e fechar a folha não pede código', async () => {
+    let taken = false;
+    const calls = service(({ url, method }) => (url.pathname === '/v1/accounts/email-apple' ? json({ nonce: 'n1' })
+      : url.pathname !== '/v1/accounts/email' ? undefined
+        : method === 'GET' ? json({ email: null, pending: null }) : taken ? json({ error: 'x', reason: 'email_taken' }, 409) : new Response(null, { status: 202 })));
+    await open();
+    ios.signIn.mockRejectedValueOnce(cancelled());
+    expect(await connect().addEmailWithApple('ana@example.com')).toBe(false);
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+    expect(await connect().addEmailWithApple('ana@example.com')).toBe(true);
+    expect(calls.filter((call) => call.method === 'PUT').map((call) => [call.url.pathname, call.device, call.body])).toEqual([
+      ['/v1/accounts/email', 'ad1:ad-secret', { name: 'acme', email: 'ana@example.com', apple: { identity_token: 'id-token', authorization_code: 'auth-code' } }],
+    ]);
+    taken = true;
+    await expect(connect().addEmailWithApple('ana@example.com')).rejects.toThrow(m.connect_email_taken());
+  });
+
+  it('sessão encerrada ao cadastrar o e-mail pela Apple sai da conta', async () => {
+    service(({ url }) => (url.pathname === '/v1/accounts/email-apple' ? json({ error: 'x', reason: null }, 401) : undefined));
+    await open();
+    await expect(connect().addEmailWithApple('ana@example.com')).rejects.toThrow(m.connect_session_ended());
+    expect(connect()).toMatchObject({ account: null, notice: m.connect_session_ended() });
+    expect(events).toEqual([]);
+  });
+
+  it('recusa do próprio iPhone não vira erro de rede', async () => {
+    service();
+    ios.signIn.mockRejectedValue(Object.assign(new Error('fixture'), { code: 'ERR_REQUEST_UNKNOWN' }));
+    await expect(connect().signInApple()).rejects.toThrow(m.login_apple_failed());
+    expect(events).toMatchObject([{ evento: 'connect.apple_failed', codigo: 'err_request_unknown' }]);
+  });
+
+  it('o Google abre por cima do app, e o retorno abre a conta sem passar pela rota', async () => {
+    const browser = vi.spyOn(Linking, 'openURL');
+    ios.session.mockResolvedValue({ type: 'success', url: 'hangar://connect-login?code=fixture-code' });
+    const calls = service();
+    expect(await connect().startGoogle()).toBe(true);
+    expect(ios.session).toHaveBeenCalledWith(GOOGLE_URL, 'hangar://connect-login');
+    expect(browser).not.toHaveBeenCalled();
+    expect(calls.find((call) => call.url.pathname === '/v1/login/google/finish')?.body).toMatchObject({ code: 'fixture-code' });
+    expect(connect()).toMatchObject({ account: { token: 'new-token' }, googleWaiting: false });
+    browser.mockRestore();
+  });
+
+  it.each([
+    ['fechar a janela', { type: 'cancel' }],
+    ['recusar no Google', { type: 'success', url: 'hangar://connect-login?error=google_cancelled' }],
+  ])('%s não é erro e gasta o pedido', async (_case, result) => {
+    ios.session.mockResolvedValue(result);
+    service();
+    expect(await connect().startGoogle()).toBe(true);
+    expect(connect()).toMatchObject({ account: null, googleWaiting: false });
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(events).toEqual([]);
+  });
+
+  it('janela do Google que não abre diz que falhou e vai ao diário', async () => {
+    ios.session.mockRejectedValue(new Error('fixture'));
+    service();
+    await expect(connect().startGoogle()).rejects.toThrow(m.login_google_failed());
+    expect(events).toMatchObject([{ evento: 'connect.google_failed', codigo: 'connect_google_session_failed' }]);
+  });
+
+  it('vincula a Apple com a credencial do aparelho, e desvincular atualiza os ajustes', async () => {
+    const calls = service();
+    await open();
+    await connect().linkApple();
+    expect(connect()).toMatchObject({ settings: linked, appleTaken: '', entered: null });
+    await connect().unlinkApple();
+    expect(connect().settings?.apple).toBeNull();
+    expect(calls.filter((call) => call.url.pathname.startsWith('/v1/accounts/apple')).map((call) => [call.method, call.device]))
+      .toEqual([['POST', 'ad1:ad-secret'], ['POST', 'ad1:ad-secret'], ['DELETE', 'ad1:ad-secret']]);
+  });
+
+  it('Apple de outra conta guarda o e-mail dela, e fechar a folha não muda nada', async () => {
+    service(({ url }) => (url.pathname === '/v1/accounts/apple/finish' ? json({ taken: 'bia@example.com' }) : undefined));
+    await open();
+    useConnect.setState({ settings });
+    await connect().linkApple();
+    expect(connect()).toMatchObject({ settings, appleTaken: 'bia@example.com' });
+    ios.signIn.mockRejectedValue(cancelled());
+    await connect().linkApple();
+    expect(connect()).toMatchObject({ settings, appleTaken: '' });
+  });
+
+  it('exclusão pela Apple: fechar a folha mantém a conta, a recusa não derruba a sessão, e a prova aceita exclui', async () => {
+    let refuse = true;
+    const calls = service(({ url, method }) => (url.pathname === '/v1/accounts' && method === 'DELETE'
+      ? refuse ? json({ error: 'x', reason: 'wrong_code' }, 401) : empty() : undefined));
+    await open();
+    ios.signIn.mockRejectedValueOnce(cancelled());
+    expect(await connect().deleteAccountWithApple()).toBe('cancelled');
+    await expect(connect().deleteAccountWithApple()).rejects.toThrow(m.connect_apple_failed());
+    expect(connect().account?.name).toBe('acme');
+    refuse = false;
+    expect(await connect().deleteAccountWithApple()).toBe('deleted');
+    expect(calls.filter((call) => call.url.pathname === '/v1/accounts').at(-1)?.body).toEqual({ apple: { identity_token: 'id-token', authorization_code: 'auth-code' } });
+    expect(connect()).toMatchObject({ account: null, notice: m.connect_account_deleted() });
   });
 });
 

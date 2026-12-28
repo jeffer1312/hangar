@@ -902,6 +902,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   quando a conta não define nenhum: campo nulo virava flag ausente, e a sessão nascia no que a
   máquina tivesse. **Em plano, sessão cuja base é bypass não pergunta por ferramenta** — só o
   `ExitPlanMode`, que é o cartão do plano. Quem nasce no plano grava a base.
+- **Em bypass, o Claude sem terminal não para num cartão de ferramenta** (28/12/2026). A CLI tem travas que perguntam mesmo assim, quando
+  não sabe o que será apagado: `cd` antes do `rm` com curinga, variável que pode estar vazia, comando que ela não terminou de analisar.
+  Esse pedido (`decision_reason_type: safetyCheck`) o motor nega com o `decision_reason`, que já diz como reescrever
+  (`settle_in_bypass`), também em plano com base em bypass; o mesmo comando do mesmo agente, de novo no turno, vira cartão. Os outros
+  pedidos ele permite. Cada resposta deixa uma linha na conversa; pergunta do agente e `ExitPlanMode` continuam da pessoa. Liberar tudo
+  foi descartado: perdia a proteção contra o `rm` com variável vazia. Na reconexão vale o modo gravado, não o do `init` guardado pelo
+  cano, que é do começo do turno e liberaria comando de quem já saiu do bypass. No terminal, a trava segue como a CLI a mostra.
 - **Codex sem terminal: `thread/start` leva o modelo, o esforço não** — não existe campo pra ele
   ali. Sem um `thread/settings/update` depois, o nível escolhido some no `model_reasoning_effort`
   do `config.toml`.

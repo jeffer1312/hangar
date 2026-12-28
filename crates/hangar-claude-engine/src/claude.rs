@@ -45,6 +45,8 @@ pub struct ClaudeEngine {
     previous_non_plan: Option<String>,
     restore_plan: Option<(String,String)>,
     pending: Vec<(RequestId,Value)>,
+    /// Agente e comando devolvidos neste turno para reescrever: o mesmo de novo vai à pessoa.
+    returned: BTreeSet<(String,String)>,
     question: Option<Value>,
     waiters: BTreeMap<RequestId,Waiter>,
     wires: BTreeMap<String,Wire>,
@@ -227,7 +229,7 @@ impl ClaudeEngine {
         let mut engine = Self { crash_reporter:None,interactions:None,generation,clock,counter:metadata["runtime_counter"].as_u64().unwrap_or(0),alive:true,transport_up:true,
             initialized:metadata["initialized"] == true,initializing:metadata["initialized"] != true,
             init_warning:None,in_progress:false,state,model:string(&metadata["model"]),effort:string(&metadata["effort"]),
-            permission_mode,previous_non_plan,restore_plan:None,pending:Vec::new(),question:None,
+            permission_mode,previous_non_plan,restore_plan:None,pending:Vec::new(),returned:BTreeSet::new(),question:None,
             waiters:BTreeMap::new(),wires:BTreeMap::new(),retired_writes:BTreeSet::new(),policies:BTreeMap::new(),last_format_request:None,format_gate:FormatGate::default(),reload_deadline:clock.monotonic_s+10.0,
             rate_limit_info:Value::Null,turn_limit:None,turn_error:None,commands:metadata.get("commands").filter(|commands|!commands.is_null()).cloned(),terminal_commands:metadata.get("terminal_commands").cloned().unwrap_or_else(||json!([])),
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
@@ -550,7 +552,7 @@ impl ClaudeEngine {
         self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed = None; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
         self.gentle.clear();
         self.drop_turn_notices();
-        self.pending.clear(); self.question = None; self.clear_streams(&mut effects);
+        self.pending.clear(); self.returned.clear(); self.question = None; self.clear_streams(&mut effects);
         effects.extend(self.hydrate(snapshot)?);
         Ok(effects)
     }
@@ -602,6 +604,7 @@ impl ClaudeEngine {
         self.token_chars = 0; self.thinking_start = None; self.thought_s = 0.0; self.compacting = false;
         // Hook já lento antes do turno começou com a sessão parada (assíncrono que talvez nunca responda).
         self.hooks_running.retain(|_,hook|!hook.shown);
+        self.returned.clear();
     }
 
     /// Novo turno da pessoa limpa o erro do turno anterior (em memória e no sidecar), sem esperar o próximo `result`.
@@ -1431,8 +1434,10 @@ impl ClaudeEngine {
                     if let Some(call) = request["tool_use_id"].as_str() { question["tool_use_id"] = json!(call); }
                     if let Some(source) = request["input"]["metadata"]["source"].as_str() { question["source"] = json!(source); }
                     self.question = Some(question);
+                } else if let Some(settled) = self.settle_in_bypass(&request) {
+                    self.answer_in_bypass(request_id,&request,settled,effects);
                 } else if self.permission_mode.as_deref() == Some("plan") && self.previous_non_plan.as_deref() == Some("bypassPermissions")
-                    && !["ExitPlanMode","Edit","Write","MultiEdit","NotebookEdit"].contains(&tool) {
+                    && !unchecked_command(&request) && !["ExitPlanMode","Edit","Write","MultiEdit","NotebookEdit"].contains(&tool) {
                     let id = self.server_answer_id();
                     self.answer(id,request_id,
                         json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(||json!({}))}),effects);
@@ -1742,11 +1747,48 @@ impl ClaudeEngine {
         true
     }
 
+    /// Em bypass a CLI ainda pergunta por conta própria, e o cartão parava a sessão até alguém ver. Comando que ela não
+    /// consegue conferir (`safetyCheck`) volta ao agente com o motivo, que diz como reescrever; o resto é permitido.
+    /// `None`, a pessoa decide: a aprovação do plano e o mesmo comando devolvido uma segunda vez.
+    fn settle_in_bypass(&mut self,request:&Value) -> Option<Settled> {
+        let unchecked = unchecked_command(request);
+        let bypass = |mode:&Option<String>|mode.as_deref() == Some("bypassPermissions");
+        // No plano com base em bypass, o resto do que se permite tem regra própria, em quem recebe o pedido.
+        let planning = unchecked && self.permission_mode.as_deref() == Some("plan") && bypass(&self.previous_non_plan);
+        if !(bypass(&self.permission_mode) || planning) || request["tool_name"] == "ExitPlanMode" { return None; }
+        if !unchecked { return Some(Settled::Allow); }
+        let text = |value:&Value|value.as_str().unwrap_or("").to_owned();
+        self.returned.insert((text(&request["agent_id"]),text(&request["input"]["command"])))
+            .then(||Settled::Rewrite(text(&request["decision_reason"])))
+    }
+
+    /// Responde sem cartão e deixa a linha na conversa.
+    fn answer_in_bypass(&mut self,request_id:RequestId,request:&Value,settled:Settled,effects:&mut Vec<Effect>) {
+        let (label,body) = match settled {
+            Settled::Allow => ("Liberado pelo bypass",
+                json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(||json!({}))})),
+            Settled::Rewrite(reason) => ("Devolvido para o agente reescrever",
+                json!({"behavior":"deny","message":format!("{reason}\n\n{REWRITE}").trim_start()})),
+        };
+        let id = self.server_answer_id();
+        self.answer(id,request_id,body,effects);
+        let (tool,detail) = permission_parts(request);
+        if !self.replaying { self.cli_note(None,format!("⚙️ {label}: {tool} {detail}").trim_end().to_owned(),effects); }
+    }
+
     fn set_mode(&mut self,selected:&str,operation_id:Option<String>,effects:&mut Vec<Effect>) {
         let selected = mode(selected);
         if selected != "plan" { self.previous_non_plan = Some(selected.clone()); }
         self.permission_mode = Some(selected);
         effects.push(Effect::PersistClaude {operation_id,patch:json!({"permission_mode":self.permission_mode,"previous_non_plan":self.previous_non_plan})});
+        // O que já esperava quando a sessão entrou em bypass sai junto, menos o que a pessoa acabou de responder.
+        let waiting:Vec<_> = self.pending.iter()
+            .filter(|(id,_)|!self.wires.values().any(|wire|wire.kind == "answer" && !wire.final_result && wire.request_id.as_ref() == Some(id))).cloned().collect();
+        for (id,request) in waiting {
+            let Some(settled) = self.settle_in_bypass(&request) else { continue };
+            self.pending.retain(|(pending,_)|*pending != id);
+            self.answer_in_bypass(id,&request,settled,effects);
+        }
     }
 
     fn on_system(&mut self,event:&Value,effects:&mut Vec<Effect>) {
@@ -1757,7 +1799,8 @@ impl ClaudeEngine {
             if let Some(surface) = self.surface.as_mut() { let out = surface.on_notice(event,now); Self::surface_out(effects,out); }
             return;
         }
-        if let Some(selected) = event["permissionMode"].as_str() {
+        // O `init` relido na reconexão é o do começo do turno: o modo gravado é mais novo, e o velho liberaria comando.
+        if let Some(selected) = event["permissionMode"].as_str().filter(|_|!self.replaying || self.permission_mode.is_none()) {
             let restore = self.restore_plan.clone();
             self.set_mode(selected,None,effects);
             if selected != "plan" {
@@ -2381,11 +2424,27 @@ fn terminal_reason_text(reason:&str,result:&Value) -> Option<String> {
     }.to_owned())
 }
 
+/// Comando que a CLI não consegue conferir: ela não sabe o que ele vai apagar.
+fn unchecked_command(request:&Value) -> bool { request["tool_name"] == "Bash" && request["decision_reason_type"] == "safetyCheck" }
+
+/// Como um pedido de permissão se resolve sem a pessoa.
+enum Settled { Allow, Rewrite(String) }
+
+const REWRITE: &str = "O Hangar devolveu este comando sozinho; a pessoa não o recusou. Continue a tarefa: reescreva o comando de um jeito que \
+    deixe claro o que será apagado (caminho completo no próprio comando, sem `cd` antes, ou `${VAR:?}`), divida em chamadas menores se \
+    ele for longo, e rode de novo.";
+
 fn permission_text(request:&Value) -> String {
+    let (tool,detail) = permission_parts(request);
+    format!("Permitir {tool}? {detail}").trim().into()
+}
+
+/// A ferramenta e o que ela vai fazer, em até 200 letras.
+fn permission_parts(request:&Value) -> (&str,String) {
     let detail = request["description"].as_str().or_else(||request["input"]["command"].as_str())
         .or_else(||request["input"]["file_path"].as_str()).or_else(||request["input"]["path"].as_str()).unwrap_or("");
     let detail = if detail.chars().count() > 200 { format!("{}…",detail.chars().take(200).collect::<String>()) } else { detail.into() };
-    format!("Permitir {}? {detail}",request["tool_name"].as_str().unwrap_or("ferramenta")).trim().into()
+    (request["tool_name"].as_str().unwrap_or("ferramenta"),detail)
 }
 
 fn parse_cli_version(raw:&str) -> Option<(u32,u32,u32)> {

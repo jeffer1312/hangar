@@ -41,10 +41,16 @@ export interface AccountDevice {
 }
 /** Entrada pelo código do e-mail ou pelo Google. `created`: o e-mail ainda não tinha conta. */
 export interface SignedIn { account: AccountSession; name: string; created: boolean }
-/** Google que abre esta conta. `removable: false`: é o do próprio e-mail dela, que a abriria de qualquer jeito. */
-export interface LinkedGoogle { email: string; removable: boolean }
-/** `google_available`: o serviço tem o vínculo com o Google (serviço antigo não manda). */
-export interface AccountSettings { require_approval: boolean; has_password: boolean; google_available: boolean; google: LinkedGoogle | null }
+/** Google ou Apple que abre esta conta. `removable: false`: sem ele a conta ficaria sem entrada, ou o e-mail dela a abriria de qualquer jeito. */
+export interface LinkedLogin { email: string; removable: boolean }
+/** `google_available` e `apple_available`: o serviço tem o vínculo (serviço antigo não manda). */
+export interface AccountSettings {
+  require_approval: boolean; has_password: boolean;
+  google_available: boolean; google: LinkedLogin | null;
+  apple_available: boolean; apple: LinkedLogin | null;
+}
+/** O que a Apple entrega ao app para um `nonce` do serviço; quem confere é ele. */
+export interface AppleProof { identityToken: string; authorizationCode: string }
 
 const fail = (code: string, status?: number, fromService = false) => Object.assign(new Error(code), { code, status }, fromService ? { fromService } : {});
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value)
@@ -54,7 +60,7 @@ const STATUSES: readonly unknown[] = ['pending', 'approved', 'revoked'];
 // Motivos do erro do serviço que a tela explica; qualquer outro vira o genérico.
 const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable',
   'wrong_password', 'email_unconfirmed', 'help_limit', 'help_unavailable',
-  'wrong_code', 'google_unavailable', 'same_login'];
+  'wrong_code', 'google_unavailable', 'same_login', 'apple_unavailable', 'apple_email_has_account'];
 
 async function request(base: string, path: string, init: RequestInit): Promise<unknown> {
   // A senha da conta passa por aqui: http só em loopback, que é o caso dos testes.
@@ -190,12 +196,34 @@ export function finishGoogleLogin(serviceUrl: string, code: string, verifier: st
   return signedIn(serviceUrl, '/v1/login/google/finish', { code, verifier });
 }
 
+async function appleNonce(start: () => Promise<unknown>): Promise<string> {
+  const { nonce } = record(await proving(start));
+  if (!filled(nonce)) throw fail('connect_response_invalid');
+  return nonce;
+}
+
+const appleBody = ({ identityToken, authorizationCode }: AppleProof) => ({ identity_token: identityToken, authorization_code: authorizationCode });
+
+/** `nonce` que vai cru no pedido à Apple. `connect_apple_unavailable`: serviço sem a chave; 404: serviço anterior a esta entrada. */
+export function startAppleLogin(serviceUrl: string): Promise<string> {
+  return appleNonce(() => post(serviceUrl, '/v1/login/apple', {}));
+}
+
+/** `connect_apple_email_has_account`: o e-mail já é de uma conta, e a Apple não prova que ela é da mesma pessoa. */
+export function finishAppleLogin(serviceUrl: string, proof: AppleProof): Promise<SignedIn> {
+  return signedIn(serviceUrl, '/v1/login/apple/finish', appleBody(proof));
+}
+
+const linkedLogin = (raw: unknown): LinkedLogin | null => {
+  const { email, removable } = record(raw);
+  return filled(email) ? { email, removable: removable === true } : null;
+};
+
 const settingsOf = (raw: unknown): AccountSettings => {
-  const { require_approval: approval, has_password: password, google_available: available, google } = record(raw);
+  const { require_approval: approval, has_password: password, google_available: google, apple_available: apple, ...linked } = record(raw);
   if (typeof approval !== 'boolean' || typeof password !== 'boolean') throw fail('connect_response_invalid');
-  const { email, removable } = record(google);
-  return { require_approval: approval, has_password: password, google_available: available === true,
-    google: filled(email) ? { email, removable: removable === true } : null };
+  return { require_approval: approval, has_password: password, google_available: google === true, google: linkedLogin(linked.google),
+    apple_available: apple === true, apple: linkedLogin(linked.apple) };
 };
 
 /** Só responde a aparelho liberado. */
@@ -213,15 +241,34 @@ export function startGoogleLink(session: AccountSession, challenge: string, redi
   return googleAddress(() => post(session.serviceUrl, '/v1/accounts/google', { challenge, redirect }, auth(session)));
 }
 
-/** `taken`: o e-mail do Google que já abre outra conta com computadores, e nada mudou. */
-export async function finishGoogleLink(session: AccountSession, code: string, verifier: string): Promise<{ taken: string } | { settings: AccountSettings }> {
-  const answer = await proving(() => post(session.serviceUrl, '/v1/accounts/google/finish', { code, verifier }, auth(session)));
+/** `taken`: o e-mail do Google ou da Apple que já abre outra conta com computadores, e nada mudou. */
+export type LinkResult = { taken: string } | { settings: AccountSettings };
+
+async function finishLink(session: AccountSession, path: string, body: Record<string, string>): Promise<LinkResult> {
+  const answer = await proving(() => post(session.serviceUrl, path, body, auth(session)));
   const { taken } = record(answer);
   return filled(taken) ? { taken } : { settings: settingsOf(answer) };
 }
 
+export function finishGoogleLink(session: AccountSession, code: string, verifier: string): Promise<LinkResult> {
+  return finishLink(session, '/v1/accounts/google/finish', { code, verifier });
+}
+
 export async function unlinkGoogle(session: AccountSession): Promise<AccountSettings> {
   return settingsOf(await request(session.serviceUrl, '/v1/accounts/google', { method: 'DELETE', headers: auth(session) }));
+}
+
+/** Vincula uma Apple à conta aberta, como `startAppleLogin`; só aparelho liberado. */
+export function startAppleLink(session: AccountSession): Promise<string> {
+  return appleNonce(() => post(session.serviceUrl, '/v1/accounts/apple', {}, auth(session)));
+}
+
+export function finishAppleLink(session: AccountSession, proof: AppleProof): Promise<LinkResult> {
+  return finishLink(session, '/v1/accounts/apple/finish', appleBody(proof));
+}
+
+export async function unlinkApple(session: AccountSession): Promise<AccountSettings> {
+  return settingsOf(await request(session.serviceUrl, '/v1/accounts/apple', { method: 'DELETE', headers: auth(session) }));
 }
 
 /** "Não fui eu": tira o aparelho, o que entrou no mesmo login e o que esses liberaram. `connect_same_login` se for o de quem pede. */
@@ -234,6 +281,11 @@ export async function requestDeletionCode(session: AccountSession): Promise<stri
   const { request_id: id } = record(await request(session.serviceUrl, '/v1/accounts/deletion-code', { method: 'POST', headers: auth(session) }));
   if (!filled(id)) throw fail('connect_response_invalid');
   return id;
+}
+
+/** `nonce` para excluir a conta que só entra pela Apple; a prova vai em `deleteAccount`. */
+export function startAppleDeletion(session: AccountSession): Promise<string> {
+  return appleNonce(() => post(session.serviceUrl, '/v1/accounts/deletion-apple', {}, auth(session)));
 }
 
 /** E-mail confirmado da conta e o que ainda espera o código. */
@@ -278,6 +330,16 @@ export async function askHelp(session: AccountSession, question: string, history
 export async function changeEmail(serviceUrl: string, name: string, password: string, email: string): Promise<void> {
   await proving(() => request(serviceUrl, '/v1/accounts/email', { method: 'PUT', body: JSON.stringify({ name, password, email }) }),
     'credentials_mismatch');
+}
+
+/** `nonce` para cadastrar o e-mail da conta que só a Apple abre; a prova vai em `changeEmailByApple`. */
+export function startAppleEmail(session: AccountSession): Promise<string> {
+  return appleNonce(() => post(session.serviceUrl, '/v1/accounts/email-apple', {}, auth(session)));
+}
+
+/** `changeEmail` na conta que só a Apple abre. */
+export async function changeEmailByApple(session: AccountSession, name: string, email: string, proof: AppleProof): Promise<void> {
+  await proving(() => request(session.serviceUrl, '/v1/accounts/email', { method: 'PUT', body: JSON.stringify({ name, email, apple: appleBody(proof) }), headers: auth(session) }));
 }
 
 /** Erros: `connect_code_mismatch` (errado ou vencido), `connect_email_taken` (outra conta já o confirmou). */
@@ -413,9 +475,13 @@ export async function changeAccountPassword(session: AccountSession, oldPassword
     auth(session));
 }
 
-/** Exclui a conta no serviço; a senha ou o código de `requestDeletionCode` prova que é o dono. */
-export async function deleteAccount(session: AccountSession, proof: string | { requestId: string; code: string }): Promise<void> {
-  const body = typeof proof === 'string' ? { password: proof } : { email_code: { request_id: proof.requestId, code: proof.code } };
+/** Prova de que é o dono: a senha, o código de `requestDeletionCode` ou a Apple, com o `nonce` de `startAppleDeletion`. */
+export type AccountDeletionProof = string | { requestId: string; code: string } | { apple: AppleProof };
+
+/** Exclui a conta no serviço. */
+export async function deleteAccount(session: AccountSession, proof: AccountDeletionProof): Promise<void> {
+  const body = typeof proof === 'string' ? { password: proof } : 'apple' in proof ? { apple: appleBody(proof.apple) }
+    : { email_code: { request_id: proof.requestId, code: proof.code } };
   await request(session.serviceUrl, '/v1/accounts', { method: 'DELETE', body: JSON.stringify(body), headers: auth(session) });
 }
 
