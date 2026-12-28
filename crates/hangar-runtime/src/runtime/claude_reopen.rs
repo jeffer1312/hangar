@@ -390,7 +390,7 @@ fn start_cwd(env:&crate::accounts::environment::AccountEnvironment,name:&str,nex
     Ok(cwd)
 }
 
-fn bypass_policy(config:&std::path::Path,cwd:&std::path::Path,settings:Option<&Value>,env:&std::collections::BTreeMap<String,String>) -> Result<(),RuntimeError> {
+pub(super) fn bypass_policy(config:&std::path::Path,cwd:&std::path::Path,settings:Option<&Value>,env:&std::collections::BTreeMap<String,String>) -> Result<(),RuntimeError> {
     let forbids=|value:&Value|value["permissions"]["disableBypassPermissionsMode"]=="disable";
     let mut paths=vec![config.join("settings.json"),cwd.join(".claude/settings.json"),cwd.join(".claude/settings.local.json")];
     if cfg!(target_os="linux") {paths.push(PathBuf::from("/etc/claude-code/managed-settings.json"));}

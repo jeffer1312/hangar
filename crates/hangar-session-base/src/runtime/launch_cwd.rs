@@ -257,7 +257,13 @@ mod tests {
         std::fs::remove_file(admin.join("gitdir")).unwrap();
         std::fs::create_dir(admin.join("gitdir")).unwrap();
         record::write(home.path(), &opened).unwrap();
-        assert_eq!(record::read(home.path(), &key).unwrap().unwrap().cwd_origin.as_deref().map(Path::new), Some(main.as_path()));
+        let origin = || record::read(home.path(), &key).unwrap().unwrap().cwd_origin;
+        assert_eq!(origin().as_deref().map(Path::new), Some(main.as_path()));
+
+        // O repositório fora do ar (disco desmontado) também não desmente.
+        std::fs::rename(main.parent().unwrap(), home.path().join("desmontado")).unwrap();
+        assert_eq!(resolve(home.path(), &json!({"cwd": tree, "key": key})).unwrap(), tree);
+        assert_eq!(origin().as_deref().map(Path::new), Some(main.as_path()));
     }
 
     /// Registro ilegível com a worktree já apagada: vale a origem que o spec recebido trouxe.

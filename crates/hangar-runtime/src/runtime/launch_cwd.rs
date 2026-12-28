@@ -14,12 +14,17 @@ pub fn resolve(env: &AccountEnvironment, name: &str, key: &str, meta: &Value) ->
         // Cadastro ilegível não prova que a sessão é do dono; fora do `launch_*`, a religação tenta de novo.
         let root = Store::shared(env.claude_base.join("guests.json")).session_root(name, key)
             .map_err(|_| RuntimeError::new("session_cwd_unreadable", "o arquivo de convidados está ilegível; a pasta de origem não pôde ser conferida"))?;
-        Ok(root.is_none_or(|root| inside(origin, &root)))
+        // Sem a chave na vida gravada, a pasta decide: a sessão de um convidado nasce sempre dentro da raiz dele.
+        let cwd = Path::new(meta["cwd"].as_str().unwrap_or_default());
+        Ok(root.is_none_or(|(root, same_life)| inside(origin, &root) || !(same_life || inside(cwd, &root))))
     })
 }
 
+/// `path` fica em `root`, com os links resolvidos; pasta apagada vale pela primeira acima dela que existe.
 fn inside(path: &Path, root: &Path) -> bool {
-    matches!((path.canonicalize(), root.canonicalize()), (Ok(path), Ok(root)) if path.starts_with(&root))
+    let path = hangar_workspace::worktrees::normpath(path);
+    let real = path.ancestors().find_map(|above| above.canonicalize().ok());
+    matches!((real, root.canonicalize()), (Some(path), Ok(root)) if path.starts_with(&root))
 }
 
 #[cfg(test)]
@@ -54,6 +59,12 @@ mod tests {
         crate::login_guests::store::Store::shared(guests.clone()).set_life("s", Some(&format!("k:{key}:g:3"))).unwrap();
         assert_eq!(resolve(&env, "s", &key, &meta(&outside)).unwrap_err().code, "launch_cwd_missing", "a geração não muda o dono");
         assert_eq!(resolve(&env, "s", "b2", &meta(&outside)).unwrap(), outside, "outra vida com o nome é do dono");
+
+        // Vida de terminal: no meio da troca a pasta é a do convidado; a que sobrou de uma sessão dele não prende a do dono.
+        crate::login_guests::store::Store::shared(guests.clone()).set_life("s", Some("t:1700000000")).unwrap();
+        assert_eq!(resolve(&env, "s", &key, &meta(&outside)).unwrap_err().code, "launch_cwd_missing");
+        let of_owner = json!({"cwd": home.path().join("dono/apagada"), "worktree_origin": outside});
+        assert_eq!(resolve(&env, "s", &key, &of_owner).unwrap(), outside);
 
         std::fs::write(&guests, "{torto").unwrap();
         assert_eq!(resolve(&env, "do-dono", "b2", &meta(&outside)).unwrap_err().code, "session_cwd_unreadable");

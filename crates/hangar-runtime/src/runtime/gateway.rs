@@ -3445,7 +3445,16 @@ impl RuntimeRegistry {
         };
         let sidecar_dir=self.policy.claude_sidecar_dir()?;
         let (probe,env,owned,life)=(target.metadata.clone(),self.policy.codex_environment(),name.to_owned(),key.to_owned());
-        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&env,&owned,&life,&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
+        let to_bypass=requested==Some("bypassPermissions");
+        let cwd=tokio::task::spawn_blocking(move||{
+            let cwd=super::launch_cwd::resolve(&env,&owned,&life,&probe)?;
+            // A receita leu a política na pasta do processo antigo: com a worktree apagada, vale a de onde a sessão vai subir.
+            if to_bypass && probe["cwd"].as_str().is_none_or(|recorded|cwd!=std::path::Path::new(recorded)) {
+                let config=probe["config_dir"].as_str().map_or_else(||env.claude_base.clone(),std::path::PathBuf::from);
+                super::claude_reopen::bypass_policy(&config,&cwd,None,&env.base)?;
+            }
+            Ok::<_,RuntimeError>(cwd)
+        }).await.map_err(|_|failure("relaunch_recipe"))??;
         reconcile_sidecar_account(&self.policy,&target.metadata,&cwd).await?;
         // A vida nova sai do spec da sessão com a configuração de agora, nunca da receita do processo que
         // morre: a mesma conversa, o modo pedido e o modelo e o esforço que ela usava.

@@ -171,6 +171,8 @@ pub fn linked_main(tree: &str) -> std::io::Result<Option<String>> {
     std::fs::read(&dot)?;
     let main = main_repo_of(tree);
     if main == tree { return Ok(None); }
+    // O ponteiro é de worktree, mas o repositório não está lá (disco desmontado): não dá para desmentir nada.
+    std::fs::metadata(Path::new(&main).join(".git"))?;
     let real = std::fs::canonicalize(tree).ok();
     let listed = worktree_paths(&main).iter().any(|path| {
         let path = Path::new(path);
