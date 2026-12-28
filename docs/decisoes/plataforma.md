@@ -461,7 +461,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   que termina sozinho (build, testes, revisão) **e** ter comando ou tarefa rodando, conferido no processo ou no motor. Na dúvida,
   acorda. Ficam em `~/.hangar/child-holds.json`, aparecem na conversa na hora (nota da fila de id `notice-…`) e vão no fim da
   próxima mensagem que entrar, com a hora, num bloco que só o modelo vê (`hangar_core::handoff::notices_block`). Turno aberto por
-  outro caminho os recebe no meio (Claude e Codex). **Ninguém espera para sempre: com 15 min do mais antigo, saem todos num turno
+  outro caminho os recebe no meio (Claude, Codex e OpenCode). **Ninguém espera para sempre: com 15 min do mais antigo, saem todos num turno
   só** (`[painel: avisos guardados]`), salvo se a sessão espera o dono: aí saem depois que ele responder. Continuam acordando na
   hora: `[de: …]` sem a marca, resposta final da filha, retorno ou marco de grupo que termina em pergunta, conta falha ou diz que
   travou, `[painel: …]`, `[de fora: …]` e tudo em grupo `orq`. Sem conseguir guardar ou mostrar, entrega na hora. Evidência em
@@ -11796,7 +11796,7 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
   volta com `held: true`, sem nova tentativa e sem o descarte por idade de 2 h.
 - **Fora da fila da sessão.** Fila com item apaga a marca da lista (`may_await`) e entrega assim que a sessão para, que é a hora
   da pergunta.
-- **Entra na conversa, não na fila,** no Claude e no Codex: na fila esperaria o fim do turno que a resposta do dono abriu e cairia em cima
+- **Entra na conversa, não na fila,** no Claude, no Codex e no OpenCode: na fila esperaria o fim do turno que a resposta do dono abriu e cairia em cima
   da pergunta seguinte.
 - **Só com a pergunta já aberta.** Recado que já estava na fila do pai quando ele perguntou ainda entra no fim do turno. Segurar
   também com o pai trabalhando prenderia recado por horas: com subagente em segundo plano a linha segue `working`, e a fila
@@ -11986,8 +11986,8 @@ ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedi
   para medir, então na dúvida ele entra na hora.
 - **Aviso entregue que não saiu do arquivo não volta.** Se a retirada não grava, ele fica fora de toda mensagem e só ela se repete, a
   cada volta, até o disco voltar. Reiniciar o servidor antes disso o entrega de novo.
-- **Limites:** apagada da fila a mensagem que levava avisos, o agente não os lê; eles seguem na conversa. No Pi, omp, Kimi,
-  Antigravity e OpenCode não há entrega no meio do turno, só com a próxima mensagem ou no prazo. A transferência de conversa para
+- **Limites:** apagada da fila a mensagem que levava avisos, o agente não os lê; eles seguem na conversa. No Pi, omp, Kimi e
+  Antigravity não há entrega no meio do turno, só com a próxima mensagem ou no prazo. A transferência de conversa para
   outro agente leva o texto das mensagens sem o bloco. Par externo recebe o `send` com `notice` como recado comum. Turno só com
   texto pode acabar antes de ler o aviso entregue no meio, e ele abre outro, como já era. Voltar a uma versão anterior com avisos de
   conversa fechada guardados os descarta.
