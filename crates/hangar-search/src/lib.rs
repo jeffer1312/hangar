@@ -11,6 +11,7 @@ pub mod archive_history;
 pub mod archive_list;
 pub mod ask;
 mod db;
+pub mod folder_usage;
 pub(crate) mod hits;
 pub mod host;
 pub mod http;
@@ -675,46 +676,44 @@ impl Index {
 
     /// Os transcripts que o índice já marcou como internos; sem índice ou com erro, nenhum (o erro vai ao log).
     pub fn internal_paths(&self) -> HashSet<String> {
+        self.read_all("SELECT path FROM files WHERE internal = 1", |r| r.get(0), "busca: conversas internas do índice ilegíveis")
+    }
+
+    /// Uma consulta inteira do índice; sem índice ou com erro, vazio (o erro vai ao log com `failure`).
+    fn read_all<T, C: FromIterator<T> + Default>(&self, sql: &str, row: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>, failure: &str) -> C {
         if !self.inner.path.exists() {
-            return HashSet::new();
+            return C::default();
         }
-        let read = || -> rusqlite::Result<HashSet<String>> {
+        let read = || -> rusqlite::Result<C> {
             let mut conn = self.reader()?;
-            let res: rusqlite::Result<HashSet<String>> = (|| {
-                let mut stmt = conn.prepare_cached("SELECT path FROM files WHERE internal = 1")?;
-                stmt.query_map([], |r| r.get(0))?.collect()
-            })();
+            let res: rusqlite::Result<C> = (|| conn.prepare_cached(sql)?.query_map([], row)?.collect())();
             if res.is_err() { conn.discard(); }
             res
         };
         read().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "busca: conversas internas do índice ilegíveis");
-            HashSet::new()
+            tracing::warn!(error = %e, "{failure}");
+            C::default()
         })
+    }
+
+    /// A pasta e a última atividade (segundos) de cada conversa com mensagem de usuário, fora as internas; sem índice ou
+    /// com erro, nenhuma (o erro vai ao log).
+    pub fn cwd_activity(&self) -> Vec<(String, f64)> {
+        self.read_all("SELECT cwd, mtime_ns FROM files WHERE cwd <> '' AND has_user = 1 AND COALESCE(internal, 0) = 0",
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as f64 / 1e9)), "pastas: uso no índice ilegível, ordem pela data")
     }
 
     /// Todos os transcripts indexados numa leitura só (o Arquivo lista milhares); erro dá vazio e o
     /// Arquivo lê do disco, como o `_heads` do Python.
     pub fn archive_rows(&self) -> HashMap<String, ArchiveRow> {
-        let read = || -> rusqlite::Result<HashMap<String, ArchiveRow>> {
-            let mut conn = self.reader()?;
-            let res: rusqlite::Result<HashMap<String, ArchiveRow>> = (|| {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT path, size, mtime_ns, preview, cwd, has_user, COALESCE(internal, 0), last_text FROM files")?;
-                stmt.query_map([], |r| Ok((r.get(0)?, ArchiveRow { size: r.get(1)?, mtime_ns: r.get(2)?, preview: r.get(3)?,
-                    cwd: r.get(4)?, has_user: r.get::<_, i64>(5)? != 0, internal: r.get::<_, i64>(6)? != 0, last_text: r.get(7)? })))?.collect()
-            })();
-            if res.is_err() { conn.discard(); }
-            res
-        };
         if !self.inner.path.exists() {
             return HashMap::new();
         }
         self.notice_catalog();
-        read().unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "arquivo: índice ilegível, lendo do disco");
-            HashMap::new()
-        })
+        self.read_all("SELECT path, size, mtime_ns, preview, cwd, has_user, COALESCE(internal, 0), last_text FROM files",
+            |r| Ok((r.get(0)?, ArchiveRow { size: r.get(1)?, mtime_ns: r.get(2)?, preview: r.get(3)?,
+                cwd: r.get(4)?, has_user: r.get::<_, i64>(5)? != 0, internal: r.get::<_, i64>(6)? != 0, last_text: r.get(7)? })),
+            "arquivo: índice ilegível, lendo do disco")
     }
 
     /// Liga o produtor uma vez por processo (só a subida real chama).

@@ -645,6 +645,16 @@ fn archive_rows_carry_the_head_and_the_last_message() {
 }
 
 #[test]
+fn cwd_activity_counts_conversations_a_person_wrote_in() {
+    let env = Env::small(quiet());
+    let path = env.write(SID, &[line("oi", "u1", "user"), line("feito", "a1", "assistant")], false);
+    set_mtime(&path, T0);
+    env.write("22222222-2222-4222-8222-222222222222", &[line("sem pessoa", "a2", "assistant")], false);
+    env.index.update().unwrap();
+    assert_eq!(env.index.cwd_activity(), [("/home/u/proj".to_owned(), T0 as f64)]);
+}
+
+#[test]
 fn a_linked_child_preview_is_the_request_not_the_child_line() {
     // A linha que abre o prompt de toda filha ligada sai do resumo, que vira título na Busca e no Arquivo.
     let env = Env::small(quiet());
