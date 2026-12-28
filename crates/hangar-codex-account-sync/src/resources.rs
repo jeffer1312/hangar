@@ -479,17 +479,33 @@ fn executable(_path: &Path) -> bool {
     false
 }
 /// Com a origem lida pela metade, só sai o que sumiu dela de fato, fora do que não pôde ser lido.
-fn removable(relative: &str, source: &Path, source_issues: &[Value]) -> bool {
+fn gone_from_source(relative: &str, source: &Path, source_issues: &[Value]) -> bool {
     let covered = || {
-        source_issues.iter().filter_map(|issue| issue["params"]["path"].as_str()).any(|path| {
-            relative.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        source_issues.iter().any(|issue| {
+            let path = issue["params"]["path"].as_str().unwrap_or_default();
+            // A referência sem destino cita um caminho; só a leitura que falhou vale para tudo abaixo dele.
+            if issue["code"] == "codex_account_unmapped_reference" { relative == path }
+            else { !path.is_empty() && Path::new(relative).starts_with(path) }
         })
     };
     let gone = || {
         fs::symlink_metadata(source.join(relative))
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
-    source_issues.is_empty() || (gone() && !covered())
+    gone() && !covered()
+}
+
+/// Dos recursos anteriores que a origem não traz mais, os que podem sair. O arquivo que fica na versão antiga ainda
+/// chama os scripts dela: `hooks.json` segura as pastas de hooks, e o TOML de um agente segura tudo.
+fn removals(files: &Files, old: &serde_json::Map<String, Value>, source: &Path, source_issues: &[Value]) -> BTreeSet<String> {
+    let missing = || old.keys().filter(|name| !files.contains_key(*name));
+    if source_issues.is_empty() { return missing().cloned().collect(); }
+    let (gone, held): (BTreeSet<&String>, BTreeSet<&String>) = missing().partition(|name| gone_from_source(name, source, source_issues));
+    if held.iter().any(|name| name.starts_with("agents/") && name.ends_with(".toml")) {
+        return BTreeSet::new();
+    }
+    let hooks_held = held.iter().any(|name| *name == "hooks.json");
+    gone.into_iter().filter(|name| !hooks_held || !(name.starts_with("hooks/") || name.starts_with(".hangar-hooks/"))).cloned().collect()
 }
 
 pub(crate) fn sync(
@@ -586,14 +602,17 @@ pub(crate) fn sync(
             }
         }
     }
+    let removals = removals(files, &old, paths.source, source_issues);
     for (relative, prior) in &old {
-        if !removable(relative, paths.source, source_issues) {
-            result
-                .entry(relative.clone())
-                .or_insert_with(|| prior.clone());
+        if !removals.contains(relative) {
+            if !source_issues.is_empty() {
+                result
+                    .entry(relative.clone())
+                    .or_insert_with(|| prior.clone());
+            }
             continue;
         }
-        if files.contains_key(relative) || !prior.is_object() {
+        if !prior.is_object() {
             continue;
         }
         let remove = || -> Result<(), Error> {

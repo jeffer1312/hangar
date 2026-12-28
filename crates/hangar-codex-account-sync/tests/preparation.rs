@@ -293,6 +293,23 @@ async fn an_unreadable_source_path_only_keeps_what_it_covers() {
         assert!(f.destination.join(kept).exists(), "{kept} não pôde ser lido");
     }
 }
+/// O `hooks.json` que fica na versão anterior ainda chama os scripts dela.
+#[tokio::test]
+async fn a_retained_hooks_file_keeps_the_scripts_it_calls() {
+    let f = Fixture::new();
+    f.source("hooks.json", r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"sh ./hooks/b.sh"}]}]}}"#);
+    f.source("hooks/b.sh", "exit 0\n");
+    f.source("skills/gone/SKILL.md", "managed");
+    let mut cli = Cli::default();
+    assert_eq!(prepare(f.paths(), false, false, &mut cli).await["status"], "ready");
+    f.source("hooks.json", "{inválido");
+    std::fs::remove_file(f.source.join("hooks/b.sh")).unwrap();
+    std::fs::remove_file(f.source.join("skills/gone/SKILL.md")).unwrap();
+    let result = prepare(f.paths(), false, true, &mut cli).await;
+    assert!(has(&result, "codex_account_source_invalid"), "{result}");
+    assert!(f.destination.join("hooks/b.sh").exists());
+    assert!(!f.destination.join("skills/gone/SKILL.md").exists());
+}
 #[tokio::test]
 async fn cache_invalidates_on_force_source_destination_version_expiry_and_clock() {
     for change in [
