@@ -38,7 +38,7 @@
     const drag = e => { const box = stage.getBoundingClientRect(); range.value = (e.clientX - box.left) / box.width * 100; show(); };
     stage.addEventListener('pointerdown', e => {
       if (e.button || screen.classList.contains('side')) return;
-      dragging = true; stage.setPointerCapture(e.pointerId); range.focus({ preventScroll: true }); drag(e); e.preventDefault();
+      dragging = true; stage.setPointerCapture(e.pointerId); drag(e); e.preventDefault();
     });
     stage.addEventListener('pointermove', e => { if (dragging) drag(e); });
     ['pointerup', 'pointercancel'].forEach(end => stage.addEventListener(end, () => { dragging = false; }));

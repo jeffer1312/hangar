@@ -8,7 +8,8 @@ pub const SCREENS_MAX: usize = 12;
 
 pub struct Screen { pub title: String, pub before: PathBuf, pub after: PathBuf }
 
-fn escape(text: &str) -> String { text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;") }
+/// Aspas e `(` também: um caminho no título seria trocado pela imagem, ou recusaria a página.
+fn escape(text: &str) -> String { text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;").replace('(', "&#40;") }
 
 /// O caminho como o `images::inline` o encontra. O que ele não acharia (com espaço, aspas ou `&`) vai por uma cópia em `spare`.
 fn cited(path: &Path, spare: &Path, seq: usize) -> Result<String, String> {
@@ -52,7 +53,7 @@ mod tests {
         let spare = tempfile::tempdir().unwrap();
         let file = |name: &str| { let path = dir.path().join(name); std::fs::write(&path, PNG).unwrap(); path };
         let screens = [
-            Screen { title: "Opções <do> PSS '/tmp/x.png'".into(), before: file("antes.png"), after: file("depois.png") },
+            Screen { title: "Opções <do> PSS '/tmp/x.png' url(/tmp/x.png)".into(), before: file("antes.png"), after: file("depois.png") },
             Screen { title: String::new(), before: file("tela & antes.png"), after: file("tela depois.PNG") },
         ];
         let html = page(&screens, spare.path()).unwrap();
