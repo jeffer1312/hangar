@@ -69,7 +69,7 @@ export default function Layout() {
   const router = useRouter();
   const segments = useSegments();
   // Instalar e Ajuda abrem também no meio do cadastro, antes de existir máquina.
-  const withoutServer = segments[0] === 'login' || segments[0] === 'connect' || segments[0] === 'convite' || segments[0] === 'importar'
+  const withoutServer = segments[0] === 'login' || segments[0] === 'connect' || segments[0] === 'connect-login' || segments[0] === 'convite' || segments[0] === 'importar'
     || segments[0] === 'install' || segments[0] === 'help';
   const pathname = usePathname();
   const params = useGlobalSearchParams<{ server?: string | string[]; name?: string | string[] }>();

@@ -202,7 +202,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("machines_search_tailscale", Some("machines_search_tailscale_help"))]),
     (Page::Guests, &[("convidados_adicionar", Some("guests_connect_description")), ("convidados_ve_minhas", None),
         ("guests_legacy_title", Some("guests_legacy_bring"))]),
-    (Page::Connect, &[("connect_computers_title", Some("connect_computers_help")), ("connect_phones_title", Some("connect_phones_help")),
+    (Page::Connect, &[("connect_computers_title", Some("connect_computers_subtitle")), ("connect_phones_title", Some("connect_phones_help")),
         ("connect_local_title_plain", Some("connect_local_help")), ("connect_site_title", Some("connect_site_tip"))]),
     (Page::Webhooks, &[("webhooks_new", Some("webhooks_subtitle")), ("webhooks_section_machine", None),
         ("webhooks_section_session", None)]),
@@ -1401,7 +1401,7 @@ impl Hangar {
             Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.render_server_page(page, f32::from(window.viewport_size().width), cx),
             Page::Servers => self.render_machines(window.viewport_size().width, cx),
             Page::Guests => self.render_guests_page(cx),
-            Page::Connect => self.render_connect(cx),
+            Page::Connect => self.render_connect(window, cx),
             Page::Webhooks => self.render_webhooks(window, cx),
             Page::Company => self.render_company(window, cx),
             Page::SharedConfig => self.render_shared_config(cx),
@@ -2153,6 +2153,8 @@ mod tests {
         for label in ["connect_computers_title", "connect_phones_title", "connect_local_title_plain", "connect_site_title"] {
             assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
         }
+        let subtitle = rows.iter().find(|(row, _)| *row == "connect_computers_title").and_then(|(_, desc)| *desc).expect("subtítulo na busca");
+        assert_eq!(super::row_text(subtitle), crate::i18n::tr_shared("connect_computers_subtitle", &[]), "a busca lê o subtítulo que está na tela");
     }
 
     #[test]

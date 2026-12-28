@@ -1,36 +1,30 @@
-import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { Pill } from '../config/PageHeader';
+import { Notice } from '../machines/parts';
 import * as m from '@hangar/core/src/paraglide/messages';
-/** O corpo do detalhe de um computador, só com dados: a folha e a miniatura da novidade desenham o mesmo. */
-export function ComputerDetail({ online, inApp, next, busy, canEnter, removeDisabled, onOpen, onEnter, onRemove }: {
-  online: boolean;
-  /** Já está neste app e entra sem pedido. */
-  inApp: boolean;
-  /** A ação que cabe agora (entrar, tentar de novo), quando há uma. */
-  next: { title: string; description?: string } | null;
+
+/** O menu de um computador, só com dados: a folha e a miniatura da novidade desenham o mesmo. */
+export function ComputerDetail({ next, busy, removeDisabled, onLeave, onRemove }: {
+  /** A ação que cabe agora (adicionar, tentar de novo), com o motivo quando algo falhou. */
+  next: { title: string; reason?: string; onPress: () => void } | null;
   /** Remover da conta em andamento. */
   busy: boolean;
-  canEnter: boolean;
   removeDisabled: boolean;
-  onOpen: () => void;
-  onEnter: () => void;
+  /** Tirar só deste app; ausente quando ele já está fora. */
+  onLeave?: () => void;
   onRemove: () => void;
 }) {
   return <>
-    <MachineGroup>
-      <MachineRow title={m.connect_computer_state()} value={online ? m.connect_computer_online() : m.mobile_machines_offline()}
-        valueTone={online ? 'success' : 'error'} />
-      {inApp ? <MachineRow title={m.connect_computer_in_app()} selected /> : null}
-    </MachineGroup>
-    {inApp ? <MachineGroup>
-      <MachineRow title={m.connect_computer_open()} action disabled={busy} onPress={onOpen} />
-    </MachineGroup> : null}
-    {next ? <MachineGroup>
-      <MachineRow title={next.title} description={next.description} action disabled={!canEnter} onPress={onEnter} />
-    </MachineGroup> : null}
-    <MachineGroup>
-      <MachineRow title={busy ? m.connect_computer_removing() : m.connect_computer_remove()} danger action
-        disabled={removeDisabled} onPress={onRemove} />
-    </MachineGroup>
-    <MachineHelp>{m.connect_computer_remove_help()}</MachineHelp>
+    <Notice text={next?.reason ?? ''} error />
+    <View style={styles.actions}>
+      {next ? <Pill label={next.title} disabled={busy} onPress={next.onPress} /> : null}
+      {onLeave ? <Pill label={m.connect_remove_from_app()} disabled={busy} onPress={onLeave} /> : null}
+      <Pill danger label={busy ? m.connect_computer_removing() : m.connect_computer_remove()} disabled={removeDisabled} onPress={onRemove} />
+    </View>
   </>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
+}));

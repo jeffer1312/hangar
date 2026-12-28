@@ -91,7 +91,7 @@ export function ConnectDevicesAnimation({ width }: { width: number }) {
     <SectionCard icon="Laptop" title={m.connect_account_computers_title()}
       count={frame.shown ? m.connect_computers_count({ n: machines.length, online: machines.filter((machine) => machine.online).length }) : undefined}>
       {frame.shown ? machines.map((machine) => <Animated.View key={machine.machine_id} layout={layout} entering={entering}>
-        <MachineRow title={machine.name} {...legendProps(machineLegend(machine, false))} onPress={noop} />
+        <MachineRow title={machine.name} {...legendProps(machineLegend(machine))} onPress={noop} />
       </Animated.View>) : null}
     </SectionCard>
   </View>;

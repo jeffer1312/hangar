@@ -3,12 +3,14 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ConnectMark } from '../connect/ConnectHero';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Topo do "Entrar no Hangar": a marca, o título e a frase que explica o campo único. */
-export function LoginHeader({ markSize = 64 }: { markSize?: number }) {
+/** Topo da entrada: a marca, o título e a frase da etapa. */
+export function LoginHeader({ markSize = 64, title = m.login_hangar_title(), subtitle = m.login_hangar_subtitle() }: {
+  markSize?: number; title?: string; subtitle?: string;
+}) {
   return <View style={styles.header}>
     <ConnectMark size={markSize} />
-    <Text accessibilityRole="header" style={styles.title}>{m.login_hangar_title()}</Text>
-    <Text style={styles.subtitle}>{m.login_hangar_subtitle()}</Text>
+    <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+    <Text style={styles.subtitle}>{subtitle}</Text>
   </View>;
 }
 

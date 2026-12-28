@@ -475,7 +475,7 @@ async fn unreadable_state_reaches_status_and_a_new_link_keeps_the_old_file() {
     let (_, refusing) = spawn_service(true).await;
     let (_, accepting) = spawn_service(false).await;
     let request = |service: SocketAddr| LinkRequest { service_url: format!("http://{service}"), account: "acme".into(),
-        password: PASSWORD.into(), machine_name: "pc1".into(), create_account: false, email: None };
+        password: PASSWORD.into(), session_token: None, only_new: false, machine_name: "pc1".into(), create_account: false, email: None };
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let supervisor = alone(dir);
@@ -738,7 +738,7 @@ async fn link_saves_the_identity_and_never_the_password() {
     let mut status = connect_status(&machine).await;
     // O passo segue no certificado, que o Caddy falso nunca emite: ele tem teste próprio (`connect_link_stages`).
     assert!(status.as_object_mut().unwrap().remove("stage").is_some(), "{status}");
-    assert_eq!(status, json!({"enabled": true, "running": true, "host": "pc1.acme.hangar.dev.br", "error": null}));
+    assert_eq!(status, json!({"enabled": true, "running": true, "host": "pc1.acme.hangar.dev.br", "error": null, "link_session": true}));
     let reach = client().get(format!("http://{}/api/alcance", machine.addr)).bearer_auth(OWNER).send().await.unwrap();
     let reach: Value = serde_json::from_str(&reach.text().await.unwrap()).unwrap();
     assert_eq!(reach["connect"], json!("https://pc1.acme.hangar.dev.br"));
@@ -878,7 +878,7 @@ async fn forget_removes_the_tls_key() {
     }
     assert!(!alive(caddy));
     until_seen(&mut machine.frps, "o túnel ficou de pé depois de desligar", |seen| matches!(seen, Seen::Closed)).await;
-    assert_eq!(connect_status(&machine).await, json!({"enabled": false, "running": false, "host": null, "error": null}));
+    assert_eq!(connect_status(&machine).await, json!({"enabled": false, "running": false, "host": null, "error": null, "link_session": true}));
     assert!(matches!(machine.devices.redeem_from("{}", "", "x", None), Err(Refusal::NotLinked)));
 }
 

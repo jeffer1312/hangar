@@ -1258,19 +1258,26 @@ impl SetupWizard {
             let hero = this.connect_hero(cx);
             stagger_in("setup-in-connect-hero", 0, hero, window, cx)
         };
-        let form = |this: &Self, relink: bool, waiting: bool, window: &mut Window, cx: &mut Context<Self>| {
-            this.connect_form(relink, waiting, cx).map(|form| stagger_in("setup-in-connect-form", 1, form, window, cx))
+        let form = |this: &Self, relink: bool, window: &mut Window, cx: &mut Context<Self>| {
+            this.connect_form(relink, cx).map(|form| stagger_in("setup-in-connect-form", 1, form, window, cx))
         };
         let main = match &view {
-            ConnectView::Waiting => div().flex().flex_col().gap(px(14.)).child(hero(self, window, cx)).children(form(self, false, true, window, cx))
+            // Só o servidor de pé diz se a conta entra pelo e-mail ou pelo formulário.
+            ConnectView::Waiting => div().flex().flex_col().gap(px(14.)).child(hero(self, window, cx))
                 .child(muted_line("setup-connect-waiting", true, tr("setup_connect_waiting"))),
             ConnectView::Reading => div().child(muted_line("setup-connect-reading", true, tr("setup_connect_reading"))),
             ConnectView::ReadFailed(why) => div().flex().flex_col().gap_2()
                 .child(div().id("setup-connect-read-error").role(Role::Alert).text_sm().text_color(theme::danger_text()).whitespace_normal().child(why.clone()))
                 .child(div().child(pill_outline("setup-connect-read-retry", tr("setup_phone_retry"), cx).small()
                     .on_click(cx.listener(|w, _, _, cx| w.read_connect(cx))))),
+            ConnectView::Form { relink: false } if self.link.offers_sign_in() => {
+                let sign_in = self.connect_sign_in(window, cx);
+                div().flex().flex_col().gap(px(14.)).child(hero(self, window, cx)).child(stagger_in("setup-in-connect-sign-in", 1, sign_in, window, cx))
+            }
             ConnectView::Form { relink } => div().flex().flex_col().gap(px(14.)).when(!relink, |el| el.child(hero(self, window, cx)))
-                .children(form(self, *relink, false, window, cx)),
+                .children(form(self, *relink, window, cx))
+                .when(!relink && self.link.link_session, |el| el.child(div().flex().child(Button::new("setup-connect-back").ghost().small().disabled(saving)
+                    .label(crate::i18n::tr_shared("comum_voltar", &[])).on_click(cx.listener(|w, _, _, cx| w.leave_password(cx)))))),
             ConnectView::Linking(at) => self.connect_progress(Some(*at), window, cx),
             ConnectView::Failed(text) => div().flex().flex_col().gap_3()
                 .child(div().id("setup-connect-failed").role(Role::Alert).p_4().rounded(px(14.)).border_1().border_color(theme::danger().opacity(0.4))
@@ -1294,7 +1301,7 @@ impl SetupWizard {
                 .when(show_later, |el| el.child(div().pt(px(4.)).flex().flex_col().items_start().gap_1()
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("setup_connect_later")))
                     .child(Button::new("setup-connect-later").ghost().small().p_0().underline().label(tr("setup_connect_do_later"))
-                        .on_click(cx.listener(|w, _, _, cx| w.defer_connect(cx)))))))
+                        .on_click(cx.listener(|w, _, window, cx| w.defer_connect(window, cx)))))))
     }
 
     /// A abertura do Connect (mock `.chero`): brilho accent suave à esquerda, marca animada 64px, "Grátis" e 3 benefícios.
@@ -1313,8 +1320,15 @@ impl SetupWizard {
                 .child(connect::connect_perks().pt(px(2.))))
     }
 
+    /// Google ou código no e-mail: a mesma entrada do primeiro acesso, guardada no `Hangar`.
+    fn connect_sign_in(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sign_in = self.hangar.update(cx, |hangar, cx| hangar.render_link_entry(super::super::sign_in::LinkPlace::Setup, window, cx)).ok();
+        div().id("setup-connect-sign-in").flex().flex_col().p(px(16.)).rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::boxed())
+            .children(sign_in)
+    }
+
     /// O formulário real da conta (mock `.card` + `.seg` em pílula + botão primário branco).
-    fn connect_form(&self, relink: bool, waiting: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn connect_form(&self, relink: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let form = self.link.form.as_ref()?;
         let saving = self.link.saving;
         let create = self.creating_account();
@@ -1335,7 +1349,7 @@ impl SetupWizard {
                 .on_click(cx.listener(|w, _, _, cx| w.set_login(false, cx))))
             .child(tab("setup-connect-login", !create, crate::i18n::tr_shared("connect_have_account", &[]))
                 .on_click(cx.listener(|w, _, _, cx| w.set_login(true, cx))));
-        let submit_disabled = saving || waiting || !ready;
+        let submit_disabled = saving || !ready;
         Some(div().id("setup-connect-form").flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(14.))
             .border_1().border_color(theme::border()).bg(theme::boxed())
             .when(!relink, |el| el.child(div().flex().child(tabs)))

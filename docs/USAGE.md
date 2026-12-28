@@ -140,8 +140,8 @@ O app de desktop, aberto num computador sem o Hangar, pergunta por onde começar
    as outras ficam para **Configurações › Contas**. **Fazer depois** pula a etapa.
 4. **Suas pastas**: as pastas de projeto achadas na sua pasta pessoal já vêm marcadas, e **Escolher outra pasta…** abre o
    seletor do computador. A nova conversa abre na primeira marcada.
-5. **Acesso de fora**, quando não é só no Wi-Fi: com o Connect, você cria a conta ou entra numa que já tem (qualquer e-mail
-   serve) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
+5. **Acesso de fora**, quando não é só no Wi-Fi: com o Connect, você entra com o Google, com o código que chega no
+   e-mail ou com a senha (a conta nasce na hora se ainda não existir) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
    uma pendência com o atalho para **Configurações › Máquinas e acesso › Connect**. Com a
    Tailscale, qualquer conta dela serve (Google, Microsoft, GitHub); se o HTTPS do tailnet estiver
    desligado, o link para ligar aparece na tela, com **Abrir o link** e **Já fiz**, e
@@ -256,8 +256,17 @@ ou em `backend/.env`):
 
 É o padrão do instalador para fora de casa e não instala nada a mais no celular. No computador,
 ligue em **Configurações › Máquinas e acesso › Connect** (o assistente de instalação já
-oferece isso); no celular, entre com a mesma conta e aprove o pedido no computador. Passo a passo
-no manual: [Conectar o celular](manual/conectar-celular.md).
+oferece isso); no celular, entre com a mesma conta. Com o Google ou com o código que chega no
+e-mail, os computadores aparecem e conectam sozinhos; com a senha, libere o celular uma vez em
+qualquer aparelho que já está na conta. No iPhone a entrada é pelo código ou pela senha.
+Passo a passo no manual: [Conectar o celular](manual/conectar-celular.md).
+
+Quem já tem conta liga o Google a ela em **Vincular**, na linha **Google** da tela Connect (computador e
+Android): **Entrar com Google** passa a abrir essa conta, mesmo com outro e-mail, e a senha continua valendo.
+
+Para pedir liberação também a quem entra pelo e-mail, ligue **Exigir aprovação de novos aparelhos**
+na tela Connect. Quem entra aparece num aviso nos outros aparelhos, com **Não fui eu**, que tira o
+acesso na hora.
 
 ### Opção C — Tailscale (de qualquer lugar, com HTTPS)
 
@@ -1642,8 +1651,8 @@ sem modelo soltando as Tasks e abrindo executor e revisor; o árbitro só acorda
 
 ## 6. Várias máquinas
 
-**A mesma lista em outro aparelho.** Entre com a conta do Hangar Connect: os computadores dela aparecem para adicionar
-([Conectar o celular](#3-conectar-o-celular)). Sem o Connect, cada aparelho guarda a própria lista.
+**A mesma lista em outro aparelho.** Entre com a conta do Hangar Connect: os computadores dela aparecem sozinhos, e o que está
+desligado entra quando ligar ([Conectar o celular](#3-conectar-o-celular)). **Tirar deste app** tira um deles só daquele aparelho. Sem o Connect, cada aparelho guarda a própria lista.
 
 A tela **Sincronização** saiu dos apps. No celular, conta criada nela continua entrando em **Outras formas de entrar ›
 Endereço e token › Entrar com usuário e senha**, com o endereço `https` da máquina. Para desligar esse acesso, rode na

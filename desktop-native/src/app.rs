@@ -192,7 +192,7 @@ pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pai
 pub(crate) use connect::{email_banner as connect_email_banner, email_code_step as connect_email_code_step,
     email_form_step as connect_email_form_step, email_section as connect_email_section, email_section_ready as connect_email_section_ready};
 pub(crate) use chrome::labeled_field;
-pub(crate) use sign_in::{account_top as sign_in_account_top, default_picks as sign_in_default_picks, enter_button as sign_in_enter_button,
+pub(crate) use sign_in::{account_top as sign_in_account_top, enter_button as sign_in_enter_button,
     form_field as sign_in_form_field, form_heading as sign_in_form_heading, machine_subtitle as sign_in_machine_subtitle,
     pick_checkbox as sign_in_pick_checkbox, pick_row as sign_in_pick_row, section_heading as sign_in_section_heading, sign_in_card,
     sign_out_button as sign_in_sign_out_button, submit_button as sign_in_submit_button};
@@ -241,6 +241,8 @@ mod connect;
 mod devices;
 mod guests;
 mod sign_in;
+mod google_login;
+mod account_machines;
 mod shared_config;
 pub(crate) mod tree;
 mod find;
@@ -1653,6 +1655,7 @@ pub struct Hangar {
     guests: guests::Guests,
     /// A entrada pela conta do Connect no cartão de conexão: conta, convidado e a liberação deste computador.
     sign_in: sign_in::SignIn,
+    account: account_machines::AccountWatch,
     connect: connect::Connect,
     company: company::CompanySettings,
     webhooks: webhooks::WebhooksSettings,
@@ -1820,6 +1823,7 @@ impl Hangar {
         cx.defer_in(window, |this, _, cx| this.sync_tray(cx));
         cx.defer_in(window, |this, _, cx| this.start_presence(cx));
         cx.defer_in(window, |this, window, cx| this.start_night(window, cx));
+        cx.defer_in(window, |this, window, cx| this.start_account_watch(window, cx));
         cx.defer_in(window, |this, _, cx| this.start_client_telemetry(cx));
         let tray_owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -2072,7 +2076,7 @@ impl Hangar {
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
-            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
+            server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), account: Default::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(), main_machine: Default::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), memory_map: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
@@ -2435,6 +2439,8 @@ impl Hangar {
         self.drop_connection(window, cx);
         if !same_server {
             integration_requests::drop_requests(&mut self.integrations, &servers::norm(&api.identity()), cx);
+            // A conta em andamento na página do Connect ligaria o servidor novo.
+            self.sign_in_leave(sign_in::LinkPlace::Page, window, cx);
         }
         if let Some(connect) = connect { self.connect = connect; }
         self.active_token = token.clone();
@@ -13018,7 +13024,7 @@ impl Render for Hangar {
         // recolhido em "Outras formas de entrar".
         let by_address = self.welcome_door == Some(setup::Door::Address);
         let sign_in = (self.connection_dialog && self.sign_in_shown() && !by_address).then(|| self.render_first_sign_in(window, cx));
-        let sign_in_others = sign_in.as_ref().map(|_| self.render_sign_in_others(cx));
+        let sign_in_others = sign_in.as_ref().filter(|_| self.sign_in_has_others()).map(|_| self.render_sign_in_others(cx));
         let classic = sign_in.is_none() || self.sign_in_others_open();
         // Só montado com a conexão aberta: a raiz redesenha a cada batida das animações.
         let dialog = self.connection_dialog.then(|| div().id("connection-card").w(dialog_width).max_h(window.viewport_size().height - dialog_top - px(16.))

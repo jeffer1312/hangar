@@ -77,20 +77,20 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let machines: Vec<ConnectMachine> = [("news_connect_sample_machine", true), ("news_tags_sample_machine", true), ("news_auto_report_sample_machine", false)]
         .into_iter().enumerate().map(|(i, (key, online))| {
             let name = tr_shared(key, &[]);
-            ConnectMachine { machine_id: format!("news-sign-in-{i}"), host: format!("{}.{user}.hangar.dev.br", name.to_lowercase()), name, online }
+            ConnectMachine { machine_id: format!("news-sign-in-{i}"), host: format!("{}.{user}.hangar.dev.br", name.to_lowercase()), name, online, device_status: None }
         }).collect();
-    let picked = app::sign_in_default_picks(&machines, &[]);
+    let online = machines.iter().filter(|m| m.online).count();
     let rows = machines.iter().enumerate().filter(|(_, m)| !compact || m.online).map(|(i, m)| {
-        let check = app::sign_in_pick_checkbox(&m.machine_id, m.name.clone(), picked.contains(&m.machine_id), m.online).tab_stop(false);
+        let check = app::sign_in_pick_checkbox(&m.machine_id, m.name.clone(), m.online, m.online).tab_stop(false);
         let subtitle = if compact { String::new() } else { app::sign_in_machine_subtitle(m) };
-        app::sign_in_pick_row(m.name.clone(), subtitle, Some(m.online), None, check).opacity(if i < f.rows { 1. } else { 0. })
+        app::sign_in_pick_row(m.name.clone(), subtitle, Some(m.online), check).opacity(if i < f.rows { 1. } else { 0. })
     });
     let list = if compact { div().flex().flex_col().gap_2().children(rows) } else {
         let sign_out = app::sign_in_sign_out_button("news-sign-in-out").tab_stop(false);
         app::sign_in_card().child(app::sign_in_account_top(None, tr_shared("connect_signed_in_as", &[("name", &user)]), sign_out))
             .child(app::sign_in_section_heading(tr_shared("connect_your_machines", &[])))
             .children(rows)
-            .child(app::sign_in_enter_button("news-sign-in-enter", picked.len(), false).tab_stop(false))
+            .child(app::sign_in_enter_button("news-sign-in-enter", online, false).tab_stop(false))
     };
 
     // A lista, a mais alta das duas, fica no fluxo mesmo apagada: a altura não pula na troca e o botão de entrar não corta.

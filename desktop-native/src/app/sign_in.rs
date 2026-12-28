@@ -1,14 +1,20 @@
-//! Primeiro acesso pelo Connect, com o mesmo formulário do celular. A convidada entra pela máquina que guarda o cofre
+//! Entrada pelo Connect, com os mesmos passos do celular: Google ou código no e-mail e, em "Outras formas de entrar", a
+//! senha. Provado o e-mail, este computador entra na conta e os dela entram no app. A convidada entra pela máquina que guarda o cofre
 //! dela, para a senha nunca passar pelo serviço.
 use super::*;
+use super::account_machines::{Standing, link_this_computer, split_host, standing_label};
+use super::accounts::LoginPort;
+use super::connect::ConnectReply;
 use super::servers::ServerEntry;
 use hangar_connect_client::{AccountSession, CONNECT_SERVICE_URL, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, MachineEntry,
-    NameLookup, ReqwestTransport, SignInResult, Transport, VaultServer, install_code, normalize_name};
+    NameLookup, ReqwestTransport, SignInResult, SignedIn, Transport, VaultServer, install_code, normalize_name};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// Enquanto este computador espera a liberação, o status é relido neste intervalo: o serviço não avisa.
 const RECHECK: Duration = Duration::from_secs(3);
+/// Leituras seguidas sem resposta do Hangar deste computador até a tela dizer; a procura continua.
+const UNREAD_LIMIT: u32 = 3;
 
 /// O que fica no disco, só legível pelo dono: o id desta instalação (dá o código da liberação), a conta e, fora dela,
 /// a credencial deste computador. Sair apaga a conta e deixa a credencial: entrar de novo na mesma conta não pede
@@ -23,7 +29,17 @@ struct Saved {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct SavedAccount { name: String, session: AccountSession }
+struct SavedAccount {
+    name: String,
+    /// O que a tela mostra: quem entra pelo e-mail tem um nome de conta sorteado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+    session: AccountSession,
+}
+
+impl SavedAccount {
+    fn label(&self) -> String { self.email.clone().unwrap_or_else(|| self.name.clone()) }
+}
 
 /// A credencial vale só na conta e no serviço em que nasceu.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +59,15 @@ impl Saved {
     fn answered(&mut self, account: SavedAccount, status: DeviceStatus) {
         self.keep(Some(account));
         if status == DeviceStatus::Revoked { self.device = None; }
+    }
+
+    /// A credencial conferida, quando muda o que está guardado. A resposta vale só para a sessão que a pediu: a de outra conta
+    /// misturaria as duas.
+    fn rechecked(&self, session: AccountSession, status: DeviceStatus) -> Option<Self> {
+        let account = self.account.clone().filter(|account| account.session.token == session.token)?;
+        let mut saved = self.clone();
+        saved.answered(SavedAccount { session, ..account }, status);
+        (saved != *self).then_some(saved)
     }
 
     fn device_for(&self, name: &str, service_url: &str) -> Option<DeviceKey> {
@@ -115,7 +140,7 @@ fn write_saved(generation: u64, saved: &Saved) -> std::io::Result<()> {
 
 pub(super) fn device_name() -> String { format!("Hangar desktop {}", super::invite::device_label()) }
 
-type Client = Arc<ConnectClient<ReqwestTransport>>;
+pub(super) type Client = Arc<ConnectClient<ReqwestTransport>>;
 
 /// A credencial com o identificador da máquina, quando ela respondeu.
 pub(super) async fn entered(entry: MachineEntry) -> (MachineEntry, Option<String>) {
@@ -147,6 +172,8 @@ pub(super) fn failure_text(error: &hangar_connect_client::Error, creating: bool)
         Code::ConnectDevicePending => "connect_error_device_pending",
         Code::ConnectDeviceRevoked => "connect_error_device_revoked",
         Code::ConnectDeviceRequired => "connect_error_device_required",
+        Code::ConnectGoogleUnavailable => "connect_error_google_unavailable",
+        Code::ConnectSameLogin => "connect_error_same_login",
         _ => match error.status() {
             Some(401) if !creating => "login_credentials_mismatch",
             Some(409) if creating => "connect_error_name_taken",
@@ -164,9 +191,9 @@ pub(super) fn failure_text(error: &hangar_connect_client::Error, creating: bool)
 /// Quem é dono da máquina da convidada, pelo host do Connect (`<máquina>.<conta>.hangar.dev.br`); fora dele, o host.
 fn guest_owner(base_url: &str) -> String {
     let host = url::Url::parse(base_url).ok().and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_else(|| base_url.to_owned());
-    match host.strip_suffix(".hangar.dev.br").and_then(|rest| rest.split_once('.')) {
-        Some((_, account)) if !account.is_empty() && !account.contains('.') => tr_shared("login_guest_owner", &[("owner", account)]),
-        _ => host,
+    match split_host(&host) {
+        Some((_, account)) => tr_shared("login_guest_owner", &[("owner", account)]),
+        None => host,
     }
 }
 
@@ -205,18 +232,32 @@ async fn reset_request<T: Transport>(client: &ConnectClient<T>, login: &str) -> 
     client.request_password_reset(CONNECT_SERVICE_URL, login).await.map(|()| true).map_err(|error| email_failure(&error))
 }
 
+/// O que "Continuar" fez com o e-mail: o pedido do código, ou a senha (convidada, ou serviço de antes do código).
+#[derive(Debug, PartialEq)]
+enum CodeRequest { Sent(String), Guest, Password }
+
+/// O nome é procurado antes: a senha da convidada mora na máquina do dono, e um código abriria outra conta para ela.
+async fn request_code<T: Transport>(client: &ConnectClient<T>, email: &str) -> Result<CodeRequest, String> {
+    let text = |error: hangar_connect_client::Error| failure_text(&error, false);
+    if let NameLookup::Guest { .. } = client.lookup_name(CONNECT_SERVICE_URL, email).await.map_err(text)? { return Ok(CodeRequest::Guest); }
+    match client.request_login_code(CONNECT_SERVICE_URL, email).await {
+        Ok(id) => Ok(CodeRequest::Sent(id)),
+        Err(error) if error.status() == Some(404) => Ok(CodeRequest::Password),
+        Err(error) => Err(text(error)),
+    }
+}
+
+/// O nome deste vínculo na conta; sem nome aproveitável, um que o serviço aceita.
+pub(super) fn link_name(name: &str) -> String { Some(super::connect::machine_label(name)).filter(|name| !name.is_empty()).unwrap_or_else(|| "computador".to_owned()) }
+
+/// O Hangar daqui existe e não respondeu, então não foi ligado à conta.
+fn here_unreachable() -> String {
+    let name = super::invite::computer_name().unwrap_or_else(|| tr("connect_computer_this"));
+    tr_shared("mobile_status_machine_unreachable", &[("name", &name)])
+}
+
 fn enter_label(n: usize) -> String {
     if n == 1 { tr_shared("login_guest_enter_one", &[]) } else { tr_shared("login_guest_enter_many", &[("n", &n.to_string())]) }
-}
-
-/// As máquinas que já vêm marcadas: as ligadas que ainda não estão neste app.
-pub(crate) fn default_picks(list: &[ConnectMachine], saved: &[ServerEntry]) -> Vec<String> {
-    list.iter().filter(|m| m.online && !in_app(saved, &m.host)).map(|m| m.machine_id.clone()).collect()
-}
-
-fn in_app(saved: &[ServerEntry], host: &str) -> bool {
-    let address = super::servers::norm(&format!("https://{host}"));
-    saved.iter().any(|s| super::servers::norm(&s.address) == address || s.connect.as_ref().is_some_and(|c| super::servers::norm(&c.url) == address))
 }
 
 /// A entrada de uma máquina no app, da conta ou da convidada: o endereço com a credencial que a entrada deu, como a rota
@@ -225,29 +266,21 @@ fn server_entry(id: String, label: String, address: String, token: String) -> Se
     ServerEntry { id, label, address, token, ..Default::default() }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Row { Asking, Waiting, Failed(String), Added }
-
-/// As máquinas que "Entrar" leva: ligadas, marcadas e que ainda não entraram.
-fn to_enter<'a>(list: &'a [ConnectMachine], picked: &'a [String], rows: &'a HashMap<String, Row>) -> impl Iterator<Item = &'a ConnectMachine> {
-    list.iter().filter(|m| m.online && picked.contains(&m.machine_id) && rows.get(&m.machine_id) != Some(&Row::Added))
-}
-
-/// As falhas da rodada, na ordem da lista. Só das marcadas: a de uma rodada anterior, desmarcada depois, já foi dita.
-fn failures(list: &[ConnectMachine], picked: &[String], rows: &HashMap<String, Row>) -> Vec<String> {
-    list.iter().filter(|m| picked.contains(&m.machine_id)).filter_map(|m| match rows.get(&m.machine_id) {
-        Some(Row::Failed(error)) => Some(error.clone()),
-        _ => None,
-    }).collect()
-}
-
 #[derive(Default)]
 enum Stage {
     #[default]
     Form,
+    /// O navegador está com a entrada pelo Google; largar a etapa fecha a porta do retorno.
+    Google { _port: LoginPort },
+    /// O código de entrada foi ao e-mail.
+    LoginCode { request_id: String, email: String },
     /// Este computador espera a liberação da conta; `revoked`: a conta tirou o acesso dele.
-    Release { name: String, session: AccountSession, revoked: bool },
-    Machines { name: String, session: AccountSession, list: Option<Result<Vec<ConnectMachine>, String>>, picked: Vec<String>, rows: HashMap<String, Row> },
+    Release { label: String, session: AccountSession, revoked: bool },
+    /// "Você entrou": os computadores da conta entrando no app (`AccountWatch`). `hold`: conta que acabou de nascer sem
+    /// computador nenhum, e a pessoa pode ter outra; este só é ligado a ela no Continuar. `note`: por que este ficou de fora.
+    Entered { label: String, hold: bool, note: Option<String> },
+    /// O mesmo `hold` fora do primeiro acesso: o servidor da tela só é ligado à conta nova no Continuar.
+    NewAccount { label: String },
     Guest { user: String, servers: Vec<VaultServer>, picked: Vec<String> },
     /// A conta acabou de nascer: o código que foi ao e-mail. A senha fica só aqui, para o Reenviar.
     ConfirmEmail { name: String, session: AccountSession, email: String, password: String },
@@ -255,13 +288,20 @@ enum Stage {
     Reset { sent: Option<String>, guest: bool },
 }
 
-/// `code` serve à confirmação do e-mail e à recuperação; a recuperação usa `user` e `password` (a nova).
+/// `email` serve à entrada pelo código e à conta nova; `code`, aos códigos de entrada, de confirmação e de
+/// recuperação; a recuperação usa `user` e `password` (a nova).
 struct Form { user: Entity<InputState>, password: Entity<InputState>, email: Entity<InputState>, code: Entity<InputState>,
     _subscriptions: Vec<Subscription> }
+
+/// A tela fora do primeiro acesso que pede a conta para ligar um servidor: a página do Connect ou o assistente.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum LinkPlace { Page, Setup }
 
 #[derive(Default)]
 pub(in crate::app) struct SignIn {
     form: Option<Form>,
+    /// `None`: o cartão do primeiro acesso.
+    place: Option<LinkPlace>,
     creating: bool,
     others: bool,
     /// Pedido em voo; resposta de outro número é de uma tela que já saiu.
@@ -270,8 +310,16 @@ pub(in crate::app) struct SignIn {
     error: Option<String>,
     stage: Stage,
     saved: Option<Saved>,
-    /// As máquinas que entraram nesta rodada, já gravadas: a primeira abre quando a rodada termina.
-    added: Vec<ServerEntry>,
+    /// A conta guardada já foi retomada nesta abertura do app.
+    resumed: bool,
+    /// A sessão acabou de provar o e-mail (código ou Google), e um registro novo entra liberado.
+    proven: bool,
+    /// O e-mail ainda não tinha conta.
+    created: bool,
+    /// Entrou agora, e não por conta guardada: só aí este computador é ligado a ela.
+    fresh: bool,
+    /// Quantas leituras não acharam o Hangar deste computador respondendo.
+    unread: u32,
     /// Um cliente para a entrada inteira, releituras da espera incluídas: cada um abre as próprias conexões.
     client: Option<Client>,
     /// A gravação falhou e a tela já disse: as releituras da espera regravam a cada volta e não repetem o aviso.
@@ -282,19 +330,28 @@ pub(in crate::app) struct SignIn {
 
 impl SignIn {
     /// Fora do formulário a entrada segue na tela mesmo depois que a primeira máquina entrou na lista.
-    pub(super) fn in_flow(&self) -> bool { !matches!(self.stage, Stage::Form) || self.busy }
+    pub(super) fn in_flow(&self) -> bool { self.place.is_none() && (!matches!(self.stage, Stage::Form) || self.busy) }
+
+    /// O e-mail foi provado e este aparelho está sendo registrado na conta.
+    pub(super) fn proven(&self) -> bool { self.proven }
+
+    /// A tela "Você entrou" está aberta.
+    pub(super) fn entered(&self) -> bool { matches!(self.stage, Stage::Entered { .. }) }
 }
 
 enum Reply {
     Signed(Result<SignInResult, String>, String),
-    Device(Result<(AccountSession, DeviceStatus), String>),
+    /// O endereço do Google, para o navegador.
+    OpenBrowser(String),
+    CodeSent(String, Result<CodeRequest, String>),
+    /// Entrou pelo Google ou pelo código do e-mail, que aí se sabe qual é.
+    Proven(Result<SignedIn, String>, Option<String>),
+    /// O serviço é de antes da entrada pelo Google.
+    NoGoogle,
+    /// Com o e-mail da conta, quando ela tem um.
+    Device(Result<(AccountSession, DeviceStatus, Option<String>), String>),
     /// A sessão da conta caiu (401 do serviço): a entrada volta ao formulário.
     Ended,
-    Machines(Result<Vec<ConnectMachine>, String>),
-    Pending(String),
-    /// Com o identificador da máquina, quando o endereço do Connect respondeu.
-    Entered(String, Result<(MachineEntry, Option<String>), String>),
-    Done,
     /// Etapa do código do e-mail: confirmado ou, com `resent`, o código pedido de novo.
     EmailCode { resent: bool, result: Result<(), String> },
     /// O código da recuperação saiu para o login; `Ok(false)`: é convidado.
@@ -303,22 +360,46 @@ enum Reply {
     ResetDone(Result<(AccountSession, String), String>),
 }
 
-/// `install_id`: só o pedido novo o leva; sem ele esse pedido não sai e a falha volta à tela.
-async fn check_device(client: Result<Client, String>, session: AccountSession, install_id: Result<String, String>) -> Reply {
+/// `install_id`: só o pedido novo o leva; sem ele esse pedido não sai e a falha volta à tela. `proven`: a sessão acabou de
+/// provar o e-mail; a credencial guardada que não está liberada é trocada por um registro novo, que nasce liberado.
+async fn check_device<T: Transport>(client: Result<Arc<ConnectClient<T>>, String>, session: AccountSession, install_id: Result<String, String>, proven: bool,
+    email: Option<String>) -> Reply {
     let client = match client { Ok(client) => client, Err(error) => return Reply::Device(Err(error)) };
     let fail = |error: hangar_connect_client::Error| if error.status() == Some(401) { Reply::Ended } else { Reply::Device(Err(failure_text(&error, false))) };
-    if let Some(key) = session.device.clone() {
-        match client.device_status(&session, &key).await {
-            Ok(status) => return Reply::Device(Ok((session, status))),
+    let mut session = session;
+    let known = match &session.device {
+        Some(key) => match client.device_status(&session, key).await {
+            Ok(status) if status == DeviceStatus::Approved || !proven => Some(status),
+            Ok(_) => None,
             // 404: o pedido venceu sem resposta (ou a conta não o conhece): vale um pedido novo.
-            Err(error) if error.status() == Some(404) => {}
+            Err(error) if error.status() == Some(404) => None,
             Err(error) => return fail(error),
+        },
+        None => None,
+    };
+    let status = match known {
+        Some(status) => status,
+        None => {
+            let install_id = match install_id { Ok(id) => id, Err(error) => return Reply::Device(Err(error)) };
+            session.device = None;
+            match client.register_device(&session, &device_name(), Some(install_id.as_str())).await {
+                Ok((key, status)) => { session.device = Some(key); status }
+                Err(error) => return fail(error),
+            }
         }
-    }
-    let install_id = match install_id { Ok(id) => id, Err(error) => return Reply::Device(Err(error)) };
-    match client.register_device(&session, &device_name(), Some(install_id.as_str())).await {
-        Ok(key) => Reply::Device(Ok((AccountSession { device: Some(key), ..session }, DeviceStatus::Pending))),
-        Err(error) => fail(error),
+    };
+    // Só enfeita a tela: sem resposta, ela mostra o nome da conta.
+    let email = match email { Some(email) => Some(email), None if status != DeviceStatus::Approved => None, None => client.account_email(&session).await.ok().and_then(|email| email.email) };
+    Reply::Device(Ok((session, status, email)))
+}
+
+/// A credencial deste app conferida fora da tela de entrada: o pedido que venceu, e a sessão sem credencial, ganham um novo.
+/// `None`: sem resposta, e nada muda.
+pub(super) async fn recheck_device<T: Transport>(client: Arc<ConnectClient<T>>, session: AccountSession, install_id: String) -> Option<(AccountSession, DeviceStatus)> {
+    // O e-mail já está guardado; com um aqui, ele não é perguntado de novo.
+    match check_device(Ok(client), session, Ok(install_id), false, Some(String::new())).await {
+        Reply::Device(Ok((session, status, _))) => Some((session, status)),
+        _ => None,
     }
 }
 
@@ -326,28 +407,36 @@ impl Hangar {
     /// A entrada pelo Connect aparece no primeiro acesso (nenhuma máquina guardada) e segue até a rodada terminar.
     pub(super) fn sign_in_shown(&self) -> bool { self.sign_in.in_flow() || self.servers.iter().all(|s| s.ephemeral) }
 
-    pub(super) fn sign_in_others_open(&self) -> bool { self.sign_in.others }
+    pub(super) fn sign_in_others_open(&self) -> bool { self.sign_in.others && self.sign_in_has_others() }
 
-    /// Com "Outras formas de entrar" recolhido o endereço não está na tela: o foco vai para "Conta ou usuário", senão
+    /// No meio da entrada pelo Google ou pelo código, e depois dela, não há outra forma a oferecer.
+    pub(super) fn sign_in_has_others(&self) -> bool { !matches!(self.sign_in.stage, Stage::Google { .. } | Stage::LoginCode { .. } | Stage::Entered { .. }) }
+
+    /// Com "Outras formas de entrar" recolhido o endereço não está na tela: o foco vai para o e-mail, senão
     /// a pessoa digitaria num campo escondido. `false` quando quem chamou deve focar o campo dele.
     pub(super) fn sign_in_takes_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.sign_in_shown() || self.sign_in.others { return false; }
         self.sign_in_ensure(window, cx);
-        if let Some(form) = self.sign_in.form.as_ref() { form.user.update(cx, |input, cx| input.focus(window, cx)); }
+        if let Some(form) = self.sign_in.form.as_ref() { form.email.update(cx, |input, cx| input.focus(window, cx)); }
         true
     }
 
     fn sign_in_spawn<F, Fut>(&mut self, window: &mut Window, cx: &mut Context<Self>, work: F)
     where F: FnOnce(async_channel::Sender<Reply>) -> Fut, Fut: Future<Output = ()> + Send + 'static {
+        let tx = self.sign_in_channel(window, cx);
+        self.runtime.spawn(work(tx));
+    }
+
+    fn sign_in_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> async_channel::Sender<Reply> {
         self.sign_in.seq += 1;
         let seq = self.sign_in.seq;
         let (tx, rx) = async_channel::unbounded();
-        self.runtime.spawn(work(tx));
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(reply) = rx.recv().await {
                 if this.update_in(cx, |this, window, cx| this.sign_in_reply(seq, reply, window, cx)).is_err() { break; }
             }
         }).detach();
+        tx
     }
 
     fn sign_in_store(&mut self, account: Option<SavedAccount>, window: &mut Window, cx: &mut Context<Self>) {
@@ -400,36 +489,93 @@ impl Hangar {
         }
     }
 
-    /// Os campos nascem na primeira vez que a entrada aparece; com a conta guardada, ela retoma de onde parou.
-    fn sign_in_ensure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sign_in.form.is_none() {
-            let user = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("login_account_or_user_hint", &[])));
-            let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-            let email = cx.new(|cx| InputState::new(window, cx));
-            let code = cx.new(|cx| InputState::new(window, cx));
-            let subscriptions = [&user, &password, &email, &code].map(|input| cx.subscribe_in(input, window,
-                |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.sign_in_press_enter(window, cx),
-                    // Os botões acendem quando o e-mail e o código ficam válidos.
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                }));
-            self.sign_in.form = Some(Form { user, password, email, code, _subscriptions: subscriptions.into() });
-        }
+    /// Lê a conta guardada, uma vez por abertura do app.
+    fn sign_in_load(&mut self) {
         if self.sign_in.saved.is_some() { return; }
-        let (mut saved, unread) = starting_point(load_saved());
+        let (saved, unread) = starting_point(load_saved());
         if let Some(code) = unread {
             crate::log_line(&format!("connect: a conta guardada deste computador não foi lida codigo={code}"));
             self.sign_in.error = Some(tr_shared("connect_saved_unreadable", &[]));
         }
-        // Sem gerador agora, o pedido que precisar do id tenta de novo e diz na tela.
-        let mut fresh = false;
-        if saved.install_id.is_empty() && let Ok(id) = install_id_from(hangar_connect_client::crypto::random::<16>()) {
-            (saved.install_id, fresh) = (id, true);
+        self.sign_in.saved = Some(saved);
+    }
+
+    /// A conta guardada com a credencial deste computador, para ler as máquinas dela fora da tela de entrada.
+    pub(super) fn sign_in_known(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(Client, AccountSession, String)> {
+        self.sign_in_load();
+        let session = self.sign_in.saved.as_ref()?.account.as_ref()?.session.clone();
+        session.device.as_ref()?;
+        Some((self.sign_in_client().ok()?, session, self.sign_in_install_id(window, cx).ok()?))
+    }
+
+    /// Guarda a credencial deste app como a conferência a deixou.
+    pub(super) fn sign_in_rechecked(&mut self, session: AccountSession, status: DeviceStatus, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.sign_in.saved.as_ref().and_then(|kept| kept.rechecked(session, status)) else { return };
+        self.sign_in_save(|kept| *kept = saved, false, window, cx);
+    }
+
+    /// O código que quem libera confere.
+    pub(super) fn sign_in_install_code(&self) -> Option<String> {
+        self.sign_in.saved.as_ref().map(|s| s.install_id.as_str()).filter(|id| !id.is_empty()).map(install_code)
+    }
+
+    /// O cartão fechou com este app esperando a liberação: quem acompanha daí em diante é a leitura da conta.
+    pub(super) fn sign_in_wait_closed(&mut self) {
+        if matches!(self.sign_in.stage, Stage::Release { .. }) && !self.connection_dialog { self.sign_in_restart(None); }
+    }
+
+    /// Larga o que estava no meio (a porta do Google e o código digitado vão junto) e recomeça em `place`. Com o e-mail já
+    /// provado, o primeiro acesso termina o que faltou.
+    fn sign_in_restart(&mut self, place: Option<LinkPlace>) {
+        let proven = self.sign_in.proven && place.is_none();
+        let (saved, client) = (self.sign_in.saved.take(), self.sign_in.client.take());
+        self.sign_in = SignIn { place, saved, client, proven, fresh: proven, seq: self.sign_in.seq + 1, ..SignIn::default() };
+    }
+
+    /// Recomeça sem o "Continuar" da conta nova: ninguém disse que era esta, e o app sai dela.
+    fn sign_in_abandon(&mut self, place: Option<LinkPlace>, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.sign_in.stage, Stage::NewAccount { .. }) {
+            self.sign_in_store(None, window, cx);
+            self.account_left();
         }
-        self.sign_in.saved = Some(saved.clone());
-        if fresh && unread.is_none() { self.sign_in_save(|_| {}, false, window, cx); }
-        if let Some(account) = saved.account {
+        self.sign_in_restart(place);
+    }
+
+    /// A tela que pedia a conta saiu.
+    pub(super) fn sign_in_leave(&mut self, place: LinkPlace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.place == Some(place) { self.sign_in_abandon(None, window, cx); }
+    }
+
+    /// Os campos nascem na primeira vez que a entrada aparece.
+    fn sign_in_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.form.is_some() { return; }
+        let user = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("login_account_or_user_hint", &[])));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let email = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("login_your_email", &[])));
+        let code = cx.new(|cx| InputState::new(window, cx));
+        let subscriptions = [&user, &password, &email, &code].map(|input| cx.subscribe_in(input, window,
+            |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.sign_in_press_enter(window, cx),
+                // Os botões acendem quando o e-mail e o código ficam válidos.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }));
+        self.sign_in.form = Some(Form { user, password, email, code, _subscriptions: subscriptions.into() });
+    }
+
+    /// Com a conta guardada, a entrada retoma de onde parou.
+    fn sign_in_ensure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.place.is_some() { self.sign_in_abandon(None, window, cx); }
+        self.sign_in_fields(window, cx);
+        if std::mem::replace(&mut self.sign_in.resumed, true) { return; }
+        self.sign_in_load();
+        let Some(saved) = self.sign_in.saved.as_ref() else { return };
+        let account = saved.account.clone();
+        // Sem gerador agora, o pedido que precisar do id tenta de novo e diz na tela. Arquivo ilegível não é regravado aqui.
+        if saved.install_id.is_empty() && self.sign_in.error.is_none() && let Ok(id) = install_id_from(hangar_connect_client::crypto::random::<16>()) {
+            self.sign_in_save(|saved| saved.install_id = id, false, window, cx);
+        }
+        if let Some(account) = account {
             self.sign_in.busy = true;
             self.sign_in_check_device(account.session, window, cx);
         }
@@ -438,7 +584,82 @@ impl Hangar {
     fn sign_in_check_device(&mut self, session: AccountSession, window: &mut Window, cx: &mut Context<Self>) {
         let install_id = self.sign_in_install_id(window, cx);
         let client = self.sign_in_client();
-        self.sign_in_spawn(window, cx, move |tx| async move { let _ = tx.send(check_device(client, session, install_id).await).await; });
+        let email = self.sign_in.saved.as_ref().and_then(|s| s.account.as_ref()).and_then(|account| account.email.clone());
+        let proven = self.sign_in.proven;
+        self.sign_in_spawn(window, cx, move |tx| async move { let _ = tx.send(check_device(client, session, install_id, proven, email).await).await; });
+    }
+
+    /// "Entrar com Google": o navegador faz a entrada e volta a uma porta deste computador.
+    fn sign_in_google(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.busy || !matches!(self.sign_in.stage, Stage::Form) { return; }
+        cx.notify();
+        let client = match self.sign_in_client() {
+            Ok(client) => client,
+            Err(error) => { self.sign_in.error = Some(error); return; }
+        };
+        self.sign_in.error = None;
+        let tx = self.sign_in_channel(window, cx);
+        let browser = tx.clone();
+        let task = self.runtime.spawn(async move {
+            let result = super::google_login::sign_in(&client, move |url| { let _ = browser.try_send(Reply::OpenBrowser(url)); }).await;
+            let _ = tx.send(result.transpose().map_or(Reply::NoGoogle, |result| Reply::Proven(result, None))).await;
+        });
+        self.sign_in.stage = Stage::Google { _port: LoginPort(task) };
+    }
+
+    /// "Continuar" com o e-mail, e "Reenviar código".
+    fn sign_in_send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.busy { return; }
+        let email = match (&self.sign_in.stage, self.sign_in.form.as_ref()) {
+            (Stage::Form, Some(form)) => normalize_name(&form.email.read(cx).value()),
+            (Stage::LoginCode { email, .. }, _) => email.clone(),
+            _ => return,
+        };
+        cx.notify();
+        if !looks_like_email(&email) {
+            self.sign_in.error = Some(tr_shared("connect_email_invalid", &[]));
+            return;
+        }
+        (self.sign_in.busy, self.sign_in.error) = (true, None);
+        let client = self.sign_in_client();
+        self.sign_in_spawn(window, cx, move |tx| async move {
+            let result = match client { Err(error) => Err(error), Ok(client) => request_code(&client, &email).await };
+            let _ = tx.send(Reply::CodeSent(email, result)).await;
+        });
+    }
+
+    fn sign_in_confirm_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.busy { return; }
+        let (Stage::LoginCode { request_id, email }, Some(form)) = (&self.sign_in.stage, self.sign_in.form.as_ref()) else { return };
+        let Some(code) = email_code(&form.code.read(cx).value()) else { return };
+        let (request_id, email) = (request_id.clone(), email.clone());
+        (self.sign_in.busy, self.sign_in.error) = (true, None);
+        let client = self.sign_in_client();
+        self.sign_in_spawn(window, cx, move |tx| async move {
+            let result = match client {
+                Err(error) => Err(error),
+                Ok(client) => client.confirm_login_code(CONNECT_SERVICE_URL, &request_id, &email, &code).await.map_err(|error| failure_text(&error, false)),
+            };
+            let _ = tx.send(Reply::Proven(result, Some(email))).await;
+        });
+        cx.notify();
+    }
+
+    /// Abre a entrada pela senha, com o e-mail já no campo; `error` diz por que não foi o código. Fora do primeiro acesso é o
+    /// formulário de senha daquela tela.
+    fn sign_in_by_password(&mut self, email: String, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.sign_in.place {
+            self.sign_in_restart(Some(place));
+            match place {
+                LinkPlace::Page => self.connect_by_password(error),
+                LinkPlace::Setup => if let Some(wizard) = self.sign_in_wizard() { wizard.update(cx, |wizard, cx| wizard.link_by_password(error, cx)); },
+            }
+            return cx.notify();
+        }
+        (self.sign_in.stage, self.sign_in.others, self.sign_in.creating, self.sign_in.error) = (Stage::Form, true, false, error);
+        let Some(form) = self.sign_in.form.as_ref() else { return };
+        form.user.update(cx, |input, cx| input.set_value(email, window, cx));
+        form.password.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn sign_in_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -477,7 +698,9 @@ impl Hangar {
 
     fn sign_in_press_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.sign_in.stage {
-            Stage::Form => self.sign_in_submit(window, cx),
+            Stage::Form if self.sign_in.others => self.sign_in_submit(window, cx),
+            Stage::Form => self.sign_in_send_code(window, cx),
+            Stage::LoginCode { .. } => self.sign_in_confirm_code(window, cx),
             Stage::ConfirmEmail { .. } => self.sign_in_confirm_email(window, cx),
             Stage::Reset { sent: None, .. } => self.sign_in_reset_send(window, cx),
             Stage::Reset { sent: Some(_), .. } => self.sign_in_reset_confirm(window, cx),
@@ -491,13 +714,16 @@ impl Hangar {
         for input in [&form.code, &form.password] { input.update(cx, |state, cx| state.set_value("", window, cx)); }
     }
 
-    /// Entrou na conta (login, conta nova ou senha recuperada): guarda e confere este computador. A conta nova passa
+    /// Entrou na conta (Google, código, senha, conta nova ou senha recuperada): guarda e confere este computador. A conta nova passa
     /// antes pela etapa do código do e-mail.
-    fn sign_in_account(&mut self, session: AccountSession, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn sign_in_account(&mut self, session: AccountSession, name: String, email: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         // A credencial deste computador na mesma conta é reaproveitada: registrar outra pediria a liberação de novo.
         let device = self.sign_in.saved.as_ref().and_then(|s| s.device_for(&name, &session.service_url));
         let session = AccountSession { device, ..session };
-        self.sign_in_store(Some(SavedAccount { name: name.clone(), session: session.clone() }), window, cx);
+        self.sign_in_store(Some(SavedAccount { name: name.clone(), email, session: session.clone() }), window, cx);
+        // O que estava em voo era da conta de antes: um 401 dela apagaria esta.
+        self.account_left();
+        self.sign_in.fresh = true;
         match self.sign_in.signup.take() {
             Some((email, password)) => {
                 self.sign_in_clear(window, cx);
@@ -606,83 +832,31 @@ impl Hangar {
         if !matches!(self.sign_in.stage, Stage::Guest { .. }) { self.sign_in_store(None, window, cx); }
         self.sign_in.seq += 1;
         (self.sign_in.stage, self.sign_in.busy, self.sign_in.error) = (Stage::Form, false, notice);
-        (self.sign_in.added, self.sign_in.signup) = (Vec::new(), None);
+        (self.sign_in.signup, self.sign_in.proven, self.sign_in.created, self.sign_in.fresh) = (None, false, false, false);
+        self.account_left();
         cx.notify();
     }
 
-    fn sign_in_load_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Stage::Machines { session, list, .. } = &mut self.sign_in.stage else { return };
-        *list = None;
-        let session = session.clone();
-        let client = self.sign_in_client();
-        self.sign_in_spawn(window, cx, move |tx| async move {
-            let reply = match client {
-                Err(error) => Reply::Machines(Err(error)),
-                Ok(client) => match client.list_machines(&session).await {
-                    Err(error) if error.status() == Some(401) => Reply::Ended,
-                    result => Reply::Machines(result.map_err(|error| failure_text(&error, false))),
-                },
-            };
-            let _ = tx.send(reply).await;
-        });
-        cx.notify();
+    /// "Sair" deste app em Servidores: a conta guardada também sai, senão os computadores dela voltariam.
+    pub(super) fn sign_in_forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sign_in_load();
+        self.account.exits += 1;
+        if self.sign_in.saved.as_ref().is_some_and(|saved| saved.account.is_some()) { self.sign_in_sign_out(None, window, cx); }
+        // Sem conta guardada, os pedidos em voo são os do servidor de que se saiu.
+        else { self.account_left(); }
+    }
+
+    /// O serviço não aceita mais a sessão guardada. Fora da tela de entrada ela sai calada: o app segue pelo servidor.
+    pub(super) fn sign_in_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.entered() { return self.sign_in_sign_out(Some(tr_shared("connect_session_ended", &[])), window, cx); }
+        self.sign_in_store(None, window, cx);
+        self.account_left();
     }
 
     fn sign_in_toggle(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
-        let (Stage::Machines { picked, .. } | Stage::Guest { picked, .. }) = &mut self.sign_in.stage else { return };
+        let Stage::Guest { picked, .. } = &mut self.sign_in.stage else { return };
         picked.retain(|p| *p != id);
         if on { picked.push(id); }
-        cx.notify();
-    }
-
-    fn sign_in_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sign_in.busy { return; }
-        if matches!(self.sign_in.stage, Stage::Guest { .. }) { return self.sign_in_enter_guest(window, cx); }
-        if !matches!(&self.sign_in.stage, Stage::Machines { list: Some(Ok(list)), picked, rows, .. } if to_enter(list, picked, rows).next().is_some()) {
-            return;
-        }
-        let install_id = self.sign_in_install_id(window, cx);
-        let client = self.sign_in_client();
-        let Stage::Machines { session, list: Some(Ok(list)), picked, rows, .. } = &mut self.sign_in.stage else { return };
-        let chosen: Vec<ConnectMachine> = to_enter(list, picked, rows).cloned().collect();
-        // Sem o id o pedido não sai: cada máquina marcada mostra o porquê.
-        let install_id = match install_id {
-            Ok(id) => id,
-            Err(error) => {
-                for machine in &chosen { rows.insert(machine.machine_id.clone(), Row::Failed(error.clone())); }
-                cx.notify();
-                return;
-            }
-        };
-        for machine in &chosen { rows.insert(machine.machine_id.clone(), Row::Asking); }
-        let session = session.clone();
-        (self.sign_in.busy, self.sign_in.added) = (true, Vec::new());
-        self.sign_in_spawn(window, cx, move |tx| async move {
-            let client = match client {
-                Ok(client) => client,
-                Err(error) => {
-                    for machine in &chosen { let _ = tx.send(Reply::Entered(machine.machine_id.clone(), Err(error.clone()))).await; }
-                    let _ = tx.send(Reply::Done).await;
-                    return;
-                }
-            };
-            let name = device_name();
-            let (client, session, name, install_id) = (&client, &session, &name, &install_id);
-            let entries = chosen.iter().map(|machine| {
-                let tx = tx.clone();
-                async move {
-                    let (pending, id) = (tx.clone(), machine.machine_id.clone());
-                    let notify = id.clone();
-                    let result = match client.add_machine(session, machine, name, Some(install_id.as_str()), move || { let _ = pending.try_send(Reply::Pending(notify)); }).await {
-                        Ok(entry) => Ok(entered(entry).await),
-                        Err(error) => Err(failure_text(&error, false)),
-                    };
-                    let _ = tx.send(Reply::Entered(id, result)).await;
-                }
-            });
-            futures::future::join_all(entries).await;
-            let _ = tx.send(Reply::Done).await;
-        });
         cx.notify();
     }
 
@@ -696,10 +870,124 @@ impl Hangar {
         self.sign_in_finish(first, window, cx);
     }
 
-    /// A rodada terminou com máquina na lista: a entrada some e a primeira abre.
+    /// A lista da conta chegou com "Você entrou" na tela, antes de os outros computadores entrarem: o Hangar deste entra pelo
+    /// endereço daqui e, na entrada de agora, é ligado à conta.
+    pub(super) fn sign_in_list_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(computer) = self.account.this.clone() else { return };
+        if let Some((address, token)) = computer.found && !self.servers.iter().any(|entry| super::servers::is_this_computer(&entry.address)) {
+            self.merge_servers(vec![server_entry(super::servers::new_id(), super::servers::default_label(&address), address, token)], cx);
+        }
+        let empty = matches!(&self.account.list, Some(Ok(list)) if list.is_empty());
+        let created = self.sign_in.created;
+        let Stage::Entered { hold, note, .. } = &mut self.sign_in.stage else { return };
+        if !self.sign_in.fresh && !*hold { return; }
+        *hold = created && empty;
+        if *hold { return; }
+        if computer.read {
+            *note = None;
+            self.sign_in.fresh = false;
+            return self.sign_in_link_this(window, cx);
+        }
+        if computer.api.is_none() && !computer.unreachable { return; }
+        self.sign_in.unread += 1;
+        if self.sign_in.unread == UNREAD_LIMIT { *note = Some(here_unreachable()); }
+    }
+
+    /// O pedido de ligar o servidor de `api` à conta, comum às telas; `done` recebe a resposta.
+    fn sign_in_link(&mut self, api: Api, name: &str, account: SavedAccount, window: &mut Window, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Window, &mut Context<Self>) + 'static) {
+        let (here, base) = (api.is_loopback(), link_name(name));
+        if here { self.account.linking = Some(base.clone()); }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.runtime.spawn(async move { let _ = tx.send(link_this_computer(&api, &account.name, &account.session.token, &base).await); });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if here {
+                    this.account.linking = None;
+                    if let (Ok(status), Some(computer)) = (&result, this.account.this.as_mut()) { computer.host = status["host"].as_str().map(str::to_owned); }
+                }
+                done(this, result, window, cx);
+                this.read_connect_account(window, cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Liga o Hangar deste computador à conta. Já ligado a outra, ele continua nela.
+    fn sign_in_link_this(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(computer), Some(account)) = (self.account.this.clone(), self.sign_in.saved.as_ref().and_then(|s| s.account.clone())) else { return };
+        // Sem o estado dele não se sabe se já está em outra conta.
+        if !computer.read && (computer.api.is_some() || computer.unreachable) { return self.sign_in_note(here_unreachable(), window, cx); }
+        let Some(api) = computer.api else { return };
+        if let Some(host) = &computer.host {
+            if split_host(host).is_some_and(|(_, owner)| owner != account.name) { self.sign_in_note(tr_shared("connect_link_other_account", &[]), window, cx); }
+            return;
+        }
+        if !computer.link_session { return self.sign_in_note(tr_shared("connect_link_needs_update", &[]), window, cx); }
+        let name = super::invite::computer_name().unwrap_or_default();
+        self.sign_in_link(api, &name, account, window, cx, |this, result, window, cx| match result {
+            Ok(status) if status["host"].is_string() => {}
+            Ok(_) => this.sign_in_note(tr("invalid_response"), window, cx),
+            Err(error) => this.sign_in_note(super::connect::failure_text(&error), window, cx),
+        });
+    }
+
+    fn sign_in_wizard(&self) -> Option<Entity<setup::SetupWizard>> { self.setup.clone().or_else(|| self.setup_hidden.clone()) }
+
+    /// E-mail provado na página do Connect ou no assistente: o servidor daquela tela entra na conta, com as etapas dela, e os
+    /// outros computadores entram no app.
+    fn sign_in_link_place(&mut self, place: LinkPlace, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.sign_in.saved.as_ref().and_then(|s| s.account.clone()) else { return };
+        self.sign_in_restart(None);
+        self.account_left();
+        let wizard = self.sign_in_wizard();
+        let api = match place {
+            LinkPlace::Page => self.connect_link_started(),
+            LinkPlace::Setup => wizard.as_ref().and_then(|wizard| wizard.update(cx, |wizard, cx| wizard.link_started(cx))),
+        };
+        // A resposta é do assistente que pediu: fechado, ela não vai para o que abriu depois.
+        let wizard = wizard.map(|wizard| wizard.downgrade());
+        let Some(api) = api else { return self.read_connect_account(window, cx) };
+        let name = if api.is_loopback() { super::invite::computer_name().unwrap_or_default() } else { self.vault_machine_label(&self.active_key(), cx) };
+        let saved = self.connect_send_later();
+        self.sign_in_link(api, &name, account, window, cx, move |this, result, window, cx| match place {
+            LinkPlace::Page => { this.runtime.spawn(saved(ConnectReply::Saved(result))); }
+            LinkPlace::Setup => if let Some(wizard) = &wizard {
+                let _ = wizard.update(cx, |wizard, cx| wizard.linked(result, false, window, cx));
+            },
+        });
+        // Os outros computadores não esperam a ligação deste.
+        self.read_connect_account(window, cx);
+    }
+
+    /// Por que este computador não entrou na conta; com a tela já fechada, num aviso.
+    fn sign_in_note(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.sign_in.stage {
+            Stage::Entered { note, .. } => *note = Some(text),
+            _ => window.push_notification(Notification::warning(text), cx),
+        }
+    }
+
+    /// O que abre ao continuar: o Hangar deste computador ou, sem ele, o primeiro que entrou.
+    fn sign_in_first(&self) -> Option<ServerEntry> {
+        let usable = || self.servers.iter().filter(|s| super::servers::has_section(s) && !s.invite);
+        usable().find(|s| super::servers::is_this_computer(&s.address)).or_else(|| usable().next()).cloned()
+    }
+
+    fn sign_in_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = self.sign_in_first() else { return };
+        // Continuar é dizer que a conta nova é esta mesma; e quem ainda não respondeu tem a última chance.
+        let link = self.sign_in.fresh || matches!(self.sign_in.stage, Stage::Entered { hold: true, .. });
+        self.sign_in_finish(first, window, cx);
+        // Depois de a tela fechar: o motivo de não ligar sai num aviso.
+        if link { self.sign_in_link_this(window, cx); }
+    }
+
+    /// A entrada some e a máquina abre; as que ainda faltam seguem entrando pelo `AccountWatch`.
     fn sign_in_finish(&mut self, first: ServerEntry, window: &mut Window, cx: &mut Context<Self>) {
         let (saved, form, client) = (self.sign_in.saved.take(), self.sign_in.form.take(), self.sign_in.client.take());
-        self.sign_in = SignIn { saved, form, client, seq: self.sign_in.seq + 1, ..SignIn::default() };
+        self.sign_in = SignIn { saved, form, client, resumed: true, seq: self.sign_in.seq + 1, ..SignIn::default() };
         self.activate_server(first, window, cx);
     }
 
@@ -712,8 +1000,51 @@ impl Hangar {
                 (self.sign_in.busy, self.sign_in.stage) = (false, Stage::Guest { user, servers, picked });
             }
             Reply::Signed(Ok(SignInResult::Account(session)), typed) => {
+                let email = self.sign_in.signup.as_ref().map(|(email, _)| email.clone()).or_else(|| looks_like_email(&typed).then(|| typed.clone()));
                 let name = session.name.clone().unwrap_or(typed);
-                self.sign_in_account(session, name, window, cx);
+                self.sign_in_account(session, name, email, window, cx);
+            }
+            Reply::OpenBrowser(url) => cx.open_url(&url),
+            Reply::CodeSent(email, result) => {
+                self.sign_in.busy = false;
+                match result {
+                    Err(error) => self.sign_in.error = Some(error),
+                    // A senha da convidada não liga computador nenhum.
+                    Ok(CodeRequest::Guest) if self.sign_in.place.is_some() => self.sign_in.error = Some(tr_shared("connect_link_guest_email", &[])),
+                    Ok(CodeRequest::Guest) => self.sign_in_by_password(email, Some(tr_shared("login_guest_needs_password", &[])), window, cx),
+                    Ok(CodeRequest::Password) => {
+                        let why = self.sign_in.place.map(|_| tr_shared("login_password_only", &[]));
+                        self.sign_in_by_password(email, why, window, cx);
+                    }
+                    Ok(CodeRequest::Sent(request_id)) => {
+                        if matches!(self.sign_in.stage, Stage::LoginCode { .. }) {
+                            window.push_notification(Notification::info(tr_shared("login_code_sent", &[("email", &email)])), cx);
+                        }
+                        self.sign_in.stage = Stage::LoginCode { request_id, email };
+                        if let Some(form) = self.sign_in.form.as_ref() {
+                            form.code.update(cx, |input, cx| { input.set_value("", window, cx); input.focus(window, cx); });
+                        }
+                    }
+                }
+            }
+            Reply::Proven(result, email) => {
+                if matches!(self.sign_in.stage, Stage::Google { .. }) {
+                    self.sign_in.stage = Stage::Form;
+                    window.activate_window();
+                }
+                match result {
+                    Err(error) => (self.sign_in.busy, self.sign_in.error) = (false, Some(error)),
+                    Ok(SignedIn { session, created }) => {
+                        (self.sign_in.busy, self.sign_in.proven, self.sign_in.created) = (true, true, created);
+                        self.sign_in_clear(window, cx);
+                        let name = session.name.clone().unwrap_or_default();
+                        self.sign_in_account(session, name, email, window, cx);
+                    }
+                }
+            }
+            Reply::NoGoogle => {
+                self.sign_in.stage = Stage::Form;
+                self.sign_in_by_password(String::new(), Some(tr_shared("login_password_only", &[])), window, cx);
             }
             Reply::EmailCode { resent, result } => {
                 self.sign_in.busy = false;
@@ -740,70 +1071,50 @@ impl Hangar {
                 window.push_notification(Notification::success(tr_shared("connect_reset_done", &[])), cx);
                 self.sign_in.stage = Stage::Form;
                 self.sign_in_clear(window, cx);
-                self.sign_in_account(session, name, window, cx);
+                self.sign_in_account(session, name, None, window, cx);
             }
             Reply::Device(Err(error)) => {
                 self.sign_in.busy = false;
                 // Na espera a falha de uma releitura não tira a tela; a próxima tenta de novo.
-                if matches!(self.sign_in.stage, Stage::Release { .. }) { self.sign_in_recheck(window, cx); } else { self.sign_in.error = Some(error); }
+                if matches!(self.sign_in.stage, Stage::Release { .. }) { self.sign_in_recheck(window, cx); } else {
+                    self.sign_in.proven = false;
+                    // O código já foi gasto: a entrada recomeça pelo formulário.
+                    if matches!(self.sign_in.stage, Stage::LoginCode { .. }) { self.sign_in.stage = Stage::Form; }
+                    self.sign_in.error = Some(error);
+                }
             }
-            Reply::Device(Ok((session, status))) => {
-                self.sign_in.busy = false;
+            Reply::Device(Ok((session, status, email))) => {
+                (self.sign_in.busy, self.sign_in.proven) = (false, false);
                 let name = self.sign_in.saved.as_ref().and_then(|s| s.account.as_ref()).map(|a| a.name.clone()).unwrap_or_default();
-                let account = SavedAccount { name: name.clone(), session: session.clone() };
+                let account = SavedAccount { name, email, session: session.clone() };
+                let label = account.label();
                 self.sign_in_save(|saved| saved.answered(account, status), true, window, cx);
+                // Liga mesmo esperando liberação: quem liga é a sessão, e a espera é só deste app.
+                if let Some(place) = self.sign_in.place {
+                    if self.sign_in.created { self.sign_in.stage = Stage::NewAccount { label }; } else { self.sign_in_link_place(place, window, cx); }
+                    return cx.notify();
+                }
                 if status == DeviceStatus::Approved {
-                    self.sign_in.stage = Stage::Machines { name, session, list: None, picked: Vec::new(), rows: HashMap::new() };
-                    self.sign_in_load_machines(window, cx);
+                    self.sign_in.others = false;
+                    self.sign_in.stage = Stage::Entered { label, hold: false, note: None };
+                    self.account_left();
+                    self.read_connect_account(window, cx);
                 } else {
                     let revoked = status == DeviceStatus::Revoked;
-                    self.sign_in.stage = Stage::Release { name, session, revoked };
+                    self.sign_in.stage = Stage::Release { label, session, revoked };
                     if !revoked { self.sign_in_recheck(window, cx); }
                 }
             }
             Reply::Ended => self.sign_in_sign_out(Some(tr_shared("connect_session_ended", &[])), window, cx),
-            Reply::Machines(result) => {
-                let saved = self.servers.clone();
-                if let Stage::Machines { list, picked, .. } = &mut self.sign_in.stage {
-                    if let Ok(machines) = &result { *picked = default_picks(machines, &saved); }
-                    *list = Some(result);
-                }
-            }
-            Reply::Pending(id) => if let Stage::Machines { rows, .. } = &mut self.sign_in.stage { rows.insert(id, Row::Waiting); },
-            Reply::Entered(id, result) => {
-                let row = match result {
-                    Ok((entry, machine_id)) => {
-                        // O token sai uma vez só: vai para a lista na hora.
-                        let server_id = format!("{}{}", super::servers::new_id(), self.sign_in.added.len());
-                        let server = self.keep_entered(server_id, entry, machine_id, cx);
-                        self.sign_in.added.push(server);
-                        Row::Added
-                    }
-                    Err(error) => Row::Failed(error),
-                };
-                if let Stage::Machines { rows, .. } = &mut self.sign_in.stage { rows.insert(id, row); }
-            }
-            Reply::Done => {
-                self.sign_in.busy = false;
-                if let Some(first) = self.sign_in.added.first().cloned() {
-                    let failed = match &self.sign_in.stage {
-                        Stage::Machines { list: Some(Ok(list)), picked, rows, .. } => failures(list, picked, rows),
-                        _ => Vec::new(),
-                    };
-                    self.sign_in_finish(first, window, cx);
-                    // As que não entraram não somem caladas: a primeira já abriu, e o aviso diz quantas faltaram.
-                    if !failed.is_empty() { window.push_notification(Notification::warning(failed.join("\n")), cx); }
-                }
-            }
         }
         cx.notify();
     }
 
     /// Grava na lista a máquina que acabou de dar uma credencial a este app.
-    pub(super) fn keep_entered(&mut self, server_id: String, entry: MachineEntry, machine_id: Option<String>, cx: &mut Context<Self>) -> ServerEntry {
+    pub(super) fn keep_entered(&mut self, entry: MachineEntry, machine_id: Option<String>, cx: &mut Context<Self>) -> ServerEntry {
         let connect = machine_id.map(|id| api::route::ConnectRoute {
             url: entry.base_url.trim_end_matches('/').to_owned(), id, device_id: entry.device_id.clone(), token: entry.token.clone() });
-        self.merge_connected(server_entry(server_id, entry.label, entry.base_url, entry.token), connect, cx)
+        self.merge_connected(server_entry(super::servers::new_id(), entry.label, entry.base_url, entry.token), connect, cx)
     }
 
     fn sign_in_recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -840,22 +1151,89 @@ impl Hangar {
         account_top(tag, label, sign_out_button("sign-in-out").on_click(cx.listener(|this, _, window, cx| this.sign_in_sign_out(None, window, cx))))
     }
 
-    fn render_pick_row(id: String, title: String, subtitle: String, dot: Option<bool>, on: bool, enabled: bool, row: Option<&Row>, cx: &mut Context<Self>) -> Div {
-        let check = pick_checkbox(&format!("sign-in-pick-{id}"), title.clone(), on, enabled)
+    fn render_pick_row(id: String, title: String, subtitle: String, on: bool, cx: &mut Context<Self>) -> Div {
+        let check = pick_checkbox(&format!("sign-in-pick-{id}"), title.clone(), on, true)
             .on_click(cx.listener(move |this, on: &bool, _, cx| this.sign_in_toggle(id.clone(), *on, cx)));
-        pick_row(title, subtitle, dot, row, check)
+        pick_row(title, subtitle, None, check)
     }
 
-    /// O alto do cartão de conexão na entrada pelo Connect: o formulário, a espera da liberação ou a escolha das máquinas.
+    /// A conta acabou de nascer, e a pessoa pode ter outra.
+    fn render_other_account(cx: &mut Context<Self>) -> Div {
+        div().flex().justify_center().child(Button::new("sign-in-other-account").ghost().small().text_color(theme::accent_text())
+            .label(tr_shared("connect_entered_other_account", &[])).on_click(cx.listener(|this, _, window, cx| {
+                this.sign_in_sign_out(None, window, cx);
+                this.sign_in_by_password(String::new(), None, window, cx);
+                cx.notify();
+            })))
+    }
+
+    /// Google, o e-mail e o código dele: a mesma peça no primeiro acesso, na página do Connect e no assistente.
+    fn render_sign_in_steps(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        let busy = self.sign_in.busy;
+        match &self.sign_in.stage {
+            Stage::Google { .. } => card.items_center()
+                .child(div().pt_2().child(img(google_logo()).size(px(56.))))
+                .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(tr_shared("login_google", &[])))
+                .child(div().id("sign-in-google-wait").role(Role::Status).text_center().child(muted(tr_shared("login_google_waiting", &[]))))
+                .child(Button::new("sign-in-google-cancel").ghost().small().label(tr_shared("comum_cancelar", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_open(false, window, cx)))),
+            Stage::LoginCode { email, .. } => {
+                let Some(form) = self.sign_in.form.as_ref() else { return card };
+                let ready = email_code(&form.code.read(cx).value()).is_some();
+                card.child(div().text_center().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(tr_shared("login_code_title", &[])))
+                    .child(div().text_center().child(muted(tr_shared("login_code_sent", &[("email", email)]))))
+                    .child(Input::new(&form.code).h(px(46.)).disabled(busy).aria_label(tr_shared("connect_email_code", &[])))
+                    .when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
+                    .child(Button::new("sign-in-code-confirm").primary().w_full().h(px(46.)).loading(busy).disabled(busy || !ready).label(tr_shared("login_continue", &[]))
+                        .on_click(cx.listener(|this, _, window, cx| this.sign_in_confirm_code(window, cx))))
+                    .child(div().flex().justify_center().gap_2()
+                        .child(Button::new("sign-in-code-resend").ghost().small().disabled(busy).label(tr_shared("connect_email_resend", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_send_code(window, cx))))
+                        .child(Button::new("sign-in-code-other").ghost().small().disabled(busy).label(tr_shared("login_other_email", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_open(false, window, cx)))))
+            }
+            Stage::NewAccount { label } => card
+                .child(div().text_center().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_entered_title", &[])))
+                .child(div().text_center().child(muted(tr_shared("connect_signed_in_as", &[("name", label)]))))
+                .child(div().text_center().child(muted(tr_shared("connect_entered_empty", &[]))))
+                .child(Button::new("sign-in-new-account").primary().w_full().h(px(46.)).label(tr_shared("login_continue", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| if let Some(place) = this.sign_in.place { this.sign_in_link_place(place, window, cx); cx.notify(); })))
+                .child(Self::render_other_account(cx)),
+            _ => {
+                let Some(form) = self.sign_in.form.as_ref() else { return card };
+                let ready = looks_like_email(&form.email.read(cx).value());
+                let line = || div().flex_1().h(px(1.)).bg(theme::border());
+                card.child(google_button("sign-in-google", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.sign_in_google(window, cx))))
+                    .child(div().flex().items_center().gap_3().text_sm().text_color(theme::muted()).child(line()).child(tr_shared("login_or", &[])).child(line()))
+                    .child(Input::new(&form.email).h(px(46.)).disabled(busy).aria_label(tr_shared("login_your_email", &[])))
+                    .when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
+                    .child(Button::new("sign-in-continue").w_full().h(px(46.)).loading(busy).disabled(busy || !ready).label(tr_shared("login_continue", &[]))
+                        .on_click(cx.listener(|this, _, window, cx| this.sign_in_send_code(window, cx))))
+            }
+        }
+    }
+
+    /// A entrada nas telas que ligam um servidor à conta; "Entrar com senha" abre o formulário delas.
+    pub(super) fn render_link_entry(&mut self, place: LinkPlace, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.sign_in.place != Some(place) { self.sign_in_abandon(Some(place), window, cx); }
+        self.sign_in_fields(window, cx);
+        self.sign_in_load();
+        let entry = self.render_sign_in_steps(sign_in_card(), cx);
+        if !matches!(self.sign_in.stage, Stage::Form) { return entry; }
+        entry.child(div().flex().justify_center().child(Button::new("sign-in-password").ghost().small().text_color(theme::accent_text())
+            .disabled(self.sign_in.busy).label(tr_shared("login_with_password", &[]))
+            .on_click(cx.listener(|this, _, window, cx| this.sign_in_by_password(String::new(), None, window, cx)))))
+    }
+
+    /// O alto do cartão de conexão na entrada pelo Connect: o formulário, a espera da liberação ou "Você entrou".
     pub(super) fn render_first_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.sign_in_ensure(window, cx);
         let busy = self.sign_in.busy;
-        let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
-        let alert = |text: String| div().id("sign-in-error").role(Role::Alert).px_3().py(px(10.)).rounded(px(8.)).bg(theme::danger().alpha(0.12))
-            .text_sm().text_color(theme::danger()).whitespace_normal().child(text);
         let card = sign_in_card();
         let field = |label: String, input: &Entity<InputState>| form_field(label.clone(), Input::new(input).disabled(busy).aria_label(label));
         match &self.sign_in.stage {
+            Stage::Form if !self.sign_in.others => self.render_sign_in_steps(card.px(px(32.)).child(form_heading("sign-in-mark", busy, cx.reduce_motion())), cx),
+            Stage::Google { .. } | Stage::LoginCode { .. } | Stage::NewAccount { .. } => self.render_sign_in_steps(card.px(px(32.)), cx),
             Stage::Form => {
                 let Some(form) = self.sign_in.form.as_ref() else { return card };
                 let creating = self.sign_in.creating;
@@ -926,15 +1304,15 @@ impl Hangar {
                     .label(tr_shared("comum_voltar", &[]))
                     .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_open(false, window, cx)))))
             }
-            Stage::Release { name, revoked, .. } => {
-                let code = self.sign_in.saved.as_ref().map(|s| s.install_id.as_str()).filter(|id| !id.is_empty()).map(install_code);
+            Stage::Release { label, revoked, .. } => {
+                let code = self.sign_in_install_code();
                 let wait = div().id("sign-in-release").role(Role::Status).flex().flex_col().gap(px(6.)).p_3().rounded(px(10.)).border_1()
                     .border_color(theme::warning()).bg(theme::warning().alpha(0.1)).text_sm().text_color(theme::warning()).whitespace_normal();
                 let wait = if *revoked { wait.child(tr_shared("connect_device_revoked_notice", &[])) } else {
                     wait.child(div().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_release_waiting", &[])))
                         .child(tr_shared("connect_release_body", &[]))
                 };
-                card.child(Self::render_account_top(None, tr_shared("connect_signed_in_as", &[("name", name)]), cx))
+                card.child(Self::render_account_top(None, tr_shared("connect_signed_in_as", &[("name", label)]), cx))
                     .child(section_heading(tr_shared("connect_release_title_desktop", &[])))
                     .child(wait)
                     .when(!*revoked, |el| match code {
@@ -947,27 +1325,45 @@ impl Hangar {
                         .on_click(cx.listener(|this, _, window, cx| this.sign_in_request_again(window, cx)))))
                     .when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
             }
-            Stage::Machines { name, list, picked, rows, .. } => {
-                let top = Self::render_account_top(None, tr_shared("connect_signed_in_as", &[("name", name)]), cx);
-                let card = card.child(top).child(section_heading(tr_shared("connect_your_machines", &[])));
-                let list = match list {
-                    None => return card.child(div().id("sign-in-machines-loading").role(Role::Status).child(muted(tr_shared("comum_carregando", &[])))),
+            Stage::Entered { label, hold, note } => {
+                let card = card.child(div().text_center().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_entered_title", &[])));
+                let account = Self::render_account_top(None, tr_shared("connect_signed_in_as", &[("name", label)]), cx);
+                let list = match &self.account.list {
+                    None => return card.child(div().id("sign-in-machines-loading").role(Role::Status).text_center().child(muted(tr_shared("comum_carregando", &[]))))
+                        .child(account),
                     Some(Err(error)) => return card.child(alert(error.clone()))
                         .child(Button::new("sign-in-machines-retry").outline().label(tr_shared("lista_tentar_novamente", &[]))
-                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_load_machines(window, cx)))),
-                    Some(Ok(list)) if list.is_empty() => return card.child(muted(tr_shared("connect_machines_empty", &[]))),
-                    Some(Ok(list)) => list.clone(),
+                            .on_click(cx.listener(|this, _, window, cx| this.read_connect_account(window, cx))))
+                        .child(account),
+                    Some(Ok(list)) => list,
                 };
-                let (picked, rows) = (picked.clone(), rows.clone());
-                let count = to_enter(&list, &picked, &rows).count();
-                let (mut card, added_row) = (card, Row::Added);
-                for machine in &list {
-                    let added = rows.get(&machine.machine_id) == Some(&added_row) || in_app(&self.servers, &machine.host);
-                    let row = rows.get(&machine.machine_id).or(added.then_some(&added_row));
-                    card = card.child(Self::render_pick_row(machine.machine_id.clone(), machine.name.clone(), machine_subtitle(machine), Some(machine.online),
-                        picked.contains(&machine.machine_id) && machine.online, machine.online && !busy, row, cx));
-                }
-                card.child(enter_button("sign-in-enter", count, busy).on_click(cx.listener(|this, _, window, cx| this.sign_in_enter(window, cx))))
+                let here = self.account.this.as_ref();
+                let mut machines: Vec<(&ConnectMachine, Standing)> = list.iter().map(|machine| (machine, self.account_standing(machine))).collect();
+                machines.sort_by_key(|(machine, standing)| (*standing != Standing::This, !machine.online));
+                // O Hangar daqui aparece antes de entrar na conta, e fica quando não entra.
+                let apart = here.is_some_and(|here| here.api.is_some()) && !machines.iter().any(|(_, standing)| *standing == Standing::This);
+                let others = machines.iter().any(|(_, standing)| *standing != Standing::This);
+                let all_in = machines.iter().all(|(_, standing)| matches!(standing, Standing::This | Standing::InApp));
+                let text = tr_shared(if !others { "connect_entered_empty" } else if all_in { "connect_entered_subtitle" } else { "connect_computers_title" }, &[]);
+                let hold = *hold;
+                card.child(div().text_center().child(muted(text)))
+                    .children(apart.then(|| entered_row("this", super::invite::computer_name().unwrap_or_else(|| tr("connect_computer_this")), standing_label(&Standing::This, true)
+                        .map(IntoElement::into_any_element), None)))
+                    .children(machines.into_iter().map(|(machine, standing)| {
+                        let error = if let Standing::Failed(error) = &standing { Some(error.clone()) } else { None };
+                        let right = standing_label(&standing, true).map(IntoElement::into_any_element).unwrap_or_else(|| {
+                            let target = machine.clone();
+                            Button::new(SharedString::from(format!("sign-in-add-{}", machine.machine_id))).outline().small().flex_shrink_0()
+                                .label(tr_shared(if error.is_some() { "connect_retry" } else { "connect_row_add" }, &[]))
+                                .on_click(cx.listener(move |this, _, window, cx| this.add_by_hand(target.clone(), None, window, cx))).into_any_element()
+                        });
+                        entered_row(&machine.machine_id, machine.name.clone(), Some(right), error)
+                    }))
+                    .when_some(note.clone(), |el, note| el.child(div().id("sign-in-note").role(Role::Status).child(muted(note))))
+                    .child(Button::new("sign-in-done").primary().w_full().h(px(46.)).disabled(self.sign_in_first().is_none()).label(tr_shared("login_continue", &[]))
+                        .on_click(cx.listener(|this, _, window, cx| this.sign_in_continue(window, cx))))
+                    .when(hold, |el| el.child(Self::render_other_account(cx)))
+                    .child(account)
             }
             Stage::Guest { user, servers, picked } => {
                 let top = Self::render_account_top(Some(tr_shared("login_guest_tag", &[])), user.clone(), cx);
@@ -975,10 +1371,9 @@ impl Hangar {
                 if servers.is_empty() { card = card.child(muted(tr_shared("connect_machines_empty", &[]))); }
                 let count = servers.iter().filter(|s| picked.contains(&s.id)).count();
                 for server in servers.clone() {
-                    card = card.child(Self::render_pick_row(server.id.clone(), server.label.clone(), guest_owner(&server.base_url), None,
-                        picked.contains(&server.id), true, None, cx));
+                    card = card.child(Self::render_pick_row(server.id.clone(), server.label.clone(), guest_owner(&server.base_url), picked.contains(&server.id), cx));
                 }
-                card.child(enter_button("sign-in-enter", count, false).on_click(cx.listener(|this, _, window, cx| this.sign_in_enter(window, cx))))
+                card.child(enter_button("sign-in-enter", count, false).on_click(cx.listener(|this, _, window, cx| this.sign_in_enter_guest(window, cx))))
                     .child(div().text_center().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("login_guest_hint", &[])))
             }
         }
@@ -987,13 +1382,18 @@ impl Hangar {
     /// "Outras formas de entrar": o cabeçalho que abre e fecha; o conteúdo é o cartão de sempre.
     pub(super) fn render_sign_in_others(&self, cx: &mut Context<Self>) -> Div {
         let open = self.sign_in.others;
-        div().pt_3().border_t_1().border_color(theme::glass_border()).flex().flex_wrap().justify_center().gap_2()
+        div().flex().flex_wrap().justify_center().gap_2()
+            .when(open, |el| el.pt_3().border_t_1().border_color(theme::glass_border()))
             .when(setup::supported() && self.api.is_none(), |el| el.child(tutorials::install()))
-            .child(Button::new("sign-in-others").ghost().small().icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+            .child(Button::new("sign-in-others").ghost().small().text_color(theme::accent_text()).when(open, |button| button.icon(IconName::ChevronDown))
                 .label(tr_shared("login_other_ways", &[]))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.sign_in.others = !this.sign_in.others;
-                    if this.sign_in.others && this.entry.is_none() { this.address.update(cx, |input, cx| input.focus(window, cx)); }
+                    (this.sign_in.others, this.sign_in.creating) = (!this.sign_in.others, false);
+                    if matches!(this.sign_in.stage, Stage::Form) && let Some(form) = this.sign_in.form.as_ref() {
+                        this.sign_in.error = None;
+                        let first = if this.sign_in.others { &form.user } else { &form.email };
+                        first.update(cx, |input, cx| input.focus(window, cx));
+                    }
                     cx.notify();
                 })))
     }
@@ -1003,6 +1403,13 @@ impl Hangar {
 
 /// O cartão da entrada: as partes abaixo, uma embaixo da outra.
 pub(crate) fn sign_in_card() -> Div { div().flex().flex_col().gap_3() }
+
+fn muted(text: String) -> Div { div().text_sm().text_color(theme::muted()).whitespace_normal().child(text) }
+
+fn alert(text: String) -> Stateful<Div> {
+    div().id("sign-in-error").role(Role::Alert).px_3().py(px(10.)).rounded(px(8.)).bg(theme::danger().alpha(0.12))
+        .text_sm().text_color(theme::danger()).whitespace_normal().child(text)
+}
 
 /// A marca do Connect, o título e a frase do formulário.
 pub(crate) fn form_heading(mark_id: &str, busy: bool, reduce_motion: bool) -> Div {
@@ -1014,6 +1421,33 @@ pub(crate) fn form_heading(mark_id: &str, busy: bool, reduce_motion: bool) -> Di
 
 pub(crate) fn form_field(label: String, input: impl IntoElement) -> Div {
     div().flex().flex_col().gap(px(4.)).child(div().text_xs().text_color(theme::muted()).child(label)).child(input)
+}
+
+/// O G colorido do Google; os ícones do kit são de uma cor só.
+pub(super) fn google_logo() -> Arc<Image> {
+    static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg,
+        include_bytes!("../../assets/integrations-color/google.svg").to_vec())));
+    LOGO.clone()
+}
+
+/// Claro nos dois temas, como o Google pede.
+fn google_button(id: &'static str, cx: &App) -> Button {
+    let label = tr_shared("login_google", &[]);
+    let paper = gpui::white();
+    Button::new(id).w_full().h(px(48.)).border_1().border_color(theme::border()).accessibility_label(label.clone())
+        .custom(ButtonCustomVariant::new(cx).color(paper).foreground(gpui::black().alpha(0.87)).hover(paper.alpha(0.92)).active(paper.alpha(0.85)))
+        .child(div().flex().items_center().gap(px(10.)).child(img(google_logo()).size(px(20.))).child(label))
+}
+
+/// Um computador em "Você entrou": o nome, a situação à direita e, embaixo, por que não entrou.
+fn entered_row(id: &str, name: String, right: Option<AnyElement>, error: Option<String>) -> Stateful<Div> {
+    div().id(SharedString::from(format!("sign-in-machine-{id}"))).flex().items_center().gap_3().px_3().min_h(px(52.)).py_2().rounded(px(10.))
+        .border_1().border_color(theme::border())
+        .child(chrome::small_icon(IconName::Monitor, 18., theme::muted()))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+            .children(error.map(|error| div().text_xs().text_color(theme::danger_text()).whitespace_normal().child(error))))
+        .children(right)
 }
 
 pub(crate) fn submit_button(id: &'static str, creating: bool, busy: bool) -> Button {
@@ -1039,22 +1473,14 @@ pub(crate) fn pick_checkbox(id: &str, title: String, on: bool, enabled: bool) ->
     Checkbox::new(SharedString::from(id.to_owned())).checked(on).disabled(!enabled).accessibility_label(title)
 }
 
-/// Uma máquina da escolha: o ponto de ligada (só nas da conta), nome, endereço, o andamento da entrada e a marcação.
-pub(crate) fn pick_row(title: String, subtitle: String, dot: Option<bool>, row: Option<&Row>, check: Checkbox) -> Div {
-    let state = match row {
-        Some(Row::Asking) => Some((tr_shared("login_entrando", &[]), theme::muted())),
-        Some(Row::Waiting) => Some((tr_shared("connect_waiting", &[]), theme::warning())),
-        Some(Row::Added) => Some((tr_shared("connect_machine_added", &[]), theme::success())),
-        Some(Row::Failed(error)) => Some((error.clone(), theme::danger())),
-        None => None,
-    };
+/// Uma máquina da escolha: o ponto de ligada (só nas da conta), nome, endereço e a marcação.
+pub(crate) fn pick_row(title: String, subtitle: String, dot: Option<bool>, check: Checkbox) -> Div {
     div().flex().items_center().gap_3().px_3().py(px(10.)).rounded(px(10.)).border_1().border_color(theme::border())
         .when_some(dot, |el, online| el.child(div().size(px(9.)).rounded_full().flex_shrink_0()
             .bg(if online { theme::success() } else { theme::muted() })))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-            .child(div().text_sm().text_color(theme::muted()).truncate().child(subtitle))
-            .when_some(state, |el, (text, color)| el.child(div().text_sm().text_color(color).whitespace_normal().child(text))))
+            .child(div().text_sm().text_color(theme::muted()).truncate().child(subtitle)))
         .child(check)
 }
 
@@ -1068,20 +1494,28 @@ pub(crate) fn enter_button(id: &'static str, count: usize, busy: bool) -> Button
 
 #[cfg(test)]
 mod tests {
-    use super::{Loaded, Reply, Row, Saved, SavedAccount, check_device, default_picks, email_code, failure_text, failures, guest_owner, in_app,
-        install_code, install_id_from, looks_like_email, email_failure, change_email_failure, new_client, normalize_name, parse_saved, reset_request, server_entry, starting_point, to_enter};
-    use std::collections::HashMap;
+    use super::{CodeRequest, LinkPlace, Loaded, Reply, Saved, SavedAccount, SignIn, check_device, email_code, failure_text, guest_owner,
+        install_code, install_id_from, link_name, looks_like_email, email_failure, change_email_failure, new_client, normalize_name, parse_saved, recheck_device, request_code, reset_request, server_entry,
+        starting_point};
     use crate::i18n::tr_shared;
-    use hangar_connect_client::{AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, Error, MachineEntry, Request,
+    use hangar_connect_client::{AccountSession, Code, ConnectClient, DeviceKey, DeviceStatus, Error, MachineEntry, Request,
         Response, Transport};
 
     /// Responde pelo caminho e guarda os caminhos pedidos.
-    struct Service { lookup: &'static str, asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> }
+    struct Service { lookup: &'static str, login: (u16, &'static str), asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> }
 
     impl Transport for Service {
         fn send(&self, request: Request) -> impl std::future::Future<Output = Result<Response, Error>> + Send {
             let path = request.url.trim_start_matches(hangar_connect_client::CONNECT_SERVICE_URL).to_owned();
-            let (status, body) = if path == "/v1/lookup" { (200, self.lookup) } else { (202, "{}") };
+            let (status, body) = match path.as_str() {
+                "/v1/lookup" => (200, self.lookup),
+                "/v1/login/email" => self.login,
+                "/v1/devices/d1" => (200, r#"{"status":"pending"}"#),
+                "/v1/devices/vencido" => (404, "{}"),
+                "/v1/devices" => (200, r#"{"device_id":"d2","device_secret":"s-d2","status":"approved"}"#),
+                "/v1/accounts/email" => (200, r#"{"email":"ana@exemplo.com","pending":null}"#),
+                _ => (202, "{}"),
+            };
             self.asked.lock().unwrap().push(path);
             std::future::ready(Ok(Response { status, body: body.as_bytes().to_vec(), ..Response::default() }))
         }
@@ -1092,9 +1526,51 @@ mod tests {
     /// O resultado da recuperação e os caminhos que ela pediu ao serviço.
     async fn reset(lookup: &'static str, login: &str) -> (Result<bool, String>, Vec<String>) {
         let asked = std::sync::Arc::default();
-        let client = ConnectClient::new(Service { lookup, asked: std::sync::Arc::clone(&asked) });
+        let client = ConnectClient::new(Service { lookup, login: (202, "{}"), asked: std::sync::Arc::clone(&asked) });
         let result = reset_request(&client, login).await;
         (result, asked.lock().unwrap().clone())
+    }
+
+    #[tokio::test]
+    async fn the_code_is_never_sent_to_a_guest_and_an_old_service_falls_back_to_the_password() {
+        let ask = async |lookup: &'static str, login: (u16, &'static str)| {
+            let asked = std::sync::Arc::default();
+            let client = ConnectClient::new(Service { lookup, login, asked: std::sync::Arc::clone(&asked) });
+            let result = request_code(&client, "ana@exemplo.com").await;
+            (result, asked.lock().unwrap().len())
+        };
+        let sent = (202, r#"{"request_id":"r1"}"#);
+        assert_eq!(ask(r#"{"kind":"guest","hosts":["casa.ana.hangar.dev.br"]}"#, sent).await, (Ok(CodeRequest::Guest), 1), "o código não chega a ser pedido");
+        // Quem não tem conta recebe o código igual: é por ele que ela nasce.
+        assert_eq!(ask(r#"{"kind":"none"}"#, sent).await, (Ok(CodeRequest::Sent("r1".into())), 2));
+        assert_eq!(ask(r#"{"kind":"account"}"#, (404, "{}")).await, (Ok(CodeRequest::Password), 2));
+        assert_eq!(ask(r#"{"kind":"account"}"#, (429, "{}")).await, (Err(tr_shared("connect_error_limit", &[])), 2));
+    }
+
+    #[tokio::test]
+    async fn a_session_that_just_proved_the_email_replaces_the_device_that_was_waiting() {
+        let check = async |proven: bool| {
+            let service = Service { lookup: "{}", login: (202, "{}"), asked: std::sync::Arc::default() };
+            let session = AccountSession { service_url: hangar_connect_client::CONNECT_SERVICE_URL.into(), token: "t".into(), name: None, device: Some(key("d1")) };
+            match check_device(Ok(std::sync::Arc::new(ConnectClient::new(service))), session, Ok("0a1b".into()), proven, None).await {
+                Reply::Device(Ok((session, status, email))) => (session.device.map(|key| key.id), status, email),
+                _ => panic!("a conferência deste computador falhou"),
+            }
+        };
+        assert_eq!(check(true).await, (Some("d2".to_owned()), DeviceStatus::Approved, Some("ana@exemplo.com".to_owned())));
+        assert_eq!(check(false).await, (Some("d1".to_owned()), DeviceStatus::Pending, None), "por senha, segue esperando a liberação");
+    }
+
+    #[tokio::test]
+    async fn an_expired_release_request_is_made_again_outside_the_sign_in() {
+        for (device, kept) in [(Some(key("vencido")), "d2"), (None, "d2"), (Some(key("d1")), "d1")] {
+            let asked = std::sync::Arc::default();
+            let client = ConnectClient::new(Service { lookup: "{}", login: (202, "{}"), asked: std::sync::Arc::clone(&asked) });
+            let session = AccountSession { service_url: hangar_connect_client::CONNECT_SERVICE_URL.into(), token: "t".into(), name: None, device };
+            let (session, _) = recheck_device(std::sync::Arc::new(client), session, "0a1b".into()).await.expect("o serviço respondeu");
+            assert_eq!(session.device.map(|key| key.id).as_deref(), Some(kept));
+            assert!(!asked.lock().unwrap().iter().any(|path| path == "/v1/accounts/email"), "o e-mail já está guardado");
+        }
     }
 
     #[tokio::test]
@@ -1104,6 +1580,20 @@ mod tests {
         assert_eq!(reset(r#"{"kind":"account"}"#, "jeff").await, (Ok(true), sent.clone()));
         // E-mail ou nome que não existe pede igual: a tela não diz se a conta existe.
         assert_eq!(reset(r#"{"kind":"none"}"#, "x@y.com").await, (Ok(true), sent));
+    }
+
+    #[test]
+    fn a_sign_in_on_a_linking_screen_never_opens_the_connection_card() {
+        assert!(SignIn { busy: true, ..SignIn::default() }.in_flow());
+        for place in [LinkPlace::Page, LinkPlace::Setup] {
+            assert!(!SignIn { place: Some(place), busy: true, ..SignIn::default() }.in_flow(), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn the_link_always_has_a_name_the_service_takes() {
+        assert_eq!(link_name("Notebook da Ana"), super::super::connect::machine_label("Notebook da Ana"));
+        for unusable in ["", "   ", "***"] { assert_eq!(link_name(unusable), "computador", "{unusable:?}"); }
     }
 
     #[test]
@@ -1166,18 +1656,6 @@ mod tests {
         assert_eq!(guest_owner("https://casa.tail.ts.net"), "casa.tail.ts.net");
     }
 
-    fn machine(id: &str, online: bool) -> ConnectMachine {
-        ConnectMachine { machine_id: id.into(), name: id.into(), host: format!("{id}.jeff.hangar.dev.br"), online }
-    }
-
-    #[test]
-    fn online_machines_not_in_the_app_come_checked() {
-        let list = [machine("notebook", true), machine("casa", true), machine("vps", false)];
-        let saved = [crate::app::servers::ServerEntry { address: "https://casa.jeff.hangar.dev.br/".into(), ..Default::default() }];
-        assert_eq!(default_picks(&list, &saved), vec!["notebook".to_string()]);
-        assert!(in_app(&saved, "casa.jeff.hangar.dev.br"));
-    }
-
     #[test]
     fn entered_machine_is_saved_with_the_device_credential() {
         let entry = MachineEntry { id: "m1".into(), label: "notebook".into(), base_url: "https://notebook.jeff.hangar.dev.br".into(),
@@ -1188,25 +1666,17 @@ mod tests {
     }
 
     #[test]
-    fn enter_takes_the_picked_online_machines_and_reports_only_this_round() {
-        let list = [machine("notebook", true), machine("casa", true), machine("vps", false), machine("escritorio", true)];
-        let picked: Vec<String> = ["notebook", "casa", "vps"].map(String::from).into();
-        let rows = HashMap::from([("casa".to_string(), Row::Added), ("notebook".to_string(), Row::Failed("rede".into())),
-            ("escritorio".to_string(), Row::Failed("antiga".into()))]);
-        let ids: Vec<&str> = to_enter(&list, &picked, &rows).map(|m| m.machine_id.as_str()).collect();
-        assert_eq!(ids, ["notebook"], "desligada, já dentro e desmarcada ficam fora");
-        // A falha da desmarcada é de uma rodada anterior e não volta no aviso.
-        assert_eq!(failures(&list, &picked, &rows), ["rede"]);
-    }
-
-    #[test]
     fn saved_account_keeps_the_device_and_the_install_id() {
         let session = AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "t".into(), name: None,
             device: Some(DeviceKey { id: "d".into(), secret: "s".into() }) };
         let mut saved = Saved { install_id: "0a1b".into(), ..Saved::default() };
-        saved.keep(Some(SavedAccount { name: "jeff".into(), session }));
+        saved.keep(Some(SavedAccount { name: "jeff".into(), email: Some("jeff@exemplo.com".into()), session }));
         let back: Saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(back == saved);
+        assert_eq!(back.account.map(|account| account.label()).as_deref(), Some("jeff@exemplo.com"));
+        // Guardada antes de haver e-mail: lê, e a tela mostra o nome.
+        let old: Saved = serde_json::from_str(r#"{"install_id":"0a1b","account":{"name":"jeff","session":{"service_url":"s","token":"t"}}}"#).unwrap();
+        assert_eq!(old.account.map(|account| account.label()).as_deref(), Some("jeff"));
         // Sem conta, o id desta instalação continua: sair não muda o código da próxima liberação.
         let out: Saved = serde_json::from_str(r#"{"install_id":"0a1b"}"#).unwrap();
         assert!(out.account.is_none() && out.device.is_none() && out.install_id == "0a1b");
@@ -1237,7 +1707,7 @@ mod tests {
     async fn a_new_request_without_the_install_id_is_not_sent() {
         let session = AccountSession { service_url: "http://127.0.0.1:9".into(), token: "t".into(), name: None, device: None };
         let client = new_client().expect("cliente do Connect");
-        let reply = check_device(Ok(client), session, Err("sem gerador".into())).await;
+        let reply = check_device(Ok(client), session, Err("sem gerador".into()), false, None).await;
         // Mandado, o pedido daria a frase da rede, não a do gerador.
         assert!(matches!(reply, Reply::Device(Err(ref error)) if error == "sem gerador"));
     }
@@ -1245,7 +1715,7 @@ mod tests {
     fn key(id: &str) -> DeviceKey { DeviceKey { id: id.into(), secret: format!("s-{id}") } }
 
     fn account(name: &str, device: Option<DeviceKey>) -> SavedAccount {
-        SavedAccount { name: name.into(), session: AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "t".into(), name: None, device } }
+        SavedAccount { name: name.into(), email: None, session: AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "t".into(), name: None, device } }
     }
 
     #[test]
@@ -1263,6 +1733,18 @@ mod tests {
         assert_eq!(saved.device_for("jeff", "https://connect.hangar.dev.br"), Some(key("d1")));
         saved.keep(Some(account("outra", Some(key("d2")))));
         assert_eq!(saved.device_for("outra", "https://connect.hangar.dev.br"), Some(key("d2")));
+    }
+
+    #[test]
+    fn a_recheck_of_another_account_changes_nothing() {
+        let mut saved = Saved { install_id: "0a1b".into(), ..Saved::default() };
+        let of = |token: &str, device| AccountSession { token: token.into(), ..account("", device).session };
+        assert!(saved.rechecked(of("t", Some(key("d1"))), DeviceStatus::Approved).is_none(), "sem conta não há o que conferir");
+        saved.keep(Some(account("nova", Some(key("d2")))));
+        assert!(saved.rechecked(of("antiga", Some(key("d1"))), DeviceStatus::Revoked).is_none());
+        assert!(saved.rechecked(of("t", Some(key("d2"))), DeviceStatus::Approved).is_none(), "igual não é regravada");
+        let fresh = saved.rechecked(of("t", Some(key("d3"))), DeviceStatus::Pending).unwrap();
+        assert_eq!((fresh.device_for("nova", "https://connect.hangar.dev.br"), fresh.install_id.as_str()), (Some(key("d3")), "0a1b"));
     }
 
     #[test]

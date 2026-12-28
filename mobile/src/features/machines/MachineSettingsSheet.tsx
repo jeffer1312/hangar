@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { baseOf, getConfigForServer, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { useConnect } from '../connect/connectStore';
 import { Notice, useMachineAction } from './parts';
 import { confirmMachineRoute, normalizeUrl } from './api';
 import { MachineField, MachineGroup, MachineRow, type MachineView } from './MachineRows';
@@ -34,7 +35,7 @@ export function useForgetMachine(onForgot?: () => void) {
       { text: m.mobile_machines_leave(), style: 'destructive', onPress: () => {
         if (!alive.current || !pending.current) return;
         pending.current = false;
-        useServers.getState().remove(server.id); onForgot?.();
+        useConnect.getState().forgetServer(server); onForgot?.();
       } },
     ], { cancelable: true, onDismiss: cancel });
   };

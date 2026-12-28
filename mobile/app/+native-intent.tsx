@@ -14,6 +14,11 @@ export function redirectSystemPath({ path }: { path: string; initial: boolean })
     const isApp = url.protocol === 'hangar:';
     // O endereço que o expo-sharing abre é sempre o mesmo: o `at` separa um compartilhamento do outro.
     if (isApp && url.hostname === 'expo-sharing') return `/share-to?at=${Date.now()}`;
+    // Só o que a tela usa segue; quem confere se há pedido aberto é ela.
+    if (isApp && url.hostname === 'connect-login') {
+      const kept = ['code', 'error'].flatMap((key) => { const value = url.searchParams.get(key); return value ? [[key, value]] : []; });
+      return `/connect-login?${new URLSearchParams(kept)}`;
+    }
     if (isApp && url.hostname === 'importar') {
       if (url.username || url.password || url.port || url.pathname && url.pathname !== '/'
         || path.split('#')[0].includes('?')) return '/importar';

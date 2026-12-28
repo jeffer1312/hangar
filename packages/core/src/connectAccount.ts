@@ -24,7 +24,8 @@ export interface AccountDeviceKey { id: string; secret: string }
 /** `name`: nome canônico devolvido por `POST /v1/sessions` (serviço antigo não manda). */
 export interface AccountSession { serviceUrl: string; token: string; name?: string; device?: AccountDeviceKey }
 /** `last_seen` (segundos) e `city`: serviço antigo não manda. */
-export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean; last_seen?: number | null; city?: string | null }
+/** `device_status` `pending`: o computador ainda espera a liberação da conta; serviço antigo não manda. */
+export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean; last_seen?: number | null; city?: string | null; device_status?: string | null }
 export type AccountDeviceStatus = 'pending' | 'approved' | 'revoked';
 /** Linha de `GET /v1/devices`; tempos em segundos. `install_code`: o mesmo código que o celular mostra (`installCode`),
  *  pronto do serviço, que nunca manda o `install_id`; ausente em serviço antigo ou aparelho sem identificador. */
@@ -35,7 +36,15 @@ export interface AccountDevice {
   kind?: string;
   /** Último pedido do aparelho ao serviço, cidade aproximada do endereço dele e emulador pelo nome; serviço antigo não manda. */
   last_used?: number | null; city?: string | null; test?: boolean | null;
+  /** Entrou sozinho, pela prova do e-mail; `login`: o PC e o app dele têm o mesmo. Serviço antigo não manda. */
+  self_approved?: boolean | null; login?: string | null;
 }
+/** Entrada pelo código do e-mail ou pelo Google. `created`: o e-mail ainda não tinha conta. */
+export interface SignedIn { account: AccountSession; name: string; created: boolean }
+/** Google que abre esta conta. `removable: false`: é o do próprio e-mail dela, que a abriria de qualquer jeito. */
+export interface LinkedGoogle { email: string; removable: boolean }
+/** `google_available`: o serviço tem o vínculo com o Google (serviço antigo não manda). */
+export interface AccountSettings { require_approval: boolean; has_password: boolean; google_available: boolean; google: LinkedGoogle | null }
 
 const fail = (code: string, status?: number, fromService = false) => Object.assign(new Error(code), { code, status }, fromService ? { fromService } : {});
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value)
@@ -44,7 +53,8 @@ const filled = (value: unknown): value is string => typeof value === 'string' &&
 const STATUSES: readonly unknown[] = ['pending', 'approved', 'revoked'];
 // Motivos do erro do serviço que a tela explica; qualquer outro vira o genérico.
 const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable',
-  'wrong_password', 'email_unconfirmed', 'help_limit', 'help_unavailable'];
+  'wrong_password', 'email_unconfirmed', 'help_limit', 'help_unavailable',
+  'wrong_code', 'google_unavailable', 'same_login'];
 
 async function request(base: string, path: string, init: RequestInit): Promise<unknown> {
   // A senha da conta passa por aqui: http só em loopback, que é o caso dos testes.
@@ -75,12 +85,13 @@ const auth = ({ token, device }: AccountSession): Record<string, string> => ({
   Authorization: `Bearer ${token}`, ...(device ? { 'X-Hangar-Device': device.id, 'X-Hangar-Device-Secret': device.secret } : {}),
 });
 
-/** Registra este aparelho na conta: nasce pendente e espera a liberação de um aparelho ou PC já liberado. */
-export async function registerDevice(session: AccountSession, name: string, installId?: string): Promise<AccountDeviceKey> {
-  const { device_id: id, device_secret: secret } = record(await post(session.serviceUrl, '/v1/devices',
+/** Registra este aparelho na conta: quem acabou de provar o e-mail entra liberado, os outros esperam a liberação. */
+export async function registerDevice(session: AccountSession, name: string, installId?: string):
+  Promise<{ device: AccountDeviceKey; status: AccountDeviceStatus }> {
+  const { device_id: id, device_secret: secret, status } = record(await post(session.serviceUrl, '/v1/devices',
     { name, ...(installId ? { install_id: installId } : {}) }, auth(session)));
   if (!filled(id) || !filled(secret)) throw fail('connect_response_invalid');
-  return { id, secret };
+  return { device: { id, secret }, status: status === 'approved' ? 'approved' : 'pending' };
 }
 
 /** Status deste aparelho na conta. 404 = pedido vencido ou desconhecido: registrar de novo. */
@@ -91,7 +102,7 @@ export async function deviceStatus(session: AccountSession & { device: AccountDe
 }
 
 const when = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
-const optional = (value: unknown, type: 'string' | 'number') => value === undefined || value === null || typeof value === type;
+const optional = (value: unknown, type: 'string' | 'number' | 'boolean') => value === undefined || value === null || typeof value === type;
 
 /** Aparelhos da conta; só responde a aparelho liberado. */
 export async function listAccountDevices(session: AccountSession): Promise<AccountDevice[]> {
@@ -101,7 +112,7 @@ export async function listAccountDevices(session: AccountSession): Promise<Accou
     return filled(row.device_id) && typeof row.name === 'string' && STATUSES.includes(row.status) && when(row.created_at)
       && (row.approved_at === null || when(row.approved_at)) && (row.revoked_at === null || when(row.revoked_at))
       && optional(row.install_code, 'string') && optional(row.city, 'string') && (optional(row.last_used, 'number') && (row.last_used == null || when(row.last_used)))
-      && (row.test == null || typeof row.test === 'boolean');
+      && optional(row.test, 'boolean') && optional(row.self_approved, 'boolean') && optional(row.login, 'string');
   };
   if (!Array.isArray(rows) || !rows.every(valid)) throw fail('connect_response_invalid');
   return rows;
@@ -143,6 +154,86 @@ export function signUp(serviceUrl: string, name: string, password: string, email
 /** `name`: nome da conta ou e-mail confirmado. */
 export function signIn(serviceUrl: string, name: string, password: string): Promise<AccountSession> {
   return accountSession(serviceUrl, '/v1/sessions', { name, password });
+}
+
+/** Manda o código de entrada e devolve o pedido, que a confirmação repete. A resposta é a mesma exista ou não a conta;
+ *  404 = serviço sem esta entrada. Erros: `connect_too_many_attempts`, `connect_email_invalid`, `connect_email_unavailable`. */
+export async function requestLoginCode(serviceUrl: string, email: string): Promise<string> {
+  const { request_id: id } = record(await proving(() => post(serviceUrl, '/v1/login/email', { email })));
+  if (!filled(id)) throw fail('connect_response_invalid');
+  return id;
+}
+
+async function signedIn(serviceUrl: string, path: string, body: Record<string, string>): Promise<SignedIn> {
+  const { token, name, created } = record(await proving(() => post(serviceUrl, path, body), 'connect_code_mismatch'));
+  if (!filled(token) || !filled(name)) throw fail('connect_response_invalid');
+  return { account: { serviceUrl, token, name }, name, created: created === true };
+}
+
+/** `connect_code_mismatch`: errado, vencido ou de outro pedido. */
+export function confirmLoginCode(serviceUrl: string, requestId: string, email: string, code: string): Promise<SignedIn> {
+  return signedIn(serviceUrl, '/v1/login/email/confirm', { request_id: requestId, email, code });
+}
+
+/** Endereço do Google para abrir no navegador. `challenge`: SHA-256 em base64url do segredo que `finishGoogleLogin` mostra. */
+export function startGoogleLogin(serviceUrl: string, challenge: string, redirect: string): Promise<string> {
+  return googleAddress(() => post(serviceUrl, '/v1/login/google', { challenge, redirect }));
+}
+
+async function googleAddress(start: () => Promise<unknown>): Promise<string> {
+  const { url } = record(await proving(start));
+  if (!filled(url) || !url.startsWith('https://accounts.google.com/')) throw fail('connect_response_invalid');
+  return url;
+}
+
+export function finishGoogleLogin(serviceUrl: string, code: string, verifier: string): Promise<SignedIn> {
+  return signedIn(serviceUrl, '/v1/login/google/finish', { code, verifier });
+}
+
+const settingsOf = (raw: unknown): AccountSettings => {
+  const { require_approval: approval, has_password: password, google_available: available, google } = record(raw);
+  if (typeof approval !== 'boolean' || typeof password !== 'boolean') throw fail('connect_response_invalid');
+  const { email, removable } = record(google);
+  return { require_approval: approval, has_password: password, google_available: available === true,
+    google: filled(email) ? { email, removable: removable === true } : null };
+};
+
+/** Só responde a aparelho liberado. */
+export async function accountSettings(session: AccountSession): Promise<AccountSettings> {
+  return settingsOf(await request(session.serviceUrl, '/v1/accounts/settings', { headers: auth(session) }));
+}
+
+export async function setRequireApproval(session: AccountSession, on: boolean): Promise<AccountSettings> {
+  return settingsOf(await request(session.serviceUrl, '/v1/accounts/settings',
+    { method: 'PUT', body: JSON.stringify({ require_approval: on }), headers: auth(session) }));
+}
+
+/** Vincula um Google à conta aberta, como `startGoogleLogin`; só aparelho liberado. */
+export function startGoogleLink(session: AccountSession, challenge: string, redirect: string): Promise<string> {
+  return googleAddress(() => post(session.serviceUrl, '/v1/accounts/google', { challenge, redirect }, auth(session)));
+}
+
+/** `taken`: o e-mail do Google que já abre outra conta com computadores, e nada mudou. */
+export async function finishGoogleLink(session: AccountSession, code: string, verifier: string): Promise<{ taken: string } | { settings: AccountSettings }> {
+  const answer = await proving(() => post(session.serviceUrl, '/v1/accounts/google/finish', { code, verifier }, auth(session)));
+  const { taken } = record(answer);
+  return filled(taken) ? { taken } : { settings: settingsOf(answer) };
+}
+
+export async function unlinkGoogle(session: AccountSession): Promise<AccountSettings> {
+  return settingsOf(await request(session.serviceUrl, '/v1/accounts/google', { method: 'DELETE', headers: auth(session) }));
+}
+
+/** "Não fui eu": tira o aparelho, o que entrou no mesmo login e o que esses liberaram. `connect_same_login` se for o de quem pede. */
+export async function denyAccountDevice(session: AccountSession, id: string): Promise<void> {
+  await post(session.serviceUrl, `/v1/devices/${encodeURIComponent(id)}/deny`, {}, auth(session));
+}
+
+/** Código que apaga a conta sem senha; devolve o pedido para `deleteAccount`. */
+export async function requestDeletionCode(session: AccountSession): Promise<string> {
+  const { request_id: id } = record(await request(session.serviceUrl, '/v1/accounts/deletion-code', { method: 'POST', headers: auth(session) }));
+  if (!filled(id)) throw fail('connect_response_invalid');
+  return id;
 }
 
 /** E-mail confirmado da conta e o que ainda espera o código. */
@@ -322,13 +413,14 @@ export async function changeAccountPassword(session: AccountSession, oldPassword
     auth(session));
 }
 
-/** Exclui a conta no serviço; a senha prova que é o dono. */
-export async function deleteAccount(session: AccountSession, password: string): Promise<void> {
-  await request(session.serviceUrl, '/v1/accounts', { method: 'DELETE', body: JSON.stringify({ password }), headers: auth(session) });
+/** Exclui a conta no serviço; a senha ou o código de `requestDeletionCode` prova que é o dono. */
+export async function deleteAccount(session: AccountSession, proof: string | { requestId: string; code: string }): Promise<void> {
+  const body = typeof proof === 'string' ? { password: proof } : { email_code: { request_id: proof.requestId, code: proof.code } };
+  await request(session.serviceUrl, '/v1/accounts', { method: 'DELETE', body: JSON.stringify(body), headers: auth(session) });
 }
 
 // Sem gerador seguro falha: com `Math.random` o serviço, que tem o hash, conseguiria achar o segredo.
-function newSecret(): string {
+export function newSecret(): string {
   if (globalThis.crypto?.getRandomValues) {
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
     return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');

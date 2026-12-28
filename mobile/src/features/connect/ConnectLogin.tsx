@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useRouter } from 'expo-router';
 import { normalizeGuestUser, type Server } from '@hangar/core';
+import { AccountEntry } from '../login/AccountEntry';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice, useMachineAction } from '../machines/parts';
 import { keptClear, keptKey, useKept, useKeptPage } from '../config/keptState';
@@ -23,9 +24,12 @@ useConnect.subscribe((s, prev) => { if (s.account && !prev.account) forgetLoginD
 // A senha fica só na memória desta etapa: reenviar o código é trocar o e-mail, que pede a senha.
 type Created = { account: ConnectAccount; email: string; password: string };
 
-export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | null }) {
-  // `null` é a abertura; escolhido, o formulário de criar conta, de entrar ou de recuperar a senha.
-  const [mode, setMode] = useState<'create' | 'login' | 'reset' | null>(initialMode);
+type Mode = 'entry' | 'create' | 'login' | 'reset' | null;
+
+export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 'login' | null }) {
+  // `null` é a abertura; `entry`, o Google e o código por e-mail; `login`, a senha.
+  const [mode, setMode] = useState<Mode>(initialMode);
+  const [reason, setReason] = useState('');
   // Nome e e-mail digitados voltam com a tela; a senha não.
   const k = useKeptPage('connect-login', '');
   const [name, setName] = useKept(k('name'), '');
@@ -42,7 +46,7 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
   const action = useMachineAction();
   const creating = mode === 'create';
   const ready = !action.busy && !!name.trim() && !!password && (!creating || looksLikeEmail(email));
-  const choose = (next: 'create' | 'login' | 'reset' | null) => { setMode(next); setRound(round + 1); };
+  const choose = (next: Mode) => { setMode(next); setReason(''); setRound(round + 1); };
   const submit = () => {
     if (!ready) return;
     setSentIn(round);
@@ -79,7 +83,17 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
     haptic.success();
     router.replace('/');
   }} />;
-  if (!mode) return <ConnectHero notice={notice} onCreate={() => choose('create')} onLogin={() => choose('login')} />;
+  if (!mode) return <ConnectHero notice={notice} onCreate={() => choose('entry')} onLogin={() => choose('entry')} />;
+  if (mode === 'entry') return <AccountEntry notice={notice} onPassword={(login, why) => {
+    if (login) setName(login);
+    choose('login');
+    setReason(why);
+  }}>
+    <MachineGroup>
+      <MachineRow title={m.login_with_password()} onPress={() => choose('login')} />
+      <MachineRow title={m.connect_create_free()} onPress={() => choose('create')} />
+    </MachineGroup>
+  </AccountEntry>;
   if (mode === 'reset') return <PasswordReset initialLogin={name} onBack={() => choose('login')} onDone={() => {}} />;
   const label = creating ? m.connect_sign_up() : m.login_entrar();
   return <>
@@ -96,14 +110,14 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
         returnKeyType="go" onSubmitEditing={submit} stacked />
     </MachineGroup>
     {creating ? <MachineHelp>{m.connect_account_rules()}</MachineHelp> : null}
-    <Notice text={sentIn === round ? action.error : ''} error />
+    <Notice text={sentIn === round ? action.error : reason} error />
     <MachineGroup>
       <MachineRow title={action.busy ? m.mobile_machines_busy() : label} action disabled={!ready} onPress={submit} />
       {creating ? null : <MachineRow title={m.connect_forgot_password()} disabled={action.busy} onPress={() => { setPassword(''); choose('reset'); }} />}
       <MachineRow title={creating ? m.connect_have_account() : m.connect_no_account()} disabled={action.busy}
         onPress={() => choose(creating ? 'login' : 'create')} />
-      {/* Voltar à abertura não deixa a senha esperando no campo escondido. */}
-      <MachineRow title={m.comum_voltar()} disabled={action.busy} onPress={() => { setPassword(''); choose(null); }} />
+      {/* Voltar não deixa a senha esperando no campo escondido. */}
+      <MachineRow title={m.comum_voltar()} disabled={action.busy} onPress={() => { setPassword(''); choose('entry'); }} />
     </MachineGroup>
   </>;
 }

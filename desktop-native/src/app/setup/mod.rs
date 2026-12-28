@@ -41,6 +41,24 @@ pub(crate) fn local_install_token() -> Option<(u16, String)> {
     Some((install.port, install.token?))
 }
 
+/// O Hangar deste computador, perguntado ao sistema.
+pub(super) enum LocalServer {
+    /// Responde com o token do `.env`.
+    Ready { address: String, token: String },
+    /// Está aqui, mas não respondeu ou recusou o token.
+    Unreachable,
+    Missing,
+}
+
+pub(super) async fn local_server() -> LocalServer {
+    let install = tokio::task::spawn_blocking(local::find_install).await.ok().flatten();
+    match local::probe(install).await {
+        local::Found::Ready { address, token, .. } => LocalServer::Ready { address, token },
+        local::Found::NeedsToken { .. } | local::Found::Silent { install: Some(_) } => LocalServer::Unreachable,
+        local::Found::Silent { install: None } => LocalServer::Missing,
+    }
+}
+
 /// O assistente existe onde há script de instalação com modo `--app`.
 pub(super) fn supported() -> bool { cfg!(any(target_os = "linux", target_os = "windows")) }
 

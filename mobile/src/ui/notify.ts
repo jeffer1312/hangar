@@ -1,6 +1,6 @@
 import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
 import { useVoiceAudioState } from '../features/voice/audioSession';
-import { toast } from './Toast';
+import { toast, type Lasting } from './Toast';
 import { haptic } from './haptics';
 
 // Convite e pedido de acesso chegam com a pessoa olhando outra tela: som e vibração chamam a atenção.
@@ -20,8 +20,8 @@ function playChime(): void {
 }
 
 /** Aviso que pede ação: toast com botão, vibração e o som curto do convite. */
-export function notify(title: string, body: string, action?: { label: string; onPress: () => void }) {
+export function notify(title: string, body: string, action?: { label: string; onPress: () => void }, lasting?: Lasting) {
   haptic.success();
   playChime();
-  return toast.notice(title, body, action);
+  return toast.notice(title, body, action, lasting);
 }

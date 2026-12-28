@@ -50,6 +50,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/connect/account-devices/self", post(account_device_self).options(preflight))
         .route("/api/connect/account-devices/{id}", delete(account_device_revoke).options(preflight))
         .route("/api/connect/account-devices/{id}/approve", post(account_device_approve).options(preflight))
+        .route("/api/connect/account-devices/{id}/deny", post(account_device_deny).options(preflight))
+        .route("/api/connect/account-settings", get(account_settings).put(account_settings_save).options(preflight))
+        .route("/api/connect/account-google", post(google_link_start).delete(google_unlink).options(preflight))
+        .route("/api/connect/account-google/finish", post(google_link_finish).options(preflight))
         .route("/api/connect/email", get(account_email).options(preflight))
         .route("/api/connect/preview", get(preview_state).post(open_preview).delete(close_preview).options(preflight))
         .route("/api/connect/peers", get(peer_links).options(preflight))
@@ -233,7 +237,10 @@ async fn connect_state(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conne
     if let Err(response) = owner_gate(&st, peer, &req).await {
         return with_cors(&headers, response);
     }
-    reply(&headers, StatusCode::OK, json!(st.connect_supervisor.status()))
+    let mut body = json!(st.connect_supervisor.status());
+    // O app só liga sem senha onde `POST /api/connect/link` aceita a sessão: servidor antigo recusa o corpo inteiro.
+    body["link_session"] = json!(true);
+    reply(&headers, StatusCode::OK, body)
 }
 
 fn finished(st: &AppState, headers: &HeaderMap, outcome: Result<Result<(), ConnectError>, tokio::task::JoinError>) -> Response {
@@ -631,6 +638,80 @@ async fn account_device_approve(State(st): State<Arc<AppState>>, ConnectInfo(pee
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     match account_devices::approve(&linked, &id).await {
         Ok(()) => reply(&headers, StatusCode::OK, json!({"ok": true})),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+async fn account_settings(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::settings(&linked).await {
+        Ok(settings) => reply(&headers, StatusCode::OK, json!(settings)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct AccountSettingsBody { require_approval: bool }
+
+async fn account_settings_save(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let body: AccountSettingsBody = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    match account_devices::set_require_approval(&linked, body.require_approval).await {
+        Ok(settings) => reply(&headers, StatusCode::OK, json!(settings)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct GoogleLinkStart { challenge: String, redirect: String }
+
+/// O navegador, o retorno e o segredo ficam em quem pede; aqui só entra a chave desta máquina.
+async fn google_link_start(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let body: GoogleLinkStart = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    match account_devices::start_google_link(&linked, &body.challenge, &body.redirect).await {
+        Ok(url) => reply(&headers, StatusCode::OK, json!({"url": url})),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct GoogleLinkFinish { code: String, verifier: String }
+
+async fn google_link_finish(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    let body: GoogleLinkFinish = match parse(req).await { Ok(body) => body, Err(response) => return response };
+    match account_devices::finish_google_link(&linked, &body.code, &body.verifier).await {
+        Ok(answer) => reply(&headers, StatusCode::OK, json!(answer)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+async fn google_unlink(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::unlink_google(&linked).await {
+        Ok(settings) => reply(&headers, StatusCode::OK, json!(settings)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+/// A resposta não diz quem mais saiu: a conta é relida para os aparelhos locais deles caírem já. Falhou, a leitura
+/// periódica os tira.
+async fn account_device_deny(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::deny(&linked, &id).await {
+        Ok(()) => {
+            if account_devices::apply_revocations(&linked, &st.connect_devices).await.is_err() {
+                tracing::warn!(code = "connect_deny_local_pending", "recusa aceita; os aparelhos locais saem na próxima leitura da conta");
+            }
+            reply(&headers, StatusCode::OK, json!({"ok": true}))
+        }
         Err(failure) => failed(&headers, failure.into()),
     }
 }

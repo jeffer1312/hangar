@@ -37,6 +37,8 @@ pub(crate) use cliproxy::{Brand as CliproxyBrand, INSTALL_ITEMS as CLIPROXY_INST
 pub(crate) use codex::idempotency_key;
 // As linhas de etapa da instalação também servem à página do WhatsApp.
 pub(super) use cliproxy::step_item;
+// O login do Connect pelo Google também volta por uma porta deste computador.
+pub(super) use cliproxy::relay::{Relay as LoginPort, page as login_page, read_head as read_request_head};
 pub(super) use proxy_update::step_states;
 pub(crate) use proxy_update::{update_available_banner as cliproxy_update_available_banner, update_button as cliproxy_update_button,
     update_done_banner as cliproxy_update_done_banner, update_running_banner as cliproxy_update_running_banner,
