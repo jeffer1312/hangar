@@ -1,4 +1,4 @@
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { errorClass, registrarDiag, type EventoDiag } from '@hangar/core';
 import AppMemory from '../../modules/app-memory';
 
@@ -39,10 +39,13 @@ export async function recordMemory(reason: 'visible' | 'warning'): Promise<void>
 }
 
 export function watchMemoryWarnings(): void {
-  AppState.addEventListener('memoryWarning', () => {
+  const warned = () => {
     // O sistema repete o aviso enquanto falta memória.
     if (Date.now() - warnedAt < WARNING_GAP_MS) return;
     warnedAt = Date.now();
     void recordMemory('warning');
-  });
+  };
+  // O React Native só emite o `memoryWarning` no iPhone; no Android quem avisa é o módulo.
+  if (Platform.OS === 'android') AppMemory?.addListener('warning', warned);
+  else AppState.addEventListener('memoryWarning', warned);
 }

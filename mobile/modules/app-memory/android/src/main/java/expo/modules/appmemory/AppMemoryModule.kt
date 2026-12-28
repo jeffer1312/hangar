@@ -1,7 +1,9 @@
 package expo.modules.appmemory
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Debug
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Coroutine
@@ -13,6 +15,10 @@ import kotlinx.coroutines.withContext
 class AppMemoryModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("AppMemory")
+    Events("warning")
+
+    OnCreate { appContext.reactContext?.applicationContext?.registerComponentCallbacks(callbacks) }
+    OnDestroy { appContext.reactContext?.applicationContext?.unregisterComponentCallbacks(callbacks) }
 
     // Somar as páginas do processo leva dezenas de ms: fora da tela e da fila que os outros módulos dividem.
     AsyncFunction("read") Coroutine { ->
@@ -36,6 +42,21 @@ class AppMemoryModule : Module() {
       "total" to (device.totalMem / MB).toInt()
     )
   }
+
+  private val callbacks = object : ComponentCallbacks2 {
+    // O Android 14 deixou de mandar estes níveis; nele o aviso vem só pelo `onLowMemory`.
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+      if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) warn()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() = warn()
+
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+  }
+
+  private fun warn() = sendEvent("warning", emptyMap<String, Any>())
 
   private companion object {
     const val MB = 1024L * 1024L

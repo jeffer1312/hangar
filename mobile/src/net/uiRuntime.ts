@@ -29,8 +29,8 @@ function collectUiGarbage(): void {
   });
 }
 
-// Depois da transição, para não disputar quadro com ela.
-const COLLECT_AFTER_MS = 1500;
+// Bem depois da transição e da vigia da volta para a lista (`WATCH_MS`): a pausa da coleta contaria como congelamento.
+const COLLECT_AFTER_MS = 3000;
 let pendingCollect: ReturnType<typeof setTimeout> | undefined;
 
 /** Uma tela saiu da pilha. Várias saídas seguidas viram uma coleta só. */

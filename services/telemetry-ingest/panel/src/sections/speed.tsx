@@ -36,11 +36,12 @@ const TEXT: Record<string, { title: string; explain: string; icon: LucideIcon; u
 const BLOCK: Record<string, string> = { os: "Por sistema", prewarm: "Reserva pré-aquecida", model: "Por modelo", client: "Por app",
   route: "Por caminho até o servidor", provider: "Por serviço de transcrição", audio: "Por duração do áudio", worktree: "Em worktree",
   effort: "Por esforço", cache: "Conversa já no aparelho", history: "Por tamanho da conversa", servers: "Por servidores no app",
-  "dictation:route": "Por onde ditou", machine: "Pelo estado da máquina que mediu" };
+  "dictation:route": "Por onde ditou", freeze: "Por congelamento da tela", app_mem: "Por memória do app", uptime: "Por tempo de app aberto",
+  chats_closed: "Por conversas fechadas", machine: "Pelo estado da máquina que mediu" };
 // Rótulo curto do seletor quando o cartão tem mais de uma divisão.
 const PICK: Record<string, string> = { os: "Sistema", prewarm: "Pré-aquecida", worktree: "Worktree", model: "Modelo", effort: "Esforço", client: "App",
   route: "Caminho", "dictation:route": "Origem", cache: "Cache", history: "Tamanho", servers: "Servidores", provider: "Serviço", audio: "Áudio",
-  machine: "Máquina" };
+  machine: "Máquina", freeze: "Congelou", app_mem: "Memória", uptime: "Aberto há", chats_closed: "Fechadas" };
 const SKIPPED: Record<string, [string, string]> = { cancelled: ["cancelado", "cancelados"], error: ["com erro", "com erro"], warning: ["com aviso", "com aviso"] };
 const STEP_BLOCK: Record<string, string> = { session_ready: "Etapas da abertura · quanto cada uma leva", server_startup: "Etapas da subida · desde o servidor começar" };
 const VERDICT: Record<Exclude<Verdict, "few">, { label: string; icon: LucideIcon; className: string }> = {
@@ -55,6 +56,7 @@ const OS: Record<string, string> = { windows: "Windows", linux: "Linux", macos: 
 const CLIENT: Record<string, string> = { native: "Desktop", ios: "iPhone", android: "Android", pwa: "Navegador", other: "Outro" };
 const LINE_VALUES: Record<string, Record<string, string>> = {
   os: OS, client: CLIENT, route: VALUES.route, model: MODEL_LABEL,
+  freeze: VALUES.freeze, app_mem: VALUES.app_mem, uptime: VALUES.uptime, chats_closed: VALUES.chats_closed,
   prewarm: { true: "pré-aquecida", false: "sem pré-aquecimento" },
   worktree: { true: "em worktree", false: "sem worktree" },
   effort: { default: "padrão", none: "sem esforço", minimal: "mínimo", low: "baixo", medium: "médio", high: "alto", xhigh: "muito alto", max: "máximo", other: "outro" },

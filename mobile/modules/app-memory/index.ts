@@ -14,7 +14,8 @@ export interface AppMemory {
   total: number;
 }
 
-declare class AppMemoryModule extends NativeModule {
+declare class AppMemoryModule extends NativeModule<{ warning: () => void }> {
+  /** O evento `warning` (falta memória no aparelho) só sai no Android; no iPhone, use o `memoryWarning` do AppState. */
   read(): Promise<AppMemory>;
 }
 
