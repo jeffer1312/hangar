@@ -142,7 +142,7 @@ impl Page {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seq += 1;
-        (self.running, self.error, self.down, self.ready, self.loading) = (None, None, false, false, true);
+        (self.running, self.error, self.away, self.down, self.ready, self.loading) = (None, None, None, false, false, true);
         #[cfg(not(target_os = "macos"))]
         { self.signed = false; }
         cx.notify();
@@ -227,7 +227,7 @@ impl Page {
             Some(engine) => engine.reload(),
             None => return self.start(window, cx),
         }
-        (self.error, self.down, self.ready, self.loading) = (None, false, false, true);
+        (self.error, self.away, self.down, self.ready, self.loading) = (None, None, false, false, true);
         cx.notify();
     }
 
