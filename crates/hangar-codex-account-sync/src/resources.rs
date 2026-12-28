@@ -478,6 +478,44 @@ fn executable(path: &Path) -> bool {
 fn executable(_path: &Path) -> bool {
     false
 }
+/// Com a origem lida pela metade, só sai o que sumiu dela de fato, fora do que não pôde ser lido.
+fn gone_from_source(relative: &str, source: &Path, source_issues: &[Value]) -> bool {
+    let covered = || {
+        source_issues.iter().any(|issue| {
+            let path = issue["params"]["path"].as_str().unwrap_or_default();
+            // A referência sem destino cita um caminho; só a leitura que falhou vale para tudo abaixo dele.
+            if issue["code"] == "codex_account_unmapped_reference" { relative == path }
+            else { !path.is_empty() && Path::new(relative).starts_with(path) }
+        })
+    };
+    let gone = || {
+        fs::symlink_metadata(source.join(relative))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    gone() && !covered()
+}
+
+/// Dos recursos anteriores que a origem não traz mais, os que podem sair. O arquivo que fica na versão antiga ainda
+/// chama os scripts dela: `hooks.json` segura as pastas de hooks e as skills que cita, e o TOML de um agente segura tudo.
+fn removals(files: &Files, old: &serde_json::Map<String, Value>, paths: Paths<'_>, source_issues: &[Value]) -> BTreeSet<String> {
+    let missing = || old.keys().filter(|name| !files.contains_key(*name));
+    if source_issues.is_empty() { return missing().cloned().collect(); }
+    let (gone, held): (BTreeSet<&String>, BTreeSet<&String>) = missing().partition(|name| gone_from_source(name, paths.source, source_issues));
+    if held.iter().any(|name| name.starts_with("agents/") && name.ends_with(".toml")) {
+        return BTreeSet::new();
+    }
+    if !held.iter().any(|name| *name == "hooks.json") { return gone.into_iter().cloned().collect(); }
+    let Ok(kept) = fs::read_to_string(paths.destination.join("hooks.json")) else { return BTreeSet::new() };
+    // No JSON, a barra do Windows vem dobrada.
+    let kept = kept.replace("\\\\", "/");
+    let called = |name: &str| match name.split('/').collect::<Vec<_>>()[..] {
+        ["hooks" | ".hangar-hooks", ..] => true,
+        ["skills", skill, _, ..] => kept.contains(&format!("skills/{skill}/")),
+        _ => false,
+    };
+    gone.into_iter().filter(|name| !called(name)).cloned().collect()
+}
+
 pub(crate) fn sync(
     files: &Files,
     paths: Paths<'_>,
@@ -485,7 +523,7 @@ pub(crate) fn sync(
     source_snapshot: &Value,
     backups: &Path,
     issues: &mut Vec<Value>,
-    allow_removals: bool,
+    source_issues: &[Value],
 ) -> Value {
     let old = object(previous);
     let mut result = serde_json::Map::new();
@@ -572,14 +610,17 @@ pub(crate) fn sync(
             }
         }
     }
+    let removals = removals(files, &old, paths, source_issues);
     for (relative, prior) in &old {
-        if !allow_removals {
-            result
-                .entry(relative.clone())
-                .or_insert_with(|| prior.clone());
+        if !removals.contains(relative) {
+            if !source_issues.is_empty() {
+                result
+                    .entry(relative.clone())
+                    .or_insert_with(|| prior.clone());
+            }
             continue;
         }
-        if files.contains_key(relative) || !prior.is_object() {
+        if !prior.is_object() {
             continue;
         }
         let remove = || -> Result<(), Error> {

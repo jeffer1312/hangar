@@ -360,7 +360,8 @@ async fn reconcile(
         for (i, name) in targets.iter().enumerate() {
             progress(state, i + 1, total);
             let source = markets(paths)?;
-            if source[name]["source_type"].as_str() != Some("git") {
+            // Baixar de novo o catálogo em pausa estouraria o mesmo prazo a cada rodada; o botão Reconciliar tenta.
+            if source[name]["source_type"].as_str() != Some("git") || !force && hangar_codex_account_sync::marketplaces::paused(paths.codex, name) {
                 continue;
             }
             stage(

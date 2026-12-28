@@ -424,7 +424,7 @@ async fn run(
         &source_snapshot,
         &backups,
         &mut issues,
-        source_issues.is_empty(),
+        &source_issues,
     );
     state["resources"] = resources.clone();
     checkpoint(paths, state)?;
