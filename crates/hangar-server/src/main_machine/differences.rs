@@ -2,13 +2,13 @@
 //! libera; cada máquina aplica a liberação uma vez. O que mudou só na principal vem sem pedido.
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc, time::Duration};
 
-use hangar_main_machine::{Conflict, Difference, Entry, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
+use hangar_main_machine::{Conflict, Difference, Entry, Erased, Pair, Reason, Release, ReleaseAction, Role, Side, Sides, State, load_state, update_state};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Live, Standing, blocking,
+    Live, Standing, blocking, comeback,
     cycle::{self, CHANGED, FAILED, FRAGILE, MISSING, OFFLINE, Remote, SOON, Stop},
     lock, now_ms,
     routes::{COPY_ORDER, HEAVY, NOT_MAIN, OLDER},
@@ -41,6 +41,8 @@ const HOLD: Duration = Duration::from_secs(5);
 const TRIES: u32 = 3;
 /// Perguntas sem resposta antes de desistir da ordem.
 const SILENT: u32 = 30;
+/// De quanto em quanto tempo a pessoa ouve de novo que a mesma coisa voltou: um script pode trazê-la a cada sessão.
+const TOLD: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -769,8 +771,13 @@ pub(super) async fn apply_released(
             update_state(&st.accounts.env.home, |state| {
                 if let Some(Written { hashes, backup }) = written {
                     state.settle(&name, hashes);
+                    if reason == Reason::Delete
+                        && let Some(hash) = before.clone()
+                    {
+                        state.erased.insert(name.clone(), Erased { hash, backup: backup.clone().unwrap_or_default(), told: 0 });
+                    }
                     if let Some(backup) = backup.filter(|_| unseen) {
-                        state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup, reason });
+                        state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup, reason, returned: false, source: None });
                     }
                 }
                 if blocked {
@@ -787,6 +794,58 @@ pub(super) async fn apply_released(
         turn(st, entry, &id, taken.map_or_else(Phase::Failed, |_| Phase::Done(Receipt::default())));
     }
     Ok(!releases.is_empty())
+}
+
+/// Tira de novo o que voltou depois de a pessoa mandar apagar. `true`: algo foi tentado, e vale comparar de novo já.
+pub(super) async fn erase_returned(
+    st: &Arc<AppState>,
+    standing: &Standing,
+    returned: &[(Entry, u64)],
+    compared: &Compared,
+    remote: &Remote,
+    tried: &mut Tries,
+) -> Result<bool, &'static str> {
+    for (entry, number) in returned {
+        if !cycle::still(st, standing).await {
+            return Ok(true);
+        }
+        let Some(hash) = cycle::hash_of(&compared.here, entry) else { continue };
+        let name = entry.clone();
+        let source = blocking(st, move |st| Ok(comeback::source(&full_context(st).roots, &name))).await.map_err(cycle::local)?;
+        let taken = put(st, entry, erasing(entry), Some(hash.clone()), None).await;
+        if let Err(failure) = &taken
+            && later(tried, entry, *number, &remote.revision, &failure.code)
+        {
+            continue;
+        }
+        tried.remove(entry);
+        let name = entry.clone();
+        let recorded = blocking(st, move |st| {
+            update_state(&st.accounts.env.home, |state| {
+                let written = match taken {
+                    Ok(written) => written,
+                    Err(Failure { code, detail }) => {
+                        tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: o apagado que voltou não saiu, e espera a pessoa");
+                        state.rewound.insert(name);
+                        return;
+                    }
+                };
+                tracing::info!(entry = name, source, "máquina principal: o apagado voltou e saiu de novo");
+                let before = state.erased.remove(&name).unwrap_or_default();
+                let backup = comeback::one_backup(&before.backup, written.backup.unwrap_or_default());
+                state.settle(&name, written.hashes);
+                let now = now_ms();
+                let tell = now - before.told >= TOLD;
+                if tell {
+                    let told = Conflict { at: now, backup: backup.clone(), reason: Reason::Delete, returned: true, source };
+                    state.conflicts.insert(name.clone(), told);
+                }
+                state.erased.insert(name, Erased { hash, backup, told: if tell { now } else { before.told } });
+            })
+        });
+        recorded.await.map_err(cycle::local)?;
+    }
+    Ok(!returned.is_empty())
 }
 
 /// Chegou um script: as liberações recusadas por falta dele voltam a valer na próxima rodada.

@@ -56,7 +56,9 @@ struct FailureRow { entry: String, #[serde(default)] name: Option<String>, code:
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: i64, #[serde(default)] backup: String,
     /// `both`, `first`, `release` ou `delete`; o servidor antigo não diz.
-    #[serde(default)] reason: Option<String> }
+    #[serde(default)] reason: Option<String>,
+    /// Voltou depois de apagado; `source` é quem o traz, quando a máquina descobriu.
+    #[serde(default)] returned: bool, #[serde(default)] source: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, kind: Kind, #[serde(default)] can_delete: bool,
     /// Igual em duas máquinas: o mesmo conteúdo. `None`: não existe nela, ou o servidor não disse.
@@ -1295,14 +1297,17 @@ pub(crate) fn conflicts(servers: &[ServerEntry], reads: &Reads) -> Vec<Conflict>
             let name = entry_name(&row.entry, row.name.as_deref());
             let backup = if row.backup.is_empty() { String::new() }
                 else { tr_shared("main_machine_conflict_backup", &[("machine", machine), ("path", row.backup.as_str())]) };
+            let source = row.source.as_deref().filter(|source| row.returned && !source.is_empty());
             let key = match row.reason.as_deref() {
+                _ if source.is_some() => "main_machine_conflict_returned_by",
+                _ if row.returned => "main_machine_conflict_returned",
                 Some("first") => "main_machine_conflict_first",
                 Some("release") => "main_machine_conflict_release",
                 Some("delete") => "main_machine_conflict_delete",
                 _ => "main_machine_conflict",
             };
             conflicts.push(Conflict { server: entry.id.clone(), entry: row.entry.clone(), at: row.at,
-                text: tr_shared(key, &[("name", name.as_str()), ("machine", machine)]), backup });
+                text: tr_shared(key, &[("name", name.as_str()), ("machine", machine), ("path", source.unwrap_or_default())]), backup });
         }
     }
     conflicts

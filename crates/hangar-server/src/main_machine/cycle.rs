@@ -619,7 +619,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
             update_state(&st.accounts.env.home, |state| {
                 for (entry, hashes, conflict) in settled {
                     if let Some(reason) = conflict {
-                        state.conflicts.insert(entry.clone(), Conflict { at: now_ms(), backup: backup.clone(), reason });
+                        state.conflicts.insert(entry.clone(), Conflict { at: now_ms(), backup: backup.clone(), reason, returned: false, source: None });
                     }
                     state.settle(&entry, hashes);
                 }
@@ -649,8 +649,9 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     // Por último: instalar um plugin leva minutos, e o que vai sozinho não espera por ele.
     let mut coming = false;
     let released = differences::apply_released(st, standing, &plan.releases, &compared, &remote, &mut memory.tried, &mut coming).await?;
+    let returned = differences::erase_returned(st, standing, &plan.returned, &compared, &remote, &mut memory.tried).await?;
     let led = differences::apply_led(st, standing, &plan.led, &compared, &remote, &mut memory.tried, &mut coming).await?;
-    Ok(released || led || again)
+    Ok(released || returned || led || again)
 }
 
 /// O que as telas veem agora desta principal.

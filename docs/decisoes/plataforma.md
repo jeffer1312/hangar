@@ -579,6 +579,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   para a desligada. Gravação nova da máquina principal passa pelo mesmo ponto, senão não se desfaz. O que vai
   sozinho não é de um lote: fica só a cópia em `backups/`.
   [Motivo](#decidir-as-diferenças-antes-de-copiar-27122026).
+- **O que a pessoa mandou apagar e volta igual sai de novo sozinho.** A ordem de apagar continua valendo para skill, hook, plugin e o
+  resto de `FROM_MAIN` (`Plan::returned`), e o aviso, no máximo um por dia, diz quem o traz quando dá para saber. Outra versão, "Deixar
+  só lá" e lote desfeito continuam como pergunta. O plugin apagado sai das contas com qualquer valor.
+  [Motivo](#o-apagado-que-volta-sai-de-novo-28122026).
 - **Copiar para quem não tem nunca troca a versão de quem tem.** O pedido vai por rota própria (`differences/copy`, e
   `heavy/copy` até a principal), que um Hangar anterior recusa, e a liberação leva `missing`: a máquina que tem outra versão,
   mesmo desligada na hora do toque ou conhecendo a principal só depois, fica com a dela, e a diferença vira escolha. A origem de
@@ -2030,6 +2034,37 @@ Limites conhecidos:
   limpa. Nas máquinas conferidas só `skills/synced` fazia isso.
 - Com a principal numa versão anterior, tudo continua sendo pergunta.
 - Enquanto um plugin se instala sozinho, a tela ainda não mostra que ele está a caminho.
+
+## O apagado que volta sai de novo (28/12/2026)
+
+O dono mandou apagar três skills de uma máquina várias vezes, e elas voltavam à lista. O Hangar as apagava de fato (08:59), mas um hook
+de `SessionStart` as copiava de um repositório a cada sessão aberta (09:20). Um plugin voltava por outro caminho: desligado só na
+configuração principal, continuava ligado na cópia de uma conta. A remoção só mexia na conta com o mesmo valor, o "ligado" ficou, e o
+Claude o instalou de novo na sessão seguinte. Decisão dele: apagado é apagado, e o Hangar diz o que está trazendo de volta.
+
+- **Vale a ordem na principal e o que saiu mesmo daqui.** Ela já guarda a liberação sem `hash`, mas "ordem aplicada" também marca a que
+  falhou e a que era velha demais. Por isso cada máquina guarda em `erased` o hash do que tirou; sem ele, continua como pergunta.
+- **Só a mesma versão.** Uma skill de mesmo nome com outro conteúdo pode ser nova, e ninguém a viu. O plugin não: o hash dele é só ligado
+  ou desligado.
+- **Ajuste automático não entra.** Numa preferência ou regra, pôr de novo é uma edição e vai para todas.
+- **Plugin sai da conta com qualquer valor.** Nas outras entradas, o valor diferente é da conta e fica.
+- **Quem traz é um palpite conferido.** O script de `SessionStart` que cita a pasta da entrada, quando é um só; senão, o alvo do link.
+  Sem nenhum dos dois, o aviso não acusa ninguém.
+- **Uma cópia só.** Quando tudo da cópia nova já está na de antes, byte a byte, fica a de antes: um script que traz a pasta a cada sessão
+  encheria `backups/`. O hash da entrada não serve para isso, porque ignora `.git` e `node_modules`.
+- **`returned` é campo à parte.** Um motivo novo em `reason` deixaria o `state.json` ilegível para a versão anterior, ao voltar a atualização.
+
+Limites conhecidos:
+- Instalar de propósito, numa máquina que segue, o que foi mandado apagar também sai. Para voltar a usar, ele precisa estar na principal.
+- O que volta na própria principal conta como criado nela e vai para as outras.
+- O que foi apagado antes desta versão ainda pergunta uma vez, porque não há registro dele em `erased`.
+- Desfazer o lote devolve o plugin ao principal, e a conta que o tinha com outro valor passa a ter o do principal.
+- A cópia da mesma skill em `~/.agents/skills` que é pasta separada fica: só sai junto a que é a mesma pasta.
+
+Provas: `what_returns_after_being_erased_leaves_again_without_a_question` e
+`what_returns_different_answered_or_after_the_undo_is_still_a_question` em `plan.rs`,
+`an_erased_plugin_leaves_every_account_whatever_its_value` em `claude_config.rs` e
+`what_a_script_brings_back_after_the_deletion_leaves_again_and_the_person_learns_who_did_it` em `tests/it/main_machine.rs`.
 
 ## Deixar todas iguais só copia o que falta (27/12/2026)
 

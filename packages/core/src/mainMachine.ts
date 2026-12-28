@@ -31,8 +31,8 @@ export interface MainMachineView {
   steps: MainMachineSteps;
   error: string | null;
   failures: (EntryRow & { code: string })[];
-  /** `reason`: `both`, `first`, `release` ou `delete`. */
-  conflicts: (EntryRow & { at: number; backup: string; reason: string })[];
+  /** `reason`: `both`, `first`, `release` ou `delete`. `returned`: voltou depois de apagado; `source` vazio quando não se sabe quem o traz. */
+  conflicts: (EntryRow & { at: number; backup: string; reason: string; returned?: { source: string } })[];
   /** `about`: o que ela faz, no idioma de quem a escreveu. `version` igual em duas máquinas: o mesmo conteúdo. `null`: não existe nela, ou o servidor não disse.
    *  `mainVersion`: a da principal na mesma comparação. */
   differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean; version: string | null; mainVersion: string | null; about?: string })[];
@@ -105,7 +105,8 @@ export function parseMainMachine(data: unknown): MainMachineView | null {
     failures: rows(data.failures, (row) => typeof row.code === 'string' ? { ...named(row), code: row.code } : null),
     conflicts: rows(data.conflicts, (row) => typeof row.at === 'number'
       ? { ...named(row), at: row.at, backup: typeof row.backup === 'string' ? row.backup : '',
-        reason: typeof row.reason === 'string' ? row.reason : 'both' } : null),
+        reason: typeof row.reason === 'string' ? row.reason : 'both',
+        ...(row.returned === true ? { returned: { source: typeof row.source === 'string' ? row.source : '' } } : {}) } : null),
     differences: rows(data.differences, (row) => KINDS.includes(row.kind)
       ? { ...named(row), kind: row.kind as DifferenceKind, canDelete: row.can_delete === true, version: typeof row.version === 'string' ? row.version : null,
         mainVersion: typeof row.main_version === 'string' ? row.main_version : null,
@@ -907,10 +908,12 @@ const CONFLICTS: Record<string, (p: { name: string; machine: string }) => string
 
 /** O que foi trocado ou apagado numa máquina sem ela ter mandado, até o "Entendi". */
 export function mainMachineConflicts(servers: readonly Server[], reads: MainMachineReads): MainMachineConflict[] {
-  return machinesOf(servers, reads).flatMap(({ server, view }) => (view?.conflicts ?? []).map(({ entry, name: given, at, backup, reason }) => {
+  return machinesOf(servers, reads).flatMap(({ server, view }) => (view?.conflicts ?? []).map(({ entry, name: given, at, backup, reason, returned }) => {
     const name = mainMachineEntryName(entry, given);
     const machine = server.label;
-    return { server: server.id, entry, at, text: (own(CONFLICTS, reason) ?? m.main_machine_conflict)({ name, machine }),
+    const text = returned?.source ? m.main_machine_conflict_returned_by({ name, machine, path: returned.source })
+      : (returned ? m.main_machine_conflict_returned : own(CONFLICTS, reason) ?? m.main_machine_conflict)({ name, machine });
+    return { server: server.id, entry, at, text,
       backup: backup ? m.main_machine_conflict_backup({ machine, path: backup }) : '' };
   }));
 }
