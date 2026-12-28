@@ -595,7 +595,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (nunca a menos de 10 min da anterior): catálogos, integração da padrão e herança das adicionais,
   nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h. Integração e herança
   obedecem a `sync_enabled()`; os catálogos, não. O botão Reconciliar força. Fonte inválida nunca
-  significa remoção. Enquanto ela roda, a conta mostra o resultado anterior, e login, saída e
+  significa remoção: com algo ilegível na origem, a herança só remove o que sumiu dela de fato, fora do caminho ilegível, e
+  o `hooks.json` ou o TOML de agente que ficou na versão anterior segura o que ele chama.
+  Catálogo cuja cópia passa dos 30 s fixos do Codex espera 24 h, e os outros seguem de hora em hora. Cada rodada grava
+  `codex_maintenance_round` com a duração, e cada falha de hook, `codex_hook_failed` sem o texto. Ver
+  [sobras da cópia](#sobras-da-cópia-entre-contas-codex-28122026). Enquanto ela roda, a conta mostra o resultado anterior, e login, saída e
   exclusão esperam até 20 s pela guarda em vez de recusar. Catálogo e escolha de hooks moram no
   `hangar-codex-account-sync` (`marketplaces`, `personal_hooks`). Ver [integração sem espera](#integração-do-codex-sem-espera-02122026).
 - **Hook pessoal do Claude só vai ao Codex quando a pessoa o liga, um a um**
@@ -4957,6 +4961,21 @@ do `turn/start` até o pedido chegar ao modelo:
 - **Atualização**: a `-c` entra na chave do app-server compartilhado, então a primeira subida com ela troca o processo das
   sessões abertas, como já acontece quando a versão do Codex muda.
 - **Quem quer a sugestão** tem a tabela `[tool_suggest]` ou escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
+
+## Sobras da cópia entre contas Codex (28/12/2026)
+
+Num PC Linux, 155 das 196 skills gerenciadas na conta adicional já não existiam na padrão. Um atalho quebrado em `hooks/`
+gerava `codex_account_source_unreadable`, e qualquer pendência de leitura da origem desligava toda remoção.
+
+- **Remoção com pendência na origem**: só o arquivo que `symlink_metadata` diz não existir na origem, fora de todo caminho
+  citado nas pendências. O `hooks.json` retido segura `hooks/`, `.hangar-hooks/` e as skills que cita: script ausente sai com código 2, que o
+  Codex lê como bloqueio. O TOML de agente retido segura tudo. O que está sob um atalho quebrado ou uma pasta sem permissão fica. A cópia anterior vai para
+  `backups/`, como já ia.
+- **Catálogo grande demais**: noutro PC Linux, 616 falhas em 25 dias eram do mesmo catálogo, `git clone marketplace source timed
+  out after 30s`. O repositório tem 995 MB de `.git`, e o prazo é fixo no CLI 0.177.4. A falha também impedia a marca de
+  sucesso dos outros catálogos. Só essa mensagem pausa, por 24 h: rede fora falha antes, no `git ls-remote`.
+  A integração da padrão respeita a pausa, salvo no botão Reconciliar. Cada catálogo é conferido num comando próprio.
+- **Sem registro**: a falha de hook do Codex só aparecia na conversa, e a rodada não gravava duração nem fim.
 
 ## Lista de plugins do Codex por catálogo (27/12/2026)
 
