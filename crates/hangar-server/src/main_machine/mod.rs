@@ -13,7 +13,7 @@ use std::{
 };
 
 use hangar_core::ids::{random_hex, sha256_hex};
-use hangar_main_machine::{Choice, Difference, Entry, Release, ReleaseAction, Role, State, clear_batches, load_choice, load_state, receive_choice, rename, update_state};
+use hangar_main_machine::{Choice, Difference, Entry, Release, ReleaseAction, Role, State, clear_batches, is_automatic, load_choice, load_state, receive_choice, rename, update_state};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 
@@ -149,7 +149,7 @@ impl MainMachine {
         self.wake.notify_one();
     }
 
-    /// Skill, hook, plugin e o resto que se confere por hora: a próxima leitura olha de novo.
+    /// Skill, hook, plugin e o resto que só se confere de tempos em tempos: a próxima leitura olha de novo.
     pub fn remeasure(&self) {
         lock(&self.cache).measure_again();
     }
@@ -281,6 +281,7 @@ pub(crate) fn identity_changed(st: &Arc<AppState>, new: String) {
 struct Published {
     store_id: String,
     trail: Vec<String>,
+    led_trail: Vec<String>,
     /// Igual enquanto nada muda aqui. Leva a marca além do número, que um backup antigo repetiria, e as mudanças que só
     /// esta máquina vê: elas podem desfazer o motivo de uma recusa.
     revision: String,
@@ -312,9 +313,15 @@ fn publish_with(st: &Arc<AppState>, before: &State) -> io::Result<Option<Publish
     let (snapshot, changes) = snapshot::read_counted(st);
     let whole = sha256_hex(&serde_json::to_vec(&snapshot)?);
     let mut alone = snapshot.clone();
+    alone.sides.retain(|entry, _| is_automatic(entry));
+    alone.plain.retain(|entry, _| is_automatic(entry));
+    alone.unread.retain(|entry, _| is_automatic(entry));
+    alone.local.clear();
     alone.carries.clear();
     alone.about.clear();
     let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &alone))?);
+    let led: BTreeMap<_, _> = snapshot.sides.iter().filter(|(entry, _)| !is_automatic(entry)).collect();
+    let led = sha256_hex(&serde_json::to_vec(&led)?);
     update_state(&st.accounts.env.home, |state| {
         if state.released != before.released || state.undone != before.undone || state.asked != before.asked || !state.undoing.is_empty() {
             return None;
@@ -323,9 +330,11 @@ fn publish_with(st: &Arc<AppState>, before: &State) -> io::Result<Option<Publish
             state.become_main(|| random_hex(16));
         }
         state.count(&view);
+        state.count_led(&led);
         Some(Published {
             store_id: state.store_id.clone(),
             trail: state.trail.clone(),
+            led_trail: state.led_trail.clone(),
             revision: format!("{}:{}:{}:{changes}:{whole}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
             snapshot,
             released: state.released.clone(),

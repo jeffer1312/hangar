@@ -72,7 +72,7 @@ pub struct Plan {
 }
 
 const AUTOMATIC: [&str; 5] = ["hangar_prefs", "engines", "api_keys", "hangar_settings", "claude_instructions"];
-/// O que sai sozinho só da principal: a edição feita em outra máquina espera o toque.
+/// O que sai sozinho só da principal: a edição feita em outra máquina espera a pessoa.
 pub const FROM_MAIN: [&str; 8] =
     ["claude_skills", "claude_agents", "claude_hooks", "claude_plugins", "claude_mcp", "claude_env", "claude_settings", "codex"];
 
@@ -104,9 +104,10 @@ fn known(side: Option<&Side>) -> Result<Option<&str>, ()> {
     }
 }
 
-/// Acerta o estado com quem é a principal agora, antes de `plan`. `trail` são as marcas dela, da mais velha à de agora.
+/// Acerta o estado com quem é a principal agora, antes de `plan`. `trail` são as marcas dela, da mais velha à de agora;
+/// `led_trail`, as do que só ela manda.
 /// Quem diz se é a mesma é o `store`: o nome dela pode mudar.
-pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], view: &MainView) {
+pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], led_trail: &[String], view: &MainView) {
     let existing = |all: bool| {
         let released = view.released.iter().filter(|(_, release)| all || release.batch.is_none());
         released.map(|(entry, release)| (entry.clone(), release.number)).collect()
@@ -136,14 +137,19 @@ pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], view
         let batches = view.released.iter().filter(|(_, release)| release.batch.is_some());
         state.offered = batches.map(|(entry, release)| (entry.clone(), release.number)).collect();
         state.synced_at = 0;
+        state.led_mark.clear();
         state.main_store = store.to_owned();
     } else if !state.main_mark.is_empty() && !trail.contains(&state.main_mark) {
         // Voltou de um backup, ou andou mais que a trilha: o que ela tem pode ser velho.
-        state.rewound.extend(compared_items().map(str::to_owned));
+        state.rewound.extend(AUTOMATIC.map(str::to_owned));
         state.blocked.clear();
         state.applied = existing(true);
     }
+    if !state.led_mark.is_empty() && !led_trail.contains(&state.led_mark) {
+        state.rewound.extend(FROM_MAIN.map(str::to_owned));
+    }
     state.main_mark = trail.last().cloned().unwrap_or_default();
+    state.led_mark = led_trail.last().cloned().unwrap_or_default();
     suspect_entries(state, view);
 }
 
@@ -190,18 +196,25 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
     let mut incomplete: BTreeSet<&str> = [local, main.sides]
         .into_iter()
         .flatten()
-        .filter(|(_, side)| **side == Side::Unread)
+        // De `FROM_MAIN`, a entrada ilegível espera sozinha: um atalho quebrado não segura as outras.
+        .filter(|(entry, side)| **side == Side::Unread && (is_automatic(entry) || !entry.contains('/')))
         .map(|(entry, _)| item(entry))
         .collect();
     for entry in entries {
-        let Ok(here) = known(side(local, entry)) else { continue };
+        let Ok(here) = known(side(local, entry)) else {
+            plan.unseen(entry, state);
+            continue;
+        };
         let release = main.released.get(entry).filter(|release| release.number > state.applied.get(entry).copied().unwrap_or(0));
         let retained = side(main.sides, entry) == Some(&Side::Retained);
         let there = match known(side(main.sides, entry)) {
             Ok(there) => there,
             // Apagada em todas, sobrou na principal só o que é dela: a ordem vale para as outras.
             Err(()) if retained && release.is_some_and(|release| release.hash.is_none()) => None,
-            Err(()) => continue,
+            Err(()) => {
+                plan.unseen(entry, state);
+                continue;
+            }
         };
         if let Some(release) = release.filter(|release| release.hash.as_deref() == there) {
             let kept = state.ignored.get(entry).is_some_and(|pair| pair.0.as_deref() == here);
@@ -240,7 +253,11 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
             }
             // O que chegou à principal como cópia do que faltava não troca a versão que já existia aqui, nem na primeira vez.
             let base = state.base.get(entry);
-            if (is_automatic(entry) || base.is_some()) && base.is_none_or(|agreed| fresh && current && agreed.main != theirs) {
+            let automatic = is_automatic(entry);
+            let replaced = |agreed: &Agreed| {
+                fresh && (current || !automatic) && agreed.main != theirs && release.hash.as_deref() != Some(agreed.main.as_str())
+            };
+            if (automatic || base.is_some()) && base.is_none_or(replaced) {
                 if base.is_some() { &mut plan.spared } else { &mut plan.held }.push(entry.to_owned());
                 if !state.ignored.get(entry).is_some_and(|(a, b)| a.as_deref() == here && b.as_deref() == there) {
                     plan.differ(entry, Kind::Changed, here, there);
@@ -255,12 +272,33 @@ pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
 }
 
 impl Plan {
+    /// Na primeira vez não deu para ler: quando der, a pessoa escolhe.
+    fn unseen(&mut self, entry: &str, state: &State) {
+        if !is_automatic(entry) && !state.first_done.contains(item(entry)) {
+            self.spared.push(entry.to_owned());
+        }
+    }
+
+    /// O que viria sozinho e `held` segura vira pergunta.
+    pub fn hold_back(&mut self, local: &Sides, main: &Sides, held: impl Fn(&str) -> bool) {
+        let (asked, led) = std::mem::take(&mut self.led).into_iter().partition(|entry: &Entry| held(entry));
+        self.led = led;
+        for entry in asked {
+            let [here, there] = [local, main].map(|sides| known(side(sides, &entry)).ok().flatten());
+            self.differ(&entry, if here.is_some() { Kind::Changed } else { Kind::OnlyMain }, here, there);
+        }
+        self.differences.sort_by(|a, b| a.entry.cmp(&b.entry));
+    }
+
     fn compare(&mut self, entry: &str, here: Option<&str>, there: Option<&str>, state: &State) {
         let automatic = is_automatic(entry);
         let base = state.base.get(entry);
+        let asked = state.rewound.contains(entry) || state.ignored.contains_key(entry);
         if here == there {
             match here {
                 Some(hash) => self.settled.push((entry.to_owned(), hash.to_owned())),
+                // Apagada aqui ou recusada: se a principal voltar a ter, a pergunta também volta.
+                None if !automatic && asked => {}
                 None if base.is_some() || state.rewound.contains(entry) => self.forgotten.push(entry.to_owned()),
                 _ => {}
             }
@@ -276,18 +314,18 @@ impl Plan {
                 self.trusted.push(entry.to_owned());
                 return;
             }
-            let asked = state.rewound.contains(entry) || state.ignored.contains_key(entry);
+            let met = state.first_done.contains(item(entry));
             let only_there = match (base, here, there) {
                 (Some(agreed), Some(hash), Some(_)) => hash == agreed.here,
-                (None, None, Some(_)) => state.first_done.contains(item(entry)),
+                (None, None, Some(_)) => true,
                 _ => false,
             };
-            if only_there && !asked {
+            if only_there && met && !asked {
                 self.led.push(entry.to_owned());
                 return;
             }
-            // O que já faltava aqui na primeira vez continua esperando a pessoa nas próximas.
-            if base.is_none() && here.is_none() {
+            // O que falta aqui, ou já diferia na primeira vez, continua esperando a pessoa nas próximas rodadas.
+            if here.is_none() || !met {
                 self.spared.push(entry.to_owned());
             }
             let kind = match (here, there) {
@@ -405,12 +443,18 @@ mod tests {
 
         fn set(&mut self, entry: &str, value: &str) {
             self.sides.insert(entry.into(), Side::Present(value.into()));
+            self.moved();
+        }
+
+        fn moved(&mut self) {
             self.state.step();
+            let view = self.state.counter.to_string();
+            self.state.count_led(&view);
         }
 
         fn drop(&mut self, entry: &str) {
             self.sides.remove(entry);
-            self.state.step();
+            self.moved();
         }
 
         fn get(&self, entry: &str) -> Option<&str> {
@@ -424,7 +468,7 @@ mod tests {
 
         fn round_with(&mut self, main: &mut Machine, name: &str) -> Plan {
             let view = MainView { sides: &main.sides, released: &main.state.released };
-            follow(&mut self.state, name, &main.state.store_id, &main.state.trail, &view);
+            follow(&mut self.state, name, &main.state.store_id, &main.state.trail, &main.state.led_trail, &view);
             let plan = plan(&self.sides, &view, &self.state);
             plan.record(&mut self.state);
             for (entry, action, number) in &plan.releases {
@@ -496,7 +540,7 @@ mod tests {
         let mut b = Machine::with(&[(RULE, "daqui")]);
         let decide = |b: &mut Machine, main: &Machine| {
             let view = MainView { sides: &main.sides, released: &main.state.released };
-            follow(&mut b.state, "a", &main.state.store_id, &main.state.trail, &view);
+            follow(&mut b.state, "a", &main.state.store_id, &main.state.trail, &main.state.led_trail, &view);
             let plan = plan(&b.sides, &view, &b.state);
             plan.record(&mut b.state);
             plan.first
@@ -699,6 +743,68 @@ mod tests {
             assert_eq!((plan.led.len(), plan.differences.len()), (0, shown));
         }
         assert_eq!(b.get(SKILL), Some("1"));
+    }
+
+    #[test]
+    fn what_was_erased_here_is_asked_again_when_the_main_one_loses_it_and_has_it_back() {
+        let mut main = Machine::main("a", &[(SKILL, "1")]);
+        let mut b = Machine::with(&[(SKILL, "1")]);
+        b.round(&mut main);
+        b.drop(SKILL);
+        for back in ["1", "2"] {
+            b.round(&mut main);
+            main.drop(SKILL);
+            assert!(b.round(&mut main).differences.is_empty());
+            main.set(SKILL, back);
+            assert_eq!(kinds(&b.round(&mut main)), [(SKILL, Kind::GoneHere)]);
+        }
+        let mut c = Machine::with(&[(SKILL, "2")]);
+        c.round(&mut main);
+        c.drop(SKILL);
+        main.drop(SKILL);
+        c.round(&mut main);
+        main.set(SKILL, "3");
+        assert_eq!(c.round(&mut main).led, [SKILL], "apagada nas duas e refeita, é nova");
+    }
+
+    #[test]
+    fn a_skill_that_cannot_be_read_waits_alone() {
+        const BROKEN: &str = "claude_skills/quebrada";
+        let mut main = Machine::main("a", &[]);
+        main.sides.insert(BROKEN.into(), Side::Unread);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        main.set(SKILL, "1");
+        assert_eq!(b.round(&mut main).led, [SKILL]);
+        main.set(BROKEN, "1");
+        assert_eq!(kinds(&b.round(&mut main)), [(BROKEN, Kind::OnlyMain)], "na primeira vez não deu para saber");
+    }
+
+    #[test]
+    fn who_was_the_main_one_does_not_get_back_what_it_erased_then() {
+        let mut main = Machine::main("a", &[(SKILL, "1")]);
+        let mut b = Machine::with(&[(SKILL, "1")]);
+        b.round(&mut main);
+        b.state.become_main(|| "b".into());
+        b.drop(SKILL);
+        main.set("claude_skills/y", "1");
+        let plan = b.round(&mut main);
+        assert_eq!((plan.led.len(), kinds(&plan)), (0, vec![(SKILL, Kind::GoneHere), ("claude_skills/y", Kind::OnlyMain)]));
+    }
+
+    #[test]
+    fn what_reached_the_main_one_as_a_copy_stays_out_even_after_an_edit_there() {
+        let mut main = Machine::main("a", &[(SKILL, "1")]);
+        let mut away = Machine::with(&[(SKILL, "1")]);
+        away.round(&mut main);
+        main.drop(SKILL);
+        main.set(SKILL, "outra");
+        main.state.release(SKILL, Some("outra".into()), true);
+        main.set(SKILL, "outra editada");
+        for _ in 0..2 {
+            assert_eq!(kinds(&away.round(&mut main)), [(SKILL, Kind::Changed)]);
+        }
+        assert_eq!(away.get(SKILL), Some("1"));
     }
 
     #[test]

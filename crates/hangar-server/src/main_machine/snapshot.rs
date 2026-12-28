@@ -252,7 +252,7 @@ impl Cache {
         self.heavy = None;
     }
 
-    /// O pacote saiu com outro conteúdo que o anunciado: sem conferir já, quem segue o recusaria até a próxima hora.
+    /// O pacote saiu com outro conteúdo que o anunciado: sem conferir já, quem segue o recusaria até a próxima conferência.
     pub(super) fn sent(&mut self, bundle: &Bundle, keys: &Map<String, Value>) {
         let Some((_, heavy)) = &self.heavy else { return };
         let old = |item: &str, key: &str| match heavy.sides.get(&format!("{item}/{key}")) {
@@ -274,6 +274,7 @@ fn absorb(all: &mut Snapshot, part: Snapshot) {
     all.unread.extend(part.unread);
     all.names.extend(part.names);
     all.about.extend(part.about);
+    all.local.extend(part.local);
 }
 
 /// O que esta máquina tem agora. Lê disco: fora da thread assíncrona.

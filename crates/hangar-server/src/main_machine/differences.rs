@@ -518,6 +518,10 @@ async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, wan
                 return Ok(None);
             }
             state.ignored.remove(&order.entry);
+            // Até a ordem se cumprir, e também se ela falhar, a versão da principal não vem sozinha por cima da daqui.
+            if !hangar_main_machine::is_automatic(&order.entry) {
+                state.rewound.insert(order.entry.clone());
+            }
             Ok(Some(state.main_store.clone()))
         })??;
         let Some(store) = store else { return Ok(Err(UNDONE.into())) };
@@ -716,7 +720,8 @@ async fn take(
     })
 }
 
-/// Aplica o que a principal liberou. `true`: algo foi tentado, e vale comparar de novo já.
+/// Aplica o que a principal liberou. `true`: algo foi tentado, e vale comparar de novo já. `coming`: um script ficou para a
+/// próxima rodada.
 pub(super) async fn apply_released(
     st: &Arc<AppState>,
     standing: &Standing,
@@ -724,14 +729,13 @@ pub(super) async fn apply_released(
     compared: &Compared,
     remote: &Remote,
     tried: &mut Tries,
+    coming: &mut bool,
 ) -> Result<bool, &'static str> {
     if let Err(error) = close_waiting(st, releases, &remote.released).await {
         unavailable(&error);
     }
     let mut ordered: Vec<_> = releases.iter().collect();
     ordered.sort_by_key(|(entry, ..)| !brings(entry));
-    // Um script desta rodada ficou para a próxima.
-    let mut coming = false;
     for (entry, action, number) in ordered {
         if !cycle::still(st, standing).await {
             return Ok(true);
@@ -747,11 +751,11 @@ pub(super) async fn apply_released(
         };
         let code = taken.as_ref().err().map_or("", |failure| failure.code.as_str());
         if later(tried, entry, *number, &remote.revision, code) {
-            coming |= !leans(entry);
+            *coming |= !leans(entry);
             continue;
         }
         let blocked = code == SCRIPT;
-        if blocked && coming {
+        if blocked && *coming {
             continue;
         }
         tried.remove(entry);
@@ -805,10 +809,10 @@ pub(super) async fn apply_led(
     compared: &Compared,
     remote: &Remote,
     tried: &mut Tries,
+    coming: &mut bool,
 ) -> Result<bool, &'static str> {
     let mut ordered: Vec<_> = led.iter().collect();
     ordered.sort_by_key(|entry| !brings(entry));
-    let mut coming = false;
     for entry in ordered {
         if !cycle::still(st, standing).await {
             return Ok(true);
@@ -816,16 +820,20 @@ pub(super) async fn apply_led(
         let expected = cycle::hash_of(&compared.here, entry);
         let taken = take(st, standing, entry, expected, remote, None).await?.map(|written| written.hashes);
         if let Err(failure) = &taken
-            && (later(tried, entry, 0, &remote.revision, &failure.code) || failure.code == SCRIPT && coming)
+            && (later(tried, entry, 0, &remote.revision, &failure.code) || failure.code == SCRIPT && *coming)
         {
-            coming |= !leans(entry);
+            *coming |= !leans(entry);
             continue;
         }
         tried.remove(entry);
-        let name = entry.clone();
+        let (name, release) = (entry.clone(), remote.released.get(entry).map(|release| release.number));
         let recorded = blocking(st, move |st| {
             update_state(&st.accounts.env.home, |state| match taken {
-                Ok(hashes) => state.settle(&name, hashes),
+                Ok(hashes) => {
+                    state.settle(&name, hashes);
+                    // A liberação de antes não vale por cima do que chegou depois dela.
+                    state.applied.extend(release.map(|number| (name, number)));
+                }
                 Err(Failure { code, detail }) => {
                     tracing::warn!(code = "main_machine_sync_failed", entry = name, cause = code, detail, "máquina principal: o que mudou nela não entrou aqui, e espera a pessoa");
                     state.rewound.insert(name);

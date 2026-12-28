@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub names: BTreeMap<Entry, String>,
     /// O que cada entrada faz, quando ela diz.
     pub about: BTreeMap<Entry, String>,
+    /// Variáveis e MCP com endereço que só existe nesta máquina ou na rede dela.
+    pub local: BTreeSet<Entry>,
     pub exec_unknown: bool,
 }
 
@@ -244,7 +246,7 @@ pub fn hide_carried(plan: &mut Plan, here: &Snapshot, main: &Snapshot, compared:
     plan.led.retain(alone);
 }
 
-/// Os itens que só vão com o toque: valem os hashes do manifesto da cópia manual.
+/// Os itens que saem só da principal: valem os hashes do manifesto da cópia manual.
 fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error> {
     let bundle = export::export(ctx, &[item.to_owned()], None, false)?;
     for entry in &bundle.unread {
@@ -262,6 +264,14 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         }
         if let Some(about) = data["descriptions"][key].as_str().and_then(describe::about) {
             snapshot.about.insert(entry.clone(), about);
+        }
+        let value = match item {
+            "claude_env" => &data["env"][key],
+            "claude_mcp" => &data["servers"][key],
+            _ => &Value::Null,
+        };
+        if has_local_url(value) {
+            snapshot.local.insert(entry.clone());
         }
         snapshot.present(entry, full.to_owned());
     }
@@ -287,6 +297,15 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
         }
     }
     Ok(())
+}
+
+fn has_local_url(value: &Value) -> bool {
+    match value {
+        Value::String(text) => portable::local_url(text),
+        Value::Array(all) => all.iter().any(has_local_url),
+        Value::Object(all) => all.values().any(has_local_url),
+        _ => false,
+    }
 }
 
 /// O que cada lado tem, já nos termos que os dois entendem.

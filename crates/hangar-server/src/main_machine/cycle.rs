@@ -68,6 +68,9 @@ pub(super) struct Remote {
     store_id: String,
     /// As marcas dos passos dela, da mais velha à de agora.
     trail: Vec<String>,
+    /// Vazia numa principal anterior, que não conta as mudanças em skills: dela nada disso vem sozinho.
+    #[serde(default)]
+    led_trail: Vec<String>,
     pub(super) revision: String,
     version: String,
     pub(super) snapshot: Snapshot,
@@ -235,7 +238,7 @@ async fn lead(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) {
     };
     let unread = published.snapshot.unread;
     report(memory, &unread);
-    let failures = automatic(unread);
+    let failures = stalled(unread);
     let main = standing.choice.main.clone();
     st.main_machine.show(Live { main, steps: steps(&[], [], &failures), failures, ..Live::default() });
     let news = format!("{}@{}", published.revision, standing.choice.stamp);
@@ -250,9 +253,9 @@ async fn lead(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) {
     tokio::spawn(async move { tell(&st, peers, Method::POST, WAKE, None).await });
 }
 
-/// O que não se lê e só iria com o toque fica no log: a tela não tem ação para ele, e o resto está em dia sem ele.
-fn automatic(unread: BTreeMap<Entry, String>) -> BTreeMap<Entry, String> {
-    unread.into_iter().filter(|(entry, _)| is_automatic(entry)).collect()
+/// Uma skill ou um hook que não se lê fica no log, porque o resto está em dia sem ele; o item inteiro para de ir, e aparece.
+fn stalled(unread: BTreeMap<Entry, String>) -> BTreeMap<Entry, String> {
+    unread.into_iter().filter(|(entry, _)| is_automatic(entry) || !entry.contains('/')).collect()
 }
 
 /// O que para a rodada, ou só o lote.
@@ -515,7 +518,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
             let compared = entries::compare(&here, &remote.snapshot, &remote.released);
             let view = MainView { sides: &compared.main, released: &compared.released };
             let plan = update_state(&st.accounts.env.home, |state| -> io::Result<Plan> {
-                follow(state, &main, &remote.store_id, &remote.trail, &view);
+                follow(state, &main, &remote.store_id, &remote.trail, &remote.led_trail, &view);
                 // Antes de decidir: a máquina que já tem a versão liberada também precisa voltar ao que era.
                 for (entry, release) in &compared.released {
                     if let Some(batch) = &release.batch
@@ -526,6 +529,8 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
                 }
                 let mut plan = decide(&compared.here, &view, state);
                 plan.record(state);
+                let held = |entry: &str| remote.led_trail.is_empty() || remote.snapshot.local.contains(entry);
+                plan.hold_back(&compared.here, &compared.main, held);
                 entries::hide_carried(&mut plan, &here, &remote.snapshot, &compared, &state.ignored);
                 Ok(plan)
             })??;
@@ -535,7 +540,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         });
         decided.await.map_err(local)?
     };
-    let mut failures = automatic(unread.clone());
+    let mut failures = stalled(unread.clone());
     let older = snapshot::older(&st.main_machine.version, &remote.version);
     let mut allowed = |entries: &mut dyn Iterator<Item = &Entry>, sending: bool| -> Vec<Entry> {
         let mut allowed = Vec::new();
@@ -642,8 +647,9 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     live.failures = failures;
     st.main_machine.show(live);
     // Por último: instalar um plugin leva minutos, e o que vai sozinho não espera por ele.
-    let released = differences::apply_released(st, standing, &plan.releases, &compared, &remote, &mut memory.tried).await?;
-    let led = differences::apply_led(st, standing, &plan.led, &compared, &remote, &mut memory.tried).await?;
+    let mut coming = false;
+    let released = differences::apply_released(st, standing, &plan.releases, &compared, &remote, &mut memory.tried, &mut coming).await?;
+    let led = differences::apply_led(st, standing, &plan.led, &compared, &remote, &mut memory.tried, &mut coming).await?;
     Ok(released || led || again)
 }
 

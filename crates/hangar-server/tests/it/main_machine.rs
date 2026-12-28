@@ -1319,11 +1319,35 @@ async fn what_the_main_machine_creates_and_edits_goes_by_itself_and_an_edit_here
 }
 
 #[tokio::test]
+async fn a_local_address_or_an_older_main_machine_asks_first() {
+    let (a, b) = pair().await;
+    b.round().await;
+    a.settings(json!({"env": {"PROXY": "http://127.0.0.1:8080", "COR": "azul"}}));
+    b.round().await;
+    assert_eq!((b.setting("/env/COR"), b.setting("/env/PROXY")), (Some(json!("azul")), None));
+    assert_eq!(kinds(&b.view().await), [("claude_env/PROXY", "only_main")]);
+    // Uma principal anterior não diz o que mudou nas skills dela.
+    let older = |path: &str, reply: Vec<u8>| {
+        if path != "/api/main-machine/entries" {
+            return reply;
+        }
+        let mut entries: Value = serde_json::from_slice(&reply).unwrap();
+        entries.as_object_mut().unwrap().remove("led_trail");
+        serde_json::to_vec(&entries).unwrap()
+    };
+    let (address, _between) = between(a.address, |_| true, older).await;
+    b.knows(&[("a", address)]);
+    a.teach("1");
+    b.round().await;
+    assert_eq!(kinds(&b.view().await), [("claude_env/PROXY", "only_main"), (SKILL, "only_main")]);
+}
+
+#[tokio::test]
 async fn an_edit_during_the_sending_goes_right_after_it() {
     let (a, b) = pair().await;
     b.round().await;
     a.teach("1");
-    let (skill, first) = (a.path(".claude/skills/x/SKILL.md"), std::sync::atomic::AtomicBool::new(true));
+    let (skill, first) = (a.path(".claude/skills/x/SKILL.md"), Arc::new(std::sync::atomic::AtomicBool::new(true)));
     // A principal só confere as skills de tempos em tempos, e ninguém a avisa desta edição.
     let (address, _between) = through(a.address, move |path| {
         if path == "/api/config-sync/bundle" && first.swap(false, Ordering::SeqCst) {

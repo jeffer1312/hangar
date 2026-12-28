@@ -11,7 +11,7 @@ A consulta é passiva e não publica conteúdo.
 `GET /api/night/reports` lista os relatórios e `POST /api/night/reports` marca visto, autoriza um item ou troca uma escolha.
 
 **Máquina principal (Rust, somente o dono):** a mesma configuração em todas as máquinas. Veja
-[o que vai sozinho e o que espera o toque](USAGE.md#máquina-principal-a-mesma-configuração-em-todas).
+[o que vai sozinho e o que o Hangar pergunta](USAGE.md#máquina-principal-a-mesma-configuração-em-todas).
 
 | Rota | Quem chama | O que faz |
 | --- | --- | --- |

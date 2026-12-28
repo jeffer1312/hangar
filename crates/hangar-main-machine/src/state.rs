@@ -84,6 +84,8 @@ pub struct State {
     pub main_store: String,
     /// A última marca da trilha da principal que esta máquina viu.
     pub main_mark: String,
+    /// O mesmo que `main_mark`, da trilha do que só a principal manda.
+    pub led_mark: String,
     /// Só mudam com a escolha da pessoa, até ficarem iguais: a principal voltou no tempo (backup antigo), um lote foi desfeito, já
     /// faltavam aqui na primeira vez ou a troca sozinha falhou.
     pub rewound: BTreeSet<Entry>,
@@ -118,6 +120,10 @@ pub struct State {
     pub trail: Vec<String>,
     /// O resumo do que o `counter` de agora conta.
     pub counted: String,
+    /// Uma marca por mudança em skill, hook, plugin e o resto de `FROM_MAIN`. À parte: um log dentro da pasta de uma skill
+    /// não pode gastar os passos dos ajustes.
+    pub led_trail: Vec<String>,
+    pub led_counted: String,
     pub released: BTreeMap<Entry, Release>,
 }
 
@@ -237,6 +243,7 @@ impl State {
         self.main.clear();
         self.main_store.clear();
         self.main_mark.clear();
+        self.led_mark.clear();
         self.first_done.clear();
         self.base.clear();
         self.held.clear();
@@ -250,9 +257,7 @@ impl State {
 
     pub(crate) fn step(&mut self) {
         self.counter += 1;
-        self.trail.push(hangar_core::ids::random_hex(4));
-        let old = self.trail.len().saturating_sub(TRAIL);
-        self.trail.drain(..old);
+        mark(&mut self.trail);
     }
 
     /// Esta máquina virou a principal. `fresh_id` só entra se ela nunca foi.
@@ -260,6 +265,11 @@ impl State {
         if self.store_id.is_empty() {
             self.store_id = fresh_id();
         }
+        // O acerto de quando ela seguia é velho: se voltar a seguir, compara como da primeira vez.
+        self.main_store.clear();
+        self.main_mark.clear();
+        self.led_mark.clear();
+        self.first_done.clear();
         self.end_batches();
         self.released.clear();
         self.step();
@@ -273,11 +283,25 @@ impl State {
         }
     }
 
+    /// Como `count`, para o que só a principal manda.
+    pub fn count_led(&mut self, view: &str) {
+        if self.led_counted != view {
+            self.led_counted = view.to_owned();
+            mark(&mut self.led_trail);
+        }
+    }
+
     pub fn release(&mut self, entry: &str, hash: Option<String>, missing: bool) -> u64 {
         self.step();
         self.released.insert(entry.to_owned(), Release { hash, number: self.counter, missing, from: None, batch: None, seen: BTreeSet::new() });
         self.counter
     }
+}
+
+fn mark(trail: &mut Vec<String>) {
+    trail.push(hangar_core::ids::random_hex(4));
+    let old = trail.len().saturating_sub(TRAIL);
+    trail.drain(..old);
 }
 
 pub fn state_path(home: &Path) -> PathBuf {
