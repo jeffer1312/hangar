@@ -180,8 +180,8 @@ it('Custos mostra o gasto de hoje e Servidores quantas máquinas estão ligadas'
 
 it('o rodapé mostra quem entrou no Connect e abre a tela do Connect', () => {
   const foot = startsWith(m.connect_title())!;
-  expect(foot.getAttribute('aria-label')).toBe(`${m.connect_title()}, Jefferson Felizardo, j@exemplo.com`);
-  expect(foot.textContent).toContain('JF');
+  expect(foot.getAttribute('aria-label')).toBe(`${m.connect_title()}, j@exemplo.com`);
+  expect(foot.textContent).toContain('JE');
   act(() => foot.click());
   expect(nav.order).toEqual(['close', 'push:/connect']);
 });

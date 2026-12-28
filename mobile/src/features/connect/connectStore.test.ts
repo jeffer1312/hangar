@@ -19,9 +19,12 @@ vi.mock('expo-secure-store', () => ({
 }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 
+import { Linking } from 'react-native';
 import { useServers } from '../../stores/servers';
-import { accessRequests, accountPhones, CONNECT_SERVICE_URL, deviceLegend, legendText, machineLegend, requestLegend, since, testGroup,
-  useConnect } from './connectStore';
+import { prefs } from '../../stores/prefs';
+import { savePendingGoogle } from './googleLogin';
+import { accessRequests, accountPhones, CONNECT_SERVICE_URL, deviceLegend, legendText, machineLegend, machineStatus, missingMachines, newDeviceNotices, requestLegend, since,
+  testGroup, useConnect } from './connectStore';
 import * as m from '@hangar/core/src/paraglide/messages';
 import codes from '../../../../packages/core/src/installCode.fixtures.json';
 
@@ -84,6 +87,7 @@ async function seed(list: Server[]) {
 
 beforeEach(async () => {
   vault.clear();
+  prefs.clearAll();
   broken.read.clear();
   broken.write.clear();
   broken.hang.clear();
@@ -313,6 +317,21 @@ describe('e-mail e recuperação da senha', () => {
     await expect(connect().changeEmail('acme', 'long-password', 'ana@example.com')).rejects.toThrow(message());
   });
 
+  it('e-mail confirmado relê também os ajustes: o Google do antigo pode ter saído', async () => {
+    const google = { email: 'ana@example.com', removable: false };
+    let settings = { require_approval: false, has_password: true, google_available: true, google: google as typeof google | null };
+    network({ route: ({ url }) => {
+      if (url.pathname === '/v1/accounts/settings') return json(settings);
+      if (url.pathname === '/v1/accounts/email/confirm') { settings = { ...settings, google: null }; return new Response(null, { status: 204 }); }
+      return undefined;
+    } });
+    await open();
+    await connect().refreshSettings();
+    expect(connect().settings?.google).toEqual(google);
+    await connect().confirmEmail('acme', '123456');
+    expect(connect().settings?.google).toBeNull();
+  });
+
   it.each([
     ['código errado ou vencido', json({}, 401), () => m.connect_email_code_wrong()],
     ['e-mail já confirmado por outra conta', json({ error: 'x', reason: 'email_taken' }, 409), () => m.connect_email_taken()],
@@ -411,7 +430,7 @@ describe('máquinas da conta', () => {
       } });
     await connect().refreshMachines();
 
-    const entering = connect().enterAll();
+    const entering = Promise.all([connect().enter(online), connect().enter(other)]);
     await elapse(6000);
     await entering;
 
@@ -434,7 +453,7 @@ describe('máquinas da conta', () => {
       const entering = connect().enter(online);
       await elapse(6000);
       expect(await entering).toBeNull();
-      expect(connect().entries.pc1).toEqual({ phase: 'failed', error: m.connect_error_install_id() });
+      expect(connect().entries.pc1).toMatchObject({ phase: 'failed', error: m.connect_error_install_id() });
       fault.clear();
       useConnect.setState({ entries: {} });
     }
@@ -697,10 +716,12 @@ describe('aparelho da conta', () => {
     expect(tickets(calls)).toEqual([]);
   });
 
-  it('reutiliza o aparelho guardado e, liberado, não entra sozinho: entra só nas máquinas que a pessoa escolheu', async () => {
+  it('reutiliza o aparelho guardado e, liberado, o que falta entra sozinho, menos o que a pessoa tirou', async () => {
     saveDevice();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const pc2: ConnectMachine = { machine_id: 'pc2', name: 'pc2', host: 'pc2.acme.hangar.dev.br', online: true };
-    const calls = network({ device: 'approved', statuses: [{ status: 'approved', token: 'device-a' }],
+    const approved = { status: 'approved', token: 'device-a' };
+    const calls = network({ device: 'approved', statuses: [approved, approved, approved],
       route: (call) => {
         if (call.url.pathname === '/v1/machines') return json([online, pc2]);
         const id = /^\/v1\/machines\/(\w+)\/devices$/.exec(call.url.pathname)?.[1];
@@ -708,28 +729,111 @@ describe('aparelho da conta', () => {
         const isPc2 = call.url.host === 'pc2.acme.hangar.dev.br' && !call.url.pathname.startsWith('/api/connect');
         return isPc2 ? json({ identificador: 'pc2', lan_url: '' }) : undefined;
       } });
+    const inApp = () => servers().map((server) => server.id).sort();
 
     await open();
-    await vi.waitFor(() => expect(connect().machines?.map((machine) => machine.machine_id)).toEqual(['pc1', 'pc2']));
-    await settle();
-    expect(connect().device?.status).toBe('approved');
-    expect(tickets(calls)).toEqual([]);
-    expect(servers()).toEqual([]);
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    const entering = connect().enterAll(['pc2']);
     await elapse(6000);
-    const saved = await entering;
-
-    expect(saved.map((server) => server.id)).toEqual(['pc2']);
-    expect(servers().map((s) => s.id)).toEqual(['pc2']);
+    expect(inApp()).toEqual(['pc1', 'pc2']);
     expect(registers(calls)).toEqual([]);
-    expect(tickets(calls).map((call) => [call.url.pathname, call.device])).toEqual([['/v1/machines/pc2/devices', 'ad1:ad-secret']]);
+    expect(tickets(calls).map((call) => call.device)).toEqual(['ad1:ad-secret', 'ad1:ad-secret']);
+
+    // Tirado, não volta: nem relendo a conta, nem saindo e entrando nela.
+    connect().removeFromApp(online);
+    await connect().refreshMachines();
+    await elapse(6000);
+    await connect().signOut();
+    await open();
+    await elapse(6000);
+    expect(inApp()).toEqual(['pc2']);
+    expect(tickets(calls)).toHaveLength(2);
+
+    // Adicionar desfaz.
+    const entering = connect().enter(online);
+    await elapse(6000);
+    await entering;
+    expect(inApp()).toEqual(['pc1', 'pc2']);
+  });
+
+  it('servidor removido na tela de Máquinas não volta na próxima leitura', async () => {
+    saveDevice();
+    await seed([entry]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    network({ device: 'approved', statuses: [{ status: 'approved', token: 'device-a' }] });
+    await open();
+    await elapse(1000);
+    connect().forgetServer(servers()[0]);
+    await connect().refreshMachines();
+    await elapse(6000);
+    expect(servers()).toEqual([]);
+  });
+
+  it('falha de rede tenta de novo em 1, 5 e 15 minutos, um pedido por vez', async () => {
+    saveDevice();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const calls = network({ device: 'approved', route: (call) => (tickets([call]).length ? json({}, 503) : undefined) });
+    await open();
+    await elapse(5000);
+    expect(tickets(calls)).toHaveLength(1);
+    // Reler a conta no meio da espera não adianta a tentativa.
+    await connect().refreshMachines();
+    await elapse(40_000, 5000);
+    expect(tickets(calls)).toHaveLength(1);
+    await elapse(30_000, 5000);
+    expect(tickets(calls)).toHaveLength(2);
+    await elapse(4 * 60_000, 10_000);
+    expect(tickets(calls)).toHaveLength(2);
+    await elapse(2 * 60_000, 10_000);
+    expect(tickets(calls)).toHaveLength(3);
+    await elapse(10 * 60_000, 30_000);
+    expect(tickets(calls)).toHaveLength(3);
+    await elapse(8 * 60_000, 30_000);
+    expect(tickets(calls)).toHaveLength(4);
+    await connect().signOut();
+  });
+
+  it.each([['limite de pedidos', 429], ['recusa', 403]])('%s não tenta de novo sozinho', async (_case, status) => {
+    saveDevice();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const calls = network({ device: 'approved', route: (call) => (tickets([call]).length ? json({}, status) : undefined) });
+    await open();
+    await elapse(20 * 60_000, 60_000);
+    await connect().refreshMachines();
+    await elapse(5000);
+    expect(tickets(calls)).toHaveLength(1);
+    expect(connect().entries.pc1.phase).toBe('failed');
+  });
+
+  it('desligado entra quando liga', async () => {
+    saveDevice();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let on = false;
+    const calls = network({ device: 'approved', statuses: [{ status: 'approved', token: 'device-a' }],
+      route: (call) => (call.url.pathname === '/v1/machines' ? json([on ? online : offline]) : undefined) });
+    await open();
+    await elapse(5000);
+    expect(tickets(calls)).toEqual([]);
+    on = true;
+    await connect().syncAccount();
+    await elapse(6000);
+    expect(servers().map((server) => server.id)).toEqual(['pc1']);
+  });
+
+  it('entrada pelo código registra de novo o aparelho guardado que ainda esperava, e ele entra liberado', async () => {
+    saveDevice();
+    const calls = network({ device: 'pending', machines: [], route: (call) => {
+      if (call.url.pathname === '/v1/login/email/confirm') return json({ token: 'proven-token', name: 'acme', created: false });
+      return registers([call]).length ? json({ device_id: 'ad9', device_secret: 'ad9-secret', status: 'approved' }, 201) : undefined;
+    } });
+    await connect().confirmLoginCode('req1', ' Ana@Example.com ', '123456');
+    expect(calls.find((call) => call.url.pathname === '/v1/login/email/confirm')?.body)
+      .toEqual({ request_id: 'req1', email: 'ana@example.com', code: '123456' });
+    expect(registers(calls)).toHaveLength(1);
+    expect(connect()).toMatchObject({ device: { id: 'ad9', status: 'approved' }, entered: { created: false }, email: { email: 'ana@example.com' } });
   });
 
   it('entrar com outra caixa no nome usa a conta em minúsculas e reaproveita o aparelho guardado', async () => {
     vault.set(DEVICE_KEY, JSON.stringify({ name: 'Acme', serviceUrl: CONNECT_SERVICE_URL, id: 'ad1', secret: 'ad-secret' }));
-    const calls = network({ device: 'approved', route: accountLookup });
+    const calls = network({ device: 'approved', machines: [], route: accountLookup });
     await connect().signInAnywhere(' ACME ', 'long-password');
     await settle();
 
@@ -743,7 +847,7 @@ describe('aparelho da conta', () => {
   it('conta guardada com maiúsculas abre em minúsculas e acha o aparelho', async () => {
     vault.set(ACCOUNT_KEY, JSON.stringify({ serviceUrl: CONNECT_SERVICE_URL, token: 'account-token', name: 'Acme' }));
     saveDevice();
-    const calls = network({ device: 'approved' });
+    const calls = network({ device: 'approved', machines: [] });
     await connect().load();
     expect(connect().account?.name).toBe('acme');
     await connect().refreshDevices();
@@ -861,6 +965,155 @@ describe('aparelho da conta', () => {
 
 });
 
+describe('retorno do Google', () => {
+  const finishes = (calls: Call[]) => calls.filter((call) => call.url.pathname === '/v1/login/google/finish');
+  const google = (answer = json({ token: 'google-token', name: 'k3x9', created: true })) =>
+    network({ machines: [], route: ({ url }) => (url.pathname === '/v1/login/google/finish' ? answer : undefined) });
+
+  it('sem pedido aberto neste aparelho é ignorado', async () => {
+    const calls = google();
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(calls).toEqual([]);
+    expect(connect().account).toBeNull();
+  });
+
+  it('troca o código uma vez só, com o segredo guardado, e abre a conta', async () => {
+    const calls = google();
+    await savePendingGoogle({ verifier: 'fixture-verifier' });
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
+    expect(connect()).toMatchObject({ account: { token: 'google-token', name: 'k3x9' }, entered: { created: true }, googleWaiting: false });
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(finishes(calls).map((call) => call.body)).toEqual([{ code: 'fixture-code', verifier: 'fixture-verifier' }]);
+  });
+
+  it('sair enquanto o Google responde não reabre a conta', async () => {
+    network({ machines: [], route: ({ url }) => {
+      if (url.pathname !== '/v1/login/google/finish') return undefined;
+      void connect().signOut();
+      return json({ token: 'google-token', name: 'k3x9', created: false });
+    } });
+    await savePendingGoogle({ verifier: 'fixture-verifier' });
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(connect().account).toBeNull();
+    expect(vault.has(ACCOUNT_KEY)).toBe(false);
+  });
+
+  it('desistência no navegador diz o motivo e gasta o pedido', async () => {
+    const calls = google();
+    await savePendingGoogle({ verifier: 'fixture-verifier' });
+    await expect(connect().finishGoogle({ error: 'google_cancelled' })).rejects.toThrow(m.login_google_cancelled());
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(finishes(calls)).toEqual([]);
+  });
+});
+
+describe('vínculo com o Google', () => {
+  const linked = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana.lima@example.com', removable: true } };
+  const unlinked = { ...linked, google: null };
+  const finishes = (calls: Call[]) => calls.filter((call) => call.url.pathname === '/v1/accounts/google/finish');
+  const service = (finish: (call: Call) => Response = () => json(linked)) => network({ machines: [], device: 'approved', route: (call) => {
+    if (call.url.pathname === '/v1/accounts/google/finish') return finish(call);
+    if (call.url.pathname === '/v1/accounts/google') {
+      return call.method === 'DELETE' ? json(unlinked) : json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' });
+    }
+    return undefined;
+  } });
+  const pendingLink = (link = 'acme') => savePendingGoogle({ verifier: 'fixture-verifier', link });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('abre o navegador, guarda de qual conta é e o retorno traz os ajustes com o Google', async () => {
+    const browser = vi.spyOn(Linking, 'openURL');
+    const calls = service();
+    await open();
+    await connect().linkGoogle();
+    expect(browser).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?state=s');
+    expect(connect().googleWaiting).toBe(true);
+
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
+    expect(connect()).toMatchObject({ account: { name: 'acme', token: 'account-token' }, settings: linked, googleWaiting: false, googleTaken: '', entered: null });
+    expect(finishes(calls)).toMatchObject([{ auth: 'Bearer account-token', device: 'ad1:ad-secret', body: { code: 'fixture-code' } }]);
+    expect(calls.some((call) => call.url.pathname === '/v1/login/google/finish')).toBe(false);
+  });
+
+  it('Google de outra conta com computadores: guarda o e-mail dele e os ajustes ficam como estavam', async () => {
+    service(() => json({ taken: 'ana.antiga@example.com' }));
+    await open();
+    useConnect.setState({ settings: unlinked });
+    await pendingLink();
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
+    expect(connect()).toMatchObject({ settings: unlinked, googleTaken: 'ana.antiga@example.com' });
+  });
+
+  it('retorno com o app aberto por ele leva a credencial do aparelho', async () => {
+    const calls = service();
+    vault.set(ACCOUNT_KEY, JSON.stringify({ serviceUrl: CONNECT_SERVICE_URL, token: 'account-token', name: 'acme' }));
+    await pendingLink();
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
+    expect(finishes(calls).map((call) => call.device)).toEqual(['ad1:ad-secret']);
+  });
+
+  it.each([['com outra conta aberta', true], ['sem conta', false]])('retorno do vínculo %s falha e não entra em nada', async (_case, other) => {
+    const calls = service();
+    if (other) await open('other', 'other-token');
+    await pendingLink();
+    await expect(connect().finishGoogle({ code: 'fixture-code' })).rejects.toThrow(m.connect_google_failed());
+    expect(connect().account?.name).toBe(other ? 'other' : undefined);
+    expect(connect().settings).toBeNull();
+    expect(finishes(calls)).toEqual([]);
+  });
+
+  it('conta trocada enquanto o serviço responde não recebe o vínculo da outra', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    service();
+    await open();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === '/v1/accounts/google/finish') await gate;
+      return answer(input, init);
+    });
+    await pendingLink();
+    const finishing = connect().finishGoogle({ code: 'fixture-code' });
+    await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/v1/accounts/google/finish'))).toBe(true));
+    await open('other', 'other-token');
+    release();
+    expect(await finishing).toBe('ignored');
+    expect(connect()).toMatchObject({ account: { name: 'other' }, settings: null, googleTaken: '' });
+  });
+
+  it('conta trocada enquanto o vínculo começa não abre o navegador', async () => {
+    const browser = vi.spyOn(Linking, 'openURL');
+    service();
+    await open();
+    const linking = connect().linkGoogle();
+    await open('other', 'other-token');
+    await linking;
+    expect(browser).not.toHaveBeenCalled();
+    expect(connect().googleWaiting).toBe(false);
+  });
+
+  it.each([
+    ['google_cancelled', () => m.connect_google_cancelled()],
+    ['google_email_unproven', () => m.connect_google_failed()],
+  ])('retorno %s diz o motivo e gasta o pedido', async (error, message) => {
+    const calls = service();
+    await open();
+    await pendingLink();
+    await expect(connect().finishGoogle({ error })).rejects.toThrow(message());
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(finishes(calls)).toEqual([]);
+  });
+
+  it('Desvincular atualiza os ajustes com a resposta', async () => {
+    const calls = service();
+    await open();
+    useConnect.setState({ settings: linked });
+    await connect().unlinkGoogle();
+    expect(connect().settings).toEqual(unlinked);
+    expect(calls.filter((call) => call.method === 'DELETE').map((call) => [call.url.pathname, call.device])).toEqual([['/v1/accounts/google', 'ad1:ad-secret']]);
+  });
+});
+
 describe('religar o Connect', () => {
   const reverted: Server = { id: 's1', label: 's1', baseUrl: 'https://pc1.tail.ts.net', token: 'owner-password', connectOff: true };
   const reach = (connectUrl: string | null) => ({ url, method }: Call) => {
@@ -934,14 +1187,38 @@ describe('listas e legendas da tela', () => {
     expect(legendText(group.legend)).toBe(`Uberlândia, MG · ${m.connect_used({ when: m.connect_ago_min({ n: 1 }) })} · ${m.connect_released_many_on({ date })}`);
   });
 
-  it('computador: no ar com a cidade, desligado com quando e onde foi visto, e no seu app', () => {
+  it('avisa de quem entrou sozinho depois deste aparelho, um por login, preferindo o computador', () => {
+    const later = (id: string, extra: Partial<AccountDevice> = {}) => device(id, { self_approved: true, created_at: NOW - 60, ...extra });
+    const rows = [device('self', { login: 'me', created_at: NOW - 3_600 }), later('my-pc', { login: 'me', kind: 'machine' }),
+      later('app', { login: 'other' }), later('pc', { login: 'other', kind: 'machine' }), later('alone'),
+      later('before', { login: 'old', created_at: NOW - 7_200 }), later('released', { login: 'asked', self_approved: false }),
+      later('gone', { login: 'out', status: 'revoked' }), later('read', { login: 'read' })];
+    const keys = (selfId?: string) => newDeviceNotices(rows, selfId, (key) => key === 'read').map(({ key, row }) => [key, row.device_id]);
+    expect(keys('self')).toEqual([['other', 'pc'], ['alone', 'alone']]);
+    // Sem este aparelho na lista não há "depois dele".
+    expect(keys(undefined)).toEqual([]);
+  });
+
+  it('situação do computador: a credencial que ele recusou não conta como ausente', () => {
+    const base = { access: 'ok', removed: false } as const;
+    expect(machineStatus(online, { ...base, server: entry }).kind).toBe('in');
+    expect(machineStatus(online, { ...base, server: { ...entry, disabled: true } })).toEqual({ kind: 'refused', error: m.connect_refused_help() });
+    expect(machineStatus(online, base).kind).toBe('adding');
+    expect(machineStatus(offline, base).kind).toBe('off');
+    expect(machineStatus(offline, { ...base, removed: true }).kind).toBe('removed');
+    expect(machineStatus(online, { ...base, access: 'blocked' }).kind).toBe('waiting');
+    // O computador é que espera a liberação: nada é pedido a ele até lá.
+    expect(machineStatus({ ...online, device_status: 'pending' }, base).kind).toBe('waiting');
+    expect(missingMachines([{ ...online, device_status: 'pending' }, { ...online, device_status: 'approved' }], [])).toHaveLength(1);
+  });
+
+  it('computador: no ar com a cidade, desligado com quando e onde foi visto', () => {
     const pc: ConnectMachine = { machine_id: 'pc', name: 'pc', host: 'pc.acme.hangar.dev.br', online: true, city: 'Uberlândia, MG' };
-    expect(machineLegend(pc, true)).toEqual([{ dot: 'on', text: m.connect_computer_online() }, { city: 'Uberlândia, MG' },
-      { text: m.connect_computer_in_your_app() }]);
-    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 6 * 86_400, city: 'São Paulo, SP' }, false)).toEqual([
+    expect(machineLegend(pc)).toEqual([{ dot: 'on', text: m.connect_computer_online() }, { city: 'Uberlândia, MG' }]);
+    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 6 * 86_400, city: 'São Paulo, SP' })).toEqual([
       { dot: 'off', text: m.connect_computer_off() }, { text: m.connect_seen_in({ when: m.connect_ago_days({ n: 6 }) }), city: 'São Paulo, SP' }]);
-    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 86_400, city: null }, false)[1]).toEqual({ text: m.connect_seen({ when: m.connect_ago_yesterday() }) });
+    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 86_400, city: null })[1]).toEqual({ text: m.connect_seen({ when: m.connect_ago_yesterday() }) });
     // Serviço antigo: só o estado.
-    expect(machineLegend({ machine_id: 'x', name: 'x', host: 'x.acme.hangar.dev.br', online: false }, false)).toEqual([{ dot: 'off', text: m.connect_computer_off() }]);
+    expect(machineLegend({ machine_id: 'x', name: 'x', host: 'x.acme.hangar.dev.br', online: false })).toEqual([{ dot: 'off', text: m.connect_computer_off() }]);
   });
 });

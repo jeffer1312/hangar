@@ -766,7 +766,8 @@ impl Supervisor {
     }
 
     async fn register(&self, request: &LinkRequest, unreadable: bool) -> Result<Linked, ConnectError> {
-        let linked = state::register(request, || self.stages.at(ConnectStep::Registering)).await?;
+        let previous = state::previous_key(&self.dir, request);
+        let linked = state::register(request, previous.as_deref(), || self.stages.at(ConnectStep::Registering)).await?;
         let (dir, saved) = (self.dir.clone(), linked.clone());
         off_thread(move || {
             // Só depois do registro: senha errada não tira do lugar um arquivo bom que falhou por um instante.
@@ -2386,7 +2387,7 @@ mod tests {
         let before = supervisor.reached();
         assert!(before.is_some(), "a ligação em curso já passou de um passo");
         let request = LinkRequest { service_url: linked.service_url.clone(), account: linked.account.clone(), password: "senha-de-teste".into(),
-            machine_name: linked.machine_id.clone(), create_account: false, email: None };
+            session_token: None, only_new: false, machine_name: linked.machine_id.clone(), create_account: false, email: None };
         let refused = supervisor.begin_link(request).await.err().expect("a máquina de pé recusa outra ligação");
         assert_eq!(refused.code, "connect_already_linked");
         assert_eq!(supervisor.reached(), before, "a recusa apagou o passo da ligação em curso");

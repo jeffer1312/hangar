@@ -53,6 +53,12 @@ const disabled = (label: string) => {
   const target = button(label) as HTMLButtonElement | undefined;
   return !!target?.disabled || target?.getAttribute('aria-disabled') === 'true';
 };
+// A senha fica em "Outras formas de entrar".
+const openPassword = async () => {
+  await click('fixture-login');
+  await click(m.login_other_ways());
+  await click(m.login_with_password());
+};
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
@@ -82,7 +88,7 @@ describe('entrar pela tela do Connect', () => {
     const signInAnywhere = vi.fn(async () => ({ kind: 'guest' as const, host: 'notebook.acme.hangar.dev.br', servers: [notebook, desktop] }));
     useConnect.setState({ signInAnywhere });
     await act(async () => root.render(<ConnectLogin />));
-    await click('fixture-login');
+    await openPassword();
     await type(m.login_account_or_user(), 'ana@casa');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
@@ -117,14 +123,14 @@ describe('sair e voltar', () => {
       return { kind: 'account' as const };
     }) } as never);
     await act(async () => root.render(<ConnectLogin />));
-    await click('fixture-login');
+    await openPassword();
     await type(m.login_account_or_user(), 'ana');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
     await act(async () => root.unmount());
     root = createRoot(el);
     await act(async () => root.render(<ConnectLogin />));
-    await click('fixture-login');
+    await openPassword();
     expect((el.querySelector(`input[aria-label="${m.login_account_or_user()}"]`) as HTMLInputElement).value).toBe('');
   });
 
@@ -137,7 +143,7 @@ describe('sair e voltar', () => {
       return { kind: 'account' as const };
     }) } as never);
     await act(async () => root.render(<ConnectLogin />));
-    await click('fixture-login');
+    await openPassword();
     await type(m.login_account_or_user(), 'ana');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
@@ -147,7 +153,7 @@ describe('sair e voltar', () => {
     useConnect.setState({ account: null });
     root = createRoot(el);
     await act(async () => root.render(<ConnectLogin />));
-    await click('fixture-login');
+    await openPassword();
     await type(m.login_account_or_user(), 'bia');
     await act(async () => devicesRead());
     expect((el.querySelector(`input[aria-label="${m.login_account_or_user()}"]`) as HTMLInputElement).value).toBe('bia');

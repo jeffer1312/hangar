@@ -40,6 +40,8 @@ pub struct AccountMachine {
     pub last_seen: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_status: Option<String>,
 }
 
 enum Failure {
@@ -56,7 +58,10 @@ impl Failure {
     fn error(&self, who: &str) -> ConnectError {
         match self {
             Failure::Unreachable => ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_unreachable", format!("{who} não respondeu")),
-            Failure::Refused(status) => ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_refused", format!("{who} recusou o pedido (HTTP {status})")),
+            // Recusa não é queda: quem chama só insiste sozinho em 5xx.
+            Failure::Refused(status) => ConnectError::new(
+                match status { 429 => StatusCode::TOO_MANY_REQUESTS, 400..500 => StatusCode::FORBIDDEN, _ => StatusCode::BAD_GATEWAY },
+                "connect_peer_refused", format!("{who} recusou o pedido (HTTP {status})")),
             Failure::NotReleased { this, revoked } => not_released(*this, *revoked),
             Failure::Store => ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_store_failed", format!("{who} não conseguiu gravar os aparelhos dela")),
             Failure::Invalid => ConnectError::new(StatusCode::BAD_GATEWAY, "connect_peer_invalid", format!("{who} devolveu uma resposta inválida")),
@@ -441,7 +446,7 @@ mod tests {
     }
 
     fn machine(id: &str, online: bool) -> AccountMachine {
-        AccountMachine { machine_id: id.into(), name: id.into(), host: format!("{id}.acme.hangar.dev.br"), online, last_seen: None, city: None }
+        AccountMachine { machine_id: id.into(), name: id.into(), host: format!("{id}.acme.hangar.dev.br"), online, last_seen: None, city: None, device_status: None }
     }
 
     /// Outra máquina que responde sempre a mesma coisa à consulta do cartão.

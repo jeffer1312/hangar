@@ -626,10 +626,13 @@ impl Hangar {
     pub(super) fn connect_refused(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.servers.iter_mut().find(|s| norm(&s.address) == norm(address)) else { return };
         if entry.connect.is_none() && entry.connect_refused { return; }
+        let hosts = super::account_machines::connect_hosts(entry);
         entry.connect = None;
         entry.connect_refused = true;
         let entry = entry.clone();
         self.persist_servers();
+        // Recusada não é ausente: sem isto a conta a traria de volta sozinha.
+        self.keep_out(hosts, window, cx);
         if self.is_active_key(&norm(address)) { self.activate_server(entry, window, cx); }
         else { self.start_remote_lists(cx); }
     }

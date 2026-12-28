@@ -63,6 +63,10 @@ pub(super) struct AccountLink {
     seq: u64,
     pub(super) saving: bool,
     pub(super) error: Option<String>,
+    /// O servidor entra na conta pela sessão do app: a tela pede só o e-mail ou o Google.
+    pub(super) link_session: bool,
+    /// "Entrar com senha": o formulário no lugar da entrada pelo e-mail.
+    pub(super) password: bool,
     /// "Já tenho conta"; o padrão é criar.
     pub(super) login: bool,
     pub(super) form: Option<connect::LinkForm>,
@@ -97,6 +101,9 @@ pub(super) struct AccountLink {
 
 impl AccountLink {
     pub(super) fn ready(&self) -> bool { matches!(self.status, Some(Ok(connect::Shown::Ready))) }
+
+    /// A entrada pelo Google ou pelo e-mail no lugar do formulário de conta e senha.
+    pub(super) fn offers_sign_in(&self) -> bool { self.link_session && !self.password }
 
     fn next_seq(&mut self) -> u64 { self.seq += 1; self.seq }
 
@@ -1953,7 +1960,9 @@ impl SetupWizard {
             w.link.reading = false;
             w.link.forget_refused(&result);
             if seq != w.link.seq { return; }
-            w.link.status_read(result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_status).map(|status| connect::shown(&status)));
+            let status = result.map_err(|error| connect::failure_text(&error)).and_then(connect::parse_status);
+            if let Ok(status) = &status { w.link.link_session = status.link_session; }
+            w.link.status_read(status.map(|status| connect::shown(&status)));
             // Sem o Connect ligado o celular volta ao QR, que esperava esta resposta.
             w.want_qr(cx);
             cx.notify();
@@ -2080,6 +2089,31 @@ impl SetupWizard {
         cx.notify();
     }
 
+    /// O e-mail foi provado na entrada: o servidor a ligar, com as etapas já na tela. A resposta volta por `linked`.
+    pub(in crate::app) fn link_started(&mut self, cx: &mut Context<Self>) -> Option<Api> {
+        if self.link.saving { return None; }
+        cx.notify();
+        let api = match self.local_api() {
+            Ok(api) => api,
+            Err(why) => { self.link.error = Some(why); return None; }
+        };
+        (self.link.saving, self.link.error) = (true, None);
+        self.link.next_seq();
+        self.want_connect(false, cx);
+        Some(api)
+    }
+
+    /// O formulário de conta e senha no lugar da entrada; `error` diz por que ele abriu.
+    pub(in crate::app) fn link_by_password(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        (self.link.password, self.link.login, self.link.error) = (true, true, error);
+        cx.notify();
+    }
+
+    pub(super) fn leave_password(&mut self, cx: &mut Context<Self>) {
+        (self.link.password, self.link.error) = (false, None);
+        cx.notify();
+    }
+
     /// "Tentar de novo" da ligação que parou, sem pedir a senha (a ligação está gravada).
     pub(super) fn retry_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.link.saving { return; }
@@ -2093,7 +2127,7 @@ impl SetupWizard {
         cx.notify();
     }
 
-    fn linked(&mut self, result: Result<Value, crate::api::Failure>, creating: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn linked(&mut self, result: Result<Value, crate::api::Failure>, creating: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.link.forget_refused(&result);
         self.link.saving = false;
         self.link.next_seq();
@@ -2144,8 +2178,9 @@ impl SetupWizard {
     pub(super) fn close_email(&mut self, cx: &mut Context<Self>) { self.link.email_step = None; cx.notify(); }
 
     /// "Fazer depois": o Hangar já funciona em casa, e o Connect fica lembrado em "Tudo pronto" (pendência `connect`).
-    pub(super) fn defer_connect(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn defer_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.link.deferred = true;
+        let _ = self.hangar.update(cx, |hangar, cx| hangar.sign_in_leave(super::super::sign_in::LinkPlace::Setup, window, cx));
         let next = flow::next(flow::screens(self.access), Screen::Outside);
         self.go(next, cx);
     }
@@ -2462,6 +2497,7 @@ impl SetupWizard {
                     "connect-ready" => connect::Shown::Ready,
                     _ => connect::Shown::Unlinked,
                 }));
+                self.link.link_session = true;
                 self.viewing = Screen::Outside;
             }
             "tailscale" => {
@@ -2634,5 +2670,12 @@ mod tests {
             assert_eq!(link.error.as_deref(), Some("senha errada"));
             assert!(link.status.is_some());
         }
+    }
+
+    #[test]
+    fn the_email_sign_in_needs_a_server_that_takes_the_session() {
+        assert!(!AccountLink::default().offers_sign_in(), "servidor antigo, ou ainda não lido: só o formulário de senha");
+        assert!(AccountLink { link_session: true, ..AccountLink::default() }.offers_sign_in());
+        assert!(!AccountLink { link_session: true, password: true, ..AccountLink::default() }.offers_sign_in(), "\"Entrar com senha\"");
     }
 }

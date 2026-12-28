@@ -6,7 +6,7 @@ import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from './colors';
 
 /** Linha de marcar várias, dentro de um `SectionCard`: o quadrado diz o estado e o toque inteiro troca. */
-export function CheckRow({ title, description, meta, metaLabel, checked, onToggle, disabled, dot, onLongPress, longPressLabel }: {
+export function CheckRow({ title, description, meta, metaLabel, checked, onToggle, disabled, dot }: {
   title: string;
   description?: string;
   /** Linha desenhada sob o título; `metaLabel` é o mesmo texto para o leitor de tela. */
@@ -17,18 +17,12 @@ export function CheckRow({ title, description, meta, metaLabel, checked, onToggl
   disabled?: boolean;
   /** Ponto de ligado/desligado à esquerda; ausente quando o estado não é conhecido. */
   dot?: 'on' | 'off';
-  /** Toque longo para o que não é marcar (as opções do item); `longPressLabel` o oferece ao leitor de tela, sem o gesto. */
-  onLongPress?: () => void;
-  longPressLabel?: string;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   return <Pressable accessibilityRole="checkbox" accessibilityLabel={title} accessibilityValue={metaLabel ? { text: metaLabel } : undefined} accessibilityHint={description || undefined}
     accessibilityState={{ checked, disabled }} disabled={disabled}
     onPress={() => { haptic.selection(); onToggle(); }}
-    onLongPress={onLongPress ? () => { haptic.selection(); onLongPress(); } : undefined}
-    accessibilityActions={onLongPress && longPressLabel ? [{ name: 'longpress', label: longPressLabel }] : undefined}
-    onAccessibilityAction={onLongPress ? (event) => { if (event.nativeEvent.actionName === 'longpress') onLongPress(); } : undefined}
     style={({ pressed }) => [styles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }, pressed && { backgroundColor: c.hover }]}>
     {dot ? <View style={[styles.dot, { backgroundColor: dot === 'on' ? theme.tokens.status.success : c.faint }]} /> : null}
     <View style={styles.texts}>

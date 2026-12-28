@@ -255,7 +255,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins", "config.project-folders",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.webhooks", "config.whatsapp",
-    "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "help", "home", "importar", "install", "login",
+    "config.worktrees", "connect", "connect-login", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "help", "home", "importar", "install", "login",
     "night", "night-history", "night-list", "night-report", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",

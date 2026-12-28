@@ -22,7 +22,7 @@ mod fake;
 mod tests;
 
 pub use account::{
-    AccountDevice, AccountEmail, AccountSession, ConnectMachine, DeviceKey, DeviceStatus, MachineRegistration, NameLookup, SignInResult,
+    AccountDevice, AccountEmail, AccountSession, AccountSettings, ConnectMachine, DeviceKey, DeviceStatus, GoogleLink, LinkedGoogle, MachineRegistration, NameLookup, SignInResult, SignedIn,
     derive_hook_host, install_code, normalize_name, valid_guest_user,
 };
 pub use client::{CONNECT_SERVICE_URL, ConnectClient};

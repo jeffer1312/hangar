@@ -22,7 +22,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "chat.vazio_no_fim", "chat.work_detail_failed", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.conta_ilegivel",
     "connect.conta_nao_apagada", "connect.identidade_falhou", "connect.install_id_invalid",
     "connect.install_id_no_random", "connect.install_id_unreadable", "connect.install_id_unsaved",
-    "connect.leitura_falhou", "connect.rota_nao_gravada", "connect.screen_failed", "connect.vouch_failed",
+    "connect.leitura_falhou", "connect.rota_nao_gravada", "connect.screen_failed", "connect.settings_failed", "connect.vouch_failed",
     "cota.agy_falhou", "cotacao.falhou", "dictation.audio_unattached", "dictation.background_unavailable",
     "dictation.ceiling_stale", "dictation.organization_failed", "dictation.pieces_fallback", "dictation.recording_failed", "dictation.upload_failed",
     "dictation.wav_unavailable", "docs.refresh_failed", "esfriamento.estado_invalido", "esfriamento.reconexao_falhou",

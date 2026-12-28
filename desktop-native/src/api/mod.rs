@@ -1329,6 +1329,16 @@ impl Api {
         self.send_to(method, target, body, seconds, message.then_some("person")).await
     }
 
+    /// `path` sai agora por um endereço em que ninguém da rede lê o corpo.
+    pub(crate) fn sends_privately(&self, path: &[&str]) -> bool { route::private_url(&self.server_url(path, &[])) }
+
+    /// POST que não sai em claro pela rede: a rota é a do próprio envio, que pode ter mudado desde a tela.
+    pub(crate) async fn server_send_private(&self, path: &[&str], body: Value, seconds: u64) -> Result<Value, Failure> {
+        let target = self.server_target(&Method::POST, path, &[]).await;
+        if !route::private_url(&target) { return Err(Failure { code: Some("connect_link_insecure".into()), ..Failure::local("connect_link_insecure") }); }
+        self.send_to(Method::POST, target, Some(body), seconds, None).await
+    }
+
     /// `server_send` para uma URL já montada.
     async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
