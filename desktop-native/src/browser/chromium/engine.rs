@@ -91,7 +91,9 @@ static COPY_PREFIX: LazyLock<String> = LazyLock::new(|| {
 const COPY_JS: &str = r#"(() => {
     if (!globalThis.navigation) return;
     const { apply } = Reflect, { navigate } = navigation, { preventDefault, stopImmediatePropagation } = Event.prototype;
-    const encode = encodeURIComponent, activation = navigator.userActivation;
+    const encode = encodeURIComponent, { toWellFormed } = String.prototype, activation = navigator.userActivation;
+    // Fora do `send`: o texto de uma função é legível pela página.
+    const prefix = '__COPY__';
     const isActive = Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive').get;
     const clicked = () => apply(isActive, activation, []);
     let sending = false;
@@ -102,7 +104,7 @@ const COPY_JS: &str = r#"(() => {
         if (!text || !clicked() || !navigation.currentEntry) return;
         // Navegar no meio de uma troca de tela do site a cancelaria.
         await navigation.transition?.finished.catch(() => {});
-        const url = '__COPY__' + encode(String(text).toWellFormed());
+        const url = prefix + encode(apply(toWellFormed, text, []));
         sending = true;
         try { const r = apply(navigate, navigation, [url]); r.committed.catch(() => {}); r.finished.catch(() => {}); } finally { sending = false; }
     };
@@ -119,7 +121,7 @@ const COPY_JS: &str = r#"(() => {
             async write(items) {
                 const item = Array.from(items).find((i) => i.types.includes('text/plain'));
                 await attempt(write, this, arguments, item);
-                if (item) item.getType('text/plain').then((b) => b.text()).then(send).catch(() => {});
+                if (item) try { send(await (await item.getType('text/plain')).text()); } catch {}
             },
         });
     }
