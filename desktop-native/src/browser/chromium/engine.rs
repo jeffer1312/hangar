@@ -652,13 +652,13 @@ impl Starter {
         -> impl Future<Output = Result<Engine, String>> + use<> {
         async move {
             let engine = self.fresh(Kind::Assistant, async |browser| {
-                if browser.is_shell() { browser.guard_microphone(&site.origin); } else {
+                let shell = browser.is_shell();
+                if !shell {
                     self.browser_call(browser, "Browser.setPermission",
                         json!({"origin": site.origin, "permission": {"name": "microphone"}, "setting": "granted"})).await?;
                 }
                 let engine = self.open(browser, Context::Profile, None, events.clone(), None).await?;
-                let script = crate::browser::assistant_script(&site.origin, "window.hangarHost(m)");
-                let style = crate::browser::PageStyle { background: (!site.transparent).then_some((255, 255, 255)), dark: Some(site.dark) };
+                let (script, style) = (crate::browser::assistant_script(&site, "window.hangarHost(m)"), site.style());
                 let mut calls = vec![
                     ("Runtime.enable", json!({})),
                     ("Runtime.addBinding", json!({"name": "hangarHost"})),
@@ -666,7 +666,14 @@ impl Starter {
                     ("Emulation.setDefaultBackgroundColorOverride", style.backdrop()),
                 ];
                 calls.extend(style.media().map(|media| ("Emulation.setEmulatedMedia", media)));
-                for (method, params) in calls { answer(&self.background, method, engine.session.call(method, params)).await?; }
+                if shell {
+                    browser.guard_microphone(engine.session.id(), &site.origin);
+                    // Documento entregue por service worker não pausa no `Fetch` e escaparia do `mic_guard`; o desvio só
+                    // vale com o domínio Network ligado.
+                    calls.extend([("Network.enable", json!({})), ("Network.setBypassServiceWorker", json!({"bypass": true}))]);
+                }
+                let sent: Vec<_> = calls.into_iter().map(|(method, params)| (method, engine.session.call(method, params))).collect();
+                for (method, call) in sent { answer(&self.background, method, call).await?; }
                 Ok(engine)
             }).await?;
             engine.load(&site.url);
@@ -1058,7 +1065,7 @@ fn listen(
         if !params["responseStatusCode"].is_null() || !params["responseErrorReason"].is_null() {
             // Recusado (`smb:`, `ms-msdt:`) também não segue: o Chromium abriria o diálogo invisível que trava a aba.
             let Some(target) = redirect_target(&params).filter(|t| model::outside_browser(t)) else {
-                return drop(match session.browser().mic_origin().and_then(|origin| mic_guard(&origin, &params)) {
+                return drop(match session.browser().mic_origin(session.id()).and_then(|origin| mic_guard(&origin, &params)) {
                     Some(guarded) => session.call("Fetch.continueResponse", guarded),
                     None => session.call("Fetch.continueRequest", json!({"requestId": id})),
                 });

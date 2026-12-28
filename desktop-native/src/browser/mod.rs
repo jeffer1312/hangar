@@ -78,26 +78,34 @@ pub struct AssistantSite {
     /// A faixa: sem fundo, a conversa por baixo aparece.
     pub transparent: bool,
     pub dark: bool,
+    /// Vai na frente de cada mensagem do script do app: um quadro de fora tem a mesma ponte, mas não lê o script.
+    pub token: String,
 }
 
 impl AssistantSite {
+    #[cfg(not(target_os = "macos"))]
+    pub fn style(&self) -> PageStyle { PageStyle { background: (!self.transparent).then_some((255, 255, 255)), dark: Some(self.dark) } }
+
     /// `None` quando não é um endereço web (`http`/`https`, sem usuário e senha). Leva `hangar=1` para a página saber que
     /// está dentro do app.
     pub fn new(address: &str, transparent: bool, dark: bool) -> Option<Self> {
         let mut url = url::Url::parse(address.trim()).ok()?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() { return None; }
         if !url.query_pairs().any(|(key, _)| key == "hangar") { url.query_pairs_mut().append_pair("hangar", "1"); }
-        Some(Self { origin: url.origin().ascii_serialization(), url: url.into(), transparent, dark })
+        Some(Self { origin: url.origin().ascii_serialization(), url: url.into(), transparent, dark, token: String::new() })
     }
 }
 
 /// O lado da página: `window.hangarAssistant.postMessage(texto)`, só no quadro principal da origem configurada, e o ícone
-/// dela, desenhado em PNG para o botão da barra. `send` é a chamada que entrega o texto `m` ao app neste sistema.
-pub fn assistant_script(origin: &str, send: &str) -> String {
-    let origin = serde_json::Value::from(origin);
+/// dela, desenhado em PNG para o botão da barra. Conta também o documento que começa (`document`) e o que o servidor não
+/// conseguiu entregar (`down`). `send` é a chamada que entrega o texto `m` ao app neste sistema.
+pub fn assistant_script(site: &AssistantSite, send: &str) -> String {
+    let (origin, token) = (serde_json::Value::from(site.origin.as_str()), serde_json::Value::from(site.token.as_str()));
     format!(r#"(()=>{{
 if(window!==top||location.origin!=={origin}||window.hangarAssistant)return;
-const send=m=>{{{send}}};
+const send=t=>{{const m={token}+t;{send}}};
+send('{{"type":"document"}}');
+addEventListener('DOMContentLoaded',()=>{{if(performance.getEntriesByType('navigation')[0]?.responseStatus>=500)send('{{"type":"down"}}')}});
 Object.defineProperty(window,'hangarAssistant',{{value:Object.freeze({{postMessage:m=>send(String(m))}})}});
 addEventListener('load',()=>{{
 const links=[...document.querySelectorAll('link[rel~="icon"][href]')];
@@ -124,7 +132,7 @@ pub fn inject_login_js(origin: &str, user: &str, pass: &str) -> String {
     js.push_str(&arg);
     js.push_str(
         r#";
-if (location.protocol !== 'https:' || location.origin !== origem) return false;
+if (!isSecureContext || location.origin !== origem) return false;
 const vis = (el) => el && el.offsetParent !== null && !el.disabled && !el.readOnly;
 const inputs = [];
 const walk = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'INPUT') inputs.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };

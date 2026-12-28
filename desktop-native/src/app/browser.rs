@@ -3657,12 +3657,17 @@ impl Hangar {
     /// `(visível, coberta)`: coberta = estaria à vista, não fosse uma camada por cima.
     fn browser_visible(&self, window: &mut Window, cx: &mut App) -> (bool, bool) {
         if self.window_tray.hidden { return (false, false); }
-        let covered = cfg!(not(target_os = "linux")) && (self.connection_dialog || self.search.open || self.popup_open()
-            || window.has_active_dialog(cx) || window.has_active_sheet(cx) || !window.notifications(cx).is_empty());
+        let covered = cfg!(not(target_os = "linux")) && self.layer_on_top(window, cx);
         let in_view = self.side_width(window).is_some() && !self.main_expanded()
             && !self.side_menu_shown() && !self.subagent_tab_open() && self.side_tab() == SideTab::Browser
             && self.settings.is_none() && !self.work_page_open();
         (in_view && !covered, in_view && covered)
+    }
+
+    /// Algo do app por cima do conteúdo: a página em janela filha do sistema o cobriria.
+    pub(super) fn layer_on_top(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.connection_dialog || self.search.open || self.popup_open()
+            || window.has_active_dialog(cx) || window.has_active_sheet(cx) || !window.notifications(cx).is_empty()
     }
 
     /// A sessão aberta é de outra máquina: o navegador dela mora no app de lá, e aqui só se vê a tela dele.
@@ -4296,9 +4301,9 @@ pub(super) fn cursor_style(css: Option<&str>) -> CursorStyle {
 pub(super) const SELECTION: &str = "(()=>{const a=document.activeElement;if(a&&a.type==='password')return '';if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA')&&a.selectionStart!=null)return a.value.slice(a.selectionStart,a.selectionEnd);return String(getSelection())})()";
 
 /// A aba pode abrir app agora, dado quando abriu o último; tempos contados do início do processo.
-fn external_paced(last: Option<Duration>, now: Duration) -> bool { last.is_none_or(|at| now.saturating_sub(at) >= EXTERNAL_PACE) }
+pub(super) fn external_paced(last: Option<Duration>, now: Duration) -> bool { last.is_none_or(|at| now.saturating_sub(at) >= EXTERNAL_PACE) }
 
-static EXTERNAL_EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+pub(super) static EXTERNAL_EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
 
 thread_local! {
     /// Última abertura de app por navegador e aba.

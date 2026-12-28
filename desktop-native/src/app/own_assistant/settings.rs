@@ -1,14 +1,12 @@
 //! Configurações › Assistente: a escolha entre o Assistente do Hangar e o próprio, e os campos do próprio.
 use super::*;
 use crate::app::settings::{settings_alert_banner, page_kit::{card, seg, seg_option}};
+use crate::app::vault::{Entry, Status};
 use gpui_kit::component::menu::PopupMenuItem;
 
 /// A gravação espera a pessoa parar de digitar.
 const TYPING_PAUSE: Duration = Duration::from_millis(700);
 const ICON_SWAP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9 13h.01M15 13h.01M2 13v2M22 13v2"/></svg>"#;
-
-#[derive(Clone, Deserialize)]
-struct Entry { id: String, name: String }
 
 #[derive(Default)]
 pub(in crate::app) struct Form {
@@ -16,6 +14,7 @@ pub(in crate::app) struct Form {
     save: Option<Task<()>>,
     /// As senhas do cofre; `None` até chegarem.
     entries: Option<Result<Vec<Entry>, String>>,
+    reading: bool,
 }
 
 struct Fields { name: Entity<InputState>, url: Entity<InputState>, strip: Entity<InputState>, _events: Vec<Subscription> }
@@ -28,12 +27,7 @@ fn address(text: &str) -> Address {
     if text.trim().is_empty() { return Address::Empty; }
     let Some(site) = AssistantSite::new(text, false, false) else { return Address::Bad };
     let Ok(url) = url::Url::parse(&site.url) else { return Address::Bad };
-    let local = match url.host() {
-        Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
+    let local = crate::api::is_loopback(&url) || url.host_str().is_some_and(|name| name.ends_with(".localhost"));
     if url.scheme() == "https" || local { Address::Good } else { Address::NoMicrophone }
 }
 
@@ -79,7 +73,7 @@ impl Hangar {
         let before = std::mem::replace(&mut self.own_assistant.config, next);
         let now = &self.own_assistant.config;
         if before == *now { return; }
-        let (was, active) = (before.active(), now.active());
+        let (was, active, chosen) = (before.active(), now.active(), before.on != now.on);
         let moved = before.url != now.url;
         // Página de outro endereço, ou modo desligado: as abertas saem, e com elas o microfone.
         if !active || moved || before.strip_url != now.strip_url || before.login != now.login {
@@ -88,22 +82,34 @@ impl Hangar {
         }
         if moved {
             if let Some(old) = self.own_assistant.icon.take() { cx.drop_image(old, None); }
+            self.own_assistant.icon_png.clear();
             if let Some(path) = file("assistant-icon.png") { let _ = std::fs::remove_file(path); }
         }
-        if active && !was && self.assistant_owner_api().is_some() {
-            self.own_assistant.config.resume = true;
-            self.pause_hangar_assistant(window, cx);
-        }
-        if was && !self.own_assistant.config.on && std::mem::take(&mut self.own_assistant.config.resume) {
-            self.set_assistant_everywhere(true, window, cx, |this, result, _, cx| this.own_switch_done(result, cx));
-        }
+        if chosen || active != was { self.hand_over(window, cx); }
         self.save_own_assistant();
         self.own_assistant_changed(window, cx);
         cx.notify();
     }
 
-    fn pause_hangar_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_assistant_everywhere(false, window, cx, |this, result, _, cx| this.own_switch_done(result, cx));
+    /// Deixa o Assistente do Hangar de acordo com a escolha: desliga o que o próprio substitui e religa o que ele tinha
+    /// desligado. Com outra troca em voo, espera por ela: o pedido feito no meio se perderia.
+    fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.own_assistant.handover = self.assistant_switching().then(|| cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let _ = this.update_in(cx, |this, window, cx| this.hand_over(window, cx));
+        }));
+        if self.own_assistant.handover.is_some() { return; }
+        let config = &self.own_assistant.config;
+        if config.active() && self.assistant_owner_api().is_some() {
+            self.own_assistant.config.resume = true;
+            self.save_own_assistant();
+            self.set_assistant_everywhere(false, window, cx, |this, result, _, cx| this.own_switch_done(result, cx));
+        } else if !config.on && config.resume {
+            self.set_assistant_everywhere(true, window, cx, |this, result, _, cx| {
+                if result.is_ok() { this.own_assistant.config.resume = false; this.save_own_assistant(); }
+                this.own_switch_done(result, cx);
+            });
+        }
     }
 
     fn own_switch_done(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
@@ -112,12 +118,18 @@ impl Hangar {
     }
 
     fn load_own_entries(&mut self, cx: &mut Context<Self>) {
+        if cfg!(target_os = "macos") || self.own_assistant.form.reading || self.own_assistant.form.entries.is_some() { return; }
         let Some(api) = self.api.clone() else { return };
+        self.own_assistant.form.reading = true;
         run_no_window(&self.runtime, async move { api.server_read(&["vault", "entries"], &[], 45).await }, cx, |this: &mut Self, result, _| {
+            this.own_assistant.form.reading = false;
             this.own_assistant.form.entries = Some(result.map_err(|error| error.detail)
                 .and_then(|value| serde_json::from_value(value).map_err(|_| tr("invalid_response"))));
         });
     }
+
+    /// A página de configuração abriu: o cofre pode ter mudado ou sido destrancado desde a última vez.
+    pub(in crate::app) fn own_options_opened(&mut self) { self.own_assistant.form.entries = None; }
 
     /// A página carregou sem ficar pronta: com uma senha do cofre escolhida, o login entra sozinho. A máquina que só aponta
     /// para o cofre de outra pede a senha à dona dele.
@@ -127,18 +139,17 @@ impl Hangar {
         #[cfg(not(target_os = "macos"))]
         {
             let (Some((id, _)), Some(api)) = (self.own_assistant.config.login.clone(), self.api.clone()) else { return };
+            if !page.read(cx).wants_login() { return; }
             let page = page.downgrade();
             let local = api.clone();
             let read = async move { Ok::<_, Failure>(futures::join!(local.server_read(&["vault", "status"], &[], 45), local.server_read(&["vault", "entries"], &[], 45))) };
             run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
                 let Ok((Ok(status), Ok(entries))) = both else { return crate::log_line("assistant: vault did not answer the sign-in") };
-                let keeper = match (status["role"].as_str(), status["owner_url"].as_str()) {
-                    (Some("remote"), Some(url)) => this.vault_owner_api(url),
-                    _ => Some(api),
+                let (Ok(status), Ok(entries)) = (serde_json::from_value::<Status>(status), serde_json::from_value::<Vec<Entry>>(entries)) else {
+                    return crate::log_line("assistant: vault answer not understood");
                 };
-                let Some(keeper) = keeper else { return crate::log_line("assistant: vault owner not connected") };
-                let user = entries.as_array().into_iter().flatten().find(|e| e["id"] == id.as_str())
-                    .and_then(|e| e["username"].as_str()).unwrap_or_default().to_owned();
+                let Some(keeper) = this.vault_keeper(&api, &status) else { return crate::log_line("assistant: vault owner not connected") };
+                let user = entries.into_iter().find(|e| e.id == id).and_then(|e| e.username).unwrap_or_default();
                 run_no_window(&this.runtime, async move { keeper.server_read(&["vault", "entries", &id, "password"], &[], 45).await }, cx, move |_: &mut Self, result, cx| {
                     let Some(password) = result.ok().and_then(|v| v["password"].as_str().map(str::to_owned)) else {
                         return crate::log_line("assistant: vault refused the sign-in password");
@@ -168,7 +179,7 @@ impl Hangar {
 
     fn render_own_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.own_fields(window, cx);
-        if self.own_assistant.form.entries.is_none() && !cfg!(target_os = "macos") { self.own_assistant.form.entries = Some(Ok(Vec::new())); self.load_own_entries(cx); }
+        self.load_own_entries(cx);
         let Some(fields) = &self.own_assistant.form.fields else { return div() };
         let note = |text: String, color: Hsla| div().text_size(px(12.)).text_color(color).whitespace_normal().child(text);
         let hint = |state: Address, help: &str| match state {
@@ -190,11 +201,8 @@ impl Hangar {
         let both = active && self.assistant_owner_api().is_some();
         body.children(both.then(|| div().flex().flex_col().items_start().gap(px(8.))
                 .child(div().w_full().child(settings_alert_banner(theme::Alert::Warning, tr("own_assistant_both"))))
-                .child(press("own-assistant-pause", Look::Plain).child(tr("own_assistant_pause")).on_click(cx.listener(|this, _, window, cx| {
-                    this.own_assistant.config.resume = true;
-                    this.save_own_assistant();
-                    this.pause_hangar_assistant(window, cx);
-                })))))
+                .child(press("own-assistant-pause", Look::Plain).child(tr("own_assistant_pause"))
+                    .on_click(cx.listener(|this, _, window, cx| this.hand_over(window, cx))))))
             .child(div().flex().items_center().gap(px(10.))
                 .child(press("own-assistant-open", Look::Primary).disabled(!active).when(!active, |el| el.opacity(0.5)).child(tr("own_assistant_open"))
                     .on_click(cx.listener(|this, _, window, cx| { this.commit_own_fields(window, cx); this.open_own_assistant(window, cx); })))

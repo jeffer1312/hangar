@@ -80,13 +80,6 @@ const BROWSER_ARGS: &str = concat!(
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion ",
     "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
 
-/// Os do assistente próprio, que tem pasta só dele: a conversa abre pelo atalho, sem clique na página.
-#[cfg(target_os = "windows")]
-const ASSISTANT_ARGS: &str = concat!(
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion ",
-    "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows ",
-    "--autoplay-policy=no-user-gesture-required");
-
 fn send(events: &async_channel::Sender<Event>, state: &model::PageState) {
     let _ = events.try_send(Event::State(state.clone()));
 }
@@ -177,7 +170,7 @@ impl Starter {
         let (on_load, on_ipc, external) = ((state.clone(), events.clone(), trusted.clone(), site.origin.clone()), events.clone(), events.clone());
         let view = WebViewBuilder::new_with_web_context(&mut context).with_visible(false).with_focused(false).with_transparent(site.transparent)
             .with_initialization_script(USER_INPUT).with_initialization_script(SAME_TAB)
-            .with_initialization_script(super::assistant_script(&site.origin, &format!("window.ipc.postMessage('{MESSAGE}'+m)")))
+            .with_initialization_script(super::assistant_script(&site, &format!("window.ipc.postMessage('{MESSAGE}'+m)")))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_ipc_handler(move |req| {
                 let event = match req.body().as_str() {
@@ -824,13 +817,6 @@ impl Engine {
     /// guardado ainda mostraria a antiga).
     #[cfg(target_os = "windows")]
     pub fn texture_replaced(&self) -> bool { self.page.as_ref().is_some_and(|page| page.frames.commit()) }
-    #[cfg(not(target_os = "windows"))]
-    pub fn evaluate(&self, expression: &str) { self.report(self.view.evaluate_script(expression)); }
-    /// A textura e a confirmação do quadro são do motor pintado; aqui a página é janela filha.
-    #[cfg(not(target_os = "windows"))]
-    pub fn frame_seen(&self) {}
-    #[cfg(not(target_os = "windows"))]
-    pub fn texture_replaced(&self) -> bool { false }
     #[cfg(not(target_os = "windows"))]
     pub fn mouse(&self, _kind: Pointer, _button: MouseButton, _at: Point<Pixels>, _clicks: usize, _modifiers: &Modifiers) {}
     #[cfg(not(target_os = "windows"))]

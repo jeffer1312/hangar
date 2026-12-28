@@ -195,7 +195,7 @@ pub struct Browser {
     proxied: RefCell<HashMap<u16, Shared<LocalBoxFuture<'static, Result<String, String>>>>>,
     downloads: RefCell<Downloads>,
     /// Assistente próprio no `chrome-headless-shell`, que não tem permissão por origem: a única que pode abrir o microfone.
-    mic_origin: RefCell<Option<String>>,
+    mic_origins: RefCell<HashMap<String, String>>,
     _drain: RefCell<Option<Task<()>>>,
 }
 
@@ -586,7 +586,7 @@ impl Browser {
             wire, kind, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
             ardia_sync: RefCell::new(None), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
-            downloads: RefCell::new(Downloads::new()), mic_origin: RefCell::default(), _drain: RefCell::new(None),
+            downloads: RefCell::new(Downloads::new()), mic_origins: RefCell::default(), _drain: RefCell::new(None),
         });
         let weak = Rc::downgrade(&browser);
         *browser._drain.borrow_mut() = Some(executor.spawn(async move {
@@ -607,10 +607,11 @@ impl Browser {
 
     pub fn version(&self) -> Value { self.version.borrow().clone() }
 
-    /// Daqui em diante só `origin` abre o microfone, valendo para as próximas cargas (`mic_guard`).
-    pub fn guard_microphone(&self, origin: &str) { *self.mic_origin.borrow_mut() = Some(origin.to_owned()); }
+    /// Nas próximas cargas da página desta sessão, só `origin` abre o microfone (`mic_guard`). Aba e faixa podem ter origens
+    /// diferentes.
+    pub fn guard_microphone(&self, session: &str, origin: &str) { self.mic_origins.borrow_mut().insert(session.to_owned(), origin.to_owned()); }
 
-    pub fn mic_origin(&self) -> Option<String> { self.mic_origin.borrow().clone() }
+    pub fn mic_origin(&self, session: &str) -> Option<String> { self.mic_origins.borrow().get(session).cloned() }
 
     /// Solta a sessão temporária criada pelo `Target.setAutoAttach` depois que o alvo já recebeu a sessão própria.
     pub fn release_auto_session(&self, target: &str) {
@@ -1210,7 +1211,7 @@ impl Session {
             wire, kind: Kind::Panel, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(), ardia_sync: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
-            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), mic_origin: RefCell::default(), _drain: RefCell::default(),
+            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), mic_origins: RefCell::default(), _drain: RefCell::default(),
         });
         (Rc::new(Self { browser, id: id.into(), viewport: Viewport::default() }), reader)
     }
@@ -1798,7 +1799,7 @@ mod tests {
                 "product": "HeadlessChrome/157.0.8103.78",
                 "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.8103.78 Safari/537.36",
             })),
-            auto_sessions: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), mic_origin: RefCell::default(), _drain: RefCell::default(),
+            auto_sessions: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), mic_origins: RefCell::default(), _drain: RefCell::default(),
         };
         // Anexo manual (`waitingForDebugger: false`) não dispara override nem resume.
         browser.dispatch(json!({

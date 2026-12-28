@@ -74,6 +74,8 @@ fn talk(tab_open: bool, has_strip: bool, strip: Strip) -> Talk {
 pub(super) struct OwnAssistant {
     config: Config,
     icon: Option<Arc<RenderImage>>,
+    /// O PNG de onde ele veio: a página o manda a cada carga.
+    icon_png: Vec<u8>,
     pub(super) open: bool,
     /// A conversa aberta quando a aba entrou: outra no lugar a fecha.
     selected: Option<SessionKey>,
@@ -85,6 +87,10 @@ pub(super) struct OwnAssistant {
     wait: Option<Task<()>>,
     warm: Option<Task<()>>,
     form: options::Form,
+    /// O arquivo com o PID está no disco.
+    published: bool,
+    /// Troca com o Assistente do Hangar esperando a anterior terminar.
+    handover: Option<Task<()>>,
     /// Conta as gravações do arquivo: a mais velha que chegar depois não vale.
     saves: u64,
     _quit: Option<Subscription>,
@@ -133,7 +139,6 @@ impl Hangar {
             Some(Err(error)) => crate::log_line(&format!("assistant: {error}")),
             _ => {}
         }
-        self.own_assistant.icon = file("assistant-icon.png").and_then(|path| std::fs::read(path).ok()).and_then(|png| crate::media::decode(&png, 64, 64, None));
         self.own_assistant._quit = Some(cx.on_app_quit(|_, _| { publish(false); async {} }));
         self.own_assistant_changed(window, cx);
     }
@@ -141,9 +146,12 @@ impl Hangar {
     /// O modo ligou, desligou ou mudou de endereço: publica quem atende o atalho e deixa a faixa a caminho.
     fn own_assistant_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.own_assistant_active();
-        publish(active);
+        if std::mem::replace(&mut self.own_assistant.published, active) != active { publish(active); }
+        if active && self.own_assistant.icon.is_none() && let Some(png) = file("assistant-icon.png").and_then(|path| std::fs::read(path).ok()) {
+            (self.own_assistant.icon, self.own_assistant.icon_png) = (crate::media::decode(&png, 64, 64, None), png);
+        }
         self.redraw(panes::Area::Top, cx);
-        self.own_assistant.warm = (active && self.own_assistant.config.strip().is_some()).then(|| cx.spawn_in(window, async move |this, cx| {
+        self.own_assistant.warm = (active && self.own_assistant.strip_page.is_none() && self.own_assistant.config.strip().is_some()).then(|| cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(WARM_UP).await;
             let _ = this.update_in(cx, |this, window, cx| { this.own_strip_page(window, cx); });
         }));
@@ -188,7 +196,9 @@ impl Hangar {
     }
 
     fn keep_own_icon(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
+        if self.own_assistant.icon_png == png { return; }
         let Some(icon) = crate::media::decode(&png, 64, 64, None) else { return };
+        self.own_assistant.icon_png = png.clone();
         if let Some(old) = self.own_assistant.icon.replace(icon) { cx.drop_image(old, None); }
         if let Some(path) = file("assistant-icon.png") {
             self.runtime.spawn_blocking(move || if let Err(error) = std::fs::write(&path, png) { crate::log_line(&format!("assistant: icon not saved: {error}")); });
@@ -199,14 +209,16 @@ impl Hangar {
 
     /// O atalho: na aba à vista a página decide; fora dela a faixa entra e sai por cima da tela em que a pessoa está.
     pub(super) fn assistant_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.own_assistant_active() { return crate::log_line("assistant: talk link with no own assistant set"); }
+        // Estas telas ocupam a janela inteira: a conversa abriria o microfone sem ninguém ver.
+        if self.setup.is_some() || self.welcome_shown() { return crate::log_line("assistant: talk refused, first-run screen open"); }
         match talk(self.own_assistant.open, self.own_assistant.config.strip().is_some(), self.own_assistant.strip) {
             Talk::CloseStrip => self.leave_strip(window, cx),
             Talk::OpenStrip => self.open_strip(window, cx),
             Talk::Nothing => {}
             action => {
                 if action == Talk::OpenTab { self.open_own_assistant(window, cx); }
-                if let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, _| page.talk()); }
+                // Com o cartão de conexão na frente, a aba não abre.
+                if self.own_assistant.open && let Some((page, _)) = &self.own_assistant.tab { page.update(cx, |page, _| page.talk()); }
             }
         }
     }
@@ -270,6 +282,7 @@ impl Hangar {
         if self.connection_dialog || self.own_assistant.open { return; }
         let Some(site) = self.own_assistant.config.site() else { return };
         self.close_pages(window, cx);
+        self.work_review.close_full();
         self.close_popups();
         self.command_panel = false;
         if self.own_assistant.tab.is_none() { self.own_assistant.tab = Some(self.own_page(site, window, cx)); }
@@ -286,7 +299,8 @@ impl Hangar {
         cx.notify();
     }
 
-    fn own_assistant_leave(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn own_assistant_leave(&mut self, cx: &mut Context<Self>) {
+        if !self.own_assistant.open { return; }
         self.own_assistant.open = false;
         if let Some((page, _)) = &self.own_assistant.tab { page.read(cx).hide(); }
         self.redraw(panes::Area::Top, cx);
@@ -295,7 +309,7 @@ impl Hangar {
     /// Outra página ou outra conversa tomou o lugar da aba.
     pub(super) fn own_assistant_yield(&mut self, cx: &mut Context<Self>) {
         if !self.own_assistant.open { return; }
-        let other = self.settings.is_some() && !self.settings_live() || self.other_work_page_open() || self.mission.open || self.assistant_open();
+        let other = self.settings.is_some() && !self.settings_live() || self.other_work_page_open() || self.mission.open || self.assistant.open;
         if other || self.selected_key() != self.own_assistant.selected { self.own_assistant_leave(cx); }
     }
 
@@ -304,12 +318,19 @@ impl Hangar {
         for (page, _) in self.own_assistant.tab.iter().chain(&self.own_assistant.strip_page) { page.read(cx).hide(); }
     }
 
-    pub(super) fn render_own_assistant(&self) -> AnyElement {
-        div().flex_1().w_full().min_h_0().min_w_0().children(self.own_assistant.tab.as_ref().map(|(page, _)| page.clone())).into_any_element()
+    pub(super) fn render_own_assistant(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.own_assistant.tab.as_ref().and_then(|(page, _)| self.own_page_uncovered(page, window, cx));
+        div().flex_1().w_full().min_h_0().min_w_0().children(tab).into_any_element()
+    }
+
+    /// No macOS a página é janela filha e cobriria a busca, os diálogos e os avisos: com um deles na tela, ela sai.
+    fn own_page_uncovered(&self, page: &Entity<Page>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Page>> {
+        if cfg!(target_os = "macos") && self.layer_on_top(window, cx) { page.read(cx).hide(); return None; }
+        Some(page.clone())
     }
 
     /// A faixa por cima da tela; enquanto a página não fica pronta, só o aviso de que ela vem.
-    pub(super) fn render_own_strip(&self, window: &Window, _: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_own_strip(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let own = &self.own_assistant;
         let (page, _) = own.strip_page.as_ref()?;
         let base = || div().absolute().left_0().right_0().bottom_0();
@@ -319,7 +340,7 @@ impl Hangar {
                 .child(opening_pill(&self.own_assistant_name())).into_any_element(),
             Strip::Up | Strip::Leaving => {
                 let room = f32::from(window.viewport_size().height) - topbar::height();
-                base().h(px(STRIP_HEIGHT.min(room))).occlude().child(page.clone()).into_any_element()
+                base().h(px(STRIP_HEIGHT.min(room))).occlude().children(self.own_page_uncovered(page, window, cx)).into_any_element()
             }
         })
     }

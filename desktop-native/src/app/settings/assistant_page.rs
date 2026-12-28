@@ -711,7 +711,7 @@ impl Hangar {
     }
 
     /// O interruptor de todas as máquinas e a troca de máquina se excluem: um não começa com o outro em voo.
-    fn assistant_switching(&self) -> bool { self.assistant.busy.contains("master") || self.assistant.busy.contains("move") }
+    pub(in crate::app) fn assistant_switching(&self) -> bool { self.assistant.busy.contains("master") || self.assistant.busy.contains("move") }
 
     /// Grava o que a pessoa acabou de mexer em `field` na máquina da página; o aviso velho dali sai.
     fn patch_page(&mut self, field: Field, patch: Value, after: After, cx: &mut Context<Self>) {

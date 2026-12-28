@@ -22,7 +22,15 @@ pub(super) enum Said {
 
 /// Mensagem de `window.hangarAssistant`. Entrada de página: o que não é conhecido não vale nada.
 #[derive(Debug, PartialEq)]
-enum Message { Ready, Closed, Icon(Vec<u8>) }
+enum Message {
+    Ready,
+    Closed,
+    Icon(Vec<u8>),
+    /// Do script do app: um documento novo começou, e o pronto do anterior não vale para ele.
+    Document,
+    /// Do script do app: o servidor respondeu 5xx.
+    Down,
+}
 
 /// O ícone é um PNG de 64 px: bem abaixo disto.
 const ICON_MAX: usize = 128 * 1024;
@@ -33,6 +41,8 @@ fn parse(raw: &str) -> Option<Message> {
     match message["type"].as_str()? {
         "ready" => Some(Message::Ready),
         "closed" => Some(Message::Closed),
+        "document" => Some(Message::Document),
+        "down" => Some(Message::Down),
         "icon" => {
             use base64::Engine as _;
             let png = message["data"].as_str()?.strip_prefix("data:image/png;base64,")?;
@@ -60,6 +70,12 @@ pub(super) struct Page {
     /// Pedido de conversa feito antes de ela estar pronta.
     wanted: bool,
     error: Option<String>,
+    /// O servidor respondeu 5xx: o motor não conta isso como erro de carga.
+    down: bool,
+    /// Está na tela; o `place` acontece na pintura.
+    shown: Rc<Cell<bool>>,
+    /// Quando a página abriu um app da máquina pela última vez.
+    external: Option<Duration>,
     #[cfg(not(target_os = "macos"))]
     cursor: CursorStyle,
     /// Pergunta do cursor em curso, e o último ponto do mouse.
@@ -75,11 +91,12 @@ pub(super) struct Page {
 impl EventEmitter<Said> for Page {}
 
 impl Page {
-    pub(super) fn new(site: AssistantSite, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    pub(super) fn new(mut site: AssistantSite, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        site.token = crate::video::proxy::random_id().unwrap_or_default();
         let handle = window.window_handle();
         let page = cx.new(|cx| Self {
             site, window: handle, running: None, focus: cx.focus_handle().tab_index(0).tab_stop(true), origin: Rc::default(), pressed: false,
-            loading: false, home: false, ready: false, wanted: false, error: None,
+            loading: false, home: false, ready: false, wanted: false, error: None, down: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
             #[cfg(not(target_os = "macos"))] signed: false,
@@ -95,7 +112,7 @@ impl Page {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seq += 1;
-        (self.running, self.error, self.ready, self.loading) = (None, None, false, true);
+        (self.running, self.error, self.down, self.ready, self.loading) = (None, None, false, false, true);
         cx.notify();
         let starter = match Engine::prepare(window, cx) { Ok(starter) => starter, Err(error) => return self.fail(error, cx) };
         // Sem limite: o motor manda com `try_send` e quadro perdido não volta.
@@ -148,19 +165,24 @@ impl Page {
 
     /// Carrega de novo a que não ficou pronta e não está a caminho disso (login vencido, servidor que estava fora).
     pub(super) fn revive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ready || self.loading { return; }
+        if !self.ready && !self.loading { self.reload(window, cx); }
+    }
+
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.engine().filter(|engine| engine.alive()) {
-            Some(engine) => { engine.reload(); self.loading = true; }
-            None => self.start(window, cx),
+            Some(engine) => engine.reload(),
+            None => return self.start(window, cx),
         }
+        (self.error, self.down, self.ready, self.loading) = (None, false, false, true);
+        cx.notify();
     }
 
     /// A aba reaberta tenta de novo só o que caiu ou não abriu: parada no login, ela fica como a pessoa a deixou.
     pub(super) fn revive_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.error.take().is_some() || self.engine().is_some_and(|engine| !engine.alive()) { self.ready = false; self.revive(window, cx); }
+        if self.error.is_some() || self.engine().is_some_and(|engine| !engine.alive()) { self.reload(window, cx); }
     }
 
-    pub(super) fn hide(&self) { if let Some(engine) = self.engine() { engine.hide(); } }
+    pub(super) fn hide(&self) { self.shown.set(false); if let Some(engine) = self.engine() { engine.hide(); } }
 
     fn heard(&mut self, event: Heard, cx: &mut Context<Self>) {
         match event {
@@ -174,11 +196,10 @@ impl Page {
             }
             Heard::State(state) => {
                 let was = std::mem::replace(&mut self.loading, state.loading);
-                // Outro documento a caminho: o pronto do anterior não vale para ele.
-                if state.loading && !was { self.ready = false; }
                 self.home = state.url.as_deref().and_then(|u| url::Url::parse(u).ok()).is_some_and(|u| u.origin().ascii_serialization() == self.site.origin);
-                if state.error.is_some() && self.error != state.error { cx.emit(Said::Failed); }
-                self.error = state.error;
+                // Em outra origem ou caída, não há quem responda; carga que não troca o documento (download) não a desfaz.
+                if !self.home { (self.ready, self.down) = (false, false); }
+                self.failed_with(state.error, cx);
                 #[cfg(not(target_os = "macos"))]
                 {
                     let window = self.window;
@@ -194,9 +215,22 @@ impl Page {
                 if was && !self.loading && !self.ready && self.error.is_none() { cx.emit(Said::Waiting); }
                 cx.notify();
             }
-            Heard::Host(raw) if self.home => match parse(&raw) {
+            Heard::Host(raw) if self.home => match raw.strip_prefix(self.site.token.as_str()).and_then(parse) {
+                Some(Message::Document) => {
+                    (self.ready, self.down) = (false, false);
+                    self.failed_with(None, cx);
+                    cx.notify();
+                }
+                Some(Message::Down) => {
+                    self.down = true;
+                    self.failed_with(None, cx);
+                    cx.notify();
+                }
                 Some(Message::Ready) => {
                     self.ready = true;
+                    // Entrou: quando este login vencer, a senha do cofre vale de novo.
+                    #[cfg(not(target_os = "macos"))]
+                    { self.signed = false; }
                     if std::mem::take(&mut self.wanted) { self.talk(); }
                     cx.emit(Said::Ready);
                 }
@@ -204,17 +238,36 @@ impl Page {
                 Some(Message::Icon(png)) => cx.emit(Said::Icon(png)),
                 None => {}
             },
-            Heard::External(url) => crate::app::browser::open_external(&url, cx),
+            Heard::External(url) => {
+                use crate::app::browser::{EXTERNAL_EPOCH, external_paced, open_external};
+                let now = EXTERNAL_EPOCH.elapsed();
+                if !self.shown.get() || !external_paced(self.external, now) { return crate::log_line("assistant: machine app link refused (hidden page or repeated)"); }
+                self.external = Some(now);
+                open_external(&url, cx);
+            }
             Heard::Escape if self.site.transparent => cx.emit(Said::Escape),
             Heard::Closed => { self.running = None; self.fail(tr("browser_err_closed"), cx); }
             _ => {}
         }
     }
 
+    /// O erro à vista passa a ser o da carga ou, sem ele, o do servidor fora do ar. Erro novo conta a quem chamou.
+    fn failed_with(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        let error = error.or_else(|| self.down.then(|| tr("own_assistant_down")));
+        let new = error.is_some() && self.error != error;
+        self.error = error;
+        if self.error.is_some() { self.ready = false; }
+        if new { cx.emit(Said::Failed); }
+    }
+
+    /// Ainda cabe tentar o login do cofre nesta página.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn wants_login(&self) -> bool { self.home && !self.ready && !self.signed }
+
     /// Entra com o login do cofre, se a página à vista é da origem configurada e tem campo de senha vazio.
     #[cfg(not(target_os = "macos"))]
     pub(super) fn sign_in(&mut self, user: &str, password: &str, cx: &mut Context<Self>) {
-        if self.signed || self.ready || !self.home { return; }
+        if !self.wants_login() { return; }
         let Some(engine) = self.engine() else { return };
         let fill = crate::browser::inject_login_js(&self.site.origin, user, password);
         // O envio sai depois de a página processar os campos: formulário de framework lê o estado dele, não o do DOM.
@@ -225,7 +278,7 @@ impl Page {
             // A página desenha o formulário depois de carregar.
             for wait in [0u64, 1500, 4000] {
                 cx.background_executor().timer(Duration::from_millis(wait)).await;
-                if !this.read_with(cx, |this, _| this.seq == seq && this.home && !this.ready && !this.signed).unwrap_or(false) { return; }
+                if !this.read_with(cx, |this, _| this.seq == seq && this.wants_login()).unwrap_or(false) { return; }
                 match cdp.call("Runtime.evaluate", json!({"expression": script, "returnByValue": true})).await {
                     Ok(done) if done["result"]["value"] == true => { let _ = this.update(cx, |this, _| this.signed = true); return; }
                     // Sem o detalhe: a expressão tem a senha.
@@ -254,11 +307,12 @@ impl Page {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog_open() { return; }
         let k = &event.keystroke;
         // Na aba o Esc é da página, que sai da conversa em tela cheia com ele.
         if self.site.transparent && k.key == "escape" { cx.stop_propagation(); return cx.emit(Said::Escape); }
+        if k.key == "f5" || k.key == "r" && k.modifiers.control && !k.modifiers.alt { cx.stop_propagation(); return self.reload(window, cx); }
         let Some(engine) = self.engine().cloned() else { return };
         cx.stop_propagation();
         // A página tem área de transferência própria: a seleção é lida antes da tecla, que no Ctrl+X a apaga.
@@ -308,8 +362,7 @@ impl Render for Page {
         #[cfg(not(target_os = "macos"))]
         if self.site.dark != theme::is_dark() {
             self.site.dark = theme::is_dark();
-            let style = crate::browser::PageStyle { background: (!self.site.transparent).then_some((255, 255, 255)), dark: Some(self.site.dark) };
-            if let Some(engine) = self.engine() { engine.set_page_style(style); }
+            if let Some(engine) = self.engine() { engine.set_page_style(self.site.style()); }
         }
         let framed = self.running.as_ref().is_some_and(|r| r.framed);
         let cover = |id: &'static str, body: Div| div().id(id).absolute().inset_0().flex().flex_col().items_center().justify_center().gap(px(12.)).p(px(24.))
@@ -318,17 +371,13 @@ impl Render for Page {
         let over = match &self.error {
             _ if self.site.transparent => None,
             Some(error) => Some(cover("own-assistant-error", div().max_w(px(480.)).text_color(theme::danger_text()).child(error.clone())).role(Role::Alert)
-                .child(press("own-assistant-retry", Look::Plain).child(tr("retry")).on_click(cx.listener(|this, _, window, cx| {
-                    this.error = None;
-                    this.revive(window, cx);
-                    cx.notify();
-                })))),
+                .child(press("own-assistant-retry", Look::Plain).child(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))))),
             None if !framed => Some(cover("own-assistant-loading", div().child(tr("loading"))).role(Role::Status)),
             None => None,
         };
         let place = self.engine().filter(|_| self.error.is_none()).cloned().map(|engine| {
-            let origin = self.origin.clone();
-            canvas(|_, _, _| {}, move |bounds, _, window, _| { origin.set(bounds.origin); engine.place(bounds, window); }).absolute().inset_0()
+            let (origin, shown) = (self.origin.clone(), self.shown.clone());
+            canvas(|_, _, _| {}, move |bounds, _, window, _| { shown.set(true); origin.set(bounds.origin); engine.place(bounds, window); }).absolute().inset_0()
         });
         #[cfg(not(target_os = "macos"))]
         let dialog = self.running.as_ref().and_then(|r| r.dialog.as_ref())
@@ -378,6 +427,8 @@ mod tests {
         assert_eq!(parse(r#"{"type":"ready"}"#), Some(Message::Ready));
         assert_eq!(parse(r#"{"type":"closed","extra":1}"#), Some(Message::Closed));
         assert_eq!(parse(r#"{"type":"icon","data":"data:image/png;base64,iVBORw=="}"#), Some(Message::Icon(vec![0x89, b'P', b'N', b'G'])));
+        assert_eq!(parse(r#"{"type":"document"}"#), Some(Message::Document));
+        assert_eq!(parse(r#"{"type":"down"}"#), Some(Message::Down));
         for bad in ["", "ready", "{}", r#"{"type":"talk"}"#, r#"{"type":"icon","data":"https://x.test/a.png"}"#, r#"{"type":"icon","data":"data:image/png;base64,***"}"#] {
             assert_eq!(parse(bad), None, "{bad}");
         }

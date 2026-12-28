@@ -2299,7 +2299,7 @@ impl Hangar {
     }
 
     /// As de cima menos a aba do assistente próprio, que sai quando uma delas entra.
-    fn other_work_page_open(&self) -> bool {
+    pub(super) fn other_work_page_open(&self) -> bool {
         self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.night_page_open() || self.memory_map.open
     }
 
@@ -2996,6 +2996,7 @@ impl Hangar {
     /// Volta à tela sem sessão, a da nova conversa. O rascunho da sessão fica guardado como na troca de sessão.
     pub(super) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.create_blocked(window, cx) { return; }
+        self.own_assistant_leave(cx);
         if self.settings.is_some() && !self.settings_live() { self.close_settings(window, cx); }
         self.pending_remote = None;
         // Cada tela tem o próprio texto: o da conversa fechada fica com ela, e a nova conversa volta com o dela.
@@ -12815,7 +12816,7 @@ impl Render for Hangar {
         self.announce_pair_access(window, cx);
         if !self.connection_dialog && let Some(curtain) = self.work_review.full_curtain() {
             return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
-                .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(curtain).into_any_element();
+                .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(curtain).children(self.render_own_strip(window, cx)).into_any_element();
         }
         self.sync_plan_review(window, cx);
         self.ensure_company_inbox_poll(cx);
@@ -13341,11 +13342,11 @@ impl Render for Hangar {
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
                 (None, Some(bar)) if tabs && self.own_assistant.open => {
-                    let body = self.render_own_assistant();
+                    let body = self.render_own_assistant(window, cx);
                     el.flex_col().map(|el| if bottom_tabs { el.child(body).child(bar) } else { el.child(bar).child(body) })
                         .child(self.working_mark_float(panes::Area::Nav, WORKING_FADE, cx.reduce_motion()))
                 }
-                (None, _) if self.own_assistant.open => el.child(self.render_own_assistant()),
+                (None, _) if self.own_assistant.open => el.child(self.render_own_assistant(window, cx)),
                 (None, Some(bar)) if tabs => {
                     let body = div().flex_1().min_h_0().flex().when(floating, |el| el.gap(px(10.))).child(content).when_some(side, |el, side| el.child(side));
                     el.flex_col().map(|el| if bottom_tabs { el.child(body).child(bar) } else { el.child(bar).child(body) })

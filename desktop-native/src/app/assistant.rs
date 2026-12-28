@@ -726,8 +726,6 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn assistant_open(&self) -> bool { self.assistant.open }
-
     pub(super) fn close_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.assistant.open) {
             self.root_focus.focus(window, cx);

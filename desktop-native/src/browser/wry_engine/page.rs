@@ -6,7 +6,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 use wry::{NewWindowResponse, Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows, dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize}};
 
-use super::{ASSISTANT_ARGS, BROWSER_ARGS, Engine, SAME_TAB, Starter};
+use super::{BROWSER_ARGS, Engine, SAME_TAB, Starter};
 
 const DOCUMENT_LIMIT: Duration = Duration::from_secs(60);
 use crate::browser::{Event, Pointer, cdp::Cdp, frames::Frames, keys::modifier_bits, model};
@@ -53,7 +53,7 @@ impl Starter {
             // Antes do endereço: o `ready` da página não pode sair sem ninguém ouvindo.
             cdp.call("Runtime.enable", json!({})).await?;
             cdp.call("Runtime.addBinding", json!({"name": "hangarHost"})).await?;
-            let style = crate::browser::PageStyle { background: (!site.transparent).then_some((255, 255, 255)), dark: Some(site.dark) };
+            let style = site.style();
             cdp.call("Emulation.setDefaultBackgroundColorOverride", style.backdrop()).await?;
             if let Some(media) = style.media() { cdp.call("Emulation.setEmulatedMedia", media).await?; }
             engine.load(&site.url);
@@ -106,8 +106,10 @@ impl Starter {
         let state: Rc<RefCell<model::PageState>> = Rc::default();
         // O documento tem pasta própria, sem os cookies do painel.
         let mut context = WebContext::new(crate::appearance::dir().map(|dir| dir.join(if assistant { "assistant" } else if site { "browser" } else { "pages" })));
+        // O assistente tem pasta só dele, então pode ter argumento a mais: a conversa abre pelo atalho, sem clique na página.
+        let args = if assistant { format!("{BROWSER_ARGS} --autoplay-policy=no-user-gesture-required") } else { BROWSER_ARGS.to_owned() };
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_visible(false).with_focused(false).with_additional_browser_args(if assistant { ASSISTANT_ARGS } else { BROWSER_ARGS }).with_transparent(true)
+            .with_visible(false).with_focused(false).with_additional_browser_args(args).with_transparent(true)
             .with_bounds(Rect {
                 position: LogicalPosition::new(PARKED_X, 0.0).into(),
                 size: LogicalSize::new(width as f64, 600.0).into(),
@@ -131,7 +133,7 @@ impl Starter {
             Shows::Assistant(site) => {
                 let (loaded, page_state, external) = (events.clone(), state.clone(), events.clone());
                 builder.with_initialization_script(SAME_TAB)
-                    .with_initialization_script(crate::browser::assistant_script(&site.origin, "window.hangarHost(m)"))
+                    .with_initialization_script(crate::browser::assistant_script(&site, "window.hangarHost(m)"))
                     .with_navigation_handler(move |url| match model::external_url(&url) {
                         Some(app) => { let _ = external.try_send(Event::External(app)); false }
                         None => model::allowed_request(&url),

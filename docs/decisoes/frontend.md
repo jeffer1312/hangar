@@ -395,7 +395,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Assistente próprio: a página roda num Chromium só dela, e o microfone é só da origem configurada.** No Chrome completo e
   no Ardia vale a permissão por origem do CDP (`Browser.setPermission`). O `chrome-headless-shell` a ignora: ele leva a opção
   que libera o microfone para o processo inteiro, e toda resposta de documento de outra origem sai com
-  `Permissions-Policy: microphone=()` (`mic_guard`). Essa opção nunca entra no Chromium do painel. A página fala por
+  `Permissions-Policy: microphone=()` (`mic_guard`), com service worker desviado: o documento que ele entrega não passa pela
+  trava. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
 
@@ -426,6 +427,9 @@ do app, e a faixa, uma página de fundo transparente que `hangar://assistant/tal
 | `chrome-headless-shell` | `NotSupportedError` | `NotSupportedError` |
 | `chrome-headless-shell` com `--use-fake-ui-for-media-stream` | abre | abre, mesmo com a permissão negada |
 | O mesmo, com `Permissions-Policy: microphone=()` nas outras origens | abre | `NotAllowedError`, também em iframe com `allow="microphone *"` |
+
+**Service worker**, no mesmo dia: um site de fora que respondia a navegação pelo service worker dele abria o microfone, porque
+essa resposta não pausa no `Fetch`. `Network.setBypassServiceWorker` fecha, mas só com `Network.enable` antes.
 
 **Som**, com microfone e saída virtuais num PipeWire à parte: os três motores captam o tom tocado no microfone, tocam a saída
 e cancelam o eco (de -31 dB para -75 a -84 dB só com o som da própria página no microfone, sem perder o tom de quem fala).
