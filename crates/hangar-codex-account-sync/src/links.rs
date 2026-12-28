@@ -1,7 +1,7 @@
 //! Conta Codex adicional por atalho: configuração, skills, hooks e plugins são os da padrão. Login, conversas, bancos e
 //! plugins remotos continuam da conta. Nada fora das listas daqui é tocado.
 use crate::{
-    Error, Native, Paths, engine::{profile_names, source_config}, issue, object, plugins::edit, preparation_status, status, storage,
+    Error, Native, Paths, engine::{profile_names, source_config}, hash, issue, object, plugins::edit, preparation_status, status, storage,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -20,8 +20,8 @@ const SHARED: &[&str] = &[
     ".tmp/marketplaces", ".tmp/bundled-marketplaces",
 ];
 /// Pastas em que cada item vira atalho: o Codex regrava `skills/.system` e apaga os plugins remotos que a conta não tem.
-const SHARED_CHILDREN: &[&str] = &["skills", "plugins/cache", AGENTS];
-/// Plugin que instala os próprios agentes recusa atalho aqui: o arquivo entra como o mesmo da padrão, por ligação direta.
+const SHARED_CHILDREN: &[&str] = &["skills", "plugins/cache"];
+/// Fica na conta, com os agentes da padrão copiados: plugin que instala os próprios recusa a pasta ou o arquivo em atalho.
 const AGENTS: &str = "agents";
 const OWN_SKILLS: &str = ".system";
 const REMOTE_CATALOGS: &[&str] = &[
@@ -162,7 +162,16 @@ async fn try_link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Res
     fs::create_dir_all(paths.source.join(".tmp/marketplaces"))?;
     fs::write(paths.destination.join(MARKER), b"")?;
 
-    let mut account = Account { paths, state: &state, free, held: false, replaced: None, moved: 0 };
+    let mut replaced = None;
+    let agents = copy_agents(paths, &state, &mut replaced)?;
+    // Já, e não no fim: sem o registro, o agente que sair da padrão ficaria na conta.
+    let mut resources = object(&state["resources"]);
+    resources.retain(|name, _| !name.starts_with("agents/"));
+    resources.extend(agents.clone());
+    state["resources"] = Value::Object(resources);
+    if state["public"].is_object() { storage::write_state(paths, &state)?; }
+
+    let mut account = Account { paths, state: &state, free, held: false, replaced, moved: 0 };
     let mut attempts = 0;
     while !account.share_config(native)? {
         attempts += 1;
@@ -186,9 +195,7 @@ async fn try_link(paths: Paths<'_>, native: &mut impl Native, free: bool) -> Res
     let inherited = json!({"skills":count("skills")?,"hooks":count("hooks")?+count(".hangar-hooks")?+usize::from(paths.source.join("hooks.json").is_file()),
         "agents":count("agents")?,"plugins":object(&source["plugins"]).len(),"mcps":object(&source["mcp_servers"]).len()});
     let public = status("ready", vec![], false, None, Some(inherited));
-    // O que não é atalho precisa do registro para sair quando sumir da padrão.
-    let mirrored: Map<_, _> = children(&paths.source.join(AGENTS))?.into_iter().map(|name| (format!("{AGENTS}/{name}"), json!({}))).collect();
-    storage::write_state(paths, &json!({"public":public,"resources":mirrored}))?;
+    storage::write_state(paths, &json!({"public":public,"resources":agents}))?;
     Ok(public)
 }
 
@@ -249,9 +256,8 @@ enum Change {
     None,
     /// Perdeu o alvo na padrão.
     Unlink,
-    /// Veio da padrão, que já não o tem.
+    /// A herança por cópia o trouxe, e a padrão já não o tem.
     Remove,
-    RemoveFile,
     Link,
     File,
     /// Pasta da conta, ou atalho para outro lugar.
@@ -262,22 +268,18 @@ fn change(paths: Paths<'_>, state: &Value, name: &str) -> Result<Change, Error> 
     let (source, path) = (paths.source.join(name), paths.destination.join(name));
     let linked = fs::read_link(&path).is_ok_and(|target| target == source);
     // Pelo alvo, não só pelo nome: atalho quebrado na padrão não vale a pena repetir na conta.
-    let origin = match fs::metadata(&source) {
-        Ok(origin) => origin,
+    match fs::metadata(&source) {
+        Ok(_) => {}
         // Só sai o que veio da padrão: o que a pessoa pôs na conta fica.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(if linked { Change::Unlink } else if !copied(state, name) || !present(&path)? { Change::None }
-                else if fs::symlink_metadata(&path)?.is_dir() { Change::Remove } else { Change::RemoveFile });
+            return Ok(if linked { Change::Unlink } else if copied(state, name) && present(&path)? { Change::Remove } else { Change::None });
         }
         Err(error) => return Err(error.into()),
-    };
+    }
     // Item da padrão que já aponta para dentro da conta: ligar de volta fecharia um laço.
     if linked || fs::canonicalize(&source)?.starts_with(fs::canonicalize(paths.destination)?) { return Ok(Change::None); }
     if linked_parent(paths, name).is_some() { return Ok(Change::Replace); }
     Ok(match fs::symlink_metadata(&path) {
-        // O mais novo fica: pode ser o plugin que acabou de atualizar o agente nesta conta.
-        Ok(meta) if meta.is_file() && mirrored(name, &source)
-            && (meta.modified()? > origin.modified()? || fs::read(&path)? == fs::read(&source)?) => Change::None,
         Ok(meta) if meta.is_file() => Change::File,
         Ok(_) => Change::Replace,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Change::Link,
@@ -285,11 +287,7 @@ fn change(paths: Paths<'_>, state: &Value, name: &str) -> Result<Change, Error> 
     })
 }
 
-fn mirrored(name: &str, source: &Path) -> bool {
-    Path::new(name).parent() == Some(Path::new(AGENTS)) && source.is_file()
-}
-
-/// O item veio da padrão, inteiro ou em parte.
+/// A herança por cópia gravou este item, ou algo dentro dele.
 fn copied(state: &Value, name: &str) -> bool {
     let inside = format!("{name}/");
     ["resources", "profiles"].iter().any(|kind| object(&state[*kind]).keys().any(|key| key == name || key.starts_with(&inside)))
@@ -299,6 +297,45 @@ fn copied(state: &Value, name: &str) -> bool {
 fn linked_parent<'a>(paths: Paths<'_>, name: &'a str) -> Option<&'a str> {
     Path::new(name).ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty() && paths.destination.join(dir).is_symlink())
         .last().and_then(Path::to_str)
+}
+
+/// Copia os agentes da padrão e devolve o registro do que é cópia. O que a conta mudou, ou já tinha com outro conteúdo, fica
+/// com ela: pode ser do plugin que acabou de atualizá-lo.
+fn copy_agents(paths: Paths<'_>, state: &Value, replaced: &mut Option<PathBuf>) -> Result<Map<String, Value>, Error> {
+    let (from, to) = (paths.source.join(AGENTS), paths.destination.join(AGENTS));
+    let mut copies = object(&state["resources"]);
+    copies.retain(|name, _| name.starts_with("agents/"));
+    if from.exists() && fs::canonicalize(&from)?.starts_with(fs::canonicalize(paths.destination)?) { return Ok(copies); }
+    // Só o atalho sai: através dele, a escrita seria na padrão.
+    if to.is_symlink() { fs::rename(&to, keep(paths, replaced, AGENTS)?)?; }
+    let ours = |copies: &Map<String, Value>, name: &str, raw: &[u8]| copies.get(name).is_some_and(|copy| copy["hash"] == hash(raw));
+    for file in children(&from)? {
+        let (name, source, path) = (format!("{AGENTS}/{file}"), from.join(&file), to.join(&file));
+        if !source.is_file() || fs::canonicalize(&source)?.starts_with(fs::canonicalize(paths.destination)?) { continue; }
+        let raw = fs::read(&source)?;
+        if path.is_symlink() { fs::rename(&path, keep(paths, replaced, &name)?)?; }
+        if !present(&path)? {
+            fs::create_dir_all(&to)?;
+            hangar_core::fs::atomic_write(&path, &raw)?;
+        } else if !path.is_file() {
+            continue;
+        } else {
+            let current = fs::read(&path)?;
+            if current != raw {
+                if !ours(&copies, &name, &current) { copies.remove(&name); continue; }
+                hangar_core::fs::atomic_write(&path, &raw)?;
+            }
+        }
+        copies.insert(name, json!({"hash":hash(&raw)}));
+    }
+    for name in copies.keys().cloned().collect::<Vec<_>>() {
+        // Atalho quebrado na padrão não é remoção.
+        if present(&paths.source.join(&name))? { continue; }
+        let path = paths.destination.join(&name);
+        if path.is_file() && !path.is_symlink() && ours(&copies, &name, &fs::read(&path)?) { fs::remove_file(&path)?; }
+        copies.remove(&name);
+    }
+    Ok(copies)
 }
 
 struct Account<'a> {
@@ -328,13 +365,13 @@ impl Account<'_> {
             Change::None => return Ok(()),
             Change::Unlink => return Ok(fs::remove_file(&path)?),
             Change::Remove | Change::Replace if !self.free => { self.held = true; return Ok(()); }
-            Change::Remove | Change::RemoveFile => return self.set_aside(name),
+            Change::Remove => return self.set_aside(name),
             Change::Link => {}
             Change::File => { fs::copy(&path, self.keep(name)?)?; }
             Change::Replace => self.set_aside(linked_parent(self.paths, name).unwrap_or(name))?,
         }
         // Troca de uma vez: o Codex que abre agora nunca acha o arquivo ausente.
-        let (_dir, next) = if mirrored(name, &source) { storage::new_twin(&path, &source)? } else { storage::new_link(&path, &source)? };
+        let (_dir, next) = storage::new_link(&path, &source)?;
         hangar_core::fs::replace(&next, &path)?;
         Ok(())
     }
@@ -345,21 +382,21 @@ impl Account<'_> {
         Ok(())
     }
 
-    /// Onde guardar o item, na pasta desta conversão.
     fn keep(&mut self, name: &str) -> Result<PathBuf, Error> {
-        let dir = match &self.replaced {
-            Some(dir) => dir.clone(),
-            None => {
-                let dir = numbered(&self.paths.destination.join(REPLACED))?;
-                self.replaced = Some(dir.clone());
-                dir
-            }
-        };
-        let kept = dir.join(name);
-        fs::create_dir_all(kept.parent().ok_or(Error::Invalid)?)?;
         self.moved += 1;
-        Ok(kept)
+        keep(self.paths, &mut self.replaced, name)
     }
+}
+
+/// Onde guardar o item, na pasta desta conversão.
+fn keep(paths: Paths<'_>, replaced: &mut Option<PathBuf>, name: &str) -> Result<PathBuf, Error> {
+    let dir = match replaced {
+        Some(dir) => dir.clone(),
+        None => replaced.insert(numbered(&paths.destination.join(REPLACED))?).clone(),
+    };
+    let kept = dir.join(name);
+    fs::create_dir_all(kept.parent().ok_or(Error::Invalid)?)?;
+    Ok(kept)
 }
 
 /// Uma pasta nova por conversão: a segunda não pode cobrir o que a primeira guardou.
@@ -389,12 +426,8 @@ async fn try_undo(paths: Paths<'_>) -> Result<(), Error> {
     let _writes = CONFIG_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     for name in shared_names(&[paths.destination])? {
         let path = paths.destination.join(&name);
-        let source = paths.source.join(&name);
-        let same = || Ok::<_, Error>(mirrored(&name, &source) && path.is_file() && fs::read(&path)? == fs::read(&source)?);
-        if fs::read_link(&path).is_ok_and(|target| target == source) || same()? { fs::remove_file(&path)?; }
+        if fs::read_link(&path).ok().as_deref() == Some(&paths.source.join(&name)) { fs::remove_file(&path)?; }
     }
-    let state = storage::read_state(paths)?;
-    if let Some(public) = state.get("public") { storage::write_state(paths, &json!({"public":public}))?; }
     let config = paths.destination.join("config.toml");
     if !present(&config)? { hangar_core::fs::atomic_write(&config, b"cli_auth_credentials_store = \"file\"\n")?; }
     // Por último: uma queda antes daqui volta a desfazer.

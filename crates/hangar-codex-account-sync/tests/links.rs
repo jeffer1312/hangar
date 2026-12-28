@@ -220,33 +220,45 @@ async fn config_linked_elsewhere_keeps_its_trusted_folders() {
 
 /// Plugin que instala agentes recusa `agents` e os arquivos dela em atalho.
 #[tokio::test]
-async fn agents_are_plain_files_that_follow_the_default() {
+async fn agents_are_copies_that_follow_the_default() {
     let f = default_account();
     let (default, own) = (f.source.join("agents/helper.toml"), f.destination.join("agents/helper.toml"));
+    f.target("agents/mine.toml", "name = 'mine'\n");
+    f.source("agents/mine.toml", "name = 'mine' # padrão\n");
     links::link(f.paths(), &mut Cli::default(), false).await;
     for path in [f.destination.join("agents"), own.clone()] { assert!(!path.is_symlink(), "{}", path.display()); }
     assert_eq!(read(&own), read(&default));
 
-    // Atualizado pelo plugin nesta conta: fica, e nada é guardado.
-    let newer = fs::metadata(&default).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
-    fs::remove_file(&own).unwrap();
+    f.source("agents/helper.toml", "name = 'helper' # nova\n");
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(read(&own).contains("# nova"));
+
+    // Atualizado pelo plugin nesta conta: a padrão não o desfaz nem o tira.
     f.target("agents/helper.toml", "name = 'helper' # conta\n");
-    fs::File::options().write(true).open(&own).unwrap().set_modified(newer).unwrap();
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    fs::remove_file(&default).unwrap();
+    fs::remove_file(f.source.join("agents/mine.toml")).unwrap();
+    f.source("agents/other.toml", "name = 'other'\n");
     links::link(f.paths(), &mut Cli::default(), false).await;
     assert!(read(&own).contains("# conta"));
+    assert_eq!(read(&f.destination.join("agents/mine.toml")), "name = 'mine'\n");
+
+    fs::remove_file(f.source.join("agents/other.toml")).unwrap();
+    links::link(f.paths(), &mut Cli::default(), false).await;
+    assert!(!f.destination.join("agents/other.toml").exists());
     assert!(!f.destination.join(".hangar-before-links").exists());
+}
 
-    f.source("agents/helper.toml", "name = 'helper' # padrão\n");
-    fs::File::options().write(true).open(&default).unwrap().set_modified(newer + std::time::Duration::from_secs(60)).unwrap();
+/// Escrever ou apagar através do atalho mexeria nos agentes da padrão.
+#[tokio::test]
+async fn linked_agents_folder_becomes_a_folder_of_the_account() {
+    let f = default_account();
+    symlink(f.source.join("agents"), f.destination.join("agents")).unwrap();
     links::link(f.paths(), &mut Cli::default(), false).await;
-    assert!(read(&own).contains("# padrão"));
-    assert!(read(&f.destination.join(".hangar-before-links/1/agents/helper.toml")).contains("# conta"));
-
-    fs::remove_file(&default).unwrap();
-    f.target("agents/mine.toml", "name = 'mine'\n");
-    links::link(f.paths(), &mut Cli::default(), false).await;
-    assert!(!own.exists());
-    assert!(f.destination.join("agents/mine.toml").is_file());
+    assert!(!f.destination.join("agents").is_symlink());
+    assert!(f.destination.join("agents/helper.toml").is_file());
+    assert!(links::undo(f.paths()).await.is_none());
+    assert_eq!(read(&f.source.join("agents/helper.toml")), "name = 'helper'\n");
 }
 
 #[tokio::test]
@@ -314,7 +326,7 @@ async fn undo_leaves_the_account_ready_for_the_copy_and_the_default_untouched() 
     links::link(f.paths(), &mut Cli::default(), true).await;
     assert!(links::undo(f.paths()).await.is_none());
     assert!(!links::active(&f.destination));
-    for name in ["hooks.json", "hooks", "skills/review", "plugins/cache/team", "agents/helper.toml"] {
+    for name in ["hooks.json", "hooks", "skills/review", "plugins/cache/team"] {
         assert!(fs::symlink_metadata(f.destination.join(name)).is_err(), "{name}");
         assert!(f.source.join(name).exists(), "{name}");
     }

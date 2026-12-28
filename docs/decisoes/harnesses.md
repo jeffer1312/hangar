@@ -788,8 +788,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `config.toml` e perfis, hooks, `AGENTS.md`, catálogos, cada skill e o cache de cada catálogo. Trocar o modelo numa troca em
   todas; skill nova da padrão chega na passada seguinte, e a criada na adicional fica só nela. Login, conversas, bancos,
   `skills/.system` e plugins remotos continuam da conta. Nunca vira atalho o `plugins/cache` inteiro, a
-  pasta de versão do plugin nem o `SKILL.md`. A pasta `agents` também não: cada agente entra nela como o mesmo arquivo da padrão
-  (ligação direta, ou cópia noutro disco), e entre dois diferentes fica o mais novo. Pasta da conta só dá lugar ao atalho com ela sem processo (arquivo troca na hora), e o que havia fica em
+  pasta de versão do plugin nem o `SKILL.md`. A pasta `agents` também não: os agentes da padrão são copiados para ela, e o que a
+  conta mudou fica como está. Pasta da conta só dá lugar ao atalho com ela sem processo (arquivo troca na hora), e o que havia fica em
   `<conta>/.hangar-before-links/<n>/`. Continua na cópia a conta em que ela ou a padrão tem `cli_auth_credentials_store` diferente de `file`,
   `model_provider` de outro provedor, `openai_base_url`, `chatgpt_base_url`, `forced_login_method`, `forced_chatgpt_workspace_id` ou
   `sqlite_home`. Quem grava em arquivo da conta
@@ -5021,7 +5021,7 @@ Medido no codex-cli 0.177.4, em Linux e com `CODEX_HOME` temporário:
 - **`cli_auth_credentials_store = "file"` é escrito na padrão**: é o valor de quando a chave falta, e a versão anterior do Hangar recusa a
   conta sem ele.
 - **`agents` fica na conta**: um plugin que instala os próprios agentes recusa a pasta e os arquivos dele em atalho, e avisava a cada
-  abertura. O registro em `estado.json` diz quais vieram da padrão, para saírem quando sumirem dela.
+  abertura. O registro em `estado.json` guarda o hash de cada cópia: só ela segue a padrão e sai com ela.
 - **Conversão com sessão abrindo**: a conta é conferida de novo depois de gravar a padrão, os arquivos trocam de uma vez, e a troca do
   `config.toml` divide a trava com a confiança de pasta da abertura (`links::CONFIG_WRITES`).
 - **Confiança**: a pasta em que só a adicional confiava passa para o arquivo comum. A aprovação de hook continua por conta, porque a chave
