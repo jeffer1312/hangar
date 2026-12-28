@@ -84,9 +84,13 @@ pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Só a letra das opções (`A`, `1A 2B`): a conversa já tem os botões delas, e sozinha ela não diz o que será enviado.
+/// Só as letras das opções (`A`, `1A 2BC`): a conversa já tem os botões delas, e sozinhas elas não dizem o que será enviado.
 pub fn only_letters(reply: &str) -> bool {
-    reply.split_whitespace().all(|word| matches!(word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_end_matches(')'), "A" | "B" | "C" | "D" | "E" | "F"))
+    reply.split_whitespace().all(|word| {
+        let letters = word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_end_matches(')').as_bytes();
+        // Em ordem, como os botões as montam: uma palavra em maiúsculas ("FACA") não é escolha.
+        !letters.is_empty() && letters.iter().all(|c| (b'A'..=b'F').contains(c)) && letters.is_sorted_by(|a, b| a < b)
+    })
 }
 
 /// A última, que é a recomendada: a tela mostra uma só. `None` quando ela passa do limite, porque cortada diria outra coisa.

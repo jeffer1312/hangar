@@ -23,6 +23,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `stores/rowOptions.ts` no Expo, onde `row_ask_fill` nasce ligada; opção nova entra desligada, salvo mock aprovado que a
   traga ligada, com chave própria e na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
   [Árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
+- **Pergunta com letras aceita mais de uma por pergunta (`1AC`), e a resposta nova entra no fim do que a pessoa já escreveu.**
+  A pergunta que já tem resposta no campo a troca no lugar. Casos dos dois apps em
+  `packages/core/src/letteredQuestions.fixtures.json`. [Motivo](#letras-marcadas-entram-depois-do-texto-28122026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa pelo renderizador de Markdown do cliente. Texto com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
@@ -556,6 +559,19 @@ acrescentava as outras e o celular nem criava a conta. O Hangar Connect já traz
   "Contas antigas" em Convidados lê `GET /api/sync/setup`, e app já instalado ainda mostra a página.
 - **Limite aceito:** quem ligou a sincronização pela tela só a desliga pela rota (comando no `docs/USAGE.md`), e com ela
   desligada as contas antigas de convidado não aparecem para trazer ao Connect.
+
+## Letras marcadas entram depois do texto (28/12/2026)
+
+(Pedido do dono.) A resposta inteira (`1A 2B`) ficava junta no começo do campo: quem marcava a letra da primeira pergunta,
+comentava e marcava a da segunda via o `2B` ir para antes do comentário. Agora cada pergunta tem o seu trecho no texto, e o
+agente lê o comentário logo depois da letra a que ele se refere.
+
+O texto não diz se a pergunta aceita uma ou várias opções, então toda pergunta aceita várias: trocar de letra passou a ser
+marcar a nova e desmarcar a antiga, em qualquer ordem, sem a resposta sair do lugar. Várias letras saem num trecho só
+(`1AC`), em ordem alfabética.
+
+Na pergunta sem número a resposta é só a letra, e "A" e "E" também são palavras do comentário: o app guarda a posição em que
+a pôs e troca a mais perto dela, em vez de trocar a primeira que encontrar.
 
 ## O que só a web usava saiu do servidor e do core (26/12/2026)
 
