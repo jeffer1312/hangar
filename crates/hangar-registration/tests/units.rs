@@ -655,7 +655,7 @@ fn opencode_gets_the_local_bridge_and_keeps_jsonc_choices() {
     assert_eq!(data["mcp"]["servers"]["outro"]["command"], serde_json::json!(["x"]));
     let entry = &data["mcp"]["servers"]["hangar"];
     assert_eq!(entry["type"], "local");
-    assert_eq!(entry["command"], serde_json::json!([home.join(".local/bin/hangar-mcp-stdio").to_string_lossy()]));
+    assert_eq!(entry["command"], serde_json::json!([home.join(".local").join("bin").join("hangar-mcp-stdio").to_string_lossy()]));
     assert_eq!(entry["disabled"], true, "desligado pela pessoa continua desligado");
     assert!(entry.get("url").is_none() && entry.get("headers").is_none(), "{entry}");
     let before = std::fs::read(&file).unwrap();
@@ -683,7 +683,7 @@ fn opencode_jsonc_with_comments_is_skipped_with_manual_instructions() {
     assert!(std::fs::read_to_string(home.join(".claude.json")).unwrap().contains("headersHelper"));
     // Com a entrada já certa, o arquivo com comentários não vira erro em toda passada.
     let correct = serde_json::json!({"mcp":{"servers":{"hangar":{"type":"local",
-        "command":[home.join(".local/bin/hangar-mcp-stdio").to_string_lossy()]}}}});
+        "command":[home.join(".local").join("bin").join("hangar-mcp-stdio").to_string_lossy()]}}}});
     let with_comment = format!("// meu tema\n{}\n", serde_json::to_string_pretty(&correct).unwrap());
     write(&file, &with_comment);
     let (code, out, err) = run(mcp_register::run, &invocation(home, ""));
