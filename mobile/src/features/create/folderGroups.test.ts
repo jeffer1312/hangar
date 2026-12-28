@@ -30,6 +30,11 @@ it('sem leitura de worktrees, só ordena por data', () => {
   expect(groupFolders([dir('a', 1), dir('b', 2)], []).map((r) => r.entry.name)).toEqual(['b', 'a']);
 });
 
+it('as mais usadas primeiro, e as sem uso depois, por data', () => {
+  const entries = [{ ...dir('nova', 9), usage: 0 }, { ...dir('web', 1), usage: 2.5 }, { ...dir('antiga', 3), usage: 0 }, { ...dir('api', 2), usage: 7 }];
+  expect(groupFolders(entries, []).map((r) => r.entry.name)).toEqual(['api', 'web', 'nova', 'antiga']);
+});
+
 it('recentes: da sessão mais recente para trás, sem repetir a mesma pasta nem a pessoal', () => {
   const s = (cwd: string, last_activity: number | null) => ({ cwd, last_activity });
   expect(recentCwds([s('/p/a', 1), s('/p/b', 5), s('~', 9), s('/p/b/', 3), s('/p/c', null), s('', 8)], 3)).toEqual(['/p/b', '/p/a', '/p/c']);
