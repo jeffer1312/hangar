@@ -311,13 +311,13 @@ fn render_list_refs(
             let copy_cb = copy_mode.map(|(_, cb)| cb.clone());
             div()
                 .id(SharedString::from(format!("central-list-{widget_key}-{block_idx}-{row_idx}")))
-                .px(px(8.))
-                .py(px(6.))
+                .px(px(6.))
+                .py(px(7.))
                 .rounded(px(5.))
-                .bg(theme::inset())
-                .border_1()
+                .when(copied_here, |el| el.bg(theme::inset()))
+                .border_b_1()
                 .border_color(if copied_here { theme::success().opacity(0.6) } else { theme::border() })
-                .when(clickable, |el| el.cursor_pointer().hover(|s| s.border_color(theme::border_strong())))
+                .when(clickable, |el| el.cursor_pointer().hover(|s| s.bg(theme::hover()).border_color(theme::border_strong())))
                 .when_some(safe_url, |el, url| {
                     let row = row_id.clone().unwrap_or_default();
                     el.on_click(move |_, window, cx| {
@@ -360,7 +360,7 @@ fn render_list_refs(
                                     .items_center()
                                     .gap(px(8.))
                                     .font_family(theme::MONO)
-                                    .text_size(px(10.))
+                                    .text_size(px(11.))
                                     .text_color(theme::faint())
                                     .when_some(meta_text, |row, m| {
                                         row.child(
@@ -387,7 +387,7 @@ fn render_list_refs(
                             .border_1()
                             .border_color(badge_color.opacity(0.38))
                             .font_family(theme::MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.5))
                             .text_color(if item.tone == WidgetTone::Neutral { theme::muted() } else { badge_color })
                             .whitespace_nowrap()
                             .child(badge.clone()),

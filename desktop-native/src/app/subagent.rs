@@ -418,7 +418,7 @@ impl SubConversation {
             let title = term::fold_title(&self.events, &calls, &folded_kinds, live.is_some());
             let toggle = key.clone();
             let failed = folded.iter().filter(|t| t.result.is_some_and(|r| self.events[r].is_error == Some(true))).count();
-            let mut block = vec![term::fold_header(SharedString::from(format!("sub-{key}")), title, open, live.is_some(), failed,
+            let mut block = vec![term::fold_header(SharedString::from(format!("sub-{key}")), title, open, live.is_some(), failed, false,
                 cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)))];
             if !open {
                 // Sem a linha do comando em voo, como na conversa: ela fazia o texto pular.

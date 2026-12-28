@@ -124,9 +124,12 @@ impl Hangar {
         let floating = theme::is_floating();
         let online = self.api.is_some();
         let settings_open = self.settings.is_some() && !self.settings_live();
+        let search_width = if self.selected.is_some() && appearance::conversation_beta() {
+            (f32::from(window.viewport_size().width) * 0.265).clamp(260., 420.)
+        } else { 420. };
         let search = Button::new("topbar-search")
             .custom(ButtonCustomVariant::new(cx).color(theme::inset()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-            .w(px(420.)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
+            .w(px(search_width)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
             .accessibility_label(web("lista_buscar"))
             .child(div().w_full().flex().items_center().gap(px(8.))
                 .child(chrome::small_icon(IconName::Search, 14., theme::faint()))
