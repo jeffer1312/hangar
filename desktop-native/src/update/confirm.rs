@@ -161,9 +161,13 @@ pub(crate) async fn accept_then_start(api: &Api, acceptance: &Acceptance, real: 
     }
 }
 
-/// A rota dos avisos não busca no remoto: `procurar=1` atualiza o alvo antes. Devolve também o estado lido.
-pub(crate) async fn load(api: Api) -> (Option<Value>, Notes) {
-    let state = api.server_read(&["atualizacao"], &[("procurar", "1")], 150).await.ok();
+/// A rota dos avisos não busca no remoto: `procurar=1` atualiza o alvo antes, salvo com `searched`, o estado de uma busca
+/// que acabou de sair. Devolve também o estado lido.
+pub(crate) async fn load(api: Api, searched: Option<Value>) -> (Option<Value>, Notes) {
+    let state = match searched {
+        Some(state) => Some(state),
+        None => api.server_read(&["atualizacao"], &[("procurar", "1")], 150).await.ok(),
+    };
     let version = state.as_ref().and_then(|s| {
         let v = &s["versao_legivel"];
         Some(format!("{} → {}", v["backend"].as_str()?, v["remoto"].as_str()?))
@@ -184,9 +188,9 @@ pub(crate) async fn load(api: Api) -> (Option<Value>, Notes) {
 
 /// Lê os avisos e as novidades fora da janela e devolve a `loaded` já nela, com o estado lido; quem chama limpa o
 /// "carregando" e abre o modal ali.
-pub(crate) fn load_then_open<T: 'static>(api: Api, runtime: &tokio::runtime::Runtime, window: &mut Window, cx: &mut Context<T>,
-    loaded: impl FnOnce(&mut T, Option<Value>, Notes, &mut Window, &mut Context<T>) + 'static) {
-    let task = runtime.spawn(load(api));
+pub(crate) fn load_then_open<T: 'static>(api: Api, searched: Option<Value>, runtime: &tokio::runtime::Runtime, window: &mut Window,
+    cx: &mut Context<T>, loaded: impl FnOnce(&mut T, Option<Value>, Notes, &mut Window, &mut Context<T>) + 'static) {
+    let task = runtime.spawn(load(api, searched));
     let handle = window.window_handle();
     cx.spawn(async move |this, cx| {
         // A leitura que morreu no meio não pode virar "sem avisos": abre com a linha de falha.

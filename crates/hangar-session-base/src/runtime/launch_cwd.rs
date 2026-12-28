@@ -8,21 +8,28 @@ use super::protocol::RuntimeError;
 /// A pasta gravada no sidecar. Apagada, a de onde a worktree da sessão saiu: o `--resume` acha a
 /// conversa em qualquer pasta e continua gravando no mesmo arquivo. Sem as duas a recusa é `launch_*`
 /// (definitiva): tentar de novo não traz a pasta de volta. Erro de leitura que não é ausência pode passar
-/// (montagem de rede caída) e fica fora do `launch_*`, para a religação tentar de novo. Bloqueante.
-pub fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError> {
+/// (montagem de rede caída) e fica fora do `launch_*`, para a religação tentar de novo. `allowed` diz se a sessão pode
+/// subir na origem achada; `false` é a mesma recusa de quem não tem origem. Bloqueante.
+pub fn resolve(home: &Path, meta: &Value, allowed: impl FnOnce(&Path) -> Result<bool, RuntimeError>) -> Result<PathBuf, RuntimeError> {
     let cwd = meta["cwd"].as_str().filter(|cwd| !cwd.is_empty())
         .ok_or_else(|| RuntimeError::new("launch_cwd", "o arquivo da sessão não diz a pasta dela"))?;
     match std::fs::metadata(cwd) {
-        Ok(found) if found.is_dir() => return Ok(cwd.into()),
+        Ok(found) if found.is_dir() => {
+            if let Some(key) = meta["key"].as_str() { crate::session_open::record::recheck_origin(home, key, cwd); }
+            return Ok(cwd.into());
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Ok(_) => return Err(RuntimeError::new("launch_cwd_not_dir", &format!("o caminho da sessão não é uma pasta: {cwd}"))),
         Err(error) => return Err(RuntimeError::new("session_cwd_unreadable",
             &format!("a pasta da sessão não pôde ser aberta ({:?}): {cwd}", error.kind()))),
     }
-    let worktree = meta["key"].as_str()
-        .and_then(|key| crate::session_open::record::read(home, key).ok().flatten()).and_then(|spec| spec.worktree);
+    let spec = meta["key"].as_str().and_then(|key| crate::session_open::record::read(home, key).ok().flatten());
+    let by_hand = spec.as_ref().filter(|spec| spec.cwd == cwd).and_then(|spec| spec.cwd_origin.clone())
+        .filter(|origin| Path::new(origin).is_dir());
+    let worktree = spec.and_then(|spec| spec.worktree);
     let origin = meta["worktree_origin"].as_str().filter(|origin| !origin.is_empty()).map(str::to_owned)
         .or_else(|| worktree.as_ref().and_then(|w| w.origin.clone()).filter(|origin| !origin.is_empty()))
+        .or(by_hand)
         .or_else(|| recovered_origin(home, cwd, worktree.as_ref().and_then(|w| w.base.as_deref())));
     let Some(origin) = origin.as_deref().filter(|origin| Path::new(origin).is_dir()) else {
         let detail = match origin {
@@ -31,6 +38,9 @@ pub fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError> {
         };
         return Err(RuntimeError::new("launch_cwd_missing", &detail));
     };
+    if !allowed(Path::new(origin))? {
+        return Err(RuntimeError::new("launch_cwd_missing", &format!("a pasta da sessão foi apagada: {cwd}; a de origem fica fora da pasta do convidado")));
+    }
     tracing::warn!(session = meta["name"].as_str().unwrap_or_default(), code = "launch_cwd_moved", gone = cwd, origin,
         "a worktree da sessão foi apagada; o processo sobe na pasta de onde ela saiu");
     Ok(origin.into())
@@ -75,8 +85,10 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::resolve;
+    use super::RuntimeError;
     use crate::session_open::record;
+
+    fn resolve(home: &Path, meta: &Value) -> Result<std::path::PathBuf, RuntimeError> { super::resolve(home, meta, |_| Ok(true)) }
 
     fn nowhere() -> tempfile::TempDir { tempfile::tempdir().unwrap() }
 
@@ -162,6 +174,111 @@ mod tests {
         let origin = |key: &str| record::read(home.path(), key).unwrap().unwrap().worktree.unwrap().origin;
         assert_eq!(origin(&alive).as_deref().map(Path::new), Some(main.as_path()));
         assert_eq!(origin(&gone), None);
+    }
+
+    /// Worktree criada à mão: a origem fica no registro ao abrir a sessão, ou na subida para a que já estava
+    /// aberta, sobrevive à regravação com a pasta já apagada e é onde o processo sobe.
+    #[test]
+    fn a_worktree_made_by_hand_goes_back_to_its_repo() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let tree = home.path().join("tmp/app-PM-6");
+        std::fs::create_dir_all(main.join(".git/worktrees/PM-6")).unwrap();
+        for at_startup in [false, true] {
+            std::fs::write(main.join(".git/worktrees/PM-6/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+            std::fs::create_dir_all(&tree).unwrap();
+            std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/PM-6").display())).unwrap();
+            let key = if at_startup { "e6" } else { "e7" }.repeat(16);
+            spec(home.path(), &key, &tree, Value::Null);
+            let opened = record::read(home.path(), &key).unwrap().unwrap();
+            if at_startup { assert_eq!(record::fill_worktree_origins(home.path()), 1); } else { record::write(home.path(), &opened).unwrap(); }
+            // `git worktree remove`: some a pasta e o repositório deixa de listá-la.
+            std::fs::remove_dir_all(&tree).unwrap();
+            std::fs::remove_file(main.join(".git/worktrees/PM-6/gitdir")).unwrap();
+            record::write(home.path(), &opened).unwrap();
+            assert_eq!(resolve(home.path(), &json!({"cwd": tree, "key": key})).unwrap(), main, "na subida: {at_startup}");
+        }
+    }
+
+    /// O ponteiro `.git` sozinho não prova nada: um convidado o escreve na pasta dele apontando para o repositório do dono.
+    #[test]
+    fn a_folder_the_repo_does_not_list_gets_no_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("dono/app")).to_owned();
+        std::fs::create_dir_all(main.join(".git/worktrees/x")).unwrap();
+        let fake = home.path().join("convidado/x");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::write(fake.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/x").display())).unwrap();
+        let key = "e8".repeat(16);
+        spec(home.path(), &key, &fake, Value::Null);
+        record::write(home.path(), &record::read(home.path(), &key).unwrap().unwrap()).unwrap();
+        assert_eq!(record::fill_worktree_origins(home.path()), 0);
+        std::fs::remove_dir_all(&fake).unwrap();
+        assert_eq!(resolve(home.path(), &json!({"cwd": fake, "key": key})).unwrap_err().code, "launch_cwd_missing");
+    }
+
+    /// Outra pasta no lugar da worktree não herda a origem dela.
+    #[test]
+    fn a_new_folder_at_the_same_path_drops_the_old_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let cwd = home.path().join("tmp/app");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let key = "e9".repeat(16);
+        spec(home.path(), &key, &cwd, Value::Null);
+        let mut opened = record::read(home.path(), &key).unwrap().unwrap();
+        opened.cwd_origin = Some(main.to_str().unwrap().into());
+        std::fs::write(record::dir(home.path()).join(format!("{key}.json")), serde_json::to_vec(&opened).unwrap()).unwrap();
+        record::write(home.path(), &opened).unwrap();
+        assert_eq!(record::read(home.path(), &key).unwrap().unwrap().cwd_origin, None);
+
+        // A religação sobe na pasta nova sem regravar o registro: a origem cai ali mesmo.
+        std::fs::write(record::dir(home.path()).join(format!("{key}.json")), serde_json::to_vec(&opened).unwrap()).unwrap();
+        let meta = json!({"cwd": cwd, "key": key});
+        assert_eq!(resolve(home.path(), &meta).unwrap(), cwd);
+        std::fs::remove_dir_all(&cwd).unwrap();
+        assert_eq!(resolve(home.path(), &meta).unwrap_err().code, "launch_cwd_missing");
+    }
+
+    /// Metadados do git ilegíveis não desmentem a origem: ela fica para quando a worktree sumir.
+    #[test]
+    fn an_unreadable_git_keeps_the_recorded_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let (tree, admin) = (home.path().join("tmp/app-PM-7"), main.join(".git/worktrees/PM-7"));
+        for dir in [&tree, &admin] { std::fs::create_dir_all(dir).unwrap(); }
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        std::fs::write(admin.join("gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+        let key = "ea".repeat(16);
+        spec(home.path(), &key, &tree, Value::Null);
+        let opened = record::read(home.path(), &key).unwrap().unwrap();
+        record::write(home.path(), &opened).unwrap();
+        // Uma pasta no lugar do arquivo: a leitura falha sem ser por ausência, em qualquer sistema e usuário.
+        std::fs::remove_file(admin.join("gitdir")).unwrap();
+        std::fs::create_dir(admin.join("gitdir")).unwrap();
+        record::write(home.path(), &opened).unwrap();
+        let origin = || record::read(home.path(), &key).unwrap().unwrap().cwd_origin;
+        assert_eq!(origin().as_deref().map(Path::new), Some(main.as_path()));
+
+        // O repositório fora do ar (disco desmontado) também não desmente.
+        std::fs::rename(main.parent().unwrap(), home.path().join("desmontado")).unwrap();
+        assert_eq!(resolve(home.path(), &json!({"cwd": tree, "key": key})).unwrap(), tree);
+        assert_eq!(origin().as_deref().map(Path::new), Some(main.as_path()));
+    }
+
+    /// Registro ilegível com a worktree já apagada: vale a origem que o spec recebido trouxe.
+    #[test]
+    fn an_unreadable_record_keeps_the_origin_of_the_given_spec() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        let gone = home.path().join("tmp/app-PM-8");
+        let key = "eb".repeat(16);
+        spec(home.path(), &key, &gone, Value::Null);
+        let mut opened = record::read(home.path(), &key).unwrap().unwrap();
+        opened.cwd_origin = Some(main.to_str().unwrap().into());
+        std::fs::write(record::dir(home.path()).join(format!("{key}.json")), "{torto").unwrap();
+        record::write(home.path(), &opened).unwrap();
+        assert_eq!(resolve(home.path(), &json!({"cwd": gone, "key": key})).unwrap(), main);
     }
 
     #[test]

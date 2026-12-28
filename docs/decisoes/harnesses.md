@@ -289,7 +289,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   remoções do Hangar e o repositório que ainda lista a worktree (`main_of_missing`). Por último, só para a
   pasta no formato `<pasta de worktrees>/<repo>/<nome>`, vale o único repositório de mesmo nome que as outras
   sessões usam e que resolve a `base` gravada da worktree. Dois de mesmo nome, ou nenhum, dão
-  `launch_cwd_missing`, definitiva. Ver
+  `launch_cwd_missing`, definitiva. A worktree criada à mão tem a origem em `cwd_origin` do registro, gravada só
+  quando o repositório principal a lista. A sessão de convidado só sobe numa origem dentro da pasta dele. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
 - **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
   O acordar (`ParkWake`) confere o login no disco (`LoginFacts::needs_login`): acabado, nada abre e a sessão
