@@ -15,9 +15,11 @@ export const OLD = "_old";
 // Listas com ordem natural (etapas na ordem em que acontecem, áudio do mais curto ao mais longo); valor novo vai para o fim.
 const STEP_ORDER = ["account", "worktree", "validate", "trust_folder", "prepare_command", "create_terminal", "clear_previous", "agent_up", "ready_wait",
   "listen", "update_steps", "harness", "prepare_sessions", "restore", "other"];
+const COUNT_ORDER = ["0", "1", "2-3", "4-9", "ge10"];
 const ORDER: Record<string, string[]> = { step: STEP_ORDER, audio: ["lt5s", "lt15s", "lt30s", "lt1m", "lt2m", "ge2m", "unknown"],
   effort: ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "other"], history: ["0", "lt50", "lt200", "lt500", "ge500"],
-  servers: ["0", "1", "2-3", "4-9", "ge10"], cache: ["warm", "cold"], worktree: ["false", "true"], machine: ["calm", "busy", "low_mem", "no_cpu", "not_sent"] };
+  servers: COUNT_ORDER, chats_closed: COUNT_ORDER, uptime: ["lt1m", "lt10m", "lt1h", "lt1d", "ge1d"],
+  app_mem: ["lt300m", "lt600m", "lt1g", "lt1_5g", "lt2g", "ge2g"], freeze: ["lt50ms", "lt100ms", "lt300ms", "lt700ms", "lt2s", "ge2s"], cache: ["warm", "cold"], worktree: ["false", "true"], machine: ["calm", "busy", "low_mem", "no_cpu", "not_sent"] };
 
 // O estado da máquina que mediu, pelas faixas do retrato da falha (`load` por núcleo, `cpu` no Windows, `mem_free` em %).
 // Memória quase cheia pesa mais que processador ocupado; sem leitura do processador não dá para dizer que estava folgada.
@@ -51,6 +53,7 @@ const DEFS: Def[] = [
   { event: "session_first_send", ok: "lt3s", warn: "lt30s", split: true, lines: ["os", "machine"] },
   { event: "app_ready", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "servers", "machine"] },
   { event: "chat_open", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "cache", "history", "machine"] },
+  { event: "list_return", ok: "lt300ms", warn: "lt1s", lines: ["client", "freeze", "app_mem", "uptime", "chats_closed"] },
   { event: "server_startup", ok: "lt3s", warn: "lt10s", lines: ["os", "machine"], steps: "server_startup_step" },
   // Cancelado ou com erro não é velocidade; lote antigo vem sem `status`.
   { event: "dictation", ok: "lt3s", warn: "lt10s", keep: d => !d.status || d.status === "ok", skipped: "status", lines: ["provider", "audio", "route", "machine"] },

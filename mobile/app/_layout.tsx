@@ -36,6 +36,7 @@ import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
 import { holdDiagUploads } from '../src/net/diagHold';
 import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
 import { WorkingMarkPaused } from '../src/ui/WorkingMark';
+import { screenRemoved } from '../src/net/uiRuntime';
 
 const DeferredOverlays = lazy(() => import('../src/features/layout/DeferredOverlays'));
 
@@ -301,12 +302,13 @@ export default function Layout() {
     <WorkingMarkPaused.Provider value={!appForeground}>
     <KeyboardProvider>
       <TabletTextScaleSync />
-      <GestureHandlerRootView style={{ flex: 1 }}>
+      {/* Entre uma tela sair e a outra ser desenhada aparece o que está atrás: sem cor, era o cinza do sistema. */}
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: windowColor }}>
         {/* Com a pergunta por cima, o leitor de tela não entra no que ela cobre. `collapsable`: sem view própria sempre, as telas trocariam de pai ao abrir a pergunta. */}
         <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={choosingMain} importantForAccessibility={choosingMain ? 'no-hide-descendants' : 'auto'}>
         <TabletShell active={tablet && !withoutServer} selected={selected}>
         <ThemeProvider value={windowTheme}>
-        <Stack screenOptions={{ headerShown: false }}>
+        <Stack screenOptions={{ headerShown: false }} screenListeners={{ beforeRemove: screenRemoved }}>
           {/* Android: o formSheet sobe a folha com o teclado (o KeyboardAvoidingView compensava de novo)
               e retém os eventos de animação do teclado, e aí a folha de Opções nunca abria. */}
           <Stack.Screen

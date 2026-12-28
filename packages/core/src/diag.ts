@@ -39,6 +39,16 @@ export interface Evento {
   history?: number;
   /** `chat.opened`: `warm` quando a conversa guardada no aparelho foi desenhada antes da resposta do servidor. */
   cache?: 'warm' | 'cold';
+  /** `lista.returned` e `app.memory`: memória que o sistema cobra do app, em MB. */
+  app_mem?: number;
+  /** Memória livre do aparelho, em % da total. No iPhone fica de fora: o sistema só diz quanto o app ainda pode usar. */
+  mem_free?: number;
+  /** Minutos desde que o app abriu. */
+  uptime_min?: number;
+  /** Conversas fechadas desde que o app abriu. */
+  chats_closed?: number;
+  /** `lista.returned`: o maior intervalo entre dois quadros da thread de UI na volta, em ms. */
+  freeze_ms?: number;
   /** `app.pronto`: servidores cadastrados no aparelho. */
   servers?: number;
   /** Retrato das preferências (`POST /api/telemetry`): preferência → valor de lista; o diário não guarda. */

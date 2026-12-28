@@ -28,6 +28,7 @@ import { useSessions } from '../src/stores/sessions';
 import { listedRows } from '../src/features/bench/listedSessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
 import { hasDemo } from '../src/net/demo';
+import { listFocused } from '../src/net/listReturn';
 import { InstallSteps } from '../src/features/demo/InstallScreen';
 
 export default function Index() {
@@ -84,6 +85,8 @@ export default function Index() {
     });
     return () => sub.remove();
   }, [tablet, mode, showSessions]));
+
+  useEffect(() => { if (focused) listFocused(); }, [focused]);
 
   // Só o cabeçalho inicia o gesto: lista, campo e controles de uso conservam os seus movimentos.
   const swipe = useMemo(() => PanResponder.create({
