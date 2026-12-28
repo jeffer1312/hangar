@@ -48,10 +48,11 @@ impl Binding {
         (self.provider, &self.jsonl, &self.key, self.headless) == (other.provider, &other.jsonl, &other.key, other.headless)
     }
 
-    /// Troca que vale na hora: provider ou modo (a sessão terminando de se identificar) ou outra
-    /// sessão com o mesmo nome. A troca de transcript dentro da mesma sessão espera confirmação.
+    /// Troca que vale na hora: provider ou modo (a sessão terminando de se identificar), outra sessão com o
+    /// mesmo nome ou o primeiro transcript. A troca de transcript dentro da mesma sessão espera confirmação.
     pub fn changes_at_once(&self, other: &Binding) -> bool {
         self.provider != other.provider || self.headless != other.headless || self.other_life(other)
+            || (!self.has_transcript_path() && other.has_transcript_path())
     }
 
     /// Outra sessão com o mesmo nome: as duas vidas conhecidas e diferentes.
@@ -82,12 +83,18 @@ impl Binding {
 
     pub fn has_transcript_path(&self) -> bool { !self.jsonl.as_os_str().is_empty() }
 
-    /// Mesmo critério de `InternalInfo::history_request`: provider lido pelo Rust e com jsonl.
+    /// A sessão abriu e o agente ainda não criou o arquivo da conversa: histórico vazio, não sessão inexistente.
+    pub fn awaits_transcript(info: &InternalInfo) -> bool {
+        info.jsonl.is_none() && matches!(Provider::parse(&info.provider),
+            Some(Provider::Pi | Provider::Omp | Provider::Kimi | Provider::Antigravity | Provider::Codex))
+    }
+
+    /// Mesmo critério de `InternalInfo::history_request`: provider lido pelo Rust e com jsonl, ou esperando por ele.
     pub fn from_info(info: &InternalInfo) -> Option<Binding> {
         let provider = Provider::parse(&info.provider)?;
         let jsonl = match info.jsonl.clone() {
             Some(path) => path,
-            None if matches!(provider, Provider::Pi | Provider::Omp | Provider::Kimi | Provider::Antigravity) && info.session_key.is_empty() => PathBuf::new(),
+            None if Self::awaits_transcript(info) && info.session_key.is_empty() => PathBuf::new(),
             None => return None,
         };
         Some(Binding {
@@ -1878,6 +1885,8 @@ mod tests {
         assert_eq!(judge(&current, Some(Some(codex.clone())), &mut pending), Verdict::Rebind(codex.clone()));
         let headless = Binding { headless: true, ..codex.clone() };
         assert_eq!(judge(&codex, Some(Some(headless.clone())), &mut pending), Verdict::Rebind(headless), "Codex trocou de modo");
+        let opening = Binding { jsonl: PathBuf::new(), ..codex.clone() };
+        assert_eq!(judge(&opening, Some(Some(codex.clone())), &mut pending), Verdict::Rebind(codex.clone()), "o primeiro transcript");
         assert_eq!(judge(&current, Some(None), &mut pending), Verdict::Close, "provider fora do Rust");
         assert_eq!(judge(&current, None, &mut pending), Verdict::Wait);
         assert_eq!(judge(&current, None, &mut pending), Verdict::Close);
