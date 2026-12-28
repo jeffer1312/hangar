@@ -40,6 +40,9 @@ impl FamilyEpoch {
 pub(super) struct Agent {
     parent:String,
     path:Option<String>,
+    // Um recado confirma o caminho sem invalidar o estado de uma leitura em curso.
+    #[serde(skip)]
+    path_revision:u64,
     state:Option<String>,
     end_time:Option<i64>,
     turn_id:Option<String>,
@@ -465,12 +468,17 @@ mod tests {
 
     #[test]
     fn a_path_received_after_the_read_started_wins_over_its_snapshot() {
-        let mut engine=engine();child(&mut engine,true);
-        let requested_revision=engine.subagent_revision;
-        let item=|path:&str|json!({"type":"subAgentActivity","id":"activity","kind":"started","agentThreadId":"child","agentPath":path});
-        notify(&mut engine,"item/completed",json!({"threadId":"root","item":item("/root/new")}));
-        engine.hydrate_agents(&json!({"turns":[{"items":[item("/root/old")]}]}),requested_revision);
-        assert_eq!(engine.subagents["child"].path.as_deref(),Some("/root/new"));
+        for (kind,expected) in [("started","running"),("interacted","finished")] {
+            let mut engine=engine();child(&mut engine,true);
+            let requested_revision=engine.subagent_revision;
+            let mut live=activity("new",kind);
+            live["agentPath"]=json!("/root/new");
+            notify(&mut engine,"item/completed",json!({"threadId":"root","item":live}));
+            engine.hydrate_agents(&json!({"turns":[{"items":[activity("old","completed")]}]}),requested_revision);
+            let published=engine.published_subagents();
+            assert_eq!(published["child"].agent_path.as_deref(),Some("/root/new"));
+            assert_eq!(published["child"].state.as_deref(),Some(expected));
+        }
     }
 
     #[test]
@@ -631,6 +639,7 @@ impl Engine {
             wire::ThreadItem::SubAgentActivity { id,kind,agent_thread_id,agent_path } => {
                 if self.register_agent(agent_thread_id,thread,Some(agent_path)) {
                     let agent = self.subagents.get_mut(agent_thread_id).unwrap();
+                    if let Some(revision)=revision {agent.path_revision=revision;}
                     match kind.as_str() {
                         "started" => agent.status("running",now,revision),
                         "interrupted" => agent.status("stopped",now,revision),
@@ -679,6 +688,7 @@ impl Engine {
             } else {
                 agent.end_time=None;agent.turn_id=None;agent.hydrated=false;
             }
+            if previous.path_revision>requested_revision {agent.path.clone_from(&previous.path);}
         }
     }
 
