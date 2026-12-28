@@ -4,7 +4,7 @@ import { getLocales } from 'expo-localization';
 import { Dimensions } from 'react-native';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
-import { configureBootSnapshotStorage, connectAccountChanged, setConnectAccount, setHideChildrenChoice, setPairNotice } from '../stores/sessions';
+import { configureBootSnapshotStorage, connectAccountChanged, setConnectAccount, setHideChildrenChoice, setMachineOnline, setPairNotice } from '../stores/sessions';
 import { useConnect } from '../features/connect/connectStore';
 import { receiveHideChildren } from '../features/sessions/hideChildren';
 import { useAparencia } from '../stores/aparencia';
@@ -74,6 +74,7 @@ export function configureCore() {
     await useConnect.getState().load();
     return useConnect.getState().account;
   });
+  setMachineOnline(() => { void useConnect.getState().syncAccount(); });
   // Sair ou trocar de conta fecha na hora o stream de avisos da anterior, com o token dela.
   useConnect.subscribe((state, previous) => {
     if (state.account?.token !== previous.account?.token || state.account?.serviceUrl !== previous.account?.serviceUrl) connectAccountChanged();

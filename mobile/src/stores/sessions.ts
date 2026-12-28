@@ -148,6 +148,9 @@ let pairNotice: (text: string) => void = () => {};
 export function setPairNotice(fn: (text: string) => void) { pairNotice = fn; }
 let machineDiscovery: (server: Server) => void = () => {};
 export function setMachineDiscovery(fn: (server: Server) => void) { machineDiscovery = fn; }
+// O computador que ligou pode ser um que ainda não está neste app.
+let machineOnline: () => void = () => {};
+export function setMachineOnline(fn: () => void) { machineOnline = fn; }
 // A escolha de esconder as filhas mora na aparência, que também não entra nos testes do store.
 let hideChildrenChoice: (server: Server, choice: HideChildrenChoice) => void = () => {};
 export function setHideChildrenChoice(fn: (server: Server, choice: HideChildrenChoice) => void) { hideChildrenChoice = fn; }
@@ -472,7 +475,9 @@ function openMachineEventsStream(account: AccountSession, key: string, get: () =
     if (!live()) return;
     healthy();
     const event = parseMachineOnline(e.data);
-    if (event) retryOnlineMachine(event.host.toLowerCase(), get, set);
+    if (!event) return;
+    retryOnlineMachine(event.host.toLowerCase(), get, set);
+    machineOnline();
   });
   // O aviso que saiu antes de o stream abrir (ou depois que o serviço o fechou por atraso) não chega por ele.
   // A leitura espera a abertura: o serviço inscreve o stream antes de responder, então nada cai entre os dois.

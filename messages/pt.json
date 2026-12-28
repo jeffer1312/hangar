@@ -16831,6 +16831,9 @@
   "login_code_sent": "Enviamos para {email}",
   "login_other_email": "Usar outro e-mail",
   "login_guest_needs_password": "Este e-mail é de convidado: entre com a senha.",
+  "login_with_password": "Entrar com senha",
+  "login_password_only": "O serviço só aceita entrar com senha agora.",
+  "connect_link_guest_email": "Este e-mail é de convidado e não liga computadores. Use outro e-mail.",
   "connect_entered_title": "Você entrou",
   "connect_entered_subtitle": "Estes já estão no seu app.",
   "connect_entered_empty": "Entre com este mesmo e-mail nos seus computadores e eles aparecem aqui.",
@@ -16853,5 +16856,8 @@
   "connect_error_google_unavailable": "A entrada pelo Google está fora do ar. Use o código por e-mail.",
   "connect_error_machine_taken": "Já existe um computador com esse nome na conta.",
   "connect_error_same_login": "Esse aparelho entrou junto com este. Tire-o por outro aparelho da conta.",
-  "connect_link_needs_update": "Atualize o Hangar deste computador para ligá-lo à conta."
+  "connect_link_needs_update": "Atualize o Hangar deste computador para ligá-lo à conta.",
+  "login_google_page": "Pronto. Volte ao Hangar.",
+  "connect_link_other_account": "Este computador já está ligado a outra conta do Connect e continua nela.",
+  "connect_app_memory_failed": "Não deu para guardar esta escolha neste computador. O que você tirou deste app pode voltar na próxima vez que ele abrir."
 }

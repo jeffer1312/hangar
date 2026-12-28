@@ -32,7 +32,7 @@ apps só saem depois dela.
 
 - **Sessão provada:** nasce do código por e-mail ou do Google, nunca da senha. Aparelho ou PC registrado nos 15 minutos seguintes entra `approved`
   (`approved_by = "login"`), salvo com "exigir aprovação", quando espera como hoje. O primeiro da conta entra sempre.
-- **E-mail trocado só com a senha não prova nada** (`accounts.email_proven = 0`): senão bastaria a senha para pôr outro e-mail e entrar. Passa a valer quando um aparelho
+- **E-mail trocado só com a senha não prova nada** (`accounts.proven_email` diferente de `email`): senão bastaria a senha para pôr outro e-mail e entrar. Passa a valer quando um aparelho
   liberado confirma a troca ou libera quem entrou por ele. O e-mail do próprio cadastro e os já confirmados antes valem.
 - `POST /v1/login/email {email}` → `{request_id}`, igual exista ou não a conta. `POST /v1/login/email/confirm {request_id, email, code}` → `{token, name, created}`.
   O código é do pedido: 15 min, 5 tentativas; 5 por hora e 15 por dia por destinatário. Teto cheio é 429, nunca um 202 calado.
@@ -86,26 +86,26 @@ apps só saem depois dela.
 
 ### Task 5: Desktop nativo
 
-- [ ] **Step 1: tela de entrada e retorno do Google numa porta local de uso único (`desktop-native/src/app/sign_in.rs`)**
-- [ ] **Step 2: "Você entrou" e a ligação deste computador com a sessão**
-- [ ] **Step 3: adicionar sozinho, com a memória do que foi tirado deste app**
-- [ ] **Step 4: tela Connect: situação na linha, menu, interruptor e aviso com "Não fui eu"**
+- [x] **Step 1: tela de entrada e retorno do Google numa porta local de uso único (`desktop-native/src/app/sign_in.rs`)**
+- [x] **Step 2: "Você entrou" e a ligação deste computador com a sessão**
+- [x] **Step 3: adicionar sozinho, com a memória do que foi tirado deste app**
+- [x] **Step 4: tela Connect: situação na linha, menu, interruptor e aviso com "Não fui eu"**
 - [ ] **Step 5: folha da galeria comparada ao mock**
 
 ### Task 6: App Expo
 
-- [ ] **Step 1: tela de entrada; retorno do Google por `hangar://connect-login` (`mobile/app/+native-intent.tsx`), só no Android, com o segredo no cofre para sobreviver ao app fechado**
-- [ ] **Step 2: "Você entrou", adicionar sozinho e a memória do que foi tirado**
-- [ ] **Step 3: tela Hangar Connect: situação, folha de ações, interruptor e aviso**
+- [x] **Step 1: tela de entrada; retorno do Google por `hangar://connect-login` (`mobile/app/+native-intent.tsx`), só no Android, com o segredo no cofre para sobreviver ao app fechado**
+- [x] **Step 2: "Você entrou", adicionar sozinho e a memória do que foi tirado**
+- [x] **Step 3: tela Hangar Connect: situação, folha de ações, interruptor e aviso**
 
 ### Task 7: Textos, regras e novidade
 
-- [ ] **Step 1: `docs/decisoes/plataforma.md` e `docs/USAGE.md`**
+- [x] **Step 1: `docs/decisoes/plataforma.md` e `docs/USAGE.md`**
 - [ ] **Step 2: política de privacidade (`site/`): login com Google e código por e-mail**
-- [ ] **Step 3: novidade e dica do tour**
+- [x] **Step 3: novidade e dica do tour**
 
 ### Task 8: Entrar em uso
 
 - [ ] **Step 1: Google: publicar a tela de consentimento e pedir a verificação da marca, depois da política no ar**
 - [ ] **Step 2: serviço em produção, com o "sim" do dono (verificação manual)**
-- [ ] **Step 3: entrar com três computadores de verdade e um celular (verificação manual)**
+- [x] **Step 3: entrar com três computadores de verdade e um celular (verificação manual)**

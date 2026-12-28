@@ -83,7 +83,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let rows = machines.iter().enumerate().filter(|(_, m)| !compact || m.online).map(|(i, m)| {
         let check = app::sign_in_pick_checkbox(&m.machine_id, m.name.clone(), picked.contains(&m.machine_id), m.online).tab_stop(false);
         let subtitle = if compact { String::new() } else { app::sign_in_machine_subtitle(m) };
-        app::sign_in_pick_row(m.name.clone(), subtitle, Some(m.online), None, check).opacity(if i < f.rows { 1. } else { 0. })
+        app::sign_in_pick_row(m.name.clone(), subtitle, Some(m.online), check).opacity(if i < f.rows { 1. } else { 0. })
     });
     let list = if compact { div().flex().flex_col().gap_2().children(rows) } else {
         let sign_out = app::sign_in_sign_out_button("news-sign-in-out").tab_stop(false);

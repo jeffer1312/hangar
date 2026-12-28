@@ -11,6 +11,12 @@ describe.each([true, false])('retorno do login pelo app: initial=%s', (initial) 
     expect(Object.fromEntries(denied.searchParams)).toEqual({ state: 's1', error: 'access_denied' });
   });
 
+  test('retorno da entrada pelo Google leva só code/error à tela dela', () => {
+    const query = (path: string) => { const url = new URL(redirectSystemPath({ path, initial }), 'hangar://app'); return [url.pathname, Object.fromEntries(url.searchParams)]; };
+    expect(query('hangar://connect-login?code=c%2F1&extra=x')).toEqual(['/connect-login', { code: 'c/1' }]);
+    expect(query('hangar://connect-login?error=google_cancelled')).toEqual(['/connect-login', { error: 'google_cancelled' }]);
+  });
+
   test('retorno sem state cai na tela, que diz que o login expirou', () => {
     expect(redirectSystemPath({ path: 'hangar://slack/callback?code=c1', initial })).toBe('/slack/callback');
   });

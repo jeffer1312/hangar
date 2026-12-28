@@ -16831,6 +16831,9 @@
   "login_code_sent": "We sent it to {email}",
   "login_other_email": "Use another email",
   "login_guest_needs_password": "This email belongs to a guest: sign in with the password.",
+  "login_with_password": "Sign in with a password",
+  "login_password_only": "The service only accepts signing in with a password right now.",
+  "connect_link_guest_email": "This email belongs to a guest and can't link computers. Use another email.",
   "connect_entered_title": "You are in",
   "connect_entered_subtitle": "These are already in your app.",
   "connect_entered_empty": "Sign in with this same email on your computers and they show up here.",
@@ -16853,5 +16856,8 @@
   "connect_error_google_unavailable": "Google sign-in is down. Use the email code.",
   "connect_error_machine_taken": "The account already has a computer with that name.",
   "connect_error_same_login": "That device signed in together with this one. Remove it from another device of the account.",
-  "connect_link_needs_update": "Update Hangar on this computer to link it to the account."
+  "connect_link_needs_update": "Update Hangar on this computer to link it to the account.",
+  "login_google_page": "All set. Go back to Hangar.",
+  "connect_link_other_account": "This computer is already linked to another Connect account and stays on it.",
+  "connect_app_memory_failed": "Couldn't save this choice on this computer. What you removed from this app may come back the next time it opens."
 }

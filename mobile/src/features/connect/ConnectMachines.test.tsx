@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, installCode, type ConnectMachine, type Server } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>(), sheetEvents: [] as string[],
+const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number | boolean>(), sheetEvents: [] as string[],
   push: vi.fn(), replace: vi.fn(), share: vi.fn(async () => ({})) }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async (key: string) => mocks.vault.get(key) ?? null,
@@ -32,8 +32,8 @@ vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ ch
 vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: React.ReactNode }) => children, isLiquidGlassAvailable: () => false }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getNumber: (key: string) => mocks.prefs.get(key), set: (key: string, value: number) => { mocks.prefs.set(key, value); },
-  getString: () => undefined, getBoolean: () => undefined, remove: () => {} }) }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getNumber: (key: string) => mocks.prefs.get(key), set: (key: string, value: number | boolean) => { mocks.prefs.set(key, value); },
+  getString: () => undefined, getBoolean: (key: string) => mocks.prefs.get(key), remove: (key: string) => { mocks.prefs.delete(key); } }) }));
 vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(), Share: { share: mocks.share },
   TextInput: (p: { accessibilityLabel?: string; value?: string; onChangeText?: (t: string) => void }) =>
     <input aria-label={p.accessibilityLabel} value={p.value ?? ''} onChange={(e) => p.onChangeText?.(e.target.value)} />,
@@ -67,6 +67,7 @@ let devicesFail = false;
 const ACCOUNT_PASSWORD = 'senha-da-conta';
 let deletedWith: string | null = null;
 let deleteSessionDead = false;
+let settings = { require_approval: false, has_password: true };
 // Segura a resposta do DELETE até o teste soltar: abre a janela de trocar de conta no meio.
 let deleteGate: Promise<void> | null = null;
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
@@ -75,13 +76,9 @@ const NOW = new Date((CREATED_AT + 120) * 1000);
 const row = (device_id: string, name: string, status: string) => ({ device_id, name, status, created_at: CREATED_AT, approved_at: null, revoked_at: null });
 
 const button = (label: string) => [...el.querySelectorAll('[role="button"]')].find((b) => b.getAttribute('aria-label') === label) as HTMLButtonElement | undefined;
-const checkRow = (label: string) => {
-  const found = el.querySelector(`[role="checkbox"][aria-label="${label}"]`) as HTMLButtonElement | null;
-  expect(found, label).toBeTruthy();
-  return found!;
-};
 const serviceCalls = () => vi.mocked(fetch).mock.calls.map(([input, init]) => ({ url: new URL(String(input)), method: init?.method ?? 'GET',
   device: new Headers(init?.headers).get('X-Hangar-Device') }));
+const tickets = () => serviceCalls().filter((call) => /^\/v1\/machines\/\w+\/devices$/.test(call.url.pathname)).map((call) => call.url.pathname);
 
 beforeEach(async () => {
   mocks.vault.clear();
@@ -103,6 +100,7 @@ beforeEach(async () => {
   devicesFail = false;
   deletedWith = null;
   deleteSessionDead = false;
+  settings = { require_approval: false, has_password: true };
   deleteGate = null;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
@@ -121,6 +119,11 @@ beforeEach(async () => {
       emailState = { email: emailState?.pending ?? null, pending: null };
       return new Response(null, { status: 204 });
     }
+    if (url.pathname === '/v1/accounts/settings') {
+      if (init?.method === 'PUT') settings = { ...settings, ...JSON.parse(String(init.body)) };
+      return json(settings);
+    }
+    if (url.pathname === '/v1/accounts/deletion-code') return json({ request_id: 'req1' });
     if (url.pathname === '/v1/devices/ad1') return json({ status: deviceStatus });
     const removing = /^\/v1\/machines\/([^/]+)$/.exec(url.pathname)?.[1];
     if (removing && init?.method === 'DELETE') {
@@ -129,9 +132,14 @@ beforeEach(async () => {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === '/v1/accounts' && init?.method === 'DELETE') {
-      const { password } = JSON.parse(String(init.body));
+      const { password, email_code } = JSON.parse(String(init.body));
       if (deleteGate) await deleteGate;
       if (deleteSessionDead) return json({ error: 'não autorizado', reason: null }, 401);
+      if (email_code) {
+        if (email_code.request_id !== 'req1' || email_code.code !== '123456') return json({ error: 'código', reason: 'wrong_code' }, 401);
+        deletedWith = 'code';
+        return new Response(null, { status: 204 });
+      }
       if (password !== ACCOUNT_PASSWORD) return json({ error: 'senha incorreta', reason: 'wrong_password' }, 401);
       deletedWith = password;
       return new Response(null, { status: 204 });
@@ -152,7 +160,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-const render = () => act(async () => root.render(<ConnectMachines onDone={() => {}} />));
+const render = () => act(async () => root.render(<ConnectMachines />));
 
 it('lista de máquinas com erro mostra "Tentar de novo", que relê a lista', async () => {
   await render();
@@ -172,9 +180,8 @@ it('pendente mostra "Liberar este celular" com o código deste aparelho e não d
   await vi.waitFor(() => expect(el.textContent).toContain(m.connect_release_title()));
   expect(el.textContent).toContain(m.connect_release_waiting());
   await vi.waitFor(() => expect(el.textContent).toContain(installCode('a'.repeat(32))));
-  const pc3Row = checkRow('pc3');
-  expect(pc3Row.disabled || pc3Row.getAttribute('aria-disabled') === 'true').toBe(true);
-  expect(button(m.login_guest_enter_one())).toBeUndefined();
+  expect(el.textContent).toContain(m.connect_row_waiting());
+  expect(tickets()).toEqual([]);
   expect(el.textContent).not.toContain(m.connect_devices_all());
 });
 
@@ -213,7 +220,8 @@ describe('conta sem computador', () => {
     await render();
     await shown();
     await vi.waitFor(() => expect(el.textContent).toContain(installCode('a'.repeat(32))));
-    expect(el.textContent).toContain(m.connect_step_sign_in({ name: 'acme' }));
+    // O e-mail, e não o nome da conta, que pode ser sorteado.
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_step_sign_in({ name: 'acme@example.com' })));
     expect(el.textContent).toContain(m.connect_waiting_computer());
     expect(el.textContent).not.toContain(m.connect_release_waiting());
     expect(el.textContent).not.toContain(m.connect_account_computers_title());
@@ -263,29 +271,48 @@ describe('conta sem computador', () => {
   });
 });
 
-it('liberado, as ligadas vêm marcadas, a desligada não marca, e Entrar pede só as marcadas', async () => {
+it('cada linha diz a situação do computador, e o que a pessoa tirou só volta pelo Adicionar', async () => {
   deviceStatus = 'approved';
   machinesFail = false;
-  const pc4: ConnectMachine = { machine_id: 'pc4', name: 'pc4', host: 'pc4.acme.hangar.dev.br', online: true };
-  const pc5: ConnectMachine = { machine_id: 'pc5', name: 'pc5', host: 'pc5.acme.hangar.dev.br', online: false };
-  machineList = [pc3, pc4, pc5];
+  machineList = [{ ...pc3, machine_id: 'pc1', name: 'pc1', host: 'pc1.acme.hangar.dev.br' }, pc3,
+    { machine_id: 'pc5', name: 'pc5', host: 'pc5.acme.hangar.dev.br', online: false }];
+  useConnect.getState().removeFromApp(pc3);
   await render();
-  await vi.waitFor(() => expect(button(m.login_guest_enter_many({ n: '2' }))).toBeTruthy());
-  expect(checkRow('pc3').getAttribute('aria-checked')).toBe('true');
-  expect(checkRow('pc4').getAttribute('aria-checked')).toBe('true');
-  // Desligada não é marcável: a linha abre o detalhe dela.
-  expect(el.querySelector('[role="checkbox"][aria-label="pc5"]')).toBeNull();
-  expect(button('pc5')).toBeTruthy();
-  expect(el.textContent).toContain(m.connect_computer_off());
-  // Nada é pedido antes do toque.
-  expect(serviceCalls().some((call) => /^\/v1\/machines\/\w+\/devices$/.test(call.url.pathname))).toBe(false);
+  const add = `${m.connect_row_add()}, pc3`;
+  await vi.waitFor(() => expect(button(add)).toBeTruthy());
+  expect(el.textContent).toContain(m.connect_row_in_app());
+  expect(el.textContent).toContain(m.connect_row_when_on());
+  expect(tickets()).toEqual([]);
 
-  await act(async () => checkRow('pc4').click());
-  const enter = button(m.login_guest_enter_one());
-  expect(enter, 'o botão conta só as marcadas').toBeTruthy();
-  await act(async () => enter!.click());
-  await vi.waitFor(() => expect(serviceCalls().filter((call) => /^\/v1\/machines\/\w+\/devices$/.test(call.url.pathname))
-    .map((call) => call.url.pathname)).toEqual(['/v1/machines/pc3/devices']));
+  await act(async () => button(add)!.click());
+  await vi.waitFor(() => expect(tickets()).toEqual(['/v1/machines/pc3/devices']));
+});
+
+it('"Tirar deste app" tira só daqui, e o computador não volta sozinho', async () => {
+  deviceStatus = 'approved';
+  machinesFail = false;
+  machineList = [{ ...pc3, machine_id: 'pc1', name: 'pc1', host: 'pc1.acme.hangar.dev.br' }];
+  await render();
+  await vi.waitFor(() => expect(button('pc1')).toBeTruthy());
+  await act(async () => button('pc1')!.click());
+  await act(async () => button(m.connect_remove_from_app())!.click());
+  expect(useServers.getState().servers.map((server) => server.id)).toEqual(['pc2']);
+  await act(async () => { await useConnect.getState().refreshMachines(); });
+  expect(button(`${m.connect_row_add()}, pc1`)).toBeTruthy();
+  expect(tickets()).toEqual([]);
+  expect(serviceCalls().some((call) => call.method === 'DELETE')).toBe(false);
+});
+
+it('"Exigir aprovação" mostra o ajuste da conta e o toque o liga no serviço', async () => {
+  deviceStatus = 'approved';
+  machinesFail = false;
+  await render();
+  const toggle = () => el.querySelector(`[role="switch"][aria-label="${m.connect_require_approval_title()}"]`) as HTMLElement | null;
+  await vi.waitFor(() => expect(toggle()).toBeTruthy());
+  expect(toggle()!.getAttribute('aria-checked')).toBe('false');
+  await act(async () => toggle()!.click());
+  await vi.waitFor(() => expect(toggle()!.getAttribute('aria-checked')).toBe('true'));
+  expect(settings.require_approval).toBe(true);
 });
 
 it('o pedido esperando aparece no topo, com o mesmo código do celular que pediu, e sai da lista de celulares', async () => {
@@ -300,12 +327,12 @@ it('o pedido esperando aparece no topo, com o mesmo código do celular que pediu
   expect(text).toContain(m.connect_request_help());
   expect(text).toContain(m.connect_request_code({ code }));
   expect(text).toContain(m.connect_ago_min({ n: 2 }));
-  // Pedidos, depois celulares, depois computadores.
+  // Pedidos, depois computadores, depois celulares.
   const request = text.indexOf(m.connect_requests_title());
   expect(request).toBeGreaterThanOrEqual(0);
   expect(request).toBeLessThan(text.indexOf(m.connect_request_title({ name: 'Pixel' })));
   expect(request).toBeLessThan(text.indexOf(m.connect_devices_all()));
-  expect(text.indexOf(m.connect_devices_all())).toBeLessThan(text.indexOf(m.connect_account_computers_title()));
+  expect(text.indexOf(m.connect_account_computers_title())).toBeLessThan(text.indexOf(m.connect_devices_all()));
   // O pendente não se repete como linha da lista de celulares.
   expect(button('Pixel')).toBeUndefined();
 });
@@ -379,7 +406,7 @@ it('aparelhos de teste viram uma linha só, e Tirar os N tira o acesso de cada u
   alert.mockRestore();
 });
 
-it('computador mostra no ar ou desligado com a cidade, quando foi visto e se já está no app, e a contagem no título', async () => {
+it('computador mostra no ar ou desligado com a cidade, quando foi visto e se já está no app', async () => {
   deviceStatus = 'approved';
   machinesFail = false;
   const pc1: ConnectMachine = { machine_id: 'pc1', name: 'pc1', host: 'pc1.acme.hangar.dev.br', online: true, city: 'Uberlândia, MG' };
@@ -389,9 +416,8 @@ it('computador mostra no ar ou desligado com a cidade, quando foi visto e se já
   await render();
   await vi.waitFor(() => expect(button('pc1')).toBeTruthy());
   const text = el.textContent ?? '';
-  expect(text).toContain(`${m.connect_account_computers_title()}  ${m.connect_computers_count({ n: 2, online: 1 })}`);
   expect(text).toContain(m.connect_computer_online());
-  expect(text).toContain(m.connect_computer_in_your_app());
+  expect(text).toContain(m.connect_row_in_app());
   expect(text).toContain(m.connect_seen_in({ when: m.connect_ago_days({ n: 6 }) }));
   expect(text).toContain('São Paulo, SP');
 });
@@ -596,7 +622,7 @@ describe('excluir conta', () => {
   it('pede a senha, exclui a conta no serviço e sai dela com o aviso', async () => {
     const success = vi.spyOn(haptic, 'success');
     await open();
-    expect(el.textContent).toContain(m.connect_delete_account_body({ name: 'acme' }));
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_delete_account_body({ name: 'acme@example.com' })));
     const before = confirmButton()!;
     expect(before.disabled || before.getAttribute('aria-disabled') === 'true').toBe(true);
     await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
@@ -607,6 +633,29 @@ describe('excluir conta', () => {
     expect(mocks.vault.has('cp_connect_account_v1')).toBe(false);
     expect(success).toHaveBeenCalled();
     success.mockRestore();
+  });
+
+  it('conta sem senha: não oferece trocar senha nem e-mail, e é excluída pelo código do e-mail', async () => {
+    deviceStatus = 'approved';
+    settings = { require_approval: false, has_password: false };
+    mocks.vault.set('cp_connect_account_v1', JSON.stringify({ name: 'acme', token: 'account-token', serviceUrl: CONNECT_SERVICE_URL }));
+    machinesFail = false;
+    await render();
+    await vi.waitFor(() => expect(button(m.connect_password_title())).toBeUndefined());
+    expect(button(m.connect_email_change())).toBeUndefined();
+    await act(async () => button(m.connect_delete_account())!.click());
+    expect(el.querySelector(`input[aria-label="${m.connect_delete_account_password()}"]`)).toBeNull();
+
+    await act(async () => button(m.connect_reset_send())!.click());
+    await vi.waitFor(() => expect(confirmButton()).toBeTruthy());
+    await type(m.connect_email_code(), '000000');
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_code_wrong()));
+    expect(useConnect.getState().account).not.toBeNull();
+    await type(m.connect_email_code(), '123456');
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    expect(deletedWith).toBe('code');
   });
 
   it('senha errada mantém a conta e a folha aberta com o erro', async () => {

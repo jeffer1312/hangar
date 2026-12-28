@@ -378,7 +378,7 @@ pub(crate) fn connect_phase(step: ConnectStep) -> usize {
 /// O que a etapa do Connect mostra.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ConnectView {
-    /// O servidor ainda não está de pé: o formulário espera.
+    /// O servidor ainda não está de pé: a entrada na conta espera.
     Waiting,
     Reading,
     ReadFailed(String),

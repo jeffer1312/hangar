@@ -921,8 +921,10 @@ impl Hangar {
         self.start_remote_lists(cx);
     }
 
-    /// Tira de vez as entradas deste aparelho de uma máquina.
-    fn forget_entries(&mut self, entry_ids: &[String], cx: &mut Context<Self>) {
+    /// Tira de vez as entradas deste aparelho de uma máquina; a da conta do Connect não volta sozinha.
+    pub(super) fn forget_entries(&mut self, entry_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = self.servers.iter().filter(|s| entry_ids.contains(&s.id)).flat_map(super::account_machines::connect_hosts).collect();
+        self.keep_out(hosts, window, cx);
         self.servers.retain(|s| !entry_ids.contains(&s.id));
         for id in entry_ids { self.machines.ids.remove(id); self.machines.reasons.remove(id); }
         self.servers_rev += 1;
@@ -1044,7 +1046,7 @@ impl Hangar {
                 // Só deste aparelho: sai na hora. O painel só deixa a máquina se era ela que estava aberta.
                 None => {
                     let _ = this.update(cx, |this, cx| {
-                        this.forget_entries(&entries, cx);
+                        this.forget_entries(&entries, window, cx);
                         if this.machines.peer_open.as_deref() == Some(open_key.as_str()) { this.machines.peer_open = None; }
                         cx.notify();
                     });
@@ -1695,7 +1697,7 @@ impl Hangar {
                         if write == PeerWrite::Removed {
                             m.checks.remove(&id);
                             m.far_failed = far_failed;
-                            if !entries.is_empty() { self.forget_entries(&entries, cx); }
+                            if !entries.is_empty() { self.forget_entries(&entries, window, cx); }
                             let m = &mut self.machines;
                             // A máquina aberta saiu (por onde for): o painel volta a este servidor, e a chave velha não reabre
                             // sozinha se ela voltar à lista.
@@ -1816,7 +1818,9 @@ impl Hangar {
         self.drop_connection(window, cx);
         (self.api, self.server, self.unsaved_connection) = (None, None, None);
         // Só depois de a conexão acabar: com ela ativa, a gravação da lista devolveria a máquina ao arquivo.
-        if leave == Leave::Remove { self.forget_entries(&leaving, cx); }
+        if leave == Leave::Remove { self.forget_entries(&leaving, window, cx); }
+        // Com a conta guardada, os computadores dela voltariam sozinhos na próxima abertura.
+        else { self.sign_in_forget(window, cx); }
         self.reset_device(window, cx);
         self.server_config.reconnected(String::new());
         // Voltar pede o token de novo, como no web.

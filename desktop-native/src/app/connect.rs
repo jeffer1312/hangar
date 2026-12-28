@@ -6,8 +6,10 @@ use super::device::Remote;
 use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, section_head, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use super::sign_in::{email_code, looks_like_email};
-use hangar_connect_client::{AccountEmail, ConnectMachine, EntrySecret, MachineEntry};
+use super::account_machines::{AccountSource, EnterFailure, FLASH, Standing, connect_hosts, standing_label};
+use super::sign_in::{LinkPlace, email_code, looks_like_email};
+use gpui_kit::component::switch::Switch;
+use hangar_connect_client::{AccountEmail, AccountSettings, ConnectMachine, EntrySecret, MachineEntry};
 use hangar_api::status::{ConnectStage, ConnectStep};
 use gpui_kit::component::progress::Progress;
 
@@ -19,14 +21,16 @@ pub(super) const POLL_EVERY: Duration = Duration::from_secs(1);
 const FULL_EVERY: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Status { enabled: bool, running: bool, host: Option<String>, error: Option<String>, stage: Option<ConnectStage> }
+pub(super) struct Status { enabled: bool, running: bool, host: Option<String>, error: Option<String>, stage: Option<ConnectStage>,
+    /// O servidor entra na conta pela sessão do app, sem a senha; o de antes disso não manda o campo.
+    pub(super) link_session: bool }
 
 pub(super) fn parse_status(value: Value) -> Result<Status, String> {
     let flag = |key: &str| value.get(key).and_then(Value::as_bool).ok_or_else(|| tr("invalid_response"));
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     // Passo ilegível não derruba o resto do estado.
     let stage = value.get("stage").and_then(|stage| serde_json::from_value(stage.clone()).ok());
-    Ok(Status { enabled: flag("enabled")?, running: flag("running")?, host: text("host"), error: text("error"), stage })
+    Ok(Status { enabled: flag("enabled")?, running: flag("running")?, host: text("host"), error: text("error"), stage, link_session: value["link_session"] == true })
 }
 
 /// `running` é a supervisão ligada, `enabled` os dois filhos de pé: ligado e subindo ainda não é pronto.
@@ -344,12 +348,7 @@ pub(crate) fn computer_legend(online: bool, last_seen: Option<f64>, city: Option
     legend
 }
 
-/// `in_app`: já está na lista deste app.
-fn machine_legend(machine: &AccountMachine, in_app: bool, now: f64) -> Legend {
-    let mut legend = computer_legend(machine.online, machine.last_seen, machine.city.clone(), now);
-    if in_app { legend.push(said(tr("connect_in_your_app"))); }
-    legend
-}
+fn machine_legend(machine: &AccountMachine, now: f64) -> Legend { computer_legend(machine.online, machine.last_seen, machine.city.clone(), now) }
 
 fn legend_view(legend: Legend) -> Div {
     let mut line = div().flex().flex_wrap().items_center().gap_x(px(6.)).text_xs().text_color(theme::muted());
@@ -442,7 +441,7 @@ pub(crate) fn tests_revoke_label(count: usize) -> String {
 /// O cabeçalho de "Computadores da conta", com "5 · 3 no ar" quando a lista foi lida.
 pub(crate) fn computers_head(count: Option<(usize, usize)>) -> Div {
     let count = count.map(|(all, online)| tr("connect_computers_count").replace("{n}", &all.to_string()).replace("{online}", &online.to_string()));
-    section_head(IconName::Monitor, counted(tr("connect_computers_title"), count), Some(tr("connect_computers_help")), None, px(0.))
+    section_head(IconName::Monitor, counted(tr("connect_computers_title"), count), Some(tr_shared("connect_computers_subtitle", &[])), None, px(0.))
 }
 
 /// Este computador conta, sempre no ar. Lista não lida fica sem número, não com zero.
@@ -510,6 +509,8 @@ pub(super) fn failure_text(error: &Failure) -> String {
         Some("connect_not_linked") => tr_shared("connect_error_not_linked", &[]),
         Some("connect_already_linked") => tr("connect_error_already_linked"),
         Some("connect_machine_limit") => tr("connect_error_machine_limit"),
+        Some("connect_machine_taken") => tr_shared("connect_error_machine_taken", &[]),
+        Some("connect_same_login") => tr_shared("connect_error_same_login", &[]),
         Some("connect_account_taken") => tr_shared("connect_error_name_taken", &[]),
         Some("connect_account_created_link_failed") => tr("connect_error_account_created"),
         Some("connect_email_invalid") => tr_shared("connect_email_invalid", &[]),
@@ -529,6 +530,15 @@ pub(super) fn failure_text(error: &Failure) -> String {
 
 /// `None`: servidor ou serviço sem as rotas de e-mail (404); a página fica sem a seção e sem o aviso.
 fn email_read(result: Result<Value, Failure>) -> Result<Option<AccountEmail>, String> {
+    match result {
+        Err(error) if error.status == Some(404) => Ok(None),
+        result => result.map_err(|error| failure_text(&error))
+            .and_then(|value| serde_json::from_value(value).map(Some).map_err(|_| tr("invalid_response"))),
+    }
+}
+
+/// `None`: servidor ou serviço de antes do interruptor; a página fica sem ele.
+fn settings_read(result: Result<Value, Failure>) -> Result<Option<AccountSettings>, String> {
     match result {
         Err(error) if error.status == Some(404) => Ok(None),
         result => result.map_err(|error| failure_text(&error))
@@ -599,6 +609,12 @@ struct ThisMachine { machine_id: String, #[serde(default)] city: Option<String> 
 /// `GET /api/connect/machines`: as outras máquinas da conta; `added` diz se já estão no `peers.json` deste servidor.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub(super) struct AccountList { this: ThisMachine, machines: Vec<AccountMachine> }
+
+impl AccountMachine {
+    fn target(&self) -> ConnectMachine {
+        ConnectMachine { machine_id: self.machine_id.clone(), name: self.name.clone(), host: self.host.clone(), online: self.online }
+    }
+}
 
 fn parse_account(value: Value) -> Result<AccountList, String> {
     serde_json::from_value(value).map_err(|_| tr("invalid_response"))
@@ -908,6 +924,8 @@ pub(in crate::app) struct Connect {
     ticks: u32,
     devices: Remote<Vec<Device>>,
     saving: bool,
+    /// O envio em voo liga pela conta que acabou de entrar no app, sem formulário na tela.
+    by_session: bool,
     error: Option<String>,
     /// O aparelho da conta com Liberar, Recusar ou Tirar acesso em voo: um por vez.
     answering: Option<String>,
@@ -950,6 +968,10 @@ pub(in crate::app) struct Connect {
     /// O computador com "Remover da conta" em voo, e (computador, frase) da última remoção que falhou.
     removing: Option<String>,
     remove_error: Option<(String, String)>,
+    /// "Exigir aprovação de novos aparelhos", da conta; a mudança em voo e o erro da última.
+    approval: Remote<Option<AccountSettings>>,
+    approval_saving: bool,
+    approval_error: Option<String>,
 }
 
 impl Connect {
@@ -957,7 +979,7 @@ impl Connect {
     /// anterior não chegam mais (o filtro descarta), então nada fica esperando por elas.
     pub(super) fn carry_over(mut self) -> Self {
         (self.saving, self.preview_busy, self.linking, self.answering, self.local_answering) = (false, false, None, None, None);
-        (self.pruning, self.removing) = (false, None);
+        (self.pruning, self.removing, self.approval_saving, self.approval.loading, self.by_session) = (false, None, false, false, false);
         if let Some(step) = &mut self.email_step { step.busy = false; }
         self.signup = None;
         // A leitura em voo era da conexão anterior e a resposta não chega: a rodada lê de novo.
@@ -976,16 +998,19 @@ impl Connect {
     /// Resposta de ligar ou desligar: a fase nova, ou `None` com o erro já na tela.
     /// `creating`: o pedido enviado foi o de criar conta.
     fn saved(&mut self, result: Result<Value, Failure>, creating: bool) -> Option<Phase> {
-        self.saving = false;
+        (self.saving, self.by_session) = (false, false);
         let reply = link_reply(result, creating);
         if reply.to_login { self.entry = Some(Entry::Login); }
         match reply.status {
-            Ok(status) => {
+            Ok(mut status) => {
+                // Só o `GET` diz se o servidor aceita a sessão do app.
+                status.link_session |= self.status.ok().is_some_and(|before| before.link_session);
                 let now = phase(&status);
                 // Desligado: as máquinas e os pedidos eram da ligação que acabou.
                 if now == Phase::Unlinked {
                     (self.machines, self.machines_error, self.links, self.links_failing) = (Remote::default(), None, Vec::new(), false);
                     self.email.reset();
+                    self.approval.reset();
                 }
                 self.entry = None;
                 self.status.set(Ok(status));
@@ -1062,6 +1087,8 @@ pub(super) enum ConnectReply {
     /// "Tirar os sem uso há 30 dias": quantos saíram, de quantos, e o primeiro erro.
     Pruned { removed: usize, total: usize, failure: Option<Failure> },
     MachineRemoved(String, Result<Value, Failure>),
+    Approval(u64, Result<Value, Failure>),
+    ApprovalSaved(Result<Value, Failure>),
 }
 
 /// A prévia do Connect para `port` da máquina de `api`; abrir outra fecha a anterior.
@@ -1078,15 +1105,18 @@ pub(super) async fn request_preview(api: &Api, port: u16) -> Result<Value, Failu
 }
 
 /// Pede ao servidor conectado o bilhete da conta e entra na máquina com ele. `server`: o nome dele, para a falha.
-async fn enter_machine(api: &Api, machine: &ConnectMachine, server: &str, waiting: impl FnOnce() + Send) -> Result<(MachineEntry, Option<String>), String> {
-    let secret = EntrySecret::new().map_err(|error| super::sign_in::failure_text(&error, false))?;
+pub(super) async fn enter_machine(api: &Api, machine: &ConnectMachine, server: &str, waiting: impl FnOnce() + Send)
+    -> Result<(MachineEntry, Option<String>), EnterFailure> {
+    let secret = EntrySecret::new().map_err(|error| EnterFailure::of_client(&error, super::sign_in::failure_text(&error, false)))?;
     let name = super::sign_in::device_name();
     let body = json!({"device_name": name, "verifier": secret.verifier()});
     let ticket = api.server_send(reqwest::Method::POST, &["connect", "machines", &machine.machine_id, "ticket"], Some(body), 20).await
-        .map_err(|error| if api::route_missing(&error) { tr("connect_computer_server_old").replace("{name}", server) } else { failure_text(&error) })?;
+        .map_err(|error| EnterFailure::of_server(&error,
+            if api::route_missing(&error) { tr("connect_computer_server_old").replace("{name}", server) } else { failure_text(&error) }))?;
+    let client = super::sign_in::new_client().map_err(|text| EnterFailure { text, retry: true })?;
     // 401 aqui é a máquina recusando o bilhete, não a senha da conta, que ninguém digitou.
-    let entry = super::sign_in::new_client()?.enter_with_ticket(machine, &name, None, &secret, &ticket, waiting).await
-        .map_err(|error| if error.status() == Some(401) { tr_shared("connect_error_refused", &[]) } else { super::sign_in::failure_text(&error, false) })?;
+    let entry = client.enter_with_ticket(machine, &name, None, &secret, &ticket, waiting).await.map_err(|error| EnterFailure::of_client(&error,
+        if error.status() == Some(401) { tr_shared("connect_error_refused", &[]) } else { super::sign_in::failure_text(&error, false) }))?;
     Ok(super::sign_in::entered(entry).await)
 }
 
@@ -1112,6 +1142,8 @@ impl Hangar {
         // Criar conta em voo: a etapa do código nasceria com a senha para o Reenviar.
         if let Some((_, _, password)) = self.connect.signup.as_mut() { password.clear(); }
         for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+        // Com o e-mail já provado a ligação termina mesmo com a página fechada.
+        if !self.sign_in.proven() { self.sign_in_leave(LinkPlace::Page); }
     }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
@@ -1125,7 +1157,36 @@ impl Hangar {
         self.load_account_machines(cx);
         self.load_peer_links();
         self.load_connect_email(cx);
+        self.load_approval(cx);
         self.connect.reminders.get_or_insert_with(read_reminders);
+    }
+
+    /// A conta mudou por fora da página (computador que entrou, aparelho negado): com ela aberta, as listas são relidas.
+    pub(super) fn connect_account_changed(&mut self, cx: &mut Context<Self>) {
+        if self.settings != Some(Page::Connect) { return; }
+        self.load_account_machines(cx);
+        self.load_connect_devices(cx);
+        self.load_peer_links();
+    }
+
+    fn load_approval(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let seq = self.connect.approval.start();
+        let done = self.connect_send_later();
+        self.runtime.spawn(async move { done(ConnectReply::Approval(seq, api.server_read(&["connect", "account-settings"], &[], 15).await)).await });
+        cx.notify();
+    }
+
+    fn save_approval(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.connect.approval_saving { return; }
+        let Some(api) = self.api.clone() else { return };
+        (self.connect.approval_saving, self.connect.approval_error) = (true, None);
+        let done = self.connect_send_later();
+        self.runtime.spawn(async move {
+            let body = json!({"require_approval": on});
+            done(ConnectReply::ApprovalSaved(api.server_send(reqwest::Method::PUT, &["connect", "account-settings"], Some(body), 15).await)).await
+        });
+        cx.notify();
     }
 
     /// Pergunta ao serviço: só ao abrir a página e depois de mudar o e-mail, nunca na rodada.
@@ -1197,50 +1258,36 @@ impl Hangar {
         self.runtime.spawn(async move { done(ConnectReply::Links(api.server_read(&["connect", "peers"], &[], 10).await)).await });
     }
 
-    /// Este app entra na máquina com credencial própria, e os dois computadores se ligam para as sessões de um falarem com
-    /// as do outro. Já no app, só a ligação que falhou é refeita.
+    /// "Adicionar" e "Tentar de novo": este app entra na máquina com credencial própria.
     fn add_account_machine(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(source), Some(list)) = (self.page_source(), self.connect.machines.ok()) else { return };
+        let Some(target) = list.machines.iter().find(|machine| machine.machine_id == id).map(AccountMachine::target) else { return };
+        (self.connect.link_error, self.connect.remove_error) = (None, None);
+        self.add_by_hand(target, Some(source), window, cx);
+    }
+
+    /// A lista da página é a da conta do servidor conectado: quem falta entra por ele.
+    fn page_source(&self) -> Option<AccountSource> {
+        Some(AccountSource::Server { api: self.api.clone()?, label: self.connect.machines.ok()?.this.machine_id.clone() })
+    }
+
+    /// Já no app, só a ligação entre os dois computadores, que falhou, é refeita.
+    fn relink_account_machine(&mut self, id: String, cx: &mut Context<Self>) {
         if self.connect.linking.is_some() { return; }
         let Some(api) = self.api.clone() else { return };
-        let Some(list) = self.connect.machines.ok() else { return };
-        let Some(machine) = list.machines.iter().find(|machine| machine.machine_id == id) else { return };
-        let (server, link, connection) = (list.this.machine_id.clone(), !machine.added, self.connection);
-        let target = ConnectMachine { machine_id: id.clone(), name: machine.name.clone(), host: machine.host.clone(), online: machine.online };
-        let enter = !self.in_app_list(&machine.host);
         (self.connect.linking, self.connect.link_error, self.connect.remove_error) = (Some(id.clone()), None, None);
         let done = self.connect_send_later();
-        let start_link = move |api: Api| async move {
-            done(ConnectReply::LinkStarted(api.server_send(reqwest::Method::POST, &["connect", "peers", &id, "link"], None, 15).await)).await
-        };
-        cx.notify();
-        if !enter { self.runtime.spawn(start_link(api)); return; }
-        // Fora do canal da conexão: o token sai uma vez só, e trocar de servidor no meio não pode perdê-lo.
-        let (tx, rx) = futures::channel::oneshot::channel();
-        let (waiting, asked) = futures::channel::oneshot::channel::<()>();
-        let name = target.name.clone();
         self.runtime.spawn(async move {
-            let result = enter_machine(&api, &target, &server, move || { let _ = waiting.send(()); }).await;
-            let entered = result.is_ok();
-            let _ = tx.send(result);
-            if entered && link { start_link(api).await; }
+            done(ConnectReply::LinkStarted(api.server_send(reqwest::Method::POST, &["connect", "peers", &id, "link"], None, 15).await)).await
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if asked.await.is_ok() {
-                let _ = this.update_in(cx, |_, window, cx| window.push_notification(Notification::info(
-                    tr("connect_computer_approve_there").replace("{name}", &name)), cx));
-            }
-            let Ok(result) = rx.await else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
-                let here = this.connection == connection;
-                if here && !(link && result.is_ok()) { this.connect.linking = None; }
-                match result {
-                    Ok((entry, machine_id)) => { this.keep_entered(super::servers::new_id(), entry, machine_id, cx); }
-                    Err(error) if here => this.connect.link_error = Some(error),
-                    Err(error) => window.push_notification(Notification::warning(error), cx),
-                }
-                cx.notify();
-            });
-        }).detach();
+        cx.notify();
+    }
+
+    /// "Tirar deste app": sai só daqui e não volta sozinho; na conta ele continua.
+    fn take_from_app(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let entries: Vec<String> = self.servers.iter().filter(|entry| connect_hosts(entry).iter().any(|at| at == host)).map(|entry| entry.id.clone()).collect();
+        self.forget_entries(&entries, window, cx);
+        cx.notify();
     }
 
     fn load_connect_preview(&self) {
@@ -1381,6 +1428,16 @@ impl Hangar {
         cx.notify();
     }
 
+    /// O e-mail foi provado na página: o servidor a ligar, com as etapas já na tela.
+    pub(super) fn connect_link_started(&mut self) -> Option<Api> {
+        let api = self.api.clone().filter(|_| !self.connect.saving)?;
+        (self.connect.saving, self.connect.by_session, self.connect.entry, self.connect.error) = (true, true, None, None);
+        Some(api)
+    }
+
+    /// O formulário de conta e senha no lugar da entrada; `error` diz por que ele abriu.
+    pub(super) fn connect_by_password(&mut self, error: Option<String>) { (self.connect.entry, self.connect.error) = (Some(Entry::Login), error); }
+
     fn confirm_unlink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         chrome::confirm_alert(window, cx, tr("connect_off_title"), tr("connect_off_body"), tr("connect_off"), ButtonVariant::Danger, move |_, cx| {
@@ -1500,12 +1557,25 @@ impl Hangar {
                     None => { self.load_connect(cx); self.load_account_machines(cx); }
                 }
                 self.load_connect_email(cx);
+                self.load_approval(cx);
                 self.load_connect_devices(cx);
                 self.load_local_devices(cx);
             }
             ConnectReply::Machines(seq, result) => {
                 let result = result.map_err(|error| failure_text(&error)).and_then(parse_account);
                 if !self.connect.machines_read(seq, result) { return; }
+                if let Some(source) = self.page_source() {
+                    let machines: Vec<ConnectMachine> = self.connect.machines.ok().into_iter().flat_map(|list| list.machines.iter().map(AccountMachine::target)).collect();
+                    self.add_missing(&source, &machines, window, cx);
+                }
+            }
+            ConnectReply::Approval(seq, result) => if !self.connect.approval.finish(seq, settings_read(result)) { return; },
+            ConnectReply::ApprovalSaved(result) => {
+                self.connect.approval_saving = false;
+                match settings_read(result) {
+                    Ok(settings) => self.connect.approval.set(Ok(settings)),
+                    Err(error) => self.connect.approval_error = Some(error),
+                }
             }
             ConnectReply::Links(result) => if let Some(line) = self.connect.links_read(result) { crate::log_line(&line); },
             ConnectReply::LinkStarted(result) => {
@@ -1791,20 +1861,22 @@ impl Hangar {
         section
     }
 
-    /// A abertura de quem nunca ligou: o que o Connect dá e os dois caminhos.
-    fn render_connect_hero(&self, cx: &mut Context<Self>) -> Div {
+    /// A abertura de quem nunca ligou: o que o Connect dá e a entrada; sem ela (servidor de antes da ligação pela sessão), os dois
+    /// caminhos do formulário.
+    fn render_connect_hero(&self, sign_in: Option<Div>, cx: &mut Context<Self>) -> Div {
         let width = px(400.);
-        settings_box().p_6().items_center().gap_3()
+        let hero = settings_box().p_6().items_center().gap_3()
             .child(connect_mark("connect-hero-mark", 72., false, cx.reduce_motion()))
             .child(div().text_2xl().font_weight(FontWeight::BOLD).child(tr_shared("connect_title", &[])))
             .child(div().max_w(width).text_sm().text_color(theme::muted()).text_center().whitespace_normal().child(tr_shared("connect_hero_subtitle", &[])))
             .child(chip(tr_shared("connect_free", &[]), theme::accent_text(), theme::accent_dim()))
-            .child(connect_perks().w_full().max_w(width))
-            .child(div().w_full().max_w(px(320.)).pt_2().flex().flex_col().gap_2()
-                .child(Button::new("connect-create").primary().w_full().label(tr_shared("connect_create_free", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (Some(Entry::Create), None); cx.notify(); })))
-                .child(Button::new("connect-have-account").outline().w_full().label(tr_shared("connect_have_account", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (Some(Entry::Login), None); cx.notify(); }))))
+            .child(connect_perks().w_full().max_w(width));
+        if let Some(sign_in) = sign_in { return hero.child(sign_in.w_full().max_w(width).pt_2()); }
+        hero.child(div().w_full().max_w(px(320.)).pt_2().flex().flex_col().gap_2()
+            .child(Button::new("connect-create").primary().w_full().label(tr_shared("connect_create_free", &[]))
+                .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (Some(Entry::Create), None); cx.notify(); })))
+            .child(Button::new("connect-have-account").outline().w_full().label(tr_shared("connect_have_account", &[]))
+                .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (Some(Entry::Login), None); cx.notify(); }))))
     }
 
     /// Criar conta ou entrar nela, e já ligar este computador. `relink` é a ligação gravada que parou.
@@ -1817,6 +1889,8 @@ impl Hangar {
             else { (tr("connect_login_title"), tr("connect_link_help")) };
         let label = link_button_label(saving, relink, create);
         let email_ok = link_form_ready(form, create, cx);
+        // Com a entrada pelo e-mail na abertura, só daqui se chega ao outro formulário.
+        let other = !relink && self.connect.status.ok().is_some_and(|status| status.link_session);
         Some(settings_box().p_5().gap_3()
             .child(div().flex().items_center().gap_2()
                 .child(connect_mark("connect-form-mark", 24., false, true))
@@ -1827,7 +1901,13 @@ impl Hangar {
                 .child(Button::new("connect-on").primary().label(label).loading(saving).disabled(saving || !email_ok)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_link(window, cx))))
                 .when(!relink, |el| el.child(Button::new("connect-back").ghost().label(tr_shared("comum_voltar", &[])).disabled(saving)
-                    .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (None, None); cx.notify(); }))))))
+                    .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (None, None); cx.notify(); }))))
+                .when(other, |el| el.child(div().flex_1()).child(Button::new("connect-other-form").ghost().disabled(saving)
+                    .label(tr_shared(if create { "connect_have_account" } else { "connect_create_free" }, &[]))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        (this.connect.entry, this.connect.error) = (Some(if create { Entry::Login } else { Entry::Create }), None);
+                        cx.notify();
+                    }))))))
     }
 
     /// Cadastrar ou trocar o e-mail (e-mail e senha atual) e, depois, o código que chegou nele.
@@ -1867,46 +1947,57 @@ impl Hangar {
     }
 
     /// O mesmo nome de máquina num servidor desta lista: pelo endereço do Connect.
-    fn in_app_list(&self, host: &str) -> bool {
+    pub(super) fn in_app_list(&self, host: &str) -> bool {
         saved_with_connect(&self.servers, host) || self.remote.contains_key(&super::servers::norm(&format!("https://{host}")))
     }
 
-    /// Um computador da conta: estado, onde foi visto e se já está neste app; as ações moram no "⋯".
+    /// Um computador da conta: estado, onde foi visto e, à direita, a situação dele neste app ou o botão que a resolve.
     fn render_account_computer(&self, machine: &AccountMachine, now: f64, cx: &mut Context<Self>) -> AnyElement {
         let id = machine.machine_id.as_str();
         let link = self.connect.links.iter().find(|link| link.machine_id == id);
-        // Só a lista deste app conta: o servidor conhecer a máquina (`added`) não a abre aqui.
-        let in_app = self.in_app_list(&machine.host);
-        // Ligar entre PCs da conta não pede aprovação: enquanto o pedido anda, a legenda mostra a espera.
-        let adding = self.connect.linking.as_deref() == Some(id)
-            || link.is_some_and(|link| matches!(link.stage.as_str(), "requesting" | "waiting_approval"));
-        let removing = self.connect.removing.as_deref() == Some(id);
-        let mut legend = machine_legend(machine, in_app, now);
-        if adding && !machine.added { legend.push(said(tr("connect_computer_adding"))); }
-        if removing { legend.push(said(tr("connect_computer_removing"))); }
+        let standing = self.account_standing(&machine.host, machine.online);
+        let in_app = standing == Standing::InApp;
+        let mut legend = machine_legend(machine, now);
+        if self.connect.removing.as_deref() == Some(id) { legend.push(said(tr("connect_computer_removing"))); }
         let failed = link.filter(|link| link.stage == "failed").and_then(|link| link.message.clone());
-        // A ligação que falhou depois de a máquina entrar no app se repete pelo mesmo botão.
-        let relink = in_app && !machine.added && (failed.is_some() || self.connect.link_error.is_some());
-        let can_add = (!in_app || relink) && machine.online && !adding && self.connect.linking.is_none();
+        // A ligação que falhou depois de a máquina entrar no app se repete pelo menu.
+        let relink = in_app && !machine.added && machine.online && self.connect.linking.is_none() && (failed.is_some() || self.connect.link_error.is_some());
+        let refused = if let Standing::Failed(error) = &standing { Some(error.clone()) } else { None };
+        let state = standing_label(&standing, false).map(IntoElement::into_any_element).unwrap_or_else(|| {
+            let id = machine.machine_id.clone();
+            Button::new(SharedString::from(format!("connect-computer-add-{id}"))).outline().small().flex_shrink_0()
+                .label(tr_shared(if refused.is_some() { "connect_retry" } else { "connect_row_add" }, &[]))
+                .on_click(cx.listener(move |this, _, window, cx| this.add_account_machine(id.clone(), window, cx))).into_any_element()
+        });
         let look = RowLook { id: machine.machine_id.clone(), name: machine.name.clone(), badge: None, legend,
-            error: error_of(&self.connect.remove_error, id).or(failed) };
-        account_row(look, Some(self.computer_menu(machine, can_add, cx).into_any_element()), false).into_any_element()
+            error: error_of(&self.connect.remove_error, id).or(refused).or(failed) };
+        let right = div().flex().items_center().gap_2().flex_shrink_0().child(state).child(self.computer_menu(machine, in_app, relink, cx));
+        let row = account_row(look, Some(right.into_any_element()), false);
+        if !self.just_added(&machine.host) || cx.reduce_motion() { return row.into_any_element(); }
+        row.with_animation(SharedString::from(format!("connect-computer-new-{id}")), Animation::new(FLASH),
+            |el, t| el.bg(theme::success().alpha(0.18 * (1. - t)))).into_any_element()
     }
 
-    /// O "⋯" da linha: Adicionar a este app quando cabe, e Remover da conta.
-    fn computer_menu(&self, machine: &AccountMachine, can_add: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (id, name) = (machine.machine_id.clone(), machine.name.clone());
+    /// O "⋯" da linha: Tirar deste app, que só mexe aqui, separado de Remover da conta.
+    fn computer_menu(&self, machine: &AccountMachine, in_app: bool, relink: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, name, host) = (machine.machine_id.clone(), machine.name.clone(), machine.host.clone());
         let weak = cx.entity().downgrade();
         computer_menu_button(&id, &name, self.connect.removing.is_some())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let (add_weak, add_id) = (weak.clone(), id.clone());
+                let mut menu = sidebar::menu_style(menu).min_w(px(COMPUTER_MENU_WIDTH));
+                if relink {
+                    let (weak, id) = (weak.clone(), id.clone());
+                    menu = menu.item(PopupMenuItem::new(tr_shared("connect_retry", &[])).on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.relink_account_machine(id.clone(), cx));
+                    }));
+                }
+                if in_app {
+                    let (weak, host) = (weak.clone(), host.clone());
+                    menu = menu.item(PopupMenuItem::new(tr_shared("connect_remove_from_app", &[])).on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.take_from_app(&host, window, cx));
+                    })).separator();
+                }
                 let (weak, id, name) = (weak.clone(), id.clone(), name.clone());
-                let menu = sidebar::menu_style(menu).min_w(px(COMPUTER_MENU_WIDTH));
-                let menu = if can_add {
-                    menu.item(PopupMenuItem::new(tr_shared("connect_computer_add", &[])).on_click(move |_, window, cx| {
-                        let _ = add_weak.update(cx, |this, cx| this.add_account_machine(add_id.clone(), window, cx));
-                    }))
-                } else { menu };
                 menu.item(PopupMenuItem::element(|_, _| computer_remove_item()).on_click(move |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.root_focus.focus(window, cx);
@@ -1914,6 +2005,25 @@ impl Hangar {
                     });
                 }))
             })
+    }
+
+    /// "Exigir aprovação de novos aparelhos": vale na conta inteira. Serviço antigo não tem, e a caixa não aparece.
+    fn render_approval(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let on = match &self.connect.approval.value {
+            Some(Ok(Some(settings))) => settings.require_approval,
+            Some(Err(error)) => return Some(div().child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("connect-approval-error").role(Role::Alert))),
+            None | Some(Ok(None)) => return None,
+        };
+        let title = tr_shared("connect_require_approval_title", &[]);
+        let busy = self.connect.approval_saving || self.connect.approval.loading;
+        Some(div().flex().flex_col().gap_2()
+            .child(settings_box().child(div().flex().items_center().gap_3().px_4().py_3()
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title.clone()))
+                    .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_require_approval_hint", &[]))))
+                .child(Switch::new("connect-require-approval").checked(on).disabled(busy).accessibility_label(title)
+                    .on_click(cx.listener(|this, on: &bool, _, cx| this.save_approval(*on, cx))))))
+            .children(self.connect.approval_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("connect-approval-save-error").role(Role::Alert))))
     }
 
     /// "Computadores da conta": este computador primeiro, depois os outros, os no ar antes.
@@ -2006,7 +2116,7 @@ impl Hangar {
             .or_else(|| self.connect.machines.ok().map(|list| list.this.machine_id.clone())).unwrap_or_else(|| tr("connect_computer_this"))
     }
 
-    pub(super) fn render_connect(&mut self, cx: &mut Context<Self>) -> SettingsPage {
+    pub(super) fn render_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let mut header = PageHeader::new(Page::Connect.title())
             .action(tutorials::connect());
         // Fora do "ligado" a página é um formulário ou um aviso: fica na largura de leitura, encostada à esquerda.
@@ -2044,7 +2154,13 @@ impl Hangar {
         match shown {
             Shown::Unlinked => {
                 page = match self.connect.entry {
-                    None => page.child(self.render_connect_hero(cx)),
+                    // O envio já saiu, e o servidor só diz o passo na próxima leitura.
+                    None if self.connect.by_session => page.child(link_steps(0, None, None, cx.reduce_motion())),
+                    None => {
+                        // O cartão de conexão aberto por cima usa a mesma entrada.
+                        let sign_in = (status.link_session && !self.connection_dialog).then(|| self.render_link_entry(LinkPlace::Page, window, cx));
+                        page.child(self.render_connect_hero(sign_in, cx))
+                    }
                     Some(entry) => page.children(self.render_connect_form(entry, false, cx)),
                 };
                 // A conta criada com a ligação falhando chega aqui ainda com a etapa do código aberta.
@@ -2083,8 +2199,8 @@ impl Hangar {
             let site = site.then(|| self.render_site(cx)).flatten();
             return SettingsPage::new(header, narrow(page.child(self.render_phones(cx)).children(site).child(connect_footer())));
         }
-        let page = page.gap_6().child(self.render_phones(cx)).child(self.render_computers(&host, cx)).children(self.render_site(cx))
-            .child(connect_footer());
+        let page = page.gap_6().child(self.render_computers(&host, cx)).children(self.render_approval(cx)).child(self.render_phones(cx))
+            .children(self.render_site(cx)).child(connect_footer());
         SettingsPage::new(header, page)
     }
 }
@@ -2472,7 +2588,7 @@ mod tests {
         assert_eq!(request_legend(None, None, Some("4F2K"), 110.).len(), 1, "pedido só desta máquina, de servidor antigo");
     }
 
-    /// No ar: estado e cidade. Desligado: quando e onde foi visto. "no seu app" quando já está aqui.
+    /// No ar: estado e cidade. Desligado: quando e onde foi visto.
     #[test]
     fn machine_legend_says_where_it_is_or_was_seen() {
         crate::i18n::english_in_this_thread(false);
@@ -2481,11 +2597,10 @@ mod tests {
             {"machine_id": "mac", "name": "mac", "host": "mac.j.hangar.dev.br", "online": false, "added": false, "city": "São Paulo, SP", "last_seen": 1000.0},
             {"machine_id": "old", "name": "old", "host": "old.j.hangar.dev.br", "online": false, "added": false}]})).unwrap();
         let now = 1000. + 6. * 86_400.;
-        assert_eq!(machine_legend(&list.machines[0], true, now), vec![vec![Bit::Online(true)], vec![Bit::Place("Uberlândia, MG".into())],
-            vec![Bit::Text(tr("connect_in_your_app"))]]);
-        assert_eq!(machine_legend(&list.machines[1], false, now), vec![vec![Bit::Online(false)],
+        assert_eq!(machine_legend(&list.machines[0], now), vec![vec![Bit::Online(true)], vec![Bit::Place("Uberlândia, MG".into())]]);
+        assert_eq!(machine_legend(&list.machines[1], now), vec![vec![Bit::Online(false)],
             vec![Bit::Text(tr("connect_seen_in").replace("{when}", "há 6 d")), Bit::Place("São Paulo, SP".into())]]);
-        assert_eq!(machine_legend(&list.machines[2], false, now), vec![vec![Bit::Online(false)]], "serviço antigo: só o estado");
+        assert_eq!(machine_legend(&list.machines[2], now), vec![vec![Bit::Online(false)]], "serviço antigo: só o estado");
     }
 
     #[test]
@@ -2752,7 +2867,7 @@ mod tests {
     }
 
     fn linked(running: bool, enabled: bool, stage: Option<ConnectStage>) -> Status {
-        Status { enabled, running, host: Some("mesa.conta.hangar.dev.br".into()), error: None, stage }
+        Status { enabled, running, host: Some("mesa.conta.hangar.dev.br".into()), error: None, stage, link_session: false }
     }
 
     #[test]
@@ -2764,6 +2879,28 @@ mod tests {
         assert_eq!(read(json!({"step": "warp_drive"})).map(|stage| stage.step), Some(ConnectStep::Unknown), "passo de servidor mais novo");
         assert_eq!(read(json!(3)), None, "passo ilegível não derruba o estado");
         assert_eq!(parse_status(json!({"enabled": false, "running": false})).unwrap().stage, None, "servidor antigo");
+    }
+
+    #[test]
+    fn the_session_link_is_known_only_from_the_status_read() {
+        let read = |value: serde_json::Value| parse_status(value).unwrap();
+        assert!(read(json!({"enabled": false, "running": false, "link_session": true})).link_session);
+        assert!(!read(json!({"enabled": false, "running": false})).link_session, "servidor antigo só tem o formulário de senha");
+
+        let mut connect = super::Connect { saving: true, by_session: true, ..Default::default() };
+        connect.status.set(Ok(read(json!({"enabled": true, "running": true, "host": "mesa.conta.hangar.dev.br", "link_session": true}))));
+        connect.saved(Ok(json!({"enabled": false, "running": false})), false);
+        assert!(connect.status.ok().unwrap().link_session, "a resposta de desligar não traz o campo e não tira a entrada pelo e-mail");
+        assert!(!connect.saving && !connect.by_session);
+    }
+
+    #[test]
+    fn a_refused_session_link_goes_back_to_the_sign_in() {
+        let mut connect = super::Connect { saving: true, by_session: true, ..Default::default() };
+        connect.status.set(Ok(status(false, false, None)));
+        assert!(connect.saved(refused("connect_machine_taken"), false).is_none());
+        assert!(connect.entry.is_none() && !connect.by_session, "sem formulário de senha no lugar da entrada");
+        assert!(connect.error.is_some());
     }
 
     /// Enquanto liga, a lista dos passos ocupa o lugar do cartão, também na fase já ligada (certificado, conferência).
