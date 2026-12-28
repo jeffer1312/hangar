@@ -32,7 +32,7 @@ function tasksOf(data: Summary, d: Derived, speed: SpeedCard[], connect: Connect
   const [tool, use] = tools[0] ?? [];
   return [
     view?.fails24h ? { id: "connect", now: true, title: <><b>{quantity(view.fails24h, "tentativa", "tentativas")}</b> de entrar no Connect {view.fails24h === 1 ? "falhou" : "falharam"} nas últimas 24 h</>,
-      note: who ? "Quem mais aparece: " + nameLabel(who.name) + ", " + lowerFirst(outcome(who.outcome)[0]) + ", " + quantity(who.count, "vez", "vezes") + " em 7 dias." : "", act: "Ver quem foi" } : null,
+      note: who ? "Quem mais aparece: " + nameLabel(who.name) + ", " + lowerFirst(outcome(who.outcome, who.kind)[0]) + ", " + quantity(who.count, "vez", "vezes") + " em 7 dias." : "", act: "Ver quem foi" } : null,
     active.length ? { id: "problems", now: true, title: <><b>{quantity(active.length, "erro", "erros")}</b> {active.length === 1 ? "continua acontecendo" : "continuam acontecendo"}</>,
       note: "O que atinge mais gente: “" + headline(active[0]) + "”, em " + quantity(active[0].machines, "máquina", "máquinas") + ".", act: "Ver os erros" }
       : !data.records.length && d.failCount ? { id: "problems", now: false, title: <><b>{quantity(d.failCount, "falha", "falhas")}</b> no período</>, note: "Sem o detalhe de quando foi a última.", act: "Ver as falhas" } : null,
