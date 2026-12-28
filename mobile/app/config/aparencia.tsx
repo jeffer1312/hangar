@@ -99,7 +99,7 @@ export default function Aparencia() {
   const rowOptions = useRowOptions((s) => s.options);
   const allRowOptions = ROW_OPTIONS.every((o) => rowOptions[o]);
 
-  const { scroll, onScroll, at, shortcuts, floatingHeader } = useAppearanceSections();
+  const { scroll, scrollSize, onScroll, at, shortcuts, floatingHeader } = useAppearanceSections();
 
   const TEMAS: ReadonlyArray<Option<Tema>> = [
     { v: 'system', label: m.native_settings_theme_auto(), aria: m.config_idioma_sistema() },
@@ -254,7 +254,7 @@ export default function Aparencia() {
   );
 
   return (
-    <Pagina scrollRef={scroll} onScroll={onScroll} contentStyle={styles.content} floatingHeader={floatingHeader}>
+    <Pagina scrollRef={scroll} scrollSize={scrollSize} onScroll={onScroll} contentStyle={styles.content} floatingHeader={floatingHeader}>
       <View style={styles.lead}>
         <Text style={[styles.leadText, { color: c.muted }]}>{m.config_aparencia_lead()}</Text>
         <Pill label={m.native_settings_reset()} icon="RotateCcw" onPress={() => ap().redefinir()} />
