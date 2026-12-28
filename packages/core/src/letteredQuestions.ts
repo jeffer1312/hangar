@@ -8,7 +8,7 @@ export interface LetteredQuestion {
   letters: string[];
 }
 
-/** Letra escolhida por pergunta (`null` = pergunta única, sem número). */
+/** Letras escolhidas por pergunta, em ordem alfabética (`AC`); `null` = pergunta única, sem número. */
 export type LetteredPicks = ReadonlyMap<number | null, string>;
 
 const BULLETS = ['- ', '* ', '+ '];
@@ -160,7 +160,7 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
 
 export function composeLettered(picks: LetteredPicks): string {
   return [...picks].sort(([a], [b]) => (a ?? 0) - (b ?? 0))
-    .map(([number, letter]) => (number === null ? letter : `${number}${letter}`)).join(' ');
+    .map(([number, letters]) => `${number ?? ''}${letters}`).join(' ');
 }
 
 /** Toda pergunta da resposta tem letra marcada: só então as respostas saem juntas. */
@@ -168,18 +168,25 @@ export function letteredComplete(questions: readonly LetteredQuestion[], picks: 
   return questions.length > 0 && !!picks && questions.every((q) => picks.has(q.number));
 }
 
-/** Marca a letra, troca a da mesma pergunta ou desmarca quando já era ela. */
+/** Marca a letra junto das outras da mesma pergunta, ou a desmarca quando já estava marcada. */
 export function toggleLettered(picks: LetteredPicks, number: number | null, letter: string): Map<number | null, string> {
   const next = new Map(picks);
-  if (next.get(number) === letter) next.delete(number);
-  else next.set(number, letter);
+  const before = next.get(number) ?? '';
+  const letters = before.includes(letter) ? before.replace(letter, '') : [...before, letter].sort().join('');
+  if (letters) next.set(number, letters);
+  else next.delete(number);
   return next;
 }
 
 const edge = (c: string | undefined) => c === undefined || /\s/.test(c);
 
-/** Onde `word` aparece como palavra inteira. */
+/**
+ * Onde `word` aparece como palavra inteira: no fim do texto, onde o toque a põe, senão a primeira. Uma frase que começa
+ * com "A" antes da resposta `A` não é tomada por ela.
+ */
 function wordAt(text: string, word: string): number | null {
+  const last = text.trimEnd().length - word.length;
+  if (word && last >= 0 && text.startsWith(word, last) && edge(text[last - 1])) return last;
   for (let at = word ? text.indexOf(word) : -1; at >= 0; at = text.indexOf(word, at + word.length)) {
     if (edge(text[at - 1]) && edge(text[at + word.length])) return at;
   }
@@ -188,26 +195,34 @@ function wordAt(text: string, word: string): number | null {
 
 const joinAround = (head: string, tail: string) => [head.trimEnd(), tail.trimStart()].filter(Boolean).join(' ');
 
+const questionOf = (answer: string) => /^[0-9]*/.exec(answer)![0];
+
+/** Onde está a resposta `answer` no rascunho, ou o que a pessoa deixou dela (`1AC` que virou `1A`). */
+function answerAt(text: string, answer: string): [number, number] | null {
+  const at = wordAt(text, answer);
+  if (at !== null) return [at, at + answer.length];
+  const number = questionOf(answer);
+  const left = number ? text.split(/\s+/).find((word) => questionOf(word) === number && /^[A-F]+$/.test(word.slice(number.length))) : undefined;
+  const leftAt = left ? wordAt(text, left) : null;
+  return left && leftAt !== null ? [leftAt, leftAt + left.length] : null;
+}
+
 /**
- * O rascunho com `next` no começo: troca `previous` quando o rascunho ainda o tem como palavra, senão põe na frente
- * do que a pessoa escreveu.
+ * O rascunho com as respostas de `next`: a pergunta que já tinha resposta em `previous` a troca onde ela estiver, e a
+ * que ainda não tinha entra no fim, depois do que a pessoa escreveu.
  */
 export function mergeLettered(draft: string, previous: string, next: string): string {
-  // A resposta anterior é trocada onde estiver, mesmo que a pessoa tenha escrito antes dela: duas respostas para a
-  // mesma pergunta no rascunho se contradizem.
-  const found = wordAt(draft, previous);
-  // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
-  if (found !== null && next) return draft.slice(0, found) + next + draft.slice(found + previous.length);
-  if (found !== null && found > 0) return joinAround(draft.slice(0, found), draft.slice(found + previous.length));
-  let rest = found !== null ? draft.slice(previous.length) : draft;
-  // A pessoa apagou parte da resposta: o que sobrou dela sai, senão a mesma pergunta ficaria com duas letras.
-  if (found === null) {
-    for (const piece of previous.split(' ')) {
-      const at = wordAt(rest, piece);
-      if (at !== null) rest = joinAround(rest.slice(0, at), rest.slice(at + piece.length));
-    }
+  const pending = new Map(next.split(' ').filter(Boolean).map((answer) => [questionOf(answer), answer]));
+  let text = draft.trim() ? draft : '';
+  for (const old of previous.split(' ').filter(Boolean)) {
+    const found = answerAt(text, old);
+    if (!found) continue;
+    const [head, tail] = [text.slice(0, found[0]), text.slice(found[1])];
+    const answer = pending.get(questionOf(old));
+    // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
+    text = answer ? head + answer + tail : joinAround(head, tail);
+    pending.delete(questionOf(old));
   }
-  rest = rest.trimStart();
-  if (!next) return rest;
-  return rest ? `${next} ${rest}` : next;
+  for (const answer of pending.values()) text += edge(text.at(-1)) ? answer : ` ${answer}`;
+  return text;
 }

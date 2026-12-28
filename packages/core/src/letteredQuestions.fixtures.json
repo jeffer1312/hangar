@@ -514,7 +514,70 @@
       "draft": "1A obs",
       "previous": "1A 2B",
       "next": "1C 2B",
-      "expected": "1C 2B obs"
+      "expected": "1C obs 2B"
+    },
+    {
+      "name": "the first answer of an empty draft",
+      "draft": "",
+      "previous": "",
+      "next": "1A",
+      "expected": "1A"
+    },
+    {
+      "name": "a new answer goes after what was typed",
+      "draft": "1A quero o azul",
+      "previous": "1A",
+      "next": "1A 2B",
+      "expected": "1A quero o azul 2B"
+    },
+    {
+      "name": "a new answer keeps the line break typed before it",
+      "draft": "1A quero o azul\n",
+      "previous": "1A",
+      "next": "1A 2B",
+      "expected": "1A quero o azul\n2B"
+    },
+    {
+      "name": "a second letter joins the answer where it is",
+      "draft": "1A quero o azul 2B",
+      "previous": "1A 2B",
+      "next": "1AC 2B",
+      "expected": "1AC quero o azul 2B"
+    },
+    {
+      "name": "an answer without its letters leaves only the typed text",
+      "draft": "1A obs",
+      "previous": "1A",
+      "next": "",
+      "expected": "obs"
+    },
+    {
+      "name": "an answer removed from the middle joins the text around it",
+      "draft": "Nota: 1A fim",
+      "previous": "1A",
+      "next": "",
+      "expected": "Nota: fim"
+    },
+    {
+      "name": "what is left of an answer with two letters is replaced",
+      "draft": "1A obs",
+      "previous": "1AC",
+      "next": "1ABC",
+      "expected": "1ABC obs"
+    },
+    {
+      "name": "a word that only starts like the answer is not it",
+      "draft": "Abacaxi",
+      "previous": "A",
+      "next": "B",
+      "expected": "Abacaxi B"
+    },
+    {
+      "name": "a sentence starting with the same letter is not the answer",
+      "draft": "A cor azul A",
+      "previous": "A",
+      "next": "AB",
+      "expected": "A cor azul AB"
     }
   ]
 }

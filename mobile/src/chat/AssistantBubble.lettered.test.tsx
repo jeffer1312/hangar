@@ -64,13 +64,13 @@ it('sem ser a última resposta, a resposta é um texto só e sem letras', () => 
   expect(container.querySelectorAll('article')).toHaveLength(1);
 });
 
-it('o toque escolhe a letra da pergunta certa, e a marcada aparece selecionada', () => {
+it('o toque escolhe a letra da pergunta certa, e as marcadas aparecem selecionadas', () => {
   const container = render(true);
   const buttons = [...container.querySelectorAll('button')];
   act(() => buttons[3].click());
   expect(picked).toHaveBeenCalledWith('s', 'n', 'm1', 2, 'B');
-  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[2, 'B']]), composed: '2B' } }));
-  expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'false', 'true']);
+  act(() => useLetteredPicks.setState({ 's::n': { message: 'm1', picks: new Map([[2, 'AB']]), composed: '2AB' } }));
+  expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'true']);
 });
 
 it('o Enviar respostas só aparece com letra em todas as perguntas e manda o campo pelo Enviar dele', async () => {

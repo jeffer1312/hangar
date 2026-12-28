@@ -5791,7 +5791,7 @@ impl Hangar {
         self.dictation.return_clips(key, key, &merged);
         if current { self.composer.update(cx, |input, cx| input.set_value(merged, window, cx)); }
         else { self.drafts.insert(key.clone(), merged); }
-        // Sem as letras de volta, o próximo toque poria a resposta de novo na frente da que voltou.
+        // Sem as letras de volta, o próximo toque poria a resposta de novo depois da que voltou.
         if let Some((_, picks)) = self.sent_picks.remove(key) {
             self.lettered_picks.insert(key.clone(), picks);
             self.redraw(panes::Area::Conversation, cx);

@@ -632,7 +632,7 @@ impl Hangar {
             let number = question.number;
             lettered_line(number, question.letters.into_iter().map(|letter| {
                 let message = id.to_owned();
-                lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
+                lettered_button(id, number, letter, crate::lettered_questions::is_picked(&picks, number, letter), cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
             }))
         });
@@ -667,7 +667,7 @@ impl Hangar {
                 // Logo abaixo da pergunta o número já está à vista: a linha leva só as letras.
                 out.push(lettered_line(None, question.letters.into_iter().map(|letter| {
                     let message = id.to_owned();
-                    lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
+                    lettered_button(id, number, letter, crate::lettered_questions::is_picked(&picks, number, letter), cx)
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
                 })).into_any_element());
             }
@@ -680,7 +680,7 @@ impl Hangar {
     /// "Enviar respostas" no fim da resposta, só com todas as perguntas marcadas e texto no composer: manda o que está
     /// nele pelo mesmo Enviar dele.
     /// Sem prévia do rascunho: o composer logo abaixo já mostra o que sai, e a linha não muda de altura ao digitar.
-    fn lettered_send(&mut self, id: &str, numbers: &[Option<u8>], picks: &std::collections::BTreeMap<Option<u8>, char>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn lettered_send(&mut self, id: &str, numbers: &[Option<u8>], picks: &std::collections::BTreeMap<Option<u8>, String>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !crate::lettered_questions::all_picked(numbers, picks) { return None; }
         // Rascunho apagado: o botão mandaria nada.
         self.lettered_send_empty = self.composer.read(cx).value().trim().is_empty();
@@ -690,7 +690,7 @@ impl Hangar {
         Some(div().flex().items_center().pt(px(2.)).child(button).into_any_element())
     }
 
-    /// Marca, troca ou desmarca a letra e põe a resposta montada no começo do composer.
+    /// Marca ou desmarca a letra e leva a resposta ao composer: no lugar da que a pergunta já tinha, senão no fim do texto.
     fn pick_letter(&mut self, message: String, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return; };
         let entry = self.lettered_picks.entry(key).or_default();
@@ -698,12 +698,16 @@ impl Hangar {
         if entry.message != message {
             *entry = crate::lettered_questions::Picks { message: message.clone(), composed: std::mem::take(&mut entry.composed), ..Default::default() };
         }
-        if entry.picks.get(&number) == Some(&letter) { entry.picks.remove(&number); } else { entry.picks.insert(number, letter); }
+        crate::lettered_questions::toggle(&mut entry.picks, number, letter);
         let next = crate::lettered_questions::compose(&entry.picks);
         let previous = std::mem::replace(&mut entry.composed, next.clone());
         self.composer.update(cx, |input, cx| {
             let draft = input.value().to_string();
-            input.set_value(crate::lettered_questions::merge(&draft, &previous, &next), window, cx);
+            let text = crate::lettered_questions::merge(&draft, &previous, &next);
+            let end = text.len();
+            input.set_value(text, window, cx);
+            // O `set_value` leva o cursor ao começo: o comentário sobre a letra iria para antes dela.
+            input.set_selected_range(end..end, cx);
             input.focus(window, cx);
         });
         // O `set_value` não emite `Change`: quem depende do rascunho é avisado aqui.

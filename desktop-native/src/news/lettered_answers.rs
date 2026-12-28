@@ -14,9 +14,9 @@ const CLEAR: f32 = 6.4;
 const COMPACT_BELOW: f32 = 240.;
 
 /// As letras marcadas no instante `t` do ciclo.
-fn picks(t: f32) -> BTreeMap<Option<u8>, char> {
+fn picks(t: f32) -> BTreeMap<Option<u8>, String> {
     if t >= CLEAR { return BTreeMap::new(); }
-    CLICKS.iter().filter(|(at, _, _)| t >= *at).map(|(_, n, letter)| (Some(*n), *letter)).collect()
+    CLICKS.iter().filter(|(at, _, _)| t >= *at).map(|(_, n, letter)| (Some(*n), letter.to_string())).collect()
 }
 
 /// Segundos até o próximo instante em que o quadro muda: o roteiro anda em degraus, não a cada quadro.
@@ -44,7 +44,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         if !compact { body.push(text(n, &message[from..end])); }
         let number = question.number;
         body.push(app::lettered_line(if compact { number } else { None }, question.letters.into_iter()
-            .map(|letter| app::lettered_button("news", number, letter, picks.get(&number) == Some(&letter), cx).tab_stop(false)))
+            .map(|letter| app::lettered_button("news", number, letter, lettered_questions::is_picked(&picks, number, letter), cx).tab_stop(false)))
             .into_any_element());
         from = end;
     }

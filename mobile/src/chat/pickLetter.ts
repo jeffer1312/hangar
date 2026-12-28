@@ -6,8 +6,8 @@ import { letteredRoute, useLetteredPicks } from '../stores/letteredPicks';
 const NONE: LetteredPicks = new Map();
 
 /**
- * Marca, troca ou desmarca a letra e põe a resposta montada (`1A 2B`) no começo do rascunho, trocando a anterior onde
- * ela estiver. O Composer relê o rascunho pelo `draftUpdate`, como nos atalhos que preenchem o campo. Devolve se marcou.
+ * Marca ou desmarca a letra e leva a resposta (`1A 2BC`) ao rascunho: no lugar da que a pergunta já tinha, senão no
+ * fim do texto. O Composer relê o rascunho pelo `draftUpdate`, como nos atalhos que preenchem o campo. Devolve se marcou.
  */
 export function pickLetter(serverId: string, name: string, message: string, number: number | null, letter: string): boolean {
   const chat = chatStore(serverId, name).use;

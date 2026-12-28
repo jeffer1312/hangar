@@ -10,7 +10,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 const HIT = { top: 4, bottom: 4, left: 2, right: 2 };
 
 /**
- * As letras de uma pergunta, logo abaixo dela; `picked` é a marcada. `prominent` (Aparência › Botões de resposta,
+ * As letras de uma pergunta, logo abaixo dela; `picked` são as marcadas (`AC`). `prominent` (Aparência › Botões de resposta,
  * Destacado) tinge os botões com a cor de destaque e põe o rótulo "Responder:" antes. A miniatura da novidade desenha a mesma.
  */
 export const LetteredLine = memo(function LetteredLine({ question, picked, onPick, prominent = true, tour = false }: {
@@ -25,7 +25,7 @@ export const LetteredLine = memo(function LetteredLine({ question, picked, onPic
   return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false} style={styles.row}>
     {prominent ? <Text style={styles.label}>{m.mobile_lettered_reply_label()}</Text> : null}
     {question.letters.map((letter) => {
-      const on = picked === letter;
+      const on = !!picked?.includes(letter);
       return <Pressable key={letter} onPress={() => onPick(question.number, letter)} hitSlop={HIT}
         accessibilityRole="button" accessibilityState={{ selected: on }}
         accessibilityLabel={m.native_lettered_answer({ choice: `${question.number ?? ''}${letter}` })}
