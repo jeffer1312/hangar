@@ -201,6 +201,7 @@ pub(crate) fn server_argv(codex: &str, plan: &Plan, endpoint: &str, tier: Option
         use crate::runtime::codex_launch::recall;
         recall::append_args(&mut argv, recall::flags(key));
     }
+    argv.extend(crate::runtime::codex_launch::catalog_overrides(&plan.codex_home));
     argv.extend(plan.config.iter().flat_map(|value| ["-c".to_owned(), value.clone()]));
     argv
 }
