@@ -326,16 +326,27 @@ pub fn session_overrides(codex_home:&Path,runtime_config:&Value) -> Vec<String> 
     overrides
 }
 
+/// O catálogo que vem com o Codex Desktop.
+const BUNDLED_CATALOG:&str = "openai-bundled";
+
 /// Ao subir, o app-server baixa de novo os catálogos Git: o grande estoura o prazo e avisa na conversa, e o plugin que
 /// mudou perde a aprovação dos hooks. Como `local`, ele lê a cópia que a manutenção do Hangar já atualiza ao fundo.
-/// Só na conta preparada, a que a manutenção cobre, e só com a cópia no lugar: sem ela, o catálogo sumiria da lista.
+/// O embutido no Desktop vai com a pasta da própria conta. Só na conta preparada, a que a manutenção cobre, e só com a cópia no lugar: sem ela, o catálogo sumiria da lista.
 /// Fora do comando do pane e da chave do pool: o psmux perde as aspas, e um catálogo novo não troca o app-server aberto.
 pub fn catalog_overrides(codex_home:&Path) -> Vec<String> {
     if !codex_home.join(PREPARED_MARKER).is_file() { return Vec::new(); }
     let config = read_config(codex_home).unwrap_or_default();
     config.get("marketplaces").and_then(toml::Value::as_table).into_iter().flatten()
-        .filter(|(name,market)|market.get("source_type").and_then(toml::Value::as_str) == Some("git") && !name.is_empty() && dotted_key(name))
-        .map(|(name,_)|(name,codex_home.join(".tmp").join("marketplaces").join(name)))
+        .filter_map(|(name,market)| {
+            let field = |key:&str|market.get(key).and_then(toml::Value::as_str);
+            let bundled = codex_home.join(".tmp").join("bundled-marketplaces").join(name);
+            match field("source_type") {
+                Some("git") if !name.is_empty() && dotted_key(name)=>Some((name,codex_home.join(".tmp").join("marketplaces").join(name))),
+                // Na conta por atalho o `config.toml` traz a pasta da padrão, e o Codex só aceita este catálogo na da própria conta.
+                Some("local") if name == BUNDLED_CATALOG && field("source") != Some(&*bundled.to_string_lossy())=>Some((name,bundled)),
+                _=>None,
+            }
+        })
         .filter(|(_,copy)|[".agents/plugins/marketplace.json",".claude-plugin/marketplace.json"].iter().any(|manifest|copy.join(manifest).is_file()))
         .flat_map(|(name,copy)|[format!("marketplaces.{name}.source_type=\"local\""),
             format!("marketplaces.{name}.source={}",toml_string(&copy.to_string_lossy()))])
@@ -539,6 +550,24 @@ mod tests {
         let expected = catalog_overrides(&pool.account_home);
         assert_eq!(expected.len(),4);
         for program in [launch.program,launch_env(&base,&dir,&meta).unwrap().program] { assert!(program.ends_with(&expected),"{program:?}"); }
+    }
+
+    /// O Codex só aceita o catálogo embutido na pasta da própria conta, e o `config.toml` por atalho traz a da padrão.
+    #[test]
+    fn bundled_catalog_points_to_the_account_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let (default,account) = (home.path().join(".codex"),home.path().join(".codex-work"));
+        let bundled = |home:&Path|home.join(".tmp").join("bundled-marketplaces").join("openai-bundled");
+        let config = format!("[marketplaces.openai-bundled]\nsource_type = \"local\"\nsource = {}\n",toml_string(&bundled(&default).to_string_lossy()));
+        for codex_home in [&default,&account] {
+            std::fs::create_dir_all(bundled(codex_home).join(".agents/plugins")).unwrap();
+            std::fs::write(bundled(codex_home).join(".agents/plugins/marketplace.json"),"{}").unwrap();
+            std::fs::write(codex_home.join("config.toml"),&config).unwrap();
+            std::fs::write(codex_home.join(PREPARED_MARKER),"").unwrap();
+        }
+        assert!(catalog_overrides(&default).is_empty());
+        assert_eq!(catalog_overrides(&account),["-c".to_owned(),"marketplaces.openai-bundled.source_type=\"local\"".to_owned(),
+            "-c".to_owned(),format!("marketplaces.openai-bundled.source={}",toml_string(&bundled(&account).to_string_lossy()))]);
     }
 
     #[test]

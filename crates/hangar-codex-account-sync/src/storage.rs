@@ -127,16 +127,8 @@ pub(crate) fn write(
     hangar_core::fs::replace(tmp.path(), path)?;
     Ok(())
 }
-pub(crate) fn write_link(
-    path: &Path,
-    target: &Path,
-    current: Option<&[u8]>,
-    previous_link: Option<&Path>,
-    backups: &Path,
-) -> Result<(), Error> {
-    if previous_link == Some(target) {
-        return Ok(());
-    }
+/// O atalho pronto numa pasta temporária ao lado, para entrar no lugar com uma troca só.
+pub(crate) fn new_link(path: &Path, target: &Path) -> Result<(tempfile::TempDir, PathBuf), Error> {
     let parent = path.parent().ok_or(Error::Invalid)?;
     fs::create_dir_all(parent)?;
     let tmp = tempfile::Builder::new()
@@ -147,6 +139,19 @@ pub(crate) fn write_link(
     std::os::unix::fs::symlink(target, &temporary)?;
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(target, &temporary)?;
+    Ok((tmp, temporary))
+}
+pub(crate) fn write_link(
+    path: &Path,
+    target: &Path,
+    current: Option<&[u8]>,
+    previous_link: Option<&Path>,
+    backups: &Path,
+) -> Result<(), Error> {
+    if previous_link == Some(target) {
+        return Ok(());
+    }
+    let (_dir, temporary) = new_link(path, target)?;
     if current.is_some() || previous_link.is_some() {
         backup(path, current.unwrap_or_default(), backups)?;
     }

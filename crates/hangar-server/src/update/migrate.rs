@@ -326,13 +326,14 @@ fn codex_restore(doc: &mut Value, removed: &[(String, Value)]) {
     for (event, group) in removed {
         let list = &mut doc["hooks"][event.as_str()];
         if !list.is_array() { *list = Value::Array(Vec::new()); }
-        if let Some(list) = list.as_array_mut() { list.push(group.clone()); }
+        // Contas por atalho têm o mesmo arquivo: a segunda já o encontra restaurado.
+        if let Some(list) = list.as_array_mut() && !list.contains(group) { list.push(group.clone()); }
     }
 }
 
 fn write_json(path: &Path, doc: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())? + "\n";
-    crate::runtime::queue::atomic_write(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    crate::runtime::queue::atomic_write(&hangar_core::fs::through_links(path), text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {

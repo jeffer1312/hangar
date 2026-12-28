@@ -10,10 +10,9 @@ const MANAGED_BLOCK: &str = "# >>> hangar:";
 /// thread e sem sidecar. Lê o TOML de verdade (tabela escrita de outro jeito também conta) e só
 /// insere a que falta; nunca impede a abertura.
 pub fn pretrust(codex_home: &Path, cwd: &str) {
-    // `_pretrust_lock`: ler e regravar sem ela, duas aberturas juntas perdem a confiança de uma.
-    static PRETRUST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = PRETRUST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let config = codex_home.join("config.toml");
+    // Ler e regravar sem ela, duas aberturas juntas perdem a confiança de uma.
+    let _guard = hangar_codex_account_sync::links::CONFIG_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let config = hangar_core::fs::through_links(&codex_home.join("config.toml"));
     let result = (|| -> std::io::Result<()> {
         // O Codex e a integração também gravam este arquivo: texto que mudou desde a leitura é lido de novo.
         for _ in 0..PRETRUST_ATTEMPTS {
@@ -60,6 +59,21 @@ mod tests {
         for thread in threads { thread.join().unwrap(); }
         let parsed: toml::Table = toml::from_str(&std::fs::read_to_string(home.path().join("config.toml")).unwrap()).unwrap();
         assert_eq!(parsed["projects"].as_table().unwrap().len(), 24);
+    }
+
+    /// A conta por atalho confia no arquivo da padrão, sem virar uma cópia dele.
+    #[cfg(unix)]
+    #[test]
+    fn pretrust_through_a_link_keeps_the_link() {
+        let home = tempfile::tempdir().unwrap();
+        let (default, account) = (home.path().join("default.toml"), home.path().join("account"));
+        std::fs::create_dir(&account).unwrap();
+        std::fs::write(&default, "model = \"m\"\n").unwrap();
+        std::os::unix::fs::symlink(&default, account.join("config.toml")).unwrap();
+        pretrust(&account, "/w/proj");
+        assert_eq!(std::fs::read_link(account.join("config.toml")).unwrap(), default);
+        let parsed: toml::Table = toml::from_str(&std::fs::read_to_string(&default).unwrap()).unwrap();
+        assert_eq!(parsed["projects"]["/w/proj"]["trust_level"].as_str(), Some("trusted"));
     }
 
     #[cfg(unix)]

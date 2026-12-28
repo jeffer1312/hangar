@@ -32,21 +32,7 @@ pub(crate) fn os_error(error: &io::Error, path: &Path) -> String {
     format!("[Errno {code}] {detail}: '{}'", path.display())
 }
 
-/// O arquivo de verdade atrás de uma cadeia de links: gravar nele deixa o link como link.
-pub(crate) fn through_links(path: &Path) -> PathBuf {
-    let mut current = path.to_path_buf();
-    for _ in 0..40 {
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => match std::fs::read_link(&current) {
-                Ok(target) if target.is_absolute() => current = target,
-                Ok(target) => current = current.parent().map_or(target.clone(), |dir| dir.join(&target)),
-                Err(_) => break,
-            },
-            _ => break,
-        }
-    }
-    current
-}
+pub(crate) use hangar_core::fs::through_links;
 
 /// Temporário ao lado, nascido 0600, no modo pedido e então no lugar do alvo. A troca espera, no
 /// Windows, o processo que segura o alvo (o servidor subindo grava os mesmos arquivos). O erro sai com

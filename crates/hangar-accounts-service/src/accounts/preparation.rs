@@ -71,8 +71,10 @@ impl AccountService {
     }
 
     async fn finish_codex_preparation(&self, account: &Account, source: &Value, mut result: Value) -> Value {
+        // Por atalho, os hooks da conta valem já: a pendência da padrão não segura a aprovação deles.
+        let linked = result["status"] != "error" && hangar_codex_account_sync::links::active(&account.home);
         merge_source_status(source, &mut result);
-        if result["status"] == "ready" {
+        if linked || result["status"] == "ready" {
             let pending = match self.codex_preparation_service() {
                 Ok(service) => service.repair(account.clone()).await,
                 Err(_) => return failed("codex_setup_unavailable"),
