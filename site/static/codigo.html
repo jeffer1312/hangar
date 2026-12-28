@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
-<meta name="robots" content="noindex, nofollow">
+<meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <meta name="format-detection" content="telephone=no">
 <meta name="theme-color" content="#050506">
@@ -84,7 +84,7 @@ function open() {
   if (!valid) return;
   $('code').textContent = code;
   say(false, 'Ele vale por 15 minutos.');
-  // O código não fica no endereço nem no histórico do navegador.
+  // Tira o código da barra de endereço e do voltar; o histórico ainda pode guardar a visita, e ele já terá vencido.
   history.replaceState(null, '', location.pathname);
   navigator.clipboard?.writeText(code).then(copied, () => {});
 }
