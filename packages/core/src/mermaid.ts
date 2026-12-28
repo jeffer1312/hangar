@@ -162,6 +162,11 @@ export function renderMermaid(
   return p;
 }
 
+/** Libera os PNGs guardados em RAM (ex.: quando o app vai para segundo plano). */
+export function clearMermaidCache(): void {
+  cache.clear();
+}
+
 /** Só para testes. */
 export function _resetMermaidForTests(): void {
   cache.clear();

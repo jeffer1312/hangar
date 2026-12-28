@@ -29,6 +29,11 @@ function remember(key: string, entry: { html: string; reported: number | null })
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
 }
 
+/** Libera o HTML guardado das páginas quando o app vai para segundo plano. */
+export function clearPageDocumentCache(): void {
+  cache.clear();
+}
+
 // Altura nova da página: devolve se mudou, e guarda no cache para o cartão voltar sem pular.
 export function rememberReported(key: string, height: number): boolean {
   const hit = cache.get(key);

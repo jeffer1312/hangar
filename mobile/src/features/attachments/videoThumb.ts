@@ -19,7 +19,20 @@ let running = false;
 function prune() {
   for (const [k, s] of slots) {
     if (slots.size <= MAX_THUMBS) break;
-    if (s.done) slots.delete(k);
+    if (s.done) {
+      if (s.wanted <= 0) s.value?.release?.();
+      slots.delete(k);
+    }
+  }
+}
+
+/** Libera os quadros nativos sem ninguém na tela (ex.: ao ir para segundo plano). */
+export function clearVideoThumbCache(): void {
+  for (const [k, s] of slots) {
+    if (s.done && s.wanted <= 0) {
+      s.value?.release?.();
+      slots.delete(k);
+    }
   }
 }
 

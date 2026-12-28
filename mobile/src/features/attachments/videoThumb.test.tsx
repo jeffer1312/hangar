@@ -29,7 +29,7 @@ vi.mock('expo-video', () => ({
   },
 }));
 
-import { useVideoThumb } from './videoThumb';
+import { clearVideoThumbCache, useVideoThumb } from './videoThumb';
 
 const seen: Record<string, unknown> = {};
 function Probe({ uri }: { uri: string }) {
@@ -161,4 +161,23 @@ it('uma rajada acima do teto é podada quando as gerações concluem; as que esp
   expect(v.created).toHaveLength(before + uris.length + 1);
   v.created[before + uris.length].finish([]);
   await settle();
+});
+
+it('clearVideoThumbCache libera quadros sem tela montada e preserva os visíveis', async () => {
+  const before = v.created.length;
+  const off = await mount('https://srv/bg-off.mp4');
+  await mount('https://srv/bg-on.mp4');
+  const releaseOff = vi.fn();
+  const releaseOn = vi.fn();
+  v.created[before].finish([{ width: 100, height: 100, release: releaseOff }]);
+  await settle();
+  v.created[before + 1].finish([{ width: 100, height: 100, release: releaseOn }]);
+  await settle();
+
+  roots.splice(roots.indexOf(off), 1);
+  act(() => off.unmount());
+  clearVideoThumbCache();
+
+  expect(releaseOff).toHaveBeenCalledTimes(1);
+  expect(releaseOn).not.toHaveBeenCalled();
 });

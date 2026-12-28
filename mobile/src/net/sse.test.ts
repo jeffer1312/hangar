@@ -291,3 +291,59 @@ test('onerror substitui e remove o consumidor sem acumular handlers nativos', ()
   expect(second).toHaveBeenCalledTimes(1);
   es.close();
 });
+
+test('gira a conexão por volume acumulado preservando Last-Event-ID e ouvintes sem registrar queda', () => {
+  vi.useFakeTimers();
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'req-rotate' });
+  const headers = { Authorization: 'Bearer token' };
+  const es = createEventSource('https://rotate.test/api/sessions/a/events', { withCredentials: false, headers });
+  const first = ultimo!;
+  const onOpen = vi.fn();
+  const onError = vi.fn();
+  const got: { data: string; lastEventId?: string }[] = [];
+  es.onopen = onOpen;
+  es.onerror = onError;
+  es.addEventListener('message', (e) => got.push(e));
+  emitNative('open');
+  expect(onOpen).toHaveBeenCalledTimes(1);
+
+  const chunk = 'x'.repeat(800_000);
+  // Antes da janela mínima de 30s não gira, mesmo acima do teto.
+  emitNative('message', { data: chunk, lastEventId: 'stem:10' });
+  emitNative('message', { data: chunk, lastEventId: 'stem:20' });
+  expect(ultimo).toBe(first);
+  expect(first.close).not.toHaveBeenCalled();
+
+  // Passada a janela mínima, o quadro seguinte gira a conexão silenciosamente.
+  vi.advanceTimersByTime(30_000);
+  emitNative('message', { data: 'ok', lastEventId: 'stem:30' });
+  expect(ultimo).not.toBe(first);
+  expect(first.close).toHaveBeenCalledTimes(1);
+  expect(ultimo!.opts.headers).toEqual({ Authorization: 'Bearer token', 'Last-Event-ID': 'stem:30' });
+  expect(onError).not.toHaveBeenCalled();
+  expect(registrar.mock.calls.filter(([e]) => e.evento === 'sse.caiu')).toHaveLength(0);
+
+  // Ouvintes e onopen seguem funcionando na nova instância.
+  emitNative('open');
+  expect(onOpen).toHaveBeenCalledTimes(2);
+  emitNative('message', { data: 'depois', lastEventId: 'stem:40' });
+  expect(got.at(-1)).toEqual({ data: 'depois', lastEventId: 'stem:40' });
+  es.close();
+});
+
+test('rotação por volume também cobre eventos crus como a lista de sessões', () => {
+  vi.useFakeTimers();
+  const es = createEventSource('https://rotate.test/api/sessions/events', { withCredentials: false });
+  const first = ultimo!;
+  const seen: unknown[] = [];
+  es.addEventListener('sessions', (e) => seen.push(e));
+  emitNative('open');
+  vi.advanceTimersByTime(30_000);
+  emitNative('sessions', { data: 's'.repeat(1_600_000) });
+  expect(ultimo).not.toBe(first);
+  expect(first.close).toHaveBeenCalledTimes(1);
+  emitNative('sessions', { data: '[]' });
+  expect(seen).toHaveLength(2);
+  es.close();
+});
