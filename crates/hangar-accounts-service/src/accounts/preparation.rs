@@ -93,7 +93,7 @@ impl AccountService {
         let prepared = Self::prepared(account);
         let asked = match bridge {
             Some(bridge) => self.prepare(account, bridge, false).await,
-            None => Err(AccountError::new(503, "account_prepare_bridge_unavailable", "o preparo não pode ser pedido", json!({}))),
+            None => self.admit(account).and_then(|_| Err(AccountError::new(503, "account_prepare_bridge_unavailable", "o preparo não pode ser pedido", json!({})))),
         };
         let status = match asked {
             Ok(status) => status,
@@ -292,13 +292,8 @@ impl AccountService {
         let background = self.preparations.lock().unwrap().get(key).is_some_and(|state| state.running && state.background);
         std::time::Instant::now() + if background { BACKGROUND_WAIT } else { Duration::ZERO }
     }
-    async fn begin(
-        &self,
-        account: &Account,
-        bridge: AccountsBridge,
-        force: bool,
-        refresh: bool,
-    ) -> Result<Value, AccountError> {
+    /// A guarda compartilhada da conta, relida já com ela: em login, saída ou exclusão é 409; apagada, 404.
+    fn admit(&self, account: &Account) -> Result<(AccountKey, super::AccountGuard), AccountError> {
         let key =
             AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
         let guard = self.locks.try_acquire(&key, GuardMode::Shared).map_err(|error| match error {
@@ -306,6 +301,16 @@ impl AccountService {
             super::LockError::Io(_) => AccountError::io(),
         })?;
         self.resolve(Provider::Codex, &account.id)?;
+        Ok((key, guard))
+    }
+    async fn begin(
+        &self,
+        account: &Account,
+        bridge: AccountsBridge,
+        force: bool,
+        refresh: bool,
+    ) -> Result<Value, AccountError> {
+        let (key, guard) = self.admit(account)?;
         let force_pending = self.force_path(&key)?.try_exists().map_err(|_| AccountError::io())?;
         let marker = account.home.join(PREPARED_MARKER);
         let prepared = if !force && !refresh && !force_pending && marker.is_file() {
@@ -425,31 +430,28 @@ impl AccountService {
                 json!({}),
             ));
         }
+        let (_, guard) = self.admit(account)?;
         // Sem o portão nem a trava da integração: uma rodada ao fundo não segura a abertura.
         let (account_home, home, directory) = (account.clone(), account.home.clone(), cwd.clone());
-        tokio::task::spawn_blocking(move || super::codex_trust::pretrust(&home, &directory))
-            .await
-            .map_err(|_| AccountError::io())?;
+        // A guarda vai com cada escrita, mesmo com o pedido cancelado: excluir a conta espera a última.
+        let guard = tokio::task::spawn_blocking(move || {
+            super::codex_trust::pretrust(&home, &directory);
+            guard
+        })
+        .await
+        .map_err(|_| AccountError::io())?;
         let setup = self.codex_preparation_service()?;
-        let key = AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
-        match self.locks.try_acquire(&key, GuardMode::Shared) {
-            Ok(guard) => {
-                let project = tokio::spawn(async move {
-                    // Excluir a conta espera a última escrita.
-                    let _guard = guard;
-                    if setup.project(account_home, cwd).await.is_err() {
-                        tracing::warn!(code="codex_project_instructions_failed", "instruções do projeto não foram preparadas");
-                    }
-                });
-                // Quem espera é a abertura: instruções lentas terminam ao fundo.
-                match tokio::time::timeout(PROJECT_WAIT, project).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(code="codex_project_instructions_failed", %error, "a tarefa das instruções do projeto caiu"),
-                    Err(_) => tracing::info!(code="codex_project_instructions_late", "instruções do projeto seguem ao fundo"),
-                }
+        let project = tokio::spawn(async move {
+            let _guard = guard;
+            if setup.project(account_home, cwd).await.is_err() {
+                tracing::warn!(code="codex_project_instructions_failed", "instruções do projeto não foram preparadas");
             }
-            // Conta em exclusão: a abertura não depende das instruções do projeto.
-            Err(error) => tracing::warn!(code="codex_project_instructions_failed", ?error, "conta ocupada; instruções do projeto não foram preparadas"),
+        });
+        // Quem espera é a abertura: instruções lentas terminam ao fundo.
+        match tokio::time::timeout(PROJECT_WAIT, project).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(code="codex_project_instructions_failed", %error, "a tarefa das instruções do projeto caiu"),
+            Err(_) => tracing::info!(code="codex_project_instructions_late", "instruções do projeto seguem ao fundo"),
         }
         Ok(self.preparation_status(account, &bridge).await)
     }

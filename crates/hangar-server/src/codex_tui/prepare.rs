@@ -9,8 +9,9 @@ use serde_json::Value;
 use super::Screen;
 use crate::accounts::preparation::PREPARED_MARKER;
 
-/// A única recusa: abrir agora subiria sobre uma conta que está sendo apagada ou trocando de login.
+/// As únicas recusas: abrir subiria sobre uma conta que está sendo apagada ou trocando de login, ou que não existe mais.
 const BUSY: &str = "a conta está em login, saída ou exclusão; tente quando terminar";
+const GONE: &str = "a conta não existe mais";
 /// Prazo de cada pedido.
 const REQUEST: Duration = Duration::from_secs(5);
 /// O `quote(..., safe='')`: só letras, números e `-._~` ficam.
@@ -53,6 +54,7 @@ async fn ask(server: &Server, method: reqwest::Method, path: &str) -> Result<ser
     };
     let status = response.status();
     if status == reqwest::StatusCode::CONFLICT { return Err(BUSY.into()); }
+    if status == reqwest::StatusCode::NOT_FOUND { return Err(GONE.into()); }
     if !status.is_success() {
         return Err(format!("HTTP {}", status.as_u16()));
     }
@@ -70,11 +72,14 @@ fn issues(result: &serde_json::Map<String, Value>) -> Vec<String> {
         .filter_map(|issue| issue.get("code").and_then(Value::as_str).filter(|code| valid(code)).map(str::to_owned)).collect()
 }
 
+fn refused(reason: &str) -> bool { reason == BUSY || reason == GONE }
+
 /// Pede o preparo que falta e diz as pendências, sem segurar a abertura; `Err` é o motivo de não abrir.
 pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), String> {
     let path = path(target.account, target.cwd);
     let first = match ask(&target.server, reqwest::Method::GET, &path).await {
         Ok(result) => result,
+        Err(reason) if refused(&reason) => return Err(reason),
         Err(reason) => {
             // Sem o servidor, quem confia a pasta é o lançador.
             crate::session_open::codex::pretrust(target.codex_home, target.cwd);
@@ -93,7 +98,7 @@ pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), 
     // Sem a marca pede sempre: o servidor junta com a rodada em curso, e "running" pode ser resto de uma que caiu.
     if (state != Some("running") || !marked)
         && let Err(reason) = ask(&target.server, reqwest::Method::POST, &path).await {
-        if reason == BUSY { return Err(reason); }
+        if refused(&reason) { return Err(reason); }
         not_requested(target, &reason, screen);
         return Ok(());
     }
@@ -190,6 +195,11 @@ mod tests {
         assert_eq!(lines.all(), ["o preparo da conta não foi pedido (HTTP 500); a sessão abre com o que ela já tem"]);
         let (server, _) = fake_server(vec![(200, json!({"status": "idle"})), (409, json!({"code": "account_busy"}))]).await;
         assert_eq!(run(&target(home.path(), server), &Lines::new()).await, Err(BUSY.to_owned()));
+        for (status, reason) in [(409, BUSY), (404, GONE)] {
+            let (server, _) = fake_server(vec![(status, json!({}))]).await;
+            assert_eq!(run(&target(home.path(), server), &Lines::new()).await, Err(reason.to_owned()));
+        }
+        assert!(!home.path().join("config.toml").exists(), "a recusa não recria a pasta da conta");
     }
 
     /// Já preparada: abre com as pendências gravadas, e o preparo é só pedido.

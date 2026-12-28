@@ -540,12 +540,22 @@ async fn an_account_in_login_or_removal_refuses_the_open() {
     let account = service.create(Provider::Codex, "extra", |_| Ok(())).unwrap();
     let key = AccountKey::new(Provider::Codex, &account.home).unwrap();
     let guard = service.locks.try_acquire(&key, GuardMode::Exclusive).unwrap();
-    let refused = service.prepare_for_session(&account, Some(bridge())).await.unwrap_err();
+    let cwd = root.path().display().to_string();
+    for bridge in [Some(bridge()), None] {
+        let refused = service.prepare_for_session(&account, bridge).await.unwrap_err();
+        assert_eq!((refused.status, refused.code), (409, "account_busy"));
+    }
+    let refused = service.pretrust(&account, bridge(), cwd.clone()).await.unwrap_err();
     assert_eq!((refused.status, refused.code), (409, "account_busy"));
     drop(guard);
     service.prepare_for_session(&account, Some(bridge())).await.unwrap();
     settled(&service, &account, &bridge()).await;
     std::fs::remove_dir_all(&account.home).unwrap();
-    let refused = service.prepare_for_session(&account, Some(bridge())).await.unwrap_err();
+    for bridge in [Some(bridge()), None] {
+        let refused = service.prepare_for_session(&account, bridge).await.unwrap_err();
+        assert_eq!((refused.status, refused.code), (404, "codex_account_not_found"));
+    }
+    let refused = service.pretrust(&account, bridge(), cwd).await.unwrap_err();
     assert_eq!((refused.status, refused.code), (404, "codex_account_not_found"));
+    assert!(!account.home.exists(), "a confiança não recria a conta apagada");
 }
