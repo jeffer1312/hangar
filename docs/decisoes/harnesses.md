@@ -1735,7 +1735,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `bench_env: "user_no_memory"` é o ambiente do usuário (`user`: settings, plugins, MCP, skills, instruções globais)
   só sem a memória de conversas antigas. Claude: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` e sem `HANGAR_MEMORY_BETA` (a
   memória privada do Hangar põe na conversa o resumo das notas na partida e as lembranças a cada turno, pelos hooks).
-  Codex: as `-c` do usuário (o 1M de contexto do Hangar) mais `features.memories=false` e
+  Codex: as `-c` do usuário (o 1M de contexto do Hangar e a sugestão de plugins desligada) mais `features.memories=false` e
   `features.external_agent_memory_import=false`, sem os hooks de lembrança da memória do Hangar no `thread/start`, e
   fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com o mesmo
   `launch_bench_clean_pool`). Em toda sessão da bancada, `user` inclusive, a memória do Hangar recusa a sessão
@@ -4954,7 +4954,9 @@ do `turn/start` até o pedido chegar ao modelo:
 
 - **O pedido ao modelo saiu do mesmo tamanho** (42 KB) nos dois casos.
 - **O que se perde**: o Codex deixa de oferecer plugin que a conta não tem. Os instalados continuam.
-- **Quem quer a sugestão** escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
+- **Atualização**: a `-c` entra na chave do app-server compartilhado, então a primeira subida com ela troca o processo das
+  sessões abertas, como já acontece quando a versão do Codex muda.
+- **Quem quer a sugestão** tem a tabela `[tool_suggest]` ou escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
 
 ## Lista de plugins do Codex por catálogo (27/12/2026)
 

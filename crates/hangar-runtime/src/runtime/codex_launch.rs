@@ -166,8 +166,7 @@ fn switchable_mcp(id:&str) -> bool { id.bytes().all(|b|b.is_ascii_alphanumeric()
 
 /// Os nomes dos `[mcp_servers.*]` do `config.toml` da conta; arquivo ausente ou ilegível = nenhum.
 fn user_mcp_ids(codex_home:&Path) -> Vec<String> {
-    std::fs::read_to_string(codex_home.join("config.toml")).ok()
-        .and_then(|raw|toml::from_str::<toml::Table>(&raw).ok())
+    read_config(codex_home)
         .and_then(|config|config.get("mcp_servers").and_then(toml::Value::as_table).map(|servers|servers.keys().cloned().collect()))
         .unwrap_or_default()
 }
@@ -328,7 +327,8 @@ pub fn session_overrides(codex_home:&Path,runtime_config:&Value) -> Vec<String> 
 /// A escolha escrita no `config.toml` da conta (ou no perfil ativo) manda.
 fn suggest_override(codex_home:&Path) -> Option<String> {
     let config = read_config(codex_home)?;
-    let chosen = |table:&toml::Table|table.get("features").and_then(|features|features.get("tool_suggest")).is_some();
+    // A tabela `[tool_suggest]` ajusta a sugestão: quem a escreveu conta com ela ligada.
+    let chosen = |table:&toml::Table|table.contains_key("tool_suggest") || table.get("features").and_then(|features|features.get("tool_suggest")).is_some();
     (!chosen(&config) && !active_profile(&config).is_some_and(chosen)).then(||"features.tool_suggest=false".to_owned())
 }
 
@@ -478,6 +478,7 @@ mod tests {
         let off = Some("features.tool_suggest=false".to_owned());
         assert_eq!(suggest_override(home.path()),off,"instalação nova, sem config.toml");
         for (config,expected) in [("[features]\nhooks = true\n",off),("[features]\ntool_suggest = true\n",None),
+            ("[tool_suggest]\ndisabled_tools = []\n",None),
             ("profile = \"p\"\n[profiles.p.features]\ntool_suggest = true\n",None),("não é toml [",None)] {
             std::fs::write(home.path().join("config.toml"),config).unwrap();
             assert_eq!(suggest_override(home.path()),expected,"{config}");

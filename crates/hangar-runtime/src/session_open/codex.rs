@@ -241,7 +241,7 @@ mod tests {
         assert_eq!((pane.provider, pane.key.as_str(), pane.config_dir), (AgentProvider::Codex, "k", None));
     }
 
-    /// Sem nada salvo a TUI sobe com 1M; o desligado gravado no Hangar não leva nada ao lançador.
+    /// Sem nada salvo a TUI sobe com 1M; o desligado gravado no Hangar não leva o contexto ao lançador.
     #[test]
     fn the_pane_asks_the_launcher_for_one_million_unless_turned_off() {
         let home = tempfile::tempdir().unwrap();
