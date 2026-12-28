@@ -22,10 +22,14 @@ const IOS = Platform.OS === 'ios';
 export function Pagina<T>({
   children,
   scrollRef,
+  scrollSize,
   stickyHeaderIndices,
   refreshControl,
   list,
   onScroll,
+  onScrollBeginDrag,
+  contentStyle,
+  floatingHeader,
   footer,
   bottom,
   followEnd,
@@ -33,12 +37,17 @@ export function Pagina<T>({
 }: {
   children: ReactNode;
   scrollRef?: RefObject<ScrollView | null>;
+  scrollSize?: RefObject<{ frame: number; content: number }>;
   stickyHeaderIndices?: number[];
   refreshControl?: ReactElement<RefreshControlProps>;
   /** Lista longa: ela vira a rolagem da tela, virtualizada, e `children` fica no cabeçalho dela. */
   list?: Pick<FlatListProps<T>, 'data' | 'renderItem' | 'keyExtractor'>;
   /** Para a tela que só anima o que está à vista. */
   onScroll?: ScrollViewProps['onScroll'];
+  onScrollBeginDrag?: ScrollViewProps['onScrollBeginDrag'];
+  contentStyle?: ScrollViewProps['contentContainerStyle'];
+  /** Mantém os atalhos sob o cabeçalho transparente sem alterar as posições dos cartões. */
+  floatingHeader?: ReactElement;
   /** Com `list`: o que vem depois da lista (Mostrar mais, ajustes do fim). */
   footer?: ReactElement;
   /** Barra parada embaixo da rolagem. */
@@ -59,15 +68,17 @@ export function Pagina<T>({
     focused, header: cabecalho, start: IOS ? -cabecalho : 0,
     scrollTo: (y, animated) => (list ? rows.current?.scrollToOffset({ offset: y, animated }) : scroll.current?.scrollTo({ y, animated })),
   });
-  const frame = useRef(0);
+  const ownSize = useRef({ frame: 0, content: 0 });
+  const size = scrollSize ?? ownSize;
   const following = useRef(false);
   useEffect(() => { if (followEnd !== undefined) following.current = true; }, [followEnd]);
   const contentSized = (_: number, height: number) => {
+    size.current.content = height;
     page.onContentSizeChange();
     if (!following.current) return;
     following.current = false;
     // Não o `scrollToEnd`: no iOS ele ignora o recuo automático e esconde o começo da conversa curta sob o cabeçalho.
-    scroll.current?.scrollTo({ y: Math.max(IOS ? -cabecalho : 0, height - frame.current), animated: true });
+    scroll.current?.scrollTo({ y: Math.max(IOS ? -cabecalho : 0, height - size.current.frame), animated: true });
   };
   return (
     <TourHidden.Provider value={hidden || !focused}>
@@ -93,19 +104,21 @@ export function Pagina<T>({
         stickyHeaderIndices={stickyHeaderIndices}
         refreshControl={refreshControl}
         onScroll={(event) => { page.onScroll(event); onScroll?.(event); }}
-        onLayout={(event) => { frame.current = event.nativeEvent.layout.height; }}
+        onScrollBeginDrag={onScrollBeginDrag}
+        onLayout={(event) => { size.current.frame = event.nativeEvent.layout.height; }}
         onContentSizeChange={contentSized}
-        scrollEventThrottle={100}
+        scrollEventThrottle={floatingHeader ? 50 : 100}
         // Sem isto o iOS limita a rolagem pedida ao recuo manual, que aqui é automático, e a ponta da página não chega.
         scrollToOverflowEnabled
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
-        contentContainerStyle={styles.conteudo}
+        contentContainerStyle={[styles.conteudo, contentStyle]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
         {children}
       </Scroll>}
+      {floatingHeader ? <View style={[styles.floating, { top: cabecalho }]}>{floatingHeader}</View> : null}
       {bottom}
     </Screen>
     </TourHidden.Provider>
@@ -113,6 +126,7 @@ export function Pagina<T>({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  floating: { position: 'absolute', left: theme.base.space[4], right: theme.base.space[4] },
   conteudo: {
     paddingTop: theme.base.space[3],
     paddingHorizontal: theme.base.space[3],

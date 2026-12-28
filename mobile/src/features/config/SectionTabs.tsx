@@ -8,7 +8,7 @@ export interface Tab<K extends string> {
   label: string;
 }
 
-/** Atalhos para as seções da Aparência (section_tabs do Rust): tocar rola até a seção. */
+/** Faixa horizontal de filtros do Manual, de Plugins e de Atualizações. */
 export function SectionTabs<K extends string>({
   tabs,
   current,
