@@ -160,7 +160,7 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
 
 export function composeLettered(picks: LetteredPicks): string {
   return [...picks].sort(([a], [b]) => (a ?? 0) - (b ?? 0))
-    .map(([number, letters]) => `${number ?? ''}${letters}`).join(' ');
+    .map(([number, letters]) => answerOf(number, letters)).join(' ');
 }
 
 /** Toda pergunta da resposta tem letra marcada: só então as respostas saem juntas. */
@@ -182,45 +182,43 @@ export function toggleLettered(picks: LetteredPicks, number: number | null, lett
 export interface LetteredEntry {
   message: string;
   picks: LetteredPicks;
-  /** As respostas que estão no rascunho (`1A 2BC`). */
-  composed: string;
   /** Onde ficou a resposta da pergunta sem número: a letra sozinha se confunde com uma palavra do comentário. */
   at?: number;
   /** O rascunho de antes de a pergunta ficar sem letra: a próxima letra dela entra no mesmo lugar. */
-  undone?: { number: number | null; text: string; draft: string; composed: string; at?: number };
+  undone?: { number: number | null; text: string; draft: string; picks: LetteredPicks; at?: number };
 }
 
-const questionOf = (answer: string) => /^[0-9]*/.exec(answer)![0];
-const answersOf = (composed: string) => new Map(composed.split(' ').filter(Boolean).map((answer) => [questionOf(answer), answer]));
+const NONE: LetteredPicks = new Map();
+const answerOf = (number: number | null, letters: string) => `${number ?? ''}${letters}`;
 const joinAround = (head: string, tail: string) => [head.trimEnd(), tail.trimStart()].filter(Boolean).join(' ');
 
 /**
- * Onde está a resposta `answer` no rascunho, ou o que a pessoa deixou dela (`1AC` que virou `1A`). Sem número, vale a
+ * Onde está a resposta da pergunta no rascunho, ou o que a pessoa deixou dela (`1AC` que virou `1A`). Sem número, vale a
  * mais perto de `near`, e o que sobrou só no próprio lugar.
  */
-function answerAt(text: string, answer: string, near = 0): [number, number] | null {
-  const number = questionOf(answer);
+function answerAt(text: string, number: number | null, letters: string, near = 0): [number, number] | null {
+  const answer = answerOf(number, letters);
   const words = [...text.matchAll(/[^\s,.;:!?()…—–]+/g)].map((m) => ({ at: m.index, word: m[0] }));
-  const distance = (at: number) => (number ? at : Math.abs(at - near));
-  const left = new RegExp(`^${number}(?=.)${[...answer.slice(number.length)].map((letter) => `${letter}?`).join('')}$`);
+  const distance = (at: number) => (number === null ? Math.abs(at - near) : at);
+  const left = new RegExp(`^${number ?? ''}(?=.)${[...letters].map((letter) => `${letter}?`).join('')}$`);
   const found = words.filter(({ word }) => word === answer).sort((a, b) => distance(a.at) - distance(b.at))[0]
-    ?? words.find(({ at, word }) => left.test(word) && (number || at === near));
+    ?? words.find(({ at, word }) => left.test(word) && (number !== null || at === near));
   return found ? [found.at, found.at + found.word.length] : null;
 }
 
 /**
- * O rascunho com as respostas de `next`: a pergunta que já tinha resposta em `previous` a troca onde ela estiver, e a
- * que ainda não tinha entra no fim, depois do que a pessoa escreveu. Um texto por pergunta mexida, na ordem: quem
- * acompanha os trechos ditados só enxerga uma mudança por vez.
+ * O rascunho com as letras de `after`: a pergunta que já tinha resposta em `before` a troca onde ela estiver, e a que
+ * ainda não tinha entra no fim, depois do que a pessoa escreveu. Um texto por pergunta, na ordem: quem acompanha os
+ * trechos ditados só enxerga uma mudança por vez.
  */
-function mergeLettered(draft: string, previous: string, next: string, near?: number): { steps: string[]; at?: number } {
-  const [before, after] = [answersOf(previous), answersOf(next)];
+function mergeLettered(draft: string, before: LetteredPicks, after: LetteredPicks, near?: number): { steps: string[]; at?: number } {
   let text = draft.trim() ? draft : '';
   let at: number | undefined;
   const steps: string[] = [];
-  for (const question of [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => Number(a) - Number(b))) {
-    const [old, answer] = [before.get(question), after.get(question)];
-    const found = old ? answerAt(text, old, near) : null;
+  for (const number of [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => (a ?? 0) - (b ?? 0))) {
+    const [old, letters] = [before.get(number), after.get(number)];
+    const answer = letters && answerOf(number, letters);
+    const found = old ? answerAt(text, number, old, near) : null;
     if (found) {
       const [head, tail] = [text.slice(0, found[0]), text.slice(found[1])];
       // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
@@ -228,7 +226,7 @@ function mergeLettered(draft: string, previous: string, next: string, near?: num
     } else if (answer) {
       text += !text || /\s$/.test(text) ? answer : ` ${answer}`;
     }
-    if (!question && answer) at = found ? found[0] : text.length - answer.length;
+    if (number === null && answer) at = found ? found[0] : text.length - answer.length;
     steps.push(text);
   }
   return { steps, at };
@@ -236,14 +234,12 @@ function mergeLettered(draft: string, previous: string, next: string, near?: num
 
 /** Marca ou desmarca a letra e leva a resposta ao rascunho; `steps` termina no texto novo. */
 export function pickLettered(entry: LetteredEntry | undefined, message: string, number: number | null, letter: string, draft: string): { entry: LetteredEntry; steps: string[] } {
-  // Resposta nova recomeça a escolha; o texto que a anterior pôs no rascunho segue conhecido, para ser trocado.
+  // Resposta nova recomeça a escolha; as letras que a anterior pôs no rascunho seguem conhecidas, para serem trocadas.
   const same = entry?.message === message ? entry : undefined;
-  const picks = toggleLettered(same?.picks ?? new Map(), number, letter);
-  const composed = composeLettered(picks);
+  const picks = toggleLettered(same?.picks ?? NONE, number, letter);
   const undone = same?.undone?.number === number && same.undone.text === draft ? same.undone : undefined;
-  const from = undone ?? { draft, composed: entry?.composed ?? '', at: entry?.at };
-  const { steps, at } = mergeLettered(from.draft, from.composed, composed, from.at);
+  const from = undone ?? { draft, picks: entry?.picks ?? NONE, at: entry?.at };
+  const { steps, at } = mergeLettered(from.draft, from.picks, picks, from.at);
   if (undone) steps.unshift(undone.draft);
-  return { steps, entry: { message, picks, composed, at,
-    undone: picks.has(number) ? undefined : { number, text: steps[steps.length - 1] ?? draft, draft: from.draft, composed: from.composed, at: from.at } } };
+  return { steps, entry: { message, picks, at, undone: picks.has(number) ? undefined : { ...from, number, text: steps.at(-1)! } } };
 }

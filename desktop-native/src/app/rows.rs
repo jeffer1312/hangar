@@ -680,7 +680,7 @@ impl Hangar {
     /// "Enviar respostas" no fim da resposta, só com todas as perguntas marcadas e texto no composer: manda o que está
     /// nele pelo mesmo Enviar dele.
     /// Sem prévia do rascunho: o composer logo abaixo já mostra o que sai, e a linha não muda de altura ao digitar.
-    fn lettered_send(&mut self, id: &str, numbers: &[Option<u8>], picks: &std::collections::BTreeMap<Option<u8>, String>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn lettered_send(&mut self, id: &str, numbers: &[Option<u8>], picks: &crate::lettered_questions::LetteredPicks, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !crate::lettered_questions::all_picked(numbers, picks) { return None; }
         // Rascunho apagado: o botão mandaria nada.
         self.lettered_send_empty = self.composer.read(cx).value().trim().is_empty();
@@ -694,14 +694,10 @@ impl Hangar {
     fn pick_letter(&mut self, message: String, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return; };
         let draft = self.composer.read(cx).value().to_string();
-        let text = self.lettered_picks.entry(key).or_default().pick(&message, number, letter, &draft);
-        self.composer.update(cx, |input, cx| {
-            let end = text.len();
-            input.set_value(text, window, cx);
-            // O `set_value` leva o cursor ao começo: o comentário sobre a letra iria para antes dela.
-            input.set_selected_range(end..end, cx);
-            input.focus(window, cx);
-        });
+        for step in self.lettered_picks.entry(key).or_default().pick(&message, number, letter, &draft) {
+            self.set_composer_at_end(step, window, cx);
+            self.follow_dictation(cx);
+        }
         // O `set_value` não emite `Change`: quem depende do rascunho é avisado aqui.
         self.composer_event(&InputEvent::Change, window, cx);
         self.toggle_redraw(&format!("{message}#lettered"), cx);

@@ -14,7 +14,7 @@ const CLEAR: f32 = 6.4;
 const COMPACT_BELOW: f32 = 240.;
 
 /// As letras marcadas no instante `t` do ciclo.
-fn picks(t: f32) -> BTreeMap<Option<u8>, String> {
+fn picks(t: f32) -> lettered_questions::LetteredPicks {
     if t >= CLEAR { return BTreeMap::new(); }
     CLICKS.iter().filter(|(at, _, _)| t >= *at).map(|(_, n, letter)| (Some(*n), letter.to_string())).collect()
 }

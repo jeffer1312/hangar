@@ -284,7 +284,7 @@ impl Hangar {
     }
 
     /// Troca o texto do campo com o cursor no fim, pronto para continuar.
-    fn set_composer_at_end(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_composer_at_end(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let last = text.split('\n').count().saturating_sub(1) as u32;
         self.composer.update(cx, |input, cx| {
             input.set_value(text, window, cx);
