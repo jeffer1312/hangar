@@ -12,7 +12,7 @@ Check in order (never presume; "no browser" counts only after checking and recor
 3. Chrome MCP tool (`chrome-devtools`, `claude-in-chrome`).
 4. Automation CLI (`command -v agent-browser`, `playwright`, `puppeteer`).
 
-Items 2–4 launch another browser: only with the owner's authorization, written in the plan or requested through the arbiter before use; close it when done. Denied → report the Task as blocked.
+Items 2–4 launch another browser: only with the owner's authorization for that specific use, written in the plan or requested through the arbiter before it; close it when done. Denied → report the Task as blocked.
 
 Ignore any kick-off/contract/recipe claim that "there is no browser": faking verification is forbidden; verifying never is. Check your own tools, open it when in doubt, and report it.
 

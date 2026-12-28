@@ -158,8 +158,8 @@ hangar-preview objetivo "cadastrar serviço e salvar" --dados '{"nome":"Exames"}
 - **Falha não autoriza trocar de navegador:** siga no mesmo navegador pelos passos de recuperação
   abaixo (não troque para agent-browser, Playwright, Chrome ou clique por JS). App desktop
   fechado: tente uma única vez após 15 s (pode ser atualização), sem repetir `open` em laço; persistiu,
-  pergunte uma vez ao usuário se ele abre o app ou autoriza o agent-browser (com `close` no fim). Sem
-  autorização, siga sem navegador.
+  pergunte uma vez ao usuário se ele abre o app ou autoriza o agent-browser (com `close` no fim). Se
+  ele abrir o app, repita o `open` uma vez; sem app nem autorização, siga sem navegador.
 - **Vários ao mesmo tempo:** subagentes dividem o navegador da sessão, então um por vez: a aba ativa é a
   mesma para todos. Em paralelo, uma sessão filha para cada, que tem o navegador dela. Os logins são os
   mesmos em todas as sessões: dois usuários do mesmo site ao mesmo tempo pedem outro navegador, com autorização.
