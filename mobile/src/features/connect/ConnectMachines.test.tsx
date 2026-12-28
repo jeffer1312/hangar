@@ -67,7 +67,10 @@ let devicesFail = false;
 const ACCOUNT_PASSWORD = 'senha-da-conta';
 let deletedWith: string | null = null;
 let deleteSessionDead = false;
-let settings = { require_approval: false, has_password: true };
+// E-mail do Google que o serviço diz abrir outra conta.
+let googleTaken = '';
+type Settings = { require_approval: boolean; has_password: boolean; google_available?: boolean; google?: { email: string; removable: boolean } | null };
+let settings: Settings = { require_approval: false, has_password: true };
 // Segura a resposta do DELETE até o teste soltar: abre a janela de trocar de conta no meio.
 let deleteGate: Promise<void> | null = null;
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
@@ -100,6 +103,7 @@ beforeEach(async () => {
   devicesFail = false;
   deletedWith = null;
   deleteSessionDead = false;
+  googleTaken = '';
   settings = { require_approval: false, has_password: true };
   deleteGate = null;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -121,6 +125,16 @@ beforeEach(async () => {
     }
     if (url.pathname === '/v1/accounts/settings') {
       if (init?.method === 'PUT') settings = { ...settings, ...JSON.parse(String(init.body)) };
+      return json(settings);
+    }
+    if (url.pathname === '/v1/accounts/google') {
+      if (init?.method !== 'DELETE') return json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' });
+      settings = { ...settings, google: null };
+      return json(settings);
+    }
+    if (url.pathname === '/v1/accounts/google/finish') {
+      if (googleTaken) return json({ taken: googleTaken });
+      settings = { ...settings, google: { email: 'ana.lima@example.com', removable: true } };
       return json(settings);
     }
     if (url.pathname === '/v1/accounts/deletion-code') return json({ request_id: 'req1' });
@@ -313,6 +327,94 @@ it('"Exigir aprovação" mostra o ajuste da conta e o toque o liga no serviço',
   await act(async () => toggle()!.click());
   await vi.waitFor(() => expect(toggle()!.getAttribute('aria-checked')).toBe('true'));
   expect(settings.require_approval).toBe(true);
+});
+
+describe('vincular o Google', () => {
+  const link = () => button(`${m.connect_google_link()}, ${m.connect_google()}`);
+  const unlink = () => button(`${m.connect_google_unlink()}, ${m.connect_google()}`);
+  beforeEach(() => {
+    deviceStatus = 'approved';
+    machinesFail = false;
+    settings = { ...settings, google_available: true, google: null };
+  });
+
+  it('Vincular espera o navegador, o retorno mostra o e-mail, e Desvincular desfaz sem perguntar', async () => {
+    const { Alert } = await import('react-native');
+    const alert = vi.spyOn(Alert, 'alert');
+    await render();
+    await vi.waitFor(() => expect(link()).toBeTruthy());
+    expect(el.textContent).toContain(m.connect_google_hint_short());
+
+    await act(async () => link()!.click());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_google_linking()));
+    expect(link()).toBeUndefined();
+    await vi.waitFor(() => expect(mocks.vault.has('cp_connect_google_v1')).toBe(true));
+
+    await act(async () => { await useConnect.getState().finishGoogle({ code: 'fixture-code' }); });
+    expect(el.textContent).toContain('ana.lima@example.com');
+    expect(el.textContent).not.toContain(m.connect_google_linking());
+
+    await act(async () => unlink()!.click());
+    await vi.waitFor(() => expect(link()).toBeTruthy());
+    expect(el.textContent).not.toContain('ana.lima@example.com');
+    expect(alert).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
+
+  it('voltar ao app sem retorno encerra o "Vinculando…"', async () => {
+    const { AppState } = await import('react-native');
+    let change: (state: string) => void = () => {};
+    const listen = vi.spyOn(AppState, 'addEventListener').mockImplementation(((_event: string, listener: typeof change) => {
+      change = listener;
+      return { remove: () => {} };
+    }) as never);
+    await render();
+    await vi.waitFor(() => expect(link()).toBeTruthy());
+    await act(async () => link()!.click());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_google_linking()));
+    await act(async () => change('active'));
+    expect(link()).toBeTruthy();
+    listen.mockRestore();
+  });
+
+  it('Google de outra conta com computadores avisa e continua oferecendo Vincular', async () => {
+    googleTaken = 'ana.antiga@example.com';
+    await render();
+    await vi.waitFor(() => expect(link()).toBeTruthy());
+    await act(async () => link()!.click());
+    await vi.waitFor(() => expect(mocks.vault.has('cp_connect_google_v1')).toBe(true));
+    await act(async () => { await useConnect.getState().finishGoogle({ code: 'fixture-code' }); });
+    expect(el.textContent).toContain(m.connect_google_taken({ email: 'ana.antiga@example.com' }));
+    expect(link()).toBeTruthy();
+  });
+
+  it('Google que é a única entrada da conta mostra só o e-mail', async () => {
+    settings = { ...settings, google: { email: 'ana.lima@example.com', removable: false } };
+    await render();
+    await vi.waitFor(() => expect(el.textContent).toContain('ana.lima@example.com'));
+    expect(unlink()).toBeUndefined();
+    expect(link()).toBeUndefined();
+  });
+
+  const settled = () => vi.waitFor(() => expect(useConnect.getState().settings).not.toBeNull());
+
+  it('serviço antigo não mostra a linha', async () => {
+    settings = { require_approval: false, has_password: true };
+    await render();
+    await settled();
+    expect(el.textContent).not.toContain(m.connect_google());
+  });
+
+  it('no iPhone a linha fica para depois', async () => {
+    const Platform = (await import('react-native')).Platform as { OS: string };
+    const os = Platform.OS;
+    Platform.OS = 'ios';
+    try {
+      await render();
+      await settled();
+      expect(el.textContent).not.toContain(m.connect_google());
+    } finally { Platform.OS = os; }
+  });
 });
 
 it('o pedido esperando aparece no topo, com o mesmo código do celular que pediu, e sai da lista de celulares', async () => {

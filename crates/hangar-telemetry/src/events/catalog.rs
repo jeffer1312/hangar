@@ -277,7 +277,7 @@ pub const WARN_CODES: &[&str] = &[
     "command_tree_stuck", "command_wait_proof_failed", "computer_control_jev_reread_failed",
     "computer_control_register_failed", "config_sync_statusline_command", "connect_account_devices_unreadable",
     "connect_binary_hash", "connect_binary_missing", "connect_binary_write_failed", "connect_certificate_timeout", "connect_child_down",
-    "connect_child_failed", "connect_counter_unavailable", "connect_device_last_seen_failed",
+    "connect_child_failed", "connect_counter_unavailable", "connect_deny_local_pending", "connect_device_last_seen_failed",
     "connect_device_promote_failed", "connect_devices_unreadable", "connect_download_failed", "connect_frpc_not_removed",
     "connect_machine_peer_left", "connect_outside_unreachable",
     "connect_peer_revoke_failed", "connect_pid_not_written", "connect_port_is_main", "connect_port_lost",

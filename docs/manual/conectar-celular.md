@@ -22,6 +22,10 @@ Funciona no 4G e em qualquer Wi-Fi, sem VPN e sem mexer no roteador.
 Se preferir a senha, toque em **Outras formas de entrar**. Quem entra com ela pela primeira vez espera ser liberado: em qualquer
 aparelho que já está na conta, abra a tela **Connect**, confira se o código é o mesmo e toque em **Liberar**.
 
+Já tem conta e quer entrar com o Google? Na tela **Connect**, toque em **Vincular** na linha **Google** (no computador ou no
+Android) e escolha a sua conta dele, que pode ter outro e-mail. Daí em diante **Entrar com Google** abre a conta de sempre, e a
+senha continua valendo. Recuperar a senha desfaz o vínculo com um Google de outro e-mail: vincule de novo.
+
 Quando alguém entra na sua conta, os outros aparelhos avisam. Se não foi você, toque em **Não fui eu**. Para liberar cada um à
 mão, ligue **Exigir aprovação de novos aparelhos** na tela **Connect**.
 

@@ -1424,7 +1424,7 @@ pub(crate) fn form_field(label: String, input: impl IntoElement) -> Div {
 }
 
 /// O G colorido do Google; os ícones do kit são de uma cor só.
-fn google_logo() -> Arc<Image> {
+pub(super) fn google_logo() -> Arc<Image> {
     static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg,
         include_bytes!("../../assets/integrations-color/google.svg").to_vec())));
     LOGO.clone()

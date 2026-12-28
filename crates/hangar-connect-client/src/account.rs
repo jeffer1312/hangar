@@ -88,12 +88,34 @@ pub struct SignedIn {
     pub created: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSettings {
     /// Quem entrar espera a liberação, mesmo tendo provado o e-mail.
     pub require_approval: bool,
     #[serde(default)]
     pub has_password: bool,
+    /// O serviço tem o vínculo com o Google; serviço antigo não manda.
+    #[serde(default)]
+    pub google_available: bool,
+    #[serde(default)]
+    pub google: Option<LinkedGoogle>,
+}
+
+/// Google que abre esta conta.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedGoogle {
+    pub email: String,
+    /// `false`: é o do próprio e-mail da conta, que a abriria de qualquer jeito.
+    pub removable: bool,
+}
+
+/// Resposta do vínculo, no formato do serviço.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GoogleLink {
+    /// O e-mail do Google que já abre outra conta com computadores: nada mudou.
+    Taken { taken: String },
+    Linked(AccountSettings),
 }
 
 fn false_when_null<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
@@ -277,7 +299,11 @@ impl<T: Transport> ConnectClient<T> {
     /// do Google, e os de qualquer pedido.
     pub async fn start_google_login(&self, service_url: &str, challenge: &str, redirect: &str) -> Result<String, Error> {
         let body = json!({"challenge": challenge, "redirect": redirect});
-        let answer = self.post(service_url, "/v1/login/google", body, Vec::new()).await.map_err(|error| proving(error, None))?;
+        self.google_address(service_url, "/v1/login/google", body, Vec::new()).await
+    }
+
+    async fn google_address(&self, service_url: &str, path: &str, body: Value, headers: Vec<(&'static str, String)>) -> Result<String, Error> {
+        let answer = self.post(service_url, path, body, headers).await.map_err(|error| proving(error, None))?;
         filled(&answer, "url").filter(|url| url.starts_with(GOOGLE_AUTHORIZE)).map(str::to_owned)
             .ok_or_else(|| fail(Code::ConnectResponseInvalid))
     }
@@ -319,6 +345,32 @@ impl<T: Transport> ConnectClient<T> {
     pub async fn set_require_approval(&self, session: &AccountSession, on: bool) -> Result<AccountSettings, Error> {
         let body = json!({"require_approval": on});
         let answer = self.call(&session.service_url, "/v1/accounts/settings", Method::Put, Some(body), auth(session)).await?;
+        serde_json::from_value(answer).map_err(|_| fail(Code::ConnectResponseInvalid))
+    }
+
+    /// Vincula um Google à conta de `session`, aparelho ou máquina liberada.
+    ///
+    /// # Errors
+    ///
+    /// Como [`Self::start_google_login`].
+    pub async fn start_google_link(&self, session: &AccountSession, challenge: &str, redirect: &str) -> Result<String, Error> {
+        let body = json!({"challenge": challenge, "redirect": redirect});
+        self.google_address(&session.service_url, "/v1/accounts/google", body, auth(session)).await
+    }
+
+    /// # Errors
+    ///
+    /// Os de qualquer pedido (400 = pedido vencido) e [`Code::ConnectResponseInvalid`].
+    pub async fn finish_google_link(&self, session: &AccountSession, code: &str, verifier: &str) -> Result<GoogleLink, Error> {
+        let answer = self.post(&session.service_url, "/v1/accounts/google/finish", json!({"code": code, "verifier": verifier}), auth(session)).await?;
+        serde_json::from_value(answer).map_err(|_| fail(Code::ConnectResponseInvalid))
+    }
+
+    /// # Errors
+    ///
+    /// Como [`Self::account_settings`].
+    pub async fn unlink_google(&self, session: &AccountSession) -> Result<AccountSettings, Error> {
+        let answer = self.call(&session.service_url, "/v1/accounts/google", Method::Delete, None, auth(session)).await?;
         serde_json::from_value(answer).map_err(|_| fail(Code::ConnectResponseInvalid))
     }
 

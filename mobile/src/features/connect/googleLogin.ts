@@ -16,24 +16,29 @@ export function newGooglePair(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
-export const savePendingGoogle = (verifier: string) => SecureStore.setItemAsync(KEY, JSON.stringify({ verifier, at: Date.now() }));
+/** Pedido aberto no navegador. `link`: o nome da conta que vai ganhar o Google; sem ele, é a entrada. */
+export type PendingGoogle = { verifier: string; link?: string };
+
+export const savePendingGoogle = ({ verifier, link }: PendingGoogle) =>
+  SecureStore.setItemAsync(KEY, JSON.stringify({ verifier, link, at: Date.now() }));
 
 let taking: Promise<unknown> = Promise.resolve();
-/** O segredo do pedido aberto, uma vez só: sai do cofre antes de ser usado. Vencido ou estragado é como não haver pedido.
+/** O pedido aberto, uma vez só: sai do cofre antes de ser usado. Vencido ou estragado é como não haver pedido.
  *  Um de cada vez, senão dois retornos juntos leriam o mesmo antes de ele sair. */
-export function takePendingGoogle(): Promise<string | null> {
+export function takePendingGoogle(): Promise<PendingGoogle | null> {
   const mine = taking.then(take, take);
   taking = mine;
   return mine;
 }
 
-async function take(): Promise<string | null> {
+async function take(): Promise<PendingGoogle | null> {
   const raw = await SecureStore.getItemAsync(KEY);
   if (raw === null) return null;
   await SecureStore.deleteItemAsync(KEY);
   try {
-    const { verifier, at } = JSON.parse(raw) as { verifier?: unknown; at?: unknown };
-    return typeof verifier === 'string' && typeof at === 'number' && Date.now() - at < TTL_MS ? verifier : null;
+    const { verifier, link, at } = JSON.parse(raw) as { verifier?: unknown; link?: unknown; at?: unknown };
+    if (typeof verifier !== 'string' || typeof at !== 'number' || Date.now() - at >= TTL_MS) return null;
+    return typeof link === 'string' ? { verifier, link } : { verifier };
   } catch {
     return null;
   }

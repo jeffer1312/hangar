@@ -41,7 +41,10 @@ export interface AccountDevice {
 }
 /** Entrada pelo código do e-mail ou pelo Google. `created`: o e-mail ainda não tinha conta. */
 export interface SignedIn { account: AccountSession; name: string; created: boolean }
-export interface AccountSettings { require_approval: boolean; has_password: boolean }
+/** Google que abre esta conta. `removable: false`: é o do próprio e-mail dela, que a abriria de qualquer jeito. */
+export interface LinkedGoogle { email: string; removable: boolean }
+/** `google_available`: o serviço tem o vínculo com o Google (serviço antigo não manda). */
+export interface AccountSettings { require_approval: boolean; has_password: boolean; google_available: boolean; google: LinkedGoogle | null }
 
 const fail = (code: string, status?: number, fromService = false) => Object.assign(new Error(code), { code, status }, fromService ? { fromService } : {});
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value)
@@ -173,8 +176,12 @@ export function confirmLoginCode(serviceUrl: string, requestId: string, email: s
 }
 
 /** Endereço do Google para abrir no navegador. `challenge`: SHA-256 em base64url do segredo que `finishGoogleLogin` mostra. */
-export async function startGoogleLogin(serviceUrl: string, challenge: string, redirect: string): Promise<string> {
-  const { url } = record(await proving(() => post(serviceUrl, '/v1/login/google', { challenge, redirect })));
+export function startGoogleLogin(serviceUrl: string, challenge: string, redirect: string): Promise<string> {
+  return googleAddress(() => post(serviceUrl, '/v1/login/google', { challenge, redirect }));
+}
+
+async function googleAddress(start: () => Promise<unknown>): Promise<string> {
+  const { url } = record(await proving(start));
   if (!filled(url) || !url.startsWith('https://accounts.google.com/')) throw fail('connect_response_invalid');
   return url;
 }
@@ -184,9 +191,11 @@ export function finishGoogleLogin(serviceUrl: string, code: string, verifier: st
 }
 
 const settingsOf = (raw: unknown): AccountSettings => {
-  const { require_approval: approval, has_password: password } = record(raw);
+  const { require_approval: approval, has_password: password, google_available: available, google } = record(raw);
   if (typeof approval !== 'boolean' || typeof password !== 'boolean') throw fail('connect_response_invalid');
-  return { require_approval: approval, has_password: password };
+  const { email, removable } = record(google);
+  return { require_approval: approval, has_password: password, google_available: available === true,
+    google: filled(email) ? { email, removable: removable === true } : null };
 };
 
 /** Só responde a aparelho liberado. */
@@ -197,6 +206,22 @@ export async function accountSettings(session: AccountSession): Promise<AccountS
 export async function setRequireApproval(session: AccountSession, on: boolean): Promise<AccountSettings> {
   return settingsOf(await request(session.serviceUrl, '/v1/accounts/settings',
     { method: 'PUT', body: JSON.stringify({ require_approval: on }), headers: auth(session) }));
+}
+
+/** Vincula um Google à conta aberta, como `startGoogleLogin`; só aparelho liberado. */
+export function startGoogleLink(session: AccountSession, challenge: string, redirect: string): Promise<string> {
+  return googleAddress(() => post(session.serviceUrl, '/v1/accounts/google', { challenge, redirect }, auth(session)));
+}
+
+/** `taken`: o e-mail do Google que já abre outra conta com computadores, e nada mudou. */
+export async function finishGoogleLink(session: AccountSession, code: string, verifier: string): Promise<{ taken: string } | { settings: AccountSettings }> {
+  const answer = await proving(() => post(session.serviceUrl, '/v1/accounts/google/finish', { code, verifier }, auth(session)));
+  const { taken } = record(answer);
+  return filled(taken) ? { taken } : { settings: settingsOf(answer) };
+}
+
+export async function unlinkGoogle(session: AccountSession): Promise<AccountSettings> {
+  return settingsOf(await request(session.serviceUrl, '/v1/accounts/google', { method: 'DELETE', headers: auth(session) }));
 }
 
 /** "Não fui eu": tira o aparelho, o que entrou no mesmo login e o que esses liberaram. `connect_same_login` se for o de quem pede. */

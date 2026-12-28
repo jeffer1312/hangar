@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { accountEmail, addMachine, approveAccountDevice, askHelp, changeAccountPassword, changeEmail, confirmEmail, confirmLoginCode, confirmPasswordReset, deleteAccount, denyAccountDevice, deviceStatus,
-  endAccountSessions, finishGoogleLogin, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestLoginCode, requestPasswordReset, revokeAccountDevice, setRequireApproval, signIn, startGoogleLogin,
+  endAccountSessions, finishGoogleLink, finishGoogleLogin, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestLoginCode, requestPasswordReset, revokeAccountDevice, setRequireApproval, signIn, startGoogleLink, startGoogleLogin, unlinkGoogle,
   openMachineEvents, parseMachineOnline, signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
 import { _resetRotasForTests } from './rota';
@@ -388,9 +388,22 @@ describe('aparelho da conta', () => {
     await expect(startGoogleLogin(SERVICE, 'c', 'r')).rejects.toMatchObject({ code: 'connect_response_invalid' });
   });
 
+  it('vincula e desvincula o Google com a credencial do aparelho', async () => {
+    const settings = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana@gmail.com', removable: true } };
+    const answers: unknown[] = [{ url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' }, settings, { taken: 'bia@gmail.com' }, { ...settings, google: null }];
+    const calls = network(() => json(answers.shift()));
+    expect(await startGoogleLink(released, 'c', 'hangar://connect-login')).toContain('state=s');
+    expect(await finishGoogleLink(released, 'k', 'v')).toEqual({ settings });
+    expect(await finishGoogleLink(released, 'k', 'v')).toEqual({ taken: 'bia@gmail.com' });
+    expect((await unlinkGoogle(released)).google).toBeNull();
+    expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual(['POST /v1/accounts/google', 'POST /v1/accounts/google/finish',
+      'POST /v1/accounts/google/finish', 'DELETE /v1/accounts/google']);
+    expect(calls.map(credential)).toEqual(Array(4).fill(['Bearer account-token', 'ad1', 'ad-secret']));
+  });
+
   it('exige aprovação e recusa quem entrou com a credencial do aparelho', async () => {
     const calls = network((url) => (url.pathname.endsWith('/settings') ? json({ require_approval: true, has_password: false }) : new Response(null, { status: 204 })));
-    expect(await setRequireApproval(released, true)).toEqual({ require_approval: true, has_password: false });
+    expect(await setRequireApproval(released, true)).toEqual({ require_approval: true, has_password: false, google_available: false, google: null });
     await denyAccountDevice(released, 'a/b');
     expect(calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual(['PUT /v1/accounts/settings', 'POST /v1/devices/a%2Fb/deny']);
     expect(calls.map(credential)).toEqual([['Bearer account-token', 'ad1', 'ad-secret'], ['Bearer account-token', 'ad1', 'ad-secret']]);

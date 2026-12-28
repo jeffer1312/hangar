@@ -16851,5 +16851,14 @@
   "connect_link_needs_update": "Atualize o Hangar deste computador para ligá-lo à conta.",
   "login_google_page": "Pronto. Volte ao Hangar.",
   "connect_link_other_account": "Este computador já está ligado a outra conta do Connect e continua nela.",
-  "connect_app_memory_failed": "Não deu para guardar esta escolha neste computador. O que você tirou deste app pode voltar na próxima vez que ele abrir."
+  "connect_app_memory_failed": "Não deu para guardar esta escolha neste computador. O que você tirou deste app pode voltar na próxima vez que ele abrir.",
+  "connect_google": "Google",
+  "connect_google_hint": "Use o Google para entrar nesta mesma conta",
+  "connect_google_hint_short": "Para entrar nesta mesma conta",
+  "connect_google_link": "Vincular",
+  "connect_google_linking": "Vinculando…",
+  "connect_google_unlink": "Desvincular",
+  "connect_google_taken": "O Google {email} já abre outra conta, que tem computadores. Nada mudou.",
+  "connect_google_cancelled": "O vínculo com o Google foi cancelado.",
+  "connect_google_failed": "O Google não respondeu. Tente vincular de novo."
 }

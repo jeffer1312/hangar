@@ -9535,6 +9535,13 @@ um computador que via os outros sem ser visto. O dono escolheu entrar com Google
 - **A conta é seguida pelo login de origem, não pela sessão.** Entrar de novo no mesmo app abre outra sessão; seguir só a sessão
   deixava escapar do "Não fui eu" quem entrasse três vezes.
 - **iPhone sem o botão do Google.** A loja exige a entrada da Apple junto; as duas entram no mesmo build.
+- **O Google se vincula à conta aberta pelo identificador fixo dele, não pelo e-mail**, e o vínculo vem antes do e-mail na entrada:
+  quem criou a conta com outro endereço entra na de sempre. Só aparelho liberado vincula, e quem entra por ele entra liberado,
+  salvo com "exigir aprovação". O Google do próprio e-mail da conta fica vinculado na primeira entrada e não se desvincula, porque o e-mail abriria a mesma conta.
+- **Vincular não esvazia a conta de ninguém.** O Google que já abre outra conta com computadores é recusado; se ela não tem
+  nenhum, só o vínculo muda, e ela continua abrindo pelo e-mail.
+- **O vínculo cai com quem o pôs.** "Não fui eu" desfaz o vínculo feito pelo aparelho recusado ou por onde ele entrou, e recuperar a
+  senha desfaz o de outro e-mail (com aviso por e-mail): senão o invasor voltaria por ele.
 
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)
 

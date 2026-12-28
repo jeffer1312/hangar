@@ -104,7 +104,13 @@ apps só saem depois dela.
 - [x] **Step 2: política de privacidade (`site/`): login com Google e código por e-mail**
 - [x] **Step 3: novidade e dica do tour**
 
-### Task 8: Entrar em uso
+### Task 8: Vincular o Google a uma conta que já existe
+
+- [x] **Step 1: serviço: `google_links`, `/v1/accounts/google` (POST, `/finish`, DELETE) e a entrada pelo vínculo**
+- [x] **Step 2: cliente Rust, core e `/api/connect/account-google` pela chave da máquina**
+- [x] **Step 3: linha Google na tela Connect, no computador e no Android**
+
+### Task 9: Entrar em uso
 
 - [ ] **Step 1: Google: publicar a tela de consentimento e pedir a verificação da marca, depois da política no ar**
 - [ ] **Step 2: serviço em produção, com o "sim" do dono (verificação manual)**

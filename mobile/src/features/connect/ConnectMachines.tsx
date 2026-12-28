@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Platform, Pressable, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import Constants from 'expo-constants';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -21,7 +22,10 @@ import { legendProps } from './ConnectLegend';
 import { EmailCodeStep, validCode } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
 import { ComputerDetail } from './ComputerDetail';
+import { GoogleMark } from './GoogleMark';
+import { useGoogleWaiting } from './useGoogleWaiting';
 import { MachineState, addToApp, stateLabel, useMachineStatus } from './MachineState';
+import { messageStyles } from '../login/messageStyles';
 import { TourAnchor } from '../tour/TourAnchor';
 import { TutorialLink } from '../tutorials/TutorialLink';
 import { shareInstall } from '../demo/installLink';
@@ -412,6 +416,45 @@ function AccountPhones() {
   </>;
 }
 
+/** O Google que também abre esta conta. No iPhone fica para depois, como o botão da entrada. */
+function GoogleRow({ action }: { action: ReturnType<typeof useMachineAction> }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const google = useConnect((s) => s.settings?.google);
+  const linking = useGoogleWaiting() && !google;
+  const reduced = useReducedMotion();
+  const flash = useSharedValue(0);
+  // `undefined` é o ajuste ainda não lido: só o vínculo feito agora pisca.
+  const before = useRef(google);
+  useEffect(() => {
+    if (google && before.current === null && !reduced) flash.value = withSequence(withTiming(1, { duration: 400 }), withTiming(0, { duration: 1200 }));
+    before.current = google;
+  }, [google, reduced, flash]);
+  const flashing = useAnimatedStyle(() => ({ opacity: flash.value }));
+  const run = (work: () => Promise<void>) => {
+    haptic.selection();
+    void action.run(async () => {
+      try { await work(); }
+      catch (error) { haptic.error(); throw error; }
+    }, () => {});
+  };
+  const label = google ? m.connect_google_unlink() : m.connect_google_link();
+  return <View>
+    <Animated.View pointerEvents="none" style={[styles.googleFlash, { backgroundColor: withAlpha(theme.tokens.status.success, 0.16) }, flashing]} />
+    {/* Só o texto é tocável: desvincular age direto, e a linha inteira pegaria toque sem querer. */}
+    <MachineRow title={m.connect_google()} leading={<GoogleMark size={26} />}
+      // O espaço guarda a altura da linha enquanto a dica some.
+      description={google ? google.email : linking ? ' ' : m.connect_google_hint_short()}
+      trailing={linking ? <Text accessibilityLiveRegion="polite" style={[styles.googleAction, { color: c.accentText }]}>{m.connect_google_linking()}</Text>
+        : google && !google.removable ? null
+          : <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${m.connect_google()}`} accessibilityState={{ disabled: action.busy }}
+            disabled={action.busy} hitSlop={14} onPress={() => run(google ? useConnect.getState().unlinkGoogle : useConnect.getState().linkGoogle)}
+            style={({ pressed }) => ({ opacity: pressed || action.busy ? 0.5 : 1 })}>
+            <Text style={[styles.googleAction, { color: google ? c.muted : c.accentText }]}>{label}</Text>
+          </Pressable>} />
+  </View>;
+}
+
 function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShown: boolean }) {
   const name = useConnect((s) => s.account?.name);
   // A troca de senha e a de e-mail pedem a senha, que a conta aberta pelo e-mail ou pelo Google não tem.
@@ -419,6 +462,8 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
   const email = useConnect((s) => s.email);
   const emailError = useConnect((s) => s.emailError);
   const emailSupported = useConnect((s) => s.emailSupported);
+  const withGoogle = useConnect((s) => Platform.OS === 'android' && !!s.settings?.google_available);
+  const googleTaken = useConnect((s) => s.googleTaken);
   const [changing, setChanging] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const action = useMachineAction();
@@ -427,15 +472,14 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
   return <>
     <MachineGroup>
       <MachineRow title={m.connect_account()} value={email?.email ?? name} />
-      {emailSupported ? <>
-        {email?.email && !email.pending ? null : <MachineRow title={m.connect_email()}
-          value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
-          description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />}
-        {/* O aviso no topo já traz "Cadastrar e-mail": a linha não repete o botão. */}
-        {bannerShown || !withPassword ? null : <TourAnchor id="connect-email">
-          <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
-        </TourAnchor>}
-      </> : null}
+      {!emailSupported || email?.email && !email.pending ? null : <MachineRow title={m.connect_email()}
+        value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
+        description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />}
+      {withGoogle ? <GoogleRow action={action} /> : null}
+      {/* O aviso no topo já traz "Cadastrar e-mail": a linha não repete o botão. */}
+      {!emailSupported || bannerShown || !withPassword ? null : <TourAnchor id="connect-email">
+        <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
+      </TourAnchor>}
       {withPassword ? <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} /> : null}
       <MachineRow title={m.connect_sign_out()} action disabled={action.busy} onPress={() => { void action.run(() => useConnect.getState().signOut(), () => {}); }} />
       <MachineRow title={m.connect_end_sessions()} danger action disabled={action.busy} onPress={endSessions} />
@@ -443,6 +487,9 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
         <MachineRow title={m.connect_delete_account()} danger action disabled={action.busy} onPress={() => setDeleting(true)} />
       </TourAnchor>
     </MachineGroup>
+    {withGoogle && googleTaken ? <View style={messageStyles.errorBox}>
+      <Text accessibilityRole="alert" style={messageStyles.errorText}>{m.connect_google_taken({ email: googleTaken })}</Text>
+    </View> : null}
     <MachineHelp>{m.connect_sign_out_help()}</MachineHelp>
     <Notice text={emailError} error />
     <Notice text={action.error} error />
@@ -580,6 +627,8 @@ const styles = StyleSheet.create((theme) => ({
   headerTitle: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
   headerSub: { fontSize: theme.base.text.sm },
   menu: { gap: theme.base.space[4], paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[2] },
+  googleFlash: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  googleAction: { ...theme.type.control },
   waiting: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[4] },
   waitingText: { flex: 1, minWidth: 0 },
   release: { gap: theme.base.space[3] },

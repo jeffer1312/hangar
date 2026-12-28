@@ -1,10 +1,11 @@
-//! "Entrar com Google": o navegador volta a uma porta deste computador, que atende um retorno só. O segredo do pedido fica
-//! aqui, então o código de outro pedido não serve.
+//! "Entrar com Google" e o vínculo do Google a uma conta já aberta: o navegador volta a uma porta deste computador, que
+//! atende um retorno só. O segredo do pedido fica aqui, então o código de outro pedido não serve.
 use super::*;
 use super::accounts::{login_page, read_request_head};
+use super::connect;
 use super::sign_in::failure_text;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use hangar_connect_client::{CONNECT_SERVICE_URL, Code, ConnectClient, SignedIn, Transport};
+use hangar_connect_client::{CONNECT_SERVICE_URL, Code, ConnectClient, GoogleLink, SignedIn, Transport};
 use tokio::{io::AsyncWriteExt, net::TcpListener};
 
 const RETURN_PATH: &str = "/connect-login";
@@ -58,30 +59,78 @@ async fn wait_return(listener: &TcpListener) -> Return {
     }
 }
 
+/// A porta do retorno e o segredo de um pedido. Largar fecha a porta.
+struct Round { listener: TcpListener, verifier: String, redirect: String }
+
+impl Round {
+    async fn open(failed: fn() -> String) -> Result<Self, String> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.map_err(|error| {
+            crate::log_line(&format!("connect: a porta do retorno do Google não abriu codigo={:?}", error.kind()));
+            failed()
+        })?;
+        let port = listener.local_addr().map_err(|_| failed())?.port();
+        let verifier = verifier().map_err(|_| tr_shared("connect_error_secure_random", &[]))?;
+        Ok(Self { listener, verifier, redirect: format!("http://127.0.0.1:{port}{RETURN_PATH}") })
+    }
+
+    /// O retorno e o segredo que o prova; `None`: a pessoa desistiu.
+    async fn back(self) -> Option<(Return, String)> {
+        let back = tokio::time::timeout(LIFETIME, wait_return(&self.listener)).await.ok()?;
+        Some((back, self.verifier))
+    }
+}
+
 /// A entrada inteira; `open` recebe o endereço do Google para o navegador. Largar o futuro fecha a porta. `Ok(None)`: o serviço
 /// é de antes desta entrada.
 pub(super) async fn sign_in<T: Transport>(client: &ConnectClient<T>, open: impl FnOnce(String) + Send) -> Result<Option<SignedIn>, String> {
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.map_err(|error| {
-        crate::log_line(&format!("connect: a porta do retorno do Google não abriu codigo={:?}", error.kind()));
-        failed()
-    })?;
-    let port = listener.local_addr().map_err(|_| failed())?.port();
-    let verifier = verifier().map_err(|_| tr_shared("connect_error_secure_random", &[]))?;
-    let redirect = format!("http://127.0.0.1:{port}{RETURN_PATH}");
-    let url = match client.start_google_login(CONNECT_SERVICE_URL, &challenge(&verifier), &redirect).await {
+    let round = Round::open(failed).await?;
+    let url = match client.start_google_login(CONNECT_SERVICE_URL, &challenge(&round.verifier), &round.redirect).await {
         Ok(url) => url,
         Err(error) if error.status() == Some(404) => return Ok(None),
         Err(error) => return Err(failure_text(&error, false)),
     };
     open(url);
-    let back = tokio::time::timeout(LIFETIME, wait_return(&listener)).await.map_err(|_| failed())?;
-    drop(listener);
+    let (back, verifier) = round.back().await.ok_or_else(failed)?;
     match back {
         Return::Error(reason) => Err(reason_text(&reason)),
         // Aqui "código errado" é o do navegador, que a pessoa não digitou.
         Return::Code(code) => client.finish_google_login(CONNECT_SERVICE_URL, &code, &verifier).await.map(Some)
             .map_err(|error| if error.code() == Code::ConnectCodeMismatch { failed() } else { failure_text(&error, false) }),
     }
+}
+
+fn link_failed() -> String { tr_shared("connect_google_failed", &[]) }
+
+fn link_reason(reason: &str) -> String {
+    if reason == "google_cancelled" { tr_shared("connect_google_cancelled", &[]) } else { link_failed() }
+}
+
+/// O endereço vem do servidor: só o do Google abre no navegador.
+fn google_page(answer: &Value) -> Option<String> {
+    answer["url"].as_str().filter(|url| url.starts_with("https://accounts.google.com/")).map(str::to_owned)
+}
+
+/// Sem resposta, do servidor ou do serviço, a frase é a da rede; recusa é o Google que não valeu.
+fn finish_text(error: &Failure) -> String {
+    if error.status.is_none() || error.code.as_deref() == Some("connect_service_unreachable") { connect::failure_text(error) } else { link_failed() }
+}
+
+/// Vincula o Google à conta do servidor de `api`, que é a de `host`. O navegador e a porta são deste computador.
+pub(super) async fn link(api: &Api, host: &str, open: impl FnOnce(String) + Send) -> Result<GoogleLink, String> {
+    let round = Round::open(link_failed).await?;
+    let body = json!({"challenge": challenge(&round.verifier), "redirect": round.redirect.as_str()});
+    let answer = api.server_send(reqwest::Method::POST, &["connect", "account-google"], Some(body), 15).await.map_err(|error| connect::failure_text(&error))?;
+    open(google_page(&answer).ok_or_else(link_failed)?);
+    let (code, verifier) = match round.back().await.ok_or_else(link_failed)? {
+        (Return::Error(reason), _) => return Err(link_reason(&reason)),
+        (Return::Code(code), verifier) => (code, verifier),
+    };
+    // Com o navegador aberto o servidor pode ter ido para outra conta: o vínculo não é dela.
+    let status = connect::read_status(api).await.map_err(|error| connect::failure_text(&error))?;
+    if status["host"].as_str() != Some(host) { return Err(link_failed()); }
+    let answer = api.server_send(reqwest::Method::POST, &["connect", "account-google", "finish"], Some(json!({"code": code, "verifier": verifier})), 15).await
+        .map_err(|error| finish_text(&error))?;
+    serde_json::from_value(answer).map_err(|_| tr("invalid_response"))
 }
 
 #[cfg(test)]
@@ -108,6 +157,35 @@ mod tests {
         assert_eq!(parse_return("POST /connect-login?code=x HTTP/1.1\r\n\r\n"), None);
         assert_eq!(reason_text("google_cancelled"), tr_shared("login_google_cancelled", &[]));
         assert_eq!(reason_text("qualquer"), tr_shared("login_google_failed", &[]));
+    }
+
+    #[test]
+    fn the_link_return_has_its_own_words() {
+        assert_eq!(link_reason("google_cancelled"), tr_shared("connect_google_cancelled", &[]));
+        for other in ["google_email_unproven", "qualquer"] { assert_eq!(link_reason(other), tr_shared("connect_google_failed", &[]), "{other}"); }
+        let refused = |status, code: &str| Failure { status, code: Some(code.into()), ..Failure::local("network_error") };
+        assert_eq!(finish_text(&refused(Some(502), "connect_service_failed")), link_failed());
+        let unreachable = refused(Some(502), "connect_service_unreachable");
+        assert_eq!(finish_text(&unreachable), connect::failure_text(&unreachable));
+        let lost = Failure::local("network_error");
+        assert_eq!(finish_text(&lost), connect::failure_text(&lost));
+    }
+
+    #[test]
+    fn only_a_google_page_is_opened() {
+        let page = "https://accounts.google.com/o/oauth2/v2/auth?state=s";
+        assert_eq!(google_page(&json!({"url": page})).as_deref(), Some(page));
+        for other in [json!({"url": "https://accounts.google.com.exemplo.com/"}), json!({"url": "http://accounts.google.com/"}), json!({"url": null}), json!({})] {
+            assert_eq!(google_page(&other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_link_answer_is_the_settings_or_the_taken_address() {
+        let read = |answer| serde_json::from_value::<GoogleLink>(answer).unwrap();
+        assert_eq!(read(json!({"taken": "bia@gmail.com"})), GoogleLink::Taken { taken: "bia@gmail.com".into() });
+        let linked = read(json!({"require_approval": false, "has_password": true, "google_available": true, "google": {"email": "ana@gmail.com", "removable": true}}));
+        assert!(matches!(linked, GoogleLink::Linked(ref settings) if settings.google.as_ref().is_some_and(|google| google.removable && google.email == "ana@gmail.com")));
     }
 
     /// O serviço de antes desta entrada.

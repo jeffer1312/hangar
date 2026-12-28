@@ -19,6 +19,7 @@ vi.mock('expo-secure-store', () => ({
 }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 
+import { Linking } from 'react-native';
 import { useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
 import { savePendingGoogle } from './googleLogin';
@@ -314,6 +315,21 @@ describe('e-mail e recuperação da senha', () => {
   ])('trocar o e-mail com %s diz o motivo', async (_case, answer, message) => {
     network({ route: at('/v1/accounts/email', answer) });
     await expect(connect().changeEmail('acme', 'long-password', 'ana@example.com')).rejects.toThrow(message());
+  });
+
+  it('e-mail confirmado relê também os ajustes: o Google do antigo pode ter saído', async () => {
+    const google = { email: 'ana@example.com', removable: false };
+    let settings = { require_approval: false, has_password: true, google_available: true, google: google as typeof google | null };
+    network({ route: ({ url }) => {
+      if (url.pathname === '/v1/accounts/settings') return json(settings);
+      if (url.pathname === '/v1/accounts/email/confirm') { settings = { ...settings, google: null }; return new Response(null, { status: 204 }); }
+      return undefined;
+    } });
+    await open();
+    await connect().refreshSettings();
+    expect(connect().settings?.google).toEqual(google);
+    await connect().confirmEmail('acme', '123456');
+    expect(connect().settings?.google).toBeNull();
   });
 
   it.each([
@@ -963,7 +979,7 @@ describe('retorno do Google', () => {
 
   it('troca o código uma vez só, com o segredo guardado, e abre a conta', async () => {
     const calls = google();
-    await savePendingGoogle('fixture-verifier');
+    await savePendingGoogle({ verifier: 'fixture-verifier' });
     expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
     expect(connect()).toMatchObject({ account: { token: 'google-token', name: 'k3x9' }, entered: { created: true }, googleWaiting: false });
     expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
@@ -976,7 +992,7 @@ describe('retorno do Google', () => {
       void connect().signOut();
       return json({ token: 'google-token', name: 'k3x9', created: false });
     } });
-    await savePendingGoogle('fixture-verifier');
+    await savePendingGoogle({ verifier: 'fixture-verifier' });
     expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
     expect(connect().account).toBeNull();
     expect(vault.has(ACCOUNT_KEY)).toBe(false);
@@ -984,10 +1000,117 @@ describe('retorno do Google', () => {
 
   it('desistência no navegador diz o motivo e gasta o pedido', async () => {
     const calls = google();
-    await savePendingGoogle('fixture-verifier');
+    await savePendingGoogle({ verifier: 'fixture-verifier' });
     await expect(connect().finishGoogle({ error: 'google_cancelled' })).rejects.toThrow(m.login_google_cancelled());
     expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
     expect(finishes(calls)).toEqual([]);
+  });
+});
+
+describe('vínculo com o Google', () => {
+  const linked = { require_approval: false, has_password: true, google_available: true, google: { email: 'ana.lima@example.com', removable: true } };
+  const unlinked = { ...linked, google: null };
+  const finishes = (calls: Call[]) => calls.filter((call) => call.url.pathname === '/v1/accounts/google/finish');
+  const service = (finish: (call: Call) => Response = () => json(linked)) => network({ machines: [], device: 'approved', route: (call) => {
+    if (call.url.pathname === '/v1/accounts/google/finish') return finish(call);
+    if (call.url.pathname === '/v1/accounts/google') {
+      return call.method === 'DELETE' ? json(unlinked) : json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?state=s' });
+    }
+    return undefined;
+  } });
+  const pendingLink = (link = 'acme') => savePendingGoogle({ verifier: 'fixture-verifier', link });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('abre o navegador, guarda de qual conta é e o retorno traz os ajustes com o Google', async () => {
+    const browser = vi.spyOn(Linking, 'openURL');
+    const calls = service();
+    await open();
+    await connect().linkGoogle();
+    expect(browser).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?state=s');
+    expect(connect().googleWaiting).toBe(true);
+
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
+    expect(connect()).toMatchObject({ account: { name: 'acme', token: 'account-token' }, settings: linked, googleWaiting: false, googleTaken: '', entered: null });
+    expect(finishes(calls)).toMatchObject([{ auth: 'Bearer account-token', device: 'ad1:ad-secret', body: { code: 'fixture-code' } }]);
+    expect(calls.some((call) => call.url.pathname === '/v1/login/google/finish')).toBe(false);
+  });
+
+  it('Google de outra conta com computadores: guarda o e-mail dele e os ajustes ficam como estavam', async () => {
+    service(() => json({ taken: 'ana.antiga@example.com' }));
+    await open();
+    useConnect.setState({ settings: unlinked });
+    await pendingLink();
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
+    expect(connect()).toMatchObject({ settings: unlinked, googleTaken: 'ana.antiga@example.com' });
+  });
+
+  it('retorno com o app aberto por ele leva a credencial do aparelho', async () => {
+    const calls = service();
+    vault.set(ACCOUNT_KEY, JSON.stringify({ serviceUrl: CONNECT_SERVICE_URL, token: 'account-token', name: 'acme' }));
+    await pendingLink();
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('done');
+    expect(finishes(calls).map((call) => call.device)).toEqual(['ad1:ad-secret']);
+  });
+
+  it.each([['com outra conta aberta', true], ['sem conta', false]])('retorno do vínculo %s falha e não entra em nada', async (_case, other) => {
+    const calls = service();
+    if (other) await open('other', 'other-token');
+    await pendingLink();
+    await expect(connect().finishGoogle({ code: 'fixture-code' })).rejects.toThrow(m.connect_google_failed());
+    expect(connect().account?.name).toBe(other ? 'other' : undefined);
+    expect(connect().settings).toBeNull();
+    expect(finishes(calls)).toEqual([]);
+  });
+
+  it('conta trocada enquanto o serviço responde não recebe o vínculo da outra', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    service();
+    await open();
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === '/v1/accounts/google/finish') await gate;
+      return answer(input, init);
+    });
+    await pendingLink();
+    const finishing = connect().finishGoogle({ code: 'fixture-code' });
+    await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/v1/accounts/google/finish'))).toBe(true));
+    await open('other', 'other-token');
+    release();
+    expect(await finishing).toBe('ignored');
+    expect(connect()).toMatchObject({ account: { name: 'other' }, settings: null, googleTaken: '' });
+  });
+
+  it('conta trocada enquanto o vínculo começa não abre o navegador', async () => {
+    const browser = vi.spyOn(Linking, 'openURL');
+    service();
+    await open();
+    const linking = connect().linkGoogle();
+    await open('other', 'other-token');
+    await linking;
+    expect(browser).not.toHaveBeenCalled();
+    expect(connect().googleWaiting).toBe(false);
+  });
+
+  it.each([
+    ['google_cancelled', () => m.connect_google_cancelled()],
+    ['google_email_unproven', () => m.connect_google_failed()],
+  ])('retorno %s diz o motivo e gasta o pedido', async (error, message) => {
+    const calls = service();
+    await open();
+    await pendingLink();
+    await expect(connect().finishGoogle({ error })).rejects.toThrow(message());
+    expect(await connect().finishGoogle({ code: 'fixture-code' })).toBe('ignored');
+    expect(finishes(calls)).toEqual([]);
+  });
+
+  it('Desvincular atualiza os ajustes com a resposta', async () => {
+    const calls = service();
+    await open();
+    useConnect.setState({ settings: linked });
+    await connect().unlinkGoogle();
+    expect(connect().settings).toEqual(unlinked);
+    expect(calls.filter((call) => call.method === 'DELETE').map((call) => [call.url.pathname, call.device])).toEqual([['/v1/accounts/google', 'ad1:ad-secret']]);
   });
 });
 

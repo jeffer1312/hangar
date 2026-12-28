@@ -11,7 +11,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const one = (value: string | string[] | undefined) => (typeof value === 'string' ? value : undefined);
 
-/** Retorno da entrada pelo Google (`hangar://connect-login`): conclui o pedido aberto neste aparelho e volta para a entrada. */
+/** Retorno do Google (`hangar://connect-login`): conclui a entrada ou o vínculo aberto neste aparelho e volta para a tela que pediu. */
 export default function ConnectLoginRoute() {
   const params = useLocalSearchParams<{ code?: string; error?: string }>();
   const router = useRouter();
@@ -39,7 +39,7 @@ export default function ConnectLoginRoute() {
       });
   }, [params.code, params.error, router]);
 
-  return <Screen><View style={styles.content}><InfoNotice text={m.login_entrando()} /></View></Screen>;
+  return <Screen><View style={styles.content}><InfoNotice text={m.comum_carregando()} /></View></Screen>;
 }
 
 const styles = StyleSheet.create({ content: { padding: SPACE[4] } });

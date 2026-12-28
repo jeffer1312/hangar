@@ -261,6 +261,9 @@ e-mail, os computadores aparecem e conectam sozinhos; com a senha, libere o celu
 qualquer aparelho que já está na conta. No iPhone a entrada é pelo código ou pela senha.
 Passo a passo no manual: [Conectar o celular](manual/conectar-celular.md).
 
+Quem já tem conta liga o Google a ela em **Vincular**, na linha **Google** da tela Connect (computador e
+Android): **Entrar com Google** passa a abrir essa conta, mesmo com outro e-mail, e a senha continua valendo.
+
 Para pedir liberação também a quem entra pelo e-mail, ligue **Exigir aprovação de novos aparelhos**
 na tela Connect. Quem entra aparece num aviso nos outros aparelhos, com **Não fui eu**, que tira o
 acesso na hora.

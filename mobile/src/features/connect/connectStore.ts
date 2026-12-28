@@ -4,16 +4,16 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { accountEmail, accountSettings, addMachine, approveAccountDevice, askHelp as askServiceHelp, changeAccountPassword, changeEmail as changeAccountEmail,
   confirmEmail as confirmAccountEmail, confirmLoginCode as confirmServiceLoginCode, confirmPasswordReset, CONNECT_SERVICE_URL, deleteAccount as deleteServiceAccount,
-  denyAccountDevice, deviceStatus, endAccountSessions, finishGoogleLogin, installCode, listAccountDevices, listMachines, lookupName,
+  denyAccountDevice, deviceStatus, endAccountSessions, finishGoogleLink, finishGoogleLogin, installCode, listAccountDevices, listMachines, lookupName,
   intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestDeletionCode as requestServiceDeletionCode, requestLoginCode,
-  requestPasswordReset, revokeAccountDevice, setRequireApproval as setServiceRequireApproval, signInAnywhere as signInByName, signUp, startGoogleLogin,
-  upgradeToDevice } from '@hangar/core';
+  requestPasswordReset, revokeAccountDevice, setRequireApproval as setServiceRequireApproval, signInAnywhere as signInByName, signUp, startGoogleLink, startGoogleLogin,
+  unlinkGoogle as unlinkServiceGoogle, upgradeToDevice } from '@hangar/core';
 import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, AccountSettings, ConnectMachine, HelpTurn, Server, SignedIn } from '@hangar/core';
 import { validInstallField, vouchAccountDevice } from '../machines/api';
 import { syncCrypto } from '../login/syncCrypto';
 import { ownServers, useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
-import { GOOGLE_REDIRECT, newGooglePair, savePendingGoogle, takePendingGoogle } from './googleLogin';
+import { GOOGLE_REDIRECT, newGooglePair, savePendingGoogle, takePendingGoogle, type PendingGoogle } from './googleLogin';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
@@ -64,8 +64,10 @@ export interface ConnectState {
   emailSupported: boolean;
   /** Acabou de entrar: a tela "Você entrou" fica até a pessoa continuar. `created`: o e-mail ainda não tinha conta. */
   entered: { created: boolean } | null;
-  /** O navegador está com a entrada pelo Google. */
+  /** O navegador está com a entrada ou o vínculo pelo Google. */
   googleWaiting: boolean;
+  /** E-mail do Google que não vinculou, por já abrir outra conta com computadores. */
+  googleTaken: string;
   /** `null` enquanto não foi lido, em aparelho não liberado ou em serviço antigo. */
   settings: AccountSettings | null;
   load(): Promise<void>;
@@ -74,6 +76,9 @@ export interface ConnectState {
   confirmLoginCode(requestId: string, email: string, code: string): Promise<void>;
   /** Abre o Google no navegador; `false` = serviço sem esta entrada. */
   startGoogle(): Promise<boolean>;
+  /** Abre o Google no navegador para vinculá-lo à conta aberta; o retorno também chega por `finishGoogle`. */
+  linkGoogle(): Promise<void>;
+  unlinkGoogle(): Promise<void>;
   /** Retorno do navegador; sem pedido aberto neste aparelho não faz nada. */
   finishGoogle(params: { code?: string; error?: string }): Promise<'done' | 'ignored'>;
   leaveEntered(): void;
@@ -612,7 +617,7 @@ export const useConnect = create<ConnectState>((set, get) => {
   const noDevices: DeviceList = { rows: null, error: '' };
   const signedOut = (notice: string) => set({ account: null, machines: null, machinesError: '', loadingMachines: false, entries: {},
     device: null, deviceError: '', devices: noDevices, notice, email: null, emailError: '', emailSupported: true, entered: null, googleWaiting: false,
-    settings: null });
+    googleTaken: '', settings: null });
 
   // O token já não vale: a falha ao apagar só deixa um token morto, que o próximo 401 limpa.
   async function dropAccount(notice: string) {
@@ -638,7 +643,7 @@ export const useConnect = create<ConnectState>((set, get) => {
     catch { throw new Error(m.connect_error_vault()); }
     vouched.clear();
     set({ account, machines: null, machinesError: '', entries: {}, device: null, deviceError: '', devices: noDevices, notice: '',
-      email: email ? { email, pending: null } : null, emailError: '', emailSupported: true, entered, googleWaiting: false, settings: null });
+      email: email ? { email, pending: null } : null, emailError: '', emailSupported: true, entered, googleWaiting: false, googleTaken: '', settings: null });
     void get().refreshMachines();
     // No login: o aparelho se registra (ou reaproveita o guardado) e diz se já está liberado.
     await get().refreshDevices();
@@ -647,6 +652,52 @@ export const useConnect = create<ConnectState>((set, get) => {
   function adoptProven({ account, name, created }: SignedIn, email = '') {
     provenToken = account.token;
     return adopt(account, name, { created }, email);
+  }
+
+  async function openGoogle(url: string, pending: PendingGoogle, failed: string) {
+    try { await withinVaultTime(savePendingGoogle(pending)); }
+    catch { throw new Error(m.connect_error_vault()); }
+    try { await Linking.openURL(url); }
+    catch { throw new Error(failed); }
+  }
+
+  /** O vínculo é da conta que o pediu: com outra aberta, ou nenhuma, o retorno não vale. */
+  async function finishLink(name: string, verifier: string, code: string | undefined, refusal: string | undefined): Promise<'done' | 'ignored'> {
+    const { account } = get();
+    if (account?.name !== name) throw new Error(m.connect_google_failed());
+    if (!code) throw new Error(refusal === 'google_cancelled' ? m.connect_google_cancelled() : m.connect_google_failed());
+    // App aberto pelo retorno: sem a credencial do aparelho o serviço recusa.
+    if (!get().device) await get().refreshDevices();
+    const same = () => get().account?.token === account.token;
+    if (!same()) return 'ignored';
+    settingsTurn++;
+    let answer: Awaited<ReturnType<typeof finishGoogleLink>>;
+    try { answer = await finishGoogleLink(sessionOf(account), code, verifier); }
+    catch {
+      if (!same()) return 'ignored';
+      // A resposta pode ter se perdido com o vínculo já feito.
+      void get().refreshSettings();
+      throw new Error(m.connect_google_failed());
+    }
+    if (!same()) return 'ignored';
+    settingsTurn++;
+    set('taken' in answer ? { googleTaken: answer.taken } : { settings: answer.settings, googleTaken: '' });
+    return 'done';
+  }
+
+  async function changeSettings(work: (session: AccountSession) => Promise<AccountSettings>) {
+    const { account } = get();
+    if (!account) throw new Error(m.connect_session_ended());
+    settingsTurn++;
+    try {
+      const settings = await work(sessionOf(account));
+      settingsTurn++;
+      if (get().account?.token === account.token) set({ settings });
+    } catch (error) {
+      if (get().account?.token !== account.token) return;
+      void get().refreshSettings();
+      throw new Error(failure(error, 'machine'));
+    }
   }
 
   return {
@@ -665,6 +716,7 @@ export const useConnect = create<ConnectState>((set, get) => {
     emailSupported: true,
     entered: null,
     googleWaiting: false,
+    googleTaken: '',
     settings: null,
     async load() {
       if (get().ready) return;
@@ -711,21 +763,43 @@ export const useConnect = create<ConnectState>((set, get) => {
         if (statusOf(error) === 404) return false;
         throw new Error(failure(error, 'code'));
       }
-      try { await withinVaultTime(savePendingGoogle(pair.verifier)); }
-      catch { throw new Error(m.connect_error_vault()); }
-      try { await Linking.openURL(url); }
-      catch { throw new Error(m.login_google_failed()); }
+      await openGoogle(url, { verifier: pair.verifier }, m.login_google_failed());
       set({ googleWaiting: true });
       return true;
     },
+    async linkGoogle() {
+      const { account } = get();
+      if (!account) throw new Error(m.connect_session_ended());
+      const same = () => get().account?.token === account.token;
+      set({ googleTaken: '', googleWaiting: true });
+      try {
+        let pair: ReturnType<typeof newGooglePair>;
+        let url: string;
+        try {
+          pair = newGooglePair();
+          url = await startGoogleLink(sessionOf(account), pair.challenge, GOOGLE_REDIRECT);
+        } catch (error) {
+          throw new Error((error as { code?: string }).code === 'connect_google_unavailable' ? m.connect_google_failed() : failure(error, 'machine'));
+        }
+        // Trocada no meio, a conta nova não vê o navegador abrir por um pedido que não é dela.
+        if (same()) await openGoogle(url, { verifier: pair.verifier, link: account.name }, m.connect_google_failed());
+      } catch (error) {
+        if (!same()) return;
+        set({ googleWaiting: false });
+        throw error;
+      }
+    },
+    unlinkGoogle: () => changeSettings(unlinkServiceGoogle),
     async finishGoogle({ code, error: refusal }) {
       if (!code && !refusal) return 'ignored';
       await get().load();
-      let verifier: string | null;
-      try { verifier = await withinVaultTime(takePendingGoogle()); }
+      let pending: PendingGoogle | null;
+      try { pending = await withinVaultTime(takePendingGoogle()); }
       catch { throw new Error(m.connect_error_vault()); }
-      if (!verifier) return 'ignored';
+      if (!pending) return 'ignored';
       set({ googleWaiting: false });
+      const { verifier, link } = pending;
+      if (link !== undefined) return finishLink(link, verifier, code, refusal);
       const turn = authTurn;
       if (!code) throw new Error((GOOGLE_ERRORS[refusal ?? ''] ?? m.login_google_failed)());
       let signed: SignedIn;
@@ -770,7 +844,8 @@ export const useConnect = create<ConnectState>((set, get) => {
     async confirmEmail(rawName, code) {
       try { await confirmAccountEmail(CONNECT_SERVICE_URL, normalizeGuestUser(rawName), code.trim()); }
       catch (error) { throw new Error(failure(error, 'email')); }
-      if (get().account?.name === normalizeGuestUser(rawName)) await get().refreshEmail();
+      // O e-mail novo pode desfazer o vínculo do Google do antigo.
+      if (get().account?.name === normalizeGuestUser(rawName)) await Promise.all([get().refreshEmail(), get().refreshSettings()]);
     },
     async requestReset(rawLogin) {
       const login = normalizeGuestUser(rawLogin);
@@ -974,16 +1049,7 @@ export const useConnect = create<ConnectState>((set, get) => {
         }
       }
     },
-    async setRequireApproval(on) {
-      const { account } = get();
-      if (!account) throw new Error(m.connect_session_ended());
-      settingsTurn++;
-      try {
-        const settings = await setServiceRequireApproval(sessionOf(account), on);
-        settingsTurn++;
-        if (get().account?.token === account.token) set({ settings });
-      } catch (error) { throw new Error(failure(error, 'machine')); }
-    },
+    setRequireApproval: (on) => changeSettings((session) => setServiceRequireApproval(session, on)),
     async denyDevice(deviceId) {
       const { account, machines: before } = get();
       if (!account) throw new Error(m.connect_session_ended());

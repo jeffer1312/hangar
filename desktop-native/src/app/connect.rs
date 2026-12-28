@@ -7,9 +7,10 @@ use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, section_head, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use super::account_machines::{AccountSource, EnterFailure, FLASH, Standing, standing_label};
-use super::sign_in::{LinkPlace, email_code, looks_like_email};
+use super::accounts::LoginPort;
+use super::sign_in::{LinkPlace, email_code, google_logo, looks_like_email};
 use gpui_kit::component::switch::Switch;
-use hangar_connect_client::{AccountEmail, AccountSettings, ConnectMachine, EntrySecret, MachineEntry};
+use hangar_connect_client::{AccountEmail, AccountSettings, ConnectMachine, EntrySecret, GoogleLink, MachineEntry};
 use hangar_api::status::{ConnectStage, ConnectStep};
 use gpui_kit::component::progress::Progress;
 
@@ -985,14 +986,46 @@ pub(in crate::app) struct Connect {
     approval: Remote<Option<AccountSettings>>,
     approval_saving: bool,
     approval_error: Option<String>,
+    /// O vínculo do Google com o navegador aberto; largar fecha a porta do retorno. `google_seq`: resposta de outro número é de um
+    /// pedido que já saiu.
+    google: Option<LoginPort>,
+    google_seq: u64,
+    google_unlinking: bool,
+    google_error: Option<String>,
+    /// A conta da última leitura que respondeu.
+    known_account: Option<String>,
+    /// Vinculado há pouco: a linha brilha.
+    google_linked_at: Option<Instant>,
 }
 
 impl Connect {
+    /// Quem pediu o vínculo saiu, da página ou da conta.
+    fn leave_google(&mut self) { (self.google, self.google_error) = (None, None); }
+
+    /// Este pedido de vínculo ainda é o da tela.
+    fn google_waits(&self, seq: u64) -> bool { self.google.is_some() && self.google_seq == seq }
+
+    /// `false`: a resposta é de um pedido que já não vale.
+    fn google_answered(&mut self, seq: u64, result: Result<GoogleLink, String>) -> bool {
+        if !self.google_waits(seq) { return false; }
+        self.google = None;
+        match result {
+            Ok(GoogleLink::Linked(settings)) => { self.approval.set(Ok(Some(settings))); self.google_linked_at = Some(Instant::now()); }
+            Ok(GoogleLink::Taken { taken }) => self.google_error = Some(tr_shared("connect_google_taken", &[("email", &taken)])),
+            Err(error) => self.google_error = Some(error),
+        }
+        true
+    }
+
+    /// A conta deste servidor, pelo endereço.
+    fn account(&self) -> Option<String> { identity_of(self.status.ok()?.host.as_deref()?).map(|(_, account)| account.to_owned()) }
+
     /// Religar ao mesmo servidor guarda o que está na tela, inclusive o que foi digitado. As respostas da conexão
     /// anterior não chegam mais (o filtro descarta), então nada fica esperando por elas.
     pub(super) fn carry_over(mut self) -> Self {
         (self.saving, self.preview_busy, self.linking, self.answering, self.local_answering) = (false, false, None, None, None);
         (self.pruning, self.removing, self.approval_saving, self.approval.loading, self.by_session) = (false, None, false, false, false);
+        (self.google, self.google_unlinking) = (None, false);
         if let Some(step) = &mut self.email_step { step.busy = false; }
         self.signup = None;
         // A leitura em voo era da conexão anterior e a resposta não chega: a rodada lê de novo.
@@ -1024,6 +1057,8 @@ impl Connect {
                     (self.machines, self.machines_error, self.links, self.links_failing) = (Remote::default(), None, Vec::new(), false);
                     self.email.reset();
                     self.approval.reset();
+                    self.leave_google();
+                    self.google_unlinking = false;
                 }
                 self.entry = None;
                 self.status.set(Ok(status));
@@ -1102,6 +1137,10 @@ pub(super) enum ConnectReply {
     MachineRemoved(String, Result<Value, Failure>),
     Approval(u64, Result<Value, Failure>),
     ApprovalSaved(Result<Value, Failure>),
+    /// A página do Google a abrir, e o fim do vínculo.
+    GoogleOpen(u64, String),
+    GoogleLinked(u64, Result<GoogleLink, String>),
+    GoogleUnlinked(Result<Value, Failure>),
 }
 
 /// A prévia do Connect para `port` da máquina de `api`; abrir outra fecha a anterior.
@@ -1157,6 +1196,7 @@ impl Hangar {
         for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
         // Com o e-mail já provado a ligação termina mesmo com a página fechada.
         if !self.sign_in.proven() { self.sign_in_leave(LinkPlace::Page, window, cx); }
+        self.connect.leave_google();
     }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
@@ -1198,6 +1238,37 @@ impl Hangar {
         self.runtime.spawn(async move {
             let body = json!({"require_approval": on});
             done(ConnectReply::ApprovalSaved(api.server_send(reqwest::Method::PUT, &["connect", "account-settings"], Some(body), 15).await)).await
+        });
+        cx.notify();
+    }
+
+    fn link_google(&mut self, cx: &mut Context<Self>) {
+        if self.connect.google.is_some() || self.connect.google_unlinking { return; }
+        let (Some(api), Some(host)) = (self.api.clone(), self.connect.status.ok().and_then(|status| status.host.clone())) else { return };
+        self.connect.google_seq += 1;
+        self.connect.google_error = None;
+        let seq = self.connect.google_seq;
+        let (opened, done) = (self.connect_send_later(), self.connect_send_later());
+        self.connect.google = Some(LoginPort(self.runtime.spawn(async move {
+            let result = super::google_login::link(&api, &host, move |url| { tokio::spawn(opened(ConnectReply::GoogleOpen(seq, url))); }).await;
+            done(ConnectReply::GoogleLinked(seq, result)).await
+        })));
+        cx.notify();
+    }
+
+    /// O fim do vínculo pode já ter saído: os ajustes dizem se ele valeu.
+    fn cancel_google(&mut self, cx: &mut Context<Self>) {
+        self.connect.leave_google();
+        self.load_approval(cx);
+    }
+
+    fn unlink_google(&mut self, cx: &mut Context<Self>) {
+        if self.connect.google.is_some() || self.connect.google_unlinking { return; }
+        let Some(api) = self.api.clone() else { return };
+        (self.connect.google_unlinking, self.connect.google_error) = (true, None);
+        let done = self.connect_send_later();
+        self.runtime.spawn(async move {
+            done(ConnectReply::GoogleUnlinked(api.server_send(reqwest::Method::DELETE, &["connect", "account-google"], None, 15).await)).await
         });
         cx.notify();
     }
@@ -1566,6 +1637,19 @@ impl Hangar {
                 let ready = |value: &Option<Result<Status, String>>| matches!(value, Some(Ok(status)) if matches!(phase(status), Phase::Ready));
                 let was_ready = ready(&self.connect.status.value);
                 if !self.connect.status.finish(seq, result) { return; }
+                // O servidor foi para outra conta por fora: o Google e os ajustes na tela eram da anterior.
+                let now = self.connect.account();
+                // Leitura que falhou não diz nada da conta.
+                if self.connect.status.ok().is_some() && self.connect.known_account != now {
+                    if self.connect.known_account.is_some() {
+                        self.connect.leave_google();
+                        self.connect.google_unlinking = false;
+                        self.connect.approval.reset();
+                    }
+                    // Ao abrir a página a leitura já está em voo.
+                    if now.is_some() && self.settings == Some(Page::Connect) && !self.connect.approval.loading { self.load_approval(cx); }
+                    self.connect.known_account = now;
+                }
                 // Só a passagem para pronto reabre a consulta: reler o mesmo estado não desfaz a espera da máquina recusada.
                 if !was_ready && ready(&self.connect.status.value) { self.wake_company_inbox(); }
             }
@@ -1598,6 +1682,22 @@ impl Hangar {
                 match settings_read(result) {
                     Ok(settings) => self.connect.approval.set(Ok(settings)),
                     Err(error) => self.connect.approval_error = Some(error),
+                }
+            }
+            ConnectReply::GoogleOpen(seq, url) => if self.connect.google_waits(seq) { cx.open_url(&url); },
+            ConnectReply::GoogleLinked(seq, result) => {
+                let failed = result.is_err();
+                if !self.connect.google_answered(seq, result) { return; }
+                window.activate_window();
+                // A resposta pode ter se perdido com o vínculo já feito.
+                if failed { self.load_approval(cx); }
+            }
+            ConnectReply::GoogleUnlinked(result) => {
+                // Desmarcado antes da resposta: ela é da conta de que o servidor saiu.
+                if !std::mem::take(&mut self.connect.google_unlinking) { return; }
+                match result.map_err(|error| failure_text(&error)).and_then(|value| serde_json::from_value(value).map_err(|_| tr("invalid_response"))) {
+                    Ok(settings) => { self.connect.google_linked_at = None; self.connect.approval.set(Ok(Some(settings))); }
+                    Err(error) => { self.connect.google_error = Some(error); self.load_approval(cx); }
                 }
             }
             ConnectReply::Links(result) => if let Some(line) = self.connect.links_read(result) { crate::log_line(&line); },
@@ -1679,6 +1779,8 @@ impl Hangar {
                 match result {
                     Ok(()) => {
                         self.connect.email_step = None;
+                        // O e-mail novo pode desfazer o vínculo do Google do antigo.
+                        self.load_approval(cx);
                         window.push_notification(Notification::success(tr_shared("connect_email_confirmed", &[])), cx);
                     }
                     Err(error) => if let Some(step) = &mut self.connect.email_step { step.refused(error); },
@@ -2055,6 +2157,36 @@ impl Hangar {
             .children(self.connect.approval_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("connect-approval-save-error").role(Role::Alert))))
     }
 
+    /// O Google que abre esta conta, com Vincular ou Desvincular. Serviço antigo não tem, e a linha não aparece.
+    fn render_connect_google(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let settings = self.connect.approval.ok()?.as_ref().filter(|settings| settings.google_available)?;
+        let (linked, linking, unlinking) = (settings.google.as_ref(), self.connect.google.is_some(), self.connect.google_unlinking);
+        let text = linked.map_or_else(|| tr_shared("connect_google_hint", &[]), |google| google.email.clone());
+        let action = match linked {
+            _ if linking => Some(div().flex().items_center().gap_2()
+                .child(div().id("connect-google-linking").role(Role::Status).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent_text())
+                    .child(tr_shared("connect_google_linking", &[])))
+                .child(Button::new("connect-google-cancel").ghost().small().label(tr_shared("comum_cancelar", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_google(cx))))),
+            None => Some(div().child(Button::new("connect-google-link").primary().small().label(tr_shared("connect_google_link", &[]))
+                .loading(unlinking).disabled(unlinking).on_click(cx.listener(|this, _, _, cx| this.link_google(cx))))),
+            Some(google) => google.removable.then(|| div().child(Button::new("connect-google-unlink").outline().small().label(tr_shared("connect_google_unlink", &[]))
+                .loading(unlinking).disabled(unlinking).on_click(cx.listener(|this, _, _, cx| this.unlink_google(cx))))),
+        };
+        let row = div().flex().items_center().gap(px(14.)).px_4().py_3().rounded(px(11.))
+            .child(img(google_logo()).size(px(24.)).flex_shrink_0())
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_google", &[])))
+                .child(div().text_xs().text_color(theme::muted()).truncate().when(linking, |el| el.invisible()).child(text)))
+            .children(action.map(|action| action.flex_shrink_0()));
+        let fresh = linked.is_some() && self.connect.google_linked_at.is_some_and(|at| at.elapsed() < FLASH) && !cx.reduce_motion();
+        let row = if !fresh { row.into_any_element() } else {
+            row.with_animation("connect-google-new", Animation::new(FLASH), |el, t| el.bg(theme::success().alpha(0.18 * (1. - t)))).into_any_element()
+        };
+        Some(div().flex().flex_col().gap_2().child(settings_box().child(row))
+            .children(self.connect.google_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("connect-google-error").role(Role::Alert))))
+    }
+
     /// "Computadores da conta": este computador primeiro, depois os outros, os no ar antes.
     fn render_computers(&self, host: &str, cx: &mut Context<Self>) -> Div {
         let list = self.connect.machines.ok();
@@ -2236,6 +2368,7 @@ impl Hangar {
         }
         // A etapa do e-mail segue aberta em qualquer fase: a conta nova chega nela ainda ligando.
         page = page.children(self.render_email_step(cx));
+        if ready { page = page.children(self.render_connect_google(cx)); }
         // Entrando na conta: sem ligação, a lista da conta ainda não é desta máquina.
         if unlinked { return SettingsPage::new(header, narrow(page)); }
         // A lista é da conta, lida com a chave desta máquina: parado ou subindo, os pedidos e os acessos continuam à mão.
@@ -2769,6 +2902,45 @@ mod tests {
         assert!(kept.status.ok().is_some(), "a fase continua até a nova leitura");
         assert!(!kept.saving && !kept.preview_busy && kept.linking.is_none() && kept.answering.is_none() && !kept.pruning && kept.removing.is_none(),
             "resposta da conexão anterior não chega: nada fica travado esperando por ela");
+    }
+
+    /// Com o navegador aberto num vínculo.
+    fn linking() -> super::Connect {
+        let mut connect = super::Connect { google: Some(super::LoginPort(tokio::spawn(std::future::pending()))), google_seq: 2, ..Default::default() };
+        connect.approval.set(Ok(Some(settings(None))));
+        connect
+    }
+
+    fn settings(google: Option<&str>) -> super::AccountSettings {
+        serde_json::from_value(json!({"require_approval": false, "has_password": true, "google_available": true,
+            "google": google.map(|email| json!({"email": email, "removable": true}))})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_linked_google_updates_the_settings_and_a_taken_one_changes_nothing() {
+        let mut connect = linking();
+        assert!(connect.google_answered(2, Ok(super::GoogleLink::Linked(settings(Some("ana@gmail.com"))))));
+        assert_eq!(connect.approval.ok(), Some(&Some(settings(Some("ana@gmail.com")))));
+        assert!(connect.google.is_none() && connect.google_error.is_none());
+
+        let mut connect = linking();
+        assert!(connect.google_answered(2, Ok(super::GoogleLink::Taken { taken: "bia@gmail.com".into() })));
+        assert_eq!(connect.approval.ok(), Some(&Some(settings(None))));
+        assert_eq!(connect.google_error, Some(tr_shared("connect_google_taken", &[("email", "bia@gmail.com")])));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_link_never_answers() {
+        let linked = || Ok(super::GoogleLink::Linked(settings(Some("ana@gmail.com"))));
+        let mut other = linking();
+        assert!(!other.google_answered(1, linked()) && other.google.is_some(), "resposta do pedido cancelado antes deste");
+        other.leave_google();
+        let mut unlinked = linking();
+        unlinked.saved(Ok(json!({"enabled": false, "running": false, "host": null, "error": null})), false);
+        for mut connect in [other, unlinked, linking().carry_over()] {
+            assert!(!connect.google_answered(2, linked()));
+            assert!(connect.approval.ok().is_none_or(|kept| *kept == Some(settings(None))), "a conta de agora fica como estava");
+        }
     }
 
     fn refused(code: &str) -> Result<serde_json::Value, crate::api::Failure> {

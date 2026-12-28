@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 
 use hangar_connect_client::{AccountSession, Code, ConnectClient, Error, ReqwestTransport};
-pub use hangar_connect_client::{AccountDevice, AccountEmail, AccountSettings};
+pub use hangar_connect_client::{AccountDevice, AccountEmail, AccountSettings, GoogleLink};
 
 use super::ConnectError;
 use super::devices::Store;
@@ -162,6 +162,22 @@ pub async fn settings(linked: &Linked) -> Result<AccountSettings, Failure> {
 pub async fn set_require_approval(linked: &Linked, on: bool) -> Result<AccountSettings, Failure> {
     let (client, session) = connect(linked)?;
     Ok(client.set_require_approval(&session, on).await?)
+}
+
+/// `challenge` e `redirect` são de quem abre o navegador: o retorno e o segredo ficam no aparelho dele.
+pub async fn start_google_link(linked: &Linked, challenge: &str, redirect: &str) -> Result<String, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.start_google_link(&session, challenge, redirect).await?)
+}
+
+pub async fn finish_google_link(linked: &Linked, code: &str, verifier: &str) -> Result<GoogleLink, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.finish_google_link(&session, code, verifier).await?)
+}
+
+pub async fn unlink_google(linked: &Linked) -> Result<AccountSettings, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.unlink_google(&session).await?)
 }
 
 /// O aviso de e-mail do desktop lê pela máquina, que já está ligada, sem pedir a senha da conta.

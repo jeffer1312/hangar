@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use crate::crypto::{self, Keys};
 use crate::fake::{Fake, body, header, host, json, path};
+use crate::transport::Method;
 use crate::{
-    AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, EntrySecret, Error, NameLookup, Request, Response, SignInResult,
+    AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, EntrySecret, Error, GoogleLink, NameLookup, Request, Response, SignInResult,
     VaultServer,
 };
 
@@ -535,6 +536,24 @@ async fn email_code_and_google_open_the_account_session() {
     assert_eq!(code(client.confirm_login_code(SERVICE, &request, "ana@casa.dev", "000000").await), Code::ConnectCodeMismatch);
     assert!(client.start_google_login(SERVICE, "c", "http://127.0.0.1:5000/connect-login").await.unwrap().contains("state=s"));
     assert!(!client.finish_google_login(SERVICE, "k", "v").await.unwrap().created);
+}
+
+#[tokio::test]
+async fn google_link_answers_with_the_settings_or_the_taken_address() {
+    let linked = json!({"require_approval": false, "has_password": true, "google_available": true, "google": {"email": "ana@gmail.com", "removable": true}});
+    let answer = linked.clone();
+    let client = client(move |request| match (path(request).as_str(), request.method) {
+        ("/v1/accounts/google", Method::Post) => json(200, json!({"url": "https://accounts.google.com/o/oauth2/v2/auth?state=s"})),
+        ("/v1/accounts/google", Method::Delete) => json(200, json!({"require_approval": false, "has_password": true, "google_available": true, "google": null})),
+        ("/v1/accounts/google/finish", _) if body(request)["code"] == "k" => json(200, answer.clone()),
+        ("/v1/accounts/google/finish", _) => json(200, json!({"taken": "bia@gmail.com"})),
+        _ => json(404, json!({})),
+    });
+    assert!(client.start_google_link(&session(), "c", "http://127.0.0.1:5000/connect-login").await.unwrap().contains("state=s"));
+    let GoogleLink::Linked(settings) = client.finish_google_link(&session(), "k", "v").await.unwrap() else { panic!("the link was refused") };
+    assert_eq!(serde_json::to_value(&settings).unwrap(), linked);
+    assert_eq!(client.finish_google_link(&session(), "other", "v").await.unwrap(), GoogleLink::Taken { taken: "bia@gmail.com".into() });
+    assert_eq!(client.unlink_google(&session()).await.unwrap().google, None);
 }
 
 #[tokio::test]

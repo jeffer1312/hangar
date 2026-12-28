@@ -16851,5 +16851,14 @@
   "connect_link_needs_update": "Update Hangar on this computer to link it to the account.",
   "login_google_page": "All set. Go back to Hangar.",
   "connect_link_other_account": "This computer is already linked to another Connect account and stays on it.",
-  "connect_app_memory_failed": "Couldn't save this choice on this computer. What you removed from this app may come back the next time it opens."
+  "connect_app_memory_failed": "Couldn't save this choice on this computer. What you removed from this app may come back the next time it opens.",
+  "connect_google": "Google",
+  "connect_google_hint": "Use Google to sign in to this same account",
+  "connect_google_hint_short": "To sign in to this same account",
+  "connect_google_link": "Link",
+  "connect_google_linking": "Linking…",
+  "connect_google_unlink": "Unlink",
+  "connect_google_taken": "The Google account {email} already opens another account, which has computers. Nothing changed.",
+  "connect_google_cancelled": "Linking with Google was cancelled.",
+  "connect_google_failed": "Google did not answer. Try linking again."
 }
