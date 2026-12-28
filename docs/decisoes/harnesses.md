@@ -1967,16 +1967,23 @@ A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; n
 - **O MCP `hangar` no OpenCode é local, pelo `hangar-mcp-stdio`**, como no Antigravity; o `mcp-register` grava
   `mcp.servers.hangar` no `opencode.json(c)` global e preserva os outros servidores e escolhas da pessoa. O
   `opencode.jsonc` aceita vírgula sobrando; arquivo com comentários é deixado como está, com erro dizendo o que
-  colar em `mcp.servers`, para não apagá-los. `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` e `XDG_CONFIG_HOME` são
-  respeitados tanto pelo `mcp-register` quanto pelo registro do hcu. O `mcp-register` também cria o arquivo quando
-  a pasta `.config/opencode` ainda não existe.
+  colar em `mcp.servers`, para não apagá-los — o `mcp-register` sai com erro e imprime o JSON pronto, então a
+  pendência não some até a pessoa colar; o registro do hcu recusa antes de gravar os `.claude.json`.
+  `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` e `XDG_CONFIG_HOME` são respeitados tanto pelo `mcp-register` quanto
+  pelo registro do hcu. O `mcp-register` cria a pasta e o `opencode.json` em toda máquina (mesmo sem OpenCode
+  aberto); o hcu registra o dele quando a pasta existe, então a máquina sem OpenCode fica com o `opencode.json`
+  com as duas entradas. A atualização que leva o registro aos já instalados é
+  `2026-12-27-mcp-hangar-no-opencode-posix` e `-windows`; o Computer Use entra na subida seguinte.
   O Computer Use entra em `mcp.servers["hangar-computer-control"]` pelo registro do hcu, que só toca o arquivo
   se a pasta do OpenCode existir, e o tira ao desligar; o repasse do Jev atualiza o ambiente dos dois.
 - **A identidade do MCP no OpenCode vem do `_meta["ai.opencode/sessionID"]`** que ele manda em cada `tools/call`,
   porque o serviço dele é um só para todas as sessões. O `/mcp/` casa o id com o `conversation_id` do sidecar do
   Hangar (ou com a pasta do espelho do subagente) e completa os cabeçalhos `X-Hangar-Key`, `X-Hangar-Session` e
-  `X-Hangar-Jev`; sem id resolvido, a chamada continua recusada. A atualização que leva o registro aos já
-  instalados é `2026-12-27-mcp-hangar-no-opencode-posix` e `-windows`.
+  `X-Hangar-Jev`; id presente vence e apaga cabeçalhos herdados do ambiente do serviço (pane de um tmux, chave
+  antiga), e id sem sidecar é recusado com `sessao_desconhecida` — nunca cai no dono. O `list_tools` também usa
+  o `_meta` quando o cliente o manda no `tools/list`; onde o OpenCode não manda, as integrações fixadas
+  (`int__*`) não aparecem no catálogo e valem `integrations_list`/`integration_call`. O `hangar-send` identifica
+  a sessão OpenCode pelo sidecar em `opencode-sessions`, como já fazia com Claude/Codex/Antigravity.
 - **O raciocínio do OpenCode entra na saída das estatísticas.** O OpenCode separa `output` de `reasoning`; o
   espelho grava `output_tokens` e `output_tokens_details.thinking_tokens`, e o acumulador tratava OpenCode como
   Claude, que soma só `output_tokens` porque nele o raciocínio já vem junto. Medido no espelho real de 27/12:

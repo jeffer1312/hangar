@@ -1,6 +1,7 @@
 //! A entrada `hangar-computer-control` no `opencode.json(c)` global, ao lado das entradas do Claude.
 //! O `mcp-register` cria a pasta e o arquivo com o MCP do Hangar; aqui só se toca no arquivo quando ele
-//! já existe (ou a pasta existe), e um arquivo com comentários JSONC fica como está para não perdê-los.
+//! já existe (ou a pasta existe), e um arquivo com comentários JSONC é preservado: a alteração é
+//! recusada com a entrada pronta a colar à mão.
 use std::path::{Path, PathBuf};
 
 use hangar_core::warn_cause::WarnCause;
@@ -8,6 +9,12 @@ use serde_json::{Map, Value, json};
 
 use crate::writer::update;
 use crate::{Error, NAME, Paths};
+
+/// Chaves que o Hangar liga e desliga neste ambiente; as outras que a pessoa pôs na entrada ficam.
+const MANAGED_ENV: [&str; 9] = [
+    "HCC_AGENT_CONFIG", "HCC_AGENTS_DIR", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL",
+    "LLM_PROXY_URL", "LLM_MODEL", "LLM_EFFORT", "LLM_PROXY_KEY",
+];
 
 /// O arquivo existente (`opencode.json` ou `opencode.jsonc`) ou o `.json` a criar, quando a pasta do
 /// OpenCode já existe; `None` quando ela nem existe.
@@ -29,24 +36,71 @@ pub(crate) fn file(paths: &Paths) -> Option<PathBuf> {
     Some(dir.join("opencode.json"))
 }
 
-fn read_config(path: &Path, bytes: Option<&[u8]>) -> Result<Option<Map<String, Value>>, Error> {
-    let Some(bytes) = bytes else { return Ok(Some(Map::new())) };
+fn read_config(path: &Path, bytes: Option<&[u8]>) -> Result<(Map<String, Value>, bool), Error> {
+    let Some(bytes) = bytes else { return Ok((Map::new(), false)) };
     let text = std::str::from_utf8(bytes).map_err(|_| invalid(path, "o arquivo não é texto UTF-8"))?;
     let text = text.trim_start_matches('\u{feff}');
     if text.trim().is_empty() {
-        return Ok(Some(Map::new()));
+        return Ok((Map::new(), false));
     }
-    if hangar_core::jsonc::has_comments(text) {
-        return Ok(None);
-    }
+    let comments = hangar_core::jsonc::has_comments(text);
     match hangar_core::jsonc::parse(text) {
-        Some(Value::Object(data)) => Ok(Some(data)),
+        Some(Value::Object(data)) => {
+            checked_shape(&data, path)?;
+            Ok((data, comments))
+        }
         _ => Err(invalid(path, "JSONC inválido")),
     }
 }
 
+fn checked_shape(data: &Map<String, Value>, path: &Path) -> Result<(), Error> {
+    let Some(mcp) = data.get("mcp") else { return Ok(()) };
+    let Value::Object(mcp) = mcp else { return Err(invalid(path, "mcp não é um objeto")) };
+    let Some(servers) = mcp.get("servers") else { return Ok(()) };
+    if !servers.is_object() {
+        return Err(invalid(path, "mcp.servers não é um objeto"));
+    }
+    Ok(())
+}
+
 fn invalid(path: &Path, detail: &str) -> Error {
     Error::read(path, "json_invalid", format!("{}: {detail}", path.display()), WarnCause::new("json_invalid"))
+}
+
+fn comments_error(path: &Path, entry: Option<&Map<String, Value>>) -> Error {
+    let mut message = format!(
+        "{} tem comentários JSONC; não regravo para não apagá-los — edite `mcp.servers` à mão",
+        path.display()
+    );
+    if let Some(entry) = entry {
+        if let Ok(entry) = serde_json::to_string(&Value::Object(entry.clone())) {
+            message.push_str(&format!(" e acrescente `\"{NAME}\": {entry}`"));
+        }
+    }
+    Error {
+        status: 409,
+        code: "erro_computer_control_opencode_comments",
+        msg: message,
+        params: json!({"file": path.to_string_lossy()}),
+        cause: Some(WarnCause::new("other")),
+    }
+}
+
+fn environment(env: &Map<String, Value>) -> Map<String, Value> {
+    env.iter()
+        .filter(|(_, value)| value.as_str().is_some_and(|text| !text.is_empty()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+enum Change<'a> {
+    Set { command: &'a str, env: &'a Map<String, Value> },
+    Remove,
+    SyncJev(&'a Map<String, Value>),
+}
+
+fn current_servers(data: &Map<String, Value>) -> Option<&Map<String, Value>> {
+    data.get("mcp").and_then(Value::as_object).and_then(|mcp| mcp.get("servers")).and_then(Value::as_object)
 }
 
 fn servers_mut<'a>(data: &'a mut Map<String, Value>, path: &Path) -> Result<&'a mut Map<String, Value>, Error> {
@@ -59,50 +113,112 @@ fn servers_mut<'a>(data: &'a mut Map<String, Value>, path: &Path) -> Result<&'a 
     }
 }
 
-fn environment(env: &Map<String, Value>) -> Map<String, Value> {
-    env.iter()
-        .filter(|(_, value)| value.as_str().is_some_and(|text| !text.is_empty()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
+fn apply_change(data: &mut Map<String, Value>, comments: bool, path: &Path, change: Change<'_>) -> Result<bool, Error> {
+    match change {
+        Change::Set { command, env } => {
+            let current = current_servers(data).and_then(|servers| servers.get(NAME));
+            let old = current.and_then(Value::as_object);
+            let mut merged = old.and_then(|entry| entry.get("environment")).and_then(Value::as_object)
+                .map(environment).unwrap_or_default();
+            for key in MANAGED_ENV {
+                merged.remove(key);
+            }
+            for (key, value) in environment(env) {
+                merged.insert(key, value);
+            }
+            let mut wanted = old.cloned().unwrap_or_default();
+            for key in ["url", "headers", "oauth"] {
+                wanted.remove(key);
+            }
+            wanted.insert("type".into(), json!("local"));
+            wanted.insert("command".into(), json!([command]));
+            if merged.is_empty() {
+                wanted.remove("environment");
+            } else {
+                wanted.insert("environment".into(), Value::Object(merged));
+            }
+            if current == Some(&Value::Object(wanted.clone())) {
+                return Ok(false);
+            }
+            if comments {
+                return Err(comments_error(path, Some(&wanted)));
+            }
+            let servers = servers_mut(data, path)?;
+            servers.insert(NAME.into(), Value::Object(wanted));
+            Ok(true)
+        }
+        Change::Remove => {
+            let current = current_servers(data).and_then(|servers| servers.get(NAME));
+            if current.is_none() {
+                return Ok(false);
+            }
+            if comments {
+                return Err(comments_error(path, None));
+            }
+            let servers = servers_mut(data, path)?;
+            servers.shift_remove(NAME);
+            Ok(true)
+        }
+        Change::SyncJev(jev) => {
+            let Some(Value::Object(entry)) = current_servers(data).and_then(|servers| servers.get(NAME)) else {
+                return Ok(false);
+            };
+            let old = entry.get("environment").and_then(Value::as_object).map(environment).unwrap_or_default();
+            let wanted = environment(&crate::writer::with_jev(&old, jev));
+            if old == wanted {
+                return Ok(false);
+            }
+            if comments {
+                return Err(comments_error(path, None));
+            }
+            let servers = servers_mut(data, path)?;
+            let Some(Value::Object(entry)) = servers.get_mut(NAME) else { return Ok(false) };
+            if wanted.is_empty() {
+                entry.remove("environment");
+            } else {
+                entry.insert("environment".into(), Value::Object(wanted));
+            }
+            Ok(true)
+        }
+    }
 }
 
-/// Grava (ou atualiza) a entrada local com o comando e o ambiente dados, preservando as opções que a
-/// pessoa pôs no servidor (`disabled`, `timeout`…). `Ok(false)` quando nada mudou.
+fn preflight(paths: &Paths, change: Change<'_>) -> Result<(), Error> {
+    let Some(file) = file(paths) else { return Ok(()) };
+    let raw = crate::files::read_raw(&file)?;
+    let (mut data, comments) = read_config(&file, raw.as_deref())?;
+    apply_change(&mut data, comments, &file, change)?;
+    Ok(())
+}
+
+/// Valida antes de qualquer gravação nos `.claude.json`; erro aqui não deixa o Claude pela metade.
+pub(crate) fn preflight_set(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<(), Error> {
+    preflight(paths, Change::Set { command, env })
+}
+
+pub(crate) fn preflight_remove(paths: &Paths) -> Result<(), Error> {
+    preflight(paths, Change::Remove)
+}
+
+pub(crate) fn preflight_sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
+    preflight(paths, Change::SyncJev(jev))
+}
+
+/// Grava (ou atualiza) a entrada local com o comando e o ambiente dados, preservando as opções e as
+/// variáveis que a pessoa pôs no servidor. `Ok(false)` quando nada mudou.
 pub(crate) fn set(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<bool, Error> {
     let Some(file) = file(paths) else { return Ok(false) };
-    let environment = environment(env);
     update(&file, true, |bytes| {
-        let Some(mut data) = read_config(&file, bytes)? else { return Ok(None) };
-        let servers = servers_mut(&mut data, &file)?;
-        let mut wanted = match servers.get(NAME) {
-            Some(Value::Object(old)) => old.clone(),
-            _ => Map::new(),
-        };
-        for key in ["url", "headers", "oauth"] {
-            wanted.remove(key);
-        }
-        wanted.insert("type".into(), json!("local"));
-        wanted.insert("command".into(), json!([command]));
-        if environment.is_empty() {
-            wanted.remove("environment");
-        } else {
-            wanted.insert("environment".into(), Value::Object(environment.clone()));
-        }
-        if servers.get(NAME) == Some(&Value::Object(wanted.clone())) {
-            return Ok(None);
-        }
-        servers.insert(NAME.into(), Value::Object(wanted));
-        Ok(Some(data))
+        let (mut data, comments) = read_config(&file, bytes)?;
+        Ok(apply_change(&mut data, comments, &file, Change::Set { command, env })?.then_some(data))
     })
 }
 
 pub(crate) fn remove(paths: &Paths) -> Result<bool, Error> {
     let Some(file) = file(paths) else { return Ok(false) };
     update(&file, false, |bytes| {
-        let Some(mut data) = read_config(&file, bytes)? else { return Ok(None) };
-        let Some(Value::Object(mcp)) = data.get_mut("mcp") else { return Ok(None) };
-        let Some(Value::Object(servers)) = mcp.get_mut("servers") else { return Ok(None) };
-        Ok(servers.remove(NAME).is_some().then_some(data))
+        let (mut data, comments) = read_config(&file, bytes)?;
+        Ok(apply_change(&mut data, comments, &file, Change::Remove)?.then_some(data))
     })
 }
 
@@ -110,20 +226,20 @@ pub(crate) fn remove(paths: &Paths) -> Result<bool, Error> {
 pub(crate) fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<bool, Error> {
     let Some(file) = file(paths) else { return Ok(false) };
     update(&file, true, |bytes| {
-        let Some(mut data) = read_config(&file, bytes)? else { return Ok(None) };
-        let Some(Value::Object(mcp)) = data.get_mut("mcp") else { return Ok(None) };
-        let Some(Value::Object(servers)) = mcp.get_mut("servers") else { return Ok(None) };
-        let Some(Value::Object(entry)) = servers.get_mut(NAME) else { return Ok(None) };
-        let old = entry.get("environment").and_then(Value::as_object).cloned().unwrap_or_default();
-        let wanted = environment(&crate::writer::with_jev(&old, jev));
-        if entry.get("environment").and_then(Value::as_object) == Some(&wanted) {
-            return Ok(None);
-        }
-        if wanted.is_empty() {
-            entry.remove("environment");
-        } else {
-            entry.insert("environment".into(), Value::Object(wanted));
-        }
-        Ok(Some(data))
+        let (mut data, comments) = read_config(&file, bytes)?;
+        Ok(apply_change(&mut data, comments, &file, Change::SyncJev(jev))?.then_some(data))
     })
+}
+
+/// A entrada atual do Computer Use no OpenCode, se houver; lê o JSONC mesmo com comentários.
+pub(crate) fn existing(paths: &Paths) -> Result<Option<Value>, Error> {
+    let Some(file) = file(paths) else { return Ok(None) };
+    let raw = crate::files::read_raw(&file)?;
+    let (data, _) = read_config(&file, raw.as_deref())?;
+    Ok(current_servers(&data).and_then(|servers| servers.get(NAME)).cloned())
+}
+
+pub(crate) fn uses_package(entry: &Value, command: &str) -> bool {
+    entry.get("command").and_then(Value::as_array).and_then(|command| command.first()).and_then(Value::as_str)
+        == Some(command)
 }

@@ -45,6 +45,7 @@ pub fn write_entry(
     let known = known_from(paths, active)?;
     let previous = crate::state::env_of(known.as_ref(), paths, enabled)?;
     let env = managed_env(paths, &entry.agent_config, previous, &jev()?);
+    crate::opencode::preflight_set(paths, &entry.command, &env)?;
     let wanted = json!({"command": entry.command, "args": [], "env": env.clone()});
     let mut written = Written::default();
     for file in files {
@@ -71,6 +72,7 @@ pub fn write_entry(
     if let Some(file) = crate::opencode::file(paths) {
         let outcome = crate::opencode::set(paths, &entry.command, &env);
         written.note(&file, outcome)?;
+        written.note(&opencode_marker(paths), mark_opencode(paths))?;
     }
     // Religar pela tela também é o Hangar ligando: a marca fica.
     written.note(&paths.registered_marker(), mark(paths))
@@ -79,6 +81,23 @@ pub fn write_entry(
 /// A marca de que o Hangar já ligou o MCP, gravada sob a trava se faltar; diz se gravou.
 fn mark(paths: &Paths) -> Result<bool, Error> {
     let marker = paths.registered_marker();
+    if marker.exists() {
+        return Ok(false);
+    }
+    if let Some(parent) = marker.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::at(parent, &e))?;
+    }
+    std::fs::write(&marker, b"").map_err(|e| Error::at(&marker, &e))?;
+    Ok(true)
+}
+
+/// A marca própria do OpenCode: uma entrada removida à mão continua fora do registro automático.
+fn opencode_marker(paths: &Paths) -> PathBuf {
+    paths.install_dir().join("opencode-registered")
+}
+
+fn mark_opencode(paths: &Paths) -> Result<bool, Error> {
+    let marker = opencode_marker(paths);
     if marker.exists() {
         return Ok(false);
     }
@@ -144,8 +163,11 @@ pub(crate) fn register_entry(
     let opened = |file: &crate::FileEntry| !paths.is_mirrored_account(&file.path) || !file.data.is_empty();
     if files.iter().filter(|file| opened(*file)).all(|file| file.entry.as_ref().is_some_and(|entry| package(entry))) {
         // Entrada ativa de antes da marca (ligada à mão ou por versão antiga): só a marca entra.
-        let opencode = sync_opencode_entry(paths, active.as_ref())?;
         mark(paths)?;
+        let opencode = match active.as_ref().and_then(opencode_parts) {
+            Some((command, env)) => sync_opencode_auto(paths, &command, &env)?,
+            None => false,
+        };
         return Ok(Some(opencode));
     }
     let jev = jev()?;
@@ -160,6 +182,11 @@ pub(crate) fn register_entry(
         Some(entry) => rewrite(entry, &main)?,
         None => rewrite(&Map::new(), &main)?,
     };
+    if let Value::Object(main_map) = &main_entry
+        && let Some((command, env)) = opencode_parts(main_map)
+    {
+        preflight_opencode_auto(paths, &command, &env)?;
+    }
     let mut written = Written::default();
     for file in files {
         let account = paths.is_mirrored_account(&file.path);
@@ -186,33 +213,55 @@ pub(crate) fn register_entry(
         });
         written.note(&file.path, wrote)?;
     }
-    if let Value::Object(main) = &main_entry
-        && let Some(command) = main.get("command").and_then(Value::as_str).filter(|command| !command.is_empty())
-    {
-        let env = main.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
-        let file = crate::opencode::file(paths);
-        let outcome = crate::opencode::set(paths, command, &env);
-        if let Some(file) = file {
-            written.note(&file, outcome)?;
-        } else {
-            outcome?;
-        }
-    }
     let wrote = !written.0.is_empty();
-    // Só depois das entradas: a marca sem a entrada leria como tirada à mão.
+    // Só depois das entradas do Claude: a marca sem a entrada leria como tirada à mão. Antes do
+    // OpenCode, cujo erro não pode desfazer a marca do registro que já valeu no Claude.
     written.note(&paths.registered_marker(), mark(paths))?;
-    Ok(Some(wrote))
+    let opencode_changed = match &main_entry {
+        Value::Object(main) => match opencode_parts(main) {
+            Some((command, env)) => sync_opencode_auto(paths, &command, &env)?,
+            None => false,
+        },
+        _ => false,
+    };
+    Ok(Some(wrote || opencode_changed))
 }
 
-/// A entrada do OpenCode a partir da do Claude: comando e ambiente. Sem OpenCode instalado, nada.
-fn sync_opencode_entry(paths: &Paths, entry: Option<&Map<String, Value>>) -> Result<bool, Error> {
-    let Some(entry) = entry else { return Ok(false) };
-    let Some(command) = entry.get("command").and_then(Value::as_str).filter(|command| !command.is_empty()) else { return Ok(false) };
+/// Comando e ambiente da entrada do Claude, o que o OpenCode recebe.
+fn opencode_parts(entry: &Map<String, Value>) -> Option<(String, Map<String, Value>)> {
+    let command = entry.get("command").and_then(Value::as_str).filter(|command| !command.is_empty())?.to_owned();
     let env = entry.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
+    Some((command, env))
+}
+
+/// O registro automático não mexe numa entrada que já roda o binário do pacote nem repõe uma que a
+/// pessoa tirou à mão (marca própria do OpenCode); a tela de ligar (`write_entry`) religa.
+fn opencode_auto_skip(paths: &Paths, command: &str) -> Result<bool, Error> {
+    let existing = crate::opencode::existing(paths)?;
+    if existing.as_ref().is_some_and(|entry| crate::opencode::uses_package(entry, command)) {
+        return Ok(true);
+    }
+    Ok(existing.is_none() && opencode_marker(paths).exists())
+}
+
+fn preflight_opencode_auto(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<(), Error> {
+    if crate::opencode::file(paths).is_none() || opencode_auto_skip(paths, command)? {
+        return Ok(());
+    }
+    crate::opencode::preflight_set(paths, command, env)
+}
+
+fn sync_opencode_auto(paths: &Paths, command: &str, env: &Map<String, Value>) -> Result<bool, Error> {
     if crate::opencode::file(paths).is_none() {
         return Ok(false);
     }
-    crate::opencode::set(paths, command, &env)
+    if opencode_auto_skip(paths, command)? {
+        mark_opencode(paths)?;
+        return Ok(false);
+    }
+    let changed = crate::opencode::set(paths, command, env)?;
+    mark_opencode(paths)?;
+    Ok(changed)
 }
 
 /// Desliga: guarda a entrada ativa (0600, a marca de "desligado à mão"), ou grava a marca do registro se não
@@ -223,6 +272,7 @@ pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
     for file in &files {
         checked_servers(&file.path, &file.data)?;
     }
+    crate::opencode::preflight_remove(paths)?;
     let mut written = Written::default();
     if let Some(active) = files.first().and_then(|file| file.entry.clone()) {
         // A guardada é só a cópia da última entrada ativa: não precisa ser lida.
@@ -249,6 +299,7 @@ pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
     if let Some(file) = crate::opencode::file(paths) {
         let outcome = crate::opencode::remove(paths);
         written.note(&file, outcome)?;
+        written.note(&opencode_marker(paths), mark_opencode(paths))?;
     }
     Ok(())
 }
@@ -273,6 +324,7 @@ pub fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
     if let Some(entry) = crate::files::parked_entry(paths)? {
         env_in(&entry, &parked)?;
     }
+    crate::opencode::preflight_sync_jev(paths, jev)?;
     for (path, env) in &pending {
         keep_old_llm(paths, path, env, jev)?;
     }
@@ -283,8 +335,12 @@ pub fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
         written.note(&path, wrote)?;
     }
     if let Some(file) = crate::opencode::file(paths) {
+        let existing = crate::opencode::existing(paths)?.is_some();
         let outcome = crate::opencode::sync_jev(paths, jev);
         written.note(&file, outcome)?;
+        if existing {
+            written.note(&opencode_marker(paths), mark_opencode(paths))?;
+        }
     }
     Ok(())
 }
@@ -793,17 +849,54 @@ mod tests {
         assert!(opencode_json(&next)["mcp"]["servers"].get(NAME).is_none());
     }
 
-    /// Arquivo com comentários JSONC não é reescrito (perderia os comentários).
+    /// Arquivo com comentários JSONC não é reescrito: a alteração é recusada antes de gravar o Claude.
     #[test]
     fn opencode_with_comments_is_left_untouched() {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
         let original = "{\n  // meu\n  \"mcp\": {\"servers\": {}}\n}\n";
         let file = with_opencode(home.path(), original);
-        write_entry(&paths, &entry(), || Ok(jev())).unwrap();
+        let error = write_entry(&paths, &entry(), || Ok(jev())).unwrap_err();
+        assert_eq!(error.code, "erro_computer_control_opencode_comments");
+        assert!(error.msg.contains("hangar-computer-control"), "{}", error.msg);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        assert!(!paths.main_file().exists(), "o Claude não ficou pela metade");
         sync_jev(&paths, &jev()).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    /// Ligar preserva as variáveis e opções que a pessoa pôs na entrada do OpenCode.
+    #[test]
+    fn opencode_entry_merges_the_person_environment() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let file = with_opencode(home.path(), r#"{"mcp":{"servers":{"hangar-computer-control":{"type":"local","command":["/velho"],"environment":{"MEU":"fica","LLM_MODEL":"velho","HCC_AGENTS_DIR":"/velho"},"disabled":true}}}}"#);
+        write_entry(&paths, &entry(), || Ok(Map::from_iter([("TYPESAFE_API_KEY".into(), json!("fixture-key")), ("LLM_MODEL".into(), json!("novo"))]))).unwrap();
+        let data = opencode_json(&file);
+        let server = &data["mcp"]["servers"][NAME];
+        assert_eq!(server["command"], json!(["/bin/hcu"]));
+        assert_eq!(server["environment"]["MEU"], "fica");
+        assert_eq!(server["environment"]["HCC_AGENTS_DIR"], paths.targets_dir().to_string_lossy().as_ref());
+        assert_eq!(server["environment"]["TYPESAFE_API_KEY"], "fixture-key");
+        assert_eq!(server["environment"]["LLM_MODEL"], "novo");
+        assert_eq!(server["disabled"], true);
+    }
+
+    /// O registro automático deixa intacta a entrada que já usa o binário e não repõe removida à mão.
+    #[test]
+    fn opencode_auto_registration_keeps_the_package_entry_and_respects_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let binary = paths.binary().to_string_lossy().into_owned();
+        let file = with_opencode(home.path(), &format!(r#"{{"mcp":{{"servers":{{"{NAME}":{{"type":"local","command":["{binary}"],"environment":{{"MEU":"fica"}},"disabled":true}}}}}}}}"#));
+        let before = std::fs::read(&file).unwrap();
+        assert!(!sync_opencode_auto(&paths, &binary, &Map::from_iter([("HCC_AGENTS_DIR".into(), json!("/outro"))])).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), before, "não sobrescreve entrada do pacote");
+        assert!(opencode_marker(&paths).is_file());
+        std::fs::write(&file, "{\"mcp\":{\"servers\":{}}}").unwrap();
+        let removed = std::fs::read(&file).unwrap();
+        assert!(!sync_opencode_auto(&paths, &binary, &Map::new()).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), removed, "remoção à mão continua fora");
     }
 
     /// O registro sozinho grava a entrada no OpenCode e não regrava na passada seguinte.

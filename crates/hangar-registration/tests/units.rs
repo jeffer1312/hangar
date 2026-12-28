@@ -672,9 +672,11 @@ fn opencode_jsonc_with_comments_is_skipped_with_manual_instructions() {
     let file = home.join(".config/opencode/opencode.jsonc");
     write(&file, "{\n  // meu tema\n  \"theme\": \"escuro\"\n}\n");
     let before = std::fs::read(&file).unwrap();
-    let (code, _, err) = run(mcp_register::run, &invocation(home, ""));
-    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(mcp_register::run, &invocation(home, ""));
+    assert_eq!(code, 1, "{err}");
     assert!(err.contains("comentários JSONC") && err.contains("mcp.servers"), "{err}");
+    assert!(err.contains("\"hangar\"") && err.contains("\"command\""), "o JSON pronto para colar: {err}");
+    assert!(!out.contains("opencode"), "{out}");
     assert_eq!(std::fs::read(&file).unwrap(), before, "comentários não somem");
     assert!(std::fs::read_to_string(home.join(".claude.json")).unwrap().contains("headersHelper"));
     // Com a entrada já certa, o arquivo com comentários não vira erro em toda passada.

@@ -11,6 +11,7 @@ pub(crate) mod tools;
 mod whatsapp;
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -241,6 +242,39 @@ const OLD_NAMES: [(&str, &str); 10] = [("quem_sou", "who_am_i"), ("sessoes", "se
 #[derive(Clone)]
 struct Handler { tools: Arc<tools::Tools> }
 
+const OPENCODE_SESSION_META: &str = "ai.opencode/sessionID";
+
+fn opencode_meta(meta: &rmcp::model::RequestMetaObject) -> Option<&Value> {
+    meta.0.0.get(OPENCODE_SESSION_META)
+}
+
+/// Completam a identidade do OpenCode pelo `_meta` de cada chamada. O id do OpenCode vence qualquer
+/// cabeçalho herdado do ambiente do serviço (pane/chave de um tmux onde o serviço nasceu) e, quando
+/// não resolve uma sessão viva do Hangar, a chamada é recusada — nunca cai no dono.
+async fn apply_opencode_identity(headers: &mut axum::http::HeaderMap, meta: Option<&Value>, home: PathBuf) -> Result<(), String> {
+    let Some(value) = meta else { return Ok(()) };
+    for name in ["x-hangar-key", "x-hangar-pane", "x-hangar-session", "x-hangar-jev"] {
+        headers.remove(name);
+    }
+    let Some(session) = value.as_str().filter(|id| hangar_opencode::client::valid_id("ses_", id)) else {
+        return Err("sessao_desconhecida: ai.opencode/sessionID inválido".into());
+    };
+    let session = session.to_owned();
+    let found = tokio::task::spawn_blocking(move || identity::by_opencode(&home, &session)).await.ok().flatten();
+    let Some(found) = found else {
+        return Err("sessao_desconhecida: conversa do OpenCode sem sessão viva no Hangar".into());
+    };
+    for (name, value) in [("x-hangar-key", found.key), ("x-hangar-session", found.name)] {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
+    if found.jev {
+        headers.insert("x-hangar-jev", axum::http::HeaderValue::from_static("on"));
+    }
+    Ok(())
+}
+
 impl ServerHandler for Handler {
     fn get_info(&self) -> ServerConfig {
         let instructions = build_instructions(self.tools.feature_flags());
@@ -248,17 +282,20 @@ impl ServerHandler for Handler {
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        let headers = context
+        let mut headers = context
             .extensions
             .get::<axum::http::request::Parts>()
             .map(|p| p.headers.clone())
             .unwrap_or_default();
+        let identity_ok = apply_opencode_identity(&mut headers, opencode_meta(&context.meta), self.tools.home()).await.is_ok();
         let flags = self.tools.feature_flags_async().await;
         let mut items: Vec<Tool> = visible_tools(flags)
             .filter(|tool| inactive_reason_for(tool, flags).is_none())
             .cloned()
             .collect();
-        items.extend(self.tools.list_pinned_tools(&headers).await);
+        if identity_ok {
+            items.extend(self.tools.list_pinned_tools(&headers).await);
+        }
         Ok(ListToolsResult::with_all_items(items).with_ttl_ms(0).with_cache_scope(CacheScope::Private))
     }
 
@@ -277,21 +314,9 @@ impl ServerHandler for Handler {
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let parts = context.extensions.get::<axum::http::request::Parts>();
         let mut headers = parts.map(|p| p.headers.clone()).unwrap_or_default();
-        // O OpenCode usa um serviço só para todas as sessões e identifica a chamadora no `_meta` de cada
-        // `tools/call`, não em cabeçalho fixo; completa a identidade que os outros agentes já mandam.
-        if !identity::presented(&headers) {
-            let key = "ai.opencode/sessionID";
-            let session = request.meta.as_ref().and_then(|meta| meta.0.0.get(key))
-                .or_else(|| context.meta.0.0.get(key)).and_then(Value::as_str);
-            if let Some(session) = session.filter(|id| hangar_opencode::client::valid_id("ses_", id)) {
-                let (home, session) = (self.tools.st.accounts.env.home.clone(), session.to_owned());
-                if let Ok(Some(found)) = tokio::task::spawn_blocking(move || identity::by_opencode(&home, &session)).await {
-                    for (name, value) in [("x-hangar-key", found.key), ("x-hangar-session", found.name)] {
-                        if let Ok(value) = axum::http::HeaderValue::from_str(&value) { headers.insert(name, value); }
-                    }
-                    if found.jev { headers.insert("x-hangar-jev", axum::http::HeaderValue::from_static("on")); }
-                }
-            }
+        let meta = request.meta.as_ref().and_then(opencode_meta).or_else(|| opencode_meta(&context.meta));
+        if let Err(detail) = apply_opencode_identity(&mut headers, meta, self.tools.home()).await {
+            return Ok(CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(detail)])));
         }
         let capture = if let Some(owner) = parts.and_then(|p| p.extensions.get::<OwnerTransport>())
             && let Some(telemetry) = self.tools.telemetry() && owner.current(telemetry) {
@@ -437,6 +462,31 @@ mod tests {
         telemetry.set_consent(true).unwrap();
         assert!(!request.current(&telemetry));
         assert!(OwnerTransport(telemetry.consent_epoch()).current(&telemetry));
+    }
+
+    #[tokio::test]
+    async fn opencode_meta_identity_wins_and_unknown_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join(".hangar/opencode-sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("k1.json"), r#"{"name":"minha","key":"k1","conversation_id":"ses_raiz","jev":true}"#).unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in [("x-hangar-pane", "%9"), ("x-hangar-key", "alheia"), ("x-hangar-session", "outra")] {
+            headers.insert(name, axum::http::HeaderValue::from_static(value));
+        }
+        let params: CallToolRequestParams = serde_json::from_value(json!({"name":"who_am_i","_meta":{"ai.opencode/sessionID":"ses_raiz"}})).unwrap();
+        apply_opencode_identity(&mut headers, params.meta.as_ref().and_then(opencode_meta), dir.path().to_path_buf()).await.unwrap();
+        assert_eq!(headers.get("x-hangar-key").unwrap().to_str().unwrap(), "k1");
+        assert_eq!(headers.get("x-hangar-session").unwrap().to_str().unwrap(), "minha");
+        assert_eq!(headers.get("x-hangar-jev").unwrap().to_str().unwrap(), "on");
+        assert!(headers.get("x-hangar-pane").is_none(), "cabeçalho herdado sai");
+
+        let params: CallToolRequestParams = serde_json::from_value(json!({"name":"who_am_i","_meta":{"ai.opencode/sessionID":"ses_sem_dona"}})).unwrap();
+        let error = apply_opencode_identity(&mut headers, params.meta.as_ref().and_then(opencode_meta), dir.path().to_path_buf()).await.unwrap_err();
+        assert!(error.starts_with("sessao_desconhecida"), "{error}");
+        for name in ["x-hangar-key", "x-hangar-pane", "x-hangar-session", "x-hangar-jev"] {
+            assert!(headers.get(name).is_none(), "{name} não pode sobrar");
+        }
     }
 
     #[tokio::test]

@@ -165,8 +165,9 @@ fn opencode_account(file: &Path, launcher: &Path, lock_wait: Duration, out: &mut
         return Ok(());
     }
     if comments {
-        let _ = writeln!(err, "erro: {}: comentários JSONC — não regravo para não apagá-los; acrescente \"hangar\" em mcp.servers", file.display());
-        return Ok(());
+        let snippet = serde_json::to_string_pretty(&json!({"hangar": wanted}))
+            .unwrap_or_else(|_| format!("{{\"hangar\": {wanted}}}"));
+        return Err(format!("comentários JSONC — não regravo para não apagá-los; acrescente em mcp.servers:\n{snippet}"));
     }
     let mcp = map.entry("mcp").or_insert_with(|| json!({}));
     let Value::Object(mcp) = mcp else { return Err("mcp não é um objeto".into()) };
