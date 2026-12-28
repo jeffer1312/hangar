@@ -1051,7 +1051,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
         let binary = paths.binary().to_string_lossy().into_owned();
-        let file = with_opencode(home.path(), &format!(r#"{{"mcp":{{"servers":{{"{NAME}":{{"type":"local","command":["{binary}"],"environment":{{"MEU":"fica"}},"disabled":true}}}}}}}}"#));
+        let own = json!({"type": "local", "command": [binary], "environment": {"MEU": "fica"}, "disabled": true});
+        let file = with_opencode(home.path(), &json!({"mcp": {"servers": {NAME: own}}}).to_string());
         let before = std::fs::read(&file).unwrap();
         assert!(!sync_opencode_auto(&paths, &binary, &Map::from_iter([("HCC_AGENTS_DIR".into(), json!("/outro"))])).unwrap());
         assert_eq!(std::fs::read(&file).unwrap(), before, "não sobrescreve entrada do pacote");
