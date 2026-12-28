@@ -156,7 +156,9 @@ fn the_clean_codex_launch_turns_off_the_user_config_and_says_what_stayed() {
 
     for bench in [Some("user"), None] {
         let normal = codex_launch::launch_env(&base, &sidecars, &meta(bench)).unwrap().program;
-        assert!(!normal.iter().any(|a| a.starts_with("features.") || a.starts_with("skills.config")), "{bench:?}: {normal:?}");
+        assert!(!normal.iter().any(|a| a.starts_with("skills.config")), "{bench:?}: {normal:?}");
+        let features: Vec<_> = normal.iter().filter(|a| a.starts_with("features.")).collect();
+        assert_eq!(features, ["features.tool_suggest=false"], "{bench:?}");
         assert!(normal.iter().any(|a| a.starts_with("model_context_window")), "{bench:?}");
     }
 }
