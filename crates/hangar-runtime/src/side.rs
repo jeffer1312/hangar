@@ -85,8 +85,10 @@ impl Binding {
 
     /// A sessão abriu e o agente ainda não criou o arquivo da conversa: histórico vazio, não sessão inexistente.
     pub fn awaits_transcript(info: &InternalInfo) -> bool {
-        info.jsonl.is_none() && matches!(Provider::parse(&info.provider),
-            Some(Provider::Pi | Provider::Omp | Provider::Kimi | Provider::Antigravity | Provider::Codex))
+        info.jsonl.is_none() && Provider::parse(&info.provider).is_some_and(|provider| match provider {
+            Provider::Pi | Provider::Omp | Provider::Kimi | Provider::Antigravity | Provider::Codex => true,
+            Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode | Provider::Orq => false,
+        })
     }
 
     /// Mesmo critério de `InternalInfo::history_request`: provider lido pelo Rust e com jsonl, ou esperando por ele.
@@ -94,7 +96,7 @@ impl Binding {
         let provider = Provider::parse(&info.provider)?;
         let jsonl = match info.jsonl.clone() {
             Some(path) => path,
-            None if Self::awaits_transcript(info) && info.session_key.is_empty() => PathBuf::new(),
+            None if Self::awaits_transcript(info) => PathBuf::new(),
             None => return None,
         };
         Some(Binding {
@@ -783,7 +785,7 @@ impl Hub {
             Some(b) => b.binding.clone(),
         };
         if current.changes_at_once(binding) {
-            tracing::info!(session = %self.name, "provider trocou ou a sessão é outra; reset nos aparelhos");
+            tracing::info!(session = %self.name, "provider, vida ou primeiro transcript mudou; reset nos aparelhos");
             self.rebind(binding.clone());
             self.restart_side();
         } else if current.same_conversation(binding) {
@@ -822,6 +824,9 @@ impl Hub {
                 None => None,
                 Some(i) if Provider::parse(&i.provider).is_none() => Some(None),
                 Some(i) => match Binding::from_info(i) {
+                    // O Codex troca de conversa já com o arquivo novo: sem caminho é um vão da leitura, não outra conversa.
+                    Some(b) if b.provider == Provider::Codex && !b.has_transcript_path() && before.has_transcript_path()
+                        && !before.changes_at_once(&b) => continue,
                     Some(b) => Some(Some(b)),
                     // Linha ainda sem transcript (sessão nascendo, troca em curso): nada a comparar.
                     None => continue,

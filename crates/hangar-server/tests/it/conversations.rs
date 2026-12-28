@@ -266,6 +266,29 @@ async fn reading_without_transcript_keeps_the_conversation() {
 }
 
 #[tokio::test]
+async fn a_codex_reading_without_transcript_keeps_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    let message = |text: &str| format!("{}\n", json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":text}]}}));
+    std::fs::write(&rollout, message("antes")).unwrap();
+    let (fake, _) = spawn_fake().await;
+    fake.set_info(info_json("codex", &rollout));
+    let srv = spawn_server_for(&fake, config("127.0.0.1")).await;
+    let mut events = sse(open_events(srv, "s", "", &[]).await);
+    messages(&mut events, 1).await;
+    fake.set_info(json!({"provider": "codex", "session_key": "", "history": {}}));
+    readings(&fake, 2).await;
+    // Acrescenta: reescrever o arquivo passaria por ele vazio, que é truncamento e reinicia a conversa.
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&rollout).unwrap(), message("depois").as_bytes()).unwrap();
+    loop {
+        let event = next_non_ping(&mut events).await;
+        assert_ne!(event.event, "reset", "a leitura sem arquivo apagou a conversa");
+        if event.data.contains("depois") { break; }
+    }
+}
+
+#[tokio::test]
 async fn provider_outside_rust_resets_and_next_connection_is_not_found() {
     let (_dir, jsonl, _offs, fake, srv) = setup(0..1, "sess-f").await;
     let mut a = sse(open_events(srv, "s", "", &[]).await);
