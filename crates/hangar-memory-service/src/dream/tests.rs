@@ -318,6 +318,7 @@ fn a_place_left_unwritten_is_named_with_code_and_machines() {
         before: Default::default(),
         after: Default::default(),
         retired: Default::default(),
+        relinked: Default::default(),
         written: error.is_none(),
         error: error.map(Into::into),
     };
@@ -413,6 +414,17 @@ async fn recorded_calls_show_steps_without_secrets_and_a_dead_round_reads_as_int
     assert!(!text.contains(&key) && !text.contains("conversa inteira"), "{text}");
     let (status, _) = call(&st, "GET", &format!("/api/dream/runs/{run_id}/calls/{}?project={q}", open + 7), Value::Null).await;
     assert_eq!(status, 404);
+}
+
+#[test]
+fn another_round_numbers_its_calls_after_the_last_one_even_with_a_gap() {
+    use hangar_dream::run::{CallKind, Observer};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("calls");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("3.json"), "{}").unwrap();
+    let recorder = super::progress::Recorder::new(dir, home.path(), 0);
+    assert_eq!(recorder.started(CallKind::Analyzer, "s0-p0.txt", "claude-haiku-5-5", "PEDIDO"), 4);
 }
 
 #[tokio::test]
@@ -619,6 +631,7 @@ async fn an_unreadable_record_fails_alone_in_the_detail_and_in_the_undo() {
             written: true,
             error: None,
             retired: Default::default(),
+            relinked: Default::default(),
         }],
         cursors_before: Default::default(),
         last_dream_before: None,

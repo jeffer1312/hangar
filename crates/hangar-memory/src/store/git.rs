@@ -32,6 +32,7 @@ enum PendingOp {
     Write { note: Note, is_create: bool },
     WriteBatch { batch: String, notes: Vec<Note> },
     Delete { id: String, expected_revision: u64 },
+    DeleteBatch { items: Vec<(String, u64)> },
     Undo { id: String, revision: u64 },
     UndoBatch { batch: String, items: Vec<(String, u64)> },
 }
@@ -119,6 +120,12 @@ fn resume(store: &Store) -> io::Result<()> {
         PendingOp::Delete { id, .. } => {
             clear_stale_git_locks(&store.root, &format!("refs/hangar/notes/{id}/deleted"))?;
         }
+        PendingOp::DeleteBatch { items } => {
+            clear_stale_git_locks(&store.root, "refs/heads/main")?;
+            for (id, _) in items {
+                clear_stale_git_locks(&store.root, &format!("refs/hangar/notes/{id}/deleted"))?;
+            }
+        }
         PendingOp::Undo { id, revision } => {
             clear_stale_git_locks(
                 &store.root,
@@ -150,6 +157,11 @@ fn resume(store: &Store) -> io::Result<()> {
         } => {
             let indexes = store.build_indexes(None, Some(&id))?;
             apply_delete(&store.root, &id, expected_revision, &indexes)?;
+        }
+        PendingOp::DeleteBatch { items } => {
+            let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+            let indexes = store.build_indexes_batch(&[], &ids)?;
+            apply_delete_batch(&store.root, &items, &indexes)?;
         }
         PendingOp::Undo { id, revision } => {
             let indexes = store.build_indexes(None, Some(&id))?;
@@ -207,7 +219,25 @@ pub(crate) fn commit_write(
     )
 }
 
-/// Publica um lote inteiro de notas importadas em um único commit Git e atualização em bloco das refs.
+/// O lote das notas que o Sonho arquiva.
+pub(crate) const ARCHIVE_BATCH: &str = "archive";
+const ARCHIVE_SUBJECT: &str = "memory(archive)";
+
+/// As revisões publicadas por um lote [ARCHIVE_BATCH].
+pub(crate) fn archived(root: &Path) -> Result<BTreeSet<(String, u64)>, Error> {
+    let refs = run_str(root, &["for-each-ref", "--format=%(refname) %(contents:subject)", "refs/hangar/notes/"])?;
+    Ok(refs
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, subject)| subject.starts_with(ARCHIVE_SUBJECT))
+        .filter_map(|(name, _)| match parse_note_ref(name) {
+            Some(ParsedNoteRef::Rev(id, revision)) => Some((id.to_owned(), revision)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Publica um lote inteiro de notas, importadas ou arquivadas, em um único commit Git e atualização em bloco das refs.
 pub(crate) fn commit_batch(
     root: &Path,
     batch: &str,
@@ -264,6 +294,15 @@ pub(crate) fn commit_delete(
     )
 }
 
+/// Exclui várias notas num commit só. Uma a uma, cada exclusão releria o projeto inteiro.
+pub(crate) fn commit_delete_batch(
+    root: &Path,
+    items: &[(String, u64)],
+    indexes: &okf::RenderedIndexes,
+) -> Result<(), Error> {
+    publish(root, &PendingOp::DeleteBatch { items: items.to_vec() }, || apply_delete_batch(root, items, indexes))
+}
+
 /// Oculta uma revisão importada do working tree sem apagar o histórico no Git local.
 pub(crate) fn commit_undo(
     root: &Path,
@@ -289,14 +328,31 @@ pub(crate) fn deleted_revision(root: &Path, id: &str) -> Result<Option<u64>, Err
     let Some(sha) = read_ref(root, &format!("refs/hangar/notes/{id}/deleted"))? else {
         return Ok(None);
     };
-    let subject = run_str(root, &["show", "-s", "--format=%s", &sha])?;
+    // O commit de um lote traz uma linha por nota.
+    let message = run_str(root, &["show", "-s", "--format=%B", &sha])?;
     let prefix = format!("memory(delete): {id} r");
-    let rev = subject
-        .trim()
-        .strip_prefix(&prefix)
-        .and_then(|s| s.parse::<u64>().ok())
+    let rev = message
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix)?.parse::<u64>().ok())
         .ok_or(Error::Unavailable)?;
     Ok(Some(rev))
+}
+
+/// Se o commit da exclusão é o de uma nota só.
+pub(crate) fn deleted_alone(root: &Path, id: &str) -> Result<bool, Error> {
+    let Some(sha) = read_ref(root, &format!("refs/hangar/notes/{id}/deleted"))? else {
+        return Ok(false);
+    };
+    Ok(!run_str(root, &["show", "-s", "--format=%s", &sha])?.starts_with(DELETE_BATCH))
+}
+
+/// Quando a nota foi excluída nesta máquina.
+pub(crate) fn deleted_at(root: &Path, id: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
+    let Some(sha) = read_ref(root, &format!("refs/hangar/notes/{id}/deleted"))? else {
+        return Ok(None);
+    };
+    let seconds = run_str(root, &["show", "-s", "--format=%ct", &sha])?;
+    Ok(seconds.trim().parse().ok().and_then(|at| chrono::DateTime::from_timestamp(at, 0)))
 }
 
 pub(crate) fn import_undone(root: &Path, id: &str, revision: u64) -> Result<bool, Error> {
@@ -556,17 +612,18 @@ fn apply_write_batch(
         pathspec.push_str(&p);
         pathspec.push('\n');
     }
-    write_log(
-        root,
-        "Import",
-        &format!("Imported {} note(s) (batch `{batch}`).", notes.len()),
-    )?;
+    let count = notes.len();
+    let (log, entry, message) = if batch == ARCHIVE_BATCH {
+        ("Archive", format!("Archived {count} note(s)."), format!("{ARCHIVE_SUBJECT}: {count} notes"))
+    } else {
+        ("Import", format!("Imported {count} note(s) (batch `{batch}`)."), format!("memory(import): batch {batch} ({count} notes)"))
+    };
+    write_log(root, log, &entry)?;
     run_with_stdin(
         root,
         &["add", "-A", "--pathspec-from-file=-"],
         pathspec.as_bytes(),
     )?;
-    let message = format!("memory(import): batch {batch} ({} notes)", notes.len());
     run(
         root,
         &["commit", "--no-verify", "--allow-empty", "-m", &message],
@@ -587,6 +644,37 @@ fn apply_undo_batch(
     batch: &str,
     items: &[(String, u64)],
     indexes: &okf::RenderedIndexes,
+) -> io::Result<()> {
+    let mut refs = String::new();
+    for (id, revision) in items {
+        refs.push_str(&format!("update refs/hangar/notes/{id}/undone/{revision} HEAD\n"));
+    }
+    remove_files(root, items, indexes, ("Undo", &format!("Reverted import batch `{batch}` ({} note(s)).", items.len())),
+        &format!("memory(undo-batch): {batch} ({} notes)", items.len()))?;
+    run_with_stdin(root, &["update-ref", "--stdin"], refs.as_bytes()).map(drop)
+}
+
+const DELETE_BATCH: &str = "memory(delete-batch)";
+
+fn apply_delete_batch(root: &Path, items: &[(String, u64)], indexes: &okf::RenderedIndexes) -> io::Result<()> {
+    // Uma linha por nota: é da mensagem que sai a revisão que cada uma tinha.
+    let mut message = format!("{DELETE_BATCH}: {} notes\n", items.len());
+    let mut refs = String::new();
+    for (id, revision) in items {
+        message.push_str(&format!("\nmemory(delete): {id} r{revision}"));
+        refs.push_str(&format!("update refs/hangar/notes/{id}/deleted HEAD\n"));
+    }
+    remove_files(root, items, indexes, ("Deletion", &format!("Removed {} notes.", items.len())), &message)?;
+    run_with_stdin(root, &["update-ref", "--stdin"], refs.as_bytes()).map(drop)
+}
+
+/// Tira os arquivos do working tree, regrava os catálogos e fecha tudo num commit.
+fn remove_files(
+    root: &Path,
+    items: &[(String, u64)],
+    indexes: &okf::RenderedIndexes,
+    log: (&str, &str),
+    message: &str,
 ) -> io::Result<()> {
     ensure_repo(root)?;
     let mut rm_paths = String::new();
@@ -609,11 +697,7 @@ fn apply_undo_batch(
         )?;
     }
     let index_paths = write_indexes(root, indexes)?;
-    write_log(
-        root,
-        "Undo",
-        &format!("Reverted import batch `{batch}` ({} note(s)).", items.len()),
-    )?;
+    write_log(root, log.0, log.1)?;
     let mut add_paths = String::from(".gitignore\nindex.md\nlog.md\n");
     for p in index_paths {
         add_paths.push_str(&p);
@@ -624,18 +708,8 @@ fn apply_undo_batch(
         &["add", "-A", "--pathspec-from-file=-"],
         add_paths.as_bytes(),
     )?;
-    let message = format!("memory(undo-batch): {batch} ({} notes)", items.len());
-    run(
-        root,
-        &["commit", "--no-verify", "--allow-empty", "-m", &message],
-    )?;
-    let mut refs_input = String::new();
-    for (id, revision) in items {
-        refs_input.push_str(&format!(
-            "update refs/hangar/notes/{id}/undone/{revision} HEAD\n"
-        ));
-    }
-    run_with_stdin(root, &["update-ref", "--stdin"], refs_input.as_bytes())?;
+    // Pela entrada: a mensagem de um lote grande não cabe na linha de comando.
+    run_with_stdin(root, &["commit", "--no-verify", "--allow-empty", "-q", "-F", "-"], message.as_bytes())?;
     Ok(())
 }
 

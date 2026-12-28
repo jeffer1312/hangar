@@ -44,7 +44,8 @@ fn buckets(count: usize, capacity: usize) -> Vec<(usize, usize)> {
     (0..slots).map(|k| (k * count / slots, (k + 1) * count / slots)).collect()
 }
 
-fn preview(text: &str, max: usize) -> String {
+/// O texto numa linha, com reticências depois de `max` letras.
+pub(super) fn preview(text: &str, max: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max { return flat; }
     format!("{}…", flat.chars().take(max - 1).collect::<String>().trim_end())

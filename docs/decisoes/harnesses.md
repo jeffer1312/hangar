@@ -595,7 +595,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (nunca a menos de 10 min da anterior): catálogos, integração da padrão e herança das adicionais,
   nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h. Integração e herança
   obedecem a `sync_enabled()`; os catálogos, não. O botão Reconciliar força. Fonte inválida nunca
-  significa remoção. Enquanto ela roda, a conta mostra o resultado anterior, e login, saída e
+  significa remoção: com algo ilegível na origem, a herança só remove o que sumiu dela de fato, fora do caminho ilegível, e
+  o `hooks.json` ou o TOML de agente que ficou na versão anterior segura o que ele chama.
+  Catálogo cuja cópia passa dos 30 s fixos do Codex espera 24 h, e os outros seguem de hora em hora. Cada rodada grava
+  `codex_maintenance_round` com a duração, e cada falha de hook, `codex_hook_failed` sem o texto. Ver
+  [sobras da cópia](#sobras-da-cópia-entre-contas-codex-28122026). Enquanto ela roda, a conta mostra o resultado anterior, e login, saída e
   exclusão esperam até 20 s pela guarda em vez de recusar. Catálogo e escolha de hooks moram no
   `hangar-codex-account-sync` (`marketplaces`, `personal_hooks`). Ver [integração sem espera](#integração-do-codex-sem-espera-02122026).
 - **Hook pessoal do Claude só vai ao Codex quando a pessoa o liga, um a um**
@@ -771,13 +775,25 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `~/.hangar/claude-headless/`, Codex em `~/.hangar/codex-sessions/`; tmux só identifica sessões com
   terminal. Rename e `/clear` preservam a chave; `HANGAR_CANO_KEY` cobre sessões Codex já abertas
   antes dessa identidade comum.
+- **Sessão Codex sobe com `features.tool_suggest=false`**, com e sem terminal, salvo escolha escrita no `config.toml` da
+  conta: a sugestão de plugin relê o catálogo remoto inteiro antes de cada pedido ao modelo. Na bancada, só a limpa fica
+  sem ela. Ver [a entrada](#sugestão-de-plugins-do-codex-desligada-28122026).
+- **Em conta preparada, o app-server da sessão não atualiza os catálogos Git**: a subida passa cada um como `local`, apontando para a
+  cópia já baixada, e quem atualiza é a manutenção ao fundo. Vale com e sem terminal, menos na bancada limpa. Ver
+  [a entrada](#catálogo-git-lido-da-cópia-local-na-subida-do-codex-28122026).
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
-- **Só o primeiro preparo de uma conta Codex segura a abertura**, com e sem terminal: sem
-  `.hangar-prepared-v1`, falha (`error`) ou prazo vencido recusam antes de criar a sessão. Com a marca,
-  a sessão abre com o estado gravado, mesmo `partial`, `error` ou com preparo em andamento, e o novo
-  preparo segue ao fundo; só um preparo que terminou bem ou parcial troca a marca, e falha não a apaga.
-  As pendências do `partial` saem em `avisos` e no pane; o `error` anterior, só no log. A confiança do novo `cwd` é local, em toda conta, sem o
+- **Sessão aberta sem arquivo de conversa responde histórico vazio e mantém a conexão ao vivo, nunca 404** (Pi, omp, Kimi,
+  Antigravity e Codex): o app não tenta de novo depois de um 404. Agente novo que cria o arquivo depois de abrir entra em
+  `Binding::awaits_transcript`. Ver [a entrada](#codex-aberto-antes-do-arquivo-da-conversa-28122026).
+- **O preparo de uma conta Codex nunca segura nem recusa a abertura**, com e sem terminal, nem na primeira vez da
+  conta: a sessão abre com o que a conta já tem, com o preparo parado, em andamento, `partial` ou `error`, e com o
+  servidor fora no lançador do terminal. A abertura só o pede, e ele roda ao fundo. Recusa só a conta em login, saída ou
+  exclusão (`account_busy`) ou que não existe mais, e a sessão isolada da bancada em conta sem a marca. A marca `.hangar-prepared-v1` diz
+  que um preparo já terminou bem ou parcial; falha não a apaga. Pendências do `partial`, e qualquer estado antes da
+  primeira marca, saem em `avisos` e no pane; o `error` de conta já marcada, só no log. A falha do preparo grava
+  `codex_account_prepare_failed` com o motivo. Ver
+  [a entrada](#o-primeiro-preparo-do-codex-não-segura-a-abertura-27122026). A confiança do novo `cwd` é local, em toda conta, sem o
   portão do preparo nem a `.hangar-integracao.lock`. O parcial é reaproveitado por 5 minutos. Ver [a entrada](#preparo-parcial-abre-a-sessão-31102026). O runtime do ECC é conferido antes
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
@@ -1729,7 +1745,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `bench_env: "user_no_memory"` é o ambiente do usuário (`user`: settings, plugins, MCP, skills, instruções globais)
   só sem a memória de conversas antigas. Claude: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` e sem `HANGAR_MEMORY_BETA` (a
   memória privada do Hangar põe na conversa o resumo das notas na partida e as lembranças a cada turno, pelos hooks).
-  Codex: as `-c` do usuário (o 1M de contexto do Hangar) mais `features.memories=false` e
+  Codex: as `-c` do usuário (o 1M de contexto do Hangar e a sugestão de plugins desligada) mais `features.memories=false` e
   `features.external_agent_memory_import=false`, sem os hooks de lembrança da memória do Hangar no `thread/start`, e
   fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com o mesmo
   `launch_bench_clean_pool`). Em toda sessão da bancada, `user` inclusive, a memória do Hangar recusa a sessão
@@ -4912,6 +4928,96 @@ catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. Uma conta adicional tin
 se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172: `plugin marketplace
 remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
 origem nova some do `plugin list`. A troca de versão do Codex continua na abertura, por escolha do dono.
+
+## O primeiro preparo do Codex não segura a abertura (27/12/2026)
+
+A decisão de 02/12 (a abertura não espera) valia só para conta com a marca `.hangar-prepared-v1`. Conta adicional recém-ligada
+num PC Linux: a primeira abertura voltou 503 `codex_account_preparing` depois de 61,2 s, e a seguinte, 503
+`codex_account_prepare_incomplete` em 25,6 s. Sem a marca, cada tentativa refazia o preparo e recusava de novo; como a conta era a
+primeira na ordem do dono, o `codex` do terminal também caía nela. O motivo da falha não ia a log nenhum. No app, a mesma
+espera apareceu como `HTTP 499`.
+
+- **O login basta para o Codex rodar.** O preparo copia preferências, MCP, skills, hooks e plugins da padrão; faltar isso é aviso.
+- **Custo aceito**: a primeira sessão de uma conta nova pode abrir sem os plugins e as skills.
+- **Recusa que ficou**: conta que não existe ou não é do Hangar, conta em login, saída ou exclusão (`account_busy`), que
+  ficaria sem dono debaixo da sessão, e a sessão isolada da bancada em conta sem a marca, que mediria sem plugins e skills
+  sem dizer. Essa sai na abertura, com 409: recusada só na subida ao fundo, a bancada
+  esperaria o prazo inteiro sem saber o motivo, e o 503 ela lê como "não sei se abriu".
+- **Plugin que chega depois**: o app-server já aberto o enxerga. Num processo do codex-cli 0.177.4 com `CODEX_HOME` vazio, a
+  segunda conversa listou as 3 skills e as 4 de plugin gravadas depois da primeira, igual a um processo novo.
+- **Nova tentativa**: cada abertura pede o preparo que falta, e a manutenção ao fundo refaz o que falhou ou foi cortado; a conta
+  que nunca foi pedida continua por conta da abertura.
+- **Instruções do projeto**: a confiança da pasta e o `AGENTS.override.md` valem também na conta ainda não preparada, sem
+  esperar o preparo.
+
+## Sugestão de plugins do Codex desligada (28/12/2026)
+
+Com `features.tool_suggest` (padrão ligado no codex-cli 0.177.4), o Codex lê `cache/remote_plugin_catalog/*.json` antes de cada
+pedido ao modelo, para oferecer plugin não instalado. Num PC Linux esse arquivo tem 341 MB e 25.280 plugins: no
+`logs_2.sqlite` de 20 a 27/12, a etapa custou 0,95 s de mediana e 2,43 s de p90 (195 pedidos).
+
+Medido com `CODEX_HOME` temporário, catálogo simulado de 336 MB, servidor local falso e `-c` alternado (5 rodadas, mediana),
+do `turn/start` até o pedido chegar ao modelo:
+
+| Turno | Sem a `-c` | Com `features.tool_suggest=false` |
+|---|---|---|
+| 1º | 654 ms | 38 ms |
+| 2º | 868 ms | 41 ms |
+| 3º | 717 ms | 29 ms |
+
+- **O pedido ao modelo saiu do mesmo tamanho** (42 KB) nos dois casos.
+- **O que se perde**: o Codex deixa de oferecer plugin que a conta não tem. Os instalados continuam.
+- **Atualização**: a `-c` entra na chave do app-server compartilhado, então a primeira subida com ela troca o processo das
+  sessões abertas, como já acontece quando a versão do Codex muda.
+- **Quem quer a sugestão** tem a tabela `[tool_suggest]` ou escreve `tool_suggest = true` em `[features]` no `config.toml` da conta.
+
+## Sobras da cópia entre contas Codex (28/12/2026)
+
+Num PC Linux, 155 das 196 skills gerenciadas na conta adicional já não existiam na padrão. Um atalho quebrado em `hooks/`
+gerava `codex_account_source_unreadable`, e qualquer pendência de leitura da origem desligava toda remoção.
+
+- **Remoção com pendência na origem**: só o arquivo que `symlink_metadata` diz não existir na origem, fora de todo caminho
+  citado nas pendências. O `hooks.json` retido segura `hooks/`, `.hangar-hooks/` e as skills que cita: script ausente sai com código 2, que o
+  Codex lê como bloqueio. O TOML de agente retido segura tudo. O que está sob um atalho quebrado ou uma pasta sem permissão fica. A cópia anterior vai para
+  `backups/`, como já ia.
+- **Catálogo grande demais**: noutro PC Linux, 616 falhas em 25 dias eram do mesmo catálogo, `git clone marketplace source timed
+  out after 30s`. O repositório tem 995 MB de `.git`, e o prazo é fixo no CLI 0.177.4. A falha também impedia a marca de
+  sucesso dos outros catálogos. Só essa mensagem pausa, por 24 h: rede fora falha antes, no `git ls-remote`.
+  A integração da padrão respeita a pausa, salvo no botão Reconciliar. Cada catálogo é conferido num comando próprio.
+- **Sem registro**: a falha de hook do Codex só aparecia na conversa, e a rodada não gravava duração nem fim.
+
+## Catálogo Git lido da cópia local na subida do Codex (28/12/2026)
+
+O app-server atualiza sozinho os catálogos Git ao subir. Num PC Linux, o de 995 MB passou dos 30 s fixos do CLI e o aviso `Codex
+could not update marketplace` entrou na conversa a cada abertura. A pausa de 24 h segura só a conferência do Hangar.
+
+Pelo código da `rust-v0.177.4` e em `CODEX_HOME` temporário:
+
+- **O que não desliga**: `auto_update=false` clonou igual, e não achei variável de ambiente. `features.plugins=false` desliga,
+  mas tira todos os plugins.
+- **O que desliga**: `-c marketplaces.X.source_type="local"` com `-c marketplaces.X.source="<cópia em .tmp/marketplaces/X>"`.
+  Nenhum comando git rodou, o plugin seguiu instalado e ativo, com a skill, e o `config.toml` não mudou.
+- **As duas chaves juntas, e só com a cópia no lugar** (com o manifesto): uma só, ou pasta que não existe, some com o catálogo sem erro.
+- **Só na conta com `.hangar-prepared-v1`**: sem ela a manutenção não passa, e o catálogo ficaria velho sem ninguém atualizar.
+- **Onde entra**: no argv do app-server, com terminal pelo lançador. No comando do pane o psmux perde as aspas, e na chave do
+  app-server compartilhado cada catálogo novo abriria outro processo da mesma conta.
+- **Por que clonava sempre**: `plugin marketplace add` não grava `.codex-marketplace-install.json`, e sem ele a subida clona mesmo com
+  a revisão igual. Só a atualização que termina grava.
+- **Quem atualiza**: a manutenção ao fundo, com `codex plugin marketplace upgrade`, que lê o `config.toml` sem a `-c`. O catálogo
+  que não cabe nos 30 s continua na versão baixada, com a falha só no log, uma vez por dia.
+- **O que se perde**: em `/plugins` da TUI, atualizar ou remover um catálogo Git é recusado; `codex plugin marketplace …` num shell
+  funciona. Máquina com `restrict_to_allowed_sources` só por URL Git deixa de ver o catálogo na sessão.
+
+## Codex aberto antes do arquivo da conversa (28/12/2026)
+
+O Codex sem terminal nasce com `rollout_path` vazio: o caminho só vem na resposta do `thread/start`, depois de o app-server subir.
+Nesse vão `/history` e `/events` respondiam 404 `erro_sessao_inexistente`, e o celular para de tentar depois de um 404. Num PC Linux,
+a criação respondeu 200, a mensagem entrou 0,3 s depois, os dois 404 vieram em mais 0,4 s, e a tela ficou no erro com o turno
+rodando. O Pi, o omp, o Kimi e o Antigravity já abriam com histórico vazio e a conexão ligada; o Codex tinha ficado fora da lista.
+
+- **Um critério só**: `Binding::awaits_transcript` vale para o histórico, a espiada (`peek`) e a conexão ao vivo.
+- **O primeiro arquivo troca na hora**: sem ele não há conversa na tela que uma leitura solta apague. Troca de um arquivo por outro
+  continua esperando a segunda leitura.
 
 ## Lista de plugins do Codex por catálogo (27/12/2026)
 

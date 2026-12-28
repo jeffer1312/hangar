@@ -295,10 +295,10 @@ mod tests {
     }
 
     #[test]
-    fn a_note_the_run_retired_counts_as_archived() {
+    fn a_note_the_run_deleted_counts_as_removed() {
         let detail: RunDetail = serde_json::from_value(json!({"projects": [{"project": "memory:a", "places": [
             {"machine": "a", "root": "r", "written": true, "error": null, "retired": ["gone", "fresh"],
-                "before": {"fixed": "1", "gone": "1"}, "after": {"fixed": "2", "gone": "2", "fresh": "1"}}]}]})).unwrap();
+                "before": {"fixed": "1", "gone": "1"}, "after": {"fixed": "2", "gone": "", "fresh": "1"}}]}]})).unwrap();
         let notes = changes(detail)[0].notes;
         assert_eq!((notes.new, notes.changed, notes.removed), (1, 1, 1));
     }

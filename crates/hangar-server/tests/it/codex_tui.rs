@@ -1,11 +1,19 @@
 //! `hangar-server codex-tui` de ponta a ponta com o `codex` falso (`hangar-codex-fixture`): o mesmo
 //! arranjo da captura do lançador Python (casa e pasta temporárias, PATH só com o falso, `.env` do
-//! servidor com a sincronização desligada e o controle de atualização em dia).
+//! servidor com a sincronização desligada). O falso não veio do npm nem do instalador oficial: a etapa de
+//! atualização só avisa, sem rede.
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::time::Duration;
 
+use notify::Watcher;
 use serde_json::{Value, json};
+
+/// Teto de espera por um sinal que só não chega se o lançador travou.
+const STUCK: Duration = Duration::from_secs(60);
+const NO_UPDATE: &str = "hangar-codex-tui: atualização automática do Codex indisponível nesta instalação\n";
 
 struct Case {
     _root: tempfile::TempDir,
@@ -24,8 +32,6 @@ impl Case {
         }
         crate::copy_executable(Path::new(env!("CARGO_BIN_EXE_hangar-codex-fixture")), &stubs.join("codex"));
         std::fs::write(home.join(".hangar/config/.env"), "# servidor\nCP_AUTH_TOKEN=fake-owner-token\nCP_PORT=1\nCP_CODEX_SYNC_ENABLED=0\n").unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
-        std::fs::write(home.join(".hangar/codex-atualizacao.json"), json!({"proxima_em": now + 3600.0}).to_string()).unwrap();
         let mut config = config;
         if config["app_server"]["threads"].is_null() {
             config["app_server"]["threads"] = json!([{"id": "thread-1", "path": home.join(".codex/sessions/2026/11/17/rollout-thread-1.jsonl"),
@@ -57,10 +63,15 @@ impl Case {
     fn sidecar(&self) -> PathBuf { self.home.join(".hangar/codex-sessions/codex-proj.json") }
 
     fn wait_for(&self, role: &str) {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let (changed, changes) = mpsc::channel();
+        // Observa antes da primeira leitura: gravação entre as duas não se perde.
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            // A leitura do próprio teste também gera evento: só a escrita acorda.
+            if event.is_ok_and(|event| !event.kind.is_access()) { let _ = changed.send(()); }
+        }).unwrap();
+        watcher.watch(&self.fake, notify::RecursiveMode::NonRecursive).unwrap();
         while self.role(role).is_empty() {
-            assert!(Instant::now() < deadline, "{role} não apareceu: {:?}", self.spawns());
-            std::thread::sleep(Duration::from_millis(50));
+            changes.recv_timeout(STUCK).unwrap_or_else(|_| panic!("{role} não apareceu: {:?}", self.spawns()));
         }
     }
 }
@@ -83,7 +94,7 @@ fn a_new_session_runs_the_tui_over_its_app_server_and_cleans_up() {
         "default", "--model", "gpt-6", "--effort", "high", "--approval-policy", "on-request", "--sandbox", "workspace-write",
         "--tool-output-token-limit", "144000", "--service-tier", "priority", "--prompt", "olá, começa", "--config", "model_verbosity=\"low\""]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stderr(&output), "hangar-codex-tui: subindo o app-server do Codex…\n");
+    assert_eq!(stderr(&output), format!("{NO_UPDATE}hangar-codex-tui: subindo o app-server do Codex…\n"));
     let [server] = case.role("codex app-server").try_into().unwrap();
     let endpoint = endpoint(&server);
     let token_file = server["argv"][6].as_str().unwrap().to_owned();
@@ -171,7 +182,7 @@ fn an_app_server_that_dies_at_start_shows_why_and_opens_no_tui() {
     let output = case.run(&["--cwd", case.work.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let [server] = case.role("codex app-server").try_into().unwrap();
-    assert_eq!(stderr(&output), format!("hangar-codex-tui: subindo o app-server do Codex…\n\
+    assert_eq!(stderr(&output), format!("{NO_UPDATE}hangar-codex-tui: subindo o app-server do Codex…\n\
         hangar-codex-tui: o app-server saiu com codigo 3 antes de abrir {}:\nlinha privada\nerror: unexpected argument '--listen' found\n\
         Pressione Enter para fechar esta sessão.\n", endpoint(&server)));
     assert!(case.role("codex tui").is_empty());
@@ -251,21 +262,23 @@ fn sigterm_while_waiting_for_enter_exits_143() {
     std::fs::remove_file(case.stubs.join("codex")).unwrap();
     let mut command = case.command(&["--cwd", case.work.to_str().unwrap()]);
     let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
-    let diary = case.home.join(".hangar/logs/diario/codex-tui");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while std::fs::read_dir(&diary).map_or(true, |mut entries| entries.next().is_none()) {
-        assert!(Instant::now() < deadline, "a falha não chegou ao diário");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(child.try_wait().unwrap().is_none(), "esperando o Enter");
+    // Aberta até o fim: o fim de arquivo valeria um Enter.
+    let stdin = child.stdin.take();
+    let stderr = child.stderr.take().unwrap();
+    let (asked, prompt) = mpsc::channel();
+    let screen = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            if line.unwrap() == "Pressione Enter para fechar esta sessão." { asked.send(()).unwrap(); }
+        }
+    });
+    prompt.recv_timeout(STUCK).expect("o lançador não pediu o Enter");
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM); }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() { break status; }
-        assert!(Instant::now() < deadline, "o SIGTERM não encerrou a espera do Enter");
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let (exited, exit) = mpsc::channel();
+    let waiter = std::thread::spawn(move || exited.send(child.wait().unwrap()));
+    let status = exit.recv_timeout(STUCK).expect("o SIGTERM não encerrou a espera do Enter");
+    waiter.join().unwrap().unwrap();
+    screen.join().unwrap();
+    drop(stdin);
     assert_eq!(status.code(), Some(143));
 }
 
@@ -279,13 +292,12 @@ fn an_account_without_the_hangar_marker_is_refused_before_anything_runs() {
     assert_eq!(stderr(&output), "hangar-codex-tui: a conta Codex x não é uma conta do Hangar (codex_account_invalid_marker); nenhuma sessão foi \
         aberta\nPressione Enter para fechar esta sessão.\n");
     assert!(case.spawns().is_empty());
-    // Com a marca, a adicional prepara pela API: servidor fora e sem a marca do preparo, não abre.
+    // Conta do Hangar que nunca foi preparada, com o servidor fora: abre assim mesmo.
     std::fs::write(case.home.join(".codex-x/.hangar-codex-conta"), json!({"version": 1, "id": "x"}).to_string()).unwrap();
     let output = case.run(&["--cwd", case.work.to_str().unwrap(), "--codex-home", case.home.join(".codex-x").to_str().unwrap(), "--codex-account", "x"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(stderr(&output), "hangar-codex-tui: a conta não abriu porque o preparo não foi confirmado (sem conexão com 127.0.0.1:1)\n\
-        Pressione Enter para fechar esta sessão.\n");
-    assert!(case.spawns().is_empty(), "nada sobe antes do preparo confirmado");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stderr(&output).contains("o preparo da conta não foi pedido (sem conexão com 127.0.0.1:1)"), "{}", stderr(&output));
+    assert_eq!(case.role("codex tui").len(), 1);
 }
 
 /// Recusa de argumento: uso e frase do lançador Python, código 2, pane aberto.

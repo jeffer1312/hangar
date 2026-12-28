@@ -34,7 +34,7 @@ pub trait Native: Send {
 }
 
 mod preferences;
-pub use preferences::{project_preferences, project_trust_edits};
+pub use preferences::project_preferences;
 
 mod common;
 mod config;

@@ -754,6 +754,7 @@ impl Hangar {
         self.close_reviews(window, cx);
         self.close_night(window, cx);
         self.mission.open = false;
+        self.close_memory_map(window, cx);
         // O ícone de saúde sai da tela com a página: o popover dele fecharia sem desenho e voltaria ao fechar a página.
         if std::mem::take(&mut self.health_open) { self.popup_tip_closed(); }
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.

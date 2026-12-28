@@ -57,6 +57,7 @@ mod dictation_pill;
 mod login_browser;
 mod login_expiring;
 mod memory_dream;
+mod memory_map;
 mod private_memory;
 mod model_handoff;
 mod model_mention;
@@ -272,6 +273,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "central-bento" => Some(central_bento::render),
         "central-caixa-de-conversa" => Some(central_composer::render),
         "central-widgets" => Some(central_widgets::render),
+        "mapa-da-memoria" => Some(memory_map::render),
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
         "api-keys" => Some(api_keys::render),

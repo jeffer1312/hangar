@@ -22,6 +22,7 @@ use hangar_core::agent_headers;
 use crate::host::{AgentSession, MemoryState};
 pub mod claude_models;
 mod forget;
+mod graph;
 pub mod habits;
 mod place;
 mod places;
@@ -106,6 +107,7 @@ pub fn router(st: Arc<MemoryState>) -> Router {
         .route("/api/memory/layer", axum::routing::post(layers::route))
         .route(places::PATH, get(places::route))
         .route(place::PATH, axum::routing::post(place::route))
+        .route(graph::PATH, get(graph::route))
         .route(stats::STATS, get(stats::stats))
         .route(stats::ACTIVITY, get(stats::activity))
         .route(habits::PATH, get(habits::view_route).post(habits::action_route))
@@ -1030,7 +1032,7 @@ async fn execute(
                 other => other,
             };
             let result = if matches!(other, Action::Brief) {
-                let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
+                let notes = store.newest(hangar_memory::brief::MAX_NOTES + 1)?;
                 let personal = layer_notes(&root, Layer::Personal);
                 let knowledge = layer_notes(&root, Layer::Knowledge);
                 let matched = hangar_memory::layer::detect_topics(&path);

@@ -977,6 +977,7 @@ impl Hangar {
         self.close_reviews(window, cx);
         self.close_night(window, cx);
         self.close_mission(window, cx);
+        self.close_memory_map(window, cx);
         self.restore_files();
         // Com abas não há barra; as ocultas moram no fim de cada coluna da bandeja das máquinas.
         if appearance::get().navigation.tabs() { self.open_machines_tray(window, cx); }

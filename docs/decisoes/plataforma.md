@@ -101,8 +101,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O que vem de filha espera à parte (`groups/child_hold.rs`).
   [Decisão](#resposta-com-letras-espera-o-dono-na-lista-10122026).
 - **Qual conversa é a da sessão é o Rust que decide** (`locate.rs`, a descoberta da lista), e a
-  troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex ou outra vida da
-  sessão trocam na hora. Com o chat ao vivo aberto, o `/history` segue o transcript que o hub
+  troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex, outra vida da
+  sessão ou o primeiro transcript trocam na hora. Com o chat ao vivo aberto, o `/history` segue o transcript que o hub
   confirmou. A reabertura em erro também é do Rust
   (`RuntimeRegistry::request_reopen`), sem pedir ao Python. Evidência em
   [plataforma.md](#a-conversa-da-sessão-é-escolhida-pelo-rust-e-a-troca-espera-duas-leituras).
@@ -1379,21 +1379,25 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
   faxina da rodada, e a de nota que saiu do acervo é podada. As marcas valem para uma versão dos
   critérios (`review::CRITERIA_VERSION`, guardada em `ProjectState.criteria_version`; estado sem o campo é
-  versão 0): quem muda o texto de `criteria!` sobe a versão, e a primeira rodada de cada projeto apaga as
-  marcas e recusas dele e recomeça a faxina, no mesmo teto por rodada. O Sonho age em vez de só relatar:
-  aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
+  versão 0): quem muda o texto de `criteria!` sobe a versão, e a primeira rodada de cada projeto recomeça a
+  faxina; as marcas e recusas dele só caem quando a versão gravada é menor que `REREAD_VERSION`. O Sonho age em vez de só relatar:
+  apaga andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
   encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
   enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
-  que reescreve só a `keep_id`. Fixada e resumo de sessão viram sugestão, e o `merge` pedido com
+  que reescreve só a `keep_id`. Fixada e resumo de conversa em uso viram sugestão, e o `merge` pedido com
   absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
   mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
   cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com
   ação descartada continua pendente mesmo que um achado sobre ela valha. Os achados `outdated`, `conflict` e
   `decision` aceitam de 1 a 8 notas; `duplicate` e `link`, de 2 a 8. A op `retire`
-  aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
-  resumo de sessão viram sugestão. A nota que sai (aposentada, substituída, absorvida, promovida da inbox ou
-  elevada) conta em `NoteCounts.removed`, e não em `changed`, e fica em `PlaceChange.retired` no registro da rodada:
-  o histórico a mostra como arquivada, e registro sem o campo segue contando como mudada. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  apaga a nota. **O Sonho apaga, não arquiva:** a que sai (`retire`, substituída, absorvida, promovida da inbox ou
+  elevada) deixa o acervo na hora, os links para ela passam à que ficou no lugar ou viram texto (`store::Moved`), e o
+  Desfazer da noite a recria do histórico, com outro ID. Resumo de sessão também sai, menos o de conversa mexida nos
+  últimos 7 dias (`summary::in_use`); retomada depois, a conversa abre outro resumo do ponto em que o apagado parou.
+  O relatório de cada rodada sai após 7 dias. A noite repete a rodada até acabarem as notas, o teto em dólar do
+  projeto ou `Config.rounds_per_night` (100; `null` = sem limite). As que saem contam em `NoteCounts.removed`
+  e ficam em `PlaceChange.retired`; registro antigo, com texto de depois, ainda aparece como arquivada.
+  [Motivo](#o-sonho-apaga-e-repete-a-rodada-na-mesma-noite-28122026). `elevate` para a Pessoal só leva regra do dono escrita como regra
   curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
@@ -2659,6 +2663,43 @@ substituída ficaria arquivada apontando para nada, às vezes noutro projeto, qu
 Além disso, a volta regrava a data do último sonho, as sessões adiadas e os cursores do projeto, que já são
 das noites seguintes. Abrir isso pede recusar quando algo de fora da rodada aponta para nota que sairia,
 devolver só as marcas daquela rodada e dizer aos apps quais noites ainda voltam.
+
+## O Sonho arquiva por 3 dias, apaga e repete a rodada na mesma noite (28/12/2026)
+
+Medido num acervo real de 36,6 mil notas: 25 mil eram resumos de sessão importados, que a faxina não lia e o prompt
+proibia de aposentar, 1.751 estavam aposentadas e seguiam no disco, e os dois maiores projetos tinham 1.629 e 1.394
+notas nunca lidas. Uma rodada por noite lia de 50 a 100 inéditas, menos do que nascia num dia cheio.
+
+- **Arquivar por 3 dias e apagar.** Arquivada, a nota já não aparece na busca, na abertura das sessões, nas ligações nem
+  no mapa. No começo da noite, a que está arquivada há mais de 3 dias é apagada. O prazo vale só para o que o próprio Sonho arquivou (o commit diz): a
+  arquivada à mão ou por uma importação tem o desfazer dela e fica, como a fixada.
+  A primeira versão apagava na hora, e o Desfazer precisava recriar a nota com outro ID a partir do Git, com risco de confundi-la
+  com outra de mesmo nome. Arquivada, ela volta com o mesmo ID. Passado o prazo, a noite não se desfaz mais.
+- **Resumo de sessão.** O que tem mais de 7 dias sem mudança entra na faxina. O limite existe porque a captura ainda
+  reescreve o recente. A conversa retomada reabre o resumo arquivado; depois de apagado, abre outro com o cursor dele, sem
+  reler o que já foi resumido.
+- **Nota de camada citada por projeto fica.** A rodada da camada não reescreve os projetos, então ela entra como `in_use`.
+- **Em lote.** Uma a uma, cada nota relia o projeto inteiro para refazer os catálogos. As ações anotam o que sai, e o fim da
+  rodada religa quem citava e arquiva tudo num commit. A exclusão também é um commit só, e a réplica faz igual ao receber.
+- **`[[nota]]` conta como ligação.** O índice resolve o nome pelo arquivo ou pelo título, como o Obsidian. No mesmo
+  acervo, as ligações lidas foram de 6.573 para 11.726.
+
+- **O que segura uma nota.** `Source.in_use` cobre o resumo recente, a de camada citada por projeto e a citada por nota
+  fixada, que não é reescrita. O resumo só sai depois que a promoção do que ele ensina foi gravada.
+- **Assunto que o Sonho tirou volta a ser aprendido.** A captura dá outro ID ao tema de nota apagada em lote; o que a
+  pessoa apagou, uma a uma (`git::deleted_alone`), continua sem voltar.
+- **Trocar só o link não muda a autoria.** A evidência fica, e `PlaceChange.relinked` diz ao Desfazer que a mudança é da rodada.
+- **Relatórios antigos viram um só.** Ao sair, eles passam a lista das notas vigentes já lidas a um relatório novo: sem ela,
+  a máquina que assumisse o Sonho pagaria a leitura de tudo. A abertura das sessões não mostra relatório (`Store::newest`).
+- **As contas são relidas a cada rodada.** Acabar o orçamento depois de rodadas que valeram encerra a noite sem erro.
+
+Antes de arquivar, o registro da noite já lista tudo o que sai: a queda no meio ainda se desfaz. Se alguém editou a nota
+entre duas rodadas da mesma noite, o Desfazer devolve essa edição, e não a versão de antes da noite.
+
+Limites: o Desfazer devolve as notas uma a uma, e uma noite que arquivou centenas demora para voltar. O teto em dólar só
+conhece o gasto do pagador do Sonho; quando quem revê é o OpenRouter ou a API própria da Memória, vale o limite de rodadas. A
+exclusão que chega de outra máquina não diz de quem partiu: a nota esquecida à mão numa máquina pode ser aprendida de novo na
+outra, se uma conversa nova ensinar o mesmo assunto.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
@@ -7545,7 +7586,7 @@ relato, porque esse caminho não deixava rastro.
   (protocolo 57).
 - **A troca de transcript só vale lida duas vezes seguidas** (`side::judge`, vigia de 2 s por hub).
   Troca de provider, de modo do Codex ou de vida da sessão (`lifecycle_id`, outra sessão com o mesmo
-  nome) vale na hora. Sessão sumida também espera duas leituras. Cada leitura diferente, confirmada
+  nome) vale na hora, e o primeiro transcript da sessão que abriu sem arquivo também. Sessão sumida também espera duas leituras. Cada leitura diferente, confirmada
   ou descartada, vai ao log.
 - **Com o chat ao vivo aberto, o `/history` usa o transcript que o hub confirmou**, não a leitura
   solta: o histórico e o canal ao vivo nunca mostram conversas diferentes.

@@ -2108,7 +2108,7 @@ pub(crate) async fn history(
     if !no_reopen {
         st.request_reopen(&name);
     }
-    if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
+    if Binding::awaits_transcript(&info) {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
         let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, read_limit)).await {
@@ -2265,7 +2265,7 @@ pub(crate) async fn peek(
         response
     };
     let want = tail.saturating_add(1);
-    let (raw_events, exact_count) = if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
+    let (raw_events, exact_count) = if Binding::awaits_transcript(&info) {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
         match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, None)).await {

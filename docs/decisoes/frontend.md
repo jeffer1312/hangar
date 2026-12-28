@@ -258,6 +258,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
+- **`LayoutAnimation` só com a tela à vista.** Ele anima a próxima mudança do app inteiro, não a da tela que pediu; coberta
+  (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
@@ -394,6 +396,33 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## App fechava na conversa com a lista animando por baixo (28/12/2026)
+
+- **Queda.** iPhone, versão 0.1.3 (build 17), `SIGSEGV` na rota da conversa. Com o arquivo `.symbols` que vem no IPA do EAS, a pilha
+  virou `UIManager::animationTick` → `TelemetryController::pullTransaction` → `RCTPerformMountInstructions`,
+  `RCTMountingManager.mm:98` do React Native 0.86.2: um `Remove` cujo pai já não está no registro de views. Em produção a
+  checagem do registro não existe, e a leitura cai em endereço inválido.
+- **Quem anima.** `animationTick` nesse caminho só trabalha com `LayoutAnimation` em curso, e o único uso no app é a lista de sessões. Ela
+  segue montada atrás da conversa e armava a animação a cada sessão que entrava ou saía de "Trabalhando" ou "Esperando você".
+  A configuração é global: a mudança seguinte, inclusive a das mensagens, entrava nos 220 ms de animação, com as remoções adiadas.
+- **Não provado.** A queda não foi reproduzida; qual mudança da conversa tirou o pai antes do filho não aparece no relatório.
+- **Escolha.** A lista coberta não arma a animação. À vista, nada muda. Fica de fora a janela de 220 ms entre a lista animar e a pessoa
+  abrir uma conversa; se a queda voltar em versão com esta correção, a saída é trocar o `LayoutAnimation` da lista pelo Reanimated.
+- **Diferente da queda de 15/12**, que era `NSRangeException` no unmount e foi corrigida no `native-9`.
+
+## Mapa da memória na Central (28/12/2026)
+
+Cartão da Central com as notas da memória e as ligações entre elas; o clique abre a página inteira. O dono pediu o grafo do Obsidian, girando
+e sem círculo perfeito.
+
+- **Sem círculo:** com um centro só, os grupos pequenos fecham um anel em volta do maior. Cada grupo ligado tem o seu centro e a sua força
+  (`memory_map/layout.rs`, `anchors`), sempre iguais para as mesmas notas.
+- **Notas sem ligação ficam escondidas**, com um botão para mostrá-las: num projeto real eram 346 de 901 e formavam um segundo anel. A busca
+  conta as que achou entre as escondidas.
+- **Resumo de sessão fica de fora:** é relato de conversa, não conhecimento ligado.
+- **A rota lê só o índice** (`Store::outline`), sem abrir os arquivos, para não segurar a trava que a busca dos agentes também usa.
+- **Memória desligada ou servidor sem a rota:** o cartão não aparece.
 
 ## Central animava redesenhando a tela inteira (27/12/2026)
 

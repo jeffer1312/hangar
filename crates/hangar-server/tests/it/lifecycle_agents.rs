@@ -71,7 +71,7 @@ async fn the_opening_discovery_watcher_discards_the_previous_life() {
 async fn invalid_history_limits_are_rejected_without_python() {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-    for provider in ["pi", "omp", "kimi"] {
+    for provider in ["pi", "omp", "kimi", "codex"] {
         let dir = tempfile::tempdir().unwrap();
         let router = opening_router(provider, dir.path());
         for raw in ["", "abc", "2.5", "1e2", "٠١٢"] {
@@ -89,7 +89,7 @@ async fn invalid_history_limits_are_rejected_without_python() {
 #[tokio::test]
 async fn supported_history_integer_formats_need_no_python() {
     use tower::ServiceExt;
-    for provider in ["pi", "omp", "kimi"] {
+    for provider in ["pi", "omp", "kimi", "codex"] {
         let dir = tempfile::tempdir().unwrap();
         let router = opening_router(provider, dir.path());
         for raw in [" 2 ", "+2", "2.0", "1_000", "9223372036854775808", "-1.0"] {
@@ -111,7 +111,7 @@ fn request(route: &str) -> axum::extract::Request {
 async fn an_opening_agent_has_empty_history_without_a_transcript_or_python() {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-    for provider in ["pi", "omp", "kimi"] {
+    for provider in ["pi", "omp", "kimi", "codex"] {
         let dir = tempfile::tempdir().unwrap();
         let response = opening_router(provider, dir.path()).oneshot(request("/api/sessions/session/history")).await.unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::OK, "{provider}");
@@ -125,7 +125,7 @@ async fn an_opening_agent_keeps_its_event_stream_without_inventing_idle() {
     use eventsource_stream::Eventsource;
     use futures_util::StreamExt;
     use tower::ServiceExt;
-    for provider in ["pi", "omp", "kimi"] {
+    for provider in ["pi", "omp", "kimi", "codex"] {
         let dir = tempfile::tempdir().unwrap();
         let response = opening_router(provider, dir.path()).oneshot(request("/api/sessions/session/events")).await.unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::OK, "{provider}");

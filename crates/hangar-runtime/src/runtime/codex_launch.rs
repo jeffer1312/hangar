@@ -5,7 +5,7 @@
 pub mod recall;
 
 use super::{codex_sidecar,protocol::RuntimeError};
-use crate::accounts::{AccountService,Provider,environment::AccountEnvironment};
+use crate::accounts::{AccountService,Provider,environment::AccountEnvironment,preparation::PREPARED_MARKER};
 use hangar_codex::permission::MODES;
 pub use hangar_codex::permission::{least,mode_of,policy_of};
 pub use hangar_core::account_env::runtime_config;
@@ -136,9 +136,11 @@ pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Res
     program.extend(identity(&env));
     let codex_home = Path::new(&env["CODEX_HOME"]);
     // O 1M de contexto é padrão do Hangar, não do Codex: a bancada limpa fica com o do harness.
-    let mut overrides = if bench_clean(&meta) { clean_overrides(codex_home,&base.home) } else { context_overrides(codex_home,&config) };
+    let clean = bench_clean(&meta);
+    let mut overrides = if clean { clean_overrides(codex_home,&base.home) } else { session_overrides(codex_home,&config) };
     if bench_memory_off(&meta) { overrides.extend(MEMORY_OFF.map(str::to_owned)); }
     program.extend(overrides.into_iter().flat_map(|value|["-c".to_owned(),value]));
+    if !clean { program.extend(catalog_overrides(codex_home)); }
     Ok(Launch { program,env })
 }
 
@@ -161,13 +163,12 @@ pub fn shared_pool(provider:&str,meta:&Value,pool_enabled:bool) -> bool {
     provider == "codex" && pool_enabled && !bench_memory_off(meta) && meta.get("bench_isolation").is_none_or(Value::is_null)
 }
 
-/// O `-c` do Codex separa o caminho por ponto: MCP com nome fora disso não tem como ser desligado.
-fn switchable_mcp(id:&str) -> bool { id.bytes().all(|b|b.is_ascii_alphanumeric() || b == b'_' || b == b'-') }
+/// O `-c` do Codex separa o caminho por ponto: MCP ou catálogo com nome fora disso não tem como ser mudado por ele.
+fn dotted_key(id:&str) -> bool { id.bytes().all(|b|b.is_ascii_alphanumeric() || b == b'_' || b == b'-') }
 
 /// Os nomes dos `[mcp_servers.*]` do `config.toml` da conta; arquivo ausente ou ilegível = nenhum.
 fn user_mcp_ids(codex_home:&Path) -> Vec<String> {
-    std::fs::read_to_string(codex_home.join("config.toml")).ok()
-        .and_then(|raw|toml::from_str::<toml::Table>(&raw).ok())
+    read_config(codex_home)
         .and_then(|config|config.get("mcp_servers").and_then(toml::Value::as_table).map(|servers|servers.keys().cloned().collect()))
         .unwrap_or_default()
 }
@@ -179,7 +180,7 @@ pub fn clean_gaps(codex_home:&Path) -> (Vec<String>,Vec<&'static str>) {
     let mut left_on = Vec::new();
     if present("AGENTS.override.md") || present("AGENTS.md") { left_on.push("codex_global_instructions".to_owned()); }
     if present("config.toml") { left_on.push("codex_user_config".to_owned()); }
-    left_on.extend(user_mcp_ids(codex_home).into_iter().filter(|id|!switchable_mcp(id)).map(|id|format!("codex_mcp:{id}")));
+    left_on.extend(user_mcp_ids(codex_home).into_iter().filter(|id|!dotted_key(id)).map(|id|format!("codex_mcp:{id}")));
     (left_on,vec!["codex_project_hooks"])
 }
 
@@ -192,7 +193,7 @@ pub(crate) fn clean_overrides(codex_home:&Path,home:&Path) -> Vec<String> {
         "features.apps=false","features.plugins=false","developer_instructions=\"\"","project_doc_fallback_filenames=[]"]
         .map(str::to_owned).into();
     for id in user_mcp_ids(codex_home) {
-        if switchable_mcp(&id) {
+        if dotted_key(&id) {
             overrides.push(format!("mcp_servers.{id}.enabled=false"));
         } else {
             // Fica ligado e a abertura o lista em `env_left_on` (`clean_gaps`).
@@ -301,9 +302,10 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
             .ok_or_else(|| refused("codex_account_invalid", "CODEX_HOME ausente no ambiente da conta"))?,
     );
     let mut extra_args = vec!["-c".to_owned(),"thread_unload_delay_secs=0".to_owned()];
-    extra_args.extend(context_overrides(&account_home,&config).into_iter().flat_map(|value|["-c".to_owned(),value]));
+    extra_args.extend(session_overrides(&account_home,&config).into_iter().flat_map(|value|["-c".to_owned(),value]));
     let mut program = vec!["codex".to_owned(),"app-server".to_owned(),"--stdio".to_owned()];
     program.extend(extra_args.clone());
+    program.extend(catalog_overrides(&account_home));
 
     let codex_bin = super::process::resolve_program("codex",env.iter())
         .unwrap_or_else(||std::path::PathBuf::from("codex"));
@@ -317,6 +319,52 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     Ok((pool_key,Launch { program,env }))
 }
 
+/// As `-c` que o Hangar põe em toda sessão Codex do usuário: o contexto de 1M e a sugestão de plugins desligada.
+pub fn session_overrides(codex_home:&Path,runtime_config:&Value) -> Vec<String> {
+    let mut overrides = context_overrides(codex_home,runtime_config);
+    overrides.extend(suggest_override(codex_home));
+    overrides
+}
+
+/// Ao subir, o app-server baixa de novo os catálogos Git: o grande estoura o prazo e avisa na conversa, e o plugin que
+/// mudou perde a aprovação dos hooks. Como `local`, ele lê a cópia que a manutenção do Hangar já atualiza ao fundo.
+/// Só na conta preparada, a que a manutenção cobre, e só com a cópia no lugar: sem ela, o catálogo sumiria da lista.
+/// Fora do comando do pane e da chave do pool: o psmux perde as aspas, e um catálogo novo não troca o app-server aberto.
+pub fn catalog_overrides(codex_home:&Path) -> Vec<String> {
+    if !codex_home.join(PREPARED_MARKER).is_file() { return Vec::new(); }
+    let config = read_config(codex_home).unwrap_or_default();
+    config.get("marketplaces").and_then(toml::Value::as_table).into_iter().flatten()
+        .filter(|(name,market)|market.get("source_type").and_then(toml::Value::as_str) == Some("git") && !name.is_empty() && dotted_key(name))
+        .map(|(name,_)|(name,codex_home.join(".tmp").join("marketplaces").join(name)))
+        .filter(|(_,copy)|[".agents/plugins/marketplace.json",".claude-plugin/marketplace.json"].iter().any(|manifest|copy.join(manifest).is_file()))
+        .flat_map(|(name,copy)|[format!("marketplaces.{name}.source_type=\"local\""),
+            format!("marketplaces.{name}.source={}",toml_string(&copy.to_string_lossy()))])
+        .flat_map(|value|["-c".to_owned(),value]).collect()
+}
+
+/// Para oferecer plugin que a conta não tem, o Codex relê o catálogo remoto inteiro antes de cada pedido ao modelo.
+/// A escolha escrita no `config.toml` da conta (ou no perfil ativo) manda.
+fn suggest_override(codex_home:&Path) -> Option<String> {
+    let config = read_config(codex_home)?;
+    // A tabela `[tool_suggest]` ajusta a sugestão: quem a escreveu conta com ela ligada.
+    let chosen = |table:&toml::Table|table.contains_key("tool_suggest") || table.get("features").and_then(|features|features.get("tool_suggest")).is_some();
+    (!chosen(&config) && !active_profile(&config).is_some_and(chosen)).then(||"features.tool_suggest=false".to_owned())
+}
+
+/// O `config.toml` da conta; ausente é vazio, e ilegível ou inválido é `None`: o próprio Codex o recusa.
+fn read_config(codex_home:&Path) -> Option<toml::Table> {
+    match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(raw)=>toml::from_str(&raw).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound=>Some(toml::Table::new()),
+        Err(_)=>None,
+    }
+}
+
+fn active_profile(config:&toml::Table) -> Option<&toml::Table> {
+    let name = config.get("profile").and_then(toml::Value::as_str)?;
+    config.get("profiles")?.get(name)?.as_table()
+}
+
 /// Contexto de 1M e compactação de 900 mil, os valores que `codex_opcoes.py` grava ao ligar.
 const CONTEXT:u64 = 1_000_000;
 const COMPACTION:u64 = 900_000;
@@ -326,13 +374,8 @@ const COMPACTION:u64 = 900_000;
 /// O Codex limita ao teto de cada modelo. Arquivo ilegível fica com o Codex, que o recusa sozinho.
 pub fn context_overrides(codex_home:&Path,runtime_config:&Value) -> Vec<String> {
     if runtime_config["codex_extended_context"] == Value::Bool(false) { return Vec::new(); }
-    let config = match std::fs::read_to_string(codex_home.join("config.toml")) {
-        Ok(raw)=>match toml::from_str::<toml::Table>(&raw) { Ok(config)=>config, Err(_)=>return Vec::new() },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound=>toml::Table::new(),
-        Err(_)=>return Vec::new(),
-    };
-    let profile = config.get("profile").and_then(toml::Value::as_str)
-        .and_then(|name|config.get("profiles")?.get(name)?.as_table());
+    let Some(config) = read_config(codex_home) else { return Vec::new() };
+    let profile = active_profile(&config);
     let set = |key:&str|config.contains_key(key) || profile.is_some_and(|p|p.contains_key(key));
     if set("model_context_window") { return Vec::new(); }
     let mut overrides = vec![format!("model_context_window={CONTEXT}")];
@@ -445,6 +488,57 @@ mod tests {
         }
         std::fs::write(home.path().join("config.toml"),"não é toml [").unwrap();
         assert!(context_overrides(home.path(),&json!({})).is_empty(),"o próprio Codex recusa o arquivo");
+    }
+
+    /// Desligada por padrão; quem escreveu a escolha no `config.toml` fica com ela, ligada ou não.
+    #[test]
+    fn plugin_suggestions_stay_off_unless_the_account_chose() {
+        let home = tempfile::tempdir().unwrap();
+        let off = Some("features.tool_suggest=false".to_owned());
+        assert_eq!(suggest_override(home.path()),off,"instalação nova, sem config.toml");
+        for (config,expected) in [("[features]\nhooks = true\n",off),("[features]\ntool_suggest = true\n",None),
+            ("[tool_suggest]\ndisabled_tools = []\n",None),
+            ("profile = \"p\"\n[profiles.p.features]\ntool_suggest = true\n",None),("não é toml [",None)] {
+            std::fs::write(home.path().join("config.toml"),config).unwrap();
+            assert_eq!(suggest_override(home.path()),expected,"{config}");
+        }
+    }
+
+    #[test]
+    fn every_headless_launch_turns_plugin_suggestions_off() {
+        let home = tempfile::tempdir().unwrap();
+        let (base,dir,meta) = (base(home.path()),home.path().join("sidecars"),json!({"name":"cx","key":"k1"}));
+        for launch in [launch_env(&base,&dir,&meta).unwrap(),pool_launch_env(&base,&dir,&meta).unwrap().1] {
+            assert!(launch.program.windows(2).any(|w|w == ["-c","features.tool_suggest=false"]),"{:?}",launch.program);
+        }
+    }
+
+    /// Só o catálogo Git com cópia baixada vira `local`, com as duas chaves, na conta que a manutenção cobre.
+    #[test]
+    fn downloaded_git_catalogs_are_read_from_their_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let codex_home = home.path().join(".codex");
+        let copies = codex_home.join(".tmp").join("marketplaces");
+        std::fs::create_dir_all(copies.join("empty")).unwrap();
+        for name in ["big","here","a.b"] {
+            std::fs::create_dir_all(copies.join(name).join(".claude-plugin")).unwrap();
+            std::fs::write(copies.join(name).join(".claude-plugin/marketplace.json"),"{}").unwrap();
+        }
+        std::fs::write(codex_home.join("config.toml"),"[marketplaces.big]\nsource_type = \"git\"\nsource = \"https://example.invalid/big\"\n\
+            [marketplaces.here]\nsource_type = \"local\"\n[marketplaces.empty]\nsource_type = \"git\"\n[marketplaces.\"a.b\"]\nsource_type = \"git\"\n").unwrap();
+        assert!(catalog_overrides(&codex_home).is_empty(),"sem a manutenção, o Codex segue atualizando sozinho");
+        std::fs::write(codex_home.join(PREPARED_MARKER),"").unwrap();
+        let expected = ["-c".to_owned(),"marketplaces.big.source_type=\"local\"".to_owned(),
+            "-c".to_owned(),format!("marketplaces.big.source={}",toml_string(&copies.join("big").to_string_lossy()))];
+        assert_eq!(catalog_overrides(&codex_home),expected);
+        assert!(!session_overrides(&codex_home,&json!({})).iter().any(|value|value.starts_with("marketplaces.")),"fora do comando do pane");
+
+        let (base,dir,meta) = (base(home.path()),home.path().join("sidecars"),json!({"name":"cx","key":"k1"}));
+        let (pool,launch) = pool_launch_env(&base,&dir,&meta).unwrap();
+        assert!(!pool.extra_args.iter().any(|value|value.starts_with("marketplaces.")),"fora da chave do app-server compartilhado");
+        let expected = catalog_overrides(&pool.account_home);
+        assert_eq!(expected.len(),4);
+        for program in [launch.program,launch_env(&base,&dir,&meta).unwrap().program] { assert!(program.ends_with(&expected),"{program:?}"); }
     }
 
     #[test]

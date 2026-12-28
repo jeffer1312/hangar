@@ -754,7 +754,8 @@ permitiria que uma atualização numa conta alterasse o código executado pela o
 
 Ao criar uma sessão pelo Hangar, escolha **Codex** e a conta no campo **Conta do Codex**. A conta
 padrão vem marcada quando está disponível, mas a seleção é explícita e acompanha a criação até o
-processo do Codex. O formulário bloqueia uma conta sem login confirmado ou sem preparação pronta.
+processo do Codex. O formulário bloqueia uma conta sem login confirmado. A primeira sessão de uma conta
+nova pode abrir antes de os plugins e as skills terminarem de sincronizar.
 OAuth e chave de API aparecem apenas como método de autenticação; a origem da conversa é a conta
 Codex selecionada.
 

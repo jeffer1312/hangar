@@ -38,12 +38,12 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         missed = true;
     }
     for account in accounts {
-        // A primeira vez de uma conta é da abertura, que a espera.
-        if !AccountService::prepared(&account) { continue; }
         let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else {
             tracing::warn!(code = "codex_maintenance_key", account = %account.id, "pasta da conta Codex ilegível; manutenção pulada");
             continue;
         };
+        // A primeira vez de uma conta é da abertura, que a pede; a que falhou ou foi cortada volta por aqui.
+        if !AccountService::prepared(&account) && service.accounts.stored_status(&account, &key)["status"] == "idle" { continue; }
         let busy = match &service.runtime { Some(runtime) => runtime.codex_working(&key).await, None => false };
         if busy {
             let since = *waiting.entry(key.clone()).or_insert_with(Instant::now);
@@ -57,20 +57,30 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         let mut env = service.accounts.env.codex(&account);
         env.insert("CODEX_HOME".into(), account.home.to_string_lossy().into_owned());
         // Independe da sincronização: sem isto o app-server da sessão reinstalaria o plugin com ela aberta.
+        let started = Instant::now();
         marketplaces::refresh(&account.home, &env).await;
+        let catalogs = started.elapsed();
+        let finished = |status: &str| tracing::info!(code = "codex_maintenance_round", account = %account.id, status,
+            catalogs_ms = catalogs.as_millis(), total_ms = started.elapsed().as_millis(), "manutenção da conta Codex terminou");
         // Refazer a adicional começa pela rodada da padrão, que está em uso.
-        if !(service.sync_enabled() || hooks) || default_waits { continue; }
+        if !(service.sync_enabled() || hooks) || default_waits {
+            finished("catalogs_only");
+            continue;
+        }
         match service.accounts.refresh(&account, bridge.clone()).await {
             // Parcial pode ser justo a cópia dos hooks: a escolha espera a próxima passada.
             Ok(status) => {
                 partial |= status["status"] == "partial";
+                finished(status["status"].as_str().unwrap_or_default());
                 if status["status"] == "error" {
-                    missed = true;
+                    // O primeiro preparo que der certo já copia a escolha dos hooks: sem ele, repetir aqui não acabaria.
+                    missed |= AccountService::prepared(&account);
                     tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo");
                 }
             }
             Err(error) => {
                 missed = true;
+                finished("refused");
                 tracing::warn!(code = error.code, account = %account.id, "conta Codex não foi atualizada ao fundo");
             }
         }
