@@ -86,23 +86,27 @@ impl Graph {
 
     /// A câmera que mostra o mapa inteiro numa área de `size`.
     pub(super) fn fit(&self, size: Pos, pose: Pose) -> Camera {
-        Camera { target: [0.; 3], scale: (size.0.min(size.1) / 2. / self.reach).clamp(MIN_ZOOM, 2.), pose, reach: self.reach }
+        // A perspectiva aumenta o contorno de uma bola.
+        let edge = self.reach * EYE / (EYE * EYE - 1.).sqrt();
+        Camera { target: [0.; 3], scale: (size.0.min(size.1) / 2. / edge).clamp(MIN_ZOOM, 2.), pose }
     }
 
-    pub(super) fn reach(&self) -> f32 { self.reach }
+    /// A nota como a câmera a vê.
+    pub(super) fn see(&self, camera: Camera, i: usize, size: Pos) -> Seen { camera.see(self.at[i], size, self.reach) }
 
     /// O raio da nota na tela: a da frente é maior que a do fundo.
     pub(super) fn drawn_radius(&self, i: usize, scale: f32, seen: Seen) -> f32 { (self.radius[i] * scale.clamp(0.32, 1.7) * seen.grow).max(0.9) }
 
-    /// A nota sob o ponteiro, com `slack` pixels de folga: a mais perto dele e, das que ele toca, a da frente.
-    pub(super) fn pick(&self, camera: Camera, size: Pos, pointer: Pos, slack: f32) -> Option<usize> {
+    /// A nota sob o ponteiro, com `slack` pixels de folga: a mais perto dele e, das que ele toca, a pintada por cima. Com
+    /// destaque, as acesas (`lit`) cobrem as outras; fora isso, a da frente cobre a de trás.
+    pub(super) fn pick(&self, camera: Camera, size: Pos, pointer: Pos, slack: f32, lit: Option<&[bool]>) -> Option<usize> {
         (0..self.at.len())
             .map(|i| {
-                let seen = camera.see(self.at[i], size);
-                (i, ((seen.at.0 - pointer.0).hypot(seen.at.1 - pointer.1) - self.drawn_radius(i, camera.scale, seen)).max(0.), seen.near)
+                let seen = self.see(camera, i, size);
+                (i, ((seen.at.0 - pointer.0).hypot(seen.at.1 - pointer.1) - self.drawn_radius(i, camera.scale, seen)).max(0.), lit.is_some_and(|lit| lit[i]), seen.near)
             })
-            .filter(|(_, gap, _)| *gap < slack)
-            .min_by(|a, b| a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2)))
+            .filter(|(_, gap, ..)| *gap < slack)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(b.2.cmp(&a.2)).then(b.3.total_cmp(&a.3)))
             .map(|(i, ..)| i)
     }
 }
@@ -156,30 +160,33 @@ impl Pose {
     fn back(self, p: Spot) -> Spot { self.0.map(|axis| dot(axis, p)) }
 }
 
-/// Uma nota vista pela câmera: onde fica na tela, quanto a perspectiva a aumenta e, de 0 a 1, quão perto está.
+/// Uma nota vista pela câmera: onde fica na tela, quanto a perspectiva a aumenta e quão perto está. Com o mapa inteiro na tela,
+/// `near` vai de 0, no fundo, a 1, na frente; com a câmera numa nota da borda, sai dessa faixa.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Seen { pub(super) at: Pos, pub(super) grow: f32, pub(super) near: f32 }
 
-/// O ponto do mapa no meio da área, o zoom e o lado para onde ele está virado. `reach` é o raio do mapa.
+/// O ponto do mapa no meio da área, o zoom e o lado para onde ele está virado.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Camera { pub(super) target: Spot, pub(super) scale: f32, pub(super) pose: Pose, pub(super) reach: f32 }
+pub(super) struct Camera { pub(super) target: Spot, pub(super) scale: f32, pub(super) pose: Pose }
 
 impl Camera {
-    pub(super) fn see(self, p: Spot, size: Pos) -> Seen {
+    /// `reach` é o raio do mapa, a medida da perspectiva.
+    fn see(self, p: Spot, size: Pos, reach: f32) -> Seen {
         let [x, y, z] = self.pose.turn(minus(p, self.target));
-        let depth = z / self.reach;
+        let depth = z / reach;
         let grow = EYE / (EYE - depth).max(EYE / MAX_GROW);
-        Seen { at: (x * self.scale * grow + size.0 / 2., y * self.scale * grow + size.1 / 2.), grow, near: (0.5 + depth * 0.6).clamp(0., 1.) }
+        Seen { at: (x * self.scale * grow + size.0 / 2., y * self.scale * grow + size.1 / 2.), grow, near: 0.5 + depth * 0.6 }
     }
 
-    /// O ponto do mapa sob o ponteiro, na profundidade do meio da área.
-    pub(super) fn under(self, at: Pos, size: Pos) -> Spot {
-        sum(self.pose.back([(at.0 - size.0 / 2.) / self.scale, (at.1 - size.1 / 2.) / self.scale, 0.]), self.target)
+    /// Do meio da área até o ponteiro, em medida do mapa, na profundidade de uma nota que a perspectiva aumenta em `grow`.
+    fn offset(self, at: Pos, size: Pos, grow: f32) -> Spot {
+        let scale = self.scale * grow;
+        self.pose.back([(at.0 - size.0 / 2.) / scale, (at.1 - size.1 / 2.) / scale, 0.])
     }
 
-    /// O mapa anda junto com o ponteiro.
-    pub(super) fn drag(&mut self, from: Pos, to: Pos, size: Pos) {
-        self.target = sum(self.target, minus(self.under(from, size), self.under(to, size)));
+    /// O mapa anda junto com o ponteiro, na profundidade da nota que ele pegou (`grow`; 1 é a do meio).
+    pub(super) fn drag(&mut self, from: Pos, to: Pos, size: Pos, grow: f32) {
+        self.target = sum(self.target, minus(self.offset(from, size, grow), self.offset(to, size, grow)));
     }
 
     /// Quanto o mapa rola quando o ponteiro anda: de uma ponta à outra da área, meia volta.
@@ -188,11 +195,11 @@ impl Camera {
         ((to.0 - from.0) * by, (to.1 - from.1) * by)
     }
 
-    /// Aproxima ou afasta sem tirar do lugar o ponto sob o ponteiro.
-    pub(super) fn zoom(&mut self, factor: f32, pointer: Pos, size: Pos) {
-        let held = self.under(pointer, size);
+    /// Aproxima ou afasta sem tirar do lugar o que está sob o ponteiro, na profundidade dada por `grow`.
+    pub(super) fn zoom(&mut self, factor: f32, pointer: Pos, size: Pos, grow: f32) {
+        let held = self.offset(pointer, size, grow);
         self.scale = (self.scale * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.target = sum(self.target, minus(held, self.under(pointer, size)));
+        self.target = sum(self.target, minus(held, self.offset(pointer, size, grow)));
     }
 }
 
@@ -211,7 +218,7 @@ pub(super) fn clip_line(a: Pos, b: Pos, size: Pos) -> Option<[Pos; 2]> {
 /// Um cubo da árvore de Barnes-Hut, em pré-ordem: `skip` é o primeiro cubo depois dos que ele contém.
 struct Cell { center: Spot, count: f32, side: f32, start: usize, end: usize, leaf: bool, skip: usize }
 
-fn grow(cells: &mut Vec<Cell>, at: &[Spot], ids: &mut [usize], start: usize, corner: Spot, side: f32, depth: u32) {
+fn split(cells: &mut Vec<Cell>, at: &[Spot], ids: &mut [usize], start: usize, corner: Spot, side: f32, depth: u32) {
     let count = ids.len() as f32;
     let total = ids.iter().fold([0.; 3], |total, &i| sum(total, at[i]));
     let leaf = ids.len() <= 1 || depth >= MAX_DEPTH;
@@ -226,7 +233,7 @@ fn grow(cells: &mut Vec<Cell>, at: &[Spot], ids: &mut [usize], start: usize, cor
             let to = from + ids[from..].partition_point(|&i| part(i) <= q);
             if to > from {
                 let inner = std::array::from_fn(|k| corner[k] + half * (q >> k & 1) as f32);
-                grow(cells, at, &mut ids[from..to], start + from, inner, half, depth + 1);
+                split(cells, at, &mut ids[from..to], start + from, inner, half, depth + 1);
             }
             from = to;
         }
@@ -250,7 +257,7 @@ fn repel(at: &[Spot], speed: &mut [Spot], ids: &mut [usize], cells: &mut Vec<Cel
     }
     cells.clear();
     let side = minus(max, min).into_iter().fold(1., f32::max);
-    grow(cells, at, ids, 0, min, side, 0);
+    split(cells, at, ids, 0, min, side, 0);
     for (i, v) in speed.iter_mut().enumerate() {
         let mut push = |from: Spot, count: f32| {
             let gap = apart(minus(from, at[i]), seed);
@@ -358,7 +365,7 @@ mod tests {
     fn close(a: Pos, b: Pos) -> bool { (a.0 - b.0).abs() < 1e-1 && (a.1 - b.1).abs() < 1e-1 }
 
     /// Fora do centro, de lado e um pouco de cima.
-    fn camera() -> Camera { Camera { target: [5., -12., 30.], scale: 1.3, pose: Pose::default().rolled((0.9, 0.)).rolled((0.2, -0.6)), reach: 200. } }
+    fn camera() -> Camera { Camera { target: [5., -12., 30.], scale: 1.3, pose: Pose::default().rolled((0.9, 0.)).rolled((0.2, -0.6)) } }
 
     /// Quatro grupos de dez, cada um em volta da sua primeira nota.
     fn clusters() -> Graph { graph(40, (0..40).filter(|i| i % 10 != 0).map(|i| [i / 10 * 10, i]).collect()) }
@@ -418,7 +425,7 @@ mod tests {
     #[test]
     fn the_front_follows_the_pointer_both_ways_and_the_back_goes_against_it() {
         let (size, reach) = ((800., 800.), 100.);
-        let seen = |p: Spot, by: Pos| Camera { target: [0.; 3], scale: 1., pose: Pose::default().rolled(by), reach }.see(p, size);
+        let seen = |p: Spot, by: Pos| Camera { target: [0.; 3], scale: 1., pose: Pose::default().rolled(by) }.see(p, size, reach);
         let (front, back) = ([0., 0., 80.], [0., 0., -80.]);
         for (by, axis) in [((0.3, 0.), 0), ((0., 0.3), 1)] {
             let walked = |p| { let at = seen(p, by).at; [at.0 - 400., at.1 - 400.] };
@@ -439,27 +446,47 @@ mod tests {
     }
 
     #[test]
-    fn zoom_and_drag_keep_the_point_under_the_pointer() {
-        let (mut camera, size) = (camera(), (800., 500.));
-        let held = camera.under((200., 100.), size);
-        assert!(close(camera.see(held, size).at, (200., 100.)));
-        camera.zoom(1.5, (200., 100.), size);
-        assert!(close(camera.see(held, size).at, (200., 100.)));
-        camera.drag((200., 100.), (320., 260.), size);
-        assert!(close(camera.see(held, size).at, (320., 260.)));
+    fn zoom_and_drag_keep_the_note_under_the_pointer_at_any_depth() {
+        let (size, reach) = ((800., 500.), 200.);
+        for note in [[60., 10., 150.], [-40., 30., -160.], [5., -12., 30.]] {
+            let mut camera = camera();
+            let seen = camera.see(note, size, reach);
+            camera.zoom(1.5, seen.at, size, seen.grow);
+            assert!(close(camera.see(note, size, reach).at, seen.at));
+            let to = (seen.at.0 + 120., seen.at.1 - 60.);
+            camera.drag(seen.at, to, size, seen.grow);
+            assert!(close(camera.see(note, size, reach).at, to));
+        }
     }
 
     #[test]
-    fn the_note_under_the_pointer_is_the_closest_one_and_the_front_one_covers_the_other() {
+    fn the_whole_map_fits_the_area_from_any_side() {
+        let (g, size) = (clusters(), (900., 700.));
+        for by in [(0., 0.), (0.8, 0.3), (-1.4, 2.)] {
+            let camera = g.fit(size, Pose::default().rolled(by));
+            for &p in g.at.iter().filter(|&&p| length(p) <= g.reach) {
+                let (x, y) = camera.see(p, size, g.reach).at;
+                assert!((x - 450.).hypot(y - 350.) <= 350.5, "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_picked_note_is_the_one_painted_on_top() {
         let (mut g, size) = (clusters(), (900., 700.));
-        let camera = g.fit(size, Pose::default().rolled((0.5, 0.2)));
-        let front = (0..40).max_by(|&a, &b| camera.see(g.at[a], size).near.total_cmp(&camera.see(g.at[b], size).near)).unwrap();
-        assert_eq!(g.pick(camera, size, camera.see(g.at[front], size).at, 4.), Some(front));
-        assert_eq!(g.pick(camera, size, (-500., -500.), 4.), None);
-        let flat = g.fit(size, Pose::default());
+        for p in &mut g.at { *p = [5000., 0., 0.]; }
         (g.at[0], g.at[1]) = ([0., 0., -50.], [0., 0., 50.]);
-        for p in &mut g.at[2..] { *p = [5000., 0., 0.]; }
-        assert_eq!(g.pick(flat, size, flat.see([0.; 3], size).at, 4.), Some(1));
+        let middle = (450., 350.);
+        let camera = g.fit(size, Pose::default());
+        assert_eq!(g.pick(camera, size, middle, 4., None), Some(1));
+        let mut lit = vec![false; 40];
+        lit[0] = true;
+        assert_eq!(g.pick(camera, size, middle, 4., Some(&lit)), Some(0));
+        assert_eq!(g.pick(camera, size, (-500., -500.), 4., None), None);
+        // Com a câmera no fundo do mapa, as da frente continuam em ordem.
+        (g.at[0], g.at[1]) = ([0., 0., g.reach * 0.5], [0., 0., g.reach]);
+        let behind = Camera { target: [0., 0., -g.reach], ..camera };
+        assert_eq!(g.pick(behind, size, middle, 4., None), Some(1));
     }
 
     #[test]

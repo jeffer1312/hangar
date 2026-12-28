@@ -18,8 +18,10 @@ const SETTLE: f32 = 2.5;
 const HELD: Duration = Duration::from_millis(80);
 /// Folga em volta da nota para o ponteiro achá-la.
 const PICK_SLACK: f32 = 5.;
-/// Camadas de profundidade, pintadas do fundo para a frente: cada uma cobre a de trás e é mais viva que ela.
-const LAYERS: usize = 8;
+/// Camadas de profundidade do mapa inteiro, pintadas do fundo para a frente: cada uma cobre a de trás e é mais viva que ela.
+const DEPTHS: usize = 8;
+/// Com a câmera numa nota do fundo, o mapa fica quase todo à frente dela e pede mais camadas.
+const LAYERS: usize = DEPTHS * 2;
 /// Menor que isto na tela, a bolinha não leva brilho.
 const SHINE_FROM: f32 = 3.;
 /// Menor que isto na tela, a bolinha é feita com metade dos arcos: a diferença não chega a um décimo de pixel e o custo cai.
@@ -69,13 +71,7 @@ impl Scene {
     /// O mapa inteiro, sem nomes: a prévia do cartão e a miniatura da novidade.
     pub(crate) fn whole(graph: Arc<Graph>, pose: Pose) -> Self { Self { graph, camera: None, pose, focus: None, found: None, names: false } }
 
-    /// As notas acesas: a em destaque e as vizinhas dela ou, sem destaque, as que a busca achou.
-    fn highlighted(&self) -> Option<(Option<usize>, &[usize])> {
-        match self.focus {
-            Some(focus) => Some((Some(focus), &self.graph.near[focus])),
-            None => self.found.as_ref().map(|found| (None, found.as_slice())),
-        }
-    }
+    fn highlighted(&self) -> Option<(Option<usize>, &[usize])> { highlighted(&self.graph, self.focus, self.found.as_deref()) }
 
     pub(crate) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let size = extent(bounds);
@@ -86,7 +82,7 @@ impl Scene {
     fn paint_inside(&self, origin: Point<Pixels>, size: Pos, window: &mut Window, cx: &mut App) {
         let graph = &self.graph;
         let camera = self.camera.unwrap_or_else(|| graph.fit(size, self.pose));
-        let seen: Vec<Seen> = graph.at.iter().map(|&p| camera.see(p, size)).collect();
+        let seen: Vec<Seen> = (0..graph.at.len()).map(|i| graph.see(camera, i, size)).collect();
         let disc = |i: usize| (seen[i].at, graph.drawn_radius(i, camera.scale, seen[i]));
         match self.highlighted() {
             None => self.paint_layers(&seen, disc, origin, size, window),
@@ -99,13 +95,12 @@ impl Scene {
                     let (at, radius) = disc(focus);
                     paint_discs([(at, radius + 4.)].into_iter(), origin, size, theme::accent().opacity(0.4), window);
                 }
-                for (on, opacity) in [(false, 0.14), (true, 1.)] {
-                    for tone in Tone::ALL {
-                        let discs = (0..seen.len()).filter(|&i| graph.tones[i] == tone && lit[i] == on).map(disc);
-                        paint_discs(discs, origin, size, tone.color().opacity(opacity), window);
-                    }
+                let (on, off): (Vec<usize>, Vec<usize>) = (0..seen.len()).partition(|&i| lit[i]);
+                self.paint_notes(&off, disc, origin, size, 0.14, window);
+                for notes in by_depth(&seen, on.into_iter()) {
+                    self.paint_notes(&notes, disc, origin, size, 1., window);
+                    paint_shine(notes.iter().copied().map(disc), origin, size, 1., window);
                 }
-                paint_shine((0..seen.len()).filter(|&i| lit[i]).map(disc), origin, size, 1., window);
             }
         }
         if self.names { self.paint_names(&seen, camera.scale, origin, size, window, cx); }
@@ -115,19 +110,21 @@ impl Scene {
     /// de peças.
     fn paint_layers(&self, seen: &[Seen], disc: impl Fn(usize) -> (Pos, f32) + Copy, origin: Point<Pixels>, size: Pos, window: &mut Window) {
         let graph = &self.graph;
-        let layer_of = |near: f32| ((near * LAYERS as f32) as usize).min(LAYERS - 1);
-        let mut notes: [Vec<usize>; LAYERS] = Default::default();
-        for (i, seen) in seen.iter().enumerate() { notes[layer_of(seen.near)].push(i); }
+        let notes = by_depth(seen, 0..seen.len());
         let mut links: [Vec<[usize; 2]>; LAYERS] = Default::default();
         for &[a, b] in &graph.links { links[layer_of((seen[a].near + seen[b].near) / 2.)].push([a, b]); }
         for (layer, (notes, links)) in notes.iter().zip(&links).enumerate() {
-            let near = (layer as f32 + 0.5) / LAYERS as f32;
+            let near = ((layer as f32 + 0.5) / DEPTHS as f32).min(1.);
             paint_lines(links.iter(), seen, origin, size, 0.5 + 0.8 * near, theme::text().opacity(0.08 + 0.5 * near * near), window);
-            let alive = 0.2 + 0.8 * near;
-            for tone in Tone::ALL {
-                paint_discs(notes.iter().copied().filter(|&i| graph.tones[i] == tone).map(disc), origin, size, tone.color().opacity(alive), window);
-            }
+            self.paint_notes(notes, disc, origin, size, 0.2 + 0.8 * near, window);
             paint_shine(notes.iter().copied().map(disc), origin, size, near, window);
+        }
+    }
+
+    fn paint_notes(&self, notes: &[usize], disc: impl Fn(usize) -> (Pos, f32) + Copy, origin: Point<Pixels>, size: Pos, opacity: f32, window: &mut Window) {
+        for tone in Tone::ALL {
+            let discs = notes.iter().copied().filter(|&i| self.graph.tones[i] == tone).map(disc);
+            paint_discs(discs, origin, size, tone.color().opacity(opacity), window);
         }
     }
 
@@ -171,6 +168,23 @@ impl Scene {
         }
     }
 }
+
+/// As notas acesas: a em destaque e as vizinhas dela ou, sem destaque, as que a busca achou.
+fn highlighted<'a>(graph: &'a Graph, focus: Option<usize>, found: Option<&'a Vec<usize>>) -> Option<(Option<usize>, &'a [usize])> {
+    match focus {
+        Some(focus) => Some((Some(focus), &graph.near[focus])),
+        None => found.map(|found| (None, found.as_slice())),
+    }
+}
+
+/// As notas pela profundidade, do fundo para a frente.
+fn by_depth(seen: &[Seen], notes: impl Iterator<Item = usize>) -> [Vec<usize>; LAYERS] {
+    let mut layers: [Vec<usize>; LAYERS] = Default::default();
+    for i in notes { layers[layer_of(seen[i].near)].push(i); }
+    layers
+}
+
+fn layer_of(near: f32) -> usize { ((near * DEPTHS as f32) as usize).min(LAYERS - 1) }
 
 fn mark(n: usize, notes: impl Iterator<Item = usize>) -> Vec<bool> {
     let mut lit = vec![false; n];
@@ -410,6 +424,8 @@ pub(crate) struct MapView {
     /// Qual das achadas o Enter centralizou por último.
     found_at: Option<usize>,
     drag: Option<Drag>,
+    /// A profundidade do que o arrasto pegou (`grow_at`).
+    held: f32,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     last: Instant,
 }
@@ -419,7 +435,7 @@ impl MapView {
         // O dobro dos passos do cartão: na página inteira, a mesma volta anda mais pixels.
         chrome::pulse_every(chrome::SMOOTH_TICK / 2, Self::turning, true, cx);
         Self { hangar, graph, camera: Camera::default(), fitted: true, spinning: !cx.reduce_motion(), spin: Spin::new(!cx.reduce_motion()), hovered: None, selected: None,
-            found: None, found_hidden: 0, found_at: None, drag: None, bounds: Rc::default(), last: Instant::now() }
+            found: None, found_hidden: 0, found_at: None, drag: None, held: 1., bounds: Rc::default(), last: Instant::now() }
     }
 
     /// Com uma nota em destaque ou uma busca o giro espera: o alvo não foge do ponteiro.
@@ -449,7 +465,6 @@ impl MapView {
         let kept = self.selected.filter(|_| same).map(|i| self.graph.place.notes[i].id.clone());
         self.selected = kept.and_then(|id| graph.place.notes.iter().position(|note| note.id == id));
         (self.hovered, self.drag, self.fitted) = (None, None, self.fitted || !same);
-        self.camera.reach = graph.reach();
         self.graph = graph;
         self.search(needle);
         self.found_at = self.found.as_ref().zip(self.selected).and_then(|(found, note)| found.iter().position(|&i| i == note));
@@ -511,7 +526,16 @@ impl MapView {
         cx.notify();
     }
 
-    fn pick(&self, position: Point<Pixels>) -> Option<usize> { self.graph.pick(self.camera(), self.size(), self.local(position), PICK_SLACK) }
+    fn pick(&self, position: Point<Pixels>) -> Option<usize> {
+        let graph = &self.graph;
+        let lit = highlighted(graph, self.focus(), self.found.as_deref()).map(|(focus, notes)| mark(graph.at.len(), focus.into_iter().chain(notes.iter().copied())));
+        graph.pick(self.camera(), self.size(), self.local(position), PICK_SLACK, lit.as_deref())
+    }
+
+    /// Quanto a perspectiva aumenta o que está sob o ponteiro: é a profundidade em que mover e aproximar o seguram.
+    fn grow_at(&self, position: Point<Pixels>) -> f32 {
+        self.pick(position).map_or(1., |note| self.graph.see(self.camera(), note, self.size()).grow)
+    }
 
     fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         // No embalo, a nota que passa sob o ponteiro não freia o mapa.
@@ -523,7 +547,7 @@ impl MapView {
 
     fn pointer_pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.spin.stop();
-        self.drag = Some(Drag::new(event));
+        (self.held, self.drag) = (self.grow_at(event.position), Some(Drag::new(event)));
         cx.notify();
     }
 
@@ -572,7 +596,8 @@ impl Draggable for MapView {
     fn dragged(&mut self, from: Point<Pixels>, to: Point<Pixels>, button: MouseButton, cx: &mut Context<Self>) {
         self.hovered = None;
         let (from, to) = (self.local(from), self.local(to));
-        if button != MouseButton::Left { return self.steer(|camera, size| camera.drag(from, to, size), cx); }
+        let held = self.held;
+        if button != MouseButton::Left { return self.steer(|camera, size| camera.drag(from, to, size, held), cx); }
         let by = Camera::roll(from, to, self.size());
         self.camera.pose = self.camera.pose.rolled(by);
         self.spin.dragged(by);
@@ -612,8 +637,8 @@ impl Render for MapView {
             .on_hover(cx.listener(|this, inside: &bool, _, cx| if !*inside && this.hovered.take().is_some() { cx.notify(); }))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let turned = f32::from(event.delta.pixel_delta(px(20.)).y).clamp(-80., 80.);
-                let pointer = this.local(event.position);
-                this.steer(|camera, size| camera.zoom((turned * 0.003).exp(), pointer, size), cx);
+                let (pointer, grow) = (this.local(event.position), this.grow_at(event.position));
+                this.steer(|camera, size| camera.zoom((turned * 0.003).exp(), pointer, size, grow), cx);
                 cx.stop_propagation();
             }))
             .child(canvas(move |area, _, _| bounds.set(area), move |area, _, window, cx| { follow_drag(&view, window); scene.paint(area, window, cx); }).absolute().inset_0())

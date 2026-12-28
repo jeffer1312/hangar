@@ -454,6 +454,8 @@ e sem círculo perfeito. No mesmo dia, depois de ver o mapa num plano que só ro
 - **É um objeto em três dimensões.** Cada nota tem x, y e z; arrastar rola o mapa como uma bola sob a mão, para os lados e para cima e para
   baixo. Um ângulo só, com as notas num plano, não atende. A profundidade vem de quatro coisas juntas: perspectiva, frente mais viva que o
   fundo, brilho nas bolinhas e pintura do fundo para a frente, em 8 camadas.
+- **Mover e aproximar seguram a nota na profundidade dela.** Pela profundidade do meio, a nota da frente fugia do ponteiro. E o clique segue a
+  pintura: com destaque, as acesas cobrem as outras; sem ele, a da frente cobre a de trás.
 - **A repulsão cai com o quadrado da distância**, e não com a distância, como no d3: em volume, a do d3 virou uma poeira de raio 1.800 com
   942 notas, em que as bolinhas sumiam; com a nova, o raio é 550.
 - **Sem bola perfeita:** com um centro só, os grupos pequenos fecham uma casca em volta do maior. Cada grupo ligado tem o seu centro e a sua força
