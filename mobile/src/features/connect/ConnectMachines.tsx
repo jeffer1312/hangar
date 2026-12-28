@@ -41,7 +41,7 @@ import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const DEVICES_REFRESH_MS = 10_000;
-const APPLE_RELAY = '@privaterelay.appleid.com';
+const APPLE_RELAY = /@privaterelay\.appleid\.com$/;
 const EMAIL_BANNER_KEY = 'cp_connect_email_banner_v1:';
 // O aviso adiado volta depois deste prazo: a conta sem e-mail não recupera a senha.
 const EMAIL_BANNER_SNOOZE_MS = 7 * 24 * 60 * 60_000;
@@ -163,7 +163,7 @@ function RequireApproval() {
 
 /** Conta sem senha nem e-mail que a pessoa conheça: nenhum, ou o de repasse da Apple. */
 const onlyAppleOpens = ({ email, settings }: ConnectState) =>
-  settings?.has_password === false && !!settings.apple && !!email && (!email.email || email.email.endsWith(APPLE_RELAY));
+  settings?.has_password === false && !!settings.apple && !!email && (!email.email || APPLE_RELAY.test(email.email));
 
 /** Com o que a pessoa entra no computador, onde não há Apple; `null`: ainda não tem com o quê. */
 const computerLogin = (s: ConnectState) =>

@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { registrarDiag, type AppleProof } from '@hangar/core';
 
 type AppleModule = typeof import('expo-apple-authentication');
-/** O `app.config` gravado no binário na hora do build. */
+/** A configuração do app gravada no binário na hora do build. */
 type BinaryConfig = { ios?: { usesAppleSignIn?: boolean } };
 
 /** A entrada da Apple, ou `null` em binário sem ela: Android, app instalado antes dela e IPA do SideStore, que traz o módulo
