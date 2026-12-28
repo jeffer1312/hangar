@@ -938,7 +938,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{LIVE_WIDTH, appearance_width, pair_fits, section_at, visible_section};
+    use gpui_kit::{Bounds, point, px, size};
 
     #[test]
     fn section_tracks_the_scroll_and_reaches_a_short_final_card() {

@@ -328,7 +328,8 @@ fn gallery_columns(available: f32, text_offset: u8) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{gallery_columns, super::appearance_width};
+    use super::gallery_columns;
+    use super::super::appearance_width;
 
     #[test]
     fn eleven_themes_and_import_fit_two_rows_beside_the_preview() {
