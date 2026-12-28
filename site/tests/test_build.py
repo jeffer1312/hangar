@@ -162,6 +162,15 @@ class BuildTest(unittest.TestCase):
         for rel in ("index.html", "en/index.html", "privacidade.html", "privacy.html"):
             self.assertNotIn("docs/telemetria.md", (self.out / rel).read_text(encoding="utf-8"), rel)
 
+    def test_copy_code_page_stays_out_of_search_and_loads_nothing_from_outside(self):
+        html = (self.out / "codigo.html").read_text(encoding="utf-8")
+        self.assertIn('<meta name="robots" content="noindex', html)
+        self.assertIn("default-src 'none'", html)
+        self.assertNotRegex(html, r'(?:src|href)="(?:https?:)?//')
+        self.assertNotIn("/codigo", (self.out / "sitemap.xml").read_text(encoding="utf-8"))
+        # A imagem dos e-mails do serviço do Connect.
+        self.assertTrue((self.out / "email-arcs.png").exists())
+
     def test_every_agent_has_a_tile_and_a_place_in_the_shared_scenes(self):
         for page in ("index.html", "en/index.html"):
             html = (self.out / page).read_text(encoding="utf-8")
