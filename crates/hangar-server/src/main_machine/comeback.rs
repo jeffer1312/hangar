@@ -47,18 +47,24 @@ fn writes_to(script: &Path, folder: &str) -> bool {
 }
 
 /// Com tudo de `new` já guardado em `old`, fica só a de antes: um script que traz a pasta a cada sessão encheria o disco de cópias.
-/// O hash da entrada não basta para isso: ele ignora `.git` e `node_modules`. Devolve a que fica.
-pub(super) fn one_backup(old: &str, new: String) -> String {
-    if old.is_empty() || new.is_empty() || old == new || !within(Path::new(&new), Path::new(old)).unwrap_or(false) {
-        return new;
+/// O hash da entrada não basta para uma pasta: ele ignora `.git` e `node_modules`. `known`: já se sabe que a de antes basta.
+/// Devolve a que fica, ou nada, quando nenhuma existe.
+pub(super) fn one_backup(old: &str, new: &str, known: bool) -> String {
+    let there = |backup: &str| !backup.is_empty() && Path::new(backup).exists();
+    if !there(old) {
+        return if there(new) { new.to_owned() } else { String::new() };
     }
-    match hangar_core::fs::remove_tree(Path::new(&new)) {
-        Ok(()) => old.to_owned(),
-        Err(error) => {
-            tracing::warn!(%error, "máquina principal: a cópia repetida ficou em {new}");
-            new
-        }
+    if !there(new) || old == new {
+        return old.to_owned();
     }
+    if !known && !within(Path::new(new), Path::new(old)).unwrap_or(false) {
+        return new.to_owned();
+    }
+    // Também na falha: a repetida pode ter ficado pela metade.
+    if let Err(error) = hangar_core::fs::remove_tree(Path::new(new)) {
+        tracing::warn!(%error, "máquina principal: a cópia repetida ficou em {new}");
+    }
+    old.to_owned()
 }
 
 /// Tudo o que há em `new` está em `old`, com o mesmo conteúdo.
@@ -125,16 +131,20 @@ mod tests {
         };
         let old = copy("1", &[("x/SKILL.md", "a"), ("x/b.md", "b")]);
         let same = copy("2", &[("x/SKILL.md", "a")]);
-        assert_eq!(one_backup(&old, same.clone()), old);
+        assert_eq!(one_backup(&old, &same, false), old);
         assert!(!Path::new(&same).exists() && Path::new(&old).exists());
         for (name, extra) in [("3", ("x/.git/HEAD", "ref")), ("4", ("x/b.md", "c"))] {
             let new = copy(name, &[("x/SKILL.md", "a"), extra]);
-            assert_eq!(one_backup(&old, new.clone()), new);
+            assert_eq!(one_backup(&old, &new, false), new);
             assert!(Path::new(&new).exists());
         }
+        let file = copy("6", &[("json/a.json", "outro estado")]);
+        assert_eq!(one_backup(&old, &file, true), old, "o valor já está na de antes");
+        assert_eq!(one_backup(&old, "/nao/existe", false), old);
+        assert_eq!(one_backup("", "/nao/existe", false), "", "o aviso não aponta para pasta que não existe");
         std::fs::remove_dir_all(&old).unwrap();
         let new = copy("5", &[("x/SKILL.md", "a")]);
-        assert_eq!(one_backup(&old, new.clone()), new, "sem a de antes, a nova fica");
+        assert_eq!(one_backup(&old, &new, false), new, "sem a de antes, a nova fica");
         assert!(Path::new(&new).exists());
     }
 }

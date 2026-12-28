@@ -60,7 +60,7 @@ pub(super) const CHANGED: &str = "config_sync_item_changed";
 pub(super) const FRAGILE: [&str; 4] =
     ["hangar_prefs/worktrees", "hangar_prefs/placement", "hangar_settings/options", "hangar_settings/auto_hide"];
 /// Recusas que passam sozinhas: a mesma entrada se tenta de novo na próxima volta.
-const PASSING: [&str; 4] = [MISSING, "config_sync_item_failed", CHANGED, "config_sync_link_target_missing"];
+pub(super) const PASSING: [&str; 4] = [MISSING, "config_sync_item_failed", CHANGED, "config_sync_link_target_missing"];
 
 /// A resposta de `GET /api/main-machine/entries`.
 #[derive(Clone, Deserialize)]

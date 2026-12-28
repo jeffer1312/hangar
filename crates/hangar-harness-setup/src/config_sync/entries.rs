@@ -227,7 +227,8 @@ fn has_own_entry(ctx: &Context, key: &str) -> bool {
 /// ninguém o usa, e a conferência não o acharia. Vale também para o que viria sozinho da principal.
 pub fn hide_carried(plan: &mut Plan, here: &Snapshot, main: &Snapshot, compared: &Compared, ignored: &BTreeMap<Entry, Pair>) {
     let listed = plan.differences.iter().map(|found| &found.entry);
-    let coming = plan.releases.iter().map(|(entry, ..)| entry).chain(&plan.led);
+    let returned = plan.returned.iter().map(|(entry, _)| entry);
+    let coming = plan.releases.iter().map(|(entry, ..)| entry).chain(&plan.led).chain(returned);
     let open: BTreeSet<Entry> = listed.chain(coming).chain(ignored.keys()).cloned().collect();
     let alone = |entry: &Entry| {
         let of = match (compared.here.get(entry), compared.main.get(entry)) {

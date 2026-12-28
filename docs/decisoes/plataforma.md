@@ -2052,6 +2052,9 @@ Claude o instalou de novo na sessão seguinte. Decisão dele: apagado é apagado
   Sem nenhum dos dois, o aviso não acusa ninguém.
 - **Uma cópia só.** Quando tudo da cópia nova já está na de antes, byte a byte, fica a de antes: um script que traz a pasta a cada sessão
   encheria `backups/`. O hash da entrada não serve para isso, porque ignora `.git` e `node_modules`.
+  Num valor solto (MCP, variável), a cópia é o arquivo inteiro, que muda sozinho: ali basta o valor ser o mesmo.
+- **Recusa que passa sozinha espera.** Uma conta ocupada é tentada de novo por 30 rodadas antes de virar pergunta: quem trouxe o plugin
+  costuma ser a sessão que ainda segura o arquivo.
 - **`returned` é campo à parte.** Um motivo novo em `reason` deixaria o `state.json` ilegível para a versão anterior, ao voltar a atualização.
 
 Limites conhecidos:
