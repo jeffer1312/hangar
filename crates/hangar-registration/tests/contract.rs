@@ -222,6 +222,18 @@ fn adjust(group: &str, case: &mut Case, block: Option<&str>) {
     // install-hangar-send.sh o conta como pendência.
     if group == "registrar-mcp" {
         step.stderr = step.stderr.replace("aviso: ", "erro: ");
+        if !matches!(case.name.as_str(), "no-env-file" | "env-token-empty" | "env-without-token") {
+            let home = case.env["HOME"].as_str();
+            let rel = home.strip_prefix("$T/").unwrap();
+            let dir = format!("{rel}/.config/opencode");
+            let launcher = format!("{home}/.local/bin/hangar-mcp-stdio");
+            let data = json!({"mcp": {"servers": {"hangar": {"type": "local", "command": [launcher]}}}});
+            let text = format!("{}\n", serde_json::to_string_pretty(&data).unwrap());
+            step.stdout.push_str(&format!("ok: MCP hangar em $T/{dir}/opencode.json\n"));
+            step.created.entry(format!("{rel}/.config")).or_insert(json!({"type":"dir","mode":"0o755"}));
+            step.created.entry(dir.clone()).or_insert(json!({"type":"dir","mode":"0o755"}));
+            step.created.insert(format!("{dir}/opencode.json"), file("0o644", &text));
+        }
     }
 }
 

@@ -14,7 +14,7 @@ Decisões de arquitetura e domínio para o hub de **Integrações MCP** do `hang
 
 ## Hub único no `/mcp/` com descoberta sob demanda e fixação opcional
 
-- **Contexto:** o Hangar já registra um único servidor MCP (`/mcp/`, `crates/hangar-server/src/mcp/mod.rs`) em todas as contas de Claude, Codex e Antigravity via `hangar-server mcp-register`. Conectar vários serviços (Gmail, Drive, Agenda, Notion, Linear, Slack, Figma, MCPs locais) pode ultrapassar 150 ferramentas.
+- **Contexto:** o Hangar já registra um único servidor MCP (`/mcp/`, `crates/hangar-server/src/mcp/mod.rs`) em todas as contas de Claude, Codex, Antigravity e no OpenCode via `hangar-server mcp-register`. Conectar vários serviços (Gmail, Drive, Agenda, Notion, Linear, Slack, Figma, MCPs locais) pode ultrapassar 150 ferramentas.
 - **Alternativas consideradas:**
   1. Injetar todas as ferramentas de todas as integrações diretamente no catálogo de `list_tools` do `/mcp/`.
   2. Registrar cada integração como um servidor MCP separado na configuração de cada agente via `mcp-register`.

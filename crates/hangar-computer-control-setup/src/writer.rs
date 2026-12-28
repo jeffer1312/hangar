@@ -1,6 +1,6 @@
-//! O único escritor da entrada `mcpServers.hangar-computer-control`: ligar, desligar e o repasse do Jev.
-//! Trava todo arquivo envolvido (a trava do Claude Code), lê e valida tudo antes da primeira gravação e
-//! relê cada arquivo antes de trocá-lo, preservando o modo e o link que ele tinha.
+//! O único escritor da entrada `mcpServers.hangar-computer-control` (e de `mcp.servers` no OpenCode):
+//! ligar, desligar e o repasse do Jev. Trava todo arquivo envolvido, lê e valida tudo antes da primeira
+//! gravação e relê cada arquivo antes de trocá-lo, preservando o modo e o link que ele tinha.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,7 @@ pub fn write_entry(
     let known = known_from(paths, active)?;
     let previous = crate::state::env_of(known.as_ref(), paths, enabled)?;
     let env = managed_env(paths, &entry.agent_config, previous, &jev()?);
-    let wanted = json!({"command": entry.command, "args": [], "env": env});
+    let wanted = json!({"command": entry.command, "args": [], "env": env.clone()});
     let mut written = Written::default();
     for file in files {
         let account = paths.is_mirrored_account(&file.path);
@@ -67,6 +67,10 @@ pub fn write_entry(
             Ok(Some(data))
         });
         written.note(&file.path, wrote)?;
+    }
+    if let Some(file) = crate::opencode::file(paths) {
+        let outcome = crate::opencode::set(paths, &entry.command, &env);
+        written.note(&file, outcome)?;
     }
     // Religar pela tela também é o Hangar ligando: a marca fica.
     written.note(&paths.registered_marker(), mark(paths))
@@ -140,8 +144,9 @@ pub(crate) fn register_entry(
     let opened = |file: &crate::FileEntry| !paths.is_mirrored_account(&file.path) || !file.data.is_empty();
     if files.iter().filter(|file| opened(*file)).all(|file| file.entry.as_ref().is_some_and(|entry| package(entry))) {
         // Entrada ativa de antes da marca (ligada à mão ou por versão antiga): só a marca entra.
+        let opencode = sync_opencode_entry(paths, active.as_ref())?;
         mark(paths)?;
-        return Ok(Some(false));
+        return Ok(Some(opencode));
     }
     let jev = jev()?;
     let rewrite = |entry: &Map<String, Value>, path: &Path| -> Result<Value, Error> {
@@ -181,10 +186,33 @@ pub(crate) fn register_entry(
         });
         written.note(&file.path, wrote)?;
     }
+    if let Value::Object(main) = &main_entry
+        && let Some(command) = main.get("command").and_then(Value::as_str).filter(|command| !command.is_empty())
+    {
+        let env = main.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
+        let file = crate::opencode::file(paths);
+        let outcome = crate::opencode::set(paths, command, &env);
+        if let Some(file) = file {
+            written.note(&file, outcome)?;
+        } else {
+            outcome?;
+        }
+    }
     let wrote = !written.0.is_empty();
     // Só depois das entradas: a marca sem a entrada leria como tirada à mão.
     written.note(&paths.registered_marker(), mark(paths))?;
     Ok(Some(wrote))
+}
+
+/// A entrada do OpenCode a partir da do Claude: comando e ambiente. Sem OpenCode instalado, nada.
+fn sync_opencode_entry(paths: &Paths, entry: Option<&Map<String, Value>>) -> Result<bool, Error> {
+    let Some(entry) = entry else { return Ok(false) };
+    let Some(command) = entry.get("command").and_then(Value::as_str).filter(|command| !command.is_empty()) else { return Ok(false) };
+    let env = entry.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
+    if crate::opencode::file(paths).is_none() {
+        return Ok(false);
+    }
+    crate::opencode::set(paths, command, &env)
 }
 
 /// Desliga: guarda a entrada ativa (0600, a marca de "desligado à mão"), ou grava a marca do registro se não
@@ -218,6 +246,10 @@ pub fn remove_entry(paths: &Paths) -> Result<(), Error> {
         });
         written.note(&file.path, wrote)?;
     }
+    if let Some(file) = crate::opencode::file(paths) {
+        let outcome = crate::opencode::remove(paths);
+        written.note(&file, outcome)?;
+    }
     Ok(())
 }
 
@@ -249,6 +281,10 @@ pub fn sync_jev(paths: &Paths, jev: &Map<String, Value>) -> Result<(), Error> {
     for (path, _) in pending {
         let wrote = publish_jev(paths, &path, path != main, jev);
         written.note(&path, wrote)?;
+    }
+    if let Some(file) = crate::opencode::file(paths) {
+        let outcome = crate::opencode::sync_jev(paths, jev);
+        written.note(&file, outcome)?;
     }
     Ok(())
 }
@@ -316,7 +352,7 @@ fn publish_jev(paths: &Paths, path: &Path, account: bool, jev: &Map<String, Valu
     })
 }
 
-fn with_jev(env: &Map<String, Value>, jev: &Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn with_jev(env: &Map<String, Value>, jev: &Map<String, Value>) -> Map<String, Value> {
     let mut out: Map<String, Value> =
         env.iter().filter(|(key, _)| !JEV_VARS.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
     out.extend(jev.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -365,6 +401,9 @@ fn keep_old_llm(paths: &Paths, source: &Path, old: &Map<String, Value>, new: &Ma
 /// Os `.claude.json` levam a trava do Claude Code; os do Hangar, uma que o `kill -9` não deixa largada.
 fn lock_all(paths: &Paths) -> Result<Vec<ConfigLock>, Error> {
     let mut files: Vec<PathBuf> = paths.config_files().into_iter().map(|path| path.canonicalize().unwrap_or(path)).collect();
+    if let Some(opencode) = crate::opencode::file(paths) {
+        files.push(opencode.canonicalize().unwrap_or(opencode));
+    }
     files.sort();
     files.dedup();
     let owned = [paths.parked_file(), paths.old_llm_file()];
@@ -384,7 +423,7 @@ fn lock_all(paths: &Paths) -> Result<Vec<ConfigLock>, Error> {
 
 /// Relê o arquivo, monta o conteúdo novo e grava se ele não mudou no meio; `None` não grava. Diz se
 /// gravou. Detecta a mudança vista durante a montagem; contra quem não usa a trava não é CAS.
-fn update(
+pub(crate) fn update(
     path: &Path,
     private: bool,
     mut build: impl FnMut(Option<&[u8]>) -> Result<Option<Map<String, Value>>, Error>,
@@ -691,6 +730,103 @@ mod tests {
         assert!(error.msg.contains(saved.to_str().unwrap()), "{}", error.msg);
         assert_eq!(std::fs::read(saved).unwrap(), br#"{"external":true}"#);
         assert_eq!(error.params["written"], json!([paths.parked_file().to_string_lossy()]), "{}", error.params);
+    }
+
+    fn with_opencode(home: &Path, text: &str) -> PathBuf {
+        let dir = home.join(".config/opencode");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("opencode.json");
+        std::fs::write(&file, text).unwrap();
+        file
+    }
+
+    fn opencode_json(file: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    /// O OpenCode ganha a entrada local com o mesmo comando e ambiente, preservando o resto do arquivo.
+    #[test]
+    fn opencode_gets_the_local_entry_and_keeps_its_own_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let file = with_opencode(home.path(), r#"{"theme":"escuro","mcp":{"servers":{"outro":{"type":"local","command":["x"]}}}}"#);
+        write_entry(&paths, &entry(), || Ok(jev())).unwrap();
+        let data = opencode_json(&file);
+        assert_eq!(data["theme"], "escuro");
+        assert_eq!(data["mcp"]["servers"]["outro"]["command"], json!(["x"]));
+        let server = &data["mcp"]["servers"][NAME];
+        assert_eq!(server["type"], "local");
+        assert_eq!(server["command"], json!(["/bin/hcu"]));
+        assert_eq!(server["environment"]["HCC_AGENTS_DIR"], paths.targets_dir().to_string_lossy().as_ref());
+        assert_eq!(server["environment"]["TYPESAFE_API_KEY"], "fixture-key");
+        let before = std::fs::read(&file).unwrap();
+        write_entry(&paths, &entry(), || Ok(jev())).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), before, "segunda gravação não mexe no arquivo");
+        remove_entry(&paths).unwrap();
+        let removed = opencode_json(&file);
+        assert!(removed["mcp"]["servers"].get(NAME).is_none());
+        assert_eq!(removed["mcp"]["servers"]["outro"]["command"], json!(["x"]));
+        assert_eq!(removed["theme"], "escuro");
+    }
+
+    /// Sem OpenCode instalado (pasta de configuração ausente), nada é criado.
+    #[test]
+    fn opencode_is_not_created_for_a_machine_without_it() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        write_entry(&paths, &entry(), || Ok(jev())).unwrap();
+        assert!(!home.path().join(".config/opencode").exists());
+    }
+
+    /// O repasse do Jev atualiza a entrada do OpenCode existente, sem criar uma que não existe.
+    #[test]
+    fn opencode_jev_sync_only_touches_an_existing_entry() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let file = with_opencode(home.path(), r#"{"mcp":{"servers":{"hangar-computer-control":{"type":"local","command":["/bin/hcu"],"environment":{"OUTRO":"fica","LLM_MODEL":"velho"}}}}}"#);
+        let jev = Map::from_iter([("LLM_MODEL".to_owned(), json!("novo")), ("TYPESAFE_API_KEY".to_owned(), json!("k"))]);
+        sync_jev(&paths, &jev).unwrap();
+        let entry = &opencode_json(&file)["mcp"]["servers"][NAME];
+        assert_eq!(entry["environment"], json!({"OUTRO":"fica","LLM_MODEL":"novo","TYPESAFE_API_KEY":"k"}));
+        let next = with_opencode(home.path(), r#"{"mcp":{"servers":{}}}"#);
+        sync_jev(&paths, &jev).unwrap();
+        assert!(opencode_json(&next)["mcp"]["servers"].get(NAME).is_none());
+    }
+
+    /// Arquivo com comentários JSONC não é reescrito (perderia os comentários).
+    #[test]
+    fn opencode_with_comments_is_left_untouched() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let original = "{\n  // meu\n  \"mcp\": {\"servers\": {}}\n}\n";
+        let file = with_opencode(home.path(), original);
+        write_entry(&paths, &entry(), || Ok(jev())).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        sync_jev(&paths, &jev()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    /// O registro sozinho grava a entrada no OpenCode e não regrava na passada seguinte.
+    #[test]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+    fn register_syncs_opencode_and_stays_idempotent() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = with_account(home.path());
+        std::fs::create_dir_all(home.path().join(".config/opencode")).unwrap();
+        let file = home.path().join(".config/opencode/opencode.json");
+        std::fs::write(&file, "{\"mcp\":{\"servers\":{}}}").unwrap();
+        std::fs::create_dir_all(paths.targets_dir()).unwrap();
+        std::fs::write(paths.binary(), b"\x7fELF").unwrap();
+        std::fs::write(paths.install_json(), br#"{"tag":"v2.0.0"}"#).unwrap();
+        std::fs::write(paths.targets_dir().join("a-agent.json"), "{}").unwrap();
+        let first = crate::register::try_register(&paths, || false, || Ok(jev())).unwrap();
+        assert_eq!(first, crate::Registered::Written);
+        let entry = &opencode_json(&file)["mcp"]["servers"][NAME];
+        assert_eq!(entry["type"], "local");
+        assert_eq!(entry["command"], json!([paths.binary().to_string_lossy()]));
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(crate::register::try_register(&paths, || false, || Ok(jev())).unwrap(), crate::Registered::Unchanged);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
     /// O surrogate solto que o Claude Code grava volta igual depois da troca da entrada.

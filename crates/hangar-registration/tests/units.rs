@@ -635,3 +635,98 @@ fn register_respects_the_claude_code_lock_and_leaves_none() {
         assert!(!hangar_core::config_lock::lock_path(file).exists(), "trava ficou: {}", file.display());
     }
 }
+
+/// O MCP do Hangar entra no `mcp.servers` do OpenCode como local (o `hangar-mcp-stdio` lê o token do
+/// `.env`), incluindo em `opencode.jsonc`, sem perder os outros servidores nem as escolhas da pessoa.
+#[test]
+fn opencode_gets_the_local_bridge_and_keeps_jsonc_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    with_token(home, "CP_AUTH_TOKEN=t\n");
+    let file = home.join(".config/opencode/opencode.jsonc");
+    write(&file, "{\n  \"theme\": \"escuro\",\n  \"mcp\": {\"servers\": {\"outro\": {\"type\": \"local\", \"command\": [\"x\"]}, \"hangar\": {\"type\": \"remote\", \"url\": \"http://velho\", \"headers\": {\"A\": \"b\"}, \"disabled\": true,},},},\n}\n");
+    let (code, out, err) = run(mcp_register::run, &invocation(home, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("MCP hangar em"), "{out}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(data["theme"], "escuro");
+    assert_eq!(data["mcp"]["servers"]["outro"]["command"], serde_json::json!(["x"]));
+    let entry = &data["mcp"]["servers"]["hangar"];
+    assert_eq!(entry["type"], "local");
+    assert_eq!(entry["command"], serde_json::json!([home.join(".local/bin/hangar-mcp-stdio").to_string_lossy()]));
+    assert_eq!(entry["disabled"], true, "desligado pela pessoa continua desligado");
+    assert!(entry.get("url").is_none() && entry.get("headers").is_none(), "{entry}");
+    let before = std::fs::read(&file).unwrap();
+    let (code, out, err) = run(mcp_register::run, &invocation(home, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("opencode"), "segunda vez não regrava: {out}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn opencode_jsonc_with_comments_is_skipped_with_manual_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    with_token(home, "CP_AUTH_TOKEN=t\n");
+    let file = home.join(".config/opencode/opencode.jsonc");
+    write(&file, "{\n  // meu tema\n  \"theme\": \"escuro\"\n}\n");
+    let before = std::fs::read(&file).unwrap();
+    let (code, _, err) = run(mcp_register::run, &invocation(home, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("comentários JSONC") && err.contains("mcp.servers"), "{err}");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "comentários não somem");
+    assert!(std::fs::read_to_string(home.join(".claude.json")).unwrap().contains("headersHelper"));
+    // Com a entrada já certa, o arquivo com comentários não vira erro em toda passada.
+    let correct = serde_json::json!({"mcp":{"servers":{"hangar":{"type":"local",
+        "command":[home.join(".local/bin/hangar-mcp-stdio").to_string_lossy()]}}}});
+    let with_comment = format!("// meu tema\n{}\n", serde_json::to_string_pretty(&correct).unwrap());
+    write(&file, &with_comment);
+    let (code, out, err) = run(mcp_register::run, &invocation(home, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(err.is_empty(), "{err}");
+    assert!(!out.contains("opencode.jsonc"), "não regrava o que já está igual: {out}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), with_comment);
+}
+
+/// `XDG_CONFIG_HOME` e `OPENCODE_CONFIG_DIR` mudam a pasta global; `--home` ignora as variáveis do processo.
+#[test]
+fn opencode_config_follows_the_config_dir_and_home_arg_ignores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let xdg = dir.path().join("xdg");
+    std::fs::create_dir_all(&home).unwrap();
+    with_token(&home, "CP_AUTH_TOKEN=t\n");
+    write(&xdg.join("opencode/opencode.json"), "{\"mcp\":{\"servers\":{}}}");
+    let mut inv = invocation(&home, "");
+    inv.vars.insert("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned());
+    let (code, _, err) = run(mcp_register::run, &inv);
+    assert_eq!(code, 0, "{err}");
+    let data: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(xdg.join("opencode/opencode.json")).unwrap()).unwrap();
+    assert_eq!(data["mcp"]["servers"]["hangar"]["type"], "local");
+    assert!(!home.join(".config/opencode/opencode.json").exists());
+
+    let other = dir.path().join("outra");
+    std::fs::create_dir_all(&other).unwrap();
+    with_token(&other, "CP_AUTH_TOKEN=t\n");
+    let mut inv = invocation(&other, "");
+    inv.home_arg = Some(other.clone());
+    inv.vars.insert("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned());
+    let (code, _, err) = run(mcp_register::run, &inv);
+    assert_eq!(code, 0, "{err}");
+    assert!(other.join(".config/opencode/opencode.json").is_file());
+}
+
+/// OpenCode com JSONC quebrado é pulado com aviso; os outros agentes continuam.
+#[test]
+fn opencode_broken_jsonc_is_skipped_and_the_others_still_register() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    with_token(home, "CP_AUTH_TOKEN=t\n");
+    write(&home.join(".config/opencode/opencode.jsonc"), "{ quebrado");
+    let (code, _, err) = run(mcp_register::run, &invocation(home, ""));
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("opencode.jsonc não é JSONC válido — pulado"), "{err}");
+    assert_eq!(std::fs::read_to_string(home.join(".config/opencode/opencode.jsonc")).unwrap(), "{ quebrado");
+    assert!(std::fs::read_to_string(home.join(".claude.json")).unwrap().contains("headersHelper"));
+}

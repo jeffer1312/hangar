@@ -26,6 +26,7 @@ use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::Value;
 use subtle::ConstantTimeEq;
 
 pub(crate) use hangar_integrations_service::tools as integrations;
@@ -275,7 +276,23 @@ impl ServerHandler for Handler {
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let parts = context.extensions.get::<axum::http::request::Parts>();
-        let headers = parts.map(|p| p.headers.clone()).unwrap_or_default();
+        let mut headers = parts.map(|p| p.headers.clone()).unwrap_or_default();
+        // O OpenCode usa um serviço só para todas as sessões e identifica a chamadora no `_meta` de cada
+        // `tools/call`, não em cabeçalho fixo; completa a identidade que os outros agentes já mandam.
+        if !identity::presented(&headers) {
+            let key = "ai.opencode/sessionID";
+            let session = request.meta.as_ref().and_then(|meta| meta.0.0.get(key))
+                .or_else(|| context.meta.0.0.get(key)).and_then(Value::as_str);
+            if let Some(session) = session.filter(|id| hangar_opencode::client::valid_id("ses_", id)) {
+                let (home, session) = (self.tools.st.accounts.env.home.clone(), session.to_owned());
+                if let Ok(Some(found)) = tokio::task::spawn_blocking(move || identity::by_opencode(&home, &session)).await {
+                    for (name, value) in [("x-hangar-key", found.key), ("x-hangar-session", found.name)] {
+                        if let Ok(value) = axum::http::HeaderValue::from_str(&value) { headers.insert(name, value); }
+                    }
+                    if found.jev { headers.insert("x-hangar-jev", axum::http::HeaderValue::from_static("on")); }
+                }
+            }
+        }
         let capture = if let Some(owner) = parts.and_then(|p| p.extensions.get::<OwnerTransport>())
             && let Some(telemetry) = self.tools.telemetry() && owner.current(telemetry) {
             let epoch = owner.0;

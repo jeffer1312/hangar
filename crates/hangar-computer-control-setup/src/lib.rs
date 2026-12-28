@@ -1,11 +1,12 @@
 //! Computer Use (MCP `hangar-computer-control`): caminhos, leitura dos `.claude.json`, alvos, SSH, o
-//! escritor único da entrada do MCP (ligar, desligar e o repasse do Jev), o registro sozinho e a
-//! instalação/atualização do binário.
+//! escritor único da entrada do MCP (ligar, desligar e o repasse do Jev no Claude e no OpenCode), o
+//! registro sozinho e a instalação/atualização do binário.
 //! Nada aqui lê `$HOME` nem a lista de contas: o servidor passa os dois em `Paths`.
 #![forbid(unsafe_code)]
 
 mod files;
 mod install;
+mod opencode;
 mod register;
 mod save;
 mod ssh;
@@ -49,6 +50,11 @@ pub struct Paths {
     pub accounts: Vec<PathBuf>,
     /// A pasta de `accounts` cujo `.claude.json` a conta padrão lê: entra mesmo antes de o CLI criá-lo.
     pub default_account: Option<PathBuf>,
+    /// Arquivo de configuração do OpenCode quando `OPENCODE_CONFIG` aponta um; vence a pasta.
+    pub opencode_config: Option<PathBuf>,
+    /// Pasta de configuração global do OpenCode quando `OPENCODE_CONFIG_DIR` ou `XDG_CONFIG_HOME` a
+    /// mudam; `None` usa `~/.config/opencode`.
+    pub opencode_dir: Option<PathBuf>,
     /// Quanto o escritor espera cada trava: a do Claude Code (`config_lock::WAIT`), salvo quem pede outra.
     pub lock_wait: std::time::Duration,
 }
@@ -100,7 +106,12 @@ impl Error {
 
 impl Paths {
     pub fn new(home: PathBuf, accounts: Vec<PathBuf>) -> Self {
-        Self { home, accounts, default_account: None, lock_wait: hangar_core::config_lock::WAIT }
+        Self { home, accounts, default_account: None, opencode_config: None, opencode_dir: None, lock_wait: hangar_core::config_lock::WAIT }
+    }
+    /// Onde o OpenCode guarda a configuração global nesta conta.
+    pub fn opencode_dir(&self) -> PathBuf {
+        self.opencode_dir.clone().filter(|path| path.is_absolute())
+            .unwrap_or_else(|| self.home.join(".config").join("opencode"))
     }
     pub fn main_file(&self) -> PathBuf {
         self.home.join(".claude.json")
