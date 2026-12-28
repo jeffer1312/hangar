@@ -67,6 +67,7 @@ async function render(props: Partial<Parameters<typeof ComposerStatusLine>[0]> =
   return { container, root };
 }
 const item = (container: HTMLElement, key: string) => container.querySelector<HTMLElement>(`[data-testid="composer-status-${key}"]`);
+const itemGap = (container: HTMLElement) => parseFloat(container.querySelector<HTMLElement>('[data-testid="composer-status-items"]')!.style.gap);
 const keys = (container: HTMLElement) => [...container.querySelectorAll('[data-testid="composer-status-items"] > [data-testid]')]
   .map(el => el.getAttribute('data-testid')!.replace('composer-status-', ''));
 beforeEach(() => {
@@ -250,7 +251,7 @@ describe('continuidade do rodapé durante medição', () => {
     expect(keys(container)).toEqual(after);
     for (const key of after) if (buttons.has(key)) expect(item(container, key)).toBe(buttons.get(key));
     const visible = after.map(key => item(container, key)!);
-    expect(visible.reduce((sum, node) => sum + parseFloat(node.style.width), 0) + (visible.length - 1) * 4).toBeLessThanOrEqual(available);
+    expect(visible.reduce((sum, node) => sum + parseFloat(node.style.width), 0) + (visible.length - 1) * itemGap(container)).toBeLessThanOrEqual(available);
   });
 });
 
@@ -273,6 +274,23 @@ describe('toque no rodapé', () => {
 });
 
 describe('medidas e seleção do rodapé', () => {
+  it('cede a folga entre os itens antes de encurtar pasta, modo ou conta', async () => {
+    state.chat.statusLine = null;
+    state.sessions.rows = [{ name: 'sess', serverId: 's1', provider: 'claude', cwd: '/projetos', conta: 'claude:/home/test/.claude' } as SessionInfo & { serverId: string }];
+    const { container } = await render();
+    await act(async () => {
+      layout('composer-status-measure-folder', 64);
+      layout('composer-status-measure-mode', 44);
+      layout('composer-status-measure-account', 44);
+    });
+    for (const [available, gap] of [[361, 12], [164, 6], [160, 4]]) {
+      await act(async () => { layout('composer-status-items', available); });
+      expect(keys(container)).toEqual(['folder', 'mode', 'account']);
+      expect(itemGap(container)).toBe(gap);
+      expect(item(container, 'folder')!.style.width).toBe('64px');
+    }
+  });
+
   it.each([343, 398])('usa onLayout real de %s pt, uma linha e alvos sem sobreposição', async (available) => {
     state.sessions.rows[0].conta = 'claude:/home/test/.claude-conta-muito-longa';
     const { container } = await render({ onOpenSettings: vi.fn() });
@@ -282,7 +300,7 @@ describe('medidas e seleção do rodapé', () => {
     expect(keys(container)).toEqual(Object.keys(expected));
     const buttons = [...container.querySelectorAll<HTMLElement>('[data-testid="composer-status-items"] > button')];
     expect(buttons.length).toBeGreaterThan(0);
-    expect(buttons.reduce((sum, el) => sum + parseFloat(el.style.width), 0) + (buttons.length - 1) * 4).toBeLessThanOrEqual(available);
+    expect(buttons.reduce((sum, el) => sum + parseFloat(el.style.width), 0) + (buttons.length - 1) * itemGap(container)).toBeLessThanOrEqual(available);
     for (const el of buttons) {
       expect(parseFloat(el.style.width)).toBe(expected[el.dataset.testid!.replace('composer-status-', '')]);
       expect(parseFloat(el.style.width)).toBeGreaterThanOrEqual(44);

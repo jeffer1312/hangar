@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as Haptics from 'expo-haptics';
-import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, useWindowDimensions, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { broadcast, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, isSubagent } from '@hangar/core';
@@ -175,6 +175,8 @@ const dictatedOf = (draft: ConversationDraft | null): DictatedText | null =>
 
 export function Composer({ serverId, name, draft, returned, onReturnedAdopted, settingsRequest, onSettingsRequestConsumed, firstInputId, firstInputSent = false, sessionProvider, headless = false, onStop, stopping = false, queuePanel: queueList }: Props) {
   const { theme } = useUnistyles();
+  const { width } = useWindowDimensions();
+  const roomy = width >= 360;
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const inputRef = useRef<TextInput>(null);
   const restoreFocus = useRef(false);
@@ -2153,6 +2155,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   // fecham a linha. Com o Orientar, o chip encolhe o nome do modelo mas nada sai, como no PWA.
   const actions = (
     <ComposerActions
+      roomy={roomy}
       tour
       attach={{ onPress: () => setAttachMenuOpen(true), disabled: attachBlocked, busy: uploading }}
       mic={{ onPress: () => void handleMicPress(), disabled: micBlocked, busy: busyVoice, recording: gravando,
@@ -2386,7 +2389,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
+    <ComposerBox roomy={roomy} focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}
       popup={!writing || gravando || (mentions.list.query === null && !slashListed) ? null : <>
         <SessionMentionSuggest {...mentions.list} />
         <SlashSuggest matches={suggestions} query={slashQuery ?? ''} onPick={pickSlash}

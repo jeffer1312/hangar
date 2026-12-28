@@ -69,7 +69,8 @@ const recordingHeight = (lastMinute: boolean) => RECORDING_MIN_HEIGHT + (lastMin
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
 // `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
 // sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
-export function ComposerBox({ focused, children, field, below, footer, popup, underBox = 0, above = 0, recording = false, lastMinute = false }: {
+export function ComposerBox({ focused, children, field, below, footer, popup, underBox = 0, above = 0, recording = false, lastMinute = false, roomy = false }: {
+  roomy?: boolean;
   /** Sugestões soltas acima da caixa; fora de um `ComposerViewport` (miniaturas), entram no fluxo. */
   popup?: ReactNode;
   /** Espaço entre a caixa e o pé do `ComposerViewport`. */
@@ -117,19 +118,19 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
     const available = availableHeight ?? height;
     const boxMax = popup ? Math.min(dockCap(available), available - POPUP_ROOM - 2 * POPUP_GAP - underBox) : dockCap(available);
     const fieldMax = Math.max(fieldMin, boxMax - minHeight + fieldMin);
-    return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, styles.splitBox, { minHeight }, border]}>
+    return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, styles.splitBox, roomy && styles.alignedBox, { minHeight }, border]}>
       <ScrollView testID="composer-above" onLayout={(e) => setSectionHeight(e.nativeEvent.layout.height)} style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
         {children}
       </ScrollView>
       {aboveHeight > 0 ? <View style={styles.sectionGap} /> : null}
-      <View testID="composer-field" style={[styles.fieldSlot, { minHeight: fieldMin, maxHeight: fieldMax }]}>{field}</View>
+      <View testID="composer-field" style={[styles.fieldSlot, roomy && styles.alignedField, { minHeight: fieldMin, maxHeight: fieldMax }]}>{field}</View>
       {belowHeight > 0 ? <View style={styles.sectionGap} /> : null}
       <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: belowMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setBelowHeight(h)}>
         {below}
       </ScrollView>
-      {footer ? <View style={styles.splitFooter} onLayout={(e) => setFooterHeight(e.nativeEvent.layout.height)}>{footer}</View> : null}
+      {footer ? <View style={[styles.splitFooter, roomy && styles.alignedFooter]} onLayout={(e) => setFooterHeight(e.nativeEvent.layout.height)}>{footer}</View> : null}
     </Glass></>;
   }
   return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, border]}>
@@ -207,7 +208,8 @@ export function modeMenuHandlers(menu: ModeMenu | undefined) {
   return { pick, openIOS, actions, a11yActions, current: options.find((o) => o.checked)!.mode };
 }
 
-export function ComposerActions({ attach, mic, send, settings, beforeMic, afterMic, afterSettings, modeMenu, tour = false }: {
+export function ComposerActions({ attach, mic, send, settings, beforeMic, afterMic, afterSettings, modeMenu, tour = false, roomy = false }: {
+  roomy?: boolean;
   attach: Action;
   mic: Action & { recording: boolean; styleLabel: string; onStyle: () => void };
   send: Action & { label: string; hint?: string; editing?: boolean; count?: number; visible?: boolean };
@@ -225,7 +227,7 @@ export function ComposerActions({ attach, mic, send, settings, beforeMic, afterM
     <Pressable ref={attachAnchor.ref} onLayout={attachAnchor.onLayout} collapsable={false}
       onPress={tour ? () => { reportTourAction('attach'); attach.onPress(); } : attach.onPress} disabled={attach.disabled} hitSlop={5}
       accessibilityState={{ disabled: attach.disabled, busy: attach.busy }}
-      style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed, attach.disabled && styles.disabled]}
+      style={({ pressed }) => [styles.iconBtn, roomy && styles.attachGap, pressed && styles.pressed, attach.disabled && styles.disabled]}
       accessibilityLabel={m.composer_adicionar_ao_chat()} accessibilityRole="button">
       {attach.busy ? <ActivityIndicator size="small" color={theme.tokens.text.secondary} /> : <Icon name="Plus" size={22} color={theme.tokens.text.secondary} />}
     </Pressable>
@@ -290,6 +292,11 @@ const styles = StyleSheet.create((theme) => ({
   boxContentAbove: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3], gap: theme.base.space[1] },
   boxFooter: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
   splitBox: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3] },
+  // A borda acompanha a conversa. O texto e o botão de anexo mantêm o recuo que já tinham.
+  alignedBox: { marginHorizontal: theme.base.space[4] },
+  alignedField: { marginHorizontal: -theme.base.space[2] },
+  alignedFooter: { marginLeft: -theme.base.space[2], paddingTop: theme.base.space[2] },
+  attachGap: { marginRight: theme.base.space[1] },
   section: { gap: theme.base.space[1] },
   fieldSlot: { flexShrink: 1 },
   sectionGap: { height: theme.base.space[1] },

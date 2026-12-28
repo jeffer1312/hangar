@@ -94,7 +94,7 @@ export const ToolGroup = memo(function ToolGroup({
       {work ? <PauseOffScreen><WorkingLine {...work} done={doneSoFar(folded)} open={aberto} onPress={virar} /></PauseOffScreen> : <Pressable
         onPress={virar}
         hitSlop={6}
-        style={({ pressed }) => [styles.head, pressed && { backgroundColor: theme.tokens.bg.hover }]}
+        style={({ pressed }) => [styles.head, !aberto && styles.collapsed, pressed && { backgroundColor: theme.tokens.bg.hover }]}
         accessibilityRole="button"
         accessibilityLabel={[titulo + chamadas, memorias, falhas].filter(Boolean).join(', ')}
         accessibilityState={{ expanded: aberto }}
@@ -129,6 +129,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[1],
     borderRadius: theme.base.radius.sm,
   },
+  // Mantém o alvo de toque e aproxima o resumo fechado da resposta sem mudar o intervalo da lista.
+  collapsed: { paddingTop: theme.base.space[3], paddingLeft: 0, marginLeft: -theme.base.space[1] },
   titulo: { flex: 1, minWidth: 0, ...theme.type.meta },
   // Fio à esquerda em vez de caixa: o trabalho é aparte da conversa, não um cartão — superfície
   // própria aqui viraria retângulo chapado por cima do papel de parede.
