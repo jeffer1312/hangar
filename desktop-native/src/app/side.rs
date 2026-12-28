@@ -391,6 +391,11 @@ pub(super) fn tokens(n: f64) -> String {
     else { format!("{}", n.round()) }
 }
 
+fn context_available(status: &StatusFields) -> Option<f64> {
+    let (used, total) = (status.ctx_used?, status.ctx_total?);
+    (used >= 0. && total > 0.).then(|| (total - used).max(0.))
+}
+
 /// Onde o Claude compacta sozinho e quanto falta; `None` sem ponto de compactação.
 pub(super) fn compact_line(status: Option<&StatusFields>) -> Option<String> {
     let status = status?;
@@ -913,16 +918,42 @@ impl Hangar {
         let (provider, _) = self.provider();
         let provider = provider.to_owned();
         let pct = status.and_then(|s| s.ctx_pct);
+        let level = status.and_then(chrome::ContextLevel::of);
+        let pct_color = chrome::level_text(level, theme::text());
+        let compacts = compact_line(status);
         let used = status.and_then(|s| s.ctx_used).map(tokens);
         let total = status.and_then(|s| s.ctx_total).map(tokens);
+        if appearance::conversation_beta() {
+            let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(22.)).line_height(px(24.))
+                .font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
+                .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
+            let caption = used.zip(total).map(|(used, total)| {
+                let available = status.and_then(context_available).map(|n| tr("side_context_available").replace("{tokens}", &tokens(n)));
+                div().mt(px(6.)).flex().flex_wrap().items_baseline().justify_between().gap(px(6.)).text_color(theme::muted())
+                    .child(div().flex().items_baseline().flex_wrap().gap(px(4.)).text_size(px(13.5))
+                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(used))
+                        .child(tr("beta_side_ctx_of")).child(total).child(tr("beta_side_ctx_tokens")))
+                    .when_some(available, |el, text| el.child(div().text_size(px(12.5)).child(text)))
+            });
+            let before = theme::before_themes();
+            // Só a marca de compactação muda a cor da barra.
+            let marked = level.filter(|l| l.compact.is_some());
+            let bar = div().relative().mt(px(12.)).h(px(6.)).w_full().rounded(px(3.))
+                .map(|el| if before { el.bg(theme::border_strong()) } else { el.bg(theme::inset()).border_1().border_color(theme::border()) })
+                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(marked.map_or_else(theme::accent, |l| l.color())).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)))
+                .children(marked.and_then(|l| l.compact).map(chrome::compact_tick));
+            return div().flex().flex_col()
+                .child(div().flex().items_center().justify_between().gap(px(8.)).child(beta_title(tr("side_context_usage")).mb_0()).child(number))
+                .children(caption).child(bar)
+                .children(compacts.map(|text| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(text)))
+                .children(self.limited_line().map(|line| line.mt(px(10.)).text_size(px(12.5))))
+                .into_any_element();
+        }
         let window_text = match (used, total) {
             (Some(u), Some(t)) => tr("side_ctx_of").replace("{used}", &u).replace("{total}", &t),
             (None, Some(t)) => t,
             _ => String::new(),
         };
-        let level = status.and_then(chrome::ContextLevel::of);
-        let pct_color = chrome::level_text(level, theme::text());
-        let compacts = compact_line(status);
         let cost = if provider == "codex" {
             let owned = self.selected_key().and_then(|key| self.side.cost.as_ref().filter(|(owner, ..)| owner == &key));
             match owned {
@@ -937,34 +968,6 @@ impl Hangar {
                 Some((_, None, error)) => Some(("—".into(), error.clone())),
             }
         } else { status.and_then(|s| s.cost_usd).map(|usd| (self.money(usd), Some(tr("side_cost_session")))) };
-        // Conversa nova: só o número, "224k de 1M tokens" na mesma linha e a barra; custo, turno e cotas ficam fora, mas o
-        // limite batido fica, com a hora em que volta.
-        if appearance::conversation_beta() {
-            let used = status.and_then(|s| s.ctx_used).map(tokens);
-            let total = status.and_then(|s| s.ctx_total).map(tokens);
-            let caption = match (used, total) {
-                (Some(u), Some(t)) => Some(div().flex().items_baseline().gap(px(4.)).child(div().font_family(crate::theme::MONO).child(u))
-                    .child(tr("beta_side_ctx_of")).child(div().font_family(crate::theme::MONO).child(t)).child(tr("beta_side_ctx_tokens"))),
-                _ => None,
-            };
-            let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(30.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
-                .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
-            let before = theme::before_themes();
-            // Sem ponto de compactação a barra fica sempre no destaque: o aviso é só do número.
-            let marked = level.filter(|l| l.compact.is_some());
-            let bar = div().relative().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.))
-                .map(|el| if before { el.bg(theme::border_strong()) } else { el.bg(theme::inset()).border_1().border_color(theme::border()) })
-                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(marked.map_or_else(theme::accent, |l| l.color())).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)))
-                .children(marked.and_then(|l| l.compact).map(chrome::compact_tick));
-            let _ = (cost, width, cx);
-            return div().flex().flex_col().child(beta_title(tr("beta_side_context")))
-                .child(div().flex().items_baseline().gap(px(10.)).min_w_0().child(number)
-                    .children(caption.map(|c| c.min_w_0().text_size(px(13.5)).text_color(theme::muted()))))
-                .child(bar)
-                .children(compacts.map(|text| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(text)))
-                .children(self.limited_line().map(|line| line.mt(px(10.)).text_size(px(12.5))))
-                .into_any_element();
-        }
         let mut line = Vec::new();
         if self.chat.state.state != "working" {
             if let Some(at) = self.selected.as_ref().and_then(|s| s.last_activity) { line.push((tr("side_idle_for").replace("{t}", &ago(now_seconds() - at)), false)); }
@@ -977,8 +980,7 @@ impl Hangar {
         // barra larga, a linha do turno e as janelas de cota lado a lado, tudo num bloco só. Painel até 380 px segue a
         // container query do web: legenda desce para a linha de baixo e as partes da linha do turno empilham.
         let narrow = width <= 380.;
-        // Conversa nova: o número não disputa atenção com o andamento e a decisão pendente.
-        let big = if appearance::conversation_beta() { 30. } else { 44. };
+        let big = 44.;
         let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(big)).line_height(px(big)).font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
             .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
         let caption = div().min_w_0().flex().items_baseline().when(narrow, |el| el.flex_wrap()).text_xs().text_color(theme::faint())
@@ -1270,29 +1272,26 @@ impl Hangar {
         let project_tip = project.map(|p| tr("shortcuts_project_tip").replace("{name}", &p.name));
         let busy = key.as_ref().is_some_and(|key| self.uploading.contains_key(key));
         let running = self.side.run.as_ref().is_some_and(|(owner, on)| *on && Some(owner) == key.as_ref());
-        // "Ações" do mock: grade de blocos iguais, ícone em cima e rótulo embaixo. As colunas saem da largura do painel
-        // (mais colunas quando ele alarga, no máximo cinco), e cada bloco tem a largura exata da coluna: a grade fica no
-        // mesmo recuo do título, sem sobra desigual no fim da linha.
         let beta = appearance::conversation_beta();
-        let (_, tile) = shortcut_grid(width - SIDE_PAD * 2. - PANEL_EDGE, list.len());
-        // Conversa nova: três por linha, ícone e nome lado a lado, numa caixa de 40 px com borda.
-        let tile = if beta { beta_tile_width(width - BETA_SIDE_PAD * 2. - PANEL_EDGE, list.len()) } else { tile };
+        let count = list.len();
+        let tile = if beta { beta_tile_width(beta_inner_width(width), count) }
+            else { shortcut_grid(width - SIDE_PAD * 2. - PANEL_EDGE, count).1 };
         // Uma linha por atalho No Hangar vivo que outra sessão abriu: vale também onde a dica do bloco não aparece.
         let notes = key.as_ref().map(|key| self.hangar_notes(&key.server, &key.name, &list)).unwrap_or_default();
         // O respiro do topo é da GRADE, não do bloco: reservado só onde a marca "No Hangar" aparecia, ele empurrava
         // aquele bloco para baixo e tirava ícone e rótulo do prumo dos vizinhos.
-        let lift = if key.as_ref().is_some_and(|key| list.iter().any(|(_, s, _)| self.tile_for(&key.server, &key.name, s).mark)) { 22. } else { 8. };
+        let lift = if !beta && key.as_ref().is_some_and(|key| list.iter().any(|(_, s, _)| self.tile_for(&key.server, &key.name, s).mark)) { 22. } else { 8. };
         let buttons: Vec<Button> = list.into_iter().map(|(id, shortcut, own)| {
             // O ícone salvo (glifo ou emoji), como no web; anexos mantém o clipe e Rodar vira parada acesa com o run vivo.
-            // 18 px é a medida do web (`.acao-bloco svg`): em 16 o ícone ficava miúdo dentro do bloco.
+            let (size, ink) = if beta { (16., theme::text()) } else { (18., theme::muted()) };
             let icon = match &shortcut {
-                Shortcut::Attach => chrome::small_icon(IconName::Paperclip, 18., theme::muted()).into_any_element(),
-                Shortcut::Run if running => chrome::small_icon(IconName::CircleStop, 18., theme::accent()).into_any_element(),
-                Shortcut::Run => chrome::small_icon(IconName::Play, 18., theme::muted()).into_any_element(),
-                Shortcut::Terminal | Shortcut::External => chrome::small_icon(IconName::SquareTerminal, 18., theme::muted()).into_any_element(),
-                Shortcut::Mode => chrome::small_icon(IconName::GitBranch, 18., theme::muted()).into_any_element(),
-                Shortcut::Browser => chrome::small_icon(IconName::Globe, 18., theme::muted()).into_any_element(),
-                Shortcut::Send { icon, .. } | Shortcut::Shell { icon, .. } => shortcuts::icon_element(icon.as_deref(), 18., theme::muted()),
+                Shortcut::Attach => chrome::small_icon(IconName::Paperclip, size, ink).into_any_element(),
+                Shortcut::Run if running => chrome::small_icon(IconName::CircleStop, size, theme::accent()).into_any_element(),
+                Shortcut::Run => chrome::small_icon(IconName::Play, size, ink).into_any_element(),
+                Shortcut::Terminal | Shortcut::External => chrome::small_icon(IconName::SquareTerminal, size, ink).into_any_element(),
+                Shortcut::Mode => chrome::small_icon(IconName::GitBranch, size, ink).into_any_element(),
+                Shortcut::Browser => chrome::small_icon(IconName::Globe, size, ink).into_any_element(),
+                Shortcut::Send { icon, .. } | Shortcut::Shell { icon, .. } => shortcuts::icon_element(icon.as_deref(), size, ink),
             };
             let (label, tip) = match &shortcut {
                 Shortcut::Run if running => (tr("run_running"), tr("run_running_open")),
@@ -1320,34 +1319,26 @@ impl Hangar {
             let edge = tone.map_or_else(theme::control_border, |(color, alpha)| color.opacity(alpha));
             let accessible = if live.line.is_empty() { label.clone() } else { format!("{label} · {}", live.line) };
             if beta {
-                let icon = match &shortcut {
-                    Shortcut::Attach => chrome::small_icon(IconName::Paperclip, 16., theme::text()).into_any_element(),
-                    Shortcut::Run if running => chrome::small_icon(IconName::CircleStop, 16., theme::accent()).into_any_element(),
-                    Shortcut::Run => chrome::small_icon(IconName::Play, 16., theme::text()).into_any_element(),
-                    Shortcut::Terminal | Shortcut::External => chrome::small_icon(IconName::SquareTerminal, 16., theme::text()).into_any_element(),
-                    Shortcut::Mode => chrome::small_icon(IconName::GitBranch, 16., theme::text()).into_any_element(),
-                    Shortcut::Browser => chrome::small_icon(IconName::Globe, 16., theme::text()).into_any_element(),
-                    Shortcut::Send { icon, .. } | Shortcut::Shell { icon, .. } => shortcuts::icon_element(icon.as_deref(), 16., theme::text()),
-                };
                 let fill = tone.map_or_else(theme::raised, |(color, _)| color.opacity(0.08));
                 let faint = text_tone.unwrap_or_else(theme::faint);
-                // O estado do terminal desce para baixo do nome; o ladrilho só cresce quando há essa linha.
-                let line = (!live.line.is_empty()).then(|| div().min_w_0().flex().items_center().gap(px(5.)).text_size(px(11.5)).text_color(faint)
-                    .when(live.state == hangar_live::TileState::Running, |el| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme::success())))
+                let status_color = if live.state == hangar_live::TileState::Exited { theme::danger_text() } else { faint };
+                let line = (!live.line.is_empty()).then(|| div().min_w_0().flex().items_center().gap(px(5.)).text_size(px(11.5)).line_height(px(16.)).text_color(status_color)
+                    .when(matches!(live.state, hangar_live::TileState::Running | hangar_live::TileState::Exited),
+                        |el| el.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(status_color)))
                     .child(div().min_w_0().truncate().child(live.line.clone())));
-                let padded = line.is_some();
                 return Button::new(SharedString::from(id))
                     .custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-                    .w(px(tile)).flex_shrink_0().h_auto().min_h(px(40.)).p_0().rounded(px(10.))
+                    .w(px(tile)).flex_shrink_0().h_auto().min_h(px(52.)).p_0().rounded(px(10.))
                     .tooltip(tip).accessibility_label(accessible).disabled(!readable || busy || (shortcut == Shortcut::Mode && !idle))
                     .when(missing.is_some(), |el| el.opacity(0.55))
-                    .child(div().relative().w_full().h_full().min_h(px(40.)).rounded(px(10.)).border_1().border_color(if tone.is_some() { edge } else { theme::border_strong() })
-                        .px(px(8.)).when(padded, |el| el.py(px(5.))).flex().items_center().justify_center().gap(px(8.))
-                        // As marcas do bloco antigo em ícone, no canto: o texto delas está na dica.
-                        .when(own, |el| el.child(div().absolute().top(px(4.)).right(px(5.)).child(chrome::small_icon(IconName::Folder, 10., theme::faint()))))
-                        .when(live.mark, |el| el.child(div().absolute().top(px(4.)).right(px(if own { 18. } else { 5. })).child(chrome::small_icon(IconName::Globe, 10., faint))))
-                        .text_size(px(13.5)).child(icon)
-                        .child(div().min_w_0().flex().flex_col().child(div().min_w_0().truncate().child(label)).children(line)))
+                    .child(div().w_full().h_full().min_h(px(52.)).rounded(px(10.)).border_1().border_color(if tone.is_some() { edge } else { theme::border_strong() })
+                        .px(px(12.)).py(px(6.)).flex().items_center().gap(px(8.)).text_left().text_size(px(13.5))
+                        .child(div().flex_shrink_0().child(icon))
+                        .child(div().flex_1().min_w_0().flex().flex_col()
+                            .child(div().w_full().whitespace_normal().line_clamp(2).text_ellipsis().line_height(px(17.)).child(label))
+                            .children(line))
+                        .when(own, |el| el.child(chrome::small_icon(IconName::Folder, 13., theme::faint()).flex_shrink_0()))
+                        .when(live.mark, |el| el.child(chrome::small_icon(IconName::Globe, 13., faint).flex_shrink_0())))
                     .on_click(cx.listener(move |this, _, window, cx| this.run_shortcut(shortcut.clone(), false, window, cx)));
             }
             Button::new(SharedString::from(id))
@@ -1384,7 +1375,7 @@ impl Hangar {
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(super::settings::Page::Shortcuts, window, cx)));
         Some(div().flex().flex_col().gap(px(10.))
             .child(div().flex().items_center().justify_between()
-                .child(if beta { beta_title(tr("side_actions")).mb_0() } else { chrome::section_label(tr("side_actions")) })
+                .child(if beta { beta_count_title(tr("side_actions"), count) } else { chrome::section_label(tr("side_actions")) })
                 .child(div().flex().items_center().gap(px(2.)).child(self.transfer_menu_button(cx)).child(add)))
             .child(grid)
             // Uma nota só para todos os terminais abertos por outra sessão, com o nome do atalho em destaque.
@@ -1525,10 +1516,10 @@ impl Hangar {
         let tab = (!self.subagent_tab_open() && !menu).then(|| self.side_tab());
         self.show_tree(tab == Some(SideTab::Files), None, cx);
         let tab_in = self.side_tab_in(window, cx);
-        // Fileira de abas do web: régua de ponta a ponta com o sublinhado da escolhida por cima dela; o rótulo da
-        // primeira aba cai na mesma margem de 16 px das seções, e o recolher fica à parte, no canto. A altura casa o centro
-        // do recolher com os botões do cabeçalho da conversa.
-        let header = div().flex_shrink_0().h(px(44.)).relative().pl_2().pr_2().flex().items_center().gap_2()
+        let beta = appearance::conversation_beta();
+        // O botão da aba já tem recuo interno. Em painéis estreitos as abas precisam de toda a largura.
+        let header = div().flex_shrink_0().h(px(44.)).relative().flex().items_center().gap_2()
+            .map(|el| if beta && width >= 380. { el.px(px(BETA_SIDE_PAD - 8.)) } else { el.px_2() })
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(theme::border()))
             .child(self.render_side_title(cx))
             .when(self.side_tools(), |el| el.child(chrome::icon_button("side-tools", IconName::Plus, tr("side_tools"), cx).flex_shrink_0()
@@ -1537,9 +1528,6 @@ impl Hangar {
             .child(chrome::icon_button("side-toggle", IconName::PanelRight, tr("side_hide"), cx).flex_shrink_0()
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))));
         let orq = session.orq();
-        // Conversa nova: seções com mais ar e título em versalete; o verbo do terminal não aparece aqui (já está na
-        // linha do turno, na dica).
-        let beta = appearance::conversation_beta();
         let section = move |body: AnyElement| div().map(|el| if beta { el.px(px(BETA_SIDE_PAD)).py(px(18.)) } else { el.px_4().py(px(14.)) })
             .border_b_1().border_color(theme::border()).child(body);
         let detail = detail.filter(|_| !beta);
@@ -1571,7 +1559,9 @@ impl Hangar {
             if !read_only {
                 // Telas (os prints de antes e depois) moram sob a linha do git; sem repositório, ficam numa seção só delas.
                 // A seção só se monta com o Contexto à vista; a lista e os cartões da conversa são lidos por fora dela.
-                let screens = if tab == Some(SideTab::Context) && !orq { self.render_visual_section(window, cx) } else { None };
+                let screens = if tab == Some(SideTab::Context) && !orq {
+                    self.render_visual_section(beta.then(|| beta_inner_width(width)), window, cx)
+                } else { None };
                 match self.render_project(status.as_ref(), cx) {
                     Some(project) => content = content.child(section(div().flex().flex_col().child(project)
                         .children(screens.map(|screens| screens.mt(px(16.)))).into_any_element())),
@@ -1652,9 +1642,14 @@ impl Hangar {
                 .child(div().flex_shrink_0().map(|el| if beta { el.px(px(BETA_SIDE_PAD)).py(px(14.)).text_size(px(12.5)) } else { el.px_4().py_3().text_size(px(11.)) })
                     // O rodapé fala da sessão aberta, não da conversa ao lado.
                     .flex().when(linked, |el| el.hidden()).items_center().justify_between().gap_2().border_t_1().border_color(theme::border())
-                    .child(div().min_w_0().truncate().text_color(theme::faint()).child(if beta {
-                        tr("beta_side_footer").replace("{agent}", &agent_label(&session.provider)).replace("{server}", &server)
-                    } else { format!("{} · {server}", agent_label(&session.provider)) }))
+                    .child(if beta {
+                        div().min_w_0().flex().items_center().gap(px(7.)).text_color(theme::muted())
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(agent_label(&session.provider)))
+                            .child("·").child(chrome::small_icon(IconName::Monitor, 14., theme::muted()).flex_shrink_0())
+                            .child(div().min_w_0().truncate().child(tr("side_context_server").replace("{server}", &server)))
+                    } else {
+                        div().min_w_0().truncate().text_color(theme::faint()).child(format!("{} · {server}", agent_label(&session.provider)))
+                    })
                     .when(queued > 0, |el| el.child(div().flex_shrink_0().text_color(theme::muted()).child(tr("side_queued").replace("{n}", &queued.to_string()))))),
                 px(if floating { theme::panel_radius() } else { 0. })))
             .child(handle)
@@ -1695,16 +1690,25 @@ const SIDE_PAD: f32 = 16.;
 /// Conversa nova: recuo das seções e vão entre as ações, os do mockup.
 const BETA_SIDE_PAD: f32 = 22.;
 const BETA_TILE_GAP: f32 = 8.;
+const BETA_TILE_MIN: f32 = 184.;
 
-/// Conversa nova: largura de cada ação, três por linha (ou menos, quando há menos), dividindo a linha inteira.
+fn beta_inner_width(width: f32) -> f32 { width - BETA_SIDE_PAD * 2. - PANEL_EDGE }
+
+/// O ícone e as marcas dividem a largura com o nome. A última coluna só entra se ainda couber o rótulo.
 fn beta_tile_width(inner: f32, count: usize) -> f32 {
-    let columns = count.clamp(1, 3) as f32;
+    let fitting = ((inner + BETA_TILE_GAP) / (BETA_TILE_MIN + BETA_TILE_GAP)).floor() as usize;
+    let columns = fitting.min(count).clamp(1, 3) as f32;
     ((inner - BETA_TILE_GAP * (columns - 1.)) / columns).floor()
 }
 
-/// Título de seção da conversa nova: 12 px, negrito, em maiúsculas e apagado.
 pub(super) fn beta_title(text: String) -> Div {
-    div().mb(px(12.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(text.to_uppercase())
+    div().min_w_0().mb(px(12.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(text)
+}
+
+pub(super) fn beta_count_title(text: String, count: usize) -> Div {
+    div().min_w_0().flex().items_center().gap(px(8.)).child(beta_title(text).mb_0())
+        .child(div().flex_shrink_0().rounded(px(5.)).border_1().border_color(theme::border()).bg(theme::raised())
+            .px(px(6.)).text_size(px(11.)).line_height(px(16.)).font_family(theme::MONO).text_color(theme::muted()).child(count.to_string()))
 }
 const SHORTCUT_GAP: f32 = 6.;
 const SHORTCUT_MIN: f32 = 76.;
@@ -1776,6 +1780,7 @@ fn external_command(_name: &str) -> Option<std::process::Command> { None }
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
+    use super::{StatusFields, beta_inner_width, beta_tile_width, context_available};
     use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, RepoRow, SHORTCUT_GAP, SIDE_PAD, Shortcut, Side, child_rows, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, tokens};
     use crate::appearance;
 
@@ -1909,6 +1914,27 @@ mod tests {
         assert_eq!(side.fitted(1920., false, tabs, true), Some(806.));
         assert_eq!(side.fitted(1000., false, tabs, true), Some(420.));
         assert_eq!(side.fitted(1100., false, sidebar, true), Some(1100. - sidebar - CHAT_MIN));
+    }
+
+    #[test]
+    fn beta_shortcuts_keep_room_for_labels_at_each_panel_width() {
+        assert_eq!(beta_tile_width(beta_inner_width(MIN_WIDTH), 9), 193.);
+        assert_eq!(beta_tile_width(beta_inner_width(447.6), 9), 196.);
+        assert_eq!(beta_tile_width(beta_inner_width(664.), 9), 200.);
+        assert_eq!(beta_tile_width(616., 2), 304.);
+        assert_eq!(beta_tile_width(616., 1), 616.);
+    }
+
+    #[test]
+    fn free_context_needs_both_counts_and_never_goes_negative() {
+        let mut status = StatusFields { ctx_total: Some(828_000.), ..Default::default() };
+        assert_eq!(context_available(&status), None);
+        status.ctx_used = Some(388_000.);
+        assert_eq!(context_available(&status), Some(440_000.));
+        status.ctx_used = Some(829_000.);
+        assert_eq!(context_available(&status), Some(0.));
+        status.ctx_total = None;
+        assert_eq!(context_available(&status), None);
     }
 
     #[test]

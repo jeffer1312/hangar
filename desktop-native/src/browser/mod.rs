@@ -193,6 +193,9 @@ pub enum Event {
     /// Endereço de app da máquina (`slack://…`, `mailto:…`) que a página pediu: a página fica onde está e o sistema
     /// o abre (`model::external_url`).
     External(String),
+    /// Texto que a página copiou (botão "Copiar"): o Chromium sem janela só o põe na área de transferência dele.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Copied(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

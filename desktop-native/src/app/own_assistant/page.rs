@@ -3,7 +3,7 @@
 use super::*;
 use crate::browser::{Engine, Event as Heard, Pointer};
 #[cfg(not(target_os = "macos"))]
-use crate::app::{browser::{SELECTION, cursor_at, cursor_style}, page_card::{Running, dialog_box, forward_key}};
+use crate::app::{browser::{cursor_at, cursor_style}, page_card::{GESTURE, Running, dialog_box, forward_key}};
 use std::{cell::Cell, rc::Rc};
 
 /// O que a página conta ao app.
@@ -64,6 +64,9 @@ pub(super) struct Page {
     pub(super) focus: FocusHandle,
     origin: Rc<Cell<Point<Pixels>>>,
     pressed: bool,
+    /// O último clique ou tecla da pessoa: só logo depois dele o que a página copia vai ao sistema.
+    #[cfg(not(target_os = "macos"))]
+    gesture: Option<std::time::Instant>,
     loading: bool,
     /// A página à vista é da origem configurada: só dela as mensagens valem.
     home: bool,
@@ -104,7 +107,7 @@ impl Page {
             loading: false, home: false, ready: false, wanted: false, error: None, down: false, #[cfg(target_os = "macos")] arrived: false, shown: Rc::default(), external: None,
             #[cfg(not(target_os = "macos"))] cursor: CursorStyle::Arrow,
             #[cfg(not(target_os = "macos"))] probe: (false, None),
-            #[cfg(not(target_os = "macos"))] signed: false,
+            #[cfg(not(target_os = "macos"))] signed: false, #[cfg(not(target_os = "macos"))] gesture: None,
             seq: 0, _start: Task::ready(()),
         });
         page.update(cx, |page, cx| page.start(window, cx));
@@ -281,6 +284,8 @@ impl Page {
                 self.external = Some(now);
                 open_external(&url, cx);
             }
+            #[cfg(not(target_os = "macos"))]
+            Heard::Copied(text) if self.gesture.is_some_and(|at| at.elapsed() < GESTURE) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Heard::Escape if self.site.transparent => cx.emit(Said::Escape),
             Heard::Closed => { self.running = None; self.fail(tr("browser_err_closed"), cx); }
             _ => {}
@@ -340,7 +345,11 @@ impl Page {
     fn pointer(&mut self, kind: Pointer, button: MouseButton, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
         if self.dialog_open() { return; }
         match kind {
-            Pointer::Down => self.pressed = true,
+            Pointer::Down => {
+                self.pressed = true;
+                #[cfg(not(target_os = "macos"))]
+                { self.gesture = Some(std::time::Instant::now()); }
+            }
             // Soltura de um arrasto que não começou nesta página não é dela.
             Pointer::Up if !std::mem::take(&mut self.pressed) => return,
             _ => {}
@@ -351,6 +360,7 @@ impl Page {
     #[cfg(not(target_os = "macos"))]
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog_open() { return; }
+        self.gesture = Some(std::time::Instant::now());
         let k = &event.keystroke;
         // Na aba o Esc é da página, que sai da conversa em tela cheia com ele.
         if self.site.transparent && k.key == "escape" { cx.stop_propagation(); return cx.emit(Said::Escape); }
@@ -359,7 +369,7 @@ impl Page {
         cx.stop_propagation();
         // A página tem área de transferência própria: a seleção é lida antes da tecla, que no Ctrl+X a apaga.
         if (k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift && matches!(k.key.as_str(), "c" | "x")) || (k.modifiers.control && k.key == "insert") {
-            let read = engine.cdp().call("Runtime.evaluate", json!({"expression": SELECTION, "returnByValue": true}));
+            let read = engine.cdp().call("Runtime.evaluate", json!({"expression": format!("{}(document.activeElement)", crate::browser::model::SELECTED_TEXT), "returnByValue": true}));
             cx.spawn(async move |_, cx| if let Ok(read) = read.await && let Some(text) = read["result"]["value"].as_str().filter(|t| !t.is_empty()) {
                 cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
             }).detach();

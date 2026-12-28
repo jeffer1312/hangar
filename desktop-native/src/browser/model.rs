@@ -124,6 +124,10 @@ pub fn allowed_request(address: &str) -> bool {
     allowed_navigation(address) || ["about:", "blob:", "data:"].iter().any(|p| address.starts_with(p))
 }
 
+/// Função da página: o texto marcado no campo dado ou, fora de campo, na página; nunca o de senha.
+#[cfg(not(target_os = "macos"))]
+pub const SELECTED_TEXT: &str = "(a=>{if(a&&a.type==='password')return '';if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA')&&a.selectionStart!=null)return a.value.slice(a.selectionStart,a.selectionEnd);return String(getSelection())})";
+
 /// Esquemas que ficam no navegador: web, documentos dele e páginas internas. O script da página usa a mesma lista.
 pub const BROWSER_SCHEMES: [&str; 16] = ["http", "https", "about", "data", "blob", "file", "javascript", "ws", "wss", "filesystem",
     "view-source", "devtools", "chrome", "chrome-extension", "chrome-untrusted", "edge"];
