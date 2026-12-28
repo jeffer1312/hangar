@@ -689,13 +689,14 @@ impl Watcher {
         };
         if let Some(target) = registry.codex_terminals().await.into_iter().find(|t|t.name == name) {
             // Sem sidecar, a conversa atual quem sabe é o ator: `target.transcript` é a da adoção, anterior a um `/new`.
-            let view = match registry.handle(&target.key,target.generation).await {
-                Ok(handle) if transcript.is_none() => handle.view().await.unwrap_or_default(),
-                _ => Value::Null,
+            let fallback = if transcript.is_some() { None } else {
+                let view = match registry.handle(&target.key,target.generation).await { Ok(handle) => handle.view().await, Err(error) => Err(error) };
+                view.inspect_err(|error|tracing::warn!(session=%name,code=%error.code,"conversa atual do Codex não lida ao encerrar; o nome fechado fica sem conversa"))
+                    .ok().and_then(|view|match view["rollout_path"].as_str().filter(|path|!path.is_empty()) {
+                        Some(path) => Some(PathBuf::from(path)),
+                        None => target.transcript.clone().filter(|_|view["thread_id"] == target.thread_id.as_str()),
+                    })
             };
-            let moved = view["thread_id"].as_str().is_some_and(|thread|thread != target.thread_id);
-            let current = view["rollout_path"].as_str().filter(|path|!path.is_empty()).map(PathBuf::from);
-            let fallback = current.or_else(||target.transcript.clone().filter(|_|!moved));
             return Some(self.kill(registry,&target).await.map(|v|with_transcript(v,fallback.as_deref())));
         }
         let meta = match read { Ok(meta) => meta?, Err(error) => return Some(Err(error)) };
