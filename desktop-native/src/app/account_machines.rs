@@ -14,6 +14,8 @@ const READ_EVERY: Duration = Duration::from_secs(60);
 const READ_ENTERED: Duration = Duration::from_secs(15);
 /// Espera entre as tentativas de um computador que não respondeu, em minutos; a última se repete.
 const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
+/// Computador que recusa a credencial que acabou de dar não ganha outra a cada leitura.
+const REENTER_AFTER: Duration = Duration::from_secs(600);
 /// O brilho da linha que acabou de entrar.
 pub(super) const FLASH: Duration = Duration::from_millis(2200);
 
@@ -21,7 +23,7 @@ pub(super) const FLASH: Duration = Duration::from_millis(2200);
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Memory {
-    /// Fora deste app: tirado pela pessoa, ou que recusou a credencial guardada. Só o "Adicionar" o traz de volta.
+    /// Tirados deste app pela pessoa. Só o "Adicionar" os traz de volta.
     kept_out: BTreeSet<String>,
     /// Os avisos de aparelho novo já dispensados.
     dismissed: BTreeSet<String>,
@@ -49,8 +51,7 @@ fn memory_key(host: &str) -> Option<String> {
 
 /// Os endereços do Connect de uma entrada da lista: o dela e o do terceiro caminho.
 pub(super) fn connect_hosts(entry: &ServerEntry) -> Vec<String> {
-    [Some(entry.address.as_str()), entry.connect.as_ref().map(|route| route.url.as_str())].into_iter().flatten()
-        .filter_map(|address| url::Url::parse(address).ok()?.host_str().map(str::to_owned)).collect()
+    [Some(entry.address.as_str()), entry.connect.as_ref().map(|route| route.url.as_str())].into_iter().flatten().filter_map(crate::voice::host_of).collect()
 }
 
 /// A entrada de um computador que ainda não terminou. `next`: quando tenta de novo sozinho (segundos Unix); sem ele, só pelo
@@ -231,9 +232,22 @@ pub(super) struct ThisComputer {
     pub(super) found: Option<(String, String)>,
     /// Está instalado aqui e não respondeu.
     pub(super) unreachable: bool,
+    /// Fora da conta: a conta e o nome em que ele já esteve.
+    pub(super) previous: Option<(String, String)>,
+}
+
+/// A conta e o nome que o Hangar daquele estado já teve; ligado, ou de antes deste campo, nenhum.
+fn previous_link(status: &Value) -> Option<(String, String)> {
+    let field = |name: &str| status["previous"][name].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
+    Some((field("account")?, field("machine_id")?))
 }
 
 impl ThisComputer {
+    /// `host` é ele antes de sair da conta.
+    fn was(&self, host: &str) -> bool {
+        self.host.is_none() && self.previous.as_ref().is_some_and(|(account, name)| split_host(host) == Some((name, account)))
+    }
+
     /// Há um Hangar aqui e ele não disse quem é na conta.
     fn unread(&self) -> bool { !self.read && (self.api.is_some() || self.unreachable) }
 
@@ -262,7 +276,8 @@ async fn read_this(local: Local) -> ThisComputer {
     };
     let Some(api) = api else { return ThisComputer::default() };
     match super::connect::read_status(&api).await {
-        Ok(status) => ThisComputer { host: status["host"].as_str().map(str::to_owned), link_session: status["link_session"] == true, read: true, api: Some(api), found, unreachable: false },
+        Ok(status) => ThisComputer { host: status["host"].as_str().map(str::to_owned), link_session: status["link_session"] == true, previous: previous_link(&status),
+            read: true, api: Some(api), found, unreachable: false },
         // Hangar de antes do Connect: não está em conta nenhuma.
         Err(error) if error.status == Some(404) => ThisComputer { read: true, api: Some(api), found, ..ThisComputer::default() },
         Err(error) => {
@@ -286,9 +301,11 @@ const LAST_NUMBER: usize = 9;
 /// `machine` é `base` ou um dos números que a ligação lhe daria; "casamento" não é "casa".
 fn is_name_of(machine: &str, base: &str) -> bool { (1..=LAST_NUMBER).any(|n| numbered_name(base, n) == machine) }
 
-/// Liga o Hangar de `api` à conta com a sessão do app e devolve o estado do Connect dele. Nome já usado por outro computador nunca
-/// é tomado: tenta o seguinte.
+/// Liga o Hangar de `api` à conta com a sessão do app e devolve o estado do Connect dele. O nome que ele já teve nela vem antes de
+/// `base`; o de outro computador nunca é tomado: tenta o seguinte.
 pub(super) async fn link_this_computer(api: &Api, account: &str, token: &str, base: &str) -> Result<Value, Failure> {
+    let before = super::connect::read_status(api).await.ok().as_ref().and_then(previous_link).filter(|(owner, _)| owner == account);
+    let base = before.as_ref().map_or(base, |(_, name)| name);
     let mut n = 1;
     loop {
         let body = json!({"service_url": CONNECT_SERVICE_URL, "account": account, "session_token": token, "only_new": true,
@@ -347,9 +364,13 @@ pub(in crate::app) struct AccountWatch {
     memory_failing: bool,
     pub(super) list: Option<Result<Vec<ConnectMachine>, String>>,
     pub(super) this: Option<ThisComputer>,
-    /// Por endereço: o pedido que ainda não terminou, e quando cada um entrou, para o brilho da linha.
+    /// Por endereço: o pedido que ainda não terminou, e quando cada um entrou, para o brilho da linha e a espera da reentrada.
     attempts: HashMap<String, Attempt>,
     added_at: HashMap<String, Instant>,
+    /// Os endereços salvos que recusaram a credencial deste app (401), até a máquina aceitar uma.
+    refused: HashSet<String>,
+    /// Os que já têm a credencial nova e seguem abertos com a antiga.
+    reconnect: HashSet<String>,
     /// Falhas seguidas de cada um: o tamanho da espera.
     tries: HashMap<String, usize>,
     announced: HashSet<String>,
@@ -374,6 +395,14 @@ pub(in crate::app) struct AccountWatch {
 }
 
 impl AccountWatch {
+    /// A máquina de `address` respondeu à credencial deste app; recusada agora (`true`), a conta é relida já.
+    pub(super) fn credential_answered(&mut self, address: String, refused: bool) -> bool {
+        if !refused { self.refused.remove(&address); }
+        let new = refused && self.refused.insert(address);
+        if new { self.last_read = None; }
+        new
+    }
+
     /// Liberado agora: as recusas de antes já não valem, e tudo entra sozinho.
     pub(super) fn forget_failures(&mut self) {
         self.attempts.retain(|_, attempt| !matches!(attempt, Attempt::Failed { .. }));
@@ -503,6 +532,7 @@ impl Hangar {
 
     /// Cada computador ligado da conta que falta neste app ganha um pedido.
     pub(super) fn add_missing(&mut self, source: &AccountSource, machines: &[ConnectMachine], window: &mut Window, cx: &mut Context<Self>) {
+        self.reconnect_entered(window, cx);
         // Antes da primeira leitura deste computador não se sabe se ele é um deles.
         let Some(this) = self.account.this.clone() else { return };
         if self.account_memory().is_none() { return; }
@@ -510,13 +540,37 @@ impl Hangar {
         let here = super::sign_in::link_name(&super::invite::computer_name().unwrap_or_default());
         let now = super::side::now_seconds();
         let missing: Vec<ConnectMachine> = machines.iter().filter(|machine| !self.is_this_host(&machine.host) && !this.may_be(&machine.host, &here)
-            && !self.in_app_list(&machine.host) && !unreleased(machine)
+            && !self.inside(&machine.host) && !unreleased(machine)
+            && self.account.added_at.get(&machine.host).is_none_or(|at| at.elapsed() >= REENTER_AFTER)
             && enters_alone(machine.online, self.kept_out(&machine.host), self.account.attempts.get(&machine.host), now)).cloned().collect();
         for machine in missing { self.enter_account_machine(source.clone(), machine, false, window, cx); }
     }
 
+    /// Está no app e aceita a credencial dele. A recusada nasce de novo pela conta, que é quem libera este app.
+    fn inside(&self, host: &str) -> bool { self.in_app_list(host) && !self.refuses(host) }
+
+    fn refuses(&self, host: &str) -> bool {
+        self.servers.iter().any(|entry| !entry.disabled && !entry.invite && crate::voice::host_of(&entry.address).as_deref() == Some(host)
+            && self.account.refused.contains(&super::servers::norm(&entry.address)))
+    }
+
+    /// Reabre com a credencial nova o servidor ativo ou a conversa na tela. Trocaria o que a pessoa está digitando (a mensagem da
+    /// fila em edição, ou outro servidor no diálogo de conexão): aí espera a próxima leitura da conta.
+    fn reconnect_entered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for address in std::mem::take(&mut self.account.reconnect) {
+            if self.queue_edit_active() || self.connection_dialog && super::servers::norm(&self.address.read(cx).value()) != address {
+                self.account.reconnect.insert(address);
+                continue;
+            }
+            let Some(entry) = self.servers.iter().find(|entry| super::servers::norm(&entry.address) == address).cloned() else { continue };
+            if self.is_active_key(&address) { self.activate_server(entry, window, cx); }
+            else if self.open_key().as_deref() == Some(address.as_str()) && let Some(session) = self.selected.clone()
+                && let Ok(api) = crate::api::Api::new(&entry.address, &entry.token) { self.open_session(Some(api), session, window, cx); }
+        }
+    }
+
     fn is_this_host(&self, host: &str) -> bool {
-        self.account.this.as_ref().and_then(|this| this.host.as_deref()) == Some(host)
+        self.account.this.as_ref().is_some_and(|this| this.host.as_deref() == Some(host) || this.was(host))
             || self.account.linking.as_deref().is_some_and(|base| split_host(host).is_some_and(|(machine, _)| is_name_of(machine, base)))
     }
 
@@ -526,7 +580,7 @@ impl Hangar {
 
     pub(super) fn account_standing(&self, machine: &ConnectMachine) -> Standing {
         let host = &machine.host;
-        standing(self.is_this_host(host), self.in_app_list(host), machine.online, self.kept_out(host), unreleased(machine), self.account.attempts.get(host))
+        standing(self.is_this_host(host), self.inside(host), machine.online, self.kept_out(host), unreleased(machine), self.account.attempts.get(host))
     }
 
     /// Entrou há pouco: a linha brilha.
@@ -572,14 +626,19 @@ impl Hangar {
                 });
             }
             let result = rx.await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 let same_account = this.account.epoch == epoch;
                 if same_account { this.account.attempts.remove(&host); }
                 if this.account.exits != exits { return; }
                 match result {
                     // O token sai uma vez só e o computador é desta pessoa: fica guardado mesmo se a conta mudou na espera.
                     Ok(Ok((entry, machine_id))) => {
-                        this.keep_entered(entry, machine_id, cx);
+                        let entry = this.keep_entered(entry, machine_id, cx);
+                        let address = super::servers::norm(&entry.address);
+                        if this.account.refused.remove(&address) {
+                            this.account.reconnect.insert(address);
+                            this.reconnect_entered(window, cx);
+                        }
                         if same_account {
                             this.account.tries.remove(&host);
                             this.account.added_at.insert(host, Instant::now());
@@ -653,6 +712,7 @@ impl Hangar {
         (account.waiting, account.blocked, account.requesting) = (None, false, false);
         account.attempts.clear();
         account.tries.clear();
+        account.added_at.clear();
     }
 
     /// "Pedir liberação de novo", depois de a conta tirar o acesso deste app.
@@ -765,7 +825,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{AccountWatch, Attempt, EnterFailure, Memory, Standing, ThisComputer, blocked_by, connect_hosts, enters_alone, gone_hosts, is_name_of, memory_key,
-        newcomers, numbered_name, read_memory, retry_minutes, standing, unreleased};
+        newcomers, numbered_name, previous_link, read_memory, retry_minutes, standing, unreleased};
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
     use hangar_connect_client::{AccountDevice, Code, ConnectMachine, DeviceStatus, Error};
@@ -826,6 +886,26 @@ mod tests {
         assert_eq!(silent().or_before(known()).host.as_deref(), Some(HOST));
         assert_eq!(stopped().or_before(known()).host.as_deref(), Some(HOST));
         assert_eq!(ThisComputer { api: api(), read: true, ..ThisComputer::default() }.or_before(known()).host, None);
+    }
+
+    #[test]
+    fn a_computer_off_the_account_keeps_the_name_it_had_there() {
+        let status = serde_json::json!({"linked": false, "previous": {"account": "jeff", "machine_id": "notebook"}});
+        let this = ThisComputer { previous: previous_link(&status), read: true, ..ThisComputer::default() };
+        assert_eq!(this.previous, Some(("jeff".to_owned(), "notebook".to_owned())));
+        assert!(this.was("notebook.jeff.hangar.dev.br"), "a linha dele na conta não entra como outro computador");
+        for other in [HOST, "notebook.outra.hangar.dev.br"] { assert!(!this.was(other), "{other}"); }
+        let linked = ThisComputer { host: Some(HOST.into()), ..this };
+        assert!(!linked.was("notebook.jeff.hangar.dev.br"), "ligado, quem diz é o endereço de agora");
+        for old in [serde_json::json!({"linked": false}), serde_json::json!({"previous": {"account": "jeff", "machine_id": ""}})] { assert_eq!(previous_link(&old), None); }
+    }
+
+    #[test]
+    fn a_refused_credential_reads_the_account_again_once() {
+        let mut watch = AccountWatch::default();
+        assert!(watch.credential_answered(HOST.into(), true) && watch.refused.contains(HOST));
+        assert!(!watch.credential_answered(HOST.into(), true), "a mesma recusa não relê a conta a cada resposta");
+        assert!(!watch.credential_answered(HOST.into(), false) && watch.refused.is_empty());
     }
 
     #[test]

@@ -11091,7 +11091,7 @@
   "connect_machine_added": "On this device",
   "connect_error_install_id": "Could not read this phone's identifier from the secure store. Try again.",
   "connect_install_code_no_random": "This phone cannot generate a secure identifier, so there is no code. Check the device name instead.",
-  "connect_refused_help": "This device's access was refused or revoked. Ask again and approve it on the machine.",
+  "connect_refused_help": "This device's access was refused. If the account still allows it, it comes back by itself in a few minutes.",
   "connect_reenter": "Sign in again",
   "connect_reenter_unknown": "The machine {name} is not in this account. Sign in to its account to ask again.",
   "connect_reenter_offline": "The machine {name} is offline. Try again when it is back.",

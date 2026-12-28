@@ -204,9 +204,30 @@ fn forget_failed(cause: &io::Error) -> ConnectError {
 #[derive(Deserialize, Serialize)]
 struct LastLink { service_url: String, account: String, machine_id: String, key_hash: String }
 
+fn last_link(dir: &Path) -> Option<LastLink> {
+    std::fs::read(dir.join(LAST_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// O nome que esta máquina teve e a conta dele: quem a religa pede o mesmo, senão ela viraria outro computador.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PreviousName {
+    pub account: String,
+    pub machine_id: String,
+    /// Quando ela saiu dele, em segundos Unix.
+    #[serde(skip)]
+    pub until: u64,
+}
+
+pub fn previous_name(dir: &Path) -> Option<PreviousName> {
+    let last = last_link(dir)?;
+    // O arquivo só é escrito ao desligar.
+    let until = std::fs::metadata(dir.join(LAST_FILE)).and_then(|file| file.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(PreviousName { account: last.account, machine_id: last.machine_id, until })
+}
+
 /// O hash da chave anterior, quando o pedido volta ao nome que esta máquina já teve nesta conta.
 pub fn previous_key(dir: &Path, request: &LinkRequest) -> Option<String> {
-    let last = std::fs::read(dir.join(LAST_FILE)).ok().and_then(|bytes| serde_json::from_slice::<LastLink>(&bytes).ok())?;
+    let last = last_link(dir)?;
     (last.service_url == request.service_url.trim().trim_end_matches('/') && last.account == request.account
         && last.machine_id == request.machine_name).then_some(last.key_hash)
 }
@@ -376,9 +397,12 @@ mod tests {
         let request = |account: &str, name: &str| super::LinkRequest { service_url: linked.service_url.clone(), account: account.into(),
             password: String::new(), session_token: Some("t".into()), only_new: true, machine_name: name.into(), create_account: false, email: None };
         assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-a")), None, "nunca foi ligada");
+        assert_eq!(super::previous_name(dir.path()), None);
         super::write(dir.path(), &linked).unwrap();
         super::remove(dir.path()).unwrap();
         assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-a")), Some(super::key_hash(&linked.machine_key)));
+        let previous = super::previous_name(dir.path()).unwrap();
+        assert_eq!((previous.account.as_str(), previous.machine_id.as_str()), ("acme", "pc-a"));
         assert_eq!(super::previous_key(dir.path(), &request("acme", "pc-b")), None);
         assert_eq!(super::previous_key(dir.path(), &request("outra", "pc-a")), None);
         let kept = std::fs::read_to_string(dir.path().join(super::LAST_FILE)).unwrap();

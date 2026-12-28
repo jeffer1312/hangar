@@ -754,6 +754,30 @@ describe('aparelho da conta', () => {
     expect(inApp()).toEqual(['pc1', 'pc2']);
   });
 
+  it('o computador que recusou a credencial entra de novo sozinho, sem repetir em seguida', async () => {
+    saveDevice();
+    await seed([{ ...entry, token: 'dead-token', disabled: true }]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const approved = { status: 'approved', token: 'device-b' };
+    const calls = network({ device: 'approved', statuses: [approved, approved] });
+    await open();
+    await elapse(6000);
+    expect(servers()).toHaveLength(1);
+    expect(servers()[0]).toMatchObject({ id: 'pc1', token: 'device-b', disabled: false });
+    expect(tickets(calls)).toHaveLength(1);
+
+    // Recusada de novo logo depois: espera, em vez de pedir outra a cada leitura.
+    useServers.getState().markInvalid('pc1', 'device-b');
+    expect(servers()[0].disabled).toBe(true);
+    await connect().refreshMachines();
+    await elapse(60_000, 5000);
+    expect(tickets(calls)).toHaveLength(1);
+    await elapse(10 * 60_000, 30_000);
+    await elapse(6000);
+    expect(tickets(calls)).toHaveLength(2);
+    expect(servers()[0].disabled).toBe(false);
+  });
+
   it('servidor removido na tela de Máquinas não volta na próxima leitura', async () => {
     saveDevice();
     await seed([entry]);
@@ -886,7 +910,7 @@ describe('aparelho da conta', () => {
     expect(vouches(calls)).toHaveLength(1);
   });
 
-  it('pedido vencido registra outro; revogado fica revogado até pedir de novo', async () => {
+  it('pedido vencido registra outro; revogado fica revogado até provar o e-mail de novo', async () => {
     saveDevice();
     const newId = (call: Call) => (registers([call]).length ? json({ device_id: 'ad9', device_secret: 'ad9-secret', status: 'pending' }, 201) : undefined);
     network({ route: (call) => newId(call) ?? (call.url.pathname === '/v1/devices/ad1' ? json({}, 404) : undefined) });
@@ -896,13 +920,18 @@ describe('aparelho da conta', () => {
 
     await connect().signOut();
     saveDevice();
-    const calls = network({ device: 'revoked', route: newId });
+    const calls = network({ device: 'revoked', machines: [], route: (call) => {
+      if (call.url.pathname === '/v1/login/email/confirm') return json({ token: 'proven-token', name: 'acme', created: false });
+      return registers([call]).length ? json({ device_id: 'ad10', device_secret: 'ad10-secret', status: 'approved' }, 201) : undefined;
+    } });
     await open();
     expect(connect().device?.status).toBe('revoked');
     expect(registers(calls)).toEqual([]);
 
-    await connect().requestDeviceAgain();
-    expect(connect().device).toEqual({ id: 'ad9', secret: 'ad9-secret', status: 'pending' });
+    await connect().signOut();
+    expect(vault.has(DEVICE_KEY)).toBe(false);
+    await connect().confirmLoginCode('req1', 'ana@example.com', '123456');
+    expect(connect().device).toEqual({ id: 'ad10', secret: 'ad10-secret', status: 'approved' });
   });
 
   it('cofre ilegível não registra outro aparelho por cima do guardado', async () => {
@@ -1199,7 +1228,7 @@ describe('listas e legendas da tela', () => {
     expect(keys(undefined)).toEqual([]);
   });
 
-  it('situação do computador: a credencial que ele recusou não conta como ausente', () => {
+  it('situação do computador: a credencial que ele recusou aparece como recusada e conta como faltando', () => {
     const base = { access: 'ok', removed: false } as const;
     expect(machineStatus(online, { ...base, server: entry }).kind).toBe('in');
     expect(machineStatus(online, { ...base, server: { ...entry, disabled: true } })).toEqual({ kind: 'refused', error: m.connect_refused_help() });
@@ -1210,6 +1239,10 @@ describe('listas e legendas da tela', () => {
     // O computador é que espera a liberação: nada é pedido a ele até lá.
     expect(machineStatus({ ...online, device_status: 'pending' }, base).kind).toBe('waiting');
     expect(missingMachines([{ ...online, device_status: 'pending' }, { ...online, device_status: 'approved' }], [])).toHaveLength(1);
+    expect(missingMachines([online], [entry])).toEqual([]);
+    expect(missingMachines([online], [{ ...entry, disabled: true }])).toEqual([online]);
+    // De volta à senha guardada depois da recusa: a credencial da conta também se refaz.
+    expect(missingMachines([online], [{ ...entry, credential: undefined, connectOff: true }])).toEqual([online]);
   });
 
   it('computador: no ar com a cidade, desligado com quando e onde foi visto', () => {

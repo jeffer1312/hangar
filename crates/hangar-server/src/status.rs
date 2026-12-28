@@ -478,7 +478,10 @@ pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInf
                 "status_peer_identity", "quem respondeu pela máquina foi esta mesma", json!({})),
             Ok(Ok(Some(body))) => json_no_store(body.to_string()),
             Ok(Ok(None)) => peer_failed(None),
-            Ok(Err(error)) => peer_failed(Some(&error)),
+            Ok(Err(error)) => {
+                if matches!(error, crate::groups::peers::PeerError::Refused { status: 401, .. }) { crate::machine_peers::connect_route::relink(&st, &id, true); }
+                peer_failed(Some(&error))
+            }
             Err(_) => crate::session_write::detail(StatusCode::BAD_GATEWAY, "status_peer_unreachable",
                 "a máquina não mandou o status", json!({"cause": "peer_timeout"})),
         },

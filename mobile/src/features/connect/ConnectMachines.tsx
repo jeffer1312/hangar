@@ -35,6 +35,7 @@ import { DemoButton, Step } from '../demo/parts';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
+import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const DEVICES_REFRESH_MS = 10_000;
@@ -195,9 +196,10 @@ function DeviceState() {
     <MachineGroup><MachineRow title={m.mobile_machines_retry()} action onPress={tap(() => useConnect.getState().refreshDevices())} /></MachineGroup>
   </>;
   if (status === 'pending') return <ReleaseCard />;
+  // Sem a conta, a tela volta à entrada: o código ou o Google provam de novo quem é, e o aparelho entra liberado.
   if (status === 'revoked') return <>
     <Notice text={m.connect_device_revoked_notice()} error />
-    <MachineGroup><MachineRow title={m.connect_device_request_again()} action onPress={tap(() => useConnect.getState().requestDeviceAgain())} /></MachineGroup>
+    <MachineGroup><MachineRow title={m.connect_reenter()} action onPress={tap(() => useConnect.getState().signOut().catch((e: Error) => { toast.erro(e.message); }))} /></MachineGroup>
   </>;
   return null;
 }

@@ -336,6 +336,13 @@ impl Hangar {
         // 401 só é "encerrado" num convite; nos outros continua sendo login perdido.
         let ended = |error: &Failure| error.status == Some(410) || (invite && super::invite::ends_invite(error.status));
         let Some(list) = self.remote.get_mut(&key) else { return Default::default() };
+        match &update {
+            RemoteUpdate::Sessions(Ok(_)) | RemoteUpdate::Stream(Update::Online) => { self.account.credential_answered(key.clone(), false); }
+            RemoteUpdate::Sessions(Err(error)) | RemoteUpdate::Stream(Update::Offline(error)) if error.status == Some(401) => {
+                self.account.credential_answered(key.clone(), true);
+            }
+            _ => {}
+        }
         // Ping e lista igual à de antes não redesenham: cada aviso aqui acordava todas as áreas.
         let mut changed = true;
         let (mut gone, mut parents) = (Vec::new(), Vec::new());
@@ -622,17 +629,15 @@ impl Hangar {
     }
 
     /// 401 pelo Connect: a credencial sai e a máquina reconecta pelos outros caminhos. Sem reconectar, o 401 que vem
-    /// atrás abriria o diálogo de senha, e a senha do dono continua valendo.
+    /// atrás abriria o diálogo de senha, e a senha do dono continua valendo. A credencial nova vem da conta (`add_missing`), se
+    /// ela libera este app.
     pub(super) fn connect_refused(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.servers.iter_mut().find(|s| norm(&s.address) == norm(address)) else { return };
         if entry.connect.is_none() && entry.connect_refused { return; }
-        let hosts = super::account_machines::connect_hosts(entry);
         entry.connect = None;
         entry.connect_refused = true;
         let entry = entry.clone();
         self.persist_servers();
-        // Recusada não é ausente: sem isto a conta a traria de volta sozinha.
-        self.keep_out(hosts, window, cx);
         if self.is_active_key(&norm(address)) { self.activate_server(entry, window, cx); }
         else { self.start_remote_lists(cx); }
     }

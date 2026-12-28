@@ -255,12 +255,14 @@ describe('conta sem computador', () => {
     expect(el.textContent).not.toContain(installCode('a'.repeat(32)));
   });
 
-  it('sem acesso, segue o aviso de antes', async () => {
+  it('sem acesso, avisa e volta à entrada para provar de novo quem é', async () => {
     deviceStatus = 'revoked';
     await render();
     await vi.waitFor(() => expect(el.textContent).toContain(m.connect_device_revoked_notice()));
     expect(el.textContent).not.toContain(m.connect_install_missing());
     expect(el.textContent).toContain(m.connect_account_computers_title());
+    await press(m.connect_reenter());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
   });
 
   it('a demonstração só é oferecida a quem não tem servidor', async () => {
