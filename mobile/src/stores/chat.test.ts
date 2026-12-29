@@ -3321,54 +3321,80 @@ test('applySteer atrasado de antes do rebind não ressuscita bolha antiga', asyn
   chat.release();
 });
 
-test('descarta conversas inativas acima do teto LRU sem remover as retidas ou com envio pendente', async () => {
-  const stores: ReturnType<typeof chatStore>[] = [];
-  for (const n of ['s1', 's2', 's3', 's4', 's5', 's6']) {
-    const s = chatStore('srv1', n);
-    s.retain();
-    await tick();
-    stores.push(s);
+test('descarta conversas inativas acima do teto LRU preservando retidas e com estado pendente', async () => {
+  vi.useFakeTimers();
+  try {
+    const stores: ReturnType<typeof chatStore>[] = [];
+    for (const n of ['s1', 's2', 's3', 's4', 's5', 's6']) {
+      const s = chatStore('srv1', n);
+      s.retain();
+      await vi.advanceTimersByTimeAsync(0);
+      stores.push(s);
+    }
+
+    // s1 fica retida; s2 tem mensagem pendente; s3 tem mutação de fila em curso; s4..s6 ficam inativas comuns.
+    stores[1].use.setState({ pending: [{ id: 'p1', text: 'enviando', solid: true }] });
+    stores[2].use.setState({ queueBusy: true });
+    stores[1].release();
+    stores[2].release();
+    stores[3].release();
+    stores[4].release();
+    stores[5].release();
+
+    // Abre mais duas inativas (s7, s8): s4..s8 são 5 elegíveis → teto 4 descarta só a mais antiga (s4).
+    const s7 = chatStore('srv1', 's7');
+    s7.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    s7.release();
+    const s8 = chatStore('srv1', 's8');
+    s8.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    s8.release();
+
+    // Conferir sobreviventes antes de recriar os descartados.
+    expect(chatStore('srv1', 's1')).toBe(stores[0]);
+    expect(chatStore('srv1', 's2')).toBe(stores[1]);
+    expect(chatStore('srv1', 's3')).toBe(stores[2]);
+    expect(chatStore('srv1', 's5')).toBe(stores[4]);
+    expect(chatStore('srv1', 's6')).toBe(stores[5]);
+    expect(chatStore('srv1', 's7')).toBe(s7);
+    expect(chatStore('srv1', 's8')).toBe(s8);
+
+    // s4 foi descartada pelo teto de 4 inativas em primeiro plano.
+    expect(chatStore('srv1', 's4')).not.toBe(stores[3]);
+
+    // Em segundo plano sobra só 1 inativa elegível (a mais recente), mantendo retidas e protegidas.
+    setChatsForeground(false);
+    expect(chatStore('srv1', 's1')).toBe(stores[0]);
+    expect(chatStore('srv1', 's2')).toBe(stores[1]);
+    expect(chatStore('srv1', 's3')).toBe(stores[2]);
+    // s5, s6, s7 e s8 estavam elegíveis antes de s4 recriada; s5 saiu ao ir para segundo plano.
+    expect(chatStore('srv1', 's5')).not.toBe(stores[4]);
+
+    stores[0].release();
+    setChatsForeground(true);
+  } finally {
+    vi.useRealTimers();
   }
-  // Todas retidas: nenhuma sai do cache.
-  expect(chatStore('srv1', 's1')).toBe(stores[0]);
-
-  // Solta s1, s3, s4, s5, s6; s2 continua retida.
-  stores[0].release();
-  stores[2].release();
-  stores[3].release();
-  stores[4].release();
-  stores[5].release();
-  // s1 foi tocada por último antes do release; abre s7 para passar do teto de 4 inativas e derrubar s3 (mais antiga).
-  const s7 = chatStore('srv1', 's7');
-  s7.retain();
-  await tick();
-  s7.release();
-
-  // s2 segue retida; s3 (inativa mais antiga) foi removida e ganha nova instância.
-  expect(chatStore('srv1', 's2')).toBe(stores[1]);
-  expect(chatStore('srv1', 's3')).not.toBe(stores[2]);
-
-  // Em segundo plano sobra no máximo 1 inativa; a ativa (s2) segue intacta.
-  setChatsForeground(false);
-  expect(chatStore('srv1', 's2')).toBe(stores[1]);
-  expect(chatStore('srv1', 's4')).not.toBe(stores[3]);
-
-  stores[1].release();
-  setChatsForeground(true);
 });
 
 test('ao sair da conversa, poda o histórico inativo acima de 200 eventos mantendo a cauda recente', async () => {
-  const many = Array.from({ length: 260 }, (_, i) => ev({ id: `e:${i}`, text: `msg-${i}` }));
-  historyResponses = [many];
-  const chat = chatStore('srv1', 'longa');
-  chat.retain();
-  await tick();
-  expect(chat.use.getState().events).toHaveLength(260);
-  chat.use.setState({ olderDone: true });
+  vi.useFakeTimers();
+  try {
+    const many = Array.from({ length: 260 }, (_, i) => ev({ id: `e:${i}`, text: `msg-${i}` }));
+    historyResponses = [many];
+    const chat = chatStore('srv1', 'longa');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events).toHaveLength(260);
+    chat.use.setState({ olderDone: true });
 
-  chat.release();
-  expect(chat.use.getState().events).toHaveLength(200);
-  expect(chat.use.getState().events[0].id).toBe('e:60');
-  expect(chat.use.getState().events[199].id).toBe('e:259');
-  expect(chat.use.getState().olderDone).toBe(false);
+    chat.release();
+    expect(chat.use.getState().events).toHaveLength(200);
+    expect(chat.use.getState().events[0].id).toBe('e:60');
+    expect(chat.use.getState().events[199].id).toBe('e:259');
+    expect(chat.use.getState().olderDone).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

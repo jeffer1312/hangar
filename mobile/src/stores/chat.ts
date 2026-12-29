@@ -270,6 +270,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // A conversa já estava no aparelho quando a tela abriu: desenhada antes da resposta do servidor.
   let openedWarm = false;
   let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+  const chatKey = `${serverId}::${name}`;
   function teardown() {
     releaseTimer = null;
     alive = false;
@@ -286,10 +287,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     dropQueuedPreview();
     // Poda páginas antigas de conversas inativas para não reter transcripts inteiros na RAM.
     const cur = useChatStore.getState();
-    if (cur.events.length > INACTIVE_EVENT_CAP && cur.pending.length === 0 && !cur.sending) {
+    if (cur.events.length > INACTIVE_EVENT_CAP && cur.pending.length === 0 && !cur.queueBusy && !submitting.has(chatKey)) {
       publishEvents(cur.events.slice(-INACTIVE_EVENT_CAP), 'rebuild', { olderDone: false, olderFailed: '' });
     }
-    evictInactiveChats(foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG);
+    evictInactiveChats();
     // Soltar a tela fecha leituras; POST, ecos e identidade continuam na origem.
   }
   // Uma geração por carga: resposta velha nunca cai na sessão nova (padrão do Chat.svelte).
@@ -1498,7 +1499,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     },
     retain() {
       refs++;
-      touchChat(`${serverId}::${name}`);
+      touchChat(chatKey);
       if (refs === 1 && releaseTimer !== null && !useChatStore.getState().sseRecusado) {
         // A tela voltou antes de a soltura valer: a conexão e a conversa continuam como estavam.
         clearTimeout(releaseTimer);
@@ -1659,10 +1660,21 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       });
     },
   };
-  canEvictChat.set(api, () => {
-    const s = useChatStore.getState();
-    return refs === 0 && releaseTimer === null && !s.sending && s.pending.length === 0
-      && !s.askOpen && !s.queueEdit && !submitting.has(`${serverId}::${name}`);
+  chatEviction.set(api, {
+    canEvict: () => {
+      const s = useChatStore.getState();
+      return refs === 0 && releaseTimer === null && !s.queueBusy && s.pending.length === 0
+        && !s.askOpen && !s.askPayload && !s.queueEdit && !submitting.has(chatKey);
+    },
+    dispose: () => {
+      clearTimeout(previewDropTimer);
+      clearTimeout(pensamentoTimer);
+      clearTimeout(ferramentaTimer);
+      clearTimeout(queueErrorTimer);
+      clearTimeout(deliveryFeedbackTimer);
+      for (const timer of echoDeadlines.values()) clearTimeout(timer);
+      echoDeadlines.clear();
+    },
   });
   return api;
 }
@@ -1789,7 +1801,7 @@ const INACTIVE_EVENT_CAP = 200;
 
 // Um store por sessão, registry global — remonta só quando todos os consumers soltam.
 const chats = new Map<string, ChatApi>();
-const canEvictChat = new WeakMap<ChatApi, () => boolean>();
+const chatEviction = new WeakMap<ChatApi, { canEvict: () => boolean; dispose: () => void }>();
 type ChatIdentity = Parameters<ChatApi['setIdentity']>[0];
 const chatIdentities = new Map<string, ChatIdentity>();
 
@@ -1800,13 +1812,18 @@ function touchChat(key: string): void {
   chats.set(key, existing);
 }
 
-function evictInactiveChats(limit: number): void {
-  const evictable: string[] = [];
+function evictInactiveChats(excludeKey?: string): void {
+  const limit = foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG;
+  const evictable: Array<[string, ChatApi]> = [];
   for (const [key, api] of chats) {
-    if (canEvictChat.get(api)?.()) evictable.push(key);
+    if (key !== excludeKey && chatEviction.get(api)?.canEvict()) evictable.push([key, api]);
   }
   const excess = evictable.length - limit;
-  for (let i = 0; i < excess; i++) chats.delete(evictable[i]);
+  for (let i = 0; i < excess; i++) {
+    const [key, api] = evictable[i];
+    chatEviction.get(api)?.dispose();
+    chats.delete(key);
+  }
 }
 
 export function chatStore(serverId: string, name: string): ChatApi {
@@ -1817,10 +1834,10 @@ export function chatStore(serverId: string, name: string): ChatApi {
     const identity = chatIdentities.get(chave);
     if (identity) api.setIdentity(identity);
     chats.set(chave, api);
+    evictInactiveChats(chave);
   } else {
     touchChat(chave);
   }
-  evictInactiveChats(foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG);
   return api;
 }
 
@@ -1841,7 +1858,7 @@ export function syncChatTranscripts(rows: readonly { serverId: string; name: str
 export function setChatsForeground(active: boolean): void {
   foregroundAtual = active;
   for (const api of chats.values()) api.setForeground(active);
-  if (!active) evictInactiveChats(MAX_INACTIVE_CHATS_BG);
+  if (!active) evictInactiveChats();
 }
 
 /** `graceMs`: a espera da soltura nos testes seguintes; zero fecha na hora, como os testes antigos esperam. */

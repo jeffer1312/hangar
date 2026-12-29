@@ -163,10 +163,10 @@ it('uma rajada acima do teto é podada quando as gerações concluem; as que esp
   await settle();
 });
 
-it('clearVideoThumbCache libera quadros sem tela montada e preserva os visíveis', async () => {
+it('clearVideoThumbCache libera quadros sem tela montada e preserva os visíveis, inclusive após remount do cache', async () => {
   const before = v.created.length;
   const off = await mount('https://srv/bg-off.mp4');
-  await mount('https://srv/bg-on.mp4');
+  const firstOn = await mount('https://srv/bg-on.mp4');
   const releaseOff = vi.fn();
   const releaseOn = vi.fn();
   v.created[before].finish([{ width: 100, height: 100, release: releaseOff }]);
@@ -174,10 +174,19 @@ it('clearVideoThumbCache libera quadros sem tela montada e preserva os visíveis
   v.created[before + 1].finish([{ width: 100, height: 100, release: releaseOn }]);
   await settle();
 
+  // Desmonta os dois e remonta o segundo via cache-hit: wanted volta a 1 e não pode ser liberado.
   roots.splice(roots.indexOf(off), 1);
-  act(() => off.unmount());
+  roots.splice(roots.indexOf(firstOn), 1);
+  act(() => { off.unmount(); firstOn.unmount(); });
+  const remounted = await mount('https://srv/bg-on.mp4');
   clearVideoThumbCache();
 
   expect(releaseOff).toHaveBeenCalledTimes(1);
   expect(releaseOn).not.toHaveBeenCalled();
+
+  // Só depois que o remount desmonta é que a limpeza pode liberar o quadro.
+  roots.splice(roots.indexOf(remounted), 1);
+  act(() => remounted.unmount());
+  clearVideoThumbCache();
+  expect(releaseOn).toHaveBeenCalledTimes(1);
 });

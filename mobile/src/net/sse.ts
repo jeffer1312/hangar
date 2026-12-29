@@ -76,10 +76,11 @@ export function createEventSource(
   const errHandlers = new Set<(ev: unknown) => void>();
   let curOnError: ((ev: unknown) => void) | null = null;
   let curOnOpen: ((ev: unknown) => void) | null = null;
-  const userListeners: Array<{ type: string; wrapped: (ev: unknown) => void }> = [];
+  const userListeners = new Map<string, Array<(ev: unknown) => void>>();
   let openedAt = inicio;
   let receivedChars = 0;
   let lastEventId: string | null = null;
+  let hadReset = false;
 
   const closeNative = (instance: EventSource) => {
     // A lib agenda _pollAgain DEPOIS de despachar 'error' (EventSource.js:121-134); um close
@@ -106,13 +107,93 @@ export function createEventSource(
     }, 25_000);
   };
 
+  const rotationHeaders = (): Record<string, string> | undefined => {
+    // Preserva a referência original sem cursor; com cursor ou após reset, limpa qualquer caixa de Last-Event-ID.
+    if (!lastEventId && !hadReset) return opts.headers;
+    const next: Record<string, string> = {};
+    for (const [k, v] of Object.entries(opts.headers ?? {})) {
+      if (k.toLowerCase() !== 'last-event-id') next[k] = v;
+    }
+    if (lastEventId) next['Last-Event-ID'] = lastEventId;
+    return next;
+  };
+
+  const openNative = (headers: Record<string, string> | undefined): EventSource =>
+    // A lib trata `timeout` como TETO da conexão (error+close aos Ns mesmo com stream saudável —
+    // EventSource.js:157-163). Watchdog de inatividade é nosso: qualquer evento rearma; 25s de
+    // silêncio (ping do backend é 10s) = fecha e avisa os handlers de error do consumidor.
+    // O padrão da lib atrasa toda conexão. Zero ainda abre depois deste tick, com os ouvintes já registrados.
+    new EventSource(url, { headers, pollingInterval: 3_000, timeoutBeforeConnection: 0 });
+
+  const rotate = () => {
+    if (estado === 2) return;
+    const previous = es;
+    receivedChars = 0;
+    openedAt = Date.now();
+    let next: EventSource | null = null;
+    try {
+      next = openNative(rotationHeaders());
+      es = attachNative(next);
+      closeNative(previous);
+      rearmar();
+    } catch (e) {
+      if (next && next !== es) closeNative(next);
+      falhou('abertura');
+      fechar();
+      errHandlers.forEach((fn) => fn({ type: 'exception', error: e }));
+    }
+  };
+
+  const trackAndMaybeRotate = (type: string, ev: unknown) => {
+    if (estado === 2) return;
+    if (type === 'reset') {
+      lastEventId = null;
+      hadReset = true;
+    }
+    if (ev && typeof ev === 'object') {
+      const frame = ev as { data?: unknown; lastEventId?: unknown };
+      if (typeof frame.lastEventId === 'string') lastEventId = frame.lastEventId || null;
+      if (typeof frame.data === 'string') receivedChars += frame.data.length;
+    }
+    if (receivedChars >= ROTATE_CHARS && Date.now() - openedAt >= ROTATE_MIN_MS) rotate();
+  };
+
+  const isDataType = (type: string) =>
+    type === 'message' || type === 'state' || type === 'preview' || type === 'reset' ||
+    type === 'ping' || type === 'ask_question' || type === 'stats' ||
+    type === 'pensamento' || type === 'ferramenta' || type === 'plugin_toast' ||
+    type === 'plugin_ui' || type === 'plugin_ui_delta';
+
+  const bindType = (instance: EventSource, type: string) => {
+    const isLifecycle = type === 'error' || type === 'close' || type === 'open';
+    const normalize = isDataType(type);
+    instance.addEventListener(type as never, ((ev: unknown) => {
+      if (instance !== es || estado === 2) return;
+      if (!isLifecycle) {
+        chegou();
+        rearmar();
+      }
+      const payload = normalize
+        ? { data: (ev as { data: string }).data, lastEventId: (ev as { lastEventId?: string | null }).lastEventId ?? undefined }
+        : ev;
+      const list = userListeners.get(type);
+      if (list) {
+        for (const fn of [...list]) {
+          if (instance !== es || estado === 2) return;
+          fn(payload);
+        }
+      }
+      if (!isLifecycle && instance === es && estado !== 2) trackAndMaybeRotate(type, ev);
+    }) as never);
+  };
+
   const attachNative = (instance: EventSource): EventSource => {
-    instance.addEventListener('open', () => {
+    instance.addEventListener('open', (ev: unknown) => {
       if (instance !== es || estado === 2) return;
       estado = 1;
       rearmar();
+      curOnOpen?.(ev);
     });
-    if (curOnOpen) instance.addEventListener('open', curOnOpen as never);
     // Recusa definitiva interrompe o polling; erro temporário deixa o consumidor decidir o retry.
     instance.addEventListener('error', (ev: unknown) => {
       if (instance !== es || estado === 2) return;
@@ -127,18 +208,9 @@ export function createEventSource(
       fechar();
       errHandlers.forEach((fn) => fn({ type: 'close' }));
     });
-    for (const { type, wrapped } of userListeners) {
-      instance.addEventListener(type as never, wrapped as never);
-    }
+    for (const type of userListeners.keys()) bindType(instance, type);
     return instance;
   };
-
-  const openNative = (headers: Record<string, string> | undefined): EventSource =>
-    // A lib trata `timeout` como TETO da conexão (error+close aos Ns mesmo com stream saudável —
-    // EventSource.js:157-163). Watchdog de inatividade é nosso: qualquer evento rearma; 25s de
-    // silêncio (ping do backend é 10s) = fecha e avisa os handlers de error do consumidor.
-    // O padrão da lib atrasa toda conexão. Zero ainda abre depois deste tick, com os ouvintes já registrados.
-    new EventSource(url, { headers, pollingInterval: 3_000, timeoutBeforeConnection: 0 });
 
   try {
     es = attachNative(openNative(opts.headers));
@@ -147,62 +219,15 @@ export function createEventSource(
     throw e;
   }
 
-  const rotate = () => {
-    if (estado === 2) return;
-    const previous = es;
-    receivedChars = 0;
-    openedAt = Date.now();
-    // Preserva a referência original quando não há cursor; com cursor, o servidor prioriza Last-Event-ID.
-    const nextHeaders = lastEventId ? { ...opts.headers, 'Last-Event-ID': lastEventId } : opts.headers;
-    try {
-      const next = openNative(nextHeaders);
-      es = attachNative(next);
-      closeNative(previous);
-      rearmar();
-    } catch (e) {
-      es = previous;
-      falhou('abertura');
-      fechar();
-      errHandlers.forEach((fn) => fn({ type: 'exception', error: e }));
-    }
-  };
-
-  const trackAndMaybeRotate = (ev: unknown) => {
-    if (estado === 2 || !ev || typeof ev !== 'object') return;
-    const frame = ev as { data?: unknown; lastEventId?: unknown };
-    if (typeof frame.lastEventId === 'string' && frame.lastEventId) lastEventId = frame.lastEventId;
-    if (typeof frame.data === 'string') receivedChars += frame.data.length;
-    if (receivedChars >= ROTATE_CHARS && Date.now() - openedAt >= ROTATE_MIN_MS) rotate();
-  };
-
-  // emenda 2: wrap ramifica por tipo — eventos de dados tem {data,lastEventId}, error/close/open não
-  const wrapData =
-    (fn: (ev: { data: string; lastEventId?: string }) => void) => (ev: unknown) => {
-      chegou();
-      rearmar();
-      const e = ev as { data: string; lastEventId?: string | null };
-      fn({ data: e.data, lastEventId: e.lastEventId ?? undefined });
-      trackAndMaybeRotate(ev);
-    };
-  const wrapRaw = (fn: (ev: unknown) => void, type: string) => (ev: unknown) => {
-    if (type !== 'error' && type !== 'close' && type !== 'open') {
-      chegou();
-      rearmar();
-    }
-    fn(ev);
-    if (type !== 'error' && type !== 'close' && type !== 'open') trackAndMaybeRotate(ev);
-  };
   return {
     addEventListener(type, fn) {
-      // emenda 2: só eventos de dados passam por wrapData
-      const isData =
-        type === 'message' || type === 'state' || type === 'preview' || type === 'reset' ||
-        type === 'ping' || type === 'ask_question' || type === 'stats' ||
-        type === 'pensamento' || type === 'ferramenta' || type === 'plugin_toast' ||
-        type === 'plugin_ui' || type === 'plugin_ui_delta';
-      const w = isData ? wrapData(fn as never) : wrapRaw(fn as never, type);
-      userListeners.push({ type, wrapped: w });
-      es.addEventListener(type as never, w as never);
+      let list = userListeners.get(type);
+      if (!list) {
+        list = [];
+        userListeners.set(type, list);
+        bindType(es, type);
+      }
+      list.push(fn as (ev: unknown) => void);
     },
     close() {
       fechar();
@@ -220,9 +245,7 @@ export function createEventSource(
       return null;
     },
     set onopen(fn) {
-      if (curOnOpen) es.removeEventListener('open', curOnOpen as never);
       curOnOpen = fn as ((ev: unknown) => void) | null;
-      if (fn) es.addEventListener('open', fn as never);
     },
     get onopen() {
       return null;

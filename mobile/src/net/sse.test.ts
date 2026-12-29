@@ -347,3 +347,48 @@ test('rotação por volume também cobre eventos crus como a lista de sessões',
   expect(seen).toHaveLength(2);
   es.close();
 });
+
+test('múltiplos ouvintes no mesmo tipo não duplicam contagem, recebem o quadro antes da rotação e close() no 1º para o 2º sem rearmar watchdog', () => {
+  vi.useFakeTimers();
+  const es = createEventSource('https://multi.test/api/sessions/a/events', {
+    withCredentials: false,
+    headers: { 'last-event-id': 'antigo:1', Authorization: 'Bearer ok' },
+  });
+  const first = ultimo!;
+  const calls: string[] = [];
+  const onError = vi.fn();
+  es.onerror = onError;
+  es.addEventListener('state', () => calls.push('first'));
+  es.addEventListener('state', () => calls.push('second'));
+  emitNative('open');
+  vi.advanceTimersByTime(30_000);
+
+  // 900k com dois ouvintes não chega a 1,5 MB se contado uma única vez.
+  emitNative('state', { data: 'a'.repeat(900_000), lastEventId: 'novo:2' });
+  expect(ultimo).toBe(first);
+  expect(calls).toEqual(['first', 'second']);
+
+  // Outro 700k passa do teto: ambos os ouvintes recebem o quadro antes da rotação, e o header substitui last-event-id.
+  emitNative('state', { data: 'b'.repeat(700_000), lastEventId: 'novo:3' });
+  expect(calls).toEqual(['first', 'second', 'first', 'second']);
+  expect(ultimo).not.toBe(first);
+  expect(ultimo!.opts.headers).toEqual({ Authorization: 'Bearer ok', 'Last-Event-ID': 'novo:3' });
+
+  // Reset limpa o cursor antes de nova rotação (inclusive qualquer last-event-id original).
+  const second = ultimo!;
+  emitNative('open');
+  es.addEventListener('reset', () => {});
+  vi.advanceTimersByTime(30_000);
+  emitNative('reset', { data: 'r'.repeat(1_600_000) });
+  expect(ultimo).not.toBe(second);
+  expect(ultimo!.opts.headers).toEqual({ Authorization: 'Bearer ok' });
+
+  // Fechar dentro do 1º ouvinte impede o 2º de rodar e não rearma o watchdog.
+  let closedSecondRan = false;
+  es.addEventListener('message', () => es.close());
+  es.addEventListener('message', () => { closedSecondRan = true; });
+  emitNative('message', { data: 'bye' });
+  expect(closedSecondRan).toBe(false);
+  vi.advanceTimersByTime(60_000);
+  expect(onError).not.toHaveBeenCalled();
+});

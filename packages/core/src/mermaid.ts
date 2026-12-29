@@ -49,6 +49,7 @@ export function mermaidSourceTooLong(source: string): boolean {
 // Promessa por chave: dois blocos iguais na tela esperam o mesmo pedido. Só fica o que é
 // definitivo; indisponível sai para a próxima tentativa ir ao servidor.
 const cache = new Map<string, Promise<MermaidResult>>();
+const settled = new Set<string>();
 let tail: Promise<unknown> = Promise.resolve();
 
 // O servidor entra na chave: uma recusa (401, 410) é de um servidor, não do diagrama.
@@ -151,25 +152,35 @@ export function renderMermaid(
   const run = tail.then(() => fetchOnce(source, theme, server));
   tail = run.catch(() => undefined);
   const p = run.then((r) => {
-    if (r.kind === 'unavailable' && cache.get(key) === p) cache.delete(key);
+    if (r.kind === 'unavailable') {
+      if (cache.get(key) === p) cache.delete(key);
+    } else if (cache.get(key) === p) {
+      settled.add(key);
+    }
     return r;
   }, (e: unknown): MermaidResult => {
     if (cache.get(key) === p) cache.delete(key);
     return { kind: 'unavailable', code: isTimeoutError(e) ? 'timeout' : 'rede', message: '' };
   });
   cache.set(key, p);
-  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
+  while (cache.size > CACHE_MAX) {
+    const oldest = cache.keys().next().value!;
+    cache.delete(oldest);
+    settled.delete(oldest);
+  }
   return p;
 }
 
-/** Libera os PNGs guardados em RAM (ex.: quando o app vai para segundo plano). */
+/** Libera os PNGs já prontos guardados em RAM sem descartar pedidos ainda em voo. */
 export function clearMermaidCache(): void {
-  cache.clear();
+  for (const key of settled) cache.delete(key);
+  settled.clear();
 }
 
 /** Só para testes. */
 export function _resetMermaidForTests(): void {
   cache.clear();
+  settled.clear();
   tail = Promise.resolve();
 }
 

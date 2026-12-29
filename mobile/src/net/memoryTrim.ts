@@ -1,12 +1,17 @@
-import { Image } from 'expo-image';
-import { clearMermaidCache } from '@hangar/core';
-import { clearVideoThumbCache } from '../features/attachments/videoThumb';
-import { clearPageDocumentCache } from '../chat/tools/pageDocument';
+// Registro leve para caches de mídia/HTML se inscreverem só quando carregados, sem puxar módulos nativos no boot.
+const trimmers = new Set<() => void>();
+
+export function registerMemoryTrimmer(fn: () => void): () => void {
+  trimmers.add(fn);
+  return () => { trimmers.delete(fn); };
+}
 
 /** Solta caches de mídia e HTML em RAM ao ir para segundo plano para diminuir a pressão do Jetsam no iOS. */
 export function trimMemoryOnBackground(): void {
-  void (Image as { clearMemoryCache?: () => Promise<boolean> }).clearMemoryCache?.().catch(() => {});
-  clearVideoThumbCache();
-  clearMermaidCache();
-  clearPageDocumentCache();
+  for (const trim of trimmers) {
+    try { trim(); } catch { /* limpeza de cache nunca interrompe a ida ao segundo plano */ }
+  }
+  void import('expo-image')
+    .then(({ Image }) => Image.clearMemoryCache?.())
+    .catch(() => {});
 }
