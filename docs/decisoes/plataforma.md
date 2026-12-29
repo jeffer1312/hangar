@@ -677,7 +677,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   app adiciona sozinho os computadores da conta; o que a pessoa tirou do app não volta sozinho
   ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). Credencial recusada (401) com o
   aparelho ainda liberado na conta é refeita sozinha pelo app, com 10 min entre duas; entre computadores, só a feita com o nome antigo
-  ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
+  ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). Entrada pela conta que falha sem ser recusa usa, no nativo, a chave que o
+  servidor conectado já tem da máquina; a tela só pede um toque quando as duas falham, e diz o motivo
+  ([motivo](#a-chave-do-servidor-é-a-segunda-tentativa-29122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
   ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
@@ -9747,6 +9749,23 @@ notebook e o celular, sem que ninguém tivesse trocado token.
 - **O celular tirado da conta oferece "Entrar de novo"**, não "Pedir liberação de novo": o código ou o Google provam quem é e o
   liberam na hora. Voltar sozinho deixaria um celular roubado voltar também. O nativo segue com "Pedir liberação de novo": lá a
   conta também é lida pelo Hangar do próprio computador.
+
+## A chave do servidor é a segunda tentativa (29/12/2026)
+
+O dono instalou o Hangar num Windows, entrou no Connect e, no notebook, a máquina nova apareceu com "falta o token neste aparelho" e o
+botão "Usar o token que o Notebook guarda". Os dois servidores já se falavam; só faltava o app, que guarda a própria lista.
+
+- **A causa daquela falha não foi achada.** O motivo ficava só na memória do app. Agora cada falha vai ao `native.log`.
+- **Primeiro a conta, depois o servidor.** A entrada pela conta dá ao app uma credencial própria, que se tira sem derrubar os recados
+  entre os servidores. A do servidor abre a máquina na hora e fica marcada (`ServerEntry::server_key`): o app continua pedindo a própria
+  no ritmo de sempre e troca quando ela sai. Sem a marca, uma queda passageira o deixaria para sempre com a chave do servidor.
+- **Recusa e liberação pendente não têm segunda tentativa** (`EnterFailure::denied`): a chave do servidor passaria por cima de quem negou.
+- **Só entra o que é da conta**, então o que a pessoa tirou do app continua fora, também com o pedido em voo. Máquina que o servidor
+  registrou pelo Tailscale ou pela rede local segue com o botão: `GET /api/peers` não devolve o endereço do Connect dela.
+- **A que já está no app por outro endereço não ganha a chave**: viraria uma segunda linha da mesma máquina.
+- **A tela diz o que a entrada está fazendo** (`entry_ahead`): "Entrando neste aparelho…", "Esperando liberação" ou o motivo da falha,
+  este com o botão. Antes ela pedia o toque sem saber que o app já tentava.
+- **O Expo não usa a segunda tentativa**: ele costuma chegar pelo Connect, e o servidor não entrega a chave de outra máquina a aparelho.
 
 ## Aparelho aprovado adiciona computador da conta (27/12/2026)
 

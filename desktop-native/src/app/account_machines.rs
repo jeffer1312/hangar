@@ -72,18 +72,22 @@ fn enters_alone(online: bool, kept_out: bool, attempt: Option<&Attempt>, now: f6
 }
 
 /// Por que a entrada num computador falhou. `retry`: pode ser só rede; recusa, limite e pedido vencido esperam a pessoa.
+/// `denied`: a conta ou o computador não liberou este app, e a chave do servidor não passa por cima disso.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct EnterFailure { pub(super) text: String, pub(super) retry: bool }
+pub(super) struct EnterFailure { pub(super) text: String, pub(super) retry: bool, pub(super) denied: bool }
 
 impl EnterFailure {
     pub(super) fn of_client(error: &hangar_connect_client::Error, text: String) -> Self {
         let retry = match error.status() { Some(status) => status >= 500, None => error.code() == Code::NetworkFailed };
-        Self { text, retry }
+        let denied = matches!(error.status(), Some(401 | 403)) || matches!(error.code(), Code::ConnectDeviceRequired | Code::ConnectDevicePending
+            | Code::ConnectDeviceRevoked | Code::ConnectDeviceDenied | Code::ConnectApprovalExpired);
+        Self { text, retry, denied }
     }
 
     /// Hangar conectado de antes do `device_status`: só a recusa diz que o outro computador espera a liberação, e ela acaba sozinha.
     pub(super) fn of_server(error: &Failure, text: String) -> Self {
-        Self { text, retry: error.status.is_none_or(|status| status >= 500) || error.code.as_deref() == Some("connect_peer_pending") }
+        Self { text, retry: error.status.is_none_or(|status| status >= 500) || error.code.as_deref() == Some("connect_peer_pending"),
+            denied: matches!(error.status, Some(401 | 403)) }
     }
 }
 
@@ -330,6 +334,17 @@ async fn link_computers(api: Api, machine: ConnectMachine) {
     }
 }
 
+/// A chave que o servidor conectado já usa para falar com o computador; sem `device_id`, que é de credencial própria. `known`: os nomes das máquinas salvas aqui por outro
+/// endereço, que virariam uma segunda linha da mesma máquina.
+async fn borrow_key(api: &Api, machine: &ConnectMachine, known: &[String]) -> Result<(MachineEntry, Option<String>), String> {
+    let list = api.server_read(&["peers"], &[], 15).await.map_err(|error| Hangar::fetch_failure(&error))?;
+    let (peer, url) = super::machines::peer_at(&list, &machine.host).ok_or_else(|| "o servidor não a tem pelo endereço da conta".to_owned())?;
+    if known.contains(&peer) { return Err("já está neste app por outro endereço".to_owned()); }
+    let token = super::machines::server_key(api, &peer, &url).await?;
+    // Sem `ConnectRoute`: a chave é do servidor, e a prova de aparelho desta rota pede a emitida para este app.
+    Ok((MachineEntry { id: machine.machine_id.clone(), label: machine.name.clone(), base_url: url, token, device_id: String::new() }, None))
+}
+
 /// Quem entrou na conta sem ninguém liberar depois deste aparelho, com a chave de dispensa: um por login, porque o PC e o
 /// app dele entram juntos; o PC é quem dá nome ao aviso.
 fn newcomers<'a>(rows: &'a [AccountDevice], own: &str, dismissed: &BTreeSet<String>) -> Vec<(&'a str, &'a AccountDevice)> {
@@ -540,7 +555,7 @@ impl Hangar {
         let here = super::sign_in::link_name(&super::invite::computer_name().unwrap_or_default());
         let now = super::side::now_seconds();
         let missing: Vec<ConnectMachine> = machines.iter().filter(|machine| !self.is_this_host(&machine.host) && !this.may_be(&machine.host, &here)
-            && !self.inside(&machine.host) && !unreleased(machine)
+            && (!self.inside(&machine.host) || self.borrows(&machine.host)) && !unreleased(machine)
             && self.account.added_at.get(&machine.host).is_none_or(|at| at.elapsed() >= REENTER_AFTER)
             && enters_alone(machine.online, self.kept_out(&machine.host), self.account.attempts.get(&machine.host), now)).cloned().collect();
         for machine in missing { self.enter_account_machine(source.clone(), machine, false, window, cx); }
@@ -548,6 +563,11 @@ impl Hangar {
 
     /// Está no app e aceita a credencial dele. A recusada nasce de novo pela conta, que é quem libera este app.
     fn inside(&self, host: &str) -> bool { self.in_app_list(host) && !self.refuses(host) }
+
+    /// Está no app só com a chave do servidor.
+    fn borrows(&self, host: &str) -> bool {
+        self.servers.iter().any(|entry| entry.server_key && crate::voice::host_of(&entry.address).as_deref() == Some(host))
+    }
 
     fn refuses(&self, host: &str) -> bool {
         self.servers.iter().any(|entry| !entry.disabled && !entry.invite && crate::voice::host_of(&entry.address).as_deref() == Some(host)
@@ -583,6 +603,15 @@ impl Hangar {
         standing(self.is_this_host(host), self.inside(host), machine.online, self.kept_out(host), unreleased(machine), self.account.attempts.get(host))
     }
 
+    /// O que a entrada sozinha faz agora com a máquina que o servidor conhece por `url` e falta neste app. `None`: não há entrada a
+    /// esperar, e quem decide é a pessoa.
+    pub(super) fn entry_ahead(&self, url: &str) -> Option<Standing> {
+        let host = crate::voice::host_of(url)?;
+        let Some(Ok(list)) = &self.account.list else { return None };
+        let machine = list.iter().find(|machine| machine.host.eq_ignore_ascii_case(&host))?;
+        Some(self.account_standing(machine)).filter(|standing| matches!(standing, Standing::Adding | Standing::Waiting | Standing::Failed(_)))
+    }
+
     /// Entrou há pouco: a linha brilha.
     pub(super) fn just_added(&self, host: &str) -> bool { self.account.added_at.get(host).is_some_and(|at| at.elapsed() < FLASH) }
 
@@ -607,10 +636,24 @@ impl Hangar {
             AccountSource::Account { .. } => self.account.this.as_ref().filter(|this| this.host.is_some()).and_then(|this| this.api.clone()),
         };
         let (host, name, epoch, exits) = (machine.host.clone(), machine.name.clone(), self.account.epoch, self.account.exits);
+        // Com a chave já emprestada e aceita, a falha só espera a próxima tentativa.
+        let lender = self.api.clone().filter(|_| !self.active_invite() && !(self.borrows(&host) && self.inside(&host)));
+        let known: Vec<String> = self.servers.iter()
+            .filter(|entry| !entry.invite && crate::voice::host_of(&entry.address).as_deref() != Some(host.as_str()))
+            .filter_map(|entry| entry.lan.as_ref()).map(|lan| lan.id.clone()).collect();
         let (tx, rx) = futures::channel::oneshot::channel();
         let (waiting, asked) = futures::channel::oneshot::channel::<()>();
         self.runtime.spawn(async move {
-            let result = source.enter(&machine, move || { let _ = waiting.send(()); }).await;
+            let mut result = source.enter(&machine, move || { let _ = waiting.send(()); }).await;
+            if let Err(failure) = &result {
+                crate::log_line(&format!("connect: {} não entrou neste app pela conta: {}", machine.machine_id, failure.text));
+                if let Some(api) = lender.filter(|_| !failure.denied) {
+                    match borrow_key(&api, &machine, &known).await {
+                        Ok(entry) => result = Ok(entry),
+                        Err(error) => crate::log_line(&format!("connect: {} também não entrou com a chave do servidor: {error}", machine.machine_id)),
+                    }
+                }
+            }
             let entered = result.is_ok();
             // O token sai uma vez só: a lista o guarda antes de qualquer outro pedido.
             let _ = tx.send(result);
@@ -631,9 +674,13 @@ impl Hangar {
                 if same_account { this.account.attempts.remove(&host); }
                 if this.account.exits != exits { return; }
                 match result {
+                    // A chave do servidor pode ser lida de novo: não entra depois de a pessoa sair da conta ou tirar o computador.
+                    Ok(Ok((entry, _))) if entry.device_id.is_empty() && (!same_account || this.kept_out(&host)) => return cx.notify(),
                     // O token sai uma vez só e o computador é desta pessoa: fica guardado mesmo se a conta mudou na espera.
                     Ok(Ok((entry, machine_id))) => {
+                        let url = entry.base_url.clone();
                         let entry = this.keep_entered(entry, machine_id, cx);
+                        this.machine_entered(&url, &entry.address, cx);
                         let address = super::servers::norm(&entry.address);
                         if this.account.refused.remove(&address) {
                             this.account.reconnect.insert(address);
@@ -982,6 +1029,19 @@ mod tests {
         }
         let refused = |code: &str| EnterFailure::of_server(&crate::api::Failure { status: Some(403), code: Some(code.into()), ..crate::api::Failure::local("x") }, String::new()).retry;
         assert!(refused("connect_peer_pending") && !refused("connect_peer_revoked"), "a espera da liberação acaba sozinha");
+    }
+
+    #[test]
+    fn the_server_key_never_goes_over_a_refusal() {
+        let denied = |code, status| EnterFailure::of_client(&Error::new(code, status), String::new()).denied;
+        for (code, status) in [(Code::ConnectDeviceDenied, None), (Code::ConnectApprovalExpired, None), (Code::ConnectDeviceRevoked, Some(403)),
+            (Code::ConnectDevicePending, Some(403)), (Code::CredentialsMismatch, Some(401))] {
+            assert!(denied(code, status), "{code:?}");
+        }
+        assert!(!denied(Code::NetworkFailed, None) && !denied(Code::ConnectTooManyAttempts, Some(429)) && !denied(Code::ConnectTokenLost, None));
+        let server = |status, code: &str| EnterFailure::of_server(&crate::api::Failure { status, code: Some(code.into()), ..crate::api::Failure::local("x") }, String::new()).denied;
+        assert!(server(Some(403), "connect_account_machine_pending") && server(Some(403), "connect_peer_pending") && server(Some(403), "connect_peer_refused"));
+        assert!(!server(Some(502), "connect_service_failed") && !server(None, ""));
     }
 
     #[test]

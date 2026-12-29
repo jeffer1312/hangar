@@ -23,6 +23,9 @@ pub(crate) struct ServerEntry {
     /// O dono revogou a credencial do Connect: não se pede outra sozinho.
     #[serde(default)]
     pub connect_refused: bool,
+    /// `token` é a chave que o servidor conectado usa com ela, emprestada: a credencial própria continua sendo pedida à conta.
+    #[serde(default)]
+    pub server_key: bool,
     /// Entrada só do par externo: refeita da lista de pares a cada abertura, nunca gravada.
     #[serde(skip, default)]
     pub ephemeral: bool,
@@ -172,6 +175,7 @@ pub(crate) fn upsert(list: &mut Vec<ServerEntry>, entry: ServerEntry) {
             if !entry.label.is_empty() { found.label = entry.label; }
             if found.token != entry.token { clear_connect_refusal(found); }
             found.token = entry.token;
+            found.server_key = entry.server_key;
             found.disabled = entry.disabled;
             // Entrada só do par vira a de quem chegou (servidor próprio ou convite) e passa a ser gravada; nas demais o
             // upsert da primeira conexão chega sem a marca de convite: ela só entra, nunca sai por aqui.

@@ -1114,7 +1114,8 @@ impl Hangar {
     pub(super) fn keep_entered(&mut self, entry: MachineEntry, machine_id: Option<String>, cx: &mut Context<Self>) -> ServerEntry {
         let connect = machine_id.map(|id| api::route::ConnectRoute {
             url: entry.base_url.trim_end_matches('/').to_owned(), id, device_id: entry.device_id.clone(), token: entry.token.clone() });
-        self.merge_connected(server_entry(super::servers::new_id(), entry.label, entry.base_url, entry.token), connect, cx)
+        let server_key = entry.device_id.is_empty();
+        self.merge_connected(ServerEntry { server_key, ..server_entry(super::servers::new_id(), entry.label, entry.base_url, entry.token) }, connect, cx)
     }
 
     fn sign_in_recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
