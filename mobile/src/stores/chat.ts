@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
+import { registerMemoryWarningTrimmer } from '../net/memoryTrim';
 import {
   getHistory,
   getHistoryDesde,
@@ -1794,10 +1795,12 @@ export async function submitConversationDraft(serverId: string, name: string, te
   }
 }
 
-// Teto de conversas inativas retidas na RAM (ordem LRU): volta instantânea sem acumular tudo para sempre.
-const MAX_INACTIVE_CHATS = 4;
-const MAX_INACTIVE_CHATS_BG = 1;
-const INACTIVE_EVENT_CAP = 200;
+// Teto de conversas inativas retidas na RAM (ordem LRU): mantém as últimas conversas quentes e podadas
+// para reabertura instantânea; sob aviso real de memória do sistema, reduz para 1.
+const MAX_INACTIVE_CHATS = 10;
+const MAX_INACTIVE_CHATS_BG = 6;
+const MAX_INACTIVE_CHATS_WARNING = 1;
+const INACTIVE_EVENT_CAP = 80;
 
 // Um store por sessão, registry global — remonta só quando todos os consumers soltam.
 const chats = new Map<string, ChatApi>();
@@ -1812,8 +1815,8 @@ function touchChat(key: string): void {
   chats.set(key, existing);
 }
 
-function evictInactiveChats(excludeKey?: string): void {
-  const limit = foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG;
+function evictInactiveChats(excludeKey?: string, limitOverride?: number): void {
+  const limit = limitOverride ?? (foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG);
   const evictable: Array<[string, ChatApi]> = [];
   for (const [key, api] of chats) {
     if (key !== excludeKey && chatEviction.get(api)?.canEvict()) evictable.push([key, api]);
@@ -1825,6 +1828,8 @@ function evictInactiveChats(excludeKey?: string): void {
     chats.delete(key);
   }
 }
+
+registerMemoryWarningTrimmer(() => evictInactiveChats(undefined, MAX_INACTIVE_CHATS_WARNING));
 
 export function chatStore(serverId: string, name: string): ChatApi {
   const chave = `${serverId}::${name}`;

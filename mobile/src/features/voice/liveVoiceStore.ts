@@ -97,7 +97,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   let modelsSequence = 0;
   let detailsSequence = 0;
   let memorySequence = 0;
-  const settingsRequests = new Map<string, { sequence: number; promise: Promise<void> }>();
+  const settingsRequests = new Map<string, { sequence: number; route: string; promise: Promise<void> }>();
 
   const updateView = (patch: Partial<LiveVoiceView>) => set(state => ({ view: { ...state.view, ...patch } }));
   function settingsFor(server: Server): SettingsView {
@@ -414,8 +414,9 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     loadSettings(server, force = false) {
       const captured = snapshot(server);
       if (settingsFor(captured).saving) return Promise.resolve();
+      const route = baseOf(captured);
       const pending = settingsRequests.get(server.id);
-      if (pending && !force && sameServer(get().settingsByServer[server.id]?.server, captured)) return pending.promise;
+      if (pending && !force && pending.route === route && sameServer(get().settingsByServer[server.id]?.server, captured)) return pending.promise;
       if (!force && settingsFor(captured).reply) return Promise.resolve();
       const sequence = ++settingsSequence;
       updateSettings(captured, view => ({ ...view, loading: true, error: null }));
@@ -432,7 +433,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
           if (settingsRequests.get(captured.id)?.sequence === sequence) settingsRequests.delete(captured.id);
         }
       })();
-      settingsRequests.set(captured.id, { sequence, promise });
+      settingsRequests.set(captured.id, { sequence, route, promise });
       return promise;
     },
     async saveSettings(next) {
