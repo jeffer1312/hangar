@@ -3233,7 +3233,7 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
   está na tela e a cauda é relida. Por isso o cursor do histórico passa pela mesma prova da conexão sem cursor.
 - **304.** Não traz cursor: o arquivo não mudou desde a leitura que o trouxe, e vale a posição que a conversa já alcançou.
 - **Recusado:** encurtar o reenvio para 32 linhas (#1314). Aqui a economia não depende de quantas linhas entraram no meio.
-- **Efeito do ETag guardado.** A conversa solta da memória fica com os 200 últimos eventos; reaberta sem mudança, o 304 a deixa assim e a
+- **Efeito do ETag guardado.** A conversa solta da memória fica com os 80 últimos eventos; reaberta sem mudança, o 304 a deixa assim e a
   parte de cima vem ao subir, como já acontecia da segunda volta em diante.
 - **Sem prova ainda.** Nada foi medido em aparelho: nem o tempo de abertura e de volta, nem o tráfego real. No Android o cache HTTP já
   poupava o corpo do `/history`; o reenvio do SSE não passa por ele.
