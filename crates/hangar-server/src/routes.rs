@@ -1727,6 +1727,16 @@ pub(crate) use hangar_core::edge::on_guest_port;
 
 pub(crate) use hangar_core::http::{cors, gzip_with_minimum, maybe_gzip, maybe_gzip_async, not_found};
 
+/// JSON comprimido para quem aceita.
+pub(crate) async fn json_compressed(headers: &HeaderMap, body: Vec<u8>) -> Response {
+    let mut resp = Response::new(Body::empty());
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let body = maybe_gzip_async(headers, resp.headers_mut(), body).await;
+    *resp.body_mut() = Body::from(body);
+    cors(headers, resp.headers_mut());
+    resp
+}
+
 /// Chegou pela entrada do Connect: o `ConnectConn` só existe nesse listener.
 pub(crate) fn on_connect_port(req: &Request) -> bool {
     req.extensions().get::<ConnectInfo<crate::connect::gate::ConnectConn>>().is_some()
@@ -3101,6 +3111,27 @@ mod tests {
         cors(&req, &mut resp);
         assert_eq!(resp[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         assert_eq!(resp[header::ACCESS_CONTROL_EXPOSE_HEADERS], "ETag");
+    }
+
+    #[tokio::test]
+    async fn json_is_compressed_only_for_who_accepts() {
+        let shown = serde_json::json!({"prompt": "faça a tarefa ".repeat(800)}).to_string().into_bytes();
+        let plain = json_compressed(&HeaderMap::new(), shown.clone()).await;
+        assert_eq!((plain.status(), &plain.headers()[header::CONTENT_TYPE]), (StatusCode::OK, &HeaderValue::from_static("application/json")));
+        assert!(!plain.headers().contains_key(header::CONTENT_ENCODING), "cliente antigo recebe como antes");
+        let raw = axum::body::to_bytes(plain.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(raw, shown);
+
+        let asks = HeaderMap::from_iter([(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip")), (header::ORIGIN, HeaderValue::from_static("http://outra"))]);
+        let packed = json_compressed(&asks, shown.clone()).await;
+        assert_eq!(packed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(packed.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(packed.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        let body = axum::body::to_bytes(packed.into_body(), usize::MAX).await.unwrap();
+        assert!(body.len() < raw.len());
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(body.as_ref()).read_to_end(&mut unpacked).unwrap();
+        assert_eq!(unpacked, raw);
     }
 
     #[test]

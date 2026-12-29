@@ -17,16 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use axum::body::Body;
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hangar_api::session::SessionRow;
 use serde_json::{Map, Value, json};
 
 use crate::interactions::InteractionBinding;
 use crate::plugin::{AgentLife, AgentSend, AgentState};
-use crate::routes::{AppState, cors, gate, maybe_gzip_async, pass, route_failed};
+use crate::routes::{AppState, cors, gate, json_compressed, pass, route_failed};
 use crate::side::Binding;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -56,16 +55,6 @@ fn target_of(path: &str) -> Option<(String, Option<String>)> {
 
 fn reply(status: StatusCode, body: Value, req: &HeaderMap) -> Response {
     let mut resp = (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response();
-    cors(req, resp.headers_mut());
-    resp
-}
-
-/// Pedida de novo a cada poucos segundos: sai comprimida para quem aceita, como a lista e o histórico.
-async fn shown_reply(body: Value, req: &HeaderMap) -> Response {
-    let mut resp = Response::new(Body::empty());
-    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    let body = maybe_gzip_async(req, resp.headers_mut(), body.to_string().into_bytes()).await;
-    *resp.body_mut() = Body::from(body);
     cors(req, resp.headers_mut());
     resp
 }
@@ -391,7 +380,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
         shown
     });
     match done {
-        Ok(Ok(v)) => shown_reply(v, headers).await,
+        Ok(Ok(v)) => json_compressed(headers, v.to_string().into_bytes()).await,
         Ok(Err(None)) => refusal(StatusCode::NOT_FOUND, "erro_subagente_inexistente", "subagent not found", headers),
         Ok(Err(Some(code))) => route_failed(st, headers, "rust.subagents_failed", &name, code, "os arquivos dos subagentes Codex não puderam ser lidos"),
         Err(e) => {
@@ -977,29 +966,6 @@ mod tests {
             let (s, v) = body(sent_reply(&AgentSend::NoAnswer, &h)).await;
             assert_eq!((s, v["detail"]["code"].clone()), (504, json!("erro_subagente_mensagem_sem_resposta")));
         });
-    }
-
-    #[tokio::test]
-    async fn the_shown_subagents_are_compressed_only_for_who_accepts() {
-        use std::io::Read;
-        let agents: Vec<Value> = (0..40).map(|i| json!({"agentId": format!("a{i}"), "prompt": "faça a tarefa ".repeat(20)})).collect();
-        let shown = Value::Array(agents);
-        let plain = shown_reply(shown.clone(), &HeaderMap::new()).await;
-        assert_eq!((plain.status(), &plain.headers()[header::CONTENT_TYPE]), (StatusCode::OK, &HeaderValue::from_static("application/json")));
-        assert!(!plain.headers().contains_key(header::CONTENT_ENCODING), "cliente antigo recebe como antes");
-        let raw = axum::body::to_bytes(plain.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap(), shown);
-
-        let asks = HeaderMap::from_iter([(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip")), (header::ORIGIN, HeaderValue::from_static("http://outra"))]);
-        let packed = shown_reply(shown.clone(), &asks).await;
-        assert_eq!(packed.headers()[header::CONTENT_ENCODING], "gzip");
-        assert_eq!(packed.headers()[header::CONTENT_TYPE], "application/json");
-        assert_eq!(packed.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
-        let body = axum::body::to_bytes(packed.into_body(), usize::MAX).await.unwrap();
-        assert!(body.len() < raw.len());
-        let mut unpacked = Vec::new();
-        flate2::read::GzDecoder::new(body.as_ref()).read_to_end(&mut unpacked).unwrap();
-        assert_eq!(unpacked, raw);
     }
 
     #[test]

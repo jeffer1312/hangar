@@ -269,20 +269,14 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Só os campos que a tela lê: a linha inteira muda de identidade a cada publicação da lista.
   const listSession = useSessions(useShallow((s) => {
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
-    return r ? { provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
+    return r ? { name: r.name, provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
       label: r.label, question: r.question, guest_kind: r.guest_kind, headless: r.headless, ask_form: r.ask_form,
       orq_arbiter: r.orq_arbiter, bench_env: r.bench_env, cwd: r.cwd } : null;
   }));
   const listLive = useSessions((s) => !!s.byServer?.some((b) => b.server.id === serverId && b.loaded && !b.error));
   const liveCodex = listLive && listSession?.provider === 'codex' ? listSession : null;
   const sessionKey = `${serverId}\n${name}`;
-  // Quando a lista cai, a última linha ao vivo vale até a próxima leitura: a da abertura já ficou velha.
-  const lastLive = useRef({ key: sessionKey, row: liveCodex });
-  if (liveCodex || lastLive.current.key !== sessionKey || (rowsProvider && rowsProvider !== 'codex')) {
-    lastLive.current = { key: sessionKey, row: liveCodex };
-  }
-  const currentSession = fetchedSession === null ? null
-    : lastLive.current.row ?? (fetchedSession === undefined ? listSession : fetchedSession);
+  const currentSession = fetchedSession === undefined ? listSession : fetchedSession;
   const codexPreThread = currentSession?.provider === 'codex' && currentSession.tracked === false;
   // A linha sumir da lista não é troca de agente: só um provedor conhecido diferente pede outra leitura. A linha que
   // volta depois de uma leitura sem a sessão também pede (`epoch`), senão o chat ficaria como encerrado.
@@ -307,37 +301,44 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const timer = setTimeout(() => setAbsentConfirmed((n) => n + 1), 2000);
     return () => clearTimeout(timer);
   }, [leftList, sessionKey]);
-  // A lista ao vivo dispensa a releitura periódica; sem ela, a releitura volta no mesmo passo de sempre.
-  const liveNow = useRef(false);
-  const resumeReads = useRef<((ms: number) => void) | null>(null);
-  const codexLive = liveCodex !== null;
+  // Vale quem escreveu por último: a linha ao vivo que muda ou a leitura avulsa começada depois dela. "Encerrada" só
+  // sai com outra leitura.
+  const live = useRef({ row: liveCodex, changes: 0 });
   useEffect(() => {
-    liveNow.current = codexLive;
-    const last = lastLive.current.row;
-    if (!codexLive && last) resumeReads.current?.(last.tracked === false ? 2000 : 5000);
-  }, [codexLive]);
+    live.current.row = liveCodex;
+    if (!liveCodex) return;
+    live.current.changes++;
+    setFetchedSession((current) => (current === null ? null : liveCodex));
+  }, [liveCodex]);
   // Relida também quando o provedor da lista muda: a troca de agente faz a sessão Claude virar Codex.
   useEffect(() => {
     if (!ready || servidorSumiu) return;
     setFetchedSession(undefined);
-    lastLive.current.row = null;
     let alive = true;
     let active = (AppState.currentState ?? 'active') === 'active';
     let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = (ms: number) => { clearTimeout(timer); timer = setTimeout(refresh, ms); };
+    const schedule = (ms: number) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+    // Com a lista ao vivo não há rede: só adota a linha dela, que pode ter ficado igual depois de uma leitura diferente.
+    const tick = () => {
+      const row = live.current.row;
+      if (!row) { void refresh(); return; }
+      setFetchedSession(row);
+      schedule(5000);
+    };
     const refresh = async () => {
       if (!alive || !active) return;
       const server = useServers.getState().servers.find((s) => s.id === serverId);
       if (!server) return;
       const g = generation;
+      const changes = live.current.changes;
       try {
         const all = await fetchSessionsForServer(server);
         if (!alive || !active || g !== generation) return;
+        if (changes !== live.current.changes) { schedule(5000); return; }
         const hit = all.find((s) => s.name === name);
-        lastLive.current.row = null;
         setFetchedSession(hit ?? null);
-        if (hit?.provider === 'codex' && !liveNow.current) schedule(hit.tracked === false ? 2000 : 5000);
+        if (hit?.provider === 'codex') schedule(hit.tracked === false && !live.current.row ? 2000 : 5000);
       } catch {
         if (alive && active && g === generation) {
           console.warn('fetchSessionsForServer falhou');
@@ -345,7 +346,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         }
       }
     };
-    resumeReads.current = (ms) => { if (active) schedule(ms); };
     const subscription = AppState.addEventListener('change', (state) => {
       const next = state === 'active';
       if (next === active) return;
@@ -357,7 +357,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     void refresh();
     return () => {
       alive = false;
-      resumeReads.current = null;
       clearTimeout(timer);
       subscription.remove();
     };

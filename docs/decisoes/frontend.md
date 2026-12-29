@@ -435,8 +435,11 @@ O que os clientes ouvem em `/events`:
   e perto de 29 MB por hora de conversa parada, antes da compressão. Com a lista ao vivo respondendo, passam a zero.
 - **Nada chega mais tarde.** Os dois caminhos saem do mesmo produtor, e o evento sai no tique de 1,5 s em que a linha muda. Tudo o que a
   tela lê da linha do Codex está na assinatura da lista (`list/sig.rs`), menos `bench_env`, que não muda depois da abertura.
-- **Quando a lista cai,** vale a última linha ao vivo até a leitura seguinte, e não a da abertura, que pode ser de antes da conversa
-  começar. Conexão que morre sem avisar leva até 25 s para ser notada (o prazo do `ping`); nesse intervalo a linha fica parada.
+- **Vale quem escreveu por último:** a linha ao vivo que muda ou a leitura avulsa. Na volta do app a lista ainda guarda a linha de antes da
+  pausa, e a leitura nova vence; a que começou antes de uma mudança ao vivo é ignorada.
+- **Quando a lista cai,** a última linha escrita continua. Com a máquina fora do ar as linhas saem da lista, e cerca de 2 s depois a tela
+  larga essa linha e lê de novo; com erro do servidor elas ficam, e a releitura volta em até 5 s. Conexão que morre sem avisar leva
+  até 25 s para ser notada (o prazo do `ping`); nesse intervalo a linha fica parada.
 - **Só o Codex.** Os outros agentes já liam uma vez só, e usar a linha ao vivo neles mudaria quando o formulário da pergunta abre.
 - **Composer.** Assinava a lista inteira de eventos só para contar a fila da TUI do Kimi, que é 0 em todo outro agente: cada evento o
   redesenhava, apesar do `memo`. Agora assina o número.

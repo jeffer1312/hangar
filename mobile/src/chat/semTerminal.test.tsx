@@ -1036,12 +1036,9 @@ describe('ações e atualização da conversa na rota', () => {
         expect(fetchSessionsForServer).toHaveBeenCalledTimes(3);
         await pass(5000);
         expect(fetchSessionsForServer).toHaveBeenCalledTimes(4);
-        // A leitura já marcada ainda sai; depois dela, nenhuma.
         await publish(null);
-        await pass(5000);
-        expect(fetchSessionsForServer).toHaveBeenCalledTimes(5);
         await pass(20_000);
-        expect(fetchSessionsForServer).toHaveBeenCalledTimes(5);
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(4);
       } finally { act(() => root.unmount()); }
     });
 
@@ -1077,10 +1074,13 @@ describe('ações e atualização da conversa na rota', () => {
     it('a linha que some não traz de volta a leitura da abertura, e a leitura sem a sessão a dá por encerrada', async () => {
       vi.useFakeTimers();
       chatRow.extra = { provider: 'codex', tracked: false, state: 'working', startup_steps: ['passo um'] };
-      sessionsState.rows = [row];
+      sessionsState.rows = [opening];
       sessionsState.byServer = [live];
       const { container, root } = await render(createElement(ChatScreen));
       try {
+        expect(container.textContent).toContain('chat_sem_thread_codex');
+        sessionsState.rows = [row];
+        await act(async () => root.render(createElement(ChatScreen)));
         expect(container.textContent).not.toContain('chat_sem_thread_codex');
         vi.mocked(fetchSessionsForServer).mockResolvedValueOnce([]);
         sessionsState.rows = [];
@@ -1092,6 +1092,60 @@ describe('ações e atualização da conversa na rota', () => {
         expect(fetchSessionsForServer).toHaveBeenCalledTimes(2);
         expect(container.textContent).toContain('chat_sessao_encerrada');
       } finally { act(() => root.unmount()); }
+    });
+
+    it('na volta do app, a leitura nova vence a linha velha que a lista ainda guarda', async () => {
+      chatRow.extra = { provider: 'codex', tracked: false, state: 'working', startup_steps: ['passo um'] };
+      sessionsState.rows = [opening];
+      sessionsState.byServer = [live];
+      const { container, root } = await render(createElement(ChatScreen));
+      try {
+        expect(container.textContent).toContain('chat_sem_thread_codex');
+        lifecycle('background');
+        chatRow.extra = { provider: 'codex', tracked: true };
+        lifecycle('active');
+        await act(async () => {});
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(2);
+        expect(container.textContent).not.toContain('chat_sem_thread_codex');
+      } finally { act(() => root.unmount()); }
+    });
+
+    describe('com a leitura da abertura ainda no ar', () => {
+      let finish!: (rows: SessionInfo[]) => void;
+      const old: SessionInfo = { name: 'sess', provider: 'codex', tracked: false, state: 'working' };
+      beforeEach(() => {
+        vi.useFakeTimers();
+        vi.mocked(fetchSessionsForServer).mockImplementationOnce(() => new Promise<SessionInfo[]>((resolve) => { finish = resolve; }));
+        chatRow.extra = { provider: 'codex', tracked: true };
+        sessionsState.rows = [opening];
+        sessionsState.byServer = [live];
+      });
+
+      it('a resposta pedida antes da mudança ao vivo não a desfaz', async () => {
+        const { container, root } = await render(createElement(ChatScreen));
+        try {
+          expect(container.textContent).toContain('chat_sem_thread_codex');
+          sessionsState.rows = [row];
+          await act(async () => root.render(createElement(ChatScreen)));
+          await act(async () => { finish([old]); await vi.advanceTimersByTimeAsync(0); });
+          expect(container.textContent).not.toContain('chat_sem_thread_codex');
+        } finally { act(() => root.unmount()); }
+      });
+
+      it('a lista que cai junto com o fim da leitura não deixa a tela sem releitura', async () => {
+        const { root } = await render(createElement(ChatScreen));
+        try {
+          await act(async () => {
+            finish([old]);
+            await vi.advanceTimersByTimeAsync(0);
+            sessionsState.byServer = [{ ...live, error: '503' }];
+            root.render(createElement(ChatScreen));
+          });
+          expect(fetchSessionsForServer).toHaveBeenCalledTimes(1);
+          await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+          expect(fetchSessionsForServer).toHaveBeenCalledTimes(2);
+        } finally { act(() => root.unmount()); }
+      });
     });
   });
 
