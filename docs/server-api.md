@@ -50,7 +50,11 @@ fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolve
 e `PUT /api/scheduled-tasks/{id}` edita com revisão. A mesma tarefa
 oferece `PATCH /enabled`, `POST /run` e `DELETE` para ativar/pausar, executar agora e excluir.
 Na tarefa que roda com webhook, `POST /webhook/rotate` troca o endereço e o segredo (devolvidos uma vez só), `POST /webhook/github`
-(`{"repo"}`) cadastra o webhook no repositório pelo `gh` da máquina e `GET /webhook/deliveries` traz os últimos 100 avisos. A lista só
-mostra essas tarefas com `?webhooks=1`.
+(`{"repo"}`) cadastra o webhook no repositório pelo `gh` da máquina, `POST /webhook/panel` (`{"code"}`, só `source` `other` com assinatura) entrega
+endereço e segredo novos ao painel de vídeos e responde `{"ok": true}`, sem eles (código recusado:
+409 `scheduled_webhook_panel_code`; sem confirmação: 502 `scheduled_webhook_panel_failed`; nos dois os de antes voltam, já ou quando o Connect responder), e `GET /webhook/deliveries` traz os últimos 100 avisos. A lista só
+mostra essas tarefas com `?webhooks=1`. Em `schedule` do webhook, o opcional `continue_by` (caminho como o de `replay_key`) faz os
+avisos com o mesmo valor seguirem numa conversa só; em `target` `new`, o opcional `session_name` dá o nome da conversa e aceita
+`{{body.x}}`. Quem não manda esses campos numa edição do `schedule` ou do `target` os apaga.
 O app nativo e o app do celular apresentam a lista e o editor em Configurações > Tarefas agendadas.
 Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).

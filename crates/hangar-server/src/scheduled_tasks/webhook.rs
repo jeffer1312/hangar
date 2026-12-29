@@ -1,5 +1,6 @@
 //! O lado do Connect da tarefa que roda por webhook: endereço, segredo, busca dos avisos guardados e cadastro no GitHub.
 //! A regra da fila e do que cada aviso faz é do `hangar-scheduled-tasks`.
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -25,12 +26,17 @@ const MAX_WAIT: Duration = Duration::from_secs(60);
 const EXPIRE_EVERY: Duration = Duration::from_secs(3600);
 /// Desligar o Connect não espera por um serviço fora do ar.
 const LEAVE_WAIT: Duration = Duration::from_secs(5);
+/// O único destino: endereço e segredo não vão a um site escolhido por quem pede.
+const PANEL_DELIVER: &str = "https://videos.hangar.dev.br/api/connection/deliver";
+const PANEL_WAIT: Duration = Duration::from_secs(10);
 
 /// A busca dos avisos, vista pelas rotas.
 #[derive(Default)]
 pub(crate) struct Intake {
     /// Criar, trocar e acertar mexem nos mesmos endereços no serviço.
     addresses: Arc<tokio::sync::Mutex<()>>,
+    /// Uma entrega ao painel por tarefa: a segunda guardaria como endereço de antes o que a primeira ainda pode desfazer.
+    panel: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Os endereços mudaram aqui, e o serviço precisa ser conferido.
     stale: AtomicBool,
     changed: Notify,
@@ -42,6 +48,11 @@ impl Intake {
     pub(super) fn wake(&self) {
         self.stale.store(true, Ordering::SeqCst);
         self.changed.notify_one();
+    }
+
+    async fn delivering(&self, id: &str) -> OwnedMutexGuard<()> {
+        let lock = self.panel.lock().unwrap_or_else(PoisonError::into_inner).entry(id.to_owned()).or_default().clone();
+        lock.lock_owned().await
     }
 
     fn stop(&self, reason: Option<&'static str>) {
@@ -215,9 +226,14 @@ async fn webhook_task(engine: &Engine, id: &str) -> Result<Trigger, Error> {
 
 /// Endereço e segredo novos; o endereço antigo para de receber na hora.
 pub(super) async fn rotate(state: &AppState, engine: &Engine, id: &str) -> Result<(String, Option<String>), Error> {
+    let _addresses = state.scheduled_tasks.intake.addresses.lock().await;
+    rotate_held(state, engine, id).await
+}
+
+/// `rotate` de quem já segura a trava dos endereços.
+async fn rotate_held(state: &AppState, engine: &Engine, id: &str) -> Result<(String, Option<String>), Error> {
     let trigger = webhook_task(engine, id).await?;
     let intake = &state.scheduled_tasks.intake;
-    let _addresses = intake.addresses.lock().await;
     // Semente que sumiu só renasce aqui, a pedido: as outras tarefas ficam marcadas para trocar também.
     let (inbox, keys) = connect(state, true).await?;
     let new = fresh(&keys)?;
@@ -280,6 +296,118 @@ pub(super) async fn connect_github(state: &AppState, engine: &Engine, id: &str, 
     })?;
     engine.set_endpoint_github(id, GithubHook { repo: repo.to_owned(), hook }).await?;
     Ok(json!({"repo": repo, "hook": hook}))
+}
+
+/// O código vai num cabeçalho: só caractere visível, e o teto é folga sobre o que o painel emite.
+fn panel_code(code: &str) -> Result<(), Error> {
+    if code.is_empty() || code.len() > 512 || !code.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::invalid("Informe em `code` o código que o painel mostrou."));
+    }
+    Ok(())
+}
+
+/// A resposta do painel; `None`: não chegou, ou não é a combinada.
+async fn send_to_panel(code: String, body: Value) -> Option<u16> {
+    let client = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).timeout(PANEL_WAIT).build().ok()?;
+    let answer = client.post(PANEL_DELIVER).bearer_auth(code).header("content-type", "application/json").body(body.to_string()).send().await.ok()?;
+    let status = answer.status().as_u16();
+    if status == 200 && answer.json::<Value>().await.ok()?["ok"] != true {
+        return None;
+    }
+    Some(status)
+}
+
+/// O que foi feito das credenciais de antes quando o painel não confirma as novas.
+#[derive(Clone, Copy)]
+enum Before {
+    Back,
+    /// Gravadas aqui; o acerto as leva ao serviço, que não respondeu agora.
+    WhenConnectAnswers,
+    Lost,
+}
+
+/// Entrega as credenciais e, sem a confirmação, devolve a tarefa às de antes (`restore`). O erro nunca leva código,
+/// endereço nem segredo.
+async fn hand_over<S: Future<Output = Option<u16>>>(
+    code: String,
+    credentials: Value,
+    send: impl FnOnce(String, Value) -> S,
+    restore: impl Future<Output = Before>,
+) -> Result<Value, Error> {
+    let answer = send(code, credentials).await;
+    if answer == Some(200) {
+        return Ok(json!({"ok": true}));
+    }
+    let kept = match restore.await {
+        Before::Back => "O endereço e o segredo de antes voltaram a valer.",
+        Before::WhenConnectAnswers => "O endereço e o segredo de antes voltam a valer quando o Hangar Connect responder.",
+        Before::Lost => "O endereço de antes parou de valer.",
+    };
+    Err(match answer {
+        Some(403) => Error {
+            status: 409,
+            code: "scheduled_webhook_panel_code",
+            message: format!("O painel recusou o código: ele venceu ou já foi usado. {kept} Peça um código novo ao painel e repita."),
+        },
+        answer => {
+            let cause = answer.map_or_else(|| "não confirmou o recebimento".to_owned(), |status| format!("respondeu {status}"));
+            Error {
+                status: 502,
+                code: "scheduled_webhook_panel_failed",
+                message: format!("O painel {cause}. {kept} Peça um código novo ao painel e repita."),
+            }
+        }
+    })
+}
+
+async fn endpoint_of(engine: &Engine, id: &str) -> Result<Option<Endpoint>, Error> {
+    Ok(engine.endpoints().await?.into_iter().find(|row| row.task_id == id).map(|row| row.endpoint))
+}
+
+/// Entrega endereço e segredo novos direto ao painel de vídeos, que chama a tarefa logo em seguida: por isso eles já
+/// valem antes da entrega. O serviço guarda um endereço por tarefa, então o de antes fica sem receber até a resposta.
+pub(super) async fn connect_panel(state: &AppState, engine: &Engine, id: &str, code: &str) -> Result<Value, Error> {
+    panel_code(code)?;
+    let trigger = webhook_task(engine, id).await?;
+    if trigger.source != Source::Other {
+        return Err(Error::invalid("Só a tarefa que espera avisos de outro serviço se liga ao painel de vídeos."));
+    }
+    if trigger.signature.is_none() {
+        return Err(Error::invalid("Ligue a assinatura desta tarefa antes: o painel assina os avisos que manda."));
+    }
+    let intake = &state.scheduled_tasks.intake;
+    let _delivering = intake.delivering(id).await;
+    // Solta antes da entrega: a busca dos avisos e as outras tarefas não esperam o painel.
+    let addresses = intake.addresses.lock().await;
+    let before = endpoint_of(engine, id).await?;
+    let (url, secret) = rotate_held(state, engine, id).await?;
+    let delivered = endpoint_of(engine, id).await.ok();
+    drop(addresses);
+    let restore = async {
+        let _addresses = intake.addresses.lock().await;
+        let Some(before) = before else { return Before::Lost };
+        // Trocado de novo durante a entrega: vale a troca mais nova.
+        if endpoint_of(engine, id).await.ok() != delivered {
+            return Before::Lost;
+        }
+        let token_hash = before.token_hash.clone();
+        if engine.rotate_endpoint(id, before).await.is_err() {
+            return Before::Lost;
+        }
+        let answered = match connect(state, false).await {
+            Ok((inbox, keys)) => inbox.put(id, &token_hash, &keys).await.map_err(reason),
+            Err(error) => Err(error.code),
+        };
+        intake.wake();
+        match answered {
+            Ok(()) => Before::Back,
+            Err(failure) => {
+                tracing::warn!(code = failure, "o endereço anterior volta ao serviço no próximo acerto");
+                Before::WhenConnectAnswers
+            }
+        }
+    };
+    hand_over(code.to_owned(), credentials(Some(url), secret), send_to_panel, restore).await
 }
 
 /// Desligar o Connect: os endereços param de receber. A trava devolvida impede o acerto de recriá-los no meio.
@@ -460,6 +588,89 @@ mod tests {
         assert_eq!(github_events(&ci()), ["workflow_run"]);
         let any = Trigger { filters: vec![], ..ci() };
         assert_eq!(github_events(&any), ["*"]);
+    }
+
+    /// O painel que já funcionava não fica desligado, e nada do que foi entregue sai no erro.
+    #[tokio::test]
+    async fn a_delivery_the_panel_does_not_confirm_brings_the_old_address_back() {
+        for (answer, status, code) in [
+            (Some(200), 200, ""),
+            (Some(403), 409, "scheduled_webhook_panel_code"),
+            (Some(500), 502, "scheduled_webhook_panel_failed"),
+            (None, 502, "scheduled_webhook_panel_failed"),
+        ] {
+            let (sent, restored) = (std::cell::RefCell::new(None), std::cell::Cell::new(false));
+            let send = |code: String, body: Value| {
+                assert!(!restored.get(), "o endereço novo vale durante a entrega");
+                *sent.borrow_mut() = Some((code, body));
+                std::future::ready(answer)
+            };
+            let restore = async {
+                restored.set(true);
+                Before::Back
+            };
+            let done = hand_over("codigo-1".into(), credentials(Some("https://novo".into()), Some("s3gr3d0".into())), send, restore).await;
+            assert_eq!(sent.take(), Some(("codigo-1".to_owned(), json!({"url": "https://novo", "secret": "s3gr3d0"}))));
+            assert_eq!(restored.get(), answer != Some(200), "{answer:?}");
+            match done {
+                Ok(done) => assert_eq!((status, done), (200, json!({"ok": true}))),
+                Err(error) => {
+                    assert_eq!((error.status, error.code), (status, code));
+                    assert!(["codigo-1", "https://novo", "s3gr3d0"].iter().all(|private| !error.message.contains(private)), "{}", error.message);
+                }
+            }
+        }
+    }
+
+    /// O endereço que ainda não voltou no serviço não é dito como de volta.
+    #[tokio::test]
+    async fn the_error_says_when_the_old_address_works_again() {
+        let mut said = std::collections::HashSet::new();
+        for before in [Before::Back, Before::WhenConnectAnswers, Before::Lost] {
+            let failed = hand_over("codigo-1".into(), json!({}), |_, _| std::future::ready(None), std::future::ready(before)).await.unwrap_err();
+            assert_eq!(failed.message.contains("Hangar Connect"), matches!(before, Before::WhenConnectAnswers), "{}", failed.message);
+            said.insert(failed.message);
+        }
+        assert_eq!(said.len(), 3);
+    }
+
+    /// As duas entregas da mesma tarefa são recusadas: volta o endereço que já funcionava, e não o da primeira.
+    #[tokio::test]
+    async fn two_refused_deliveries_of_a_task_bring_back_the_first_address() {
+        let intake = Intake::default();
+        let address = std::cell::RefCell::new("E0");
+        let (refuse_first, first_answer) = tokio::sync::oneshot::channel::<()>();
+        let deliver = async |new: &'static str, answer: Option<tokio::sync::oneshot::Receiver<()>>| {
+            let _delivering = intake.delivering("t1").await;
+            let before = address.replace(new);
+            let send = |_, _| async move {
+                if let Some(answer) = answer { answer.await.unwrap(); }
+                Some(403)
+            };
+            let restore = async {
+                address.replace(before);
+                Before::Back
+            };
+            hand_over("codigo-1".into(), json!({}), send, restore).await.unwrap_err()
+        };
+        let mut first = Box::pin(deliver("EA", Some(first_answer)));
+        let mut second = Box::pin(deliver("EB", None));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        assert_eq!(*address.borrow(), "EA", "a segunda espera a primeira acabar");
+        drop(intake.delivering("t2").await);
+        refuse_first.send(()).unwrap();
+        first.await;
+        second.await;
+        assert_eq!(*address.borrow(), "E0");
+    }
+
+    #[test]
+    fn only_a_code_that_fits_a_header_is_sent() {
+        assert!(panel_code("a1B2-c3_d4").is_ok());
+        for bad in ["", "a b", "a\r\nx: y", "é", "x".repeat(513).as_str()] {
+            assert!(panel_code(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

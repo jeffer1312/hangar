@@ -34,11 +34,20 @@ fn the_hint_of_the_server_reaches_the_session() {
 }
 
 #[test]
+fn a_result_can_reach_the_phone_with_the_session_still_hidden() {
+    let server = FakeServer::start(vec![Route::new("POST", "/api/sessions/", 200, r#"{"ok": true, "kept_hidden": true}"#)]);
+    let done = as_session(&Home::new(server.port, ""), &["--avisar", "--kind", "done", "--keep-hidden", "Vídeo pronto"]);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(serde_json::from_slice::<Value>(&server.requests()[0].body).unwrap(), json!({"kind": "done", "reason": "Vídeo pronto", "keep_hidden": true}));
+}
+
+#[test]
 fn replies_without_a_request_and_loose_arguments_send_nothing() {
     let server = FakeServer::start(vec![]);
     let home = Home::new(server.port, "");
     for args in [&["--avisar", "--reply", "Pode", "Posso?"][..], &["--avisar", "--kind", "done", "--reply", "Pode", "Pronto"],
-        &["--avisar", "--kind", "needs_you", "--reply"], &["--avisar", "a", "b"]] {
+        &["--avisar", "--kind", "needs_you", "--reply"], &["--avisar", "a", "b"],
+        &["--avisar", "--kind", "needs_you", "--keep-hidden", "Posso?"], &["--avisar", "--keep-hidden", "Pronto"]] {
         let done = as_session(&home, args);
         assert_eq!(done.code, 2, "{args:?}");
     }

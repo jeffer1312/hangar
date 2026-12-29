@@ -721,6 +721,7 @@ pub(super) async fn hold_child(st: &AppState, name: &str, peer: SocketAddr, head
 async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent_at: f64) {
     crate::night::owner_wrote(st, name, text);
     crate::auto_continue::owner_wrote(st, name, text, sent_at).await;
+    if crate::auto_continue::is_person(text) { crate::scheduled_tasks::watch::owner_wrote(st, name).await; }
 }
 
 /// No Claude, o ator terminal conduz o `/clear`; no Codex, ele é controle de conversa nova.

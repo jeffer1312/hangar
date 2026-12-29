@@ -248,7 +248,7 @@ impl Editor {
                 json!({"kind":"once", "at":at.to_rfc3339()})
             }
             "webhook" => {
-                let mut schedule = self.webhook.trigger(cx);
+                let mut schedule = webhook::for_target(self.webhook.trigger(cx), &self.target);
                 if let Some(invalid) = webhook::invalid(&schedule) {
                     return Err(t(invalid));
                 }

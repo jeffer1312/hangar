@@ -210,7 +210,7 @@ hangar-send --memory forget <id> <revisão>
                                  Busca, leitura, histórico, gravação, edição e exclusão devolvem JSON.
                                  As versões anteriores ficam preservadas no Git local.
                                  O histórico serve como evidência e não concede permissões.
-hangar-send --tasks [list|create|update|enable|disable|delete|run|deliveries|connect-github] ...
+hangar-send --tasks [list|create|update|enable|disable|delete|run|deliveries|connect-github|connect-panel] ...
                                  tarefas agendadas desta máquina (só do dono), as mesmas da tool
                                  scheduled_tasks: list (JSON com id, revision, fuso);
                                  create '<json>' (name, prompt, schedule, target, visibility?:
@@ -220,7 +220,9 @@ hangar-send --tasks [list|create|update|enable|disable|delete|run|deliveries|con
                                  o resultado sai depois no list). A resposta da rota sai crua no stdout.
                                  Tarefa por webhook: deliveries <id> (o que chegou e por que rodou ou não);
                                  connect-github <id> <dono/repo> (troca endereço e segredo e cadastra o
-                                 webhook com o gh desta máquina, sem mostrar o segredo)
+                                 webhook com o gh desta máquina, sem mostrar o segredo);
+                                 connect-panel <id> <código> (entrega endereço e segredo novos ao painel de
+                                 vídeos com o código que ele mostrou, também sem mostrá-los)
                                  Conversa nova sem target.launch.provider roda no agente desta sessão; fora de
                                  uma, no Claude ou, se ele faltar, estiver deslogado ou logado por chave de
                                  API, no Codex de assinatura; em máquina sem Claude nem Codex instalados, no
@@ -228,7 +230,7 @@ hangar-send --tasks [list|create|update|enable|disable|delete|run|deliveries|con
                                  Se o agente puder cobrar por chave de API, create, update e enable voltam 409
                                  sem gravar: pergunte ao dono e, com o sim dele, repita com
                                  "confirm_paid": true no json (enable <id> <revision> '{"confirm_paid": true}')
-hangar-send --avisar [--kind needs_you|done|resolved] [--reply "<resposta sugerida>"] ["<motivo>"]
+hangar-send --avisar [--kind needs_you|done|resolved] [--reply "<resposta sugerida>"] [--keep-hidden] ["<motivo>"]
                                  pedido ao dono (reserva da tool notify_owner), sem notificação:
                                  needs_you marca a sessão até ele escrever qualquer mensagem ou dispensar (não
                                  reabra pedido que ele deixou para trás); a pergunta vai também no texto da sua
@@ -238,7 +240,8 @@ hangar-send --avisar [--kind needs_you|done|resolved] [--reply "<resposta sugeri
                                  uma frase curta responda, menos com opções A/B/C na conversa;
                                  done diz que tudo terminou;
                                  resolved fecha o pedido aberto. Sem --kind, revela ESTA sessão oculta e
-                                 avisa o celular.
+                                 avisa o celular. --keep-hidden, só com --kind done, avisa o celular e deixa a
+                                 sessão oculta como está (tarefa agendada que entrega um resultado).
                                  A resposta traz owner_view: here (ele está nesta conversa), elsewhere ou away.
 hangar-send --descricao "<texto>" [<sessao>]
                                  grava a descrição da sessão: a frase curta sob o nome no

@@ -8,7 +8,7 @@ use crate::{Ctx, identity, path_segment};
 
 const ROOT: &str = "/api/scheduled-tasks";
 const USAGE: &str = "uso: hangar-send --tasks [list] | create '<json>' | update <id> <revision> '<json com os campos que mudam>' | \
-enable <id> <revision> ['{\"confirm_paid\": true}'] | disable|delete <id> <revision> | run <id> | deliveries <id> | connect-github <id> <dono/repo>";
+enable <id> <revision> ['{\"confirm_paid\": true}'] | disable|delete <id> <revision> | run <id> | deliveries <id> | connect-github <id> <dono/repo> | connect-panel <id> <código>";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -52,6 +52,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         ["run", id] => Ok(("POST", format!("{ROOT}/{}/run", path_segment(id)), None)),
         ["deliveries", id] => Ok(("GET", format!("{ROOT}/{}/webhook/deliveries", path_segment(id)), None)),
         ["connect-github", id, repo] => Ok(("POST", format!("{ROOT}/{}/webhook/github", path_segment(id)), Some(json!({"repo": repo})))),
+        ["connect-panel", id, code] => Ok(("POST", format!("{ROOT}/{}/webhook/panel", path_segment(id)), Some(json!({"code": code})))),
         _ => Err(USAGE.to_owned()),
     };
     let (method, path, body) = match request {
@@ -72,7 +73,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
             session.push(("x-hangar-session", me));
         }
     }
-    // Fala com o Connect, e o cadastro também com o GitHub, antes de responder.
+    // Fala com o Connect, e o cadastro também com o GitHub ou o painel, antes de responder.
     if on_webhook || body.as_ref().is_some_and(|body| body["schedule"]["kind"] == "webhook") {
         local.total = local.total.max(150.0);
     }

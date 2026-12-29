@@ -13,6 +13,7 @@ fn input() -> TaskInput {
             launch: serde_json::json!({"cwd":"/project"}),
             worktree: false,
             base: None,
+            session_name: None,
         },
         visibility: Visibility::Visible,
     }
@@ -52,6 +53,7 @@ fn storage_reserves_once_before_effect_and_restart_marks_uncertain() {
                     error: None,
                     session: Some("created".into()),
                     disable: false,
+                    conversation: None,
                 },
                 at("2026-11-12T12:00:00Z"),
             )
@@ -87,6 +89,7 @@ fn storage_revision_pause_delete_and_failed_attempt_do_not_replay() {
                     error: Some("falhou".into()),
                     session: None,
                     disable: false,
+                    conversation: None,
                 },
                 at("2026-11-12T12:00:00Z"),
             )
@@ -140,6 +143,7 @@ fn storage_once_due_during_shutdown_is_reserved_on_return_and_never_replayed() {
                 error: Some("Recusada".into()),
                 session: None,
                 disable: false,
+                conversation: None,
             },
             later,
         )
@@ -239,6 +243,7 @@ fn storage_failed_new_conversation_without_session_drops_the_reserved_name() {
                     error: Some("abertura recusada".into()),
                     session: None,
                     disable: false,
+                    conversation: None,
                 },
             at("2026-11-12T12:00:00Z"),
         )
@@ -262,6 +267,7 @@ fn storage_uncertain_new_conversation_without_session_records_no_name() {
                     error: Some("sem resposta".into()),
                     session: None,
                     disable: false,
+                    conversation: None,
                 },
             at("2026-11-12T12:00:00Z"),
         )

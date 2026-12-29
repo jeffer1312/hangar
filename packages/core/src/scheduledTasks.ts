@@ -9,7 +9,7 @@ export const SCHEDULED_LAUNCH_FIELDS = ['cwd', 'provider', 'config_dir', 'codex_
   'permission_mode', 'subagent_model', 'claude_customizations', 'jev', 'code_mode', 'omp_profile', 'read_only', 'headless'] as const;
 export type TaskLaunch = Pick<CreateSessionBody, Exclude<(typeof SCHEDULED_LAUNCH_FIELDS)[number], 'code_mode' | 'read_only'>> & { code_mode?: boolean; read_only?: boolean };
 export type TaskVisibility = 'visible' | 'hidden' | 'hidden_notify';
-export type TaskTarget = { kind: 'new'; launch: TaskLaunch; worktree: boolean; base?: string } | { kind: 'session'; name: string; session_key?: string; conversation?: string };
+export type TaskTarget = { kind: 'new'; launch: TaskLaunch; worktree: boolean; base?: string; session_name?: string } | { kind: 'session'; name: string; session_key?: string; conversation?: string };
 export interface ScheduledTaskInput { name: string; prompt: string; enabled: boolean; schedule: TaskSchedule; target: TaskTarget; visibility?: TaskVisibility }
 export interface ScheduledTask extends ScheduledTaskInput {
   id: string; revision: number; next_run_at: string | null; last_run_at: string | null;

@@ -702,6 +702,7 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
                     error: None,
                     session: Some(attempt.session_name),
                     disable: false,
+                    conversation: None,
                 }
             })
         }
@@ -728,6 +729,7 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
                 launch: json!({"cwd":home.path()}),
                 worktree: false,
                 base: None,
+                session_name: None,
             },
             visibility: hangar_scheduled_tasks::Visibility::Visible,
         })

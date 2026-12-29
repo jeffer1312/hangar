@@ -48,6 +48,11 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     let mut spec = spec.clone();
     // O spec remontado (troca de agente, sidecar) não sabe da tarefa agendada que abriu a sessão.
     if spec.scheduled_task.is_none() { spec.scheduled_task = recorded.as_ref().and_then(|r| r.scheduled_task.clone()); }
+    // Quem leu antes do fechamento não sabe da conversa que ele gravou (`write_task_conversation`). A troca de agente, que muda
+    // o provedor, a limpa de propósito.
+    if spec.conversation.is_none() && spec.scheduled_task.is_some() {
+        spec.conversation = recorded.as_ref().filter(|r| r.provider == spec.provider).and_then(|r| r.conversation.clone());
+    }
     // Com a worktree já apagada, ou o git dela ilegível agora, vale a origem gravada enquanto ela existia; outra pasta no
     // mesmo caminho não a herda.
     spec.cwd_origin = match main {
@@ -122,6 +127,20 @@ pub fn write_auto_continue(home: &Path, key: &str, off: bool) -> io::Result<bool
         spec.auto_continue_off = off;
         write_at(home, &path, &spec)?;
     }
+    Ok(true)
+}
+
+/// A conversa de quem uma tarefa agendada abriu sem ela no registro. `true` quando gravou: a já gravada fica, e a
+/// sessão que não é de tarefa não a recebe.
+pub fn write_task_conversation(home: &Path, key: &str, conversation: &str) -> io::Result<bool> {
+    let path = match path(home, key) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(false),
+        other => other?,
+    };
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(mut spec) = read(home, key)?.filter(|spec| spec.scheduled_task.is_some() && spec.conversation.is_none()) else { return Ok(false) };
+    spec.conversation = Some(conversation.to_owned());
+    write_at(home, &path, &spec)?;
     Ok(true)
 }
 
@@ -211,15 +230,44 @@ pub fn remove(home: &Path, key: &str) -> io::Result<()> {
     }
 }
 
-/// O modo com que a conversa nasceu, fora de `plan` (que não diz a classe), no registro mais recente dela:
-/// o de uma chave fechada fica, e o Arquivo reabre a mesma conversa com outra. O Python lê igual
-/// (`permission_mode._launch_mode`).
+/// Os registros da conversa, do mais recente ao mais antigo: o de uma chave fechada fica, e o Arquivo reabre a mesma
+/// conversa com outra. O ilegível é erro quando cita a conversa: sem ele, uma restrição dela sumiria calada.
+pub fn of_conversation(home: &Path, conversation: &str) -> io::Result<Vec<SessionSpec>> {
+    let entries = match std::fs::read_dir(dir(home)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    let mut specs = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_none_or(|x| x != "json") { continue; }
+        let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        match read(home, key) {
+            Ok(spec) => specs.extend(spec.filter(|spec| spec.conversation.as_deref() == Some(conversation))),
+            // Nome fora do formato não é registro de sessão.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                let bytes = hangar_core::fs::read_replaced(&path)?;
+                if String::from_utf8_lossy(&bytes).contains(conversation) { return Err(unread(key, error)); }
+            }
+            Err(error) => return Err(unread(key, error)),
+        }
+    }
+    specs.sort_by(|a, b| b.created_at.total_cmp(&a.created_at));
+    Ok(specs)
+}
+
+fn unread(key: &str, error: io::Error) -> io::Error {
+    tracing::warn!(code = "session_spec_unread", key, %error, "registro de sessão ilegível ao procurar a conversa");
+    error
+}
+
+/// O modo com que a conversa nasceu, fora de `plan` (que não diz a classe), no registro mais recente dela.
 pub fn launch_mode(home: &Path, conversation: &str) -> Option<String> {
-    std::fs::read_dir(dir(home)).ok()?.flatten().filter_map(|entry| {
-        let spec: Value = serde_json::from_slice(&hangar_core::fs::read_replaced(&entry.path()).ok()?).ok()?;
-        let mode = (spec["conversation"] == conversation).then(|| text(&spec, "permission_mode")).flatten().filter(|mode| mode != "plan")?;
-        Some((spec["created_at"].as_f64().unwrap_or(0.0), mode))
-    }).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, mode)| mode)
+    all(home).into_iter()
+        .filter(|spec| spec.conversation.as_deref() == Some(conversation) && spec.permission_mode.is_some_and(|mode| mode != PermissionMode::Plan))
+        .max_by(|a, b| a.created_at.total_cmp(&b.created_at))
+        .and_then(|spec| spec.permission_mode).map(|mode| mode.name().to_owned())
 }
 
 fn binding_history_path(home: &Path, conversation: &str) -> Option<PathBuf> {
@@ -498,6 +546,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_task_session_without_a_conversation_receives_it_later() {
+        use super::*;
+        let home = tempfile::tempdir().unwrap();
+        let sid = "00000000-0000-4000-8000-000000000005";
+        let mut spec = claude_from_meta(&serde_json::json!({"key": "d".repeat(32), "cwd": "/work", "session_id": sid}), "chat", 10.0).unwrap();
+        spec.conversation = None;
+        write(home.path(), &spec).unwrap();
+        assert!(!write_task_conversation(home.path(), &spec.key, "c1").unwrap(), "sessão do dono não muda");
+        spec.scheduled_task = Some("t1".into());
+        write(home.path(), &spec).unwrap();
+        assert!(write_task_conversation(home.path(), &spec.key, "c1").unwrap());
+        assert!(!write_task_conversation(home.path(), &spec.key, "c2").unwrap());
+        assert_eq!(read(home.path(), &spec.key).unwrap().unwrap().conversation.as_deref(), Some("c1"));
+        assert!(!write_task_conversation(home.path(), "fora-do-formato", "c1").unwrap());
+        // A sugestão de nome leu o registro antes do fechamento e grava depois.
+        let recorded = || read(home.path(), &spec.key).unwrap().unwrap();
+        write(home.path(), &SessionSpec { rename_suggestion: Some("video".into()), ..spec.clone() }).unwrap();
+        assert_eq!((recorded().conversation.as_deref(), recorded().rename_suggestion.as_deref()), (Some("c1"), Some("video")));
+        write(home.path(), &SessionSpec { provider: AgentProvider::Kimi, ..spec.clone() }).unwrap();
+        assert_eq!(recorded().conversation, None, "a troca de agente começa outra conversa");
+    }
+
     /// SO4: o Arquivo reabre a mesma conversa com chave nova e o spec antigo fica: vale o mais recente.
     #[test]
     fn the_launch_mode_is_the_one_of_the_latest_spec_of_the_conversation() {
@@ -508,7 +579,9 @@ mod tests {
         let mut specs: Vec<(String, &str, f64)> = vec![("a".repeat(32), "acceptEdits", 20.0), ("b".repeat(32), "plan", 30.0)];
         specs.extend((1..9).map(|i| (format!("{i}").repeat(32), "bypassPermissions", f64::from(i))));
         for (key, mode, created) in specs {
-            let spec = serde_json::json!({"key": key, "conversation": "c1", "permission_mode": mode, "created_at": created});
+            let spec = serde_json::json!({"version": super::SPEC_VERSION, "key": key, "name": "s", "cwd": "/w", "provider": "claude", "surface": "terminal",
+                "account": {"kind": "default"}, "account_source": "default", "jev": false, "read_only": false,
+                "conversation": "c1", "permission_mode": mode, "created_at": created});
             std::fs::write(dir.join(format!("{key}.json")), spec.to_string()).unwrap();
         }
         assert_eq!(super::launch_mode(home.path(), "c1").as_deref(), Some("acceptEdits"));
