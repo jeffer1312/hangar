@@ -1,6 +1,7 @@
 import { AppState, Platform } from 'react-native';
 import { errorClass, registrarDiag, type EventoDiag } from '@hangar/core';
 import AppMemory from '../../modules/app-memory';
+import { trimMemoryOnWarning } from './memoryTrim';
 
 const WARNING_GAP_MS = 60_000;
 // Hora de parede: o relógio do `appStart` para com o aparelho dormindo, e aqui conta o dia inteiro com o app aberto.
@@ -43,6 +44,7 @@ export function watchMemoryWarnings(): void {
     // O sistema repete o aviso enquanto falta memória.
     if (Date.now() - warnedAt < WARNING_GAP_MS) return;
     warnedAt = Date.now();
+    void trimMemoryOnWarning();
     void recordMemory('warning');
   };
   // O React Native só emite o `memoryWarning` no iPhone; no Android quem avisa é o módulo.

@@ -4,10 +4,11 @@ import type { LiveVoiceHandlers, LiveVoiceSettingsReply, LiveVoiceState, Server,
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 
+const routeOverride = vi.hoisted(() => ({ value: null as string | null }));
 const api = vi.hoisted(() => ({ settings: vi.fn(), save: vi.fn(), memory: vi.fn(), forget: vi.fn(), accounts: vi.fn(), models: vi.fn(), peers: vi.fn(), diag: vi.fn(), me: vi.fn() }));
 vi.mock('@hangar/core', async importOriginal => ({
   ...await importOriginal<typeof import('@hangar/core')>(),
-  baseOf: (server: Server) => server.baseUrl,
+  baseOf: (server: Server) => routeOverride.value ?? server.baseUrl,
   loadLiveVoiceSettings: api.settings, saveLiveVoiceSettings: api.save,
   listVoiceMemory: api.memory, forgetVoiceMemory: api.forget,
   listarCredenciais: api.accounts, modelOptionsForServer: api.models, probeServerResponse: api.peers, registrarDiag: api.diag,
@@ -764,5 +765,42 @@ describe('configuração e memória do servidor capturado', () => {
     useLiveVoice.getState().dismiss();
     instance.handlers.state(state(2)); await settle();
     expect(api.memory).toHaveBeenCalledTimes(initial + 1);
+  });
+
+  test('troca de rota com loadSettings em voo dispara nova leitura na rota nova, deduplica no mesmo commit e ignora falha da rota antiga', async () => {
+    let failOld!: (err: Error) => void;
+    let resolveNew!: (val: LiveVoiceSettingsReply) => void;
+    api.settings
+      .mockImplementationOnce(() => new Promise((_res, rej) => { failOld = rej; }))
+      .mockImplementationOnce(() => new Promise((res) => { resolveNew = res; }));
+    try {
+      routeOverride.value = a.baseUrl;
+      const pOld = useLiveVoice.getState().loadSettings(a);
+      expect(api.settings).toHaveBeenCalledTimes(1);
+
+      // Rota troca para LAN com o pedido antigo ainda pendente: dois botões (Home + ChatHeader) chamam juntos e geram só 1 novo GET.
+      routeOverride.value = 'http://192.168.1.5:8765';
+      const pNew1 = useLiveVoice.getState().loadSettings(a);
+      const pNew2 = useLiveVoice.getState().loadSettings(a);
+      expect(api.settings).toHaveBeenCalledTimes(2);
+      expect(pNew1).toBe(pNew2);
+
+      // O pedido antigo falha com TLS, mas a sequência já avançou: não suja o estado com erro.
+      failOld(new Error('TLS error'));
+      await pOld;
+      expect(useLiveVoice.getState().settingsByServer[a.id]?.view.error).toBeNull();
+
+      resolveNew(reply());
+      await pNew1;
+      expect(useLiveVoice.getState().settingsByServer[a.id]?.view.reply).toEqual(reply());
+      expect(useLiveVoice.getState().settingsByServer[a.id]?.view.error).toBeNull();
+
+      // Já carregado com reply: nova troca de rota não dispara novo GET sem force.
+      routeOverride.value = a.baseUrl;
+      await useLiveVoice.getState().loadSettings(a);
+      expect(api.settings).toHaveBeenCalledTimes(2);
+    } finally {
+      routeOverride.value = null;
+    }
   });
 });
