@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 mod page;
 #[path = "own_assistant/settings.rs"]
 mod options;
+#[path = "own_assistant/work_folder.rs"]
+mod work_folder;
 pub(crate) use options::mode_option;
 use page::{Page, Said};
 

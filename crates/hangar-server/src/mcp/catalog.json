@@ -491,6 +491,12 @@
      "default": null,
      "title": "Machine"
     },
+    "assistant_folder": {
+     "default": false,
+     "description": "No lugar da pasta (cwd vazio): `<pasta de trabalho do assistente próprio>/<nome>`, criada pelo servidor",
+     "title": "Assistant Folder",
+     "type": "boolean"
+    },
     "forcar_conta": {
      "default": false,
      "title": "Forcar Conta",

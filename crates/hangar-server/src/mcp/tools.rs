@@ -533,14 +533,14 @@ struct NewSession {
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, link: Option<bool>, #[serde(default)] forcar_conta: bool, machine: Option<String>,
-    bench_env: Option<String>, #[serde(default)] subagent: bool,
+    bench_env: Option<String>, #[serde(default)] subagent: bool, #[serde(default)] assistant_folder: bool,
 }
 
 impl NewSession {
     /// O corpo da retomada; o que ela não aceita é recusado pelo nome.
     fn clone_for_resume(&self) -> Result<Value, String> {
         // O subagente pede a ligação sozinho: a recusa nomeia o que foi pedido.
-        let unsupported = [("subagent", self.subagent), ("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
+        let unsupported = [("subagent", self.subagent), ("assistant_folder", self.assistant_folder), ("effort", self.effort.is_some()), ("permissao", self.permissao.is_some()), ("read_only", self.read_only),
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
@@ -558,7 +558,8 @@ impl NewSession {
 
     /// O corpo do `POST /api/sessions` com o que veio explícito; `creator` é desta máquina e quem chama acrescenta.
     fn create_body(self, cwd: String) -> Value {
-        let mut body = json!({"name": self.nome, "cwd": cwd});
+        let mut body = json!({"name": self.nome});
+        if self.assistant_folder { body["assistant_folder"] = json!(true); } else { body["cwd"] = json!(cwd); }
         let optional = [("provider", self.provider.map(Value::from)), ("engine", self.engine.map(Value::from)), ("model", self.model.map(Value::from)),
             ("effort", self.effort.map(Value::from)), ("permission_mode", self.permissao.map(Value::from)), ("headless", self.headless.map(Value::from)),
             ("config_dir", self.conta.map(Value::from)), ("jev", self.jev.map(Value::from)), ("code_mode", self.code_mode.map(Value::from)),
@@ -1917,6 +1918,10 @@ impl Tools {
         }
         // Quem chama precisa ser resolvido também para abrir noutra máquina, mesmo sem herdar nada.
         let (me, voice) = self.caller(headers).await?;
+        if a.assistant_folder && a.cwd.as_deref().is_some_and(|c| !c.is_empty()) {
+            fail("erro_corpo_invalido");
+            return Err("use `cwd` ou `assistant_folder`, não os dois".into());
+        }
         // O subagente exige a ligação; com `link: false` quem recusa é a abertura.
         if a.subagent && a.link.is_none() { a.link = Some(true); }
         if let Some((server, name)) = remote_target(&a.nome)? {
