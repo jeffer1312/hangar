@@ -19,7 +19,8 @@ export function AccountGlyph({ icon, color, provider, size = SPACE[3] }: { icon:
 
 // Placa da linha da sessão: [máquina] [conta]. A linha da lista e a animação da novidade desenham esta.
 // Os jeitos vêm do editor das linhas; sem eles, o desenho de sempre.
-export function SessionPlate({ machine, account, provider, machineLook = 'icon_and_name', accountLook = 'dot_and_name', accountFirst = false }: {
+export function SessionPlate({ machine, account, provider, machineLook = 'icon_and_name', accountLook = 'dot_and_name', accountFirst = false, flexible = false }: {
+  flexible?: boolean;
   machine: PlateMachine | null; account: PlateAccount | null; provider: string; machineLook?: RowLook; accountLook?: RowLook;
   /** A pessoa pôs a conta antes da máquina na faixa. */
   accountFirst?: boolean;
@@ -37,18 +38,20 @@ export function SessionPlate({ machine, account, provider, machineLook = 'icon_a
         </View>
       ) : null;
   const accountSeg = account ? (
-        <View key="account" style={[styles.plateSeg, styles.account]} accessibilityLabel={m.sessao_conta({ n: account.name })}>
+        <View key="account" style={[styles.plateSeg, flexible ? styles.flexibleAccount : styles.account]} accessibilityLabel={m.sessao_conta({ n: account.name })}>
           <AccountGlyph icon={account.icon} color={account.color} provider={provider} />
           {accountLook === 'dot_only' ? null
             : <Text style={[styles.accountText, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{account.label}</Text>}
         </View>
       ) : null;
-  return <View style={styles.plate}>{accountFirst ? [accountSeg, machineSeg] : [machineSeg, accountSeg]}</View>;
+  return <View style={[styles.plate, flexible && styles.flexiblePlate]}>{accountFirst ? [accountSeg, machineSeg] : [machineSeg, accountSeg]}</View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
   // A placa ocupa no máximo 60% da linha; dentro dela a conta guarda o nome curto e a máquina encolhe.
   plate: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minWidth: 0, maxWidth: '60%', flexShrink: 0, paddingLeft: theme.base.space[2] },
+  flexiblePlate: { maxWidth: '100%', flexShrink: 1 },
+  flexibleAccount: { flexShrink: 1 },
   plateSeg: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0, flexShrink: 1 },
   account: { maxWidth: 96, flexShrink: 0 },
   accountDot: { width: 5, height: 5, borderRadius: theme.base.radius.full, flexShrink: 0 },

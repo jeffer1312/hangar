@@ -4,7 +4,7 @@ import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, 
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   formatElapsed, parseStatusLine, pieceShown, rotuloModelo, sessionContextPct, timedState, visibleLines,
-  type AggSession, type RowLook, type RowPiece, type RowSlot, type RowViewLayout,
+  type AggSession, type RowItem, type RowLook, type RowPiece, type RowSlot, type RowViewLayout,
 } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
@@ -181,6 +181,20 @@ export function Flash({ children }: { children: ReactNode }) {
   </View>;
 }
 
+// A quebra é visual. A largura natural dos blocos decide se cabem juntos, inclusive com fonte maior.
+function wrapPoint(items: RowItem[], flow: 'details' | 'scheduled' | undefined) {
+  if (!flow) return -1;
+  const name = items.findIndex((it) => it.piece === 'name');
+  if (name !== -1) {
+    if (flow !== 'scheduled' || name !== 0) return -1;
+    const badge = items.findIndex((it) => it.piece === 'badges');
+    return badge > name && items.slice(0, badge).every((it) => ['name', 'no_terminal', 'questions'].includes(it.piece))
+      && items.slice(badge).every((it) => ['badges', 'review', 'spacer', 'time'].includes(it.piece)) ? badge : -1;
+  }
+  if (items.some((it) => it.piece === 'spacer' || it.piece === 'summary')) return -1;
+  return items.findIndex((it) => it.piece === 'group' || it.piece === 'machine' || it.piece === 'account');
+}
+
 const EXTRA: readonly RowSlot[] = ['line4', 'line5'];
 
 export const nodeOf = (part: Part, lead: ViewStyle | null): ReactNode => (typeof part.node === 'function' ? part.node(lead) : part.node ?? null);
@@ -191,7 +205,8 @@ export const nodeOf = (part: Part, lead: ViewStyle | null): ReactNode => (typeof
  * `plate` desenha máquina e conta juntas quando estão lado a lado; `extras` entra antes da 4ª linha, onde o celular
  * sempre pôs a worktree apagada e o par pendente.
  */
-export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyle, dotStyle, emptyHeight, base, fair }: {
+export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyle, dotStyle, emptyHeight, base, fair, flow }: {
+  flow?: 'details' | 'scheduled';
   view: RowViewLayout;
   parts: Parts;
   flash?: RowFlash | null;
@@ -232,6 +247,13 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
     const chips = items.every((i) => i.piece === 'spacer' || parts[i.piece]?.chip);
     const meta = items.some((i) => { const j = parts[i.piece]?.join; return j && j !== 'gap'; });
     const nodes: ReactNode[] = [];
+    const split = wrapPoint(items, flow);
+    const wrapped = (at: number, header: boolean) => (
+      <View key={slot} style={[styles.line, styles.wrap, { columnGap: base, rowGap: theme.base.space[0.5] }]}>
+        <View style={[styles.line, styles.cluster, header && { gap: base }]}>{nodes.slice(0, at)}</View>
+        <View style={[styles.line, styles.cluster, header ? { gap: base, flexGrow: 1 } : styles.wrap]}>{nodes.slice(at)}</View>
+      </View>
+    );
     // A faixa sob o nome encolhe peça por peça mesmo com metadados (modelo, pasta, branch): ali não há texto juntado nem placa.
     if (!meta || fair) {
       for (const [i, it] of items.entries()) {
@@ -240,11 +262,13 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
         nodes.push(fair ? <View key={it.piece} style={styles.fairPiece}>{node}</View> : <Fragment key={it.piece}>{node}</Fragment>);
       }
       if (end) nodes.push(<Fragment key="end">{end}</Fragment>);
-      // A fileira de selos (sem pai, limite, loop) quebra linha como sempre; as outras ficam numa linha só, cortadas.
+      if (split > 0 && !fair) { out.push(wrapped(split, true)); return; }
+      // A fileira de selos (sem pai, limite, loop) quebra linha como sempre.
       out.push(<View key={slot} style={[styles.line, { gap: chips ? theme.base.space[1] : base }, chips && styles.wrap, fair && styles.clip, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
       return;
     }
     let previous: Join | null = null;
+    let tail = 0;
     // Textos de metadados seguidos (pasta, branch): o último cede primeiro, como o texto único da pasta · branch sempre
     // fez; os do começo cedem até a metade da linha. Nenhum tem mínimo, para a linha nunca passar da sessão.
     const runStyle = (from: number): TextStyle => {
@@ -252,6 +276,7 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
       return next && parts[next.piece]?.join === 'dot' ? styles.runKeep : styles.runLast;
     };
     for (let i = 0; i < items.length; i++) {
+      if (i === split && i > 0) { tail = nodes.length; previous = null; }
       const it = items[i];
       if (it.piece === 'spacer') { nodes.push(<View key={`spacer-${i}`} style={[styles.spacer, previous !== null && { marginLeft: base }]} />); previous = null; continue; }
       const part = parts[it.piece]!;
@@ -296,6 +321,7 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
       previous = part.join;
     }
     if (end) nodes.push(<View key="end" style={[styles.part, { marginLeft: base }]}>{end}</View>);
+    if (tail) { out.push(wrapped(tail, false)); return; }
     out.push(<View key={slot} style={[styles.line, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
   });
   if (!extrasPut) out.push(<Fragment key="extras">{extras}</Fragment>);
@@ -305,6 +331,7 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
 const styles = StyleSheet.create((theme) => ({
   line: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   wrap: { flexWrap: 'wrap' },
+  cluster: { maxWidth: '100%' },
   // O encolher é proporcional ao tamanho: o texto mais longo cede mais; o mínimo guarda o ícone e um começo de texto.
   fairPiece: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 28, overflow: 'hidden' },
   // Sem encolher, o Android corta o texto seco na borda da peça em vez de pôr as reticências.

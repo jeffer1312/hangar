@@ -752,7 +752,7 @@ export function SessionList({ onClose }: Props) {
         // Sem cabeçalho fixo: o painel é vidro, e um cabeçalho fixo transparente deixaria as linhas
         // passarem por baixo do texto dele.
         stickySectionHeadersEnabled={false}
-        renderSectionHeader={({ section }) => <SessionSectionHeader section={section} onToggle={alternarGrupo}
+        renderSectionHeader={({ section }) => <SessionSectionHeader home section={section} onToggle={alternarGrupo}
           move={machineIds.length > 1 ? machineEdges.get(section.id) : null} onMove={moverMaquina}
           menu={(header, actions, act) => (
             <MenuView shouldOpenOnLongPress actions={actions} onPressAction={({ nativeEvent }) => act(nativeEvent.event)}>{header}</MenuView>
@@ -764,12 +764,13 @@ export function SessionList({ onClose }: Props) {
           const tagEditor = head ? groupTagEditor(head.members, proprios) : null;
           const edge = groupEdge(section, index, rowView, rowOptions.group_colors);
           return (
-          <SessionSectionCard index={index} total={section.data.length} {...edge.card}>
-            {head ? <GroupBlockHeader head={head} onToggle={alternarGrupo} colored={rowOptions.group_colors}
+          <SessionSectionCard homeMark={rowView.mark} index={index} total={section.data.length} {...edge.card}>
+            {head ? <GroupBlockHeader home head={head} onToggle={alternarGrupo} colored={rowOptions.group_colors}
               summary={rowOptions.collapsed_summary} anchorId={key === firstHead ? 'group-header' : null}
               onLongPress={tagEditor ? () => openGroupTag(tagEditor, head) : undefined} /> : null}
-            {head?.collapsed ? null : <GroupLineRow {...edge.line} view={rowView} compact><TourAnchor id={section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
+            {head?.collapsed ? null : <GroupLineRow home {...edge.line} view={rowView} compact><TourAnchor id={section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
               session={item}
+              listLevel={edge.line.line && rowView.groupLines !== 'strip' ? 'nested' : 'top'}
               compact
               // No topo as linhas vêm de máquinas diferentes, então dizem de qual são; no bloco do grupo, a de outra máquina também.
               mostrarServidor={todos.length > 1 && (modo !== 'server' || section.id.startsWith('state:') || item.serverId !== section.id)}
@@ -841,7 +842,7 @@ const styles = StyleSheet.create((theme) => ({
   machineStatus: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },
   machineError: { color: theme.tokens.status.error, fontSize: theme.base.text.sm },
   icone: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  buscaLinha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1], marginBottom: theme.base.space[2] },
+  buscaLinha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1] },
   campo: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.lg, minHeight: 40 },
   dentro: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44, paddingHorizontal: theme.base.space[3], marginBottom: theme.base.space[2], borderRadius: theme.base.radius.lg },
   dentroTxt: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },

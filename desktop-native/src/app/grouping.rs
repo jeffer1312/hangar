@@ -423,10 +423,9 @@ pub(super) enum RowPlace {
 }
 
 /// A linha da árvore: a posição dela a partir da borda da lista, embaixo da seta do cabeçalho, e a espessura.
-const TREE_X: f32 = 12.;
+const TREE_X: f32 = 5.;
 const TREE_LINE: f32 = 1.5;
-const TREE_INDENT: f32 = 24.;
-const TREE_RADIUS: f32 = 7.;
+const TREE_RADIUS: f32 = 4.;
 
 /// Quem espera, por cima da faixa na cor do grupo.
 fn waiting_dot() -> Div {
@@ -443,9 +442,9 @@ pub(crate) fn group_edge<E: Styled + ParentElement + FluentBuilder>(el: E, lines
         GroupLines::Tree => {
             // Do topo da linha até o meio da marca do agente.
             const ELBOW: f32 = 18.75;
-            let (left, line) = (TREE_X - TREE_INDENT, tree_color(color));
-            el.ml(px(TREE_INDENT))
-                .child(div().absolute().left(px(left)).top(px(-1.)).w(px(9.)).h(px(ELBOW)).border_l(px(TREE_LINE)).border_b(px(TREE_LINE))
+            let (left, line) = (TREE_X, tree_color(color));
+            el.pl(px(12.))
+                .child(div().absolute().left(px(left)).top(px(-1.)).w(px(5.)).h(px(ELBOW)).border_l(px(TREE_LINE)).border_b(px(TREE_LINE))
                     .rounded_bl(px(TREE_RADIUS)).border_color(line))
                 .when(!last, |el| el.child(div().absolute().left(px(left)).top(px(ELBOW - 1. - TREE_RADIUS)).bottom(px(-1.)).w(px(TREE_LINE)).bg(line)))
         }
@@ -1030,13 +1029,18 @@ impl Hangar {
         });
         let weak = cx.entity().downgrade();
         let trigger = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()));
-        let header = super::sidebar::group_header_frame(trigger, turn)
+        let tree = frame.view.is_list() && frame.view_layout().group_lines == GroupLines::Tree;
+        let arrow = if tree && colored { tint } else { theme::faint() };
+        let header = super::sidebar::group_header_frame(trigger, turn, arrow)
+            .when(tree, |el| el.pl(px(0.)).gap(px(12.)).text_size(px(12.)))
             .group(hover_group.clone()).relative().cursor_pointer().hover(|el| el.text_color(theme::text())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(7.))
-                .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::MEDIUM).text_color(code_color).child(code.to_owned()))
+                .child(div().min_w_0().max_w_full().truncate().font_weight(FontWeight::MEDIUM)
+                    .text_color(if tree { theme::muted() } else { code_color }).child(code.to_owned()))
                 .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().child(rest.to_owned())))
-                .when_some(tag_label, |el, tag| el.child(super::row_pieces::tag_pill(tag, tag_color, 96.))))
+                .when_some(tag_label, |el, tag| el.child(super::row_pieces::tag_pill(tag, tag_color, 96.)))
+                .when(tree, |el| el.child(div().flex_1().min_w_0().h(px(1.)).bg(theme::border()))))
             .when_some(summary, |el, states| el.child(div().flex_shrink_0().flex().items_center().gap(px(3.))
                 .children(states.into_iter().map(|state| div().size(px(6.)).flex_shrink_0().rounded_full().bg(match state {
                     MemberState::Working => theme::accent(), MemberState::Waiting => theme::warning(), MemberState::Idle => theme::faint(),
@@ -1044,7 +1048,8 @@ impl Hangar {
             // Aberto, a própria linha de quem espera já se destaca.
             .when(awaiting > 0 && !open, |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning())
                 .child(format!("{awaiting} {}", tr("sidebar_awaiting_short")))))
-            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).when(edit.is_some(), |el| if shown_menu { el.opacity(0.) } else { el.group_hover(hover_group, |s| s.opacity(0.)) })
+            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint())
+                .when(tree, |el| el.font_family(theme::MONO).text_size(px(11.))).when(edit.is_some(), |el| if shown_menu { el.opacity(0.) } else { el.group_hover(hover_group, |s| s.opacity(0.)) })
                 .child(members.len().to_string()))
             .children(edit)
             // A linha do grupo começa embaixo da seta e emenda com a da primeira linha (`group_edge`), só na barra lateral.

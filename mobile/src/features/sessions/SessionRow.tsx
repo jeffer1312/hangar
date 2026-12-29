@@ -46,6 +46,7 @@ interface Props extends SessionMenuHandlers {
   session: AggSession;
   mostrarServidor: boolean; // false quando a lista já está agrupada por servidor
   compact?: boolean;
+  listLevel?: 'top' | 'nested';
   selected?: boolean;
   // recebem a sessão: a lista passa a mesma função a todas as linhas, e o memo segura o render
   onPress: (s: AggSession) => void;
@@ -75,7 +76,7 @@ interface Props extends SessionMenuHandlers {
   flash?: RowFlash | null;
 }
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onMenu, onResume, onReopen, onDismiss, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash, ...handlers }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, listLevel, selected, onPress, onMenu, onResume, onReopen, onDismiss, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash, ...handlers }: Props) {
   const { onPair, onWorkReview } = handlers;
   const { theme } = useUnistyles();
   const chosen = useRowView('list');
@@ -155,8 +156,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
-  // O nome forte é o da sessão aberta e o de quem espera você; o da parada recua para um tom mais baixo.
   const strongName = selected || waitsForUser(s);
+  // A quebra usa a largura disponível sem alterar as faixas salvas no editor.
+  const flow = listLevel && !oneLine && view.height === 'fit';
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');
   const accountGuess = accountChip(s.conta);
@@ -194,7 +196,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const parts: Parts = {
     ...moreParts(s, view, theme, childrenCount, styles.meta),
     name: {
-      node: <Text style={[styles.nome, { color: strongName || s.state === 'working' ? theme.tokens.text.primary : theme.tokens.text.secondary }, strongName && styles.nomeForte]} numberOfLines={1}>{shownName}</Text>,
+      node: <Text style={[styles.nome, { color: listLevel || strongName || s.state === 'working' ? theme.tokens.text.primary : theme.tokens.text.secondary }, strongName && styles.nomeForte, listLevel && styles.listName]} numberOfLines={1}>{shownName}</Text>,
       join: 'gap',
     },
   };
@@ -232,7 +234,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         style={[styles.sub, styles.subShrink, subKind === 'problem' ? { color: theme.tokens.pill.dead.fg }
           : subKind === 'question' && openQuestion ? { color: waitLabel ? theme.tokens.text.primary : theme.tokens.status.waiting }
           : subKind === 'working' && s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' }
-          : { color: muted }]}
+          : { color: listLevel ? theme.tokens.text.secondary : muted }]}
         numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1}
       >
         {waitLabel ? <Text style={[styles.waitLabel, { color: theme.tokens.status.waiting }]}>{waitLabel}</Text> : null}
@@ -309,6 +311,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   if (account) parts.account = { node: null, join: 'plate' };
   const plateOf = (pieces: readonly RowPiece[]) => (
     <SessionPlate
+      flexible={flow}
       accountFirst={pieces[0] === 'account' && pieces.includes('machine')}
       machine={pieces.includes('machine') && showMachine ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
       account={pieces.includes('account') ? account ?? null : null}
@@ -376,7 +379,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // Desabilitada, ela perderia também o toque longo, que é por onde se fecha uma sessão travada. `undefined`, e não
       // `false`: o `false` apagaria o "desabilitada" que o leitor de tela ouve pelo `accessibilityState`.
       disabled={locked && !openMenu ? true : undefined}
-      style={({ pressed }) => [styles.row, compact && styles.compact, fora && styles.fora,
+      style={({ pressed }) => [styles.row, compact && styles.compact, listLevel && styles.listRow,
+        listLevel === 'nested' && (view.mark === 'none' ? styles.nestedText : styles.nestedRow), fora && styles.fora,
         (selected || pressed) && { backgroundColor: superficie(theme, selected ? 0.8 : 0.6) }]}
       accessibilityState={selected === undefined && !locked ? undefined : { selected, disabled: locked }}
       accessibilityRole="button"
@@ -396,8 +400,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
         <SessionAvatar session={stateApart ? quiet : avatarSession} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
       </View>}
-      <View style={styles.col}>
-        <RowLines view={lines} parts={parts} flash={flash} extras={extras} firstEnd={stateEnd} plate={plateOf}
+      <View style={[styles.col, listLevel && styles.listColumn]}>
+        <RowLines view={lines} flow={flow ? (scheduledTime ? 'scheduled' : 'details') : undefined} parts={parts} flash={flash} extras={extras} firstEnd={stateEnd} plate={plateOf}
           textStyle={[styles.meta, styles.metaRest, { color: muted }]} dotStyle={[styles.meta, styles.metaSeparator, { color: muted }]}
           emptyHeight={18} base={theme.base.space[1.5]} />
         {fallen && (onReopen || onDismiss) ? (
@@ -440,6 +444,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
 const styles = StyleSheet.create((theme) => ({
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[3], minHeight: 56, paddingVertical: theme.base.space[2], paddingHorizontal: theme.base.space[3] },
   compact: { paddingVertical: theme.base.space[1.5], minHeight: 44 },
+  listRow: { paddingVertical: theme.base.space[1], minHeight: 44 },
+  nestedRow: { paddingLeft: theme.base.space[1.5], gap: theme.base.space[1.5] },
+  nestedText: { paddingLeft: 0 },
+  listColumn: { gap: 0 },
+  listName: { fontWeight: theme.base.weight.semibold },
   // O avatar acompanha o topo da linha para não saltar quando aparece uma pergunta.
   lead: { width: 36, alignItems: 'center', paddingTop: 1 },
   leadSmall: { width: 24, paddingTop: 0 },

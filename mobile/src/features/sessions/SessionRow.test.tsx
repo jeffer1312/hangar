@@ -3,7 +3,7 @@ import { act, createElement, Fragment, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultRowLayout, findPiece, moveItem, rotuloEstado, type AggSession, type RowViewLayout } from '@hangar/core';
+import { defaultRowLayout, findPiece, moveItem, relativeTime, rotuloEstado, type AggSession, type RowViewLayout } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -890,6 +890,53 @@ describe('SessionRow', () => {
       );
       expect(container.textContent).not.toContain('Amostra');
     } finally {
+      act(() => root.unmount());
+    }
+  });
+});
+
+describe('lista da tela inicial', () => {
+  it.each(['fit', 'same'] as const)('conserva a ordem do grupo e da conta com altura %s', async (height) => {
+    const layout = { ...defaultRowLayout(true).list, height };
+    const { container, root } = await render({
+      ...base, name: 'api', provider: 'claude', cwd: '/repo', branch: 'fix/session-list', conta: 'claude:/home/u/.claude-dev',
+    }, { layout, listLevel: 'nested', crossBadgeMachines: 2, crossBadgeText: 'pair-tag' });
+    try {
+      const labels = Array.from(container.querySelectorAll('span'));
+      const path = labels.find((el) => el.textContent === 'repo · fix/session-list')!;
+      const group = labels.find((el) => el.textContent === 'pair-tag')!;
+      const account = container.querySelector<HTMLElement>('[aria-label="conta dev"]')!;
+      expect(path.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(group.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const line = path.parentElement!;
+      if (height === 'fit') {
+        expect(line.parentElement!.style.flexWrap).toBe('wrap');
+        expect(line.nextElementSibling?.contains(group)).toBe(true);
+        expect(line.nextElementSibling?.contains(account)).toBe(true);
+      } else {
+        expect(line.contains(group)).toBe(true);
+        expect(line.contains(account)).toBe(true);
+        expect(line.style.flexWrap).not.toBe('wrap');
+      }
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('o agendamento pode descer com a hora sem empurrar o nome para fora', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(base.last_activity * 1000 + 60_000);
+    const at = '2023-11-16T16:00:00Z';
+    const name = 'relatorios-de-erros-da-semana';
+    const { container, root } = await render({
+      ...base, name, provider: 'claude', scheduled: { name: 'Resumo', task: 't1', next_run_at: at },
+    }, { listLevel: 'top' });
+    try {
+      const label = Array.from(container.querySelectorAll('span')).find((el) => el.textContent === name)!;
+      const line = label.parentElement!;
+      expect(line.parentElement!.style.flexWrap).toBe('wrap');
+      expect(line.nextElementSibling?.textContent).toContain(scheduledBadgeTime(at));
+      expect(line.nextElementSibling?.textContent).toContain(relativeTime(base.last_activity));
+    } finally {
+      vi.useRealTimers();
       act(() => root.unmount());
     }
   });
