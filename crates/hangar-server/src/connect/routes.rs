@@ -244,9 +244,9 @@ async fn connect_state(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conne
     reply(&headers, StatusCode::OK, body)
 }
 
-fn finished(st: &AppState, headers: &HeaderMap, outcome: Result<Result<(), ConnectError>, tokio::task::JoinError>) -> Response {
+fn finished(headers: &HeaderMap, outcome: Result<Result<super::supervisor::Status, ConnectError>, tokio::task::JoinError>) -> Response {
     match outcome {
-        Ok(Ok(())) => reply(headers, StatusCode::OK, json!(st.connect_supervisor.status())),
+        Ok(Ok(status)) => reply(headers, StatusCode::OK, json!(status)),
         Ok(Err(failure)) => error(headers, failure.status, failure.code, &failure.msg),
         Err(interrupted) => {
             tracing::error!(code = "connect_start_failed", "a operação do Connect foi interrompida: {interrupted}");
@@ -360,9 +360,11 @@ async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
         let linking = supervisor.begin_link(body).await;
         match linking {
             Ok(linking) => {
+                // Lido antes de soltar a subida: ela corre junto e já poderia estar noutro passo.
+                let accepted = supervisor.status();
                 spawn_finish(&state, linking);
                 tokio::spawn(count_link_end(state, epoch, started));
-                Ok(())
+                Ok(accepted)
             }
             Err(error) => {
                 // Só conta a falha na conta: a recusa de antes dela não chega a passo nenhum e deixa o da ligação em curso.
@@ -372,7 +374,7 @@ async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
             }
         }
     }).await;
-    finished(&st, &headers, outcome)
+    finished(&headers, outcome)
 }
 
 /// "Tentar de novo": sobe outra vez com a ligação gravada, sem a conta e sem apagar chave nem certificado.
@@ -387,10 +389,12 @@ async fn retry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<S
     let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
     let outcome = tokio::spawn(async move {
         let linking = supervisor.begin_retry().await?;
+        // Lido antes de soltar a subida, como em `link`.
+        let accepted = supervisor.status();
         spawn_finish(&state, linking);
-        Ok(())
+        Ok(accepted)
     }).await;
-    finished(&st, &headers, outcome)
+    finished(&headers, outcome)
 }
 
 /// `connect_link` no primeiro fim da ligação: pronta, ou o passo em que falhou. Desligada no meio não conta.
@@ -596,10 +600,11 @@ async fn forget(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
     let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
     let outcome = tokio::spawn(async move {
         let _addresses = crate::scheduled_tasks::webhook::leave(&state).await;
-        supervisor.forget().await
+        supervisor.forget().await?;
+        Ok(supervisor.status())
     })
     .await;
-    finished(&st, &headers, outcome)
+    finished(&headers, outcome)
 }
 
 /// Dono ou aparelho aprovado aqui, numa máquina ligada: as rotas da conta falam com a chave dela.
