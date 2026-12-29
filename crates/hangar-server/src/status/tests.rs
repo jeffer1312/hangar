@@ -1,4 +1,5 @@
 use super::*;
+use hangar_api::status::{Attention, AttentionTarget};
 use std::sync::atomic::AtomicUsize;
 
 fn at_noon() -> DateTime<Utc> { DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc) }
@@ -40,10 +41,10 @@ async fn status_hub_runs_only_while_someone_watches() {
     assert!(!hub.running(), "sem tela, sem produtor");
 
     let make = { let script = script.clone(); move || script as Arc<dyn Collect> };
-    let mut first = hub.subscribe(make, quiet(), false);
+    let mut first = hub.subscribe(make, quiet(), Level::Full);
     assert!(hub.running(), "liga com o primeiro assinante");
     assert!(first.first().await.is_some());
-    let second = hub.subscribe(|| unreachable!("o produtor já está ligado"), quiet(), true);
+    let second = hub.subscribe(|| unreachable!("o produtor já está ligado"), quiet(), Level::Light);
 
     while script.rounds() < 5 { tokio::time::sleep(Duration::from_secs(1)).await; }
     assert_eq!(hub.reported.load(Ordering::Relaxed), 2, "três rodadas em falha são um episódio; a quinta abre outro");
@@ -65,7 +66,7 @@ async fn status_hub_runs_only_while_someone_watches() {
     assert!(hub.tx.borrow().is_none(), "quem abrir depois não recebe o retrato antigo");
 
     let again = Script::new(vec![]);
-    let mut back = hub.subscribe({ let again = again.clone(); move || again as Arc<dyn Collect> }, quiet(), false);
+    let mut back = hub.subscribe({ let again = again.clone(); move || again as Arc<dyn Collect> }, quiet(), Level::Full);
     assert!(back.first().await.is_some());
     assert!(hub.running() && again.rounds() >= 1, "quem abre depois religa");
 }
@@ -82,7 +83,7 @@ impl Collect for Counting {
 
 /// A série da sessão "a" no último retrato publicado.
 fn series_of(subscription: &mut Subscription) -> Vec<f64> {
-    let snapshot: StatusSnapshot = subscription.current().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+    let snapshot: StatusSnapshot = subscription.current().and_then(|frames| serde_json::from_str(&frames.pick(subscription.level)).ok()).unwrap_or_default();
     snapshot.sessions.and_then(|s| s.items).and_then(|items| items.into_iter().next()).map(|a| a.cpu_series).unwrap_or_default()
 }
 
@@ -90,7 +91,7 @@ fn series_of(subscription: &mut Subscription) -> Vec<f64> {
 async fn status_hub_keeps_the_series_when_someone_comes_back_within_the_grace() {
     let hub = Arc::new(Hub::default());
     let script = Arc::new(Counting(AtomicUsize::new(0)));
-    let mut first = hub.subscribe({ let script = script.clone(); move || script as Arc<dyn Collect> }, quiet(), true);
+    let mut first = hub.subscribe({ let script = script.clone(); move || script as Arc<dyn Collect> }, quiet(), Level::Light);
     while series_of(&mut first).len() < 2 { tokio::time::sleep(Duration::from_secs(1)).await; }
     drop(first);
     settle_tasks().await;
@@ -100,7 +101,7 @@ async fn status_hub_keeps_the_series_when_someone_comes_back_within_the_grace() 
     tokio::time::sleep(STOP_GRACE - Duration::from_secs(1)).await;
     assert!(hub.running(), "ainda no prazo de graça");
     let collected = script.0.load(Ordering::SeqCst);
-    let mut back = hub.subscribe(|| unreachable!("o mesmo produtor continua"), quiet(), false);
+    let mut back = hub.subscribe(|| unreachable!("o mesmo produtor continua"), quiet(), Level::Full);
     assert!(back.current().is_none(), "quem assina na graça não recebe o retrato antigo");
     let started = tokio::time::Instant::now();
     assert!(back.first().await.is_some());
@@ -303,25 +304,79 @@ fn status_memory_alert_names_only_a_program_read_while_memory_was_high() {
     assert_eq!(round(3, 5, None).0.map(|args| args[1].clone()), Some("firefox".to_owned()), "lido com a memória alta, o nome fica");
 }
 
+fn fixture() -> StatusSnapshot {
+    serde_json::from_str(&std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-api/tests/fixtures/status.json")).unwrap()).unwrap()
+}
+
 #[test]
 fn status_light_snapshot_leaves_out_the_long_series_and_keeps_the_sessions() {
-    let mut snapshot: StatusSnapshot = serde_json::from_str(&std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-api/tests/fixtures/status.json")).unwrap()).unwrap();
+    let mut snapshot = fixture();
     let frames = Frames::of(serde_json::to_string(&snapshot).unwrap(), &snapshot).unwrap();
-    let full: StatusSnapshot = serde_json::from_str(&frames.pick(false)).unwrap();
+    let full: StatusSnapshot = serde_json::from_str(&frames.pick(Level::Full)).unwrap();
     assert_eq!(full, snapshot, "o inteiro é o retrato como está");
-    let light: StatusSnapshot = serde_json::from_str(&frames.pick(true)).unwrap();
+    let light: StatusSnapshot = serde_json::from_str(&frames.pick(Level::Light)).unwrap();
     let pc = light.pc.as_ref().unwrap();
     assert!(pc.cpu_history.is_empty() && pc.hangar_parts.iter().all(|p| p.cpu_series.is_empty()));
     assert_eq!(pc.hangar_parts.len(), snapshot.pc.as_ref().unwrap().hangar_parts.len(), "as partes ficam, sem a série");
     assert_eq!(light.sessions, snapshot.sessions, "a série de 5 min das sessões fica: o popover usa");
     snapshot.pc = None;
     let frames = Frames::of(serde_json::to_string(&snapshot).unwrap(), &snapshot).unwrap();
-    assert_eq!(frames.pick(true), frames.pick(false), "sem faixas, as duas versões são a mesma");
+    assert_eq!(frames.pick(Level::Light), frames.pick(Level::Full), "sem faixas, as duas versões são a mesma");
 
-    let ask = |uri: &str| wants_light(&Request::builder().uri(uri).body(Body::empty()).unwrap());
-    assert!(ask("/api/status?light=1") && ask("/api/status/events?token=x&light=1") && ask("/api/status?light=true"));
-    assert!(!ask("/api/status") && !ask("/api/status?light=0") && !ask("/api/status?nolight=1"));
+    let ask = |uri: &str| wanted_level(&Request::builder().uri(uri).body(Body::empty()).unwrap());
+    for uri in ["/api/status?light=1", "/api/status/events?token=x&light=1", "/api/status?light=true", "/api/status?light=1&icon=0"] {
+        assert_eq!(ask(uri), Level::Light, "{uri}");
+    }
+    for uri in ["/api/status", "/api/status?light=0", "/api/status?nolight=1", "/api/status?icon=1"] {
+        assert_eq!(ask(uri), Level::Full, "{uri}");
+    }
+    assert_eq!(ask("/api/status/events?token=x&light=1&icon=1"), Level::Icon);
+}
+
+#[test]
+fn status_icon_snapshot_brings_only_what_the_closed_icon_reads() {
+    let mut snapshot = fixture();
+    let machines = snapshot.machines.as_mut().unwrap();
+    let peers = machines.len();
+    machines.push(Machine { id: "app:celular".into(), ..machines[1].clone() });
+    let frames = Frames::of(serde_json::to_string(&snapshot).unwrap(), &snapshot).unwrap();
+    let icon: StatusSnapshot = serde_json::from_str(&frames.pick(Level::Icon)).unwrap();
+    assert_eq!((&icon.generated_at, &icon.attention, &icon.host), (&snapshot.generated_at, &snapshot.attention, &snapshot.host));
+    let (pc, whole) = (icon.pc.as_ref().unwrap(), snapshot.pc.as_ref().unwrap());
+    assert_eq!((pc.hangar, pc.agents, pc.rest), (whole.hangar, whole.agents, whole.rest), "as três faixas dos anéis");
+    assert!(pc.hangar_parts.is_empty() && pc.rest_top.is_empty() && pc.cpu_history.is_empty());
+    let seen = |list: &[Machine]| list.iter().map(|m| (m.id.clone(), m.label.clone(), m.this_machine, m.state)).collect::<Vec<_>>();
+    let listed = icon.machines.as_deref().unwrap();
+    assert_eq!(seen(listed), seen(&snapshot.machines.as_deref().unwrap()[..peers]), "as máquinas, sem o aparelho");
+    assert!(listed.iter().all(|m| m.app.is_none() && m.latency_ms.is_none() && m.server_version.is_none()));
+    assert!(icon.server.is_none() && icon.exits.is_none() && icon.update.is_none() && icon.sessions.is_none());
+    assert!(icon.slow.is_none() && icon.outside.is_none() && icon.leftovers.is_none());
+}
+
+#[test]
+fn status_icon_waits_for_noise_and_small_ring_moves_and_not_for_the_rest() {
+    let shown = |change: fn(&mut StatusSnapshot)| {
+        let mut snapshot = fixture();
+        change(&mut snapshot);
+        IconShown::of(&icon_of(&snapshot))
+    };
+    let base = shown(|_| {});
+    let waits = |change: fn(&mut StatusSnapshot)| base.holds(&shown(change));
+    assert!(waits(|s| s.generated_at = "2026-11-17T14:23:10Z".into()));
+    assert!(waits(|s| s.machines.as_mut().unwrap()[1].latency_ms = Some(900)));
+    assert!(waits(|s| s.attention[0].args = vec!["outro".into()]), "o ícone conta os avisos, não lê o detalhe");
+    assert!(waits(|s| s.pc.as_mut().unwrap().hangar.rss_bytes += s.host.as_ref().unwrap().mem_total / 50), "2 pontos de memória");
+    assert!(waits(|s| s.machines.as_mut().unwrap()[1].lan = true), "o ícone não lê por onde a máquina respondeu");
+    assert!(waits(|s| *s.pc.as_mut().unwrap().rest.cpu_pct.as_mut().unwrap() += 4.0), "abaixo de 5 pontos de CPU");
+    assert!(!waits(|s| *s.pc.as_mut().unwrap().rest.cpu_pct.as_mut().unwrap() += 6.0), "salto de CPU");
+    assert!(!waits(|s| s.pc.as_mut().unwrap().hangar.rss_bytes += s.host.as_ref().unwrap().mem_total / 10), "salto de memória");
+    assert!(!waits(|s| { s.attention.pop(); }), "aviso que saiu");
+    assert!(!waits(|s| s.attention[1].severity = Severity::Warn), "gravidade");
+    assert!(!waits(|s| s.machines.as_mut().unwrap()[1].state = MachineState::Down), "máquina fora");
+    assert!(!waits(|s| s.host.as_mut().unwrap().cpu_pct = Some(90.0)), "o brilho amarelo");
+    assert!(!waits(|s| s.host = None), "os anéis somem");
+    assert!(!waits(|s| s.pc = None), "as faixas somem");
 }
 
 #[test]
@@ -460,9 +515,10 @@ fn status_queue_age_only_counts_for_a_stopped_session() {
 #[tokio::test(start_paused = true)]
 async fn status_events_send_the_snapshot_only_when_it_changes() {
     let hub = Arc::new(Hub::default());
-    let frames = |json: &str| Some(Frames { full: Arc::from(json), light: Arc::from(json) });
+    let shown = Arc::new(IconShown::of(&StatusSnapshot::default()));
+    let frames = |json: &str| Some(Frames { full: Arc::from(json), light: Arc::from(json), icon: Arc::from(json), shown: shown.clone() });
     hub.tx.send_replace(frames("{\"a\":1}"));
-    let subscription = Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), light: false };
+    let subscription = Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), level: Level::Full };
     let (tx, mut rx) = mpsc::channel::<Bytes>(64);
     let task = tokio::spawn(client_loop(subscription, tx));
     let statuses = |rx: &mut mpsc::Receiver<Bytes>| {
@@ -477,6 +533,67 @@ async fn status_events_send_the_snapshot_only_when_it_changes() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(statuses(&mut rx), 1, "a mudança sai");
     task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_icon_events_hold_small_ring_moves_and_send_a_jump_or_a_new_problem_at_once() {
+    let hub = Arc::new(Hub::default());
+    let mut snapshot = fixture();
+    let publish = |snapshot: &StatusSnapshot| {
+        hub.tx.send_replace(Some(Frames::of(serde_json::to_string(snapshot).unwrap(), snapshot).unwrap()));
+    };
+    let open = |level: Level| {
+        let (tx, rx) = mpsc::channel::<Bytes>(64);
+        (tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), level }, tx)), rx)
+    };
+    let received = |rx: &mut mpsc::Receiver<Bytes>| {
+        let mut list: Vec<StatusSnapshot> = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            let text = String::from_utf8_lossy(&frame).into_owned();
+            if !text.contains("event: status") { continue; }
+            list.push(serde_json::from_str(text.lines().find_map(|line| line.strip_prefix("data: ")).unwrap()).unwrap());
+        }
+        list
+    };
+    let wait = |secs: u64| tokio::time::sleep(Duration::from_secs(secs));
+
+    publish(&snapshot);
+    let (icon_task, mut icon) = open(Level::Icon);
+    let (light_task, mut light) = open(Level::Light);
+    wait(1).await;
+    assert_eq!((received(&mut icon).len(), received(&mut light).len()), (1, 1), "quem assina recebe o atual");
+    // Aos 5 e aos 10 s mudam a hora, a latência e 2 pontos de memória.
+    let total = snapshot.host.as_ref().unwrap().mem_total;
+    for (pause, second) in [(4, 5), (5, 10)] {
+        wait(pause).await;
+        snapshot.generated_at = format!("2026-11-17T15:00:{second:02}Z");
+        snapshot.machines.as_mut().unwrap()[1].latency_ms = Some(100 + second);
+        snapshot.pc.as_mut().unwrap().rest.rss_bytes += total / 50;
+        publish(&snapshot);
+    }
+    wait(1).await;
+    assert_eq!((received(&mut icon).len(), received(&mut light).len()), (0, 2), "o ícone espera; o leve segue a cada leitura");
+    wait(5).await;
+    let kept: Vec<String> = received(&mut icon).into_iter().map(|s| s.generated_at).collect();
+    assert_eq!(kept, ["2026-11-17T15:00:10Z"], "aos 15 s sai o mais novo, sem outra leitura");
+    wait(40).await;
+    assert!(received(&mut icon).is_empty(), "sem leitura nova, o retrato velho não se renova");
+
+    publish(&snapshot);
+    wait(1).await;
+    assert_eq!(received(&mut icon).len(), 1);
+    let problem = Attention { severity: Severity::Bad, code: "keyring_locked".into(), target: AttentionTarget::Outside, args: vec![] };
+    snapshot.attention.push(problem.clone());
+    publish(&snapshot);
+    wait(1).await;
+    let sent = received(&mut icon);
+    assert_eq!(sent.iter().map(|s| s.attention.last()).collect::<Vec<_>>(), [Some(&problem)], "problema novo não espera os 15 s");
+    snapshot.pc.as_mut().unwrap().rest.rss_bytes += total / 10;
+    publish(&snapshot);
+    wait(1).await;
+    assert_eq!(received(&mut icon).len(), 1, "salto do anel também não");
+    icon_task.abort();
+    light_task.abort();
 }
 
 #[tokio::test]
