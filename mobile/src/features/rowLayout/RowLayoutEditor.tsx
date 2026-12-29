@@ -364,7 +364,7 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
       {/* A prévia é a linha de verdade desenhada com a escolha de agora; o leitor de tela ouve os avisos no lugar dela. */}
       <View style={[styles.preview, { borderColor: c.border }]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         {view === 'list'
-          ? <SessionRow session={sample} mostrarServidor={multi} compact onPress={noop} layout={current} flash={flash} childrenCount={childCount(sample)} />
+          ? <SessionRow session={sample} mostrarServidor={multi} listLevel="top" compact onPress={noop} layout={current} flash={flash} childrenCount={childCount(sample)} />
           : <View style={styles.tabPreview}>
             <SessionChip session={sample} full={belowVisible(current)} onPick={noop} layout={current} flash={flash} childrenCount={childCount(sample)} />
           </View>}

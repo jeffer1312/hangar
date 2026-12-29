@@ -278,8 +278,14 @@ impl Hangar {
             let id = SharedString::from(format!("row-preview-{}", kind.key()));
             let part = |color: Hsla| row_pieces::small(text.clone(), color).into_any_element();
             let piece = match item {
-                RowItem::Name => { parts.put(kind, Some(row_pieces::name_box(&text).child(div().min_w_0().truncate().text_size(px(14.)).text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(text)))); continue; }
-                RowItem::Summary(_) => session_row_summary(text, theme::muted().blend(theme::accent().opacity(0.35)), 1).into_any_element(),
+                RowItem::Name => {
+                    let name = row_pieces::name_box(&text);
+                    let label = if view.is_list() { list_session_name(text, current.options.row_compact) }
+                        else { session_row_name(text).text_color(theme::text()) };
+                    parts.put(kind, Some(name.child(label)));
+                    continue;
+                }
+                RowItem::Summary(_) => session_row_summary(text, if view.is_list() { theme::muted() } else { theme::muted().blend(theme::accent().opacity(0.35)) }, 1).into_any_element(),
                 RowItem::NoTerminal => chrome::no_terminal_mark(11., theme::faint()).into_any_element(),
                 RowItem::Badges => div().flex_shrink_0().flex().items_center().gap(px(4.)).child(chrome::small_icon(IconName::Clock, 11., theme::faint())).child(text).into_any_element(),
                 RowItem::Machine(look) => row_pieces::label(SharedString::from("row-preview-machine-look"), IconName::House, text, look, 12., theme::accent()),
@@ -317,7 +323,11 @@ impl Hangar {
         // A plaquinha fica em cima da borda da aba, fora das linhas.
         let plate = lines.iter().position(|l| l.slot == Slot::Plate).map(|at| lines.remove(at));
         if let Some((end, first)) = end.zip(lines.first_mut()) { first.elements.push(end); }
-        let text = session_row_text().children(lines.into_iter().map(|line| sidebar_line(match line.slot { Slot::Main => Slot::Line1, Slot::Below => Slot::Line2, slot => slot }, false).children(line.elements)));
+        let text = session_row_text().children(lines.into_iter().map(|line| {
+            sidebar_line(match line.slot { Slot::Main => Slot::Line1, Slot::Below => Slot::Line2, slot => slot }, false)
+                .when(row_pieces::wraps_details(current, line.slot), |el| el.flex_wrap().gap_y(px(2.)))
+                .children(line.elements)
+        }));
         let row = div().relative().w_full().flex().items_start().gap(px(10.)).children(mark).child(text)
             .when(!view.is_list(), |el| el.max_w(px(330.)).mx_auto().mt(px(8.)).px(px(10.)).pt(px(12.)).pb(px(9.)).rounded(px(10.)).border_1().border_color(theme::border_strong())
                 .children(plate.filter(|p| !p.elements.is_empty()).map(|p| div().absolute().top(px(-9.)).left(px(12.)).h(px(18.)).px(px(6.)).rounded(px(5.)).bg(theme::raised())
