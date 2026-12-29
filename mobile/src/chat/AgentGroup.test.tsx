@@ -214,7 +214,10 @@ it.each(['o prazo vence', 'a rede cai'])('na volta do segundo plano relê sem ac
     listeners.add(listener);
     return { remove: () => { listeners.delete(listener); } } as ReturnType<typeof AppState.addEventListener>;
   });
-  const emit = (state: AppStateStatus) => act(async () => { for (const listener of [...listeners]) listener(state); });
+  const emit = (state: AppStateStatus) => act(async () => {
+    Object.assign(AppState, { currentState: state });
+    for (const listener of [...listeners]) listener(state);
+  });
   try {
     const pending = Promise.withResolvers<SubagentRun[]>();
     api.getSubagents.mockReturnValue(pending.promise);
