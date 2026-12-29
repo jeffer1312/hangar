@@ -3,7 +3,7 @@ import { act, createElement, Fragment, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultRowLayout, findPiece, moveItem, rotuloEstado, type AggSession, type RowViewLayout } from '@hangar/core';
+import { defaultRowLayout, findPiece, moveItem, relativeTime, rotuloEstado, type AggSession, type RowViewLayout } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +17,10 @@ vi.mock('../../stores/rowLayout', async () => {
 // O mock comum passa `style` direto ao DOM, e o da linha é função de `pressed`.
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
+  function restingStyle(style: import('react-native').PressableProps['style']) {
+    const raw = typeof style === 'function' ? style({ pressed: false }) : style;
+    return Array.isArray(raw) ? Object.assign({}, ...raw.flat().filter(Boolean)) : raw;
+  }
   return {
     ...native,
     View: ({ testID, accessibilityElementsHidden, importantForAccessibility, ...props }: import('react-native').ViewProps) =>
@@ -26,7 +30,7 @@ vi.mock('react-native', async (original) => {
       createElement(native.Text, { ...props, ...{ 'data-number-of-lines': props.numberOfLines } }),
     // As ações do menu saem ao lado da linha, como o leitor de tela as recebe; o toque longo vira o menu de contexto do DOM.
     Pressable: (props: import('react-native').PressableProps & { children?: ReactNode }) => createElement(Fragment, null,
-      createElement('button', { 'aria-label': props.accessibilityLabel, onClick: props.onPress as never, onContextMenu: props.onLongPress as never, disabled: props.disabled ?? undefined }, props.children),
+      createElement('button', { style: restingStyle(props.style), 'aria-label': props.accessibilityLabel, onClick: props.onPress as never, onContextMenu: props.onLongPress as never, disabled: props.disabled ?? undefined }, props.children),
       props.accessibilityActions ? createElement('div', { 'data-menu': props.accessibilityActions.map((a) => a.name).join(' ') },
         ...props.accessibilityActions.map((a) => createElement('button', { key: a.name, 'data-action': a.name,
           onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: a.name } } as never) }, a.label))) : null),
@@ -895,6 +899,67 @@ describe('SessionRow', () => {
   });
 });
 
+describe('lista da tela inicial', () => {
+  it.each(['fit', 'same'] as const)('conserva a ordem do grupo e da conta com altura %s', async (height) => {
+    const layout = { ...defaultRowLayout(true).list, height };
+    const { container, root } = await render({
+      ...base, name: 'api', provider: 'claude', cwd: '/repo', branch: 'fix/session-list', conta: 'claude:/home/u/.claude-dev',
+    }, { layout, listLevel: 'nested', crossBadgeMachines: 2, crossBadgeText: 'pair-tag' });
+    try {
+      const labels = Array.from(container.querySelectorAll('span'));
+      const path = labels.find((el) => el.textContent === 'repo · fix/session-list')!;
+      const group = labels.find((el) => el.textContent === 'pair-tag')!;
+      const account = container.querySelector<HTMLElement>('[aria-label="conta dev"]')!;
+      expect(path.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(group.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const line = path.parentElement!;
+      if (height === 'fit') {
+        expect(line.parentElement!.style.flexWrap).toBe('wrap');
+        expect(line.nextElementSibling?.contains(group)).toBe(true);
+        expect(line.nextElementSibling?.contains(account)).toBe(true);
+      } else {
+        expect(line.contains(group)).toBe(true);
+        expect(line.contains(account)).toBe(true);
+        expect(line.style.flexWrap).not.toBe('wrap');
+      }
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('o grupo pode quebrar antes da máquina mesmo sem pasta nem branch', async () => {
+    const { container, root } = await render({
+      ...base, name: 'api', cwd: '/repo/api', provider: 'claude', conta: 'claude:/home/u/.claude-dev',
+    }, { listLevel: 'nested', mostrarServidor: true, crossBadgeMachines: 2, crossBadgeText: 'pair-tag' });
+    try {
+      const account = container.querySelector<HTMLElement>('[aria-label="conta dev"]')!;
+      const group = Array.from(container.querySelectorAll('span')).find((el) => el.textContent === 'pair-tag')!;
+      const line = account.parentElement!.parentElement!;
+      expect(line.style.flexWrap).toBe('wrap');
+      expect(line.contains(group)).toBe(true);
+      expect(line.textContent).toContain('casa');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('o agendamento pode descer com a hora sem empurrar o nome para fora', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(base.last_activity * 1000 + 60_000);
+    const at = '2023-11-16T16:00:00Z';
+    const name = 'relatorios-de-erros-da-semana';
+    const { container, root } = await render({
+      ...base, name, provider: 'claude', scheduled: { name: 'Resumo', task: 't1', next_run_at: at },
+    }, { listLevel: 'top' });
+    try {
+      const label = Array.from(container.querySelectorAll('span')).find((el) => el.textContent === name)!;
+      const line = label.parentElement!;
+      expect(line.parentElement!.style.flexWrap).toBe('wrap');
+      expect(line.nextElementSibling?.textContent).toContain(scheduledBadgeTime(at));
+      expect(line.nextElementSibling?.textContent).toContain(relativeTime(base.last_activity));
+    } finally {
+      vi.useRealTimers();
+      act(() => root.unmount());
+    }
+  });
+});
+
 describe('peso do nome', () => {
   const nameOf = (container: HTMLElement, name: string) => Array.from(container.querySelectorAll('span')).find((el) => el.textContent === name)!;
   it.each([
@@ -964,6 +1029,18 @@ describe('melhorias opcionais da linha', () => {
     } finally { act(() => plain.root.unmount()); }
     const picked = await render(session, { selected: true });
     try { expect(picked.container.textContent).toContain('resposta pronta'); } finally { act(() => picked.root.unmount()); }
+  });
+
+  it('sem marca, o nome do membro começa depois da faixa de espera', async () => {
+    only('row_ask_fill');
+    const layout = { ...defaultRowLayout(true).list, mark: 'none', groupLines: 'tree' };
+    const { container, root } = await render({ ...base, name: 'api', state: 'awaiting_input', question: 'Continuar?' },
+      { inGroup: true, listLevel: 'nested', layout });
+    try {
+      const row = container.querySelector<HTMLElement>('button[aria-label^="api,"]')!;
+      const stripe = row.querySelector<HTMLElement>('[data-testid="ask-strip"]')!;
+      expect(parseFloat(row.style.paddingLeft)).toBeGreaterThan(parseFloat(stripe.style.width));
+    } finally { act(() => root.unmount()); }
   });
 
   it('quem aguarda ganha fundo na cor de quem espera, só com a opção', async () => {
