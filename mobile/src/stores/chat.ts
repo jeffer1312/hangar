@@ -503,6 +503,62 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   // Volta do fundo: com costura a cauda do servidor acerta a ordem e a fila; sem costura ela vira a
   // verdade, e o antigo volta pelo loadOlder.
+  function applyTail(tail: ChatEvent[], cachedEvents: Set<ChatEvent>, edge: string | null): void {
+    const atual = useChatStore.getState().events;
+    for (const event of atual) if (olderIds.has(event.id)) cachedEvents.add(event);
+    if (!tail.length) {
+      lastEventId = null;
+      applied = null;
+      olderIds.clear();
+      aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
+      useChatStore.setState({ olderFailed: '', olderDone: false });
+      return;
+    }
+    const shown = new Set(atual.map((event) => event.id));
+    const returned = new Set(tail.map((event) => event.id));
+    // A cauda nem chega ao que a tela tinha antes do reenvio: costurar por ele deixaria o buraco no meio.
+    const gap = edge !== null && !returned.has(edge);
+    if (!atual.length || gap || !hasSeam(tail, atual)) {
+      // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
+      lastEventId = null;
+      applied = null;
+      olderIds.clear();
+      const merged = mergeHistoryWithLiveRetiring(tail, atual,
+        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: gap });
+      for (const id of merged.retired) retiredQueuedIds.add(id);
+      // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
+      // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
+      const had = new Set([...cachedEvents].map((event) => event.id));
+      aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
+      if (gap) clearLiveAfterShown(useChatStore.getState().events, shown);
+      useChatStore.setState({ olderFailed: '', olderDone: false });
+      return;
+    }
+    // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo;
+    // a tela só atrasada recebe o novo pelo caminho do SSE, como antes.
+    const merged = mergeHistoryWithLiveRetiring(tail, atual,
+      { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: true });
+    for (const id of merged.retired) retiredQueuedIds.add(id);
+    if (atual.every((event, i) => merged.events[i] === event)) {
+      for (const ev of merged.events.slice(atual.length)) ingest(ev);
+      return;
+    }
+    // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
+    // antiga de mesmo texto não confirma o envio novo. O que entrou tem os efeitos da chegada pelo SSE.
+    const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
+    const arrived = events.filter((e) => !shown.has(e.id));
+    const order = new Map(events.map((e, i) => [e.id, i]));
+    publishEvents(events, 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
+    confirmSubmission(arrived);
+    for (const ev of arrived) {
+      const pending = useChatStore.getState().pending;
+      const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
+      if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
+      if (edge === null) clearLiveFor(ev);
+    }
+    if (edge !== null) clearLiveAfterShown(events, shown);
+  }
+
   async function syncTail(): Promise<void> {
     const { g, signal } = novaLeitura();
     const cachedEvents = new Set(useChatStore.getState().events);
@@ -515,62 +571,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       unprovenAfter = null;
       if (r === 'igual') return;
       etag = r.etag;
-      const atual = useChatStore.getState().events;
-      for (const event of atual) if (olderIds.has(event.id)) cachedEvents.add(event);
-      if (!r.eventos.length) {
-        lastEventId = null;
-        applied = null;
-        olderIds.clear();
-        aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
-        useChatStore.setState({ olderFailed: '', olderDone: false });
-        return;
-      }
-      const shown = new Set(atual.map((event) => event.id));
-      const returned = new Set(r.eventos.map((event) => event.id));
-      // A cauda nem chega ao que a tela tinha antes do reenvio: costurar por ele deixaria o buraco no meio.
-      const gap = edge !== null && !returned.has(edge);
-      if (!atual.length || gap || !hasSeam(r.eventos, atual)) {
-        // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
-        lastEventId = null;
-        applied = null;
-        olderIds.clear();
-        const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
-          { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: gap });
-        for (const id of merged.retired) retiredQueuedIds.add(id);
-        // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
-        // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
-        const had = new Set([...cachedEvents].map((event) => event.id));
-        aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
-        resumeAfter(r.cursor);
-        if (gap) clearLiveAfterShown(useChatStore.getState().events, shown);
-        useChatStore.setState({ olderFailed: '', olderDone: false });
-        return;
-      }
-      // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo;
-      // a tela só atrasada recebe o novo pelo caminho do SSE, como antes.
-      const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
-        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: true });
-      for (const id of merged.retired) retiredQueuedIds.add(id);
-      if (atual.every((event, i) => merged.events[i] === event)) {
-        for (const ev of merged.events.slice(atual.length)) ingest(ev);
-        resumeAfter(r.cursor);
-        return;
-      }
-      // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
-      // antiga de mesmo texto não confirma o envio novo. O que entrou tem os efeitos da chegada pelo SSE.
-      const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
-      const arrived = events.filter((e) => !shown.has(e.id));
-      const order = new Map(events.map((e, i) => [e.id, i]));
-      publishEvents(events, 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
-      confirmSubmission(arrived);
-      for (const ev of arrived) {
-        const pending = useChatStore.getState().pending;
-        const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
-        if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
-        if (edge === null) clearLiveFor(ev);
-      }
+      applyTail(r.eventos, cachedEvents, edge);
       resumeAfter(r.cursor);
-      if (edge !== null) clearLiveAfterShown(events, shown);
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
       // A conversa na tela continua válida e o SSE reabre com o cursor; a falha fica no diário.
@@ -954,9 +956,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
         const wire = wirePosition(e.lastEventId);
         const pos = own ? wire : null;
-        if (proving && transcript && !UNANCHORED_ID.test(ev.id)) {
+        // A linha do próprio cursor é prova, mesmo que só gere ids que o transcript repete.
+        const atCursor = own && historyCursor !== null && e.lastEventId === historyCursor;
+        if (proving && transcript && (atCursor || !UNANCHORED_ID.test(ev.id))) {
           proving = false;
-          if (idIndex.has(ev.id)) unprovenAfter = null;
+          // Provado, o cursor vale como o do SSE: a reconexão não pede a prova de novo.
+          if (atCursor || idIndex.has(ev.id)) unprovenAfter = historyCursor = null;
         }
         if (replayedFromOldCursor(ev, pos)) {
           // Um aviso por transcript: o reenvio de cursor velho traz muitos quadros seguidos.

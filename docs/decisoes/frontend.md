@@ -311,8 +311,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     nenhuma. O `ETag` da abertura é guardado, e a primeira volta já pergunta por ele.
     [Medição](#histórico-diz-de-onde-a-conexão-continua-29122026).
   - Conexão sem cursor, ou com o que veio do histórico, só dispensa a releitura da cauda se o primeiro evento do reenvio que marca
-    posição já está na tela (fila, nota local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é
-    relida no `caught_up`. [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
+    posição já está na tela (fila, nota local e ids que o transcript repete não marcam: `UNANCHORED_ID`) ou se é a linha do próprio
+    cursor; sem essa prova, a cauda é relida no `caught_up`. Provado, o cursor do histórico vale como o do SSE, e a reconexão não
+    pede a prova de novo. [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -3220,7 +3221,11 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
 
 - **Cursor.** A cauda do `/history` leva em `x-hangar-history-cursor` a linha do último evento devolvido, no formato do
   `last_event_id`. Ele sai da própria leitura, que é sequencial: tudo o que vem antes dessa linha já foi lido, e o que foi gravado
-  depois chega pela conexão. A linha do cursor volta, e a tela a reconhece pelo id: é ela que prova que nada ficou no meio.
+  depois chega pela conexão. A linha do cursor volta, e a tela a reconhece pelo id ou pela própria posição (há linha
+  que só gera ids que o transcript repete): é ela que prova que nada ficou no meio.
+- **Texto que mudou.** O reenvio corrigia o evento que o histórico anterior trouxe incompleto (no Pi e no omp, o pedido lido antes da linha
+  de contexto que o acompanha). Com a conexão à frente, a correção é da costura: o que já estava na tela e o servidor devolve
+  diferente passa a ser o dele.
 - **Quando o cabeçalho não vem.** Página antiga e detalhe de trecho; conversa composta de mais de um agente; troca de agente que o
   servidor não conseguiu conferir; resposta sem evento do transcript; e linha regravada pelo `--resume` depois do último evento,
   porque o leitor que começa ali não tem com o que compará-la e a mostraria de novo. O app segue como antes.

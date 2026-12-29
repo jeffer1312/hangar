@@ -110,7 +110,7 @@ pub fn merged_history(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
 /// O histórico do chat, com as notas dos avisos da CLI do Claude com terminal. Só o chat as pede: quem lê a
 /// última resposta (lista, retorno da filha, ditado, leitura em voz) tomaria uma nota `⚙️` pela resposta.
 pub fn merged_history_with_notices(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, u64::MAX, true, true)
+    Ok(merged_history_resumable(req)?.0)
 }
 
 /// `merged_history_with_notices` e a linha de onde o chat ao vivo continua: a do último evento devolvido. Tudo o que vem
@@ -248,12 +248,12 @@ fn scan_times(path: &Path, from: u64, end: u64, mut mark: impl FnMut(u64, Option
 /// eventos: quem só quer o fim (a última resposta da lista) não relê o transcript inteiro quando
 /// a cauda é só anexo e tool_result.
 pub fn merged_history_capped(req: &HistoryRequest, max_window: u64) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, max_window, true, false)
+    merged_history_impl(req, max_window, true)
 }
 
 /// A sugestão de tarefa conserva a janela lida inteira, como o consumidor original do histórico.
 pub fn merged_history_window(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
-    merged_history_impl(req, u64::MAX, false, false)
+    merged_history_impl(req, u64::MAX, false)
 }
 
 /// As últimas `n` mensagens com texto (pedido e resposta), lidas pelo fim em blocos incrementais sem
@@ -327,8 +327,8 @@ fn settle_coord<'a>(req: &HistoryRequest, cut: usize, trusted: usize, evs: impl 
     guessed
 }
 
-fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {
-    Ok(merged_dated(req, max_window, truncate, notices)?.0.into_iter().map(|(_, ev)| ev).collect())
+fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool) -> io::Result<Vec<ChatEvent>> {
+    Ok(merged_dated(req, max_window, truncate, false)?.0.into_iter().map(|(_, ev)| ev).collect())
 }
 
 /// Os eventos com a hora da linha ao lado: pedido digitado só tem essa hora.

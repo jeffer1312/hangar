@@ -133,8 +133,8 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
 
 /** Junta a cauda REST com eventos que o SSE já colocou na tela durante a mesma carga, devolvendo também as
  *  bolhas da fila aposentadas: quem chama as soma ao que já retirou, para a reconexão do SSE não devolvê-las. `dropStaleQueued`: na costura, a bolha
- *  da fila de `cachedEvents` que o servidor não devolve mais sai (a fila mudou com a tela fora do ar), e a
- *  que ele devolve vem com os campos dele. */
+ *  da fila de `cachedEvents` que o servidor não devolve mais sai (a fila mudou com a tela fora do ar), e o
+ *  evento dali que ele devolve diferente vem com os campos dele. */
 export function mergeHistoryWithLiveRetiring(
   history: ChatEvent[],
   current: ChatEvent[],
@@ -179,8 +179,7 @@ export function mergeHistoryWithLiveRetiring(
         }
         cursor = Math.max(cursor, position + 1);
       }
-      const changed = position !== undefined && stale?.has(current[position]) && event.id.startsWith('queued-')
-        && !sameEvent(event, current[position]);
+      const changed = position !== undefined && stale?.has(current[position]) && !sameEvent(event, current[position]);
       merged.push(position === undefined || changed ? event : current[position]);
     }
     merged.push(...current.slice(cursor).filter(e => !historyIds.has(e.id) && !gone(e)));

@@ -2877,6 +2877,48 @@ describe('primeiro plano', () => {
       chat.release();
     });
 
+    test('cursor do histórico já provado não deixa a conversa parada devendo prova a cada reconexão', async () => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:2' }, 1, 2);
+      expect(chat.historyLoaded()).toBe(false);
+      send(2);
+      expect(chat.historyLoaded()).toBe(true);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A2');
+      expect(created[1].url).not.toContain('settled');
+      expect(chat.historyLoaded()).toBe(true);
+      expect(requests).toHaveLength(1);
+      chat.release();
+    });
+
+    test.each([
+      { at: 's:5', id: 'held:a', reads: 1 },
+      { at: 's:6', id: 'held:a', reads: 2 },
+      { at: 's:5', id: 'queued-q', reads: 2 },
+    ])('$id na posição $at com o cursor em s:5 deixa $reads leitura(s) do histórico', async ({ at, id, reads }) => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:5' }, 1, 'held:a', 'queued-q');
+      send(id, at);
+      expect(chat.historyLoaded()).toBe(reads === 1);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(reads);
+      chat.release();
+    });
+
+    test('volta do fundo corrige o texto que o servidor mudou, sem trocar o objeto do que não mudou', async () => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:2' }, 1, 2);
+      send(2);
+      const before = chat.use.getState().events[0];
+      chat.setForeground(false);
+      chat.setForeground(true);
+      requests[1].responder([line(1), { ...line(2), text: 'corrigida' }, line(3)], { cursor: 's:3' });
+      await vi.advanceTimersByTimeAsync(0);
+      const { events } = chat.use.getState();
+      expect(events.map((e) => e.text)).toEqual(['linha 1', 'corrigida', 'linha 3']);
+      expect(events[0]).toBe(before);
+      expect(created[1].url).toContain('last_event_id=s%3A3');
+      chat.release();
+    });
+
     test('releitura que falha é repetida com espera crescente, na mesma conexão', async () => {
       const { requests, chat, send } = await opened(1, 2);
       send(4);
