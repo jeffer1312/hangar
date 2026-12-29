@@ -43,7 +43,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, knownMachineId, linkedChildrenForParent, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
 import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from '../features/activity/agentModel';
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
@@ -450,14 +450,18 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
   );
-  // Lido só quando o fim da conversa chega: a resposta tardia da Nova coordenação não tira da tela o que já apareceu.
-  const hidesInternal = useMemo(() => {
+  // As filhas ligadas, quando a Nova coordenação esconde as falas internas. Lido só quando o fim da conversa chega: a resposta tardia
+  // dela não tira da tela o que já apareceu.
+  const hiddenChildren = useMemo(() => {
     const s = useCoordinationBeta.getState();
-    return !!s.enabledByServer[serverId] && !s.showAllBySession[rota];
-  }, [openingEvents, serverId, rota]);
+    if (!s.enabledByServer[serverId] || s.showAllBySession[rota]) return null;
+    const idents = new Map(useServers.getState().servers.map((srv) => [srv.id, knownMachineId(srv) || srv.label || srv.id]));
+    return new Set(linkedChildrenForParent(useSessions.getState().rows, { serverId, serverIdent: idents.get(serverId) ?? null, name }, idents)
+      .map((child) => child.displayName));
+  }, [openingEvents, serverId, rota, name]);
   // Só a lista desenha o fim da conversa; o resto da tela segue esperando a cauda inteira.
-  const opening = useMemo(() => openingView(openingEvents, { pending, serverQueue, provider, hidesInternal }),
-    [openingEvents, pending, serverQueue, provider, hidesInternal]);
+  const opening = useMemo(() => openingView(openingEvents, { pending, serverQueue, provider, hiddenChildren }),
+    [openingEvents, pending, serverQueue, provider, hiddenChildren]);
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
   // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.

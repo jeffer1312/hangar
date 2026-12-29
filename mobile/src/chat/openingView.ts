@@ -12,8 +12,8 @@ export interface OpeningView {
 
 // Um recado de filha ou de vigia abre turno de falas internas, e sem o que veio antes não dá para saber quais: a lista começa na
 // primeira mensagem do dono. Sem recado, o turno é quase sempre do dono, também quando a mensagem dele ficou para trás.
-function firstCertain(tail: ChatEvent[]): number {
-  const children = collectKnownCoordinationChildren(tail, new Set());
+function firstCertain(tail: ChatEvent[], liveChildren: ReadonlySet<string>): number {
+  const children = collectKnownCoordinationChildren(tail, liveChildren);
   const opens = tail.filter((ev) => ev.kind === 'user_msg' && !ev.id.startsWith('queued-'));
   const owner = opens.filter((ev) => classifyCoordinationPeer(ev.text ?? '', children) === null);
   return owner.length === opens.length ? 0 : tail.indexOf(owner[0]);
@@ -21,8 +21,8 @@ function firstCertain(tail: ChatEvent[]): number {
 
 /** O que a lista desenha com só o fim da conversa: o mesmo que a tela tira da cauda inteira, sem tocar no store. */
 export function openingView(tail: ChatEvent[], input: { pending: PendingMsg[]; serverQueue: QueuePanel | null; provider: Provider | null;
-  hidesInternal: boolean }): OpeningView | null {
-  const from = input.hidesInternal ? firstCertain(tail) : 0;
+  hiddenChildren: ReadonlySet<string> | null }): OpeningView | null {
+  const from = input.hiddenChildren ? firstCertain(tail, input.hiddenChildren) : 0;
   const events = from > 0 ? tail.slice(from) : tail;
   if (from < 0 || !events.length) return null;
   const folder = createActivityFolder();

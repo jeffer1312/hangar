@@ -4,7 +4,7 @@ import { openingView } from './openingView';
 
 const said = (id: string): ChatEvent => ({ id, kind: 'assistant_msg', text: id });
 const asked = (id: string, text = id): ChatEvent => ({ id, kind: 'user_msg', text });
-const base = { pending: [], serverQueue: null, provider: 'claude' as const, hidesInternal: false };
+const base = { pending: [], serverQueue: null, provider: 'claude' as const, hiddenChildren: null };
 
 describe('openingView', () => {
   it('a mensagem na fila vai para o painel, e o envio que a conversa já mostra não aparece em dobro', () => {
@@ -23,16 +23,18 @@ describe('openingView', () => {
 
   it('com as falas internas escondidas, um recado no fim da conversa faz começar na primeira mensagem do dono', () => {
     const events = [said('a0'), { ...asked('queued-1'), queued_delivered: false }, asked('c1', '[de: api] [filha] terminei'), said('a'), asked('u1'), said('a1')];
-    expect(openingView(events, { ...base, hidesInternal: true })?.events.map((ev) => ev.id)).toEqual(['u1', 'a1']);
-    expect(openingView([said('a0'), asked('c1', '[de: api] [filha] terminei'), said('a')], { ...base, hidesInternal: true })).toBeNull();
+    expect(openingView(events, { ...base, hiddenChildren: new Set<string>() })?.events.map((ev) => ev.id)).toEqual(['u1', 'a1']);
+    expect(openingView([said('a0'), asked('c1', '[de: api] [filha] terminei'), said('a')], { ...base, hiddenChildren: new Set<string>() })).toBeNull();
     expect(openingView(events, base)?.events).toBe(events);
     expect(openingView([], base)).toBeNull();
   });
 
   it('com as falas internas escondidas, turno longo sem recado nenhum aparece inteiro, com ou sem a mensagem que o abriu', () => {
     const work = [said('a0'), said('a1')];
-    expect(openingView(work, { ...base, hidesInternal: true })?.events).toBe(work);
+    expect(openingView(work, { ...base, hiddenChildren: new Set<string>() })?.events).toBe(work);
+    const group = [said('a0'), asked('g1', '[grupo: api] parte 1 pronta'), said('a1')];
+    expect(openingView(group, { ...base, hiddenChildren: new Set(['api']) })).toBeNull();
     const later = [said('a0'), asked('u1'), said('a1')];
-    expect(openingView(later, { ...base, hidesInternal: true })?.events).toBe(later);
+    expect(openingView(later, { ...base, hiddenChildren: new Set<string>() })?.events).toBe(later);
   });
 });

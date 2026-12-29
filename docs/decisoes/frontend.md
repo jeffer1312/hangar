@@ -3612,7 +3612,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   recado entre os 40, a lista começa na primeira mensagem do dono, e sem nenhuma espera a cauda inteira. Sem recado, os 40 aparecem todos,
   mesmo que a mensagem do dono tenha ficado para trás. Antes a falta dela também fazia esperar, e isso era quase toda conversa
   trabalhando: 8.939 de 10.514 instantes não tinham mensagem do dono nem recado nos 40, e só em 23 deles o turno era de recado, com fala
-  que apareceria para sumir (31 conversas do Claude de três dias, um instante a cada 3 eventos, classificação aproximada). O recado de
+  que apareceria para sumir (31 conversas do Claude de três dias, um instante a cada 3 eventos, classificação aproximada). Com a mensagem do
+  dono entre os 40, o que vem antes dela também aparece, e esse caso não foi contado. O recado de
   uma filha já encerrada, cujo vínculo só está na parte mais antiga, também pode aparecer e sumir na troca.
 - **Descartado: procurar a mensagem do dono numa segunda leitura resumida.** No servidor ela varre o transcript desde o começo, e a prévia
   podia mostrar mensagens de antes dos 400, que sumiam na troca.
