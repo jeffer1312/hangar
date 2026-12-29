@@ -275,7 +275,7 @@ describe('abertura pelo fim da conversa', () => {
     chat.release();
   });
 
-  test('sair do app no meio da carga e voltar mostra o fim novo, e a página antiga espera a carga', async () => {
+  test('sair do app no meio da carga e voltar mostra o fim novo', async () => {
     let short = tail.slice(0, 40);
     const { chat, state } = open(async () => json(short));
     await vi.waitFor(() => expect(state().opening.at(-1)?.id).toBe('t:39'));
@@ -283,8 +283,23 @@ describe('abertura pelo fim da conversa', () => {
     short = tail.slice(-40);
     chat.setForeground(true);
     await vi.waitFor(() => expect(state().opening.at(-1)?.id).toBe('t:59'));
+    expect(state().loading).toBe(true);
+    chat.release();
+  });
+
+  test('durante a releitura, subir a lista não pede página antiga', async () => {
+    historyResponses = [[ev({ id: 'a:1' })]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await tick();
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(() => {}));
+    created.at(-1)!.trigger('reset', '{}');
+    created.at(-1)!.trigger('message', JSON.stringify(ev({ id: 'new:1' })));
+    expect(chat.use.getState()).toMatchObject({ loading: true, events: [{ id: 'new:1' }] });
+    const asked = vi.mocked(fetch).mock.calls.length;
     chat.loadOlder();
-    expect(state()).toMatchObject({ loading: true, olderLoading: false });
+    expect(chat.use.getState().olderLoading).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(asked);
     chat.release();
   });
 

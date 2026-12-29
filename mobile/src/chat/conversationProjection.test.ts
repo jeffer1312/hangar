@@ -65,6 +65,17 @@ it.each([true, false])('a página antiga inteira que emenda no trecho do começo
   expect(replaced.data.map((row) => row.id)).toEqual(['b', 'a', id]);
 });
 
+it('a página que termina dentro do trecho que herdou a chave não o troca de chave', () => {
+  const run = [tool('t1'), tool('t2'), tool('t3'), tool('html', 'mcp__hangar__html_render'), tool('t4')];
+  const opened = projectConversation(null, input(run));
+  const older = [message('a'), tool('t0'), ...run];
+  const joined = projectConversation(opened, input(older, { eventsRevision: 1 }));
+  const cut = projectConversation(joined, input([...older, pageResult('html')], { eventsRevision: 1 }));
+  expect(cut.data.map((row) => row.type)).toEqual(['event', 'fold', 'page', 'fold']);
+  expect(cut.data[1].id).toBe(opened.data[0].id);
+  expect(new Set(cut.data.map((row) => row.id)).size).toBe(4);
+});
+
 it.each([true, false])('fora da Árvore as chamadas recentes não dividem a linha com o resumo, toda sequência=%s', (everyRun) => {
   const run = [tool('t1'), tool('t2'), tool('t3')];
   const opened = projectConversation(null, input(run, { merge: false, everyRun }));

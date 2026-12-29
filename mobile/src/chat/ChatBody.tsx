@@ -450,7 +450,11 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
   );
-  const hidesInternal = useCoordinationBeta((s) => !!s.enabledByServer[serverId] && !s.showAllBySession[rota]);
+  // Lido só quando o fim da conversa chega: a resposta tardia da Nova coordenação não tira da tela o que já apareceu.
+  const hidesInternal = useMemo(() => {
+    const s = useCoordinationBeta.getState();
+    return !!s.enabledByServer[serverId] && !s.showAllBySession[rota];
+  }, [openingEvents, serverId, rota]);
   // Só a lista desenha o fim da conversa; o resto da tela segue esperando a cauda inteira.
   const opening = useMemo(() => openingView(openingEvents, { pending, serverQueue, provider, hidesInternal }),
     [openingEvents, pending, serverQueue, provider, hidesInternal]);

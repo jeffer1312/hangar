@@ -3609,6 +3609,6 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **O que a troca não pode mexer.** A cauda inteira entra em cima do que já está na tela. O botão de ir ao fim contava isso como mensagem
   nova, e o trecho de ferramentas cortado no começo mudava de chave e fechava se a pessoa o tinha aberto.
 - **Nova coordenação.** Sem a mensagem que abriu o turno não dá para saber se as falas são internas: a lista começa na primeira
-  mensagem de abertura, e sem nenhuma espera a cauda inteira. O recado de uma filha já encerrada, cujo vínculo só está na parte mais
+  mensagem do dono, e sem nenhuma espera a cauda inteira. O recado de uma filha já encerrada, cujo vínculo só está na parte mais
   antiga, ainda pode aparecer e sumir na troca.
 - **Sem prova ainda.** O ganho e a posição da leitura na troca, no aparelho.

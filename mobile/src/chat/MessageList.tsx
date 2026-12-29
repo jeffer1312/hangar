@@ -523,7 +523,10 @@ export function MessageList({
   const jump = useChatJump((s) => (jumpRoute && s.request?.route === jumpRoute ? s.request : null));
   useEffect(() => {
     // Outra lista da mesma sessão (a de um subagente) não acha a mensagem e deixa o pedido para esta.
-    if (jump && Date.now() - jump.at < JUMP_TTL_MS && goToEvent(jump.eventId)) consumeChatJump(jump.n);
+    if (jump && Date.now() - jump.at < JUMP_TTL_MS && goToEvent(jump.eventId)) {
+      reading.current.atEnd = false;
+      consumeChatJump(jump.n);
+    }
     // `data`: a lista pode ter montado só com o fim da conversa, e a mensagem chega com o resto.
   }, [jump, goToEvent, data]);
   const working = stateEvent?.state === 'working';

@@ -22,7 +22,7 @@ describe('openingView', () => {
   });
 
   it('com as falas internas escondidas, começa na primeira mensagem que abre um turno', () => {
-    const events = [said('a0'), { ...asked('queued-1'), queued_delivered: false }, asked('u1'), said('a1')];
+    const events = [said('a0'), { ...asked('queued-1'), queued_delivered: false }, asked('c1', '[de: api] [filha] terminei'), said('a'), asked('u1'), said('a1')];
     expect(openingView(events, { ...base, hidesInternal: true })?.events.map((ev) => ev.id)).toEqual(['u1', 'a1']);
     expect(openingView([said('a0')], { ...base, hidesInternal: true })).toBeNull();
     expect(openingView(events, base)?.events).toBe(events);
