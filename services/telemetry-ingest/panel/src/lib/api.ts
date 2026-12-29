@@ -88,8 +88,10 @@ const limitKey = (account: string) => ["machine-limit", account];
 // `null` é sem limite. A conta muda na leitura guardada: a próxima releitura só confirma.
 export function useMachineLimit(account: string) {
   const client = useQueryClient();
-  return useMutation({
+  const save = useMutation({
     mutationKey: limitKey(account),
+    // A falha não some sozinha: fica até outro envio ou até mexer no limite.
+    gcTime: Infinity,
     mutationFn: (machine_limit: number | null) => api<void>("/panel/connect/accounts/" + encodeURIComponent(account) + "/machine-limit", { method: "PUT", json: { machine_limit } }),
     onSuccess: async (_, machine_limit) => {
       await client.cancelQueries({ queryKey: ["connect"] });
@@ -98,12 +100,20 @@ export function useMachineLimit(account: string) {
     // A resposta pode ter se perdido com o limite já gravado: relê para mostrar o que vale.
     onError: e => client.invalidateQueries({ queryKey: [isUnauthorized(e) ? "me" : "connect"] }),
   });
+  const forget = () => {
+    const cache = client.getMutationCache();
+    for (const m of cache.findAll({ mutationKey: limitKey(account) })) cache.remove(m);
+    save.reset();
+  };
+  return { save, forget };
 }
 
-// O último envio falhou e o limite continua outro, mesmo com o controle já fora da tela.
-export function useLimitUnsaved(account: ConnectAccount) {
+// O último envio desta conta, mesmo com o controle já fora da tela; `unsaved` é o limite que falhou e não vale no Connect.
+export function useLastLimit(account: ConnectAccount): { pending: boolean; error: Error | null; unsaved?: number | null } {
   const last = useMutationState({ filters: { mutationKey: limitKey(account.name) }, select: m => m.state }).at(-1);
-  return last?.status === "error" && last.variables !== account.machine_limit;
+  const sent = last?.variables as number | null | undefined;
+  const failed = last?.status === "error" && sent !== account.machine_limit;
+  return { pending: last?.status === "pending", error: failed ? last.error : null, unsaved: failed ? sent : undefined };
 }
 
 export function useMe() {

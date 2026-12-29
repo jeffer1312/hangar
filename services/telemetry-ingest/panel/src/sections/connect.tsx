@@ -6,7 +6,7 @@ import { Figures } from "@/components/figures";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { HttpError, useConnect, useLimitUnsaved, useMachineLimit } from "@/lib/api";
+import { HttpError, useConnect, useLastLimit, useMachineLimit } from "@/lib/api";
 import { accountGroup, action, connectView, eventDay, eventMethod, joined, lastUse, machineUse, METHOD, methods, nameLabel, outcome, runs, since, sortAccounts, stamp, type FailureGroup, type Method, type Sort } from "@/lib/connect";
 import { clock, fmt, quantity } from "@/lib/format";
 import { section } from "@/lib/sections";
@@ -142,12 +142,15 @@ const DEFAULT_LIMIT = 3;
 const STEP = "grid h-full w-11 place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40 sm:w-9";
 
 function MachineLimit({ a, limit }: { a: ConnectAccount; limit: number | null }) {
+  const last = useLastLimit(a);
+  const { save, forget } = useMachineLimit(a.name);
   const [draft, setDraft] = useState<number | null>();
-  const save = useMachineLimit(a.name);
-  const value = draft === undefined ? limit : draft, dirty = value !== limit, used = a.machines.length;
-  const change = (v: number | null) => { save.reset(); setDraft(v); };
-  const failed = save.isError && dirty, saved = save.isSuccess && !dirty;
-  const code = save.error instanceof HttpError ? save.error.code ?? "" : "";
+  // Reaberta depois de uma falha, a conta volta com o valor que não foi salvo.
+  const pick = draft === undefined ? last.unsaved : draft;
+  const value = pick === undefined ? limit : pick, dirty = value !== limit, used = a.machines.length;
+  const change = (v: number | null) => { forget(); setDraft(v === limit ? undefined : v); };
+  const failed = !!last.error && dirty, saved = save.isSuccess && !dirty;
+  const code = last.error instanceof HttpError ? last.error.code ?? "" : "";
   return (
     <div role="group" aria-label={"Limite de máquinas de " + a.name} className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-border-strong bg-background px-3.5 py-3">
       <div className="min-w-0 flex-[1_1_220px]">
@@ -159,13 +162,13 @@ function MachineLimit({ a, limit }: { a: ConnectAccount; limit: number | null })
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex h-11 items-center overflow-hidden rounded-lg border border-input sm:h-9">
-          <button type="button" aria-label="Diminuir o limite" className={STEP} disabled={save.isPending || value === null || value <= 1} onClick={() => value !== null && change(value - 1)}><Minus className="size-4" /></button>
+          <button type="button" aria-label="Diminuir o limite" className={STEP} disabled={last.pending || value === null || value <= 1} onClick={() => value !== null && change(value - 1)}><Minus className="size-4" /></button>
           <span aria-live="polite" className="min-w-8 text-center text-[15px] font-semibold tabular">{value ?? "—"}</span>
-          <button type="button" aria-label="Aumentar o limite" className={STEP} disabled={save.isPending || value === null} onClick={() => value !== null && change(value + 1)}><Plus className="size-4" /></button>
+          <button type="button" aria-label="Aumentar o limite" className={STEP} disabled={last.pending || value === null} onClick={() => value !== null && change(value + 1)}><Plus className="size-4" /></button>
         </div>
-        <Button variant="outline" aria-pressed={value === null} disabled={save.isPending} onClick={() => change(value === null ? limit ?? Math.max(DEFAULT_LIMIT, used) : null)}
+        <Button variant="outline" aria-pressed={value === null} disabled={last.pending} onClick={() => change(value === null ? limit ?? Math.max(DEFAULT_LIMIT, used) : null)}
           className={cn("h-11 px-3 text-[13.5px] sm:h-9", value === null && "border-primary! bg-primary/20!")}>Sem limite</Button>
-        {dirty ? <Button disabled={save.isPending} onClick={() => save.mutate(value, { onSuccess: () => setDraft(undefined) })} className="h-11 px-3.5 text-[13.5px] sm:h-9">{save.isPending ? "Salvando…" : "Salvar"}</Button> : null}
+        {dirty ? <Button disabled={last.pending} onClick={() => save.mutate(value, { onSuccess: () => setDraft(undefined) })} className="h-11 px-3.5 text-[13.5px] sm:h-9">{last.pending ? "Salvando…" : "Salvar"}</Button> : null}
       </div>
     </div>
   );
@@ -193,7 +196,7 @@ const ROW = "md:grid md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.15fr)_minmax(0,1.4
 function Account({ a, now, open, onToggle }: { a: ConnectAccount; now: number; open: boolean; onToggle: () => void }) {
   const [date, elapsed] = joined(a.created_at, now), use = lastUse(a), used = use ? since(use) : null, ways = methods(a);
   const online = a.machines.filter(m => m.online).length, id = "conta-" + a.name, fleet = machineUse(a);
-  const unsaved = useLimitUnsaved(a) && !open;
+  const unsaved = useLastLimit(a).unsaved !== undefined && !open;
   return (
     <div className={cn("transition-colors", open && "bg-primary/[0.07]")}>
       <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} onClick={onToggle}
