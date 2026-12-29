@@ -191,8 +191,12 @@ fn complete_end(path: &Path) -> std::io::Result<u64> {
 
 /// Início da `max_lines`-ésima linha contada do fim; poucas linhas, arquivo vazio ou ausente → 0.
 /// Só conta `\n`: cauda sem `\n` (gravação em curso) não entra.
-pub fn tail_offset(path: &Path, max_lines: usize) -> std::io::Result<u64> {
+pub fn tail_offset(path: &Path, max_lines: usize) -> std::io::Result<u64> { tail_offset_before(path, max_lines, u64::MAX) }
+
+/// `tail_offset` contando a partir de `end`, e não do fim do arquivo.
+fn tail_offset_before(path: &Path, max_lines: usize, end: u64) -> std::io::Result<u64> {
     let Some((mut f, size)) = open_sized(path)? else { return Ok(0) };
+    let size = size.min(end);
     let mut window = TAIL_WINDOW;
     loop {
         let (start, buf) = read_window(&mut f, size, window)?;
@@ -273,7 +277,9 @@ fn read_backfill(
     }
     // O aparelho que volta no meio do turno precisa do começo dele, como o leitor compartilhado.
     if matches!(provider, Provider::Claude | Provider::ClaudeHeadless) {
-        seed_parser(path, &mut parser, crate::transcript::turn_seed_start(path, start), start, key);
+        // As linhas recentes trazem o relógio da reescrita: a cópia do `--resume` pode ser de um turno anterior ao cursor.
+        let recent = if resumed.is_some() { tail_offset_before(path, BACKFILL_LINES, start)? } else { start };
+        seed_parser(path, &mut parser, crate::transcript::turn_seed_start(path, start).min(recent), start, key);
     } else if provider == Provider::Antigravity && start > 0 {
         seed_parser(path, &mut parser, crate::transcript::agy_seed_start(path, start), start, key);
     }
@@ -1029,6 +1035,22 @@ mod tests {
         assert_eq!(frame_ids(&frames), ["u1", "a2"]);
         let held = String::from_utf8(frames[0].to_vec()).unwrap();
         assert!(held.contains("\"text\":\"pedido\""), "volta sem o contexto do hook: {held}");
+    }
+
+    #[test]
+    fn resuming_from_the_history_drops_the_copy_of_a_message_from_an_earlier_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("k.jsonl");
+        let said = |id: &str, second: usize, text: &str| serde_json::json!({"type": "user", "uuid": id, "timestamp": format!("2026-10-02T10:00:{second:02}.000Z"),
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
+        let ended = serde_json::json!({"type": "system", "subtype": "turn_duration", "uuid": "end", "timestamp": "2026-10-02T10:00:05.000Z", "durationMs": 1000});
+        for silent in [0, BACKFILL_LINES + 1] {
+            std::fs::write(&p, format!("{}\n{ended}\n{}\n", said("u0", 0, "antes"), said("u1", 10, "depois"))).unwrap();
+            let (_, cursor) = history_tail(&p, Provider::Claude);
+            let added = "{\"type\":\"progress\"}\n".repeat(silent) + &format!("{}\n", said("copy", 0, "antes"));
+            std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(added.as_bytes()).unwrap();
+            assert_eq!(frame_ids(&backfill(&p, "k", Provider::Claude, Some(&cursor), complete_end(&p).unwrap())), ["u1"], "{silent} linhas depois do cursor");
+        }
     }
 
     #[test]

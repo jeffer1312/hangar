@@ -319,10 +319,11 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = (ms: number) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
-    // Com a lista ao vivo não há rede: só adota a linha dela, que pode ter ficado igual depois de uma leitura diferente.
+    // Com a lista ao vivo não há rede: só adota a linha dela. Se a última leitura discorda dela, uma das duas é velha: relê.
+    let disputed = false;
     const tick = () => {
       const row = live.current.row;
-      if (!row) { void refresh(); return; }
+      if (!row || disputed) { void refresh(); return; }
       setFetchedSession(row);
       schedule(5000);
     };
@@ -337,6 +338,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         if (!alive || !active || g !== generation) return;
         if (changes !== live.current.changes) { schedule(5000); return; }
         const hit = all.find((s) => s.name === name);
+        const row = live.current.row;
+        disputed = !!hit && !!row && (hit.tracked === false) !== (row.tracked === false);
         setFetchedSession(hit ?? null);
         if (hit?.provider === 'codex') schedule(hit.tracked === false && !live.current.row ? 2000 : 5000);
       } catch {

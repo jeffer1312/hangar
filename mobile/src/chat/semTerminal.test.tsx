@@ -1099,6 +1099,7 @@ describe('ações e atualização da conversa na rota', () => {
     });
 
     it('na volta do app, a leitura nova vence a linha velha que a lista ainda guarda', async () => {
+      vi.useFakeTimers();
       chatRow.extra = { provider: 'codex', tracked: false, state: 'working', startup_steps: ['passo um'] };
       sessionsState.rows = [opening];
       sessionsState.byServer = [live];
@@ -1110,6 +1111,9 @@ describe('ações e atualização da conversa na rota', () => {
         lifecycle('active');
         await act(async () => {});
         expect(fetchSessionsForServer).toHaveBeenCalledTimes(2);
+        expect(container.textContent).not.toContain('chat_sem_thread_codex');
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(3);
         expect(container.textContent).not.toContain('chat_sem_thread_codex');
       } finally { act(() => root.unmount()); }
     });
