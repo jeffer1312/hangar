@@ -3,6 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { visualImageSource, visualPath, visualPercent, type Server, type VisualPair } from '@hangar/core';
+import { thumbWidth } from '../../chat/thumbs';
 import { useServers } from '../../stores/servers';
 import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
@@ -75,8 +76,9 @@ export const VisualPairLine = memo(function VisualPairLine({ pair, server, name,
   long?: boolean;
   onPress: (index: number) => void;
 }) {
-  const before = useMemo(() => visualImageSource(server, name, pair, 'before'), [server, name, pair]);
-  const after = useMemo(() => visualImageSource(server, name, pair, 'after'), [server, name, pair]);
+  const pixels = thumbWidth(thumb);
+  const before = useMemo(() => visualImageSource(server, name, pair, 'before', pixels), [server, name, pair, pixels]);
+  const after = useMemo(() => visualImageSource(server, name, pair, 'after', pixels), [server, name, pair, pixels]);
   const pct = visualPercent(pair.changed);
   const ratio = pair.height / pair.width;
   return (

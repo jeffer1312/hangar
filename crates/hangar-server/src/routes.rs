@@ -24,6 +24,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::auth::{self, Auth};
 use crate::config::Config;
 use crate::proxy::Forward;
+use hangar_runtime::live_delta::LiveSent;
 use crate::share::caller::{Caller, SessionPath};
 use crate::share::pair_routes::PairState;
 use crate::side::{Binding, Hub, Hubs, Lease, Out, Queued, SideCtx};
@@ -1281,6 +1282,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/claude/code-mode", get(crate::claude_defaults::code_mode).fallback(pass_registered))
         .route("/api/session-defaults", axum::routing::get(crate::session_defaults::handle).put(crate::session_defaults::handle))
         .route("/api/session-options", axum::routing::get(crate::session_defaults::handle_options).put(crate::session_defaults::handle_options))
+        .route("/api/own-assistant", axum::routing::get(crate::own_assistant::handle).put(crate::own_assistant::handle))
         .route("/api/coordination/beta", axum::routing::get(crate::coordination_beta::handle).put(crate::coordination_beta::handle))
         // Navegador Ardia (Beta): detecção, preferência e instalação automática (só do dono).
         .route("/api/ardia", axum::routing::get(crate::ardia::routes::handle).put(crate::ardia::routes::handle))
@@ -2483,6 +2485,8 @@ pub(crate) async fn events(
     tracing::debug!(session = %name, req = %diag_req(&req), retomada = resume.is_some(), "events: abriu");
     // O app que sabe juntar a diferença da vista dos mods anuncia; app antigo segue com a vista inteira.
     let deltas = auth::query_param(req.uri().query(), "ui_delta").as_deref() == Some("1");
+    // O mesmo para a prévia, o pensamento e a ferramenta ao vivo.
+    let live = auth::query_param(req.uri().query(), "live_delta").as_deref() == Some("1");
     // Cliente que já lê `/history` em paralelo pode pedir menos linhas de backfill na abertura fria.
     let backfill_lines = auth::query_param(req.uri().query(), "backfill")
         .and_then(|v| v.parse::<usize>().ok())
@@ -2498,7 +2502,7 @@ pub(crate) async fn events(
     // Pedido de navegador ainda vivo: o aparelho do dono que abre a conversa agora também o recebe.
     if !guest && !observer && let Some(frame) = crate::nav_requests::chat_frame(&st, &name) { let _ = tx.try_send(frame.into()); }
     tokio::spawn(client_loop(lease, resume, backfill_lines, emit_caught_up, tx));
-    let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, guest).map(Ok::<Bytes, Infallible>)));
+    let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, live.then(LiveSent::default), guest).map(Ok::<Bytes, Infallible>)));
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -2511,13 +2515,16 @@ pub(crate) async fn events(
 /// O que a conexão de um aparelho escreve, na ordem da fila. O marcador do `plugin_ui` só vira quadro
 /// aqui, quando o corpo da resposta pede o próximo: o aparelho lento recebe a vista mais nova, e a fila
 /// guarda marcadores, não cópias de até ~400 KB.
+/// `sent`: a prévia, o pensamento e a ferramenta saem como diferença do que esta conexão já escreveu; medida aqui,
+/// na saída, ela parte sempre do quadro que o aparelho recebeu por último.
 /// `guest`: retrato e ao vivo sem `plugin_toast` e `nav` (texto do dono, url com o token dele).
-fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, guest: bool) -> impl futures_util::Stream<Item = Bytes> {
-    futures_util::stream::unfold((rx, hub, None), move |(mut rx, hub, mut ui)| async move {
+fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, sent: Option<LiveSent>, guest: bool) -> impl futures_util::Stream<Item = Bytes> {
+    futures_util::stream::unfold((rx, hub, None, sent), move |(mut rx, hub, mut ui, mut sent)| async move {
         loop {
             let item = rx.recv().await?;
             if let Some(frame) = hub.resolve(item, &mut ui, deltas).filter(|f| !(guest && crate::side::owner_only(f))) {
-                return Some((frame, (rx, hub, ui)));
+                let frame = match &mut sent { Some(sent) => sent.encode(frame), None => frame };
+                return Some((frame, (rx, hub, ui, sent)));
             }
         }
     })
@@ -2930,6 +2937,10 @@ mod tests {
     }
 
     async fn device_with(dir: &std::path::Path, deltas: bool) -> (SideCtx, std::pin::Pin<Box<dyn futures_util::Stream<Item = Bytes> + Send>>) {
+        device_announcing(dir, deltas, false).await
+    }
+
+    async fn device_announcing(dir: &std::path::Path, deltas: bool, live: bool) -> (SideCtx, std::pin::Pin<Box<dyn futures_util::Stream<Item = Bytes> + Send>>) {
         let ctx = SideCtx {
             watchers: Watchers::default(),
             hubs: Hubs::default(),
@@ -2953,7 +2964,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
         }).await.unwrap();
-        (ctx, Box::pin(device_stream(rx, hub, deltas, false)))
+        (ctx, Box::pin(device_stream(rx, hub, deltas, live.then(LiveSent::default), false)))
     }
 
     /// Os próximos quadros sem `ping`, como (evento, dado), até o evento `until` inclusive.
@@ -3081,7 +3092,7 @@ mod tests {
         let hub = lease.hub.clone();
         let receivers = hub.tx.receiver_count();
         tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
-        let mut late = Box::pin(device_stream(rx, hub.clone(), true, false));
+        let mut late = Box::pin(device_stream(rx, hub.clone(), true, None, false));
         assert_eq!(read_until(&mut late, ("plugin_ui", &first)).await.last().unwrap().1, first);
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == receivers { tokio::time::sleep(Duration::from_millis(5)).await; }
@@ -3089,6 +3100,57 @@ mod tests {
         ctx.hubs.deliver("s", "plugin_ui", &mods_view("2", "x"));
         ctx.hubs.deliver("s", "state", "1");
         assert_eq!(read_until(&mut late, ("state", "1")).await[0].0, "plugin_ui_delta");
+    }
+
+    fn live_text(tail: &str) -> String { format!("{{\"text\":\"{}{tail}\"}}", "a".repeat(200)) }
+
+    #[tokio::test]
+    async fn device_that_announced_live_gets_the_first_frame_whole_then_differences_even_when_slow() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, mut stream) = device_announcing(dir.path(), false, true).await;
+        // Tudo entregue antes da primeira leitura: cada diferença parte do quadro escrito antes dela.
+        for (event, data) in [("preview", live_text("")), ("preview", live_text("b")), ("pensamento", live_text("")),
+                              ("preview", live_text("bc")), ("preview", "{\"text\":\"\"}".into()), ("preview", live_text("z")), ("state", "1".into())] {
+            ctx.hubs.deliver("s", event, &data);
+        }
+        assert_eq!(read_until(&mut stream, ("state", "1")).await, pairs(&[
+            ("preview", &live_text("")),
+            ("preview_delta", r#"{"base":211,"ops":[[209,0,"b"]]}"#),
+            ("pensamento", &live_text("")),
+            ("preview_delta", r#"{"base":212,"ops":[[210,0,"c"]]}"#),
+            ("preview", "{\"text\":\"\"}"),
+            ("preview", &live_text("z")),
+            ("state", "1")]));
+    }
+
+    #[tokio::test]
+    async fn device_that_reconnects_starts_from_the_whole_live_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, mut early) = device_announcing(dir.path(), false, true).await;
+        ctx.hubs.deliver("s", "preview", &live_text(""));
+        ctx.hubs.deliver("s", "preview", &live_text("b"));
+        read_until(&mut early, ("preview_delta", r#"{"base":211,"ops":[[209,0,"b"]]}"#)).await;
+        let (tx, rx) = mpsc::channel::<Queued>(64);
+        let lease = ctx.hubs.acquire("s", Binding { provider: crate::transcript::Provider::Claude, jsonl: dir.path().join("t.jsonl"),
+            key: "k".into(), headless: false, life: None }, &ctx);
+        let hub = lease.hub.clone();
+        tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
+        let mut late = Box::pin(device_stream(rx, hub, false, Some(LiveSent::default()), false));
+        assert_eq!(read_until(&mut late, ("preview", &live_text("b"))).await, pairs(&[("preview", &live_text("b"))]));
+        ctx.hubs.deliver("s", "preview", &live_text("bc"));
+        let next = ("preview_delta", r#"{"base":212,"ops":[[210,0,"c"]]}"#);
+        assert_eq!(read_until(&mut early, next).await, pairs(&[next]));
+        assert_eq!(read_until(&mut late, next).await, pairs(&[next]));
+    }
+
+    #[tokio::test]
+    async fn device_that_did_not_announce_live_gets_every_frame_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, mut stream) = device_with(dir.path(), true).await;
+        for tail in ["", "b", "bc"] {
+            ctx.hubs.deliver("s", "preview", &live_text(tail));
+            assert_eq!(read_until(&mut stream, ("preview", &live_text(tail))).await, pairs(&[("preview", &live_text(tail))]));
+        }
     }
 
     #[test]

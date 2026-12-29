@@ -162,7 +162,8 @@ export function createEventSource(
     type === 'message' || type === 'state' || type === 'preview' || type === 'reset' ||
     type === 'ping' || type === 'ask_question' || type === 'stats' ||
     type === 'pensamento' || type === 'ferramenta' || type === 'plugin_toast' ||
-    type === 'plugin_ui' || type === 'plugin_ui_delta';
+    type === 'plugin_ui' || type === 'plugin_ui_delta' ||
+    type === 'preview_delta' || type === 'pensamento_delta' || type === 'ferramenta_delta';
 
   const bindType = (instance: EventSource, type: string) => {
     const isLifecycle = type === 'error' || type === 'close' || type === 'open';

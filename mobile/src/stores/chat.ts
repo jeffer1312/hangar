@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
+import { registerMemoryWarningTrimmer } from '../net/memoryTrim';
 import {
   getHistory,
   getHistoryDesde,
@@ -29,6 +30,7 @@ import {
   parsePluginToast,
   parsePluginUi,
   applyPluginUiDelta,
+  applyLiveDelta,
   type PluginSurfaces,
   parseQueuePanel,
   queueEditPayload,
@@ -904,6 +906,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const source = es;
     let queueSeen = false;
     let pluginUiRaw: unknown = null;
+    const liveData = new Map<string, string>();
 
     for (const type of ['plugin_ui', 'plugin_ui_delta']) {
       es.addEventListener(type, (e) => {
@@ -921,6 +924,26 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         }
       });
     }
+
+    // O quadro inteiro e a diferença chegam ao mesmo ouvinte, já como quadro inteiro.
+    const onLive = (type: 'preview' | 'pensamento' | 'ferramenta', listener: (e: { data: string }) => void) => {
+      source.addEventListener(type, (e) => {
+        liveData.set(type, e.data);
+        listener(e);
+      });
+      source.addEventListener(`${type}_delta`, (e) => {
+        let data: string;
+        try {
+          data = applyLiveDelta(liveData.get(type), e.data);
+        } catch {
+          quadroFalhou(`${type}_delta`);
+          onStreamError(new Error(`${type}_delta`));
+          return;
+        }
+        liveData.set(type, data);
+        listener({ data });
+      });
+    };
 
     // Prova de vida pro watchdog do adapter: SEM listener registrado o wrap do adapter
     // não roda rearmar() e o stream saudável morre aos 25s (mesmo padrão do sessions.ts).
@@ -1031,7 +1054,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('preview', (e) => {
+    onLive('preview', (e) => {
       try {
         const ev = JSON.parse(e.data as string) as PreviewEvent;
         const t = ev.text ?? '';
@@ -1064,7 +1087,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('pensamento', (e) => {
+    onLive('pensamento', (e) => {
       try {
         const t = (JSON.parse(e.data as string) as { text?: string }).text ?? '';
         if (t) {
@@ -1079,7 +1102,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('ferramenta', (e) => {
+    onLive('ferramenta', (e) => {
       try {
         const t = (JSON.parse(e.data as string) as { text?: string }).text ?? '';
         if (t) {
@@ -1179,6 +1202,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es.addEventListener('reset', () => {
       convGen++;
       pluginUiRaw = null;
+      liveData.clear();
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
       // Transcript trocado (/clear): ids do arquivo antigo não valem mais — zera e recarrega.
       lastEventId = null;
@@ -1792,10 +1816,12 @@ export async function submitConversationDraft(serverId: string, name: string, te
   }
 }
 
-// Teto de conversas inativas retidas na RAM (ordem LRU): volta instantânea sem acumular tudo para sempre.
-const MAX_INACTIVE_CHATS = 4;
-const MAX_INACTIVE_CHATS_BG = 1;
-const INACTIVE_EVENT_CAP = 200;
+// Teto de conversas inativas retidas na RAM (ordem LRU): mantém as últimas conversas quentes e podadas
+// para reabertura instantânea; sob aviso real de memória do sistema, reduz para 1.
+const MAX_INACTIVE_CHATS = 10;
+const MAX_INACTIVE_CHATS_BG = 6;
+const MAX_INACTIVE_CHATS_WARNING = 1;
+const INACTIVE_EVENT_CAP = 80;
 
 // Um store por sessão, registry global — remonta só quando todos os consumers soltam.
 const chats = new Map<string, ChatApi>();
@@ -1810,8 +1836,8 @@ function touchChat(key: string): void {
   chats.set(key, existing);
 }
 
-function evictInactiveChats(excludeKey?: string): void {
-  const limit = foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG;
+function evictInactiveChats(excludeKey?: string, limitOverride?: number): void {
+  const limit = limitOverride ?? (foregroundAtual ? MAX_INACTIVE_CHATS : MAX_INACTIVE_CHATS_BG);
   const evictable: Array<[string, ChatApi]> = [];
   for (const [key, api] of chats) {
     if (key !== excludeKey && chatEviction.get(api)?.canEvict()) evictable.push([key, api]);
@@ -1823,6 +1849,8 @@ function evictInactiveChats(excludeKey?: string): void {
     chats.delete(key);
   }
 }
+
+registerMemoryWarningTrimmer(() => evictInactiveChats(undefined, MAX_INACTIVE_CHATS_WARNING));
 
 export function chatStore(serverId: string, name: string): ChatApi {
   const chave = `${serverId}::${name}`;

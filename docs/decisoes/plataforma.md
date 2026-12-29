@@ -191,6 +191,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Python. Decisões e medições em
   [plataforma.md](#abertura-de-sessão-única-no-rust) e
   [harnesses.md](harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
+- **A pasta do assistente próprio é do servidor, que a cria só com `assistant_folder: true`.** `GET`/`PUT /api/own-assistant`
+  (só do dono, `~/.hangar/own-assistant.json`) guarda nome e pasta; campo omitido no `PUT` fica como está. A sessão nasce em
+  `<pasta escolhida>/<nome da sessão>` ou, sem escolha, em `<pasta de projetos>/<nome do assistente>/<nome da sessão>`
+  (`main_root`: a pasta de projetos listada com o nome mais provável); pasta que já existe é aproveitada. O campo vai no lugar do
+  `cwd` (os dois juntos: 422), exige `name`, só abre nesta máquina (`placement_not_here`) e é recusado a convidado. `cwd`
+  inexistente continua `erro_cwd_inexistente`, e a pasta escolhida que sumiu também: ela não é recriada. Abertura recusada deixa a
+  pasta: outra do mesmo nome, ou a que o tmux não confirmou, pode já rodar nela. [Decisão](#pasta-de-trabalho-do-assistente-próprio-29122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`
@@ -286,6 +293,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **A lista ao vivo só manda a diferença a quem anuncia `list_delta=1` (o app do celular), e ela sai do que aquela conexão recebeu.**
+  A base é o último quadro da própria conexão ou o retrato que o `GET` com `list_delta=1` entregou ao mesmo leitor (`x-hangar-list-rev` → `list_rev`),
+  nunca o último publicado. O convidado tem a diferença calculada sobre as linhas já recortadas dele, e o `seq` é sorteado: número em
+  sequência contaria as mudanças que ele não vê. Nome repetido, ou diferença que não é menor, manda a lista inteira. O nativo e o app
+  antigo seguem com o array. Contrato: [server-api.md](../server-api.md). [Medição](#lista-ao-vivo-manda-só-o-que-mudou-29122026).
 - **O custo do Claude na linha da lista é refeito no máximo a cada 15 s enquanto o transcript cresce, e o índice de
   custos reaproveita a conexão SQLite.** Quem pede a conta final é o tique da lista, sem temporizador próprio. A conexão
   guardada sai antes de apagar os arquivos do índice e não volta de operação com erro.
@@ -1000,7 +1012,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
   ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
   `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
-  máscaras mudam; os clientes só exibem. [Decisão](#prints-de-antes-e-depois-da-tela-05122026).
+  máscaras mudam; os clientes só exibem. Miniatura pede `?w=` (largura mostrada × densidade da tela), que só vale para
+  `before.png` e `after.png`; a comparação aberta e a diferença usam o original.
+  [Decisão](#prints-de-antes-e-depois-da-tela-05122026) e [miniaturas](#miniatura-dos-prints-reduzida-no-servidor-29122026).
 - **Junto dos prints vai a cópia em HTML da página (`assets/snapshot.js`), sem script, sem `on*` e sem
   senha.** A comparação em HTML (`GET .../visual/{id}/compare`) embute as duas cópias em iframes
   `sandbox="allow-same-origin"` sem `allow-scripts`; o único script é o da casca, com nonce. Abre para o
@@ -1096,7 +1110,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#chave-secreta-do-pane-fora-da-linha-de-comando-26102026).
 - **Tela de Status: um retrato do Rust, produtor só com assinante (a tela ou o ícone), motivo da parada
   gravado na parada.** `GET /api/status` e o SSE `/api/status/events` (só do dono) entregam o
-  `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente; quem não mostra a tela pede `?light=1`.
+  `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente; quem não mostra a tela pede `?light=1`, e o ícone
+  fechado do celular, `?light=1&icon=1`: só o que ele lê, a cada 15 s ou na hora em que muda um aviso, uma
+  máquina ou o brilho, ou um anel salta 5 pontos ([motivo](#o-ícone-fechado-do-celular-recebe-só-o-que-mostra-29122026)).
+  Campo novo que o ícone fechado passe a ler entra em `icon_of` e, se muda o desenho, em `IconShown` (`crates/hangar-server/src/status.rs`).
   O número do ícone conta só problema sério de agora (`exits_crash` e máquina remota fora nunca), somado o das outras
   máquinas. O retrato de outra máquina vem pelo `GET /api/status/peer/{id}` do servidor local (o cliente não sabe qual servidor
   dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
@@ -1874,6 +1891,34 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Lista ao vivo manda só o que mudou (29/12/2026)
+
+A lista inteira saía de novo a cada mudança, sem compressão, e cada abertura a pagava duas vezes: no `GET` e no primeiro quadro do
+SSE. No diário do iPhone do dono, 1.282 aberturas em 1.262 minutos com o app à vista; em média, 1,04 linha mudava por publicação.
+
+| Quadro `sessions` | Antes | Depois |
+|---|---:|---:|
+| Uma linha mudou | 39.844 B | 1.760 B |
+| Média de 1,04 linha | 39.844 B | 1.826 B |
+| Cinco linhas mudaram | 39.844 B | 8.396 B |
+| Sessão renomeada, com a ordem | 39.844 B | 2.219 B |
+| Primeiro quadro, nada mudou desde o `GET` | 39.844 B | 102 B |
+| Primeiro quadro sem retrato do `GET` | 39.844 B | 39.878 B |
+
+Calculado, não medido em aparelho: 24 linhas sintéticas de 1.658 B com os campos do `SessionRow`, ajustadas ao tamanho da lista do dono, e o
+quadro com o cabeçalho do SSE.
+
+- **A linha vai quando o JSON dela muda, não a assinatura.** `last_activity` e a linha de status ficam fora da assinatura, mas saem
+  quando outra coisa publica a lista. Sessões trabalhando ao mesmo tempo entram juntas, e a economia é menor que a da média.
+- **Cada conexão guarda o último retrato que recebeu.** Quem demora pula publicações, e a diferença sobre a publicada perderia as do meio.
+- **O retrato do `GET` serve a uma conexão só.** O transporte do celular gira a conexão repetindo a URL: com o `list_rev` ainda válido,
+  viria uma diferença sobre um retrato que o app já trocou. São guardados os 8 últimos, em memória; reiniciou ou saiu da fila, vai a lista inteira.
+  Só o `GET` com `list_delta=1` guarda: a lista também é lida por quem nunca abre a lista ao vivo, e essas leituras tomariam as vagas.
+- **O primeiro quadro nunca é omitido.** É a lista do SSE que encerra o recuo da reconexão e limpa o erro na tela.
+- **Retrato desconhecido no app** (`list_base_unknown` no diário) reabre sem `list_delta`, com as linhas na tela; só aquela conexão, para um
+  defeito não virar laço de reabertura.
+- **Sem prova ainda.** O tráfego e a bateria no iPhone, e em quantas aberturas nada mudou desde o `GET`.
 
 ## Volta rápida do túnel depois de uma queda de rede (27/12/2026)
 
@@ -3029,6 +3074,17 @@ fica na lista para dispensar. A marca é da chave da sessão, não da conversa: 
 conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
 saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
 (com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Pasta de trabalho do assistente próprio (29/12/2026)
+
+O assistente próprio abre sessões pela API, de outra máquina, e montava a pasta sozinho por `/api/fs/mkdir`, com raiz e nome fixos
+no código dele. O dono pediu para escolher a pasta na tela e, sem escolha, usar a padrão com o nome do assistente. O nome já existia
+no `assistant.json` do app, que o servidor não lê: por isso o app o manda ao servidor quando ele muda e, se preenchido, a cada
+conexão; a pasta mora só no servidor.
+
+O servidor de antes recusa o corpo com `assistant_folder` (422 `erro_corpo_invalido`, por `deny_unknown_fields`) sem abrir nada: quem
+chama pode cair no caminho antigo por esse status. Conferido por teste (`tests/it/own_assistant.rs`): onde a pasta nasce, a que já
+existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real aberta com o campo.
 
 ## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
 
@@ -10665,8 +10721,9 @@ consumo sessão por sessão, no nativo e no Expo.
   cada 15 s, que é a mesma da tela.
 - **Versão leve (`?light=1`).** Quem não mostra a tela (o ícone, o Expo na tela inicial) pede o retrato
   leve: `pc.cpu_history` e o `cpu_series` de cada parte do Hangar vêm vazios; a série de cada sessão
-  fica, porque o popover desenha as que mais gastam. O hub serializa as duas versões uma vez por rodada
-  (`Frames`), e cada conexão só escolhe qual lê. Abrir ou fechar a tela troca a conexão entre as duas.
+  fica, porque o popover desenha as que mais gastam. O hub serializa as versões uma vez por rodada
+  (`Frames`), e cada conexão só escolhe qual lê. Abrir ou fechar a tela troca a conexão. O ícone do celular com o
+  painel fechado pede uma terceira, ainda menor, desde [29/12/2026](#o-ícone-fechado-do-celular-recebe-só-o-que-mostra-29122026); o do nativo segue na leve.
 - **Três faixas, calculadas no servidor** (`hangar-status/src/pc.rs`, função pura), em todo número de
   consumo (anéis, popover, gráfico de CPU e treemap):
   - **Hangar** = servidor + app nativo desta máquina (`AppReport` com o `machine_id` daqui) + canos +
@@ -11400,6 +11457,24 @@ e na Revisão do celular.
   avisa que a lista mudou.
 - **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
   não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.
+
+## Miniatura dos prints reduzida no servidor (29/12/2026)
+
+No celular, o cartão do fim do turno (58 pt) e a aba Revisão (92 pt, até 30 pares) buscavam os PNG inteiros para
+desenhar as miniaturas.
+
+- **Escolha.** `before.png` e `after.png` aceitam `?w=` pelo mesmo redutor das imagens da conversa (`thumbnail.rs`):
+  16 a 1024, fora disso 422; imagem com transparência continua PNG. O cache segue `immutable`, porque a largura faz
+  parte da URL. O lado menor fica com `w` e a miniatura mostra no máximo `w` de largura, então não falta pixel, salvo em
+  print mais de umas sete vezes mais alto que largo, porque o redutor limita o lado maior a 2048.
+- **Fora.** `diff.png` ignora `w`: reduzida, a mudança pequena sumiria. A comparação aberta pede o original.
+- **Medido.** 13 prints locais de 1280×800: média de 596 KB. A mesma redução simulada no ImageMagick (JPEG 80) deu 8,3 KB
+  com `w=174` e 19,1 KB com `w=276` (58 e 92 pt em tela de densidade 3). Por conta, 60 miniaturas na Revisão caem de 35,7 MB
+  para 1,1 MB, e a imagem decodificada, de 4,1 MB para 0,2 e 0,5 MB.
+- **Custo.** O original não fica mais no cache por causa da miniatura: a primeira abertura de cada comparação o busca na hora, com a miniatura
+  no lugar até ele chegar. O app do computador ainda pede o original para a miniatura dele.
+- **Versões misturadas.** Servidor antigo ignora `w` e manda o original; app antigo não manda `w`.
+- **Sem prova ainda.** Memória, rede e tempo não foram medidos num aparelho.
 
 
 ## Comparação em HTML (11/12/2026)
@@ -12256,3 +12331,38 @@ dos sidecars, 7 dias depois da última gravação.
 **Limites.** Escapa a edição no meio do arquivo que preserve o fim conferido e venha junto de linhas novas: vale o índice antigo até o
 servidor reiniciar, e nos servidores de plugin também depois dele. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão
 nunca foi resumida. O ganho em MB/s não foi medido: falta repetir a medição com a versão instalada.
+
+## O ícone fechado do celular recebe só o que mostra (29/12/2026)
+
+Com a tela inicial parada, o ícone de saúde recebia o retrato leve inteiro a cada 5 s, sem compressão, e usava dele a lista de
+atenção, a máquina, as três faixas e a lista de máquinas. Agora, com o painel fechado, ele pede `?light=1&icon=1`.
+
+- **Conteúdo.** `generated_at`, `attention`, `host`, as três faixas de `pc` e as máquinas sem aparelho (`app:`), latência,
+  versão nem app. No retrato de exemplo do repositório (`crates/hangar-api/tests/fixtures/status.json`, 4 sessões e 4 máquinas), o JSON
+  compacto vai de 11.626 para 1.458 bytes; com mais sessões a diferença cresce, porque elas não entram.
+- **Frequência.** Sai a cada 15 s, ou na leitura em que muda um aviso (gravidade ou código), uma máquina ou o lado dos 85 % do
+  brilho amarelo. Os anéis andam a cada leitura com a máquina em uso: a borda que andou menos de 5 pontos desde o último
+  enviado espera os 15 s (antes, até 5 s), e o salto de 5 ou mais sai na hora.
+- **Bytes por hora, com o exemplo** (antes, 720 retratos leves, 8,4 MB):
+
+  | Máquina | Retratos por hora | Tráfego |
+  |---|---|---|
+  | parada, ou em uso sem salto nos anéis | 240 | 0,35 MB |
+  | CPU salta 5 pontos a cada leitura de processos (15 s) | até 480 | 0,70 MB |
+  | algo muda em toda leitura (memória saltando, CPU indo e vindo nos 85 %) | até 720 | 1,05 MB |
+
+- **Os 15 s cabem nos 30 s em que o cliente dá o retrato por vencido**, e o `ping` de 10 s que alimenta o vigia não mudou. O
+  retrato segurado só sai se veio de uma leitura nova: com a coleta travada, o ícone vence até
+  cerca de 10 s mais tarde que antes, porque a última leitura pode ter esperado esse tanto para sair.
+- **O painel aberto pede o leve, e o pedido sai com o dedo encostado no ícone** (`onPressIn`), para ele abrir já preenchido; toque
+  cancelado volta ao do ícone. Se a rede demora mais que o toque, ou o leitor de tela abre o painel sem encostar, ele mostra
+  "Lendo o status" até o leve chegar, nunca os blocos vazios, e o ícone segue com o retrato dele; essa espera é aceita. Fechar
+  o painel volta ao do ícone.
+- **O quadro do ícone nunca substitui o leve nem o completo.** O último deles fica guardado com a hora dele e serve ao painel e à
+  tela até vencer (30 s): reabrir o painel ou voltar do segundo plano não passa pelo "Lendo o status". Só os avisos dele acompanham o quadro do
+  ícone, para o painel não negar o número que o ícone mostra. Com algo guardado que sirva, a conexão anterior fecha na troca. Sem isso ela segue até a primeira resposta da nova, porque sem ninguém assinando o
+  servidor larga o retrato pronto e a abertura esperaria uma coleta; se cair nesse meio, não publica falha nem tenta de novo.
+- **Versões misturadas.** Servidor antigo ignora `icon=1` e responde o leve, que o painel usa na hora; app antigo não manda
+  `icon` e nada muda. As leituras das outras máquinas (25 s) seguem no leve, porque o painel as mostra ao abrir.
+
+**Limites.** Os números saem do retrato de exemplo e das cadências do código; o tráfego, a bateria e quanto o painel espera num aparelho não foram medidos.

@@ -18,7 +18,8 @@ fn new_says_every_open_field() {
     let host = FakeHost::new(Some(prep), BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() })]));
     for field in FIELDS {
         let flags: &[&str] = match field.cli { Cli::Positional => &[], Cli::Args(flags) => flags };
-        let mut args = vec!["--new", "s", "/p"];
+        // A pasta do assistente entra no lugar do cwd.
+        let mut args = if field.body == "assistant_folder" { vec!["--new", "s"] } else { vec!["--new", "s", "/p"] };
         args.extend_from_slice(flags);
         let done = home.run(&args, &[], &host);
         assert_eq!(done.code, 0, "{flags:?}: {}", done.stderr);
@@ -27,6 +28,21 @@ fn new_says_every_open_field() {
         let body: Value = serde_json::from_slice(&post.body).unwrap();
         assert!(body.get(field.body).is_some_and(|v| !v.is_null()), "`{}` não chega ao corpo pelo --new {flags:?}: {body}", field.body);
     }
+}
+
+/// A pasta do assistente no lugar do cwd: nenhum `cwd` no corpo, e os dois juntos não chegam ao servidor.
+#[test]
+fn the_assistant_folder_replaces_the_cwd() {
+    let server = FakeServer::start(vec![Route::new("POST", "/api/sessions", 200, r#"{"name": "s", "provider": "claude", "cwd": "/w/Jarvis/s"}"#)]);
+    let home = Home::new(server.port, "");
+    let host = FakeHost::new(None, BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() })]));
+    assert_eq!(home.run(&["--new", "s", "/p", "--assistant-folder"], &[], &host).code, 2);
+    let done = home.run(&["--new", "s", "--assistant-folder"], &[], &host);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert!(done.stdout.contains("/w/Jarvis/s"), "a linha diz a pasta que o servidor criou: {}", done.stdout);
+    let posts: Vec<_> = server.requests().into_iter().filter(|r| r.path == "/api/sessions").collect();
+    let body: Value = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!((posts.len(), &body["assistant_folder"], body.get("cwd")), (1, &Value::Bool(true), None));
 }
 
 /// O `false` explícito dos campos cujo omitido o servidor decide chega ao corpo como `false`, nunca ausente.

@@ -46,6 +46,8 @@ vi.mock('../../ui/ProviderGlyph', async () => {
 });
 
 import { SessionAvatar } from './SessionAvatar';
+import { BotMark } from '../../ui/BotMark';
+import { ScrollWatch } from '../../ui/onScreen';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
 let root: ReturnType<typeof createRoot> | null = null;
@@ -64,9 +66,28 @@ afterEach(() => {
   ui.shared.length = 0;
   ui.styles.length = 0;
   ui.reduced = false;
+  delete measurable.measureInWindow;
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
+
+const measurable = HTMLElement.prototype as HTMLElement & {
+  measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void;
+};
+/** O robô sozinho numa lista que rola: `at` é a altura dele na janela. */
+function renderBot(paused = false) {
+  const place = { at: 100 };
+  const measure = vi.fn((cb: (x: number, y: number, w: number, h: number) => void) => cb(0, place.at, 14, 14));
+  measurable.measureInWindow = measure;
+  const checks = new Set<() => void>();
+  const subscribe = (check: () => void) => { checks.add(check); return () => { checks.delete(check); }; };
+  container = document.createElement('div');
+  root = createRoot(container);
+  act(() => root!.render(createElement(WorkingMarkPaused.Provider, { value: paused },
+    createElement(ScrollWatch.Provider, { value: { subscribe } }, createElement(BotMark, { color: '#fff' })))));
+  return { place, measure, checks, scroll: (at: number) => act(() => { place.at = at; checks.forEach((check) => check()); }) };
+}
 
 it('trabalhando respira em 1,6 s e orbita em 1,4 s na UI, sem quadro JS nem transform no SVG', () => {
   const raf = vi.fn();
@@ -140,4 +161,52 @@ it('filha de outro agente trabalhando põe o logo dela no lugar do certo; subage
 it('logo da OpenAI pinta na cor do texto do tema, não em branco fixo', () => {
   render(false, 'idle', { provider: 'codex' });
   expect(container.querySelector('[data-glyph="codex"]')?.getAttribute('data-color')).toBe('#000');
+});
+
+it('a opacidade anima numa view sem sombra; fundo e sombra ficam na view parada de dentro', () => {
+  render();
+  const fill = container.querySelector<HTMLElement>('[testid="session-avatar-glow"]')!;
+  const animated = fill.parentElement!;
+  expect(fill.hasAttribute('data-animated-view')).toBe(false);
+  expect(fill.style.boxShadow).toBeTruthy();
+  expect(fill.style.backgroundColor).toBeTruthy();
+  expect(fill.style.opacity).toBeFalsy();
+  expect(animated.hasAttribute('data-animated-view')).toBe(true);
+  expect(animated.style.opacity).toBe('0.12');
+  expect(animated.style.boxShadow).toBeFalsy();
+  expect(animated.style.backgroundColor).toBeFalsy();
+});
+
+it('o robô para ao sair da tela e volta do repouso, rolando ou sozinho', () => {
+  vi.useFakeTimers();
+  const swing = [1, expect.objectContaining({ duration: 1200 })];
+  const { place, scroll } = renderBot();
+  expect(ui.timing).toHaveBeenCalledWith(...swing);
+  const [phase] = ui.shared;
+  phase.value = 0.7;
+  ui.repeat.mockClear();
+  ui.cancel.mockClear();
+  scroll(5000);
+  expect(ui.cancel).toHaveBeenCalledWith(phase);
+  expect(phase.value).toBe(0);
+  expect(ui.repeat).not.toHaveBeenCalled();
+  scroll(100);
+  expect(ui.repeat).toHaveBeenCalledTimes(1);
+  scroll(5000);
+  ui.repeat.mockClear();
+  // A lista mudou de ordem: ele volta à vista sem rolagem.
+  place.at = 100;
+  act(() => { vi.advanceTimersByTime(1000); });
+  expect(ui.repeat).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['movimento reduzido', 'tela coberta'])('com %s o robô não anima, não mede nem agenda conferência', (why) => {
+  vi.useFakeTimers();
+  ui.reduced = why === 'movimento reduzido';
+  const { measure, checks } = renderBot(why === 'tela coberta');
+  expect(ui.repeat).not.toHaveBeenCalled();
+  expect(measure).not.toHaveBeenCalled();
+  expect(checks.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
 });

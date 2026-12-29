@@ -108,6 +108,13 @@ describe('imagem do par', () => {
     expect(a).not.toBe(b);
     expect(a.startsWith('http://pc:8765/api/sessions/x/visual/1/diff.png?m=')).toBe(true);
   });
+
+  it('a largura pede a miniatura de antes e depois, nunca da diferença', () => {
+    const p = pair('1', 1);
+    expect(visualImageSource(server, 'x', p, 'before', 174).uri).toBe('http://pc:8765/api/sessions/x/visual/1/before.png?w=174');
+    expect(visualImageSource(server, 'x', p, 'after', 174).uri).toBe('http://pc:8765/api/sessions/x/visual/1/after.png?w=174');
+    expect(visualImageSource(server, 'x', p, 'diff', 174).uri).toBe(visualImageSource(server, 'x', p, 'diff').uri);
+  });
 });
 
 describe('pares por turno', () => {

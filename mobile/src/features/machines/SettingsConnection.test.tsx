@@ -170,9 +170,9 @@ describe('conexão do servidor nas configurações', () => {
   it('Config sozinha publica 25 sessões e compartilha conexão até o último consumidor sair', async () => {
     const sessions = Array.from({ length: 25 }, (_, index) => ({ name: `http-${index}`, state: 'idle', jsonl: `/tmp/${index}.jsonl` } as SessionInfo));
     const respond = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation((url: string, init?: RequestInit) => url === `${active.baseUrl}/api/sessions`
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => url === `${active.baseUrl}/api/sessions?list_delta=1`
       ? Promise.resolve(new Response(JSON.stringify(sessions)))
-      : url === `${other.baseUrl}/api/sessions` ? Promise.resolve(new Response('[]')) : respond(url, init));
+      : url === `${other.baseUrl}/api/sessions?list_delta=1` ? Promise.resolve(new Response('[]')) : respond(url, init));
     await act(async () => { root.render(React.createElement(ConfigIndex)); await flush(); });
 
     expect(useSessions.getState().rows).toHaveLength(25);

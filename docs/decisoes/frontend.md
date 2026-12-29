@@ -293,6 +293,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
+    Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`: um laço só já faz o app inteiro publicar quadros. E `boxShadow` não fica
+    na view cuja opacidade anima, e sim numa parada dentro dela. [Motivo](#animação-da-lista-do-celular-fora-da-tela-e-sombra-29122026).
   - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
   - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
@@ -352,6 +354,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
   [Motivo](#typescript-7-no-app-expo-25122026).
+- **O idioma do aparelho no Expo sai de `resolveLocale` (`net/bootstrapLocale.ts`), nunca de `getLocales()` direto.** A consulta é
+  nativa e síncrona; o valor fica guardado e é relido quando o app volta ao primeiro plano. Escolha manual vence na hora.
+  [Motivo](#idioma-do-aparelho-consultado-uma-vez-no-expo-29122026).
 
 ### Navegador embutido
 
@@ -420,7 +425,13 @@ O que os clientes ouvem em `/events`:
 
 - `message` — transcript events: `user_msg` / `assistant_msg` / `tool_use` / `tool_result`.
 - `state` — live state + status line (model / context / cost / rate badges).
-- `preview` — live in-flight assistant text (full-replace; dropped when the real block commits).
+- `preview` — live in-flight assistant text (dropped when the real block commits). `pensamento` e `ferramenta` são o mesmo
+  para o raciocínio e a ferramenta em voo. Os três levam o texto inteiro a cada quadro; ao app que anuncia `live_delta=1`, a
+  conexão manda o primeiro inteiro e depois `<evento>_delta`, `{base, ops: [[from, del, ins]…]}` em UTF-16 sobre o dado cru do
+  último quadro que ELA escreveu, sempre que for menor. O app refaz o quadro inteiro (`applyLiveDelta`) antes das regras da
+  tela; base que não confere reconecta. Texto `""` continua sendo o sinal de limpar. O formato mora em `live_delta.rs` e
+  `liveDelta.ts` e muda nos dois juntos, com `liveDelta.fixtures.json`.
+  [Medição](#texto-ao-vivo-da-conversa-vai-como-diferença-29122026).
 - `ask_question` — opens the native AskUserQuestion sheet.
 - `ping` — liveness heartbeat; resets a 25s watchdog that reconnects on half-open connections.
 - `reset` — transcript swapped (e.g. `/clear`) → wipe and reload history. Troca de provider
@@ -450,6 +461,35 @@ JSON por membro, mediana e maior:
 - **Servidor de antes das páginas** ignora o cursor e já responde tudo; o app descarta essa resposta e pede o histórico inteiro de novo.
 - **A lista só aparece completa**, como antes: a tela não tem estado de "ainda chegando".
 - **Sem prova ainda.** Nada foi medido num aparelho. Em rede rápida, dois pedidos em sequência podem não ser mais rápidos que um só.
+
+## Animação da lista do celular fora da tela e sombra (29/12/2026)
+
+- **Laço esquecido.** O robô dos subagentes (`BotMark`) balançava a antena enquanto estivesse montado, e a lista mantém montadas até dez
+  telas para cada lado. A linha que corre sob os subagentes em segundo plano, no fim da conversa, fazia o mesmo. Um laço do Reanimated
+  basta para o app publicar um quadro por atualização da tela, até 120 por segundo. Agora os dois param fora da vista: cada robô escondido
+  passa de uma view animada por quadro para nenhuma, e confere uma vez por segundo se voltou.
+- **Sem salto.** Ao parar, a antena volta ao repouso, e é do repouso que ela recomeça. A parada vem com menos de 15% do robô à vista, e só cerca
+  de 1 pt da ponta da antena cabe nessa faixa, quando ele sai por baixo.
+- **Sombra refeita a cada quadro no iPhone.** No React Native 0.86.2, opacidade nova chama `invalidateLayer`
+  (`RCTViewComponentView.mm`), que joga fora e recria a camada da sombra, a máscara e quatro contornos. O brilho de quem trabalha
+  (`SessionAvatar`) tinha os três na mesma view: até 120 sombras por segundo por sessão à vista. Com fundo e sombra numa view parada
+  dentro da que anima, nenhuma.
+- **Mesmo desenho.** No iPhone a opacidade já valia para o grupo, porque a sombra é uma camada de dentro da view. No Android, sem
+  `needsOffscreenAlphaCompositing`, ela multiplica cada traço, também os das views de dentro. A sombra não cobre a área do fundo em nenhum
+  dos dois, e nada a recorta.
+- **Sem medida em aparelho.** Os números saem da leitura do código, na taxa máxima da tela. CPU, bateria e a comparação pixel a pixel não
+  foram medidas.
+
+## Idioma do aparelho consultado uma vez no Expo (29/12/2026)
+
+- **Caso.** Com o idioma em "sistema", o padrão, cada `m.chave()` chamava `getLocales()` do `expo-localization` duas vezes: ao pegar a
+  mensagem e ao executá-la. No iPhone, cada chamada monta um `MeasurementFormatter` por idioma preferido (`LocalizationModule.swift`).
+- **Contagem, lida no código:** 1.364 referências a `m.x` no nível do módulo em `mobile/src`, `mobile/app` e `packages/core/src`, sem os
+  testes. As dos módulos carregados na abertura custavam ao menos uma consulta cada.
+- **Agora.** Uma consulta por volta ao primeiro plano, qualquer que seja o número de textos. Pegar a mensagem não lê o idioma quando a
+  chave está no dicionário já carregado: `pt.json` e `en.json` têm as mesmas chaves, presas pelo `i18nGuard.test.ts`.
+- **Troca do idioma do sistema com o app aberto.** Vale na volta ao primeiro plano. Como antes, ela sozinha não redesenha a tela.
+- **Não medido.** O tempo ganho na abertura e na lista, em aparelho.
 
 ## Assistente próprio: microfone e faixa no nativo (28/12/2026)
 
@@ -615,6 +655,30 @@ O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arqu
 - **O vendor não mudou.**
 - **No app inteiro o ganho é de 2,6x.** `app.pronto` em release, com os outros PRs da mesma série: 978 ms antes e 372 ms depois com
   as fontes fora do cache (cinco rodadas alternadas); quente, 254 e 258 ms (nove).
+
+## Texto ao vivo da conversa vai como diferença (29/12/2026)
+
+Com o agente escrevendo, `preview`, `pensamento` e `ferramenta` reenviavam o texto acumulado inteiro a cada 150 ms, sem compressão.
+O app agora anuncia `live_delta=1` e recebe só o que mudou.
+
+Calculado por simulação sobre conversas gravadas nesta máquina (só contagem), com 50 caracteres por quadro, bytes do SSE:
+
+| Amostra | Inteiro | Diferença |
+|---|---|---|
+| Uma resposta de 10 mil caracteres | 1,06 MB | 24 KB |
+| 60 conversas mais recentes de até 20 MB | 271 MB | 8,7 MB |
+| 60 conversas mais recentes, de qualquer tamanho | 16,3 GB | 0,32 GB |
+
+- **A ferramenta longa pede duas trocas, não uma.** Acima de 8 mil caracteres ela leva só o fim do texto, e a cada quadro o começo da
+  janela anda. Com uma troca só, a amostra de até 20 MB ficava em 222 MB: quase tudo era a janela reenviada. Por isso `ops` é uma
+  lista: tira do começo e põe no fim. O quanto a janela andou é procurado posição por posição, porque tabela e régua se repetem. Acima
+  de 64 KB não se procura, e vai uma troca só: cabe a janela inteira em chinês ou russo, que sai com cada letra escapada.
+- **Diferença medida na saída da conexão** (`device_stream`), sobre o último quadro que ela escreveu. A fila guarda os quadros inteiros
+  e não pula nenhum, então aparelho lento, que entrou depois ou que voltou de um `reset` parte sempre do que recebeu.
+- **Sobre o dado cru, não sobre o campo `text`.** As marcas `md` e `full` e as aspas que fecham o JSON da ferramenta entram na mesma
+  conta. O preço é escapar de novo as aspas e quebras do trecho novo.
+- **Compatível.** Servidor antigo ignora o parâmetro e manda inteiro; app antigo e desktop não anunciam e recebem inteiro.
+- **Não medido no aparelho.** Os números são de bytes; bateria, memória e CPU do celular não foram medidos.
 
 ## Conexão SSE do celular sem meio segundo de espera (26/12/2026)
 
