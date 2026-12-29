@@ -229,7 +229,7 @@ fn unchecked(id:u64,command:&str) -> Value {
 fn behavior(effects:&[Effect]) -> Option<Value> { writes(effects).first().map(|frame|frame["response"]["response"]["behavior"].clone()) }
 
 #[test]
-fn bypass_returns_an_unchecked_command_once_and_then_asks_the_person() {
+fn bypass_returns_an_unchecked_command_every_time_and_never_asks_the_person() {
     for mode in ["bypassPermissions","plan"] {
         let mut engine = engine(json!({"name":"session","permission_mode":mode,"previous_non_plan":"bypassPermissions","initialized":true}));
         let first = writes(&line(&mut engine,unchecked(1,"cd x; rm y/*"),10.0));
@@ -238,12 +238,18 @@ fn bypass_returns_an_unchecked_command_once_and_then_asks_the_person() {
         assert!(answer["message"].as_str().unwrap().starts_with("MOTIVO"));
         let mut other_agent = unchecked(2,"cd x; rm y/*");
         other_agent["request"]["agent_id"] = json!("a1");
-        assert_eq!(behavior(&line(&mut engine,other_agent,11.0)),Some(json!("deny")),"o outro agente ainda não insistiu");
+        let other = writes(&line(&mut engine,other_agent,11.0));
+        assert_eq!(other[0]["response"]["response"],*answer,"o outro agente ainda não insistiu");
         let mut no_reason = unchecked(3,"rm z/*");
         no_reason["request"].as_object_mut().unwrap().remove("decision_reason");
         assert_eq!(behavior(&line(&mut engine,no_reason,11.0)),Some(json!("deny")));
-        assert!(writes(&line(&mut engine,unchecked(4,"cd x; rm y/*"),12.0)).is_empty());
-        assert_eq!(engine.view()["pending"].as_array().unwrap().len(),1);
+        for id in 4..6 {
+            let again = writes(&line(&mut engine,unchecked(id,"cd x; rm y/*"),12.0));
+            let again = &again[0]["response"]["response"];
+            assert_eq!(again["behavior"],"deny");
+            assert_ne!(again["message"],answer["message"],"a insistência recebe outra orientação");
+        }
+        assert!(engine.view()["pending"].as_array().unwrap().is_empty());
     }
 }
 
