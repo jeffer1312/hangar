@@ -371,6 +371,8 @@ mod psmux_direct_tests {
             reader.read_line(&mut auth).unwrap(); reader.read_line(&mut cmd).unwrap();
             let body = if cmd.starts_with("\"list-panes\"") || cmd.starts_with("list-panes") { format!("{name}\n") } else { reply(&cmd).to_owned() };
             (&stream).write_all(format!("OK\n{body}").as_bytes()).unwrap();
+            // Processo aberto por outro teste herda a conexão, e fechá-la vira reset: o cliente repetiria o pedido.
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
             Some(cmd)
         }).collect())
     }
