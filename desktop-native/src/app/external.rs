@@ -253,7 +253,7 @@ impl Hangar {
             .map(|kind| tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[]));
         let (click, key) = ((own.clone(), alias.to_owned(), session.to_owned()), (own, alias.to_owned(), session.to_owned()));
         let row_focus = focus.clone();
-        super::grouping::group_edge(div().id(id).relative().flex_shrink_0(), lines, last, color, false).px(px(8.)).py(px(7.)).rounded(px(10.))
+        super::grouping::group_edge(div().id(id).relative().flex_shrink_0().px(px(8.)), lines, last, color, false).py(px(7.)).rounded(px(10.))
             .track_focus(&focus)
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .hover(|el| el.bg(theme::hover())).cursor_pointer()
