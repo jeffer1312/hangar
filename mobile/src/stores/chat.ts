@@ -308,7 +308,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const cur = useChatStore.getState();
     if (cur.events.length > INACTIVE_EVENT_CAP && cur.pending.length === 0 && !cur.queueBusy && !submitting.has(chatKey)) {
       publishEvents(cur.events.slice(-INACTIVE_EVENT_CAP), 'rebuild', { olderDone: false, olderFailed: '' });
-    }
+    } else if (cur.olderFailed) useChatStore.setState({ olderFailed: '' });
     evictInactiveChats();
     // Soltar a tela fecha leituras; POST, ecos e identidade continuam na origem.
   }
@@ -609,21 +609,20 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ olderFailed: '', olderDone: false });
       return;
     }
-    // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo;
-    // a tela só atrasada recebe o novo pelo caminho do SSE, como antes.
+    // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo.
     const merged = mergeHistoryWithLiveRetiring(tail, atual,
       { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: true });
     for (const id of merged.retired) retiredQueuedIds.add(id);
-    if (atual.every((event, i) => merged.events[i] === event)) {
-      for (const ev of merged.events.slice(atual.length)) ingest(ev);
-      return;
-    }
-    // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
-    // antiga de mesmo texto não confirma o envio novo. O que entrou tem os efeitos da chegada pelo SSE.
+    // Um lote só: evento a evento, o caminho do SSE descarta a bolha da fila com o texto de uma mensagem antiga.
+    // O eco pendente só se reconcilia com o que chegou agora: uma mensagem antiga de mesmo texto não confirma o envio
+    // novo. O que entrou tem os efeitos da chegada pelo SSE.
     const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
+    const appended = atual.every((event, i) => events[i] === event);
+    if (appended && events.length === atual.length) return;
     const arrived = events.filter((e) => !shown.has(e.id));
     const order = new Map(events.map((e, i) => [e.id, i]));
-    publishEvents(events, 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
+    if (appended) rebuildIndex(events);
+    publishEvents(events, appended ? 'append' : 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
     confirmSubmission(arrived);
     for (const ev of arrived) {
       const pending = useChatStore.getState().pending;
@@ -1933,7 +1932,8 @@ export async function submitConversationDraft(serverId: string, name: string, te
 const MAX_INACTIVE_CHATS = 10;
 const MAX_INACTIVE_CHATS_BG = 6;
 const MAX_INACTIVE_CHATS_WARNING = 1;
-const INACTIVE_EVENT_CAP = 80;
+// Menor que a cauda pedida na volta, o que chegou com a conversa fechada refaria a lista inteira na reabertura.
+const INACTIVE_EVENT_CAP = TAIL_FIRST;
 
 // Um store por sessão, registry global — remonta só quando todos os consumers soltam.
 const chats = new Map<string, ChatApi>();

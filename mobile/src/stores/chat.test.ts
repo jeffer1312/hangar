@@ -3783,22 +3783,70 @@ test('descarta conversas inativas acima do teto LRU (10 fg / 6 bg / 1 no warning
   }
 });
 
-test('ao sair da conversa, poda o histórico inativo acima de 80 eventos mantendo a cauda recente', async () => {
+test('ao sair da conversa, poda o histórico inativo acima de 400 eventos mantendo a cauda recente', async () => {
   vi.useFakeTimers();
   try {
-    const many = Array.from({ length: 140 }, (_, i) => ev({ id: `e:${i}`, text: `msg-${i}` }));
+    const many = Array.from({ length: 460 }, (_, i) => ev({ id: `e:${i}`, text: `msg-${i}` }));
     historyResponses = [many];
     const chat = chatStore('srv1', 'longa');
     chat.retain();
     await vi.advanceTimersByTimeAsync(0);
-    expect(chat.use.getState().events).toHaveLength(140);
+    expect(chat.use.getState().events).toHaveLength(460);
     chat.use.setState({ olderDone: true });
 
     chat.release();
-    expect(chat.use.getState().events).toHaveLength(80);
+    expect(chat.use.getState().events).toHaveLength(400);
     expect(chat.use.getState().events[0].id).toBe('e:60');
-    expect(chat.use.getState().events[79].id).toBe('e:139');
+    expect(chat.use.getState().events[399].id).toBe('e:459');
     expect(chat.use.getState().olderDone).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('reabrir a conversa só acrescenta o que chegou com ela fechada, sem refazer a lista', async () => {
+  vi.useFakeTimers();
+  try {
+    const all = Array.from({ length: 402 }, (_, i) => ev({ id: `e:${i}`, text: `msg-${i}` }));
+    historyResponses = [all.slice(0, 400), all.slice(2)];
+    const chat = chatStore('srv1', 'reaberta');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.use.setState({ olderFailed: 'failed' });
+    chat.release();
+    const before = chat.use.getState();
+    expect(before.olderFailed).toBe('');
+
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    const after = chat.use.getState();
+    expect(after.events.map((e) => e.id)).toEqual(all.map((e) => e.id));
+    expect(after.eventsRevision).toBe(before.eventsRevision);
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  ['uma antiga', ['e:0', 'e:1'], 'continua'],
+  ['uma que também chegou agora', ['e:1'], 'continua'],
+  ['uma antiga que começa igual', ['e:0', 'e:1'], 'pode executar'],
+])('reabrir mostra a mensagem da fila que repete o texto de %s', async (_case, had, text) => {
+  vi.useFakeTimers();
+  try {
+    const all = [ev({ id: 'e:1', kind: 'assistant_msg', text: 'pronto' }), ev({ id: 'e:0', text: text === 'continua' ? text : `${text} o plano agora` }),
+      ev({ id: 'queued-9', text, ts: 1_700_000_100 })];
+    historyResponses = [all.filter((e) => had.includes(e.id)), all];
+    const chat = chatStore('srv1', 'repetida');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['e:1', 'e:0', 'queued-9']);
+    chat.release();
   } finally {
     vi.useRealTimers();
   }
