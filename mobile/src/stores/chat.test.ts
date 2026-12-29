@@ -6,6 +6,7 @@ import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, 
 import * as m from '@hangar/core/src/paraglide/messages';
 import { attachDictationPath, readDraft, writeDraft } from './drafts';
 import { takeChatOpenFields } from '../net/chatOpen';
+import { trimMemoryOnWarning } from '../net/memoryTrim';
 import { recoverLetteredPicks, useLetteredPicks } from './letteredPicks';
 const disk = vi.hoisted(() => ({ values: new Map<string, string>(), fail: false }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
@@ -3462,55 +3463,48 @@ test('applySteer atrasado de antes do rebind não ressuscita bolha antiga', asyn
   chat.release();
 });
 
-test('descarta conversas inativas acima do teto LRU preservando retidas e com estado pendente', async () => {
+test('descarta conversas inativas acima do teto LRU (10 fg / 6 bg / 1 no warning) preservando retidas e com estado pendente', async () => {
   vi.useFakeTimers();
   try {
     const stores: ReturnType<typeof chatStore>[] = [];
-    for (const n of ['s1', 's2', 's3', 's4', 's5', 's6']) {
-      const s = chatStore('srv1', n);
+    for (let i = 1; i <= 14; i++) {
+      const s = chatStore('srv1', `s${i}`);
       s.retain();
       await vi.advanceTimersByTimeAsync(0);
       stores.push(s);
     }
 
-    // s1 fica retida; s2 tem mensagem pendente; s3 tem mutação de fila em curso; s4..s6 ficam inativas comuns.
+    // s1 fica retida; s2 tem mensagem pendente; s3 tem mutação de fila em curso; s4..s14 (11) ficam inativas comuns.
     stores[1].use.setState({ pending: [{ id: 'p1', text: 'enviando', solid: true }] });
     stores[2].use.setState({ queueBusy: true });
-    stores[1].release();
-    stores[2].release();
-    stores[3].release();
-    stores[4].release();
-    stores[5].release();
+    for (let i = 1; i < stores.length; i++) stores[i].release();
 
-    // Abre mais duas inativas (s7, s8): s4..s8 são 5 elegíveis → teto 4 descarta só a mais antiga (s4).
-    const s7 = chatStore('srv1', 's7');
-    s7.retain();
-    await vi.advanceTimersByTimeAsync(0);
-    s7.release();
-    const s8 = chatStore('srv1', 's8');
-    s8.retain();
-    await vi.advanceTimersByTimeAsync(0);
-    s8.release();
-
-    // Conferir sobreviventes antes de recriar os descartados.
+    // Teto 10 em primeiro plano: s4 (a mais antiga das 11 inativas) foi descartada; s5..s14 seguem quentes.
     expect(chatStore('srv1', 's1')).toBe(stores[0]);
     expect(chatStore('srv1', 's2')).toBe(stores[1]);
     expect(chatStore('srv1', 's3')).toBe(stores[2]);
-    expect(chatStore('srv1', 's5')).toBe(stores[4]);
-    expect(chatStore('srv1', 's6')).toBe(stores[5]);
-    expect(chatStore('srv1', 's7')).toBe(s7);
-    expect(chatStore('srv1', 's8')).toBe(s8);
+    for (let i = 4; i < stores.length; i++) expect(chatStore('srv1', `s${i + 1}`)).toBe(stores[i]);
+    // s4 foi descartada e recriar aqui a coloca no fim da fila LRU (s5..s14 + s4_nova = 11 elegíveis; s5 sai pelo teto 10).
+    const recreatedS4 = chatStore('srv1', 's4');
+    expect(recreatedS4).not.toBe(stores[3]);
 
-    // s4 foi descartada pelo teto de 4 inativas em primeiro plano.
-    expect(chatStore('srv1', 's4')).not.toBe(stores[3]);
-
-    // Em segundo plano sobra só 1 inativa elegível (a mais recente), mantendo retidas e protegidas.
+    // Em segundo plano mantém exatamente 6 inativas quentes (s10..s14 + s4_nova), descartando s6..s9.
     setChatsForeground(false);
     expect(chatStore('srv1', 's1')).toBe(stores[0]);
     expect(chatStore('srv1', 's2')).toBe(stores[1]);
     expect(chatStore('srv1', 's3')).toBe(stores[2]);
-    // s5, s6, s7 e s8 estavam elegíveis antes de s4 recriada; s5 saiu ao ir para segundo plano.
-    expect(chatStore('srv1', 's5')).not.toBe(stores[4]);
+    for (let i = 9; i < stores.length; i++) expect(chatStore('srv1', `s${i + 1}`)).toBe(stores[i]);
+    expect(chatStore('srv1', 's4')).toBe(recreatedS4);
+    const recreatedS9 = chatStore('srv1', 's9');
+    expect(recreatedS9).not.toBe(stores[8]);
+
+    // Aviso real de memória do sistema reduz para exatamente 1 inativa elegível (recreatedS9, a mais recente), mantendo retidas e protegidas.
+    await trimMemoryOnWarning();
+    expect(chatStore('srv1', 's1')).toBe(stores[0]);
+    expect(chatStore('srv1', 's2')).toBe(stores[1]);
+    expect(chatStore('srv1', 's3')).toBe(stores[2]);
+    expect(chatStore('srv1', 's9')).toBe(recreatedS9);
+    expect(chatStore('srv1', 's14')).not.toBe(stores[13]);
 
     stores[0].release();
     setChatsForeground(true);
@@ -3519,21 +3513,21 @@ test('descarta conversas inativas acima do teto LRU preservando retidas e com es
   }
 });
 
-test('ao sair da conversa, poda o histórico inativo acima de 200 eventos mantendo a cauda recente', async () => {
+test('ao sair da conversa, poda o histórico inativo acima de 80 eventos mantendo a cauda recente', async () => {
   vi.useFakeTimers();
   try {
-    const many = Array.from({ length: 260 }, (_, i) => ev({ id: `e:${i}`, text: `msg-${i}` }));
+    const many = Array.from({ length: 140 }, (_, i) => ev({ id: `e:${i}`, text: `msg-${i}` }));
     historyResponses = [many];
     const chat = chatStore('srv1', 'longa');
     chat.retain();
     await vi.advanceTimersByTimeAsync(0);
-    expect(chat.use.getState().events).toHaveLength(260);
+    expect(chat.use.getState().events).toHaveLength(140);
     chat.use.setState({ olderDone: true });
 
     chat.release();
-    expect(chat.use.getState().events).toHaveLength(200);
+    expect(chat.use.getState().events).toHaveLength(80);
     expect(chat.use.getState().events[0].id).toBe('e:60');
-    expect(chat.use.getState().events[199].id).toBe('e:259');
+    expect(chat.use.getState().events[79].id).toBe('e:139');
     expect(chat.use.getState().olderDone).toBe(false);
   } finally {
     vi.useRealTimers();
