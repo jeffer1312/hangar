@@ -127,6 +127,11 @@ fn note_verdict(st: &AppState, session: &str, code: &str, answers: Option<&HashM
     st.diag.record_line(line);
 }
 
+/// Registra no diário o curto-circuito determinístico de `SILENT_REPLY`, sem acionar o Jev.
+pub(super) fn note_silent_reply(st: &AppState, session: &str) {
+    note_verdict(st, session, "silent_reply", None);
+}
+
 /// Classifica a resposta final quando o Jev está configurado. `None` = Jev desligado/sem chave.
 pub async fn triage(
     st: &AppState,
