@@ -79,6 +79,7 @@ mod rename_suggest;
 mod session_description;
 mod owner_ask;
 mod tags;
+mod task_card;
 mod notice_line;
 mod hide_children;
 mod viewer;
@@ -9114,6 +9115,26 @@ impl Hangar {
         let busy = self.selected_key().is_some_and(|key| self.flight.busy(&key));
         let discard = discard.map(|entry| Button::new(format!("discard-{id}")).small().ghost().label(tr("queue_discard")).disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Discard(entry.clone()), entry.clone(), cx))));
+        let waiting = waiting.map(|(entry, send_now, excerpt)| div().flex().items_center().justify_end().gap_1().min_h(px(24.))
+            .text_sm().text_color(theme::muted()).child(tr_shared("queued_conversation_waiting", &[]))
+            .when(send_now, |el| el.child("·").child(Button::new(format!("send-now-{id}")).ghost().xsmall()
+                .label(tr_shared("queued_conversation_send_now", &[]))
+                .accessibility_label(tr_shared("queued_conversation_send_now_message", &[("text", &excerpt)]))
+                .text_color(theme::muted()).disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| this.act(Action::QueueSteer(entry.clone()), entry.clone(), cx))))));
+        let task_card = match self.conversation.items.get(index) {
+            Some(Item::Event(i)) if user => self.chat.events.get(*i).and_then(|event| event.task_card.clone()),
+            _ => None,
+        };
+        if let Some(card) = task_card {
+            let card = self.render_task_card(&id, &card, markdown, cx);
+            let row = div().id(SharedString::from(format!("message-{id}"))).w_full().flex().flex_col().items_end().gap_2().child(card)
+                .when_some(note, |el, note| el.child(div().flex().items_center().justify_end().gap_2()
+                    .child(div().min_w_0().text_sm().text_color(note_color).child(note))
+                    .when_some(discard, |el, button| el.child(button))))
+                .when_some(waiting, |el, waiting| el.child(waiting));
+            return with_copy_menu(row, id, cx.weak_entity());
+        }
         // O bastão chega pela fila: o cartão fica no lugar da bolha, e a nota de entrega (com o Descartar) embaixo dele.
         if let Some((event, card)) = baton {
             let card = self.render_baton_card(&id, event, card, cx);
@@ -9217,13 +9238,6 @@ impl Hangar {
         // Na linha do usuário o aviso ocupa a faixa de ações: a bolha local, a da fila e a gravada têm a mesma altura,
         // e a troca de uma pela outra não mexe a conversa.
         let note_in_strip = user && (note.is_some() || waiting.is_some());
-        let waiting = waiting.map(|(entry, send_now, excerpt)| div().flex().items_center().justify_end().gap_1().min_h(px(24.))
-            .text_sm().text_color(theme::muted()).child(tr_shared("queued_conversation_waiting", &[]))
-            .when(send_now, |el| el.child("·").child(Button::new(format!("send-now-{id}")).ghost().xsmall()
-                .label(tr_shared("queued_conversation_send_now", &[]))
-                .accessibility_label(tr_shared("queued_conversation_send_now_message", &[("text", &excerpt)]))
-                .text_color(theme::muted()).disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.act(Action::QueueSteer(entry.clone()), entry.clone(), cx))))));
         let row = div().id(SharedString::from(format!("message-{id}"))).group(ROW_GROUP).w_full().flex().flex_col().gap_2()
             .when(!user && plain && appearance::conversation_beta(), |el| el.gap(px(4.)))
             .map(|el| if user { el.items_end().child(match peer_scope {

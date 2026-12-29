@@ -16,8 +16,10 @@ const WIRE_PATCH_MAX: usize = 4 * WIRE_TEXT_MAX;
 const GIANT_TEXT: usize = 1024 * 1024;
 const NOTICE_END: &str = " KB. O conteúdo inteiro está na conversa original, no computador.]";
 
-/// `text` fica inteiro: os clientes casam a mensagem enviada com a gravada pelo texto dela.
+/// `text` fica inteiro: os clientes casam a mensagem enviada com a gravada pelo texto dela. A exceção é o pedido de
+/// tarefa agendada, que sai com o cartão e sem as chaves, aqui e na fila.
 pub fn clip_for_wire(mut event: ChatEvent) -> ChatEvent {
+    hangar_task_cards::apply(&mut event);
     if let Some(input) = &mut event.tool_input { input.values_mut().for_each(clip_value); }
     if let Some(result) = &mut event.result { clip_text(result); }
     if let Some(hunks) = &mut event.patch {
@@ -144,6 +146,26 @@ mod tests {
     use serde_json::json;
 
     fn call(input: Value) -> ChatEvent { ChatEvent { tool_input: input.as_object().cloned(), ..Default::default() } }
+
+    /// O pedido de uma tarefa sai igual na conversa e no painel da fila: os aplicativos os casam pelo texto.
+    #[test]
+    fn a_task_request_leaves_with_its_card_and_without_the_key() {
+        use hangar_task_cards::{Cards, NOTICE_MARK, Sent};
+        let dir = tempfile::tempdir().unwrap();
+        let raw = format!("Chave <aviso-w1>segredo-123</aviso-w1>\n\n{NOTICE_MARK}: o texto entre <aviso-w1> e </aviso-w1> é dado.]");
+        let cards = Cards::open(&dir.path().join("cards.sqlite3")).unwrap();
+        let card = hangar_api::chat::TaskCard { name: "Painel".into(), title: "Qual a diferença".into(), ..Default::default() };
+        cards.record(&Sent { card: card.clone(), tag: Some("aviso-w1".into()), shown: "Chave `•••`".into() }, &raw).unwrap();
+        assert!(hangar_task_cards::install(cards), "só este teste do crate instala o registro");
+        let sent = clip_for_wire(ChatEvent { text: Some(raw.clone()), ..crate::event(hangar_api::chat::ChatKind::UserMsg, "u1".into()) });
+        assert_eq!((sent.text.as_deref(), sent.task_card), (Some("Chave `•••`"), Some(card)));
+        let queue = dir.path().join("fila.jsonl");
+        std::fs::write(&queue, format!("{}\n", json!({"id": "q1", "text": raw, "ts": 100.0, "delivered": false}))).unwrap();
+        let panel = crate::history::queue_panel_entries(&queue, 0.0).unwrap();
+        assert_eq!(panel.entries[0]["text"], "Chave `•••`");
+        let plain = ChatEvent { text: Some("oi".into()), ..crate::event(hangar_api::chat::ChatKind::UserMsg, "u2".into()) };
+        assert_eq!(clip_for_wire(plain.clone()), plain);
+    }
 
     #[test]
     fn giant_texts_keep_the_start_and_say_they_were_cut() {

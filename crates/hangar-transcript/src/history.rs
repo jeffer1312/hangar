@@ -1360,10 +1360,12 @@ pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel
         .map(Value::Object)
         .filter(hangar_core::queue_row::row_waits)
         .map(|entry| {
+            let text = entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier);
+            let ts = entry.get("ts").and_then(py::number);
             serde_json::json!({
                 "id": entry.get("id").map_or_else(|| "None".to_string(), py::py_str),
-                "text": entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier),
-                "ts": entry.get("ts").and_then(py::number),
+                "text": text.map(|text| hangar_task_cards::shown_waiting(&text, ts).unwrap_or(text)),
+                "ts": ts,
             })
         })
         .collect();

@@ -10,6 +10,7 @@ pub fn clip_peek_events(
     let mut used = 0usize;
     let mut truncated = false;
     for mut ev in events.into_iter().rev() {
+        hangar_task_cards::apply(&mut ev);
         let trimmed = ev.text.as_deref().unwrap_or_default().trim().to_owned();
         let len = trimmed.chars().count();
         if used + len <= max_chars {

@@ -135,7 +135,7 @@ impl Hangar {
             let hovered = hover == Some(ix);
             let (row, event) = rows[if lit { active } else { start }];
             let Some(ev) = events.get(event) else { return div().into_any_element(); };
-            let text = super::quotes::summary(&display_body(ev));
+            let text = ev.task_card.as_ref().map_or_else(|| super::quotes::summary(&display_body(ev)), |card| card.title.clone());
             let text = if text.trim().is_empty() { activity::web("anexos_imagem_enviada") } else { text };
             let prompt = preview(&text, PREVIEW_PROMPT_CHARS);
             // Cartão do Zeron: título de uma linha, o começo da resposta em até três e, num trecho, quantas perguntas junta.

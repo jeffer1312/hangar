@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Schedule;
+use crate::{CardFields, Schedule};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -55,6 +55,8 @@ pub struct TaskInput {
     pub target: Target,
     #[serde(default, skip_serializing_if = "Visibility::is_visible")]
     pub visibility: Visibility,
+    #[serde(default, skip_serializing_if = "CardFields::is_empty")]
+    pub card: CardFields,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,6 +125,8 @@ pub struct Attempt {
     pub(crate) delivery: Option<i64>,
     /// A chave do vínculo que o resultado grava.
     pub(crate) thread: Option<String>,
+    /// O cartão da mensagem na conversa: quem envia o grava antes, com o texto que vai ao agente.
+    pub card: hangar_task_cards::Sent,
 }
 
 /// A edição: o campo ausente fica como está gravado.
@@ -135,6 +139,8 @@ pub struct TaskPatch {
     pub schedule: Option<Schedule>,
     pub target: Option<Target>,
     pub visibility: Option<Visibility>,
+    /// Troca os dois campos de uma vez; `{}` os tira.
+    pub card: Option<CardFields>,
 }
 impl TaskPatch {
     pub fn apply(self, base: TaskInput) -> TaskInput {
@@ -145,6 +151,7 @@ impl TaskPatch {
             schedule: self.schedule.unwrap_or(base.schedule),
             target: self.target.unwrap_or(base.target),
             visibility: self.visibility.unwrap_or(base.visibility),
+            card: self.card.unwrap_or(base.card),
         }
     }
 }

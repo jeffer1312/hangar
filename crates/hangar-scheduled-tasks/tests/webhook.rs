@@ -1,6 +1,6 @@
 use chrono::{DateTime, Duration, Utc};
 use hangar_scheduled_tasks::webhook::{Coalesce, Encoding, Filter, FilterValue, Notice, Op, Signature, Source, Trigger};
-use hangar_scheduled_tasks::{Arrival, Attempt, Dropped, Endpoint, Outcome, Schedule, Status, Store, Target, Task, TaskInput, Visibility};
+use hangar_scheduled_tasks::{Arrival, Attempt, CardFields, Dropped, Endpoint, Outcome, Schedule, Status, Store, Target, Task, TaskInput, Visibility};
 use ring::hmac;
 use serde_json::json;
 
@@ -32,6 +32,7 @@ fn input(trigger: Trigger) -> TaskInput {
         schedule: Schedule::Webhook(trigger),
         target: Target::New { launch: json!({"cwd": "/project"}), worktree: false, base: None, session_name: None },
         visibility: Visibility::Visible,
+        card: Default::default(),
     }
 }
 /// O segredo "cifrado" do teste é o próprio texto: a cifra é de quem chama.
@@ -546,4 +547,33 @@ fn the_conversation_name_comes_from_the_notice_and_is_sanitized() {
     assert!(hostile.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')), "{hostile}");
     assert!(named("video-{{body.sha}}", &"x".repeat(5_000)).len() <= 64);
     assert_eq!(named("{{body.missing}}", "abc"), "ci", "sem nada que sobre, vale o nome da tarefa");
+}
+
+/// O cartão da conversa: a etapa e o título do aviso, a chave só para o agente.
+#[test]
+fn the_card_of_a_notice_has_its_step_and_title_and_never_the_key() {
+    let run = |card: CardFields| {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+        let prompt = "Chamada do painel: {{body.sha}}. Chave: {{body.key}}.";
+        let input = TaskInput { prompt: prompt.into(), card, ..input(by_sha()) };
+        store.create_task(input, None, None, Some(("t1", &endpoint("segredo"))), start(), &Utc).unwrap();
+        let body = json!({"result": "failure", "sha": "abc", "key": "chave-de-teste", "step": "Fazer o vídeo", "title": "Qual a\ndiferença"}).to_string().into_bytes();
+        let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, b"segredo"), &body);
+        let digest: String = tag.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+        let notice = Notice { query: String::new(), headers: vec![("x-hub-signature-256".into(), format!("sha256={digest}"))], body };
+        store.accept(&[Arrival { task_id: "t1".into(), received_at: start(), fingerprint: "f1".into(), notice: Some(notice) }], &unseal, start()).unwrap();
+        store.reserve("t1", start(), &Utc, false).unwrap()
+    };
+    let attempt = run(CardFields { step: Some("{{body.step}}".into()), title: Some("{{body.title}}".into()) });
+    assert!(attempt.task.input.prompt.contains("chave-de-teste"), "o agente recebe a chave");
+    let sent = &attempt.card;
+    assert!(!sent.shown.contains("chave-de-teste") && !sent.shown.contains("aviso-"), "{}", sent.shown);
+    assert!(attempt.task.input.prompt.contains(&format!("<{}>", sent.tag.as_deref().unwrap())));
+    let card = &sent.card;
+    assert_eq!((card.name.as_str(), card.source.as_str(), &card.schedule), ("CI", "webhook", &None));
+    assert_eq!((card.step.as_deref(), card.title.as_str()), (Some("Fazer o vídeo"), "Qual a diferença"));
+    assert_eq!(card.sent_at, start().timestamp() as f64);
+    let plain = run(CardFields { step: Some("{{body.none}}".into()), title: None }).card.card;
+    assert_eq!((plain.step, plain.title.as_str()), (None, "Chamada do painel: abc."));
 }

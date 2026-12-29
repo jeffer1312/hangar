@@ -262,6 +262,20 @@ fn guest_removed() -> Error {
     }
 }
 
+/// Antes de servir a primeira conversa: sem o registro aberto, o pedido sai cru, com a chave.
+pub fn open_cards(home: &std::path::Path) {
+    match hangar_task_cards::Cards::open(&home.join(".hangar/task-cards.sqlite3")) {
+        Ok(cards) => { hangar_task_cards::install(cards); }
+        Err(error) => tracing::warn!(code = "task_cards_unavailable", %error, "cartões das tarefas indisponíveis; os pedidos aparecem como mensagem comum"),
+    }
+}
+
+/// Antes do envio: a mensagem pode aparecer na conversa antes de a entrega responder.
+async fn record_card(card: &hangar_task_cards::Sent, dispatched: &str) {
+    let (card, dispatched) = (card.clone(), dispatched.to_owned());
+    let _ = tokio::task::spawn_blocking(move || hangar_task_cards::record(&card, &dispatched)).await;
+}
+
 struct SessionHost(Weak<AppState>);
 impl Host for SessionHost {
     fn prepare_target<'a>(&'a self, target: Target, guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
@@ -486,6 +500,7 @@ impl Host for SessionHost {
                         (None, false)
                     };
                     let dispatched_prompt = watch::wrap_prompt(&attempt.task.input.prompt, visibility);
+                    record_card(&attempt.card, &dispatched_prompt).await;
                     crate::owner_ask::guest_wrote(&state, name, Some(&dispatched_prompt), crate::state::monitor::wall_now()).await;
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
                     let (status, body) = message.scope(crate::session_write::input::write_bound_input(
@@ -572,7 +587,9 @@ impl Host for SessionHost {
                             Err(error) => return failed(&error.message, false, None),
                         }
                     }
-                    request.initial_prompt = Some(watch::wrap_prompt(&attempt.task.input.prompt, visibility));
+                    let dispatched_prompt = watch::wrap_prompt(&attempt.task.input.prompt, visibility);
+                    record_card(&attempt.card, &dispatched_prompt).await;
+                    request.initial_prompt = Some(dispatched_prompt);
                     request.remember_provider = false;
                     request.take_reserved_name = false;
                     if *worktree {

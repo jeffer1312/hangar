@@ -55,6 +55,7 @@ fn haystack(event: &ChatEvent) -> String {
         }
     }
     let mut parts = vec![event.text.clone().unwrap_or_default()];
+    parts.extend(event.task_card.as_ref().map(super::task_card::visible_text));
     if let Some(input) = &event.tool_input { for value in input.values() { values(value, &mut parts); } }
     parts.push(event.result.clone().unwrap_or_default());
     parts.join("\n").to_lowercase()
@@ -145,6 +146,10 @@ impl Hangar {
         let Some(ix) = self.chat.events.iter().position(|e| &e.id == id) else { return };
         let Some(row) = self.conversation.items.iter().position(|item| covers(item, ix)) else { return };
         self.find.row = self.row_ids.get(row).cloned();
+        // Fechado, o cartão da tarefa não tem o texto pintável onde o achado está.
+        let hidden = self.chat.events[ix].task_card.as_ref().is_some_and(|card| !super::task_card::visible_text(card).to_lowercase().contains(&self.find.query.to_lowercase()));
+        let key = format!("{id}#more");
+        if hidden && !self.expanded.contains(&key) { self.toggle_here(key, cx); }
         self.find.reveal = 8;
         self.jump_to_row(row, cx);
     }

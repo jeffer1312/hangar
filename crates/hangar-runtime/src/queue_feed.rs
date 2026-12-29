@@ -407,7 +407,7 @@ impl QueueFollow {
         // O relógio só é lido onde o Python o leria; o valor que ele recusaria pula a linha antes de ela contar.
         let cut_ts = if (self.first && local) || self.min_ts != 0.0 { Some(py_float(entry.get("ts")).map_err(|()| "ts")?) } else { None };
         let confirmed = py::truthy(entry.get("confirmed")) && !local;
-        let mut event = entry_event(&entry);
+        let mut event = crate::transcript::wire::clip_for_wire(entry_event(&entry));
         let cut = cut_ts.is_some_and(|ts| {
             (self.first && local && ts < self.start - LOCAL_NOTE_GRACE_S)
                 || (self.min_ts != 0.0 && !from_current_session(&entry, self.min_ts, ts))

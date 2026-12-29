@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Error;
+pub use hangar_task_cards::NOTICE_MARK;
 
 const MAX_FILTERS: usize = 16;
 /// Um valor do aviso no pedido.
@@ -16,6 +17,12 @@ const VALUE_LIMIT: usize = 32 * 1024;
 const PROMPT_LIMIT: usize = 96 * 1024;
 /// Um valor do aviso no nome da conversa, em caracteres.
 const NAME_VALUE_LIMIT: usize = 80;
+/// O pedido na tela, em bytes.
+const SHOWN_LIMIT: usize = 64 * 1024;
+/// No lugar de uma credencial, no cartão da conversa.
+const HIDDEN_KEY: &str = "••• chave escondida";
+/// Valor menor que isto não é procurado no resto do texto: apagaria palavra comum.
+const SECRET_MIN: usize = 8;
 /// Quebra o que um agente ou o Hangar leria como comando, sem mudar o que a pessoa vê.
 const JOINER: char = '\u{2060}';
 /// No lugar do valor esperado de uma condição sobre credencial.
@@ -219,6 +226,49 @@ fn secret_name(name: &str) -> bool {
     SECRET.iter().any(|word| name.contains(word))
 }
 
+/// Campo cujo valor a conversa não mostra. Mais largo que `secret_name`, que tira o campo do pedido: um `key` que o
+/// agente precisa usar continua chegando a ele.
+fn hidden_name(name: &str) -> bool {
+    const WORDS: [&str; 11] = ["chave", "chaves", "senha", "pwd", "passwd", "passphrase", "credential", "credentials", "auth", "jwt", "bearer"];
+    let mut words = String::new();
+    let mut previous_lower = false;
+    for c in name.chars() {
+        // `accessKey` são duas palavras.
+        if previous_lower && c.is_uppercase() { words.push(' '); }
+        let kept = if c.is_alphanumeric() { c } else { ' ' };
+        words.extend(kept.to_lowercase());
+        previous_lower = c.is_lowercase();
+    }
+    secret_name(name) || words.split(' ').any(|word| WORDS.contains(&word) || word.ends_with("key") || word.ends_with("keys"))
+}
+
+/// Todo valor simples dentro de `value`.
+fn collect_texts(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => out.push(text.clone()),
+        Value::Number(number) => out.push(number.to_string()),
+        Value::Array(items) => items.iter().for_each(|item| collect_texts(item, out)),
+        Value::Object(fields) => fields.values().for_each(|item| collect_texts(item, out)),
+        _ => {}
+    }
+}
+
+fn collect_hidden(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| collect_hidden(item, out)),
+        Value::Object(fields) => fields.iter().for_each(|(name, item)| if hidden_name(name) { collect_texts(item, out) } else { collect_hidden(item, out) }),
+        _ => {}
+    }
+}
+
+fn hide_fields(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(hide_fields),
+        Value::Object(fields) => fields.iter_mut().for_each(|(name, item)| if hidden_name(name) { *item = HIDDEN.into() } else { hide_fields(item) }),
+        _ => {}
+    }
+}
+
 /// Condição sobre um campo de credencial: o valor esperado não aparece na lista de avisos.
 pub(crate) fn secret_field(path: &str) -> bool {
     path.split_once('.').is_some_and(|(_, name)| secret_name(name))
@@ -295,6 +345,41 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// As credenciais do aviso, para tirá-las também de onde se repetem: um link, o corpo inteiro. A maior primeiro.
+    fn hidden_values(&self) -> Vec<String> {
+        let mut values = Vec::new();
+        for (name, value) in self.kept.headers.iter().cloned().chain(form(&self.kept.query)) {
+            if hidden_name(&name) {
+                values.extend(value.split_whitespace().map(str::to_owned));
+                values.push(value);
+            }
+        }
+        if let Some(json) = &self.json { collect_hidden(json, &mut values); }
+        values.retain(|value| value.len() >= SECRET_MIN);
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        values.dedup();
+        values
+    }
+
+    /// O valor como a tela o mostra; `None`: ausente no aviso.
+    fn shown(&self, path: &str, secrets: &[String]) -> Option<String> {
+        let path = path.trim();
+        let found = self.get(path)?;
+        if path.split('.').skip(1).any(hidden_name) { return Some(HIDDEN_KEY.into()); }
+        let text = match (path, found, &self.json) {
+            ("body", _, Some(Value::Object(_) | Value::Array(_))) => self.pretty(self.json.clone()),
+            (_, Value::String(text), _) => text,
+            (_, value, _) => self.pretty(Some(value)),
+        };
+        Some(hide_in(text, secrets))
+    }
+
+    fn pretty(&self, value: Option<Value>) -> String {
+        let mut value = value.unwrap_or_default();
+        hide_fields(&mut value);
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    }
+
     /// A primeira condição que não bate; valor ausente nunca bate, nem em `ne`.
     pub(crate) fn unmatched<'f>(&self, filters: &'f [Filter]) -> Option<&'f Filter> {
         filters.iter().find(|filter| {
@@ -363,9 +448,6 @@ fn defused(mut text: String, limit: usize) -> String {
     safe
 }
 
-/// Começo da linha final de todo pedido com texto de aviso; a memória a reconhece para não aprender com terceiros.
-pub const NOTICE_MARK: &str = "[Hangar — aviso de webhook";
-
 /// Troca `{{campo}}` pelo que `value` devolve, em passada única: um valor que traga `{{…}}` não é expandido de novo.
 fn substitute(template: &str, mut value: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(template.len());
@@ -389,6 +471,61 @@ fn substitute(template: &str, mut value: impl FnMut(&str) -> String) -> String {
 /// O nome da conversa com os valores do aviso, ainda cru: quem usa o saneia. Campo ausente some.
 pub(crate) fn render_name(template: &str, fields: &Fields<'_>) -> String {
     substitute(template, |path| fields.text(path).unwrap_or_default().chars().take(NAME_VALUE_LIMIT).collect())
+}
+
+/// Tira as credenciais do texto: as do aviso onde se repetem, e a que vai como parâmetro de um link.
+fn hide_in(mut text: String, secrets: &[String]) -> String {
+    for secret in secrets.iter().filter(|secret| !HIDDEN_KEY.contains(secret.as_str())) {
+        if text.contains(secret.as_str()) { text = text.replace(secret.as_str(), HIDDEN); }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(['?', '&']) {
+        let (before, after) = rest.split_at(at + 1);
+        out.push_str(before);
+        rest = after;
+        let name = after.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or(after.len());
+        let Some(value) = after[name..].strip_prefix('=').filter(|_| hidden_name(&after[..name])) else { continue };
+        out.push_str(&after[..=name]);
+        out.push_str(HIDDEN);
+        rest = &value[value.find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | '`' | '<' | '>' | ')' | ']')).unwrap_or(value.len())..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Valor de terceiro como código: não vira título, link nem imagem na tela.
+fn as_code(text: &str) -> String {
+    let longest = text.split(|c: char| c != '`').map(str::len).max().unwrap_or(0);
+    if text.trim().is_empty() { return String::new(); }
+    if text.contains('\n') {
+        let fence = "`".repeat(longest.max(2) + 1);
+        return format!("\n{fence}\n{text}\n{fence}\n");
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if longest > 0 { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// A etapa ou o título do cartão, ainda sem corte.
+pub(crate) fn render_label(template: &str, fields: &Fields<'_>) -> String {
+    let secrets = fields.hidden_values();
+    hide_in(substitute(template, |path| fields.shown(path, &secrets).unwrap_or_default()), &secrets)
+}
+
+/// O pedido como a conversa o mostra: sem as etiquetas e as credenciais que o agente recebe em [`render`].
+pub(crate) fn render_shown(template: &str, fields: &Fields<'_>) -> String {
+    let secrets = fields.hidden_values();
+    let text = substitute(template, |path| match fields.shown(path, &secrets) {
+        None => "(campo ausente no aviso)".into(),
+        Some(text) => as_code(&defused(text, VALUE_LIMIT)),
+    });
+    let mut text = hide_in(text, &secrets);
+    if text.len() > SHOWN_LIMIT {
+        text.truncate(text.floor_char_boundary(SHOWN_LIMIT));
+        text.push_str(" […]");
+    }
+    text
 }
 
 /// O pedido com os valores do aviso. `tag`: sorteada por execução, para o texto não fechar a etiqueta dele.
@@ -523,6 +660,40 @@ mod tests {
         assert_eq!(name("video-{{body.id}}{{body.none}}{{body.list}}"), "video-7");
         assert_eq!(name("{{body.title}}").chars().count(), NAME_VALUE_LIMIT);
         assert_eq!(name("{{body.tricky}} {{solto}}"), "{{body.id}} {{solto}}", "o valor não é expandido de novo");
+    }
+
+    /// Os nomes que o painel de vídeos usa: a chave que só o agente vê chega num campo chamado `key`.
+    #[test]
+    fn the_shown_request_hides_the_keys_and_the_agent_still_gets_them() {
+        let body = json!({"key": "k-0123456789", "title": "Qual a diferença", "link": "https://x.dev/a?accessKey=zzz&v=1#k-0123456789",
+            "nested": {"apiKey": "curta", "id": 7}});
+        let kept = notice(&[], &body.to_string()).read();
+        let fields = Fields::new(&kept);
+        let template = "Título: {{body.title}}. Chave: {{body.key}}. Link: {{body.link}}\n{{body.nested}}\n{{body}}{{body.none}}";
+        let shown = render_shown(template, &fields);
+        assert!(shown.starts_with("Título: `Qual a diferença`. Chave: `••• chave escondida`. Link: `https://x.dev/a?accessKey=•••&v=1#•••`"), "{shown}");
+        for gone in ["k-0123456789", "zzz", "curta", "<aviso", NOTICE_MARK] {
+            assert!(!shown.contains(gone), "{gone} em {shown}");
+        }
+        assert!(shown.contains("\"id\": 7") && shown.contains("(campo ausente"), "{shown}");
+        let sent = render(template, &fields, "aviso-1");
+        assert!(sent.contains("<aviso-1>k-0123456789</aviso-1>") && sent.contains("curta"));
+        assert_eq!(render_label("{{body.title}} ({{body.key}}){{body.none}}", &fields), "Qual a diferença (••• chave escondida)");
+    }
+
+    #[test]
+    fn a_shown_value_never_becomes_markup() {
+        let kept = notice(&[], &json!({"a": "x `y` ![z](http://e/i.png)", "b": "# um\n```\ndois"}).to_string()).read();
+        let shown = render_shown("{{body.a}} e {{body.b}}", &Fields::new(&kept));
+        assert!(shown.starts_with("`` x `y` !") && shown.contains("i.png) `` e \n````\n"), "{shown}");
+        assert!(shown.ends_with("dois\n````\n"), "{shown}");
+    }
+
+    #[test]
+    fn only_names_of_credentials_are_hidden() {
+        for name in ["key", "api_key", "accessKey", "X-Api-Key", "publickey", "senha", "auth", "client_secret"] { assert!(hidden_name(name), "{name}"); }
+        for name in ["title", "author", "keyboard", "step", "id"] { assert!(!hidden_name(name), "{name}"); }
+        assert!(!secret_name("key"), "o campo segue no pedido do agente");
     }
 
     #[test]

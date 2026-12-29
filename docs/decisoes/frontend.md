@@ -134,6 +134,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   salvo escolha da pessoa. Sem etapa separada pelo servidor, vale o desenho comum da ferramenta.
   [Motivo](harnesses.md#progresso-de-mcp-no-claude-sem-terminal) · mock em `desktop-native/mocks/computer-steps/`.
 
+- **Mensagem com `task_card` é cartão, não bolha, no nativo e no Expo:** ladrilho com o elo (webhook) ou o relógio (horário), nome, etapa ou, sem ela, quando a
+  tarefa roda, título e hora. `text` do evento já vem sem as chaves e é ele que "Ver detalhes", copiar e a busca usam; o aplicativo não mascara nada. O texto aberto rola dentro da caixa, com
+  altura máxima, também no Expo: é a exceção aprovada à altura natural. `source` ou `schedule.kind` que o aplicativo não conhece deixa o cartão sem a frequência, nunca sem cartão. [Motivo](#cartão-do-pedido-de-tarefa-29122026).
 - **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
   apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
   a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
@@ -3661,3 +3664,12 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Alternativa.** Ligar a opção do Reanimated resolve para o app inteiro, mas pede build nativo. Ela segue combinada para o próximo.
 - **Medido depois, no mesmo iPhone.** Lista parada: mediana de 10,3% com três linhas trabalhando à vista e 6,9% com uma. Rolada, sem nenhuma: 5,1%.
   O número de linhas à vista na medição de antes não foi anotado.
+
+## Cartão do pedido de tarefa (29/12/2026)
+
+- **Desenho aprovado pelo dono** em cima da tela dele (`desktop-native/mocks/task-card/`): o cartão ocupa o lugar da bolha, na largura máxima dela (78%) no nativo e na linha inteira no
+  celular, com o fundo da bolha. O estado aberto não está na pasta porque o print traz o pedido real de uma tarefa.
+- **Abrir.** No nativo, o botão "Ver detalhes", que entra na ordem do Tab; no celular, a faixa inteira, com o toque longo para copiar e compartilhar.
+- **Busca na conversa do nativo.** Lê também o nome, a etapa e o título, e abre o cartão quando o achado está só no texto fechado. O marcador lateral de mensagens mostra o título.
+- **De onde vem o cartão:** [plataforma.md](plataforma.md#pedido-de-tarefa-agendada-vira-cartão-na-conversa-29122026).
+- **Sem prova ainda.** O cartão no aparelho, a rolagem dele dentro da lista do Android e o realce do achado além da parte à vista.

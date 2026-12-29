@@ -167,6 +167,7 @@ fn parse_term_input(bytes: &Bytes) -> Option<(Option<String>, Option<String>)> {
 
 const MSG_QUEUE_GONE: &str = "A mensagem já saiu da fila.";
 const MSG_QUEUE_TEXT: &str = "A mensagem da fila precisa de texto e não pode começar com /.";
+const MSG_QUEUE_TASK: &str = "Pedido de tarefa agendada não se edita na fila. Mude a tarefa ou tire o pedido da fila.";
 const MSG_STEER_QUESTION: &str = "Responda a permissão ou pergunta pendente antes de orientar.";
 const MSG_STEER_NOT_DELIVERED: &str = "A sessão não aceitou agora; a mensagem continua na fila.";
 const MSG_STEER_HELD: &str = "Uma mensagem anterior sem confirmação segura a fila. Confira o terminal: se ela ficou no campo de digitação, envie ou apague; depois descarte-a para orientar esta.";
@@ -626,6 +627,7 @@ pub(super) async fn asleep_queue(runtime: &RuntimeRegistry, name: &str, route: W
             let (Some(entry_id), Some(text)) = (queue_entry(parts), parse_queue_text(bytes).filter(|_| json_content_type(headers)))
                 else { return Some(invalid_body(headers)) };
             if !queue_text_ok(&text) { (StatusCode::UNPROCESSABLE_ENTITY, detail_body("queue_text_invalid", MSG_QUEUE_TEXT, json!({}))) }
+            else if task_request(&action(Action::Load).await, &entry_id) { queue_refused("queue_task_request", MSG_QUEUE_TASK) }
             else { queue_change_answer(&action(Action::Edit { entry_id, text }).await, "edited") }
         }
         _ => {
@@ -708,6 +710,13 @@ pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) ->
     }
 }
 
+/// O painel mostra o pedido da tarefa sem as chaves: gravar a edição mandaria ao agente o texto mascarado.
+fn task_request(loaded: &Result<Value, RuntimeError>, entry_id: &str) -> bool {
+    loaded.as_ref().ok().and_then(Value::as_array).into_iter().flatten()
+        .find(|row| row["id"] == entry_id)
+        .is_some_and(|row| row["text"].as_str().is_some_and(|text| hangar_task_cards::shown_waiting(text, row["ts"].as_f64()).is_some()))
+}
+
 pub async fn queue_edit(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (ctx, bytes) = match admit(&st, peer, req, WriteRoute::QueueEdit).await {
         Ok(admitted) => admitted,
@@ -717,6 +726,9 @@ pub async fn queue_edit(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
         else { return invalid_body(ctx.headers()) };
     if !queue_text_ok(&text) {
         return answer(&ctx, (StatusCode::UNPROCESSABLE_ENTITY, detail_body("queue_text_invalid", MSG_QUEUE_TEXT, json!({}))));
+    }
+    if task_request(&ctx.target.handle.queue(random_hex(16), Action::Load).await, &entry_id) {
+        return answer(&ctx, queue_refused("queue_task_request", MSG_QUEUE_TASK));
     }
     let edited = ctx.target.handle.queue(random_hex(16), Action::Edit { entry_id, text }).await;
     answer(&ctx, queue_change_answer(&edited, "edited"))

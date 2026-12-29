@@ -2361,7 +2361,7 @@ pub(crate) async fn peek(
         .collect();
     let (events, char_truncated) = match max_chars {
         Some(budget) => hangar_transcript::peek::clip_peek_events(window, budget),
-        None => (window, false),
+        None => (hangar_transcript::wire::clip_page(window), false),
     };
     let mut payload = serde_json::json!({
         "events": events,

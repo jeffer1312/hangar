@@ -60,6 +60,7 @@ fez. Nas ações de cada tarefa você edita, pausa, ativa, executa agora ou excl
 
 - **Pedido enviado** quer dizer que o agente recebeu o pedido, não que terminou o trabalho.
 - Pausar não interrompe um pedido que o agente já recebeu.
+- Na conversa, o pedido aparece como um cartão com o nome da tarefa. **Ver detalhes** mostra o texto completo, com as chaves escondidas.
 - Excluir a tarefa mantém as conversas que ela já criou.
 
 ## Com a máquina desligada

@@ -1,0 +1,23 @@
+import * as m from './paraglide/messages';
+import type { TaskCard } from './types';
+
+const WEEKDAYS = [m.scheduled_weekday_sun, m.scheduled_weekday_mon, m.scheduled_weekday_tue, m.scheduled_weekday_wed,
+  m.scheduled_weekday_thu, m.scheduled_weekday_fri, m.scheduled_weekday_sat];
+
+/** Quando a tarefa roda, para ler ao lado do nome dela; `null` em horário que este app não conhece. */
+export function taskCardFrequency({ source, schedule }: Pick<TaskCard, 'source' | 'schedule'>): string | null {
+  if (source === 'webhook') return m.task_card_service();
+  if (schedule?.kind === 'once') return m.task_card_once();
+  if (schedule?.kind === 'interval' && schedule.minutes) {
+    const { minutes } = schedule;
+    if (minutes === 1) return m.task_card_every_minute();
+    if (minutes === 60) return m.task_card_every_hour();
+    return minutes % 60 ? m.task_card_every_minutes({ minutes }) : m.task_card_every_hours({ hours: minutes / 60 });
+  }
+  if (schedule?.kind === 'weekly' && schedule.weekdays && schedule.time) {
+    const { time, weekdays } = schedule;
+    if (weekdays.length === 7) return m.task_card_every_day({ time });
+    return m.task_card_weekly({ days: weekdays.flatMap((day) => WEEKDAYS[day]?.().toLowerCase() ?? []).join(', '), time });
+  }
+  return null;
+}

@@ -1172,6 +1172,7 @@
   "queue_entry_gone": "A mensagem já saiu da fila",
   "queue_action_unavailable": "Esta sessão não permite mexer na fila agora",
   "queue_text_invalid": "A mensagem da fila precisa de texto e não pode começar com /",
+  "queue_task_request": "Pedido de tarefa agendada não se edita na fila. Mude a tarefa ou tire o pedido da fila",
   "queue_steer_not_delivered": "O agente não aceitou agora; a mensagem continua na fila",
   "queue_steer_question_open": "Responda a permissão ou pergunta pendente antes de orientar",
   "queue_steer_uncertain": "Não deu para confirmar se a mensagem chegou; confira a conversa antes de repetir",
@@ -16918,5 +16919,14 @@
   "native_own_assistant_shortcut": "Para falar por um atalho do sistema, faça ele abrir {link}. Apertado de novo, encerra.",
   "native_news_own_assistant_name": "Meu assistente",
   "native_tour_tip_own_assistant_title": "Use um assistente seu",
-  "native_tour_tip_own_assistant_body": "Dê o endereço da página dele, e ela abre dentro do Hangar, com microfone."
+  "native_tour_tip_own_assistant_body": "Dê o endereço da página dele, e ela abre dentro do Hangar, com microfone.",
+  "task_card_every_hour": "a cada hora",
+  "task_card_every_hours": "a cada {hours} horas",
+  "task_card_every_minute": "a cada minuto",
+  "task_card_every_minutes": "a cada {minutes} min",
+  "task_card_every_day": "todo dia às {time}",
+  "task_card_weekly": "{days} às {time}",
+  "task_card_once": "uma vez",
+  "task_card_service": "aviso de um serviço",
+  "task_card_details_aria": "Pedido da tarefa {name}: {title}"
 }
