@@ -981,6 +981,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
   a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
   arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
+  A lista e o detalhe saem comprimidos para quem aceita ([motivo](frontend.md#trabalho-repetido-com-a-conversa-só-aberta-29122026)).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL

@@ -230,7 +230,7 @@ beforeEach(() => {
   // Sem rede: nem a cópia local do áudio, nem a conferência do que está no servidor.
   vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
   _reloadPendingForTests();
-  storage.memory.clear(); storage.failSet = false; storage.failRemove = false; sessionsState.rows = []; realFirstInput.enabled = false; voiceInput.simulateRecorder = false;
+  storage.memory.clear(); storage.failSet = false; storage.failRemove = false; sessionsState.rows = []; sessionsState.byServer = undefined; realFirstInput.enabled = false; voiceInput.simulateRecorder = false;
   voiceInput.startPending = null; voiceInput.startError = null; voiceInput.stopWithoutResult = false;
   realFirstInput.upload.mockReset().mockResolvedValue({ path: '/up/sess/ditado-1.m4a' });
   realFirstInput.media.mockReset().mockResolvedValue(null);
@@ -239,7 +239,8 @@ beforeEach(() => {
 });
 afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); vi.unstubAllGlobals(); });
 
-const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by' | 'lifecycle_id'> & { serverId: string; state?: SessionInfo['state'] })[], byServerRecord: {},
+const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by' | 'lifecycle_id' | 'tracked' | 'startup_steps'> & { serverId: string; state?: SessionInfo['state'] })[], byServerRecord: {},
+  byServer: undefined as { server: { id: string }; loaded: boolean; error: string | null }[] | undefined,
   holders: 0, retain: () => { sessionsState.holders++; return () => { sessionsState.holders--; }; } }));
 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
@@ -1005,6 +1006,93 @@ describe('ações e atualização da conversa na rota', () => {
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(fetchSessionsForServer).toHaveBeenCalledTimes(3);
     act(() => root.unmount());
+  });
+
+  describe('Codex com a lista ao vivo', () => {
+    const live = { server: { id: 's1' }, loaded: true, error: null };
+    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'codex', tracked: true };
+    const opening: (typeof sessionsState.rows)[number] = { ...row, tracked: false, state: 'working', startup_steps: ['passo um'] };
+
+    it('lê a lista na abertura e na volta do app; a releitura periódica só existe com a lista em erro', async () => {
+      vi.useFakeTimers();
+      chatRow.extra = { provider: 'codex', tracked: true };
+      sessionsState.rows = [row];
+      sessionsState.byServer = [live];
+      const { root } = await render(createElement(ChatScreen));
+      const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      const publish = async (error: string | null) => {
+        sessionsState.byServer = [{ ...live, error }];
+        await act(async () => root.render(createElement(ChatScreen)));
+      };
+      try {
+        await pass(20_000);
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(1);
+        lifecycle('background');
+        lifecycle('active');
+        await pass(20_000);
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(2);
+        await publish('503');
+        await pass(5000);
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(3);
+        await pass(5000);
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(4);
+        // A leitura já marcada ainda sai; depois dela, nenhuma.
+        await publish(null);
+        await pass(5000);
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(5);
+        await pass(20_000);
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(5);
+      } finally { act(() => root.unmount()); }
+    });
+
+    it('lista guardada da última vez não conta como ao vivo', async () => {
+      vi.useFakeTimers();
+      chatRow.extra = { provider: 'codex', tracked: true };
+      sessionsState.rows = [row];
+      sessionsState.byServer = [{ ...live, loaded: false }];
+      const { root } = await render(createElement(ChatScreen));
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(2);
+      } finally { act(() => root.unmount()); }
+    });
+
+    it('os passos e a abertura da conversa seguem a linha ao vivo, sem outra leitura', async () => {
+      chatRow.extra = { provider: 'codex', tracked: false, state: 'working', startup_steps: ['passo um'] };
+      sessionsState.rows = [opening];
+      sessionsState.byServer = [live];
+      const { container, root } = await render(createElement(ChatScreen));
+      try {
+        expect(container.textContent).toContain('passo um');
+        sessionsState.rows = [{ ...opening, startup_steps: ['passo um', 'passo dois'] }];
+        await act(async () => root.render(createElement(ChatScreen)));
+        expect(container.textContent).toContain('passo dois');
+        sessionsState.rows = [{ ...row, state: 'idle' }];
+        await act(async () => root.render(createElement(ChatScreen)));
+        expect(container.textContent).not.toContain('chat_sem_thread_codex');
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(1);
+      } finally { act(() => root.unmount()); }
+    });
+
+    it('a linha que some não traz de volta a leitura da abertura, e a leitura sem a sessão a dá por encerrada', async () => {
+      vi.useFakeTimers();
+      chatRow.extra = { provider: 'codex', tracked: false, state: 'working', startup_steps: ['passo um'] };
+      sessionsState.rows = [row];
+      sessionsState.byServer = [live];
+      const { container, root } = await render(createElement(ChatScreen));
+      try {
+        expect(container.textContent).not.toContain('chat_sem_thread_codex');
+        vi.mocked(fetchSessionsForServer).mockResolvedValueOnce([]);
+        sessionsState.rows = [];
+        await act(async () => root.render(createElement(ChatScreen)));
+        expect(container.textContent).not.toContain('chat_sem_thread_codex');
+        expect(container.textContent).not.toContain('chat_sessao_encerrada');
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        await act(async () => {});
+        expect(fetchSessionsForServer).toHaveBeenCalledTimes(2);
+        expect(container.textContent).toContain('chat_sessao_encerrada');
+      } finally { act(() => root.unmount()); }
+    });
   });
 
   it('montagem no fundo não consulta antes de o app voltar', async () => {

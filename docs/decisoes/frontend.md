@@ -306,6 +306,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+  - Conversa aberta não relê o que a lista ao vivo já traz. No Codex a leitura avulsa da lista fica na abertura, na volta do app, na
+    troca de agente e na linha que sumiu; de tempo em tempo, só com a lista em erro, sem resposta ou sem a linha. O Composer assina o
+    número da fila, nunca `events`. [Motivo](#trabalho-repetido-com-a-conversa-só-aberta-29122026).
   - Conexão sem cursor só dispensa a releitura da cauda se o primeiro evento do reenvio que marca posição já está na tela (fila, nota
     local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é relida no `caught_up`.
     [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
@@ -424,6 +427,23 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Trabalho repetido com a conversa só aberta (29/12/2026)
+
+- **Lista relida no Codex.** O `ChatBody` pedia `GET /api/sessions` a cada 5 s (2 s antes da conversa começar) enquanto a conversa Codex
+  estivesse aberta, e a mesma linha já chegava pelo evento `sessions`. Com 24 sessões a resposta tem cerca de 40 KB de JSON: 720 pedidos
+  e perto de 29 MB por hora de conversa parada, antes da compressão. Com a lista ao vivo respondendo, passam a zero.
+- **Nada chega mais tarde.** Os dois caminhos saem do mesmo produtor, e o evento sai no tique de 1,5 s em que a linha muda. Tudo o que a
+  tela lê da linha do Codex está na assinatura da lista (`list/sig.rs`), menos `bench_env`, que não muda depois da abertura.
+- **Quando a lista cai,** vale a última linha ao vivo até a leitura seguinte, e não a da abertura, que pode ser de antes da conversa
+  começar. Conexão que morre sem avisar leva até 25 s para ser notada (o prazo do `ping`); nesse intervalo a linha fica parada.
+- **Só o Codex.** Os outros agentes já liam uma vez só, e usar a linha ao vivo neles mudaria quando o formulário da pergunta abre.
+- **Composer.** Assinava a lista inteira de eventos só para contar a fila da TUI do Kimi, que é 0 em todo outro agente: cada evento o
+  redesenhava, apesar do `memo`. Agora assina o número.
+- **`/subagents`.** Pedida a cada 5 s com agente rodando, era a única lista sem compressão. No levantamento que abriu esta mudança, 58 KB na
+  mediana e 225 KB no p90, com gzip de 4,3 vezes: cerca de 13 KB e 52 KB. O detalhe de um subagente sai pela mesma resposta e também
+  comprime. Quem não manda `Accept-Encoding` recebe como antes.
+- **Sem prova ainda.** Os totais por hora são conta, não medição; bateria, dados e redesenhos não foram medidos no aparelho.
 
 ## Assistente próprio: microfone e faixa no nativo (28/12/2026)
 
