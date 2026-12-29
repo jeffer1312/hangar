@@ -2398,4 +2398,6 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
 - **Por que faltava o motivo.** O `tar` 0.4.46 guarda o erro do sistema em `source()` e não o põe no próprio texto;
   o `raw_os_error()` do erro embrulhado também vem vazio. Lido no código do `tar`.
 - **Hipótese, sem prova:** antivírus segurando o executável recém-criado. O sha256 do pacote já tinha sido conferido.
-- **Ainda não testado:** a falha não foi reproduzida, e a nova tentativa não rodou numa atualização real no Windows.
+- **Medido.** Atualização real numa máquina Windows de teste (0.1.0.17911 → 0.1.0.17860), com outro programa segurando o
+  `hangar-server.exe` recém-extraído por 4 s: a extração recomeçou, gravou o arquivo de novo e a atualização terminou.
+- **Ainda não testado:** a falha do relatório não foi reproduzida; a gravação recusada está só nos testes do crate.
