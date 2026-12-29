@@ -906,7 +906,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   não sabe o que será apagado: `cd` antes do `rm` com curinga, variável que pode estar vazia, comando que ela não terminou de analisar.
   Esse pedido (`decision_reason_type: safetyCheck`) o motor nega com o `decision_reason`, que já diz como reescrever
   (`settle_in_bypass`), também em plano com base em bypass; o mesmo comando do mesmo agente, de novo no turno, volta outra vez, com a
-  mensagem que manda tentar outro caminho. Até 29/12/2026 a repetição virava cartão, e a sessão parava até alguém ver. Os outros
+  mensagem que manda tentar outro caminho (sem sugerir script gravado em arquivo, que contornaria a trava) ou seguir sem ele. Até 29/12/2026 a repetição virava cartão, e a sessão parava até alguém ver. Os outros
   pedidos ele permite. Cada resposta deixa uma linha na conversa; pergunta do agente e `ExitPlanMode` continuam da pessoa. Liberar tudo
   foi descartado: perdia a proteção contra o `rm` com variável vazia. Na reconexão vale o modo gravado, não o do `init` guardado pelo
   cano, que é do começo do turno e liberaria comando de quem já saiu do bypass. No terminal, a trava segue como a CLI a mostra.

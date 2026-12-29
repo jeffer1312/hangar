@@ -2434,8 +2434,8 @@ const REWRITE: &str = "O Hangar devolveu este comando sozinho; a pessoa não o r
     deixe claro o que será apagado (caminho completo no próprio comando, sem `cd` antes, ou `${VAR:?}`), divida em chamadas menores se \
     ele for longo, e rode de novo.";
 const REPEATED: &str = "O Hangar já tinha devolvido este mesmo comando, e ninguém vai aprová-lo: repetir igual não adianta. Continue a tarefa por \
-    outro caminho: grave o script num arquivo com a ferramenta de escrita e rode só o arquivo, ou apague pelo caminho completo e literal, \
-    num comando só para isso.";
+    outro caminho: divida em chamadas menores e apague pelo caminho completo e literal, sem variável nem curinga, num comando só para isso. \
+    Não esconda o comando num script. Se não houver outro jeito, siga sem ele e diga no fim o que ficou por fazer.";
 
 fn permission_text(request:&Value) -> String {
     let (tool,detail) = permission_parts(request);
