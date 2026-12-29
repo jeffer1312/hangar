@@ -324,7 +324,8 @@ fn shell_install_hangar_send_keeps_the_junctions_the_server_made() {
     );
     assert!(std::fs::symlink_metadata(skills.join("atual")).unwrap().is_symlink(), "a junção certa fica");
     assert!(!source.join("atual").exists(), "a skill não é copiada para dentro dela mesma");
-    assert!(std::fs::symlink_metadata(skills.join("trocada")).unwrap().is_symlink(), "a trocada também é junção, não cópia");
+    let target = std::fs::read_link(skills.join("trocada")).expect("a trocada também é junção, não cópia");
+    assert!(target.ends_with(".hangar/current/skills/trocada"), "pela pasta da versão a poda a quebraria: {}", target.display());
     assert_eq!(std::fs::read_to_string(skills.join("trocada/SKILL.md")).unwrap(), "nova");
     assert_eq!(std::fs::read_to_string(old_source.join("SKILL.md")).unwrap(), "velha", "só o link sai, nunca o destino");
 }

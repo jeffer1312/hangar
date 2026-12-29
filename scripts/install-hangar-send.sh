@@ -146,7 +146,13 @@ remove_skill_link() {
 make_skill_link() {
     local src="$1" dst="$2"
     if [ -n "$msys" ]; then
-        cmd //c mklink //J "$(cygpath -w "$dst")" "$(cygpath -w "$src")" >/dev/null 2>&1 && [ -L "$dst" ]
+        local target
+        # O `cygpath` pode seguir o `current` até a pasta da versão, que a poda apaga: só o HOME passa por ele.
+        case "$src" in
+            "$HOME"/*) target="$(cygpath -w "$HOME")$(printf '%s' "${src#"$HOME"}" | tr / '\\')" ;;
+            *) target="$(cygpath -w "$src")" ;;
+        esac
+        cmd //c mklink //J "$(cygpath -w "$dst")" "$target" >/dev/null 2>&1 && [ -L "$dst" ]
     else
         ln -sfn "$src" "$dst" 2>/dev/null
     fi
