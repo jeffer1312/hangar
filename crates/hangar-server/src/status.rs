@@ -49,8 +49,8 @@ const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
 /// Sem novidade para o ícone, o retrato dele sai neste passo: metade do prazo em que o cliente o dá por vencido.
 const ICON_EVERY: Duration = Duration::from_secs(15);
-/// Quanto a borda de um anel anda para não esperar o passo, em meios pontos (5 pontos).
-const RING_JUMP: f64 = 10.0;
+/// Quantos pontos a borda de um anel anda para não esperar o passo.
+const RING_JUMP: f64 = 5.0;
 /// Envio preso por 30 s fecha a conexão, como na lista.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Sem assinante, o produtor espera isto antes de parar: a troca leve↔completo e o `GET` seguido do SSE soltam
@@ -126,9 +126,10 @@ pub(crate) struct Frames { full: Arc<str>, light: Arc<str>, icon: Arc<str>, show
 /// O que se vê no ícone fechado, sem a hora nem os detalhes que ele não lê.
 struct IconShown {
     attention: Vec<(Severity, String)>,
-    machines: Option<Vec<Machine>>,
-    /// Memória e CPU, nas bordas em que os anéis param.
-    rings: Option<[[f64; 3]; 2]>,
+    machines: Vec<(String, String, bool, MachineState)>,
+    /// Em pontos: onde acaba cada faixa do anel da memória e do da CPU, ou só o uso total sem as faixas.
+    rings: Vec<f64>,
+    /// O brilho amarelo da CPU; o da memória já vem como aviso, no mesmo limite.
     hot: bool,
 }
 
@@ -136,43 +137,30 @@ impl IconShown {
     fn of(icon: &StatusSnapshot) -> Self {
         use hangar_status::attention::{MEM_WARN_PCT, memory_pct};
         let host = icon.host.as_ref();
+        let rings = match (host.filter(|host| host.mem_total > 0), &icon.pc) {
+            (None, _) => Vec::new(),
+            (Some(host), None) => vec![memory_pct(host), host.cpu_pct.unwrap_or(0.0)],
+            (Some(host), Some(pc)) => {
+                let shares = [pc.hangar, pc.agents, pc.rest];
+                let memory = shares.map(|s| s.rss_bytes as f64 * 100.0 / host.mem_total as f64);
+                [memory, shares.map(|s| s.cpu_pct.unwrap_or(0.0))].into_iter()
+                    .flat_map(|[hangar, agents, rest]| [hangar, hangar + agents, hangar + agents + rest]).collect()
+            }
+        };
         Self {
             attention: icon.attention.iter().map(|a| (a.severity, a.code.clone())).collect(),
-            machines: icon.machines.clone(),
-            rings: host.filter(|host| host.mem_total > 0).map(|host| {
-                let total = host.mem_total as f64;
-                match &icon.pc {
-                    Some(pc) => {
-                        let shares = [pc.hangar, pc.agents, pc.rest];
-                        [ring(shares.map(|s| s.rss_bytes as f64 / total)), ring(shares.map(|s| s.cpu_pct.unwrap_or(0.0) / 100.0))]
-                    }
-                    None => [ring([0.0, 0.0, memory_pct(host) / 100.0]), ring([0.0, 0.0, host.cpu_pct.unwrap_or(0.0) / 100.0])],
-                }
-            }),
-            // O brilho amarelo usa o mesmo limite para memória e CPU (`HEALTH_WARN_PCT` do core).
-            hot: host.is_some_and(|host| memory_pct(host) >= MEM_WARN_PCT || host.cpu_pct.is_some_and(|cpu| cpu >= MEM_WARN_PCT)),
+            machines: icon.machines.iter().flatten().map(|m| (m.id.clone(), m.label.clone(), m.this_machine, m.state)).collect(),
+            rings,
+            hot: host.and_then(|host| host.cpu_pct).is_some_and(|cpu| cpu >= MEM_WARN_PCT),
         }
     }
 
     /// O enviado ainda serve no lugar de `next`: os anéis andam a cada leitura, e só um salto deles tem pressa.
     fn holds(&self, next: &Self) -> bool {
-        let still = match (&self.rings, &next.rings) {
-            (Some(before), Some(now)) => before.iter().flatten().zip(now.iter().flatten()).all(|(a, b)| (a - b).abs() < RING_JUMP),
-            (before, now) => before.is_none() && now.is_none(),
-        };
+        let still = self.rings.len() == next.rings.len()
+            && self.rings.iter().zip(&next.rings).all(|(before, now)| (before - now).abs() < RING_JUMP);
         still && self.hot == next.hot && self.attention == next.attention && self.machines == next.machines
     }
-}
-
-/// As bordas acumuladas das três faixas em passos de 0,5 %, a mesma conta do `fitBands` do core.
-fn ring(parts: [f64; 3]) -> [f64; 3] {
-    let clean = parts.map(|part| if part.is_finite() { part.max(0.0) } else { 0.0 });
-    let turn = clean.iter().sum::<f64>().max(1.0);
-    let mut end = 0.0;
-    clean.map(|part| {
-        end += part / turn;
-        (end * 200.0).round()
-    })
 }
 
 /// Só o que o ícone fechado lê. Os aparelhos (`app:`) saem: ele não os conta entre as máquinas.

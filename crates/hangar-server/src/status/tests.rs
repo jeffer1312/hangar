@@ -367,20 +367,16 @@ fn status_icon_waits_for_noise_and_small_ring_moves_and_not_for_the_rest() {
     assert!(waits(|s| s.machines.as_mut().unwrap()[1].latency_ms = Some(900)));
     assert!(waits(|s| s.attention[0].args = vec!["outro".into()]), "o ícone conta os avisos, não lê o detalhe");
     assert!(waits(|s| s.pc.as_mut().unwrap().hangar.rss_bytes += s.host.as_ref().unwrap().mem_total / 50), "2 pontos de memória");
-    assert!(waits(|s| *s.pc.as_mut().unwrap().rest.cpu_pct.as_mut().unwrap() += 4.5), "abaixo de 5 pontos de CPU");
-    assert!(!waits(|s| *s.pc.as_mut().unwrap().rest.cpu_pct.as_mut().unwrap() += 5.0), "salto de 5 pontos de CPU");
+    assert!(waits(|s| s.machines.as_mut().unwrap()[1].lan = true), "o ícone não lê por onde a máquina respondeu");
+    assert!(waits(|s| *s.pc.as_mut().unwrap().rest.cpu_pct.as_mut().unwrap() += 4.0), "abaixo de 5 pontos de CPU");
+    assert!(!waits(|s| *s.pc.as_mut().unwrap().rest.cpu_pct.as_mut().unwrap() += 6.0), "salto de CPU");
     assert!(!waits(|s| s.pc.as_mut().unwrap().hangar.rss_bytes += s.host.as_ref().unwrap().mem_total / 10), "salto de memória");
     assert!(!waits(|s| { s.attention.pop(); }), "aviso que saiu");
     assert!(!waits(|s| s.attention[1].severity = Severity::Warn), "gravidade");
     assert!(!waits(|s| s.machines.as_mut().unwrap()[1].state = MachineState::Down), "máquina fora");
     assert!(!waits(|s| s.host.as_mut().unwrap().cpu_pct = Some(90.0)), "o brilho amarelo");
     assert!(!waits(|s| s.host = None), "os anéis somem");
-
-    // Os mesmos casos do `fitBands` do core, em bordas de meio ponto.
-    assert_eq!(ring([0.6, 0.6, 0.6]), [67.0, 133.0, 200.0]);
-    assert_eq!(ring([0.101, 0.25, 0.15]), ring([0.1, 0.25, 0.15]));
-    assert_ne!(ring([0.11, 0.25, 0.15]), ring([0.1, 0.25, 0.15]));
-    assert_eq!(ring([f64::NAN, -0.2, f64::INFINITY]), [0.0; 3]);
+    assert!(!waits(|s| s.pc = None), "as faixas somem");
 }
 
 #[test]

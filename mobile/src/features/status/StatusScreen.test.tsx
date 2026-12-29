@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement, useSyncExternalStore, type ReactNode } from 'react';
-import type { NativeScrollEvent, NativeSyntheticEvent, PressableProps, ScrollViewProps } from 'react-native';
+import { AppState, type AppStateStatus, type NativeScrollEvent, type NativeSyntheticEvent, type PressableProps, type ScrollViewProps } from 'react-native';
 import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -238,7 +238,7 @@ describe('tela Status', () => {
     expect(c.textContent).toContain(unavailable);
     expect(c.textContent).toContain(m.status_loading());
     expect(button(c, m.status_check_availability())).toBeNull();
-    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, surface === 'tela' ? CLOSED : { light: true });
     expect(calls.getPeerStatus.mock.calls.some(([, id]) => id === 'vps')).toBe(false);
   });
 
@@ -276,7 +276,7 @@ describe('tela Status', () => {
     calls.getStatus.mockReturnValue(new Promise(() => {}));
     await tap(c, m.status_check_availability());
     expect(button(c, m.status_check_availability())).toBeNull();
-    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, surface === 'tela' ? CLOSED : { light: true });
     expect(calls.getPeerStatus.mock.calls.some(([, id]) => id === 'vps')).toBe(false);
   });
 
@@ -997,9 +997,10 @@ describe('tela Status', () => {
 
   it('o retrato do ícone dá o mesmo número, brilho, anéis e máquinas que o leve', () => {
     const light: StatusSnapshot = { ...FIXTURE, machines: [...FIXTURE.machines!, { ...FIXTURE.machines![1], id: 'app:celular' }] };
-    const peers = { casa: { snap: FIXTURE, at: Date.now() } };
+    const now = Date.parse(FIXTURE.generated_at);
+    const peers = { casa: { snap: FIXTURE, at: now } };
     const seen = (snap: StatusSnapshot) => {
-      const items = railItems(snap, peers);
+      const items = railItems(snap, peers, now);
       return { bands: bandsOf(snap), ids: peerIds(snap.machines), merged: mergedHealth(healthOf(snap), items, false),
         rail: items?.map((it) => ({ ...it, snap: undefined })) };
     };
@@ -1047,6 +1048,101 @@ describe('tela Status', () => {
     expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
     expect(c.textContent).toContain(m.status_server_memory());
     expect(c.textContent).toContain(m.status_one_core_hint());
+  });
+
+  describe('troca entre o ícone, o painel e a tela', () => {
+    let sources: ReturnType<typeof fakeSource>[];
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+      sources = [];
+      calls.openStream.mockImplementation(() => { const s = fakeSource(); sources.push(s); return s; });
+    });
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const never = () => new Promise<StatusSnapshot>(() => {});
+    /** O ícone recebe o dele; o painel e a tela, `rest`. */
+    const answer = (rest: () => Promise<StatusSnapshot>) =>
+      calls.getStatus.mockImplementation((_server: Server, opts: { icon?: boolean }) => (opts.icon ? Promise.resolve(ICON) : rest()));
+
+    it('reaberto em menos de 30 s, o painel mostra o último leve, que vence na hora dele e não na do quadro do ícone', async () => {
+      answer(() => Promise.resolve(FIXTURE));
+      const c = await mount(createElement(HealthIcon));
+      await tap(c, m.status_icon_label());
+      await tap(c, m.status_icon_label());
+      await tick(15_000);
+      await act(async () => sources.at(-1)!.emit('status', JSON.stringify(ICON)));
+      answer(never);
+      await tick(5_000);
+      await tap(c, m.status_icon_label());
+      expect(c.textContent).toContain(m.status_one_core_hint());
+      expect(sources.at(-1)!.close, 'com o que mostrar, a do ícone para na hora').toHaveBeenCalled();
+      await tick(11_000);
+      expect(c.textContent).not.toContain(m.status_one_core_hint());
+      expect(c.textContent).toContain(m.status_loading());
+      expect(button(c, m.status_icon_label())!.textContent, 'o quadro do ícone ainda vale').toBe('1');
+    });
+
+    it.each(['painel', 'tela'])('volta do segundo plano (%s): o ícone assina antes e não esvazia o que estava aberto', async (surface) => {
+      const listeners = new Set<(state: AppStateStatus) => void>();
+      const listen = vi.spyOn(AppState, 'addEventListener').mockImplementation((_type, fn) => {
+        listeners.add(fn as (state: AppStateStatus) => void);
+        return { remove: () => { listeners.delete(fn as (state: AppStateStatus) => void); } } as ReturnType<typeof AppState.addEventListener>;
+      });
+      try {
+        answer(() => Promise.resolve(FIXTURE));
+        // Como no tablet: o ícone da barra fica montado ao lado da tela, e assina primeiro.
+        const c = await mount(createElement('div', null, createElement(HealthIcon), surface === 'tela' ? createElement(StatusScreen) : null));
+        if (surface === 'painel') await tap(c, m.status_icon_label());
+        const content = surface === 'tela' ? m.status_cpu_groups() : m.status_one_core_hint();
+        expect(c.textContent).toContain(content);
+        const go = (state: AppStateStatus) => act(async () => [...listeners].forEach((fn) => fn(state)));
+        await go('background');
+        for (const source of sources) expect(source.close).toHaveBeenCalled();
+        const opened = sources.length;
+        answer(never);
+        await tick(10_000);
+        await go('active');
+        expect(c.textContent).toContain(content);
+        expect(calls.getStatus).toHaveBeenLastCalledWith(a, surface === 'tela' ? FULL : { light: true });
+        expect(sources, 'a leitura do ícone sem conexão aberta para na troca').toHaveLength(opened);
+      } finally {
+        listen.mockRestore();
+      }
+    });
+
+    it('a conexão do ícone que cai já trocada não publica falha nem tenta de novo', async () => {
+      const light = Promise.withResolvers<StatusSnapshot>();
+      answer(() => light.promise);
+      const c = await mount(createElement(HealthIcon));
+      await tap(c, m.status_icon_label());
+      expect(sources[0].close).not.toHaveBeenCalled();
+      await act(async () => sources[0].onerror?.(new Event('error')));
+      expect(sources[0].close).toHaveBeenCalled();
+      await tick(20_000);
+      expect(calls.getStatus, 'só a leitura do ícone e a do painel').toHaveBeenCalledTimes(2);
+      expect(c.textContent).toContain(m.status_loading());
+      expect(c.textContent).not.toContain(m.status_error_title());
+      expect(button(c, m.status_icon_label())!.textContent).toBe('1');
+      await act(async () => light.resolve(FIXTURE));
+      expect(c.textContent).toContain(m.status_one_core_hint());
+      expect(sources).toHaveLength(2);
+    });
+
+    it('a leitura do ícone ainda sem conexão aberta para na troca, e a falha dela não aparece', async () => {
+      const icon = Promise.withResolvers<StatusSnapshot>();
+      const light = Promise.withResolvers<StatusSnapshot>();
+      calls.getStatus.mockImplementation((_server: Server, opts: { icon?: boolean }) => (opts.icon ? icon.promise : light.promise));
+      const c = await mount(createElement(HealthIcon));
+      await tap(c, m.status_icon_label());
+      await act(async () => icon.reject(new Error('500: boom')));
+      await tick(5_000);
+      expect(c.textContent).not.toContain(m.status_error_title());
+      expect(calls.getStatus).toHaveBeenCalledTimes(2);
+      expect(calls.openStream).not.toHaveBeenCalled();
+      await act(async () => light.resolve(FIXTURE));
+      expect(c.textContent).toContain(m.status_one_core_hint());
+      expect(calls.openStream).toHaveBeenCalledExactlyOnceWith(a, undefined, { light: true });
+    });
   });
 
   describe('dedo encostado no ícone', () => {

@@ -12281,12 +12281,16 @@ atenção, a máquina, as três faixas e a lista de máquinas. Agora, com o pain
   | algo muda em toda leitura (memória saltando, CPU indo e vindo nos 85 %) | até 720 | 1,05 MB |
 
 - **Os 15 s cabem nos 30 s em que o cliente dá o retrato por vencido**, e o `ping` de 10 s que alimenta o vigia não mudou. O
-  retrato segurado só sai se veio de uma leitura nova: com a coleta travada, o ícone vence como antes.
+  retrato segurado só sai se veio de uma leitura nova: com a coleta travada, o ícone vence até
+  cerca de 10 s mais tarde que antes, porque a última leitura pode ter esperado esse tanto para sair.
 - **O painel aberto pede o leve, e o pedido sai com o dedo encostado no ícone** (`onPressIn`), para ele abrir já preenchido; toque
   cancelado volta ao do ícone. Se a rede demora mais que o toque, ou o leitor de tela abre o painel sem encostar, ele mostra
-  "Lendo o status" até o leve chegar, nunca os blocos vazios, e o ícone segue com o retrato dele; essa espera é aceita. A conexão
-  anterior só fecha com a primeira resposta da nova: sem ninguém assinando, o servidor larga o retrato pronto e a abertura
-  esperaria uma coleta. Fechar o painel volta ao do ícone.
+  "Lendo o status" até o leve chegar, nunca os blocos vazios, e o ícone segue com o retrato dele; essa espera é aceita. Fechar
+  o painel volta ao do ícone.
+- **O quadro do ícone nunca substitui o leve nem o completo.** O último deles fica guardado com a hora dele e serve ao painel e à
+  tela até vencer (30 s): reabrir o painel ou voltar do segundo plano não passa pelo "Lendo o status". Com algo guardado que
+  sirva, a conexão anterior fecha na troca. Sem isso ela segue até a primeira resposta da nova, porque sem ninguém assinando o
+  servidor larga o retrato pronto e a abertura esperaria uma coleta; se cair nesse meio, não publica falha nem tenta de novo.
 - **Versões misturadas.** Servidor antigo ignora `icon=1` e responde o leve, que o painel usa na hora; app antigo não manda
   `icon` e nada muda. As leituras das outras máquinas (25 s) seguem no leve, porque o painel as mostra ao abrir.
 
