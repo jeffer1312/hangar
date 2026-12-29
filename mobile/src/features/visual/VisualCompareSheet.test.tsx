@@ -28,8 +28,8 @@ vi.mock('react-native', async (original) => {
 });
 // A imagem vira um <img> com a URL e o token da fonte, para o teste ler o que seria buscado.
 vi.mock('expo-image', () => ({
-  Image: ({ source, onError }: { source: { uri: string; headers: Record<string, string> }; onError?: () => void }) =>
-    createElement('img', { src: source.uri, 'data-auth': source.headers.Authorization, onError }),
+  Image: ({ source, placeholder, onError }: { source: { uri: string; headers: Record<string, string> }; placeholder?: { uri: string }; onError?: () => void }) =>
+    createElement('img', { src: source.uri, 'data-placeholder': placeholder?.uri, 'data-auth': source.headers.Authorization, onError }),
 }));
 vi.mock('@react-native-community/slider', () => ({ default: () => null }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
@@ -92,6 +92,9 @@ describe('VisualCompareSheet', () => {
   it('cada modo monta no palco medido as imagens do par', () => {
     open();
     expect(images()).toEqual([src(first, 'before'), src(first, 'after')]);
+    // Enquanto o original baixa, aparece a miniatura que o cartão já buscou (58 pt na escala 3 do mock).
+    expect([...container.querySelectorAll('img')].map((img) => img.getAttribute('data-placeholder')))
+      .toEqual([`${src(first, 'before')}?w=174`, `${src(first, 'after')}?w=174`]);
     act(() => button(m.visual_mode_side())!.click());
     expect(images()).toEqual([src(first, 'before'), src(first, 'after')]);
     act(() => button(m.visual_mode_onion())!.click());

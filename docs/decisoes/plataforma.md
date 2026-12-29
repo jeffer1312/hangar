@@ -11410,12 +11410,14 @@ desenhar as miniaturas.
 
 - **Escolha.** `before.png` e `after.png` aceitam `?w=` pelo mesmo redutor das imagens da conversa (`thumbnail.rs`):
   16 a 1024, fora disso 422; imagem com transparência continua PNG. O cache segue `immutable`, porque a largura faz
-  parte da URL. O lado menor fica com `w` e a miniatura mostra no máximo `w` de largura, então nunca falta pixel.
+  parte da URL. O lado menor fica com `w` e a miniatura mostra no máximo `w` de largura, então não falta pixel, salvo em
+  print mais de umas sete vezes mais alto que largo, porque o redutor limita o lado maior a 2048.
 - **Fora.** `diff.png` ignora `w`: reduzida, a mudança pequena sumiria. A comparação aberta pede o original.
 - **Medido.** 13 prints locais de 1280×800: média de 596 KB. A mesma redução simulada no ImageMagick (JPEG 80) deu 8,3 KB
   com `w=174` e 19,1 KB com `w=276` (58 e 92 pt em tela de densidade 3). Por conta, 60 miniaturas na Revisão caem de 35,7 MB
   para 1,1 MB, e a imagem decodificada, de 4,1 MB para 0,2 e 0,5 MB.
-- **Custo.** O original não fica mais no cache por causa da miniatura: a primeira abertura de cada comparação o busca na hora.
+- **Custo.** O original não fica mais no cache por causa da miniatura: a primeira abertura de cada comparação o busca na hora, com a miniatura
+  no lugar até ele chegar. O app do computador ainda pede o original para a miniatura dele.
 - **Versões misturadas.** Servidor antigo ignora `w` e manda o original; app antigo não manda `w`.
 - **Sem prova ainda.** Memória, rede e tempo não foram medidos num aparelho.
 
