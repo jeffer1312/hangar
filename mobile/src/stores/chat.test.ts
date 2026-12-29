@@ -723,6 +723,86 @@ test('delta de mod sem base desta conexão expõe erro, conserva vista e reconec
   }
 });
 
+// Como o servidor escreve a diferença: do primeiro ponto diferente até o fim.
+const liveDelta = (base: string, next: string) => {
+  let from = 0;
+  while (from < base.length && base[from] === next[from]) from++;
+  return JSON.stringify({ base: base.length, ops: [[from, base.length - from, next.slice(from)]] });
+};
+
+test('texto ao vivo em diferença passa pelas mesmas regras do quadro inteiro', async () => {
+  vi.useFakeTimers();
+  try {
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    const source = created[0];
+    const last: Record<string, string> = {};
+    const send = (type: string, payload: unknown) => {
+      const next = JSON.stringify(payload);
+      if (last[type] === undefined) source.trigger(type, next);
+      else source.trigger(`${type}_delta`, liveDelta(last[type], next));
+      last[type] = next;
+    };
+    const preview = (text: string, md = true) => {
+      send('preview', { text, md, full: md });
+      vi.advanceTimersByTime(50);
+      return chat.use.getState();
+    };
+    source.trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+    expect(preview('Olá')).toMatchObject({ preview: 'Olá', previewMd: true });
+    expect(preview('Olá, "ação" 😀\n')).toMatchObject({ preview: 'Olá, "ação" 😀\n', previewMd: true });
+    // Prefixo da mesma fonte não encolhe a tela, mas segue sendo a base da próxima diferença.
+    expect(preview('Olá, "ação"').preview).toBe('Olá, "ação" 😀\n');
+    expect(preview('Olá, "ação" 😁 fim').preview).toBe('Olá, "ação" 😁 fim');
+    expect(preview('Olá', false)).toMatchObject({ preview: 'Olá', previewMd: false });
+    expect(preview('', false).preview).toBe('Olá');
+    expect(preview('novo bloco').preview).toBe('novo bloco');
+
+    const tool = (input: Record<string, unknown>) => send('ferramenta', { text: JSON.stringify({ input, nome: 'Bash' }) });
+    tool({ command: 'ls' });
+    tool({ command: 'ls -la', description: 'lista' });
+    expect(chat.use.getState().ferramenta).toEqual({ nome: 'Bash', input: { command: 'ls -la', description: 'lista' } });
+    send('pensamento', { text: 'pondero' });
+    send('pensamento', { text: 'pondero mais' });
+    expect(chat.use.getState().pensamento).toBe('pondero mais');
+    send('pensamento', { text: '' });
+    vi.advanceTimersByTime(3_000);
+    expect(chat.use.getState().pensamento).toBe('');
+    expect(created).toHaveLength(1);
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(['sem quadro inteiro nesta conexão', 'com base de outro tamanho'])('diferença ao vivo %s conserva o texto, reconecta e recebe o inteiro', async (base) => {
+  vi.useFakeTimers();
+  try {
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('preview', JSON.stringify({ text: 'mostrado', md: true }));
+    if (base === 'sem quadro inteiro nesta conexão') {
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_000);
+    }
+    const broken = created.at(-1)!;
+    broken.trigger('preview_delta', JSON.stringify({ base: 5, ops: [[2, 0, 'lixo']] }));
+    expect(chat.use.getState().preview).toBe('mostrado');
+    expect(broken.close).toHaveBeenCalled();
+    const before = created.length;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(created).toHaveLength(before + 1);
+    created.at(-1)!.trigger('preview', JSON.stringify({ text: 'mostrado e continuado', md: true }));
+    vi.advanceTimersByTime(50);
+    expect(chat.use.getState().preview).toBe('mostrado e continuado');
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('tela remontada logo em seguida mantém a conexão e não recarrega a conversa', async () => {
   _resetChatsForTests(50);
   const chat = chatStore('srv1', 'sess');

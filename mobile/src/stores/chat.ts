@@ -29,6 +29,7 @@ import {
   parsePluginToast,
   parsePluginUi,
   applyPluginUiDelta,
+  applyLiveDelta,
   type PluginSurfaces,
   parseQueuePanel,
   queueEditPayload,
@@ -906,6 +907,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const source = es;
     let queueSeen = false;
     let pluginUiRaw: unknown = null;
+    const liveData = new Map<string, string>();
 
     for (const type of ['plugin_ui', 'plugin_ui_delta']) {
       es.addEventListener(type, (e) => {
@@ -923,6 +925,26 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         }
       });
     }
+
+    // O quadro inteiro e a diferença chegam ao mesmo ouvinte, já como quadro inteiro.
+    const onLive = (type: 'preview' | 'pensamento' | 'ferramenta', listener: (e: { data: string }) => void) => {
+      source.addEventListener(type, (e) => {
+        liveData.set(type, e.data);
+        listener(e);
+      });
+      source.addEventListener(`${type}_delta`, (e) => {
+        let data: string;
+        try {
+          data = applyLiveDelta(liveData.get(type), e.data);
+        } catch {
+          quadroFalhou(`${type}_delta`);
+          onStreamError(new Error(`${type}_delta`));
+          return;
+        }
+        liveData.set(type, data);
+        listener({ data });
+      });
+    };
 
     // Prova de vida pro watchdog do adapter: SEM listener registrado o wrap do adapter
     // não roda rearmar() e o stream saudável morre aos 25s (mesmo padrão do sessions.ts).
@@ -1033,7 +1055,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('preview', (e) => {
+    onLive('preview', (e) => {
       try {
         const ev = JSON.parse(e.data as string) as PreviewEvent;
         const t = ev.text ?? '';
@@ -1066,7 +1088,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('pensamento', (e) => {
+    onLive('pensamento', (e) => {
       try {
         const t = (JSON.parse(e.data as string) as { text?: string }).text ?? '';
         if (t) {
@@ -1081,7 +1103,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
-    es.addEventListener('ferramenta', (e) => {
+    onLive('ferramenta', (e) => {
       try {
         const t = (JSON.parse(e.data as string) as { text?: string }).text ?? '';
         if (t) {
@@ -1181,6 +1203,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es.addEventListener('reset', () => {
       convGen++;
       pluginUiRaw = null;
+      liveData.clear();
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
       // Transcript trocado (/clear): ids do arquivo antigo não valem mais — zera e recarrega.
       lastEventId = null;

@@ -61,6 +61,7 @@ export * from './askquestion';
 export * from './optionKind';
 export * from './errosApi';
 export * from './pluginUi';
+export * from './liveDelta';
 export * from './pluginField';
 export { foldTasks, contarTasks, hasOpenTasks, taskColumns } from './tasks';
 export type { Task, TaskStatus as TaskStatusFromTasks } from './tasks';
