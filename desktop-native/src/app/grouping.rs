@@ -1036,7 +1036,7 @@ impl Hangar {
             .group(hover_group.clone()).relative().cursor_pointer().hover(|el| el.text_color(theme::text())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(7.))
-                .child(div().min_w_0().max_w_full().truncate().font_weight(FontWeight::MEDIUM)
+                .child(div().map(|el| if tree { el.min_w_0() } else { el.flex_shrink_0() }).max_w_full().truncate().font_weight(FontWeight::MEDIUM)
                     .text_color(if tree { theme::muted() } else { code_color }).child(code.to_owned()))
                 .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().child(rest.to_owned())))
                 .when_some(tag_label, |el, tag| el.child(super::row_pieces::tag_pill(tag, tag_color, 96.)))

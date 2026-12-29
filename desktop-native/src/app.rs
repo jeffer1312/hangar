@@ -9820,6 +9820,7 @@ impl Hangar {
                 session.label.hash(&mut h);
                 session.name.hash(&mut h);
                 session.branch.hash(&mut h);
+                session.pair_task.hash(&mut h);
                 session.cwd.hash(&mut h);
                 session.orphaned_from.hash(&mut h);
                 session.question.hash(&mut h);
