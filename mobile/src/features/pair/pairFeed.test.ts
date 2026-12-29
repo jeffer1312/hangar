@@ -126,7 +126,8 @@ describe('montarFeed', () => {
 // O `/history` do servidor: a cauda pelo `limit`, a página pelo `before` com a marca no cabeçalho, 409 sem o cursor.
 function historyResponse(events: ChatEvent[], url: string, { knowsPages = true, keepsCursor = true } = {}) {
   const query = new URL(url).searchParams;
-  const limit = Number(query.get('limit') ?? events.length);
+  // Como no servidor, zero é sem limite.
+  const limit = Number(query.get('limit') ?? 0) || events.length;
   const before = query.get('before');
   if (before === null || !knowsPages) return response(events.slice(-limit));
   const end = keepsCursor ? events.findIndex((event) => event.id === before) : -1;
@@ -160,14 +161,14 @@ describe('readPairHistory', () => {
     return montarFeed(['a', 'b'], [{ ok: true, h: a }, { ok: true, h: b }]);
   }
 
-  it('com 40 recados com hora na cauda não pede mais nada; faltando, uma página resumida, com a mesma lista do histórico inteiro', async () => {
+  it('lê a cauda e o resto resumido, com a mesma lista do histórico inteiro; conversa curta fica num pedido', async () => {
     const a = conversation('a', 3_000, 20);
-    const b = conversation('b', 3_000, 1);
+    const b = conversation('b', 30, 1);
     serve({ a, b });
 
     const pagedA = await read('a');
     expect(historyCalls().map((query) => [query.get('limit'), query.get('before'), query.get('work')]))
-      .toEqual([['40', null, null], ['1000000', 'a-2960', 'summary']]);
+      .toEqual([['40', null, null], ['0', 'a-2960', 'summary']]);
     fetchMock.mockClear();
     const pagedB = await read('b');
     expect(historyCalls()).toHaveLength(1);
@@ -212,7 +213,7 @@ describe('readPairHistory', () => {
 
     expect(feedOf(paged, [])).toEqual(feedOf(a, []));
     expect(feedOf(paged, []).feed).toHaveLength(10);
-    expect(historyCalls().map((query) => query.get('limit'))).toEqual(['40', '1000000', null]);
+    expect(historyCalls().map((query) => query.get('limit'))).toEqual(['40', '0', null]);
   });
 
   it('cancelada depois da cauda, não busca mais nada', async () => {

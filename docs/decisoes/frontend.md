@@ -298,8 +298,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
-  - A conversa do par (`readPairHistory`) lê de cada membro a cauda e, sem 40 recados com hora nela, o resto numa página resumida só; o
-    histórico inteiro só nas mesmas duas quedas. Recado sem hora não conta para parar.
+  - A conversa do par (`readPairHistory`) lê de cada membro a cauda e o resto numa página resumida só, sem limite; o histórico
+    inteiro só nas mesmas duas quedas.
     [Medição](#conversa-do-par-lida-do-fim-no-celular-29122026).
   - A página antiga é pedida com `work=summary`: cada trecho de raciocínios e chamadas chega num evento `work` já contado, e
     o detalhe vem por `work_from`/`work_to`, 40 chamadas por vez, quando a pessoa abre a linha. O que a conversa desenha fora do trecho
@@ -430,8 +430,8 @@ O que os clientes ouvem em `/events`:
 
 ## Conversa do par lida do fim no celular (29/12/2026)
 
-A tela de parear baixava o histórico inteiro de cada membro para mostrar os 40 recados mais recentes. Agora lê a cauda de 40 eventos e,
-faltando recado, o resto da conversa numa página com as ferramentas resumidas: dois pedidos por membro.
+A tela de parear baixava o histórico inteiro de cada membro para mostrar os 40 recados mais recentes. Agora lê a cauda de 40 eventos e
+o resto da conversa numa página com as ferramentas resumidas: dois pedidos por membro.
 
 Calculado em Python sobre transcripts do Claude deste notebook, que imita os eventos e o resumo do servidor (não é o tráfego real).
 JSON por membro, mediana e maior:
@@ -441,12 +441,13 @@ JSON por membro, mediana e maior:
 | 30 maiores (até 400 MB) | 7,2 MB · 27,8 MB | 0,30 MB · 6,3 MB | 16× |
 | 33 com recado de outra sessão e 400 eventos ou mais, 2 a 200 MB | 1,9 MB · 8,4 MB | 0,19 MB · 0,51 MB | 11,8× |
 
-- **Quase sempre vai até o começo.** Só 1 das 30 maiores, e nenhuma das 33, tinha 40 recados com hora. O Claude entrega sem hora o recado que chega com a sessão
+- **Vai sempre até o começo.** Só 1 das 30 maiores, e nenhuma das 33, tinha 40 recados com hora. O Claude entrega sem hora o recado que chega com a sessão
   parada, e a lista põe esses antes de todos: parar neles deixaria de fora um recado mais antigo com hora, que fecha a lista. O ganho vem do resumo.
-- **Uma página só** porque o servidor relê o transcript do fim a cada pedido, e quase toda conversa precisa ir até o começo. Em páginas de 100
+- **Uma página só, sem limite,** porque o servidor relê o transcript do fim a cada pedido, e quase toda conversa precisa ir até o começo. Em páginas de 100
   as 30 maiores iam a 32 pedidos no pior caso, com os mesmos bytes.
 - **A cauda é curta** porque vem com as ferramentas inteiras, que esta tela não mostra: com 400 eventos o ganho mediano cairia para 8,0× e
   4,0×.
+- **Servidor de antes das páginas** ignora o cursor e já responde tudo; o app descarta essa resposta e pede o histórico inteiro de novo.
 - **A lista só aparece completa**, como antes: a tela não tem estado de "ainda chegando".
 - **Sem prova ainda.** Nada foi medido num aparelho. Em rede rápida, dois pedidos em sequência podem não ser mais rápidos que um só.
 
