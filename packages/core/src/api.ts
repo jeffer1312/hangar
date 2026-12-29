@@ -3695,7 +3695,8 @@ export function deleteGuestForServer(server: Server, id: string): Promise<{ ok: 
 // EventSource da LISTA de UM servidor (baseUrl/token explícitos). ?token cross-origin (EventSource
 // não manda header e cross-origin não leva cookie); withCredentials same-origin. Por-servidor:
 // cada um tem o seu, falha isolada.
-export function openSessionsStream(s: Server, req = novoReq()): EventSourceLike {
+// `delta`: quem lê os quadros por `applyListFrame`; `rev` é o retrato que o `GET /api/sessions` acabou de entregar.
+export function openSessionsStream(s: Server, req = novoReq(), delta?: { rev?: string | null }): EventSourceLike {
   const o = apiEnv().origin;
   const base = baseOf(s);
   ensureConfirmedRoute(base);
@@ -3706,6 +3707,8 @@ export function openSessionsStream(s: Server, req = novoReq()): EventSourceLike 
   // Só o dono registra aparelho: token de convidado não conta. Vale o alvo, não o servidor ativo.
   const device = s.invite ? null : apiEnv().deviceIdentity?.();
   if (device) params.set('device', `${device.kind};${device.id}`);
+  if (delta) params.set('list_delta', '1');
+  if (delta?.rev) params.set('list_rev', delta.rev);
   const qs = params.toString();
   const url = `${base}/api/sessions/events${qs ? `?${qs}` : ''}`;
   return apiEnv().createEventSource(url, { withCredentials: isSameOrigin });

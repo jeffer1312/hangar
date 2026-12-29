@@ -6,6 +6,19 @@ Referência das rotas do dono documentadas fora do código. Arquitetura e instal
 `items` com referências de artefatos Claude (`id`, `url`, `title` e `version` opcional).
 A consulta é passiva e não publica conteúdo.
 
+**Lista ao vivo:** `GET /api/sessions/events` manda no evento `sessions` a lista inteira, um array de linhas, a cada mudança.
+Com `list_delta=1` na URL, os quadros `sessions` dessa conexão são objetos:
+
+| Quadro | Quando | O que o cliente faz |
+| --- | --- | --- |
+| `{seq, rows}` | o primeiro, e sempre que a diferença não for menor | troca a lista |
+| `{base, seq, rows, removed, order?}` | os seguintes | sobre o retrato `base`: tira os nomes de `removed`, troca no lugar as linhas de `rows` e põe as novas no fim. `order`, com todos os nomes, só vem quando a ordem não é essa |
+
+`seq` identifica o retrato e não diz nada além disso. Com um `base` que não é o seu, o cliente fecha a conexão e abre outra sem
+`list_delta`. `GET /api/sessions?list_delta=1` devolve o retrato em `x-hangar-list-rev`; mandado em `list_rev` na lista ao vivo aberta em seguida,
+o primeiro quadro já sai como diferença sobre ele. Vale uma vez, só para quem leu e enquanto o servidor não reinicia; fora disso,
+sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
+
 **Modo noite (Rust, somente o dono):** `GET /api/night` traz o estado, as sessões e o prazo das perguntas abertas;
 `POST /api/night` liga ou atualiza (hora de fim, sessões de fora, quem pode mesclar) e `POST /api/night/stop` desliga.
 `GET /api/night/reports` lista os relatórios e `POST /api/night/reports` marca visto, autoriza um item ou troca uma escolha.

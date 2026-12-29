@@ -187,7 +187,7 @@ it('Home real abre sessão com outro servidor pendente sem carregar criação oc
   const waiting = Promise.withResolvers<Response>();
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) =>
-    url === `${pending.baseUrl}/api/sessions` ? waiting.promise : respond(url, init));
+    url === `${pending.baseUrl}/api/sessions?list_delta=1` ? waiting.promise : respond(url, init));
   await act(async () => { root.render(React.createElement(Home)); await flush(); });
   expect(names()).toEqual(['healthy-before']);
   expect(container.textContent).toContain('fixture-healthy');
@@ -307,7 +307,7 @@ it.each(['GET', 'json'] as const)('Home real recupera os dois servidores ao remo
   const respond = fetchMock.getMockImplementation()!;
   let first = true;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-    if (url === `${pending.baseUrl}/api/sessions` && first) {
+    if (url === `${pending.baseUrl}/api/sessions?list_delta=1` && first) {
       first = false;
       oldSignal = init?.signal as AbortSignal;
       return phase === 'GET' ? old.promise : Promise.resolve({ ok: true, status: 200, json: () => oldJson.promise } as Response);
@@ -349,7 +349,7 @@ it('Home real remonta sem abortar GET antigo nem gerar queda falsa', async () =>
   const signals: AbortSignal[] = [];
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-    if (url === `${pending.baseUrl}/api/sessions` && signals.length < 2) {
+    if (url === `${pending.baseUrl}/api/sessions?list_delta=1` && signals.length < 2) {
       const signal = init?.signal as AbortSignal;
       signals.push(signal);
       if (signals.length === 1) {
