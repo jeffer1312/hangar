@@ -526,8 +526,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const opening = await getHistory(name, openingTail, signal, undefined, target);
       if (g !== histGen || !useChatStore.getState().loading) return;
       // O servidor respondeu: o aviso não pode cobrir o que acabou de aparecer.
-      clearTimeout(loadErrorTimer);
-      loadErrorTimer = undefined;
+      if (opening.length) {
+        clearTimeout(loadErrorTimer);
+        loadErrorTimer = undefined;
+      }
       useChatStore.setState({ opening });
     } catch {
       // A leitura da cauda inteira, que corre junto, é quem mostra a falha.
