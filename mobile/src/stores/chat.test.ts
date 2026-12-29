@@ -356,6 +356,39 @@ describe('primeira leitura que falha', () => {
     chat.release();
   });
 
+  test('o fim da conversa que já apareceu não é coberto pelo aviso enquanto a cauda desce', async () => {
+    _resetChatsForTests(0, 40);
+    let up = false;
+    const whole = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (!up) return offline();
+      return new URL(url).searchParams.get('limit') === '40' ? loaded() : whole.promise;
+    }));
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    up = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(chat.use.getState()).toMatchObject({ loading: true, error: '' });
+    expect(chat.use.getState().opening.map((e) => e.id)).toEqual(['a:1']);
+    whole.resolve(loaded());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState()).toMatchObject({ loading: false, error: '' });
+    chat.release();
+  });
+
+  test('releitura que falha com a conversa na tela não a cobre', async () => {
+    let answer = loaded;
+    const { chat, state } = answers(() => answer());
+    await vi.advanceTimersByTimeAsync(0);
+    answer = offline;
+    chat.setIdentity({ provider: 'claude', jsonl: '/p/a.jsonl' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state()).toMatchObject({ loading: false, error: '' });
+    expect(state().events.map((e) => e.id)).toEqual(['a:1']);
+    chat.release();
+  });
+
   test('tocar em tentar de novo troca o aviso pelo carregando e lê na hora', async () => {
     const { chat, fetchMock, state } = answers(offline);
     await vi.advanceTimersByTimeAsync(5_000);
