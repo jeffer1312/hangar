@@ -52,8 +52,12 @@ impl Source {
         read.await.unwrap_or_else(|e| Err(unreachable(&e)))
     }
 
-    /// `limit` nulo é sem limite. `account` já vem conferido: entra no endereço como está.
+    /// `limit` nulo é sem limite.
     pub async fn set_machine_limit(&self, account: &str, limit: Option<NonZeroU32>) -> Result<(), Fault> {
+        // O nome entra no endereço: barra ou ponto ali alcançaria outra rota com a chave de administração.
+        if account.is_empty() || !account.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(Fault::Missing);
+        }
         let (agent, url, key) = (self.agent.clone(), format!("{}/accounts/{account}/machine-limit", self.base), self.key.clone());
         let body = serde_json::json!({"machine_limit": limit}).to_string();
         let write = tokio::task::spawn_blocking(move || {
@@ -104,6 +108,11 @@ mod tests {
         let (url, served) = once("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
         assert_eq!(Source::new(&url, "chave").set_machine_limit("ana", None).await, Err(Fault::Missing));
         served.await.unwrap();
+
+        // Nem sai da máquina: o endereço não tem quem responda.
+        for name in ["", "../overview", "a/b"] {
+            assert_eq!(Source::new("http://connect.invalid", "chave").set_machine_limit(name, None).await, Err(Fault::Missing), "{name:?}");
+        }
     }
 
     #[tokio::test]

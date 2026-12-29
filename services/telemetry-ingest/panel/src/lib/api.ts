@@ -1,6 +1,6 @@
-import { keepPreviousData, QueryCache, QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, QueryCache, QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import type { ConnectOverview, Summary, Trail } from "./types";
+import type { ConnectAccount, ConnectOverview, Summary, Trail } from "./types";
 
 export class HttpError extends Error {
   readonly status: number;
@@ -83,17 +83,27 @@ export function useConnect() {
   return { ...query, data: query.data?.view, off: query.data?.off, lost: query.isError || (!query.data && query.errorUpdateCount > 0) };
 }
 
+const limitKey = (account: string) => ["machine-limit", account];
+
 // `null` é sem limite. A conta muda na leitura guardada: a próxima releitura só confirma.
 export function useMachineLimit(account: string) {
   const client = useQueryClient();
   return useMutation({
+    mutationKey: limitKey(account),
     mutationFn: (machine_limit: number | null) => api<void>("/panel/connect/accounts/" + encodeURIComponent(account) + "/machine-limit", { method: "PUT", json: { machine_limit } }),
     onSuccess: async (_, machine_limit) => {
       await client.cancelQueries({ queryKey: ["connect"] });
       client.setQueryData<{ view?: ConnectOverview }>(["connect"], old => old?.view && { ...old, view: { ...old.view, accounts: old.view.accounts.map(a => (a.name === account ? { ...a, machine_limit } : a)) } });
     },
-    onError: e => { if (isUnauthorized(e)) client.invalidateQueries({ queryKey: ["me"] }); },
+    // A resposta pode ter se perdido com o limite já gravado: relê para mostrar o que vale.
+    onError: e => client.invalidateQueries({ queryKey: [isUnauthorized(e) ? "me" : "connect"] }),
   });
+}
+
+// O último envio falhou e o limite continua outro, mesmo com o controle já fora da tela.
+export function useLimitUnsaved(account: ConnectAccount) {
+  const last = useMutationState({ filters: { mutationKey: limitKey(account.name) }, select: m => m.state }).at(-1);
+  return last?.status === "error" && last.variables !== account.machine_limit;
 }
 
 export function useMe() {

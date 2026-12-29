@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::rejection::QueryRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -561,7 +561,7 @@ async fn connect_overview(State(panel): State<Panel>, headers: HeaderMap) -> Res
     }
 }
 
-async fn connect_machine_limit(State(panel): State<Panel>, headers: HeaderMap, Path(account): Path<String>, body: axum::Json<MachineLimit>) -> Response {
+async fn connect_machine_limit(State(panel): State<Panel>, headers: HeaderMap, Path(account): Path<String>, body: Result<axum::Json<MachineLimit>, JsonRejection>) -> Response {
     if !same_origin(&headers) {
         return error(StatusCode::FORBIDDEN, "origin");
     }
@@ -569,10 +569,7 @@ async fn connect_machine_limit(State(panel): State<Panel>, headers: HeaderMap, P
         Ok(source) => source,
         Err(response) => return response,
     };
-    // O nome vai para o endereço do Connect: barra ou ponto ali alcançaria outra rota.
-    if account.is_empty() || !account.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return error(StatusCode::NOT_FOUND, "connect_missing");
-    }
+    let Ok(body) = body else { return error(StatusCode::BAD_REQUEST, "limit") };
     match source.set_machine_limit(&account, body.machine_limit).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(fault) => connect_fault(&fault),

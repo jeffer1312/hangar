@@ -6,7 +6,7 @@ import { Figures } from "@/components/figures";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { HttpError, useConnect, useMachineLimit } from "@/lib/api";
+import { HttpError, useConnect, useLimitUnsaved, useMachineLimit } from "@/lib/api";
 import { accountGroup, action, connectView, eventDay, eventMethod, joined, lastUse, machineUse, METHOD, methods, nameLabel, outcome, runs, since, sortAccounts, stamp, type FailureGroup, type Method, type Sort } from "@/lib/connect";
 import { clock, fmt, quantity } from "@/lib/format";
 import { section } from "@/lib/sections";
@@ -146,13 +146,14 @@ function MachineLimit({ a, limit }: { a: ConnectAccount; limit: number | null })
   const save = useMachineLimit(a.name);
   const value = draft === undefined ? limit : draft, dirty = value !== limit, used = a.machines.length;
   const change = (v: number | null) => { save.reset(); setDraft(v); };
+  const failed = save.isError && dirty, saved = save.isSuccess && !dirty;
   const code = save.error instanceof HttpError ? save.error.code ?? "" : "";
   return (
     <div role="group" aria-label={"Limite de máquinas de " + a.name} className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-border-strong bg-background px-3.5 py-3">
       <div className="min-w-0 flex-[1_1_220px]">
         <b className="block text-[14px] font-medium">Limite de máquinas</b>
-        <span role="status" className={cn("block text-[12.5px]", save.isError ? "text-destructive" : save.isSuccess && !dirty ? "text-ok" : "text-muted-foreground")}>
-          {save.isError ? ERRORS[code] ?? "Não foi possível salvar." : save.isSuccess && !dirty ? "Salvo."
+        <span role="status" className={cn("block text-[12.5px]", failed ? "text-destructive" : saved ? "text-ok" : "text-muted-foreground")}>
+          {failed ? ERRORS[code] ?? "Não foi possível salvar." : saved ? "Salvo."
             : value === null ? "Pode ligar quantas quiser." : value < used ? "Nenhuma máquina cai, só não entra outra." : "Celular não conta."}
         </span>
       </div>
@@ -192,6 +193,7 @@ const ROW = "md:grid md:grid-cols-[minmax(0,1.5fr)_minmax(0,1.15fr)_minmax(0,1.4
 function Account({ a, now, open, onToggle }: { a: ConnectAccount; now: number; open: boolean; onToggle: () => void }) {
   const [date, elapsed] = joined(a.created_at, now), use = lastUse(a), used = use ? since(use) : null, ways = methods(a);
   const online = a.machines.filter(m => m.online).length, id = "conta-" + a.name, fleet = machineUse(a);
+  const unsaved = useLimitUnsaved(a) && !open;
   return (
     <div className={cn("transition-colors", open && "bg-primary/[0.07]")}>
       <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} onClick={onToggle}
@@ -203,6 +205,7 @@ function Account({ a, now, open, onToggle }: { a: ConnectAccount; now: number; o
               {a.active ? null : <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[12.5px] text-muted-foreground">Desativada</span>}</span>
             <span className="block text-[12.5px] text-muted-foreground md:hidden">entrou <b className="font-medium text-foreground">{date}</b></span>
             <span className={cn("block text-[12.5px] tabular md:hidden", fleet.full ? "text-warn" : "text-muted-foreground")}>máquinas: {fleet.text}</span>
+            {unsaved ? <span className="block text-[12.5px] text-destructive md:hidden">limite não salvo</span> : null}
           </span>
         </span>
         <span className="hidden tabular md:block"><b className="block font-medium leading-tight">{date}</b><span className="text-[12.5px] text-muted-foreground">{elapsed}</span></span>
@@ -211,6 +214,7 @@ function Account({ a, now, open, onToggle }: { a: ConnectAccount; now: number; o
         <span className="hidden text-[13.5px] tabular md:block">
           <span className={cn("block leading-tight", fleet.full ? "font-medium text-warn" : "text-foreground")}><span className="sr-only">máquinas: </span>{fleet.text}</span>
           <span className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground"><Dot on={online > 0} />{online} online</span>
+          {unsaved ? <span className="block text-[12.5px] text-destructive">limite não salvo</span> : null}
         </span>
         <span className="hidden text-[13.5px] text-muted-foreground tabular md:block">{a.devices.length}<span className="sr-only">{a.devices.length === 1 ? " aparelho" : " aparelhos"}</span></span>
         <span className="shrink-0 text-right md:hidden">

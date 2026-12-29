@@ -276,7 +276,9 @@ mod tests {
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/data", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/events", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/connect", None, None).await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(call(app_with_panel(offline()), "PUT", "/panel/connect/accounts/ana/machine-limit", None, Some(json!({"machine_limit": 5}))).await.0, StatusCode::UNAUTHORIZED);
+        for body in [json!({"machine_limit": 5}), json!({})] {
+            assert_eq!(call(app_with_panel(offline()), "PUT", "/panel/connect/accounts/ana/machine-limit", None, Some(body)).await.0, StatusCode::UNAUTHORIZED);
+        }
         assert_eq!(call(app_with_panel(offline()), "POST", "/panel/api/invites", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/trail?machine=x&day=y", None, None).await.0, StatusCode::UNAUTHORIZED);
         // Consulta que nem desserializa também é 401 sem sessão.
