@@ -230,7 +230,13 @@ fn secret_name(name: &str) -> bool {
 /// Campo cujo valor a conversa não mostra. Mais largo que `secret_name`, que tira o campo do pedido: um `key` que o
 /// agente precisa usar continua chegando a ele.
 fn hidden_name(name: &str) -> bool {
-    const WORDS: [&str; 12] = ["sig", "chave", "chaves", "senha", "pwd", "passwd", "passphrase", "credential", "credentials", "auth", "jwt", "bearer"];
+    secret_name(name) || name_words(name).split(' ').any(|word| WORDS.contains(&word) || word.ends_with("key") || word.ends_with("keys"))
+}
+
+/// Palavras que fazem de um nome o de uma credencial.
+const WORDS: [&str; 12] = ["sig", "chave", "chaves", "senha", "pwd", "passwd", "passphrase", "credential", "credentials", "auth", "jwt", "bearer"];
+
+fn name_words(name: &str) -> String {
     let mut words = String::new();
     let mut previous_lower = false;
     for c in name.chars() {
@@ -240,7 +246,20 @@ fn hidden_name(name: &str) -> bool {
         words.extend(kept.to_lowercase());
         previous_lower = c.is_lowercase();
     }
-    secret_name(name) || words.split(' ').any(|word| WORDS.contains(&word) || word.ends_with("key") || word.ends_with("keys"))
+    words
+}
+
+/// Se o nome de campo escondido garante a credencial, e por isso o valor some também do resto do pedido. O que só termina em `key` não garante:
+/// `cache_key=production` apagaria uma palavra comum.
+fn certain_name(name: &str) -> bool {
+    let words = name_words(name);
+    secret_name(name) || matches!(words.trim(), "key" | "keys")
+        || words.split(' ').any(|word| WORDS.contains(&word) || matches!(word, "api" | "access" | "private"))
+}
+
+/// Cara de chave, e não de palavra: comprido ou com número.
+fn looks_secret(value: &str) -> bool {
+    value.chars().all(|c| c.is_ascii_graphic()) && !value.contains("://") && (value.len() >= 16 || (value.len() >= 6 && value.contains(|c: char| c.is_ascii_digit())))
 }
 
 /// Todo valor simples dentro de `value`.
@@ -255,8 +274,8 @@ fn collect_texts(value: &Value, out: &mut Vec<String>) {
 }
 
 /// `PROJ-1234` num campo `key` é o número do ticket, que o pedido repete à vista.
-fn is_identifier(value: &Value) -> bool {
-    value.as_str().and_then(|text| text.split_once('-')).is_some_and(|(project, number)| {
+fn is_identifier(value: &str) -> bool {
+    value.split_once('-').is_some_and(|(project, number)| {
         project.starts_with(|c: char| c.is_ascii_uppercase())
             && project.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
             && !number.is_empty()
@@ -273,13 +292,17 @@ fn collect_hidden(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Array(items) => items.iter().for_each(|item| collect_hidden(item, out)),
         Value::Object(fields) => fields.iter().for_each(|(name, item)| match hidden_name(name) {
-            true if name.eq_ignore_ascii_case("key") && is_identifier(item) => {}
-            true => collect_texts(item, out),
+            true if name.eq_ignore_ascii_case("key") && item.as_str().is_some_and(is_identifier) => {}
+            true => {
+                let mut texts = Vec::new();
+                collect_texts(item, &mut texts);
+                out.extend(texts.into_iter().filter(|text| certain_name(name) || looks_secret(text)));
+            }
             false => collect_hidden(item, out),
         }),
         Value::String(text) => match embedded(text) {
             Some(inner) => collect_hidden(&inner, out),
-            None => out.extend(credentials(text).into_iter().map(|at| text[at].to_owned())),
+            None => out.extend(repeated_credentials(text)),
         },
         _ => {}
     }
@@ -383,15 +406,14 @@ impl<'a> Fields<'a> {
     /// As credenciais do aviso, para tirá-las também de onde se repetem: um link, o corpo inteiro. A maior primeiro.
     pub(crate) fn hidden_values(&self) -> Vec<String> {
         let mut values = Vec::new();
-        for (name, value) in self.kept.headers.iter().cloned().chain(form(&self.kept.query)) {
-            if hidden_name(&name) {
-                values.extend(value.split_whitespace().map(str::to_owned));
-                values.push(value);
-            }
+        let headers = self.kept.headers.iter().filter(|(name, _)| hidden_name(name)).cloned();
+        for (_, value) in headers.chain(form(&self.kept.query).filter(|(name, _)| hidden_name(name) && certain_name(name))) {
+            values.extend(value.split_whitespace().map(str::to_owned));
+            values.push(value);
         }
         match &self.json {
             Some(json) => collect_hidden(json, &mut values),
-            None => values.extend(credentials(&self.raw).into_iter().map(|at| self.raw[at].to_owned())),
+            None => values.extend(repeated_credentials(&self.raw)),
         }
         values.retain(|value| value.len() >= SECRET_MIN);
         values.sort_by_key(|value| std::cmp::Reverse(value.len()));
@@ -413,7 +435,7 @@ impl<'a> Fields<'a> {
             Value::String(text) => text,
             value => serde_json::to_string_pretty(&value).unwrap_or_default(),
         };
-        Some(hide_in(text, secrets))
+        Some(hide_in(text, secrets, false))
     }
 
     /// A primeira condição que não bate; valor ausente nunca bate, nem em `ne`.
@@ -509,28 +531,79 @@ pub(crate) fn render_name(template: &str, fields: &Fields<'_>) -> String {
     substitute(template, |path| fields.text(path).unwrap_or_default().chars().take(NAME_VALUE_LIMIT).collect())
 }
 
-/// O valor de cada `nome=valor` com nome de credencial: num link, num formulário ou solto no texto.
-fn credentials(text: &str) -> Vec<Range<usize>> {
-    let mut found = Vec::<Range<usize>>::new();
-    for (at, _) in text.match_indices('=') {
-        if found.last().is_some_and(|last| at < last.end) { continue; }
-        let name = &text[text[..at].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).len()..at];
-        // Comando que busca a credencial não a mostra.
-        if !hidden_name(name) || ["$(", "${"].iter().any(|open| text[at + 1..].starts_with(open)) { continue; }
-        let (mut start, value) = (at + 1, &text[at + 1..]);
-        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
-        let len = match quote {
-            Some(quote) => {
-                start += 1;
-                value[1..].find(quote).unwrap_or(value.len() - 1)
-            }
-            None => value
-                .find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | '`' | '\\' | ';' | '<' | '>' | ')' | ']'))
-                .unwrap_or(value.len()),
-        };
-        if len > 0 { found.push(start..start + len); }
+/// O valor de uma credencial no texto. `certain`: também se tira de onde ele se repete.
+struct Credential {
+    at: Range<usize>,
+    certain: bool,
+}
+
+/// O valor que começa em `start`: o que está entre as aspas, que podem ter barra (JSON dentro de texto), ou até acabar a palavra.
+fn value_at(text: &str, mut start: usize, colon: bool) -> (Range<usize>, bool) {
+    let quoted = |start: usize| {
+        let rest = &text[start..];
+        let slashes = rest.len() - rest.trim_start_matches('\\').len();
+        rest[slashes..].chars().next().filter(|c| matches!(c, '"' | '\'')).map(|quote| (quote, slashes))
+    };
+    if quoted(start).is_none() {
+        let rest = &text[start..];
+        let scheme = ["bearer", "basic", "token"].iter().find(|scheme| rest.get(..scheme.len()).is_some_and(|word| word.eq_ignore_ascii_case(scheme)));
+        if let Some(after) = scheme.map(|scheme| &rest[scheme.len()..]).filter(|after| after.starts_with([' ', '\t'])) {
+            start = text.len() - after.trim_start_matches([' ', '\t']).len();
+        }
+    }
+    if let Some((quote, slashes)) = quoted(start) {
+        let from = start + slashes + 1;
+        let value = &text[from..];
+        // Aspas com mais barras que as da abertura são do próprio valor.
+        let len = value.match_indices(quote).find_map(|(at, _)| {
+            let escapes = at - value[..at].trim_end_matches('\\').len();
+            (escapes <= slashes).then_some(at - escapes)
+        });
+        return (from..from + len.unwrap_or(value.len()), true);
+    }
+    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '\\' | ';' | '<' | '>' | ')' | ']')
+        || if colon { c == ',' } else { matches!(c, '&' | '#') };
+    let value = &text[start..];
+    let value = &value[..value.find(ends).unwrap_or(value.len())];
+    let value = if colon && !value.starts_with("${") { value.trim_end_matches(['}', '.']) } else { value };
+    (start..start + value.len(), false)
+}
+
+/// As credenciais que o próprio texto denuncia pelo nome: `nome=valor`, `nome: valor` e `"nome": "valor"`. `prose`: o texto é o
+/// pedido de quem criou a tarefa, em que "a chave: peça ao dono" é frase, e só se esconde o que tem cara de chave.
+fn credentials(text: &str, prose: bool) -> Vec<Credential> {
+    let (mut found, mut read) = (Vec::new(), 0);
+    for (at, separator) in text.match_indices(['=', ':']) {
+        // Dentro de um valor já lido: relê-lo a cada sinal travaria num aviso feito para isso.
+        if at < read { continue; }
+        let colon = separator == ":";
+        let mut before = &text[..at];
+        let mut start = at + 1;
+        if colon {
+            before = before.trim_end_matches([' ', '\t']).trim_end_matches(['"', '\'', '\\']);
+            start = text.len() - text[start..].trim_start_matches([' ', '\t']).len();
+            if text[start..].starts_with([':', '{', '[']) { continue; }
+        }
+        let (outside, name) = before.split_at(before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).len());
+        // `\nsenha`: a quebra de linha escapada do JSON não é do nome.
+        let after_break = name.strip_prefix(['n', 'r', 't']).filter(|_| outside.ends_with('\\'));
+        let Some(name) = [Some(name), after_break].into_iter().flatten().find(|name| hidden_name(name)) else { continue };
+        let (at, quoted) = value_at(text, start, colon);
+        if !quoted { read = at.end; }
+        let value = text[at.clone()].replace(JOINER, "");
+        // Comando ou variável que busca a credencial não a mostra.
+        if value.is_empty() || value == "null" || !hangar_core::secrets::literal(&value) { continue; }
+        let likely = looks_secret(&value);
+        if colon && prose && !likely && !(quoted && !value.contains(|c: char| c.is_whitespace() || c == '<')) { continue; }
+        if is_identifier(&value) && (name.eq_ignore_ascii_case("key") || (colon && prose)) { continue; }
+        read = at.end;
+        found.push(Credential { at, certain: certain_name(name) && (!colon || quoted || likely) });
     }
     found
+}
+
+fn repeated_credentials(text: &str) -> impl Iterator<Item = String> + '_ {
+    credentials(text, false).into_iter().filter(|found| found.certain).map(|found| text[found.at].to_owned())
 }
 
 /// A senha de cada `usuario:senha@host`. Fora de um link, só com cara de host depois do `@`.
@@ -563,11 +636,11 @@ fn mask(text: &str, hidden: Vec<Range<usize>>) -> String {
 }
 
 /// Tira as credenciais do texto: as do aviso onde se repetem, e as que o próprio texto denuncia.
-fn hide_in(mut text: String, secrets: &[String]) -> String {
+fn hide_in(mut text: String, secrets: &[String], prose: bool) -> String {
     for secret in secrets.iter().filter(|secret| !HIDDEN_KEY.contains(secret.as_str())) {
         if text.contains(secret.as_str()) { text = text.replace(secret.as_str(), HIDDEN); }
     }
-    let text = mask(&text, credentials(&text));
+    let text = mask(&text, credentials(&text, prose).into_iter().map(|found| found.at).collect());
     mask(&text, login_passwords(&text))
 }
 
@@ -575,8 +648,10 @@ fn hide_in(mut text: String, secrets: &[String]) -> String {
 /// ele pula.
 fn screened(text: String, secrets: &[String]) -> String {
     const HELD: [(&str, &str); 2] = [("`••• chave escondida`", "*\u{e001}*"), (HIDDEN, "*\u{e000}*")];
-    let held = HELD.iter().fold(hide_in(text, secrets), |text, (shown, held)| text.replace(shown, held));
-    let clean = hangar_core::secrets::scrub(&held).into_owned();
+    // O traço invisível que o `defuse` põe depois do cifrão faria de `$CHAVE` um valor.
+    let text = text.replace(&format!("${JOINER}"), "$");
+    let held = HELD.iter().fold(hide_in(text, secrets, true), |text, (shown, held)| text.replace(shown, held));
+    let clean = hangar_task_cards::scrub(&held);
     HELD.iter().fold(clean, |text, (shown, held)| text.replace(held, shown))
 }
 
@@ -793,6 +868,44 @@ mod tests {
         assert_eq!(shown("Use Authorization: Bearer {{body.key}}", r#"{"key":"segredo-4"}"#), "Use Authorization: Bearer `••• chave escondida`");
         let plain = "Rode TOKEN=$(cat arquivo) e avise ana@x.dev às 10:30.";
         assert_eq!(shown(plain, "{}"), plain);
+    }
+
+    /// O corpo que não é JSON inteiro, ou que o traz dentro de um texto com as aspas escapadas.
+    #[test]
+    fn a_named_credential_is_hidden_with_a_colon_too() {
+        let shown = |template: &str, body: &str| {
+            let kept = notice(&[], body).read();
+            let fields = Fields::new(&kept);
+            render_shown(template, &fields, &fields.hidden_values())
+        };
+        for body in [
+            r#"deploy {"token": "segredo-1", "step": 3}"#,
+            r#"deploy {\"token\": \"segredo-1\", \"step\": 3}"#,
+            "deploy step\nsenha: segredo-1",
+            "deploy step\nAuthorization: Token segredo-1",
+            "deploy {token: segredo-1, step: 3}",
+        ] {
+            let nested = json!({"log": body}).to_string();
+            for text in [shown("{{body}}", body), shown("{{body.log}}", &nested), shown("{{body}}", &nested)] {
+                assert!(!text.contains("segredo-1") && text.contains("deploy") && text.contains("step"), "{text}");
+            }
+        }
+        let handwritten = shown(r#"Use a chave: a1b2c3d4 e mande {"api_key": "abcdefgh"}."#, "{}");
+        assert_eq!(handwritten, r#"Use a chave: ••• e mande {"api_key": "•••"}."#);
+    }
+
+    #[test]
+    fn ordinary_words_and_references_of_the_request_stay() {
+        let shown = |template: &str, body: &str| {
+            let kept = notice(&[], body).read();
+            let fields = Fields::new(&kept);
+            render_shown(template, &fields, &fields.hidden_values())
+        };
+        let text = shown("Publique em production: {{body.link}} e {{body.note}}", &json!({"link": "https://x.dev/?cache_key=production", "note": "API_KEY=$CHAVE npm run deploy"}).to_string());
+        assert_eq!(text, "Publique em production: `https://x.dev/?cache_key=•••` e `API_KEY=$CHAVE npm run deploy`");
+        for plain in ["Rode API_KEY=$CHAVE e TOKEN=${TOKEN} agora.", "A chave: peça ao dono. Autenticação Bearer token da API.", "Senha: a do cofre; chave: PROJ-1234."] {
+            assert_eq!(shown(plain, "{}"), plain);
+        }
     }
 
     #[test]

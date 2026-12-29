@@ -161,7 +161,7 @@ mod tests {
         cards.record(&Sent { card: card.clone(), tag: Some("aviso-w1".into()), shown: "Chave `•••`".into() }, &raw).unwrap();
         let timed = hangar_api::chat::TaskCard { name: "De hora em hora".into(), sent_at: 1_798_545_600.0, ..Default::default() };
         let seq = cards.record(&Sent { card: timed.clone(), tag: None, shown: "Confira a fila.".into() }, "Confira a fila.").unwrap();
-        cards.bind(seq, "conversa").unwrap();
+        cards.bind(seq, "chave", Some("conversa")).unwrap();
         // Só este teste do crate instala o registro.
         hangar_task_cards::install(cards);
         let sent = clip_for_wire(ChatEvent { text: Some(raw.clone()), ..crate::event(hangar_api::chat::ChatKind::UserMsg, "u1".into()) }, None);

@@ -606,7 +606,7 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
                 let tail = records.archived_claude_tail(record,Path::new(path),home,1)?;
                 st.preview = head.preview;st.has_user = true;st.head_done = true;st.cwd = found.cwd.clone();
                 st.last_text = tail.iter().rev().find(|event|event.text.as_ref().is_some_and(|text|!text.is_empty()))
-                    .and_then(|event|hangar_transcript::wire::clip_for_wire(event.clone(),None).text).unwrap_or_default();
+                    .and_then(|event|hangar_transcript::wire::clip_for_wire(event.clone(),st.conversation.as_deref()).text).unwrap_or_default();
             }
             st.offset = st.offset.max(start);
             Some((record["id"].as_str().ok_or_else(invalid)?, imported))

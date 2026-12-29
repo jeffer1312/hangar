@@ -22,8 +22,6 @@ const HIDDEN: &str = "•••";
 const CLOCK_SLACK_S: f64 = 5.0;
 /// Pedido repetido (de horário) espera na fila de uma sessão ocupada, mas não casa com a mesma frase de outro dia.
 const MATCH_WINDOW_S: f64 = 12.0 * 3600.0;
-/// Sem saber a conversa do envio, só a mensagem logo depois dele: a mesma frase noutra conversa é da pessoa.
-const UNBOUND_WINDOW_S: f64 = 600.0;
 /// Há transcript que grava a hora sem a fração; a da fila tem.
 const TRUNCATED_TS_SLACK_S: f64 = 1.0;
 /// O aviso guarda mais: sem o registro, a mensagem antiga perde o cartão e mostra os valores escondidos.
@@ -60,12 +58,28 @@ struct Claim {
     id: String,
 }
 
+/// Uma entrada da fila do Hangar.
+#[derive(Clone, Debug)]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+    pub ts: f64,
+    /// Quando saiu para o agente: `None` ainda espera, e `INFINITY` saiu junto com outra, sem mensagem só dela.
+    pub left_at: Option<f64>,
+}
+
+/// As entradas da fila durável de uma sessão, pela chave dela.
+type QueueReader = Box<dyn Fn(&str) -> std::io::Result<Vec<Queued>> + Send + Sync>;
+
 /// Pedido sem etiqueta.
 struct Repeated {
     seq: i64,
     key: String,
+    words: usize,
     sent_at: f64,
-    /// `None`: a abertura ainda não disse em que conversa o pedido caiu.
+    /// A chave da sessão que o recebeu.
+    session: Option<String>,
+    /// `None`: o agente ainda não criou a conversa em que o pedido caiu.
     conversation: Option<String>,
     claim: Option<Claim>,
     /// A bolha da fila que mostra este envio enquanto a mensagem não chega; só na memória.
@@ -83,6 +97,7 @@ struct Index {
 pub struct Cards {
     connection: Mutex<Connection>,
     index: Mutex<Index>,
+    queue: Option<QueueReader>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -152,14 +167,51 @@ fn rewrite<'t>(text: &'t str, lines: Vec<(usize, &'t str)>, find: impl Fn(usize,
     (out, card)
 }
 
+/// Se `text` traz o pedido de `words` palavras em linhas só dele: a fila junta as mensagens com quebra de linha.
+fn has_lines_of(text: &str, words: usize, key: &str) -> bool {
+    let offset = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
+    text.lines().filter(|line| !line.trim().is_empty()).any(|line| {
+        let start = offset(line);
+        let Some(last) = words.checked_sub(1).and_then(|at| text[start..].split_whitespace().nth(at)) else { return false };
+        let end = offset(last) + last.len();
+        text[end..].lines().next().is_none_or(|rest| rest.trim().is_empty()) && text_key(&text[start..end]) == key
+    })
+}
+
+/// O limpador comum do Hangar no texto do cartão. Ele mascara a palavra depois de `Bearer`, e "Bearer token" de quem explica
+/// a autenticação não é credencial.
+pub fn scrub(text: &str) -> String {
+    const HELD: char = '\u{e002}';
+    let ordinary = |word: &str| {
+        let mut rest = word.chars();
+        rest.next();
+        word.chars().count() < 16 && word.chars().all(char::is_alphabetic) && (rest.all(char::is_lowercase) || word.chars().all(char::is_uppercase))
+    };
+    let lower = text.to_ascii_lowercase();
+    let (mut held, mut copied) = (String::with_capacity(text.len()), 0);
+    for (at, scheme) in lower.match_indices("bearer") {
+        let end = at + scheme.len();
+        let next = text[end..].trim_start_matches([' ', '\t']);
+        if next.len() == text.len() - end || lower[..at].trim_end().ends_with("authorization:") { continue; }
+        let word = next.split(char::is_whitespace).next().unwrap_or_default().trim_matches(|c: char| !c.is_alphanumeric());
+        if !ordinary(word) { continue; }
+        held.push_str(&text[copied..end]);
+        held.push(HELD);
+        copied = end;
+    }
+    held.push_str(&text[copied..]);
+    hangar_core::secrets::scrub(&held).replace(HELD, "")
+}
+
 impl Repeated {
     fn is_of(&self, id: &str, ts: f64, conversation: Option<&str>) -> bool {
         // A conversa levada a outro agente mostra a mesma mensagem com outra identidade.
         if self.claim.as_ref().is_some_and(|claim| claim.id == id && claim.ts == ts) { return true; }
         let here = match (&self.conversation, conversation) {
             (Some(own), Some(read)) => own == read,
-            (None, _) => ts <= self.sent_at + UNBOUND_WINDOW_S,
-            (Some(_), None) => true,
+            // A mesma frase pode ser da pessoa: sem saber onde o pedido caiu, nenhuma mensagem fica com ele.
+            (None, Some(_)) => false,
+            (_, None) => true,
         };
         if !here { return false; }
         if !id.starts_with(WAITING) { return self.claim.as_ref().is_none_or(|claim| claim.id == id || ts <= claim.ts); }
@@ -172,18 +224,18 @@ impl Index {
     fn load(connection: &Connection) -> rusqlite::Result<Self> {
         let mut index = Self::default();
         let mut statement = connection.prepare(
-            "SELECT seq, tag, text_key, words_before, words_after, sent_at, conversation, seen_at, seen_id FROM task_cards ORDER BY sent_at, seq",
+            "SELECT seq, tag, text_key, words_before, words_after, sent_at, conversation, seen_at, seen_id, session FROM task_cards ORDER BY sent_at, seq",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let (seq, key) = (row.get(0)?, row.get(2)?);
+            let words = |at: usize| row.get::<_, i64>(at).map(|count| usize::try_from(count).unwrap_or(0));
             if let Some(tag) = row.get(1)? {
-                let words = |at: usize| row.get::<_, i64>(at).map(|count| usize::try_from(count).unwrap_or(0));
                 index.notices.insert(tag, Notice { seq, key, before: words(3)?, after: words(4)? });
                 continue;
             }
             let claim = row.get::<_, Option<f64>>(7)?.zip(row.get(8)?).map(|(ts, id)| Claim { ts, id });
-            index.repeated.push(Repeated { seq, key, sent_at: row.get(5)?, conversation: row.get(6)?, claim, waiting: None });
+            index.repeated.push(Repeated { seq, key, words: words(4)?, sent_at: row.get(5)?, session: row.get(9)?, conversation: row.get(6)?, claim, waiting: None });
         }
         Ok(index)
     }
@@ -197,6 +249,22 @@ impl Index {
     fn row(&mut self, seq: i64) -> Option<&mut Repeated> {
         self.repeated.iter_mut().find(|row| row.seq == seq)
     }
+
+    /// A entrada da fila de cada envio deste texto na sessão. A frase igual que a pessoa pôs na fila vem depois da dele.
+    fn entries<'q>(&self, session: &str, key: &str, same: &[&'q Queued]) -> HashMap<i64, &'q Queued> {
+        let mut first = HashMap::<i64, &'q Queued>::new();
+        for &entry in same {
+            let owner = self.repeated[self.around(entry.ts)].iter().rev().find(|row| row.key == key && row.session.as_deref() == Some(session));
+            let Some(row) = owner else { continue };
+            let kept = first.entry(row.seq).or_insert(entry);
+            if entry.ts < kept.ts { *kept = entry; }
+        }
+        first
+    }
+}
+
+fn same_text<'q>(entries: &'q [Queued], key: &str) -> Vec<&'q Queued> {
+    entries.iter().filter(|entry| text_key(&entry.text) == key).collect()
 }
 
 impl Cards {
@@ -215,12 +283,18 @@ impl Cards {
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS task_cards (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT, text_key TEXT NOT NULL, words_before INTEGER NOT NULL,
-                words_after INTEGER NOT NULL, sent_at REAL NOT NULL, conversation TEXT, seen_at REAL, seen_id TEXT,
+                words_after INTEGER NOT NULL, sent_at REAL NOT NULL, session TEXT, conversation TEXT, seen_at REAL, seen_id TEXT,
                 card TEXT NOT NULL, shown TEXT NOT NULL
             );",
         )?;
         let index = Index::load(&connection)?;
-        Ok(Self { connection: Mutex::new(connection), index: Mutex::new(index) })
+        Ok(Self { connection: Mutex::new(connection), index: Mutex::new(index), queue: None })
+    }
+
+    /// Quem lê a fila: o pedido que ainda espera nela não é a mensagem que apareceu na conversa.
+    #[must_use]
+    pub fn with_queue(self, read: impl Fn(&str) -> std::io::Result<Vec<Queued>> + Send + Sync + 'static) -> Self {
+        Self { queue: Some(Box::new(read)), ..self }
     }
 
     /// `dispatched`: o texto exato que vai ao agente. Grava só a impressão digital dele, nunca o texto. Devolve o número do
@@ -231,7 +305,7 @@ impl Cards {
         let words = |text: &str| text.split_whitespace().count();
         let (before, after) = sent.tag.as_deref()
             .and_then(|tag| notice_lines(dispatched).find(|(_, found)| *found == tag))
-            .map_or((0, 0), |(at, _)| (words(&dispatched[..at]), words(&dispatched[at..])));
+            .map_or_else(|| (0, words(dispatched)), |(at, _)| (words(&dispatched[..at]), words(&dispatched[at..])));
         let connection = lock(&self.connection);
         connection.execute(
             "INSERT INTO task_cards(tag, text_key, words_before, words_after, sent_at, card, shown) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -243,23 +317,50 @@ impl Cards {
             Some(tag) => { index.notices.insert(tag.clone(), Notice { seq, key, before, after }); }
             None => {
                 let at = index.repeated.partition_point(|row| row.sent_at <= sent_at);
-                index.repeated.insert(at, Repeated { seq, key, sent_at, conversation: None, claim: None, waiting: None });
+                index.repeated.insert(at, Repeated { seq, key, words: after, sent_at, session: None, conversation: None, claim: None, waiting: None });
             }
         }
         prune(&connection, &mut index)?;
         Ok(seq)
     }
 
-    /// A conversa em que o pedido caiu, conhecida só depois do envio.
-    pub fn bind(&self, seq: i64, conversation: &str) -> rusqlite::Result<()> {
+    /// A sessão que recebe o pedido e a conversa dela; `None` enquanto o agente não a cria, e então vale [`Self::appeared`].
+    pub fn bind(&self, seq: i64, session: &str, conversation: Option<&str>) -> rusqlite::Result<()> {
         {
             let mut index = lock(&self.index);
-            let Some(row) = index.row(seq).filter(|row| row.conversation.as_deref() != Some(conversation)) else { return Ok(()) };
-            // Quem ficou com ele antes, noutra conversa, era a mesma frase da pessoa.
-            if row.conversation.is_some() { row.claim = None; }
-            row.conversation = Some(conversation.to_owned());
+            let Some(row) = index.row(seq) else { return Ok(()) };
+            let conversation = conversation.filter(|id| row.conversation.as_deref() != Some(*id));
+            if conversation.is_none() && row.session.as_deref() == Some(session) { return Ok(()); }
+            if let Some(conversation) = conversation {
+                // Quem ficou com ele antes, noutra conversa, era a mesma frase da pessoa.
+                row.claim = None;
+                row.conversation = Some(conversation.to_owned());
+            }
+            row.session = Some(session.to_owned());
         }
         self.save(seq)
+    }
+
+    /// As sessões que receberam um pedido e ainda não mostraram a conversa.
+    pub fn unbound(&self, now: f64) -> Vec<String> {
+        let index = lock(&self.index);
+        index.repeated[index.around(now)].iter().filter(|row| row.conversation.is_none()).filter_map(|row| row.session.clone()).collect()
+    }
+
+    pub fn appeared(&self, session: &str, conversation: &str) -> rusqlite::Result<()> {
+        let seqs: Vec<_> = lock(&self.index).repeated.iter()
+            .filter(|row| row.conversation.is_none() && row.session.as_deref() == Some(session)).map(|row| row.seq).collect();
+        seqs.into_iter().try_for_each(|seq| self.bind(seq, session, Some(conversation)))
+    }
+
+    /// O envio que a entrada `id` da fila guarda, se nenhuma mensagem ficou com ele: tirada ou editada, ele sai por
+    /// [`Self::forget`].
+    pub fn queued(&self, session: &str, id: &str, entries: &[Queued]) -> Option<i64> {
+        let key = text_key(&entries.iter().find(|entry| entry.id == id)?.text);
+        let same = same_text(entries, &key);
+        let mut index = lock(&self.index);
+        let seq = index.entries(session, &key, &same).into_iter().find_map(|(seq, entry)| (entry.id == id).then_some(seq))?;
+        index.row(seq).filter(|row| row.claim.is_none()).map(|row| row.seq)
     }
 
     /// O envio foi recusado: a mesma frase que aparecer depois não é dele.
@@ -288,8 +389,11 @@ impl Cards {
         } else {
             let conversation = conversation.filter(|id| !id.is_empty());
             let Some(ts) = event.ts.or(event.queued_ts).or(event.line_ts) else { return };
-            let Some((card, shown)) = self.repeated(text, &event.id, ts, conversation).and_then(|seq| self.read(seq)) else { return };
-            (shown, Some(card))
+            match self.repeated(text, &event.id, ts, conversation).and_then(|seq| self.read(seq)) {
+                Some((card, shown)) => (shown, Some(card)),
+                None if self.carries(text, ts, conversation) => (scrub(text), None),
+                None => return,
+            }
         };
         event.text = Some(shown);
         event.task_card = card;
@@ -302,27 +406,57 @@ impl Cards {
         if lock(&self.index).around(ts).is_empty() { return None; }
         // Fora do trinco: a mensagem pode ser enorme.
         let key = text_key(text);
+        let pick = |refused: &[i64]| {
+            let index = lock(&self.index);
+            index.repeated[index.around(ts)].iter().rev()
+                .find(|row| row.key == key && !refused.contains(&row.seq) && row.is_of(id, ts, conversation))
+                .map(|row| (row.seq, row.claim.as_ref().is_some_and(|claim| claim.id == id), row.session.clone()))
+        };
+        let (mut seq, claimed, session) = pick(&[])?;
+        if conversation.is_none() || claimed { return Some(seq); }
+        if !waiting && let Some(session) = session {
+            let refused = self.not_delivered(&session, &key, ts)?;
+            if refused.contains(&seq) { seq = pick(&refused)?.0; }
+        }
         let mut index = lock(&self.index);
-        let around = index.around(ts);
-        let row = index.repeated[around].iter_mut().rev().find(|row| row.key == key && row.is_of(id, ts, conversation))?;
-        let seq = row.seq;
-        let Some(conversation) = conversation else { return Some(seq) };
+        // Outra leitura pode ter ficado com ele enquanto a fila era lida.
+        let row = index.row(seq).filter(|row| row.is_of(id, ts, conversation))?;
         let claim = if waiting { &mut row.waiting } else { &mut row.claim };
         if claim.as_ref().is_some_and(|claim| claim.id == id) { return Some(seq); }
         *claim = Some(Claim { ts, id: id.to_owned() });
         if waiting { return Some(seq); }
-        row.conversation.get_or_insert_with(|| conversation.to_owned());
         drop(index);
         if let Err(error) = self.save(seq) { warn("task_card_claim_failed", &error); }
         Some(seq)
     }
 
+    /// Os envios deste texto que a fila só entrega depois de `ts`. `None`: ela não se leu, e a mensagem espera a próxima leitura.
+    fn not_delivered(&self, session: &str, key: &str, ts: f64) -> Option<Vec<i64>> {
+        let Some(read) = &self.queue else { return Some(Vec::new()) };
+        let entries = read(session).inspect_err(|error| warn("task_card_queue_unreadable", error)).ok()?;
+        let same = same_text(&entries, key);
+        let first = lock(&self.index).entries(session, key, &same);
+        Some(first.into_iter().filter(|(_, entry)| entry.left_at.is_none_or(|left| ts < left - CLOCK_SLACK_S)).map(|(seq, _)| seq).collect())
+    }
+
+    /// Se a mensagem traz um pedido desta conversa junto de outro texto.
+    fn carries(&self, text: &str, ts: f64, conversation: Option<&str>) -> bool {
+        let Some(conversation) = conversation else { return false };
+        let mut requests: Vec<_> = {
+            let index = lock(&self.index);
+            index.repeated[index.around(ts)].iter().filter(|row| row.conversation.as_deref() == Some(conversation)).map(|row| (row.words, row.key.clone())).collect()
+        };
+        requests.sort_unstable();
+        requests.dedup();
+        requests.iter().any(|(words, key)| has_lines_of(text, *words, key))
+    }
+
     /// Grava de quem é o envio agora: a última gravação sempre leva o que está na memória.
     fn save(&self, seq: i64) -> rusqlite::Result<()> {
         let connection = lock(&self.connection);
-        let Some((conversation, claim)) = lock(&self.index).row(seq).map(|row| (row.conversation.clone(), row.claim.clone())) else { return Ok(()) };
+        let Some((session, conversation, claim)) = lock(&self.index).row(seq).map(|row| (row.session.clone(), row.conversation.clone(), row.claim.clone())) else { return Ok(()) };
         let (ts, id) = claim.map_or((None, None), |claim| (Some(claim.ts), Some(claim.id)));
-        connection.execute("UPDATE task_cards SET conversation=?2, seen_at=?3, seen_id=?4 WHERE seq=?1", params![seq, conversation, ts, id]).map(|_| ())
+        connection.execute("UPDATE task_cards SET session=?2, conversation=?3, seen_at=?4, seen_id=?5 WHERE seq=?1", params![seq, session, conversation, ts, id]).map(|_| ())
     }
 
     fn read(&self, seq: i64) -> Option<(TaskCard, String)> {
@@ -378,8 +512,20 @@ pub fn record(sent: &Sent, dispatched: &str) -> Option<i64> {
     CARDS.get()?.record(sent, dispatched).inspect_err(|error| warn("task_card_write_failed", error)).ok()
 }
 
-pub fn bind(seq: i64, conversation: &str) {
-    settled(CARDS.get().map(|cards| cards.bind(seq, conversation)));
+pub fn bind(seq: i64, session: &str, conversation: Option<&str>) {
+    settled(CARDS.get().map(|cards| cards.bind(seq, session, conversation)));
+}
+
+pub fn unbound(now: f64) -> Vec<String> {
+    CARDS.get().map(|cards| cards.unbound(now)).unwrap_or_default()
+}
+
+pub fn appeared(session: &str, conversation: &str) {
+    settled(CARDS.get().map(|cards| cards.appeared(session, conversation)));
+}
+
+pub fn queued(session: &str, id: &str, entries: &[Queued]) -> Option<i64> {
+    CARDS.get()?.queued(session, id, entries)
 }
 
 pub fn forget(seq: i64) {
@@ -439,6 +585,21 @@ mod tests {
         Cards::open(&dir.path().join("cards.sqlite3")).unwrap()
     }
 
+    /// O envio de "continue" à sessão `k1`, que já mostra a conversa.
+    fn bound(cards: &Cards, sent_at: f64) -> i64 {
+        let seq = cards.record(&sent("Tarefa", None, "continue", sent_at), "continue").unwrap();
+        cards.bind(seq, "k1", HERE).unwrap();
+        seq
+    }
+    fn elsewhere(cards: &Cards, ts: f64) -> bool {
+        let mut event = message("x1", "continue", ts);
+        cards.apply(&mut event, Some("outra"));
+        event.task_card.is_some()
+    }
+    fn entry(id: &str, text: &str, ts: f64, left_at: Option<f64>) -> Queued {
+        Queued { id: id.into(), text: text.into(), ts, left_at }
+    }
+
     #[test]
     fn a_notice_is_found_by_its_tag_at_any_time_and_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -490,7 +651,7 @@ mod tests {
     fn the_same_sentence_typed_later_by_the_owner_is_not_the_task() {
         let dir = tempfile::tempdir().unwrap();
         let cards = open(&dir);
-        cards.record(&sent("De hora em hora", None, "continue", START), "continue").unwrap();
+        bound(&cards, START);
         assert!(!is_card(&cards, message("antes", "continue", START - 60.0)));
         assert!(is_card(&cards, queued("queued-1", "continue", START + 1.0)), "a da fila já mostra o cartão");
         assert!(!is_card(&cards, queued("queued-2", "continue", START + 30.0)), "a que a pessoa pôs na fila depois não é a da tarefa");
@@ -507,7 +668,7 @@ mod tests {
     fn the_same_message_recorded_twice_keeps_its_card() {
         let dir = tempfile::tempdir().unwrap();
         let cards = open(&dir);
-        cards.record(&sent("Tarefa", None, "continue", START), "continue").unwrap();
+        bound(&cards, START);
         assert!(is_card(&cards, message("delivery:d-1", "continue", START + 3.0)));
         assert!(is_card(&cards, message("delivery:d-1", "continue", START + 10.0)), "o mesmo id com a hora do outro registro");
     }
@@ -516,25 +677,97 @@ mod tests {
     fn the_same_sentence_in_another_conversation_is_not_the_task() {
         let dir = tempfile::tempdir().unwrap();
         let cards = open(&dir);
-        let elsewhere = |ts: f64| {
-            let mut event = message("x1", "continue", ts);
-            cards.apply(&mut event, Some("outra"));
-            event.task_card.is_some()
-        };
-        let seq = cards.record(&sent("Tarefa", None, "continue", START), "continue").unwrap();
-        assert!(!elsewhere(START + UNBOUND_WINDOW_S + 1.0), "sem a conversa do envio, só logo depois dele");
-        assert!(elsewhere(START + 1.0));
-        cards.bind(seq, "conversa").unwrap();
-        assert!(!elsewhere(START + 2.0));
+        bound(&cards, START);
+        assert!(!elsewhere(&cards, START + 2.0));
         assert!(is_card(&cards, message("u1", "continue", START + 5000.0)));
         assert!(cards.mark("conversa").is_some() && cards.mark("outra").is_none());
+    }
+
+    /// Codex, Pi, omp e Kimi abrem sem conversa.
+    #[test]
+    fn a_new_session_gets_its_card_once_its_conversation_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir);
+        let seq = cards.record(&sent("Tarefa", None, "continue", START), "continue").unwrap();
+        cards.bind(seq, "k1", None).unwrap();
+        assert!(!elsewhere(&cards, START + 1.0) && !is_card(&cards, message("u1", "continue", START + 2.0)), "sem a ligação ninguém fica com o envio");
+        let cards = open(&dir);
+        assert_eq!(cards.unbound(START + 60.0), ["k1"]);
+        cards.appeared("k2", "outra").unwrap();
+        cards.appeared("k1", "conversa").unwrap();
+        assert!(cards.unbound(START + 60.0).is_empty());
+        for cards in [cards, open(&dir)] {
+            assert!(!elsewhere(&cards, START + 1.0));
+            assert!(is_card(&cards, message("u1", "continue", START + 1500.0)), "depois de dez minutos também");
+        }
+    }
+
+    #[test]
+    fn a_request_still_in_the_queue_is_not_the_message_that_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = std::sync::Arc::new(Mutex::new(vec![entry("q1", "continue", START + 1.0, None)]));
+        let read = queue.clone();
+        let cards = open(&dir).with_queue(move |session| {
+            assert_eq!(session, "k1");
+            Ok(lock(&read).clone())
+        });
+        bound(&cards, START);
+        let typed = || is_card(&cards, message("typed", "continue", START + 60.0));
+        assert!(!typed());
+        *lock(&queue) = vec![entry("q1", "continue", START + 1.0, Some(START + 4000.0)), entry("q2", "continue", START + 90.0, None)];
+        assert!(!typed(), "a mensagem é de antes da entrega");
+        assert!(is_card(&cards, message("u1", "continue", START + 4001.0)));
+        assert!(!typed(), "reler não troca o dono do envio");
+        assert!(is_card(&cards, message("u1", "continue", START + 4001.0)));
+    }
+
+    #[test]
+    fn a_request_delivered_with_another_message_has_no_message_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir).with_queue(|_| Ok(vec![entry("q1", "continue", START + 1.0, Some(f64::INFINITY))]));
+        bound(&cards, START);
+        assert!(!is_card(&cards, message("u1", "continue", START + 60.0)));
+    }
+
+    #[test]
+    fn a_request_taken_from_the_queue_leaves_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir);
+        let seq = bound(&cards, START);
+        let entries = [entry("q1", "continue\n", START + 1.0, None), entry("q2", "continue", START + 30.0, None), entry("q3", "outra coisa", START + 31.0, None)];
+        assert_eq!(cards.queued("k1", "q2", &entries), None, "a frase que a pessoa pôs na fila depois");
+        assert_eq!(cards.queued("k1", "q3", &entries), None);
+        assert_eq!(cards.queued("k2", "q1", &entries), None, "a fila é de outra sessão");
+        assert_eq!(cards.queued("k1", "q1", &entries), Some(seq));
+        cards.forget(seq).unwrap();
+        for cards in [cards, open(&dir)] { assert!(!is_card(&cards, message("u1", "continue", START + 90.0))); }
+    }
+
+    #[test]
+    fn a_request_joined_with_other_text_shows_no_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = open(&dir);
+        let request = "Rode com\npassword=hunter2 agora";
+        let seq = cards.record(&sent("Tarefa", None, "x", START), request).unwrap();
+        cards.bind(seq, "k1", HERE).unwrap();
+        let event = applied(&cards, message("u1", &format!("antes\n{request}\ndepois"), START + 1.0));
+        assert_eq!((event.text.as_deref(), event.task_card), (Some("antes\nRode com\npassword=*** agora\ndepois"), None));
+        let own = format!("{request} mesmo");
+        assert_eq!(applied(&cards, message("u2", &own, START + 2.0)).text, Some(own), "só o pedido inteiro, em linhas só dele");
+    }
+
+    #[test]
+    fn a_sentence_about_bearer_tokens_is_not_a_credential() {
+        let plain = "Confira a autenticação Bearer token da API e o Bearer.";
+        assert_eq!(scrub(plain), plain);
+        assert_eq!(scrub("Authorization: Bearer abc; use Bearer a1b2c3d4"), "Authorization: Bearer ***; use Bearer ***");
     }
 
     #[test]
     fn a_refused_sending_leaves_nothing_behind() {
         let dir = tempfile::tempdir().unwrap();
         let cards = open(&dir);
-        let seq = cards.record(&sent("Tarefa", None, "continue", START), "continue").unwrap();
+        let seq = bound(&cards, START);
         cards.forget(seq).unwrap();
         for cards in [cards, open(&dir)] { assert!(!is_card(&cards, message("u1", "continue", START + 1.0))); }
     }
@@ -545,7 +778,7 @@ mod tests {
         let cards = open(&dir);
         for hour in 0..3 {
             let seq = cards.record(&sent("De hora em hora", None, "confira", START + f64::from(hour) * 3600.0), "confira").unwrap();
-            cards.bind(seq, "conversa").unwrap();
+            cards.bind(seq, "k1", HERE).unwrap();
         }
         for hour in [2, 0, 1] {
             let at = START + f64::from(hour) * 3600.0;

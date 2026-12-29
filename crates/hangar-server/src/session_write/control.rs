@@ -23,6 +23,7 @@ use super::{Ctx, Write, WriteRoute, admit, busy_body, detail_body, failed_status
 use crate::mods::state::random_hex;
 use crate::interactions::{ExpectedInteraction, InteractionError};
 use crate::routes::{AppState, cors};
+use crate::scheduled_tasks::{forget_card, queued_entries};
 use crate::runtime::gateway::{EntryHandle, RuntimeRegistry, WriteTarget};
 use crate::runtime::protocol::{Disposition, OperationKind, RuntimeCommand, RuntimeError, RuntimeReply};
 use crate::runtime::queue::{Action, queue_text_ok};
@@ -619,16 +620,26 @@ pub(super) async fn asleep_queue(runtime: &RuntimeRegistry, name: &str, route: W
                 Some("true" | "1") => true,
                 Some(_) => return Some(invalid_body(headers)),
             };
+            let card = task_card(&action(Action::Load).await, key, &entry_id);
             let cancelled = action(Action::Cancel { entry_id: entry_id.clone() }).await;
-            if only_waiting || matches!(cancelled, Ok(ref done) if *done == json!("cancelled")) { queue_change_answer(&cancelled, "cancelled") }
-            else { queue_answer(&action(Action::Remove { entry_id }).await) }
+            let done = if only_waiting || matches!(cancelled, Ok(ref done) if *done == json!("cancelled")) { queue_change_answer(&cancelled, "cancelled") }
+                else { queue_answer(&action(Action::Remove { entry_id }).await) };
+            if done.0.is_success() { forget_card(card).await; }
+            done
         }
         WriteRoute::QueueEdit => {
             let (Some(entry_id), Some(text)) = (queue_entry(parts), parse_queue_text(bytes).filter(|_| json_content_type(headers)))
                 else { return Some(invalid_body(headers)) };
             if !queue_text_ok(&text) { (StatusCode::UNPROCESSABLE_ENTITY, detail_body("queue_text_invalid", MSG_QUEUE_TEXT, json!({}))) }
-            else if task_request(&action(Action::Load).await, &entry_id) { queue_refused("queue_task_request", MSG_QUEUE_TASK) }
-            else { queue_change_answer(&action(Action::Edit { entry_id, text }).await, "edited") }
+            else {
+                let loaded = action(Action::Load).await;
+                if task_request(&loaded, &entry_id) { queue_refused("queue_task_request", MSG_QUEUE_TASK) } else {
+                    let card = task_card(&loaded, key, &entry_id);
+                    let done = queue_change_answer(&action(Action::Edit { entry_id, text }).await, "edited");
+                    if done.0.is_success() { forget_card(card).await; }
+                    done
+                }
+            }
         }
         _ => {
             let Some((entry_id, before_id)) = parse_queue_reorder(bytes).filter(|_| json_content_type(headers)) else { return Some(invalid_body(headers)) };
@@ -652,12 +663,15 @@ pub async fn queue_remove(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
         Some("true" | "1") => true,
         Some(_) => return invalid_body(ctx.headers()),
     };
+    let card = task_card(&ctx.target.handle.queue(random_hex(16), Action::Load).await, &ctx.target.key, &entry_id);
     let cancelled = ctx.target.handle.queue(random_hex(16), Action::Cancel { entry_id: entry_id.clone() }).await;
     if !only_waiting && let Err(failure) = &cancelled {
         tracing::warn!(session = %ctx.name, code = %failure.code, "descarte: o cancelamento falhou; tenta tirar a linha");
     }
     if only_waiting || matches!(cancelled, Ok(ref done) if *done == json!("cancelled")) {
-        return answer(&ctx, queue_change_answer(&cancelled, "cancelled"));
+        let done = queue_change_answer(&cancelled, "cancelled");
+        if done.0.is_success() { forget_card(card).await; }
+        return answer(&ctx, done);
     }
     let mut removed = ctx.target.handle.queue(random_hex(16), Action::Remove { entry_id: entry_id.clone() }).await;
     // A entrega incerta não sai por `Remove` (segura a escrita): descartar é desistir dela e então tirá-la.
@@ -675,7 +689,9 @@ pub async fn queue_remove(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
             other => other,
         };
     }
-    answer(&ctx, queue_answer(&removed))
+    let done = queue_answer(&removed);
+    if done.0.is_success() { forget_card(card).await; }
+    answer(&ctx, done)
 }
 
 /// O X do painel com `only_waiting`, de dentro do servidor: tira a linha só se ainda espera, sem acordar a
@@ -684,7 +700,15 @@ pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) ->
     if crate::groups::child_hold::cancel(st, name, entry_id).await? { return Ok(true); }
     let runtime = st.state.runtime.get().ok_or("runtime_watcher")?;
     let cancel = |rows: Value| Action::Cancel { entry_id: crate::groups::child_hold::queued_as(&rows, entry_id) };
-    let cancelled = |done: Result<Value, RuntimeError>| done.map(|v| v == json!("cancelled")).map_err(|e| e.code);
+    let card = |rows: &Value, key: &str| {
+        let id = crate::groups::child_hold::queued_as(rows, entry_id);
+        rows.as_array().and_then(|rows| card_of(rows, key, &id))
+    };
+    let cancelled = |done: Result<Value, RuntimeError>, card: Option<i64>| async move {
+        let done = done.map(|v| v == json!("cancelled")).map_err(|e| e.code)?;
+        if done { forget_card(card).await; }
+        Ok::<_, String>(done)
+    };
     if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
     {
         // A porta aberta segura o acordar até a ação terminar, como no painel.
@@ -692,22 +716,35 @@ pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) ->
         if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
         if runtime.writable(name).await.is_none() && let Some(mark) = runtime.asleep(name).await {
             let rows = runtime.asleep_queue_action(name, &mark.key, &random_hex(16), Action::Load).await.map_err(|e| e.code)?;
-            return cancelled(runtime.asleep_queue_action(name, &mark.key, &random_hex(16), cancel(rows)).await);
+            let card = card(&rows, &mark.key);
+            return cancelled(runtime.asleep_queue_action(name, &mark.key, &random_hex(16), cancel(rows)).await, card).await;
         }
     }
     match route_write(runtime, name, WriteRoute::QueueRemove, st.write_gate_wait).await {
         Write::Rust(held, target) => {
-            let done = match target.handle.queue(random_hex(16), Action::Load).await {
-                Ok(rows) => target.handle.queue(random_hex(16), cancel(rows)).await,
-                Err(error) => Err(error),
+            let (done, card) = match target.handle.queue(random_hex(16), Action::Load).await {
+                Ok(rows) => {
+                    let card = card(&rows, &target.key);
+                    (target.handle.queue(random_hex(16), cancel(rows)).await, card)
+                }
+                Err(error) => (Err(error), None),
             };
             drop(held);
-            cancelled(done)
+            cancelled(done, card).await
         }
         Write::Busy => Err("busy".into()),
         Write::Failed(error) => Err(error.code),
         _ => Err("unowned".into()),
     }
+}
+
+/// O envio de tarefa agendada que a entrada guarda, lido antes de tirá-la ou trocar o texto dela.
+fn task_card(loaded: &Result<Value, RuntimeError>, key: &str, entry_id: &str) -> Option<i64> {
+    card_of(loaded.as_ref().ok()?.as_array()?, key, entry_id)
+}
+
+fn card_of(rows: &[Value], key: &str, entry_id: &str) -> Option<i64> {
+    hangar_task_cards::queued(key, entry_id, &queued_entries(rows, crate::runtime::queue::row_waits))
 }
 
 /// A entrada que o painel marca com `task_request`: gravar a edição mandaria ao agente o texto mascarado.
@@ -728,11 +765,14 @@ pub async fn queue_edit(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
     if !queue_text_ok(&text) {
         return answer(&ctx, (StatusCode::UNPROCESSABLE_ENTITY, detail_body("queue_text_invalid", MSG_QUEUE_TEXT, json!({}))));
     }
-    if task_request(&ctx.target.handle.queue(random_hex(16), Action::Load).await, &entry_id) {
+    let loaded = ctx.target.handle.queue(random_hex(16), Action::Load).await;
+    if task_request(&loaded, &entry_id) {
         return answer(&ctx, queue_refused("queue_task_request", MSG_QUEUE_TASK));
     }
-    let edited = ctx.target.handle.queue(random_hex(16), Action::Edit { entry_id, text }).await;
-    answer(&ctx, queue_change_answer(&edited, "edited"))
+    let card = task_card(&loaded, &ctx.target.key, &entry_id);
+    let edited = queue_change_answer(&ctx.target.handle.queue(random_hex(16), Action::Edit { entry_id, text }).await, "edited");
+    if edited.0.is_success() { forget_card(card).await; }
+    answer(&ctx, edited)
 }
 
 pub async fn queue_reorder(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {

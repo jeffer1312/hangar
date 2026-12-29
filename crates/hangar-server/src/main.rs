@@ -307,7 +307,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     hangar_server::diag::record_boot(&hangar_dir, &env.claude_base, cfg.log_path.as_deref());
     hangar_server::init_log(cfg.log_path.as_deref());
     hangar_server::install_panic_hook();
-    hangar_server::scheduled_tasks::open_cards(&env.home);
+    hangar_server::scheduled_tasks::open_cards(&env.home, &env.claude_base);
     // Lê e grava `telemetry.json` e o `.env`: corre junto com o resto da subida e é esperada antes do estado.
     let opening = tokio::task::spawn_blocking({
         let home = env.home.clone();

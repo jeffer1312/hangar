@@ -424,7 +424,7 @@ pub const WARN_CODES: &[&str] = &[
     "stop_intent_update_seen_unwritable", "stop_intent_without_server", "stop_signal_unavailable",
     "submit_enter_repeated", "suggestion_limit_switch_config_unreadable", "suggestion_quota_read_failed", "systemd_notify_failed", "systemd_scope_refused", "systemd_watchdog_diary_busy",
     "systemd_watchdog_diary_failed", "systemd_watchdog_late", "systemd_watchdog_send_failed",
-    "systemd_watchdog_withheld", "task_card_claim_failed", "task_card_settle_failed", "task_card_unreadable", "task_card_write_failed", "task_cards_unavailable",
+    "systemd_watchdog_withheld", "task_card_claim_failed", "task_card_queue_unreadable", "task_card_settle_failed", "task_card_unreadable", "task_card_write_failed", "task_cards_unavailable",
     "telemetry_diary_write_failed", "telemetry_disk_failed", "telemetry_owner_unsaved",
     "telemetry_save_failed", "telemetry_spec_unreadable", "telemetry_task_failed", "telemetry_turn_facts_failed",
     "telemetry_memory_use_unreadable", "telemetry_memory_use_unwritten", "telemetry_memory_use_panicked",

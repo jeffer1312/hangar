@@ -263,11 +263,36 @@ fn guest_removed() -> Error {
 }
 
 /// Antes de servir a primeira conversa: sem o registro aberto, o pedido sai cru, com a chave.
-pub fn open_cards(home: &std::path::Path) {
+pub fn open_cards(home: &std::path::Path, claude: &std::path::Path) {
+    let queues = claude.join(".hangar-queue");
     match hangar_task_cards::Cards::open(&home.join(".hangar/task-cards.sqlite3")) {
-        Ok(cards) => hangar_task_cards::install(cards),
+        Ok(cards) => hangar_task_cards::install(cards.with_queue(move |session| {
+            let state = crate::runtime::queue::load_state(&crate::runtime::codex_terminal::queue_files(&queues, session).0)?;
+            Ok(state.map(|state| {
+                let waiting = crate::runtime::queue::waiting_ids(&state, 0.0);
+                queued_entries(&state.rows, |row| waiting.iter().any(|id| row["id"] == *id))
+            }).unwrap_or_default())
+        })),
         Err(error) => tracing::warn!(code = "task_cards_unavailable", %error, "cartões das tarefas indisponíveis; os pedidos aparecem como mensagem comum"),
     }
+}
+
+/// As entradas da fila como o registro dos cartões as confere; o lote entregue dá uma por mensagem que juntou.
+pub(crate) fn queued_entries(rows: &[Value], waits: impl Fn(&Value) -> bool) -> Vec<hangar_task_cards::Queued> {
+    let mut entries = Vec::new();
+    for row in rows.iter().filter(|row| row["papel"] != "assistant") {
+        let members = row["batch_entries"].as_array().map_or(std::slice::from_ref(row), Vec::as_slice);
+        let left_at = if waits(row) { None } else if members.len() > 1 { Some(f64::INFINITY) } else {
+            Some(["claimed_ts", "dispatched_ts"].iter().find_map(|key| row[*key].as_f64()).unwrap_or(0.0))
+        };
+        entries.extend(members.iter().filter_map(|member| Some(hangar_task_cards::Queued {
+            id: member["id"].as_str()?.to_owned(),
+            text: hangar_core::handoff::strip_inline_dossier(member["text"].as_str()?),
+            ts: member["ts"].as_f64()?,
+            left_at,
+        })));
+    }
+    entries
 }
 
 /// Antes do envio: a mensagem pode aparecer na conversa antes de a entrega responder.
@@ -276,14 +301,37 @@ async fn record_card(card: &hangar_task_cards::Sent, dispatched: &str) -> Option
     tokio::task::spawn_blocking(move || hangar_task_cards::record(&card, &dispatched)).await.ok().flatten()
 }
 
-/// Recusado com certeza, o registro sai: a mesma frase escrita depois é da pessoa. O incerto fica, e a conversa conhecida
-/// impede que ele case com outra.
-async fn settle_card(card: Option<i64>, refused: bool, conversation: Option<String>) {
+/// O envio que não vira mensagem (recusado com certeza, tirado ou editado na fila) sai do registro: a mesma frase escrita
+/// depois é da pessoa.
+pub(crate) async fn forget_card(card: Option<i64>) {
     let Some(card) = card else { return };
-    let _ = tokio::task::spawn_blocking(move || {
-        if refused { hangar_task_cards::forget(card) } else if let Some(conversation) = conversation { hangar_task_cards::bind(card, &conversation) }
-    })
-    .await;
+    let _ = tokio::task::spawn_blocking(move || hangar_task_cards::forget(card)).await;
+}
+
+/// Liga o envio à sessão que o recebe e à conversa dela; a que ainda não existe se liga quando a lista a vir ([`bind_cards`]).
+async fn bind_card(state: &AppState, card: Option<i64>, name: &str, key: &str) {
+    let Some(card) = card else { return };
+    let row = tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, state.list.find_row(name)).await;
+    let conversation = row.ok().and_then(Result::ok).flatten().as_ref().and_then(card_conversation);
+    let key = key.to_owned();
+    let _ = tokio::task::spawn_blocking(move || hangar_task_cards::bind(card, &key, conversation.as_deref())).await;
+}
+
+/// O Antigravity no primeiro uso mostra uma conversa provisória, sem arquivo.
+fn card_conversation(row: &SessionRow) -> Option<String> {
+    row.jsonl.as_deref().filter(|path| row.provider != "antigravity" || std::path::Path::new(path).is_file())
+        .map(crate::locate::session_key).filter(|id| !id.is_empty())
+}
+
+/// Codex, Pi, omp e Kimi só criam a conversa depois de a sessão abrir: a primeira lista que a mostra liga o pedido a ela.
+async fn bind_cards(mux: &Mux, rows: &[SessionRow]) {
+    let unbound = hangar_task_cards::unbound(crate::state::monitor::wall_now());
+    if unbound.is_empty() { return; }
+    for row in rows {
+        let Some(conversation) = card_conversation(row) else { continue };
+        let Some(key) = crate::session_description::index::row_key(mux, row).await.filter(|key| unbound.contains(key)) else { continue };
+        let _ = tokio::task::spawn_blocking(move || hangar_task_cards::appeared(&key, &conversation)).await;
+    }
 }
 
 struct SessionHost(Weak<AppState>);
@@ -510,6 +558,7 @@ impl Host for SessionHost {
                     };
                     let dispatched_prompt = watch::wrap_prompt(&attempt.task.input.prompt, visibility);
                     let card = record_card(&attempt.card, &dispatched_prompt).await;
+                    bind_card(&state, card, name, &current_key).await;
                     crate::owner_ask::guest_wrote(&state, name, Some(&dispatched_prompt), crate::state::monitor::wall_now()).await;
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
                     let (status, body) = message.scope(crate::session_write::input::write_bound_input(
@@ -530,11 +579,8 @@ impl Host for SessionHost {
                         }
                         reached = Some(seen);
                     }
-                    let received = reached.as_ref().and_then(|target| match target {
-                        Target::Session { conversation, .. } => conversation.clone(),
-                        Target::New { .. } => None,
-                    });
-                    settle_card(card, !status.is_success() && !uncertain, received).await;
+                    // De novo depois do envio: um `/clear` no meio troca a conversa que o recebeu.
+                    if status.is_success() || uncertain { bind_card(&state, card, name, &current_key).await; } else { forget_card(card).await; }
                     if status.is_success() && !uncertain && visibility.is_hidden() {
                         let run = watch::TrackedRun {
                             // A conversa que a própria tarefa abriu fecha sozinha; a do dono, nunca.
@@ -656,16 +702,16 @@ impl Host for SessionHost {
                                     let _ = watch::reveal_session(&state, name, Some(opened.key.clone()), None, false, "interactive_request").await;
                                 }
                             }
-                            settle_card(card, false, current_conversation(&state, name).await.ok().flatten()).await;
+                            bind_card(&state, card, name, &opened.key).await;
                             outcome
                         }
                         crate::session_open::server::Decision::Refused(error) => {
                             let outcome = refused(&error);
-                            settle_card(card, outcome.status == Status::Failed, None).await;
+                            if outcome.status == Status::Failed { forget_card(card).await; }
                             outcome
                         }
                         crate::session_open::server::Decision::NotOurs => {
-                            settle_card(card, true, None).await;
+                            forget_card(card).await;
                             failed("Este destino precisa do lançador Rust.", false, None)
                         }
                     }
@@ -1277,6 +1323,7 @@ fn scan_opened(dir: &std::path::Path) -> std::io::Result<HashMap<String, String>
 /// A marca de agendamento de cada linha do dono: a conversa que a tarefa abriu (pelo spec) e a sessão em
 /// que ela manda (pelo nome). Lê a lista que o motor publicou, nunca o SQLite.
 pub(crate) async fn fill_rows(service: &Service, home: &std::path::Path, mux: &Mux, rows: &mut [SessionRow]) {
+    bind_cards(mux, rows).await;
     for row in rows.iter_mut() { row.scheduled = None; }
     let Some(tasks) = service.published().filter(|tasks| !tasks.is_empty()) else { return };
     let opened = if tasks.iter().any(|task| matches!(task.input.target, Target::New { .. })) {
@@ -1722,6 +1769,36 @@ mod tests {
         let closed = crate::session_open::OpenError::new(500, "erro_criacao_sessao", "o dono da sessão não foi registrado")
             .with_params(json!({"session": "task-1", "cleanup": true}));
         assert_eq!(refused(&closed).session, None, "fechada, não há conversa a conferir");
+    }
+
+    #[test]
+    fn the_queue_says_which_requests_still_wait_and_which_left_alone() {
+        let rows = [
+            json!({"id": "a", "text": "confira", "ts": 10.0, "delivered": false}),
+            json!({"id": "b", "text": "confira", "ts": 11.0, "delivered": true, "claimed_ts": 40.0}),
+            json!({"id": "batch-1", "text": "um\ndois", "ts": 12.0, "delivered": true, "claimed_ts": 41.0,
+                "batch_entries": [{"id": "c", "text": "um", "ts": 12.0}, {"id": "d", "text": "dois", "ts": 13.0}]}),
+            json!({"id": "nota", "text": "confira", "ts": 14.0, "papel": "assistant", "delivered": true}),
+        ];
+        let entries = queued_entries(&rows, crate::runtime::queue::row_waits);
+        let seen: Vec<_> = entries.iter().map(|entry| (entry.id.as_str(), entry.text.as_str(), entry.ts, entry.left_at)).collect();
+        assert_eq!(seen, [("a", "confira", 10.0, None), ("b", "confira", 11.0, Some(40.0)),
+            ("c", "um", 12.0, Some(f64::INFINITY)), ("d", "dois", 13.0, Some(f64::INFINITY))]);
+    }
+
+    #[test]
+    fn a_request_is_tied_only_to_a_conversation_that_exists() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("11111111-1111-1111-1111-111111111111.jsonl");
+        let row = |provider: &str, jsonl: Option<&std::path::Path>| -> SessionRow {
+            serde_json::from_value(json!({"name": "s", "provider": provider, "jsonl": jsonl})).unwrap()
+        };
+        assert_eq!(card_conversation(&row("codex", None)), None, "ainda sem conversa");
+        assert_eq!(card_conversation(&row("antigravity", Some(&path))), None, "a provisória do primeiro uso");
+        std::fs::write(&path, "").unwrap();
+        for provider in ["antigravity", "codex"] {
+            assert_eq!(card_conversation(&row(provider, Some(&path))), Some(crate::locate::session_key(path.to_str().unwrap())));
+        }
     }
 
     /// A conta trocada pela cota avisa na abertura, e o pedido entrou do mesmo jeito.

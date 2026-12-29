@@ -232,7 +232,7 @@ impl<'a> Ctx<'a> {
                 return match composed {
                     Ok(events) => {
                         let preview = record["source"]["path"].as_str().map(|path|read_head(Path::new(path)).preview).unwrap_or_default();
-                        Facts {listed:true,preview,cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(last_message(events.iter().rev()).unwrap_or_default())}
+                        Facts {listed:true,preview,cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(last_message(events.iter().rev(), &f.path).unwrap_or_default())}
                     }
                     Err(_) => Facts {listed:true,preview:String::new(),cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(String::new())},
                 };
@@ -290,7 +290,7 @@ impl<'a> Ctx<'a> {
             let composed = self.m.records().archive_record(home, &account.home, &key)
                 .and_then(|record| record.map(|r| self.m.records().archived_history(&r, &c.path, &account.home)).transpose());
             match composed {
-                Ok(Some(events)) => return last_message(events.iter().rev()).unwrap_or_default(),
+                Ok(Some(events)) => return last_message(events.iter().rev(), &c.path).unwrap_or_default(),
                 Ok(None) => {}
                 Err(e) => {
                     // Fonte inválida nunca vira o fim do rollout cru.
@@ -829,11 +829,11 @@ fn has_user_line(path: &Path) -> bool {
 }
 
 /// A última mensagem com texto, sem marcação e cortada.
-fn last_message<'e>(events: impl Iterator<Item = &'e ChatEvent>) -> Option<String> {
+fn last_message<'e>(events: impl Iterator<Item = &'e ChatEvent>, path: &Path) -> Option<String> {
     events.into_iter().find(|e| matches!(e.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
         .map(|e| {
-            // Só o texto importa aqui: a etiqueta do aviso basta para esconder a chave.
-            let shown = hangar_transcript::wire::clip_for_wire(e.clone(), None);
+            let conversation = hangar_transcript::session_key(&path.to_string_lossy());
+            let shown = hangar_transcript::wire::clip_for_wire(e.clone(), Some(&conversation));
             crate::cut(&hangar_transcript::plain::plain_text(shown.text.as_deref().unwrap_or("")))
         })
 }
@@ -865,7 +865,7 @@ fn tail_text(path: &Path, provider: AgentProvider) -> String {
             } else {
                 crate::archive_history::agent_line(provider, Some(path), line)
             };
-            if let Some(text) = last_message(events.iter().rev()) { return text; }
+            if let Some(text) = last_message(events.iter().rev(), path) { return text; }
         }
         if whole { break; }
     }

@@ -70,7 +70,7 @@ pub(crate) fn sent(task: &Task, filled: Option<Shown>, now: DateTime<Utc>) -> Se
     let shown = filled.unwrap_or_else(|| Shown {
         tag: None,
         // Chave escrita à mão no pedido.
-        text: hangar_core::secrets::scrub(&input.prompt).into_owned(),
+        text: hangar_task_cards::scrub(&input.prompt),
         step: input.card.step.as_deref().and_then(|step| label(step, STEP_LIMIT)),
         title: input.card.title.as_deref().and_then(|title| label(title, TITLE_LIMIT)),
     });
