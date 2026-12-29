@@ -1,6 +1,6 @@
 //! A pasta de trabalho do assistente próprio: o que o app grava e onde a sessão pedida por ele nasce.
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR_STR, PathBuf};
 
 struct Rig { home: tempfile::TempDir, base: String, task: tokio::task::JoinHandle<()> }
 
@@ -16,7 +16,11 @@ impl Rig {
         Self { home, base, task }
     }
 
-    fn at(&self, path: &str) -> PathBuf { self.home.path().canonicalize().unwrap().join(path) }
+    fn at(&self, path: &str) -> PathBuf {
+        let mut full = hangar_workspace::real(self.home.path());
+        full.extend(path.split('/'));
+        full
+    }
 
     async fn send(&self, method: reqwest::Method, path: &str, token: &str, body: Option<Value>) -> (u16, Value) {
         let mut request = reqwest::Client::new().request(method, format!("{}{path}", self.base)).bearer_auth(token);
@@ -36,16 +40,19 @@ impl Rig {
     }
 }
 
+/// O caminho para ler vem com o separador do sistema do servidor.
+fn shown(path: &str) -> String { path.replace('/', MAIN_SEPARATOR_STR) }
+
 fn code(reply: &(u16, Value)) -> &str { reply.1["detail"]["code"].as_str().unwrap_or_default() }
 
 #[tokio::test]
 async fn the_folder_follows_the_assistant_name_until_one_is_chosen() {
     let rig = Rig::start().await;
     let get = || rig.send(reqwest::Method::GET, "/api/own-assistant", "fixture-owner", None);
-    assert_eq!(get().await, (200, json!({"name": "", "folder": "", "base": "~/projetos/Assistente"})));
-    assert_eq!(rig.put(json!({"name": " Jarvis "})).await.1["base"], "~/projetos/Jarvis");
+    assert_eq!(get().await, (200, json!({"name": "", "folder": "", "base": shown("~/projetos/Assistente")})));
+    assert_eq!(rig.put(json!({"name": " Jarvis "})).await.1["base"], shown("~/projetos/Jarvis"));
     let chosen = rig.at("outros");
-    let saved = json!({"name": "Jarvis", "folder": chosen, "base": "~/outros"});
+    let saved = json!({"name": "Jarvis", "folder": chosen, "base": shown("~/outros")});
     assert_eq!(rig.put(json!({"folder": "~/outros"})).await, (200, saved.clone()));
     let refused = rig.put(json!({"folder": "~/sumiu"})).await;
     assert_eq!((refused.0, code(&refused)), (400, "erro_cwd_inexistente"));
@@ -53,7 +60,7 @@ async fn the_folder_follows_the_assistant_name_until_one_is_chosen() {
     let stranger = rig.send(reqwest::Method::PUT, "/api/own-assistant", "errado", Some(json!({"folder": ""}))).await;
     assert!(matches!(stranger.0, 401 | 403), "{stranger:?}");
     assert_eq!(get().await, (200, saved));
-    assert_eq!(rig.put(json!({"folder": ""})).await.1["base"], "~/projetos/Jarvis");
+    assert_eq!(rig.put(json!({"folder": ""})).await.1["base"], shown("~/projetos/Jarvis"));
 }
 
 #[tokio::test]
