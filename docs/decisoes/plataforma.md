@@ -1783,8 +1783,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   abertura (`START_HIDDEN`), silencia o push rotineiro de "terminou" e fecha automaticamente conversas novas que
   terminam sem precisar avisar; em `hidden_notify`, três camadas decidem se a conversa sobe à lista com push: sinais
   determinísticos (`awaiting_input`, `pending_questions`, `awaiting_reply`, cofre/WhatsApp, limite/queda), a tool MCP
-  `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem pelo Jev no fim do turno
-  (que, se configurada e falhar, revela por segurança).
+  `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem no fim do turno —
+  que fecha em silêncio de forma determinística (`silent_reply`) quando o único bloco textual após a última
+  ferramenta do turno (sem interrupção, aborto ou erro de hook depois dele) é apenas `watch::SILENT_REPLY`, e aciona
+  o Jev para o restante (que, se configurado e falhar, revela por segurança).
   Tarefa cujo corpo esta versão não lê não para as outras: fica intocada no arquivo (uma versão mais nova
   pode lê-la), sai em `unreadable` (`id`, `reason`, `name`) no `GET` para o dono dela e só aceita
   `DELETE` sem `revision`; a legível continua exigindo a revisão. O agente é decidido e gravado na criação, nunca o último usado:
@@ -11771,6 +11773,21 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
   Revelação que não grava no disco fica pendente (`reveal_pending`) e o vigia a repete com backoff, sem refazer o gatilho
   nem a triagem a cada tique. Exceção: a execução que passa de 12 h sai do acompanhamento mesmo sem a revelação
   gravar (o push, se pedido, já saiu), para o acompanhamento não ficar preso para sempre.
+- **Curto-circuito determinístico para `SILENT_REPLY` (29/12/2026).** Mesmo quando o agente encerrava o turno com
+  `OK — nada a reportar`, `finish_settled_run` ainda enviava `task_prompt` + todos os `AssistantMsg` do turno ao Jev.
+  No diário de 23–29/12/2026, tarefas cujo pedido citava alertas/remediação revelaram sem motivo (`action=silent` com
+  `p` entre `0,51` e `0,78`, abaixo de `SILENT_MIN_P = 0,80`, ou `problem=yes` até `0,95` por notas intermediárias de
+  andamento antes de ferramentas/timers). Agora `turn_reply_with_coord` marca `last_is_silent` quando o início do
+  segmento final está visível na janela (`UserMsg` ou ferramenta presente) e o único bloco textual após a última
+  ferramenta do turno (`notice_meta.is_none()` e sem `Notice` de interrupção, aborto ou erro de hook após ele) casa com
+  `watch::is_silent_reply`; antes de liberar o atalho, `read_last_turn_reply` ainda verifica no transcript a partir do
+  marcador (`turn_facts::failed_or_interrupted_after`, cobrindo aborto/falha de todos os agentes e `hook_non_blocking_error` /
+  `refusal` / `api_error` no Claude mesmo repetidos) e na fila local (`hook_error` com `updated_ts`/`ts` explícito
+  posterior ao marcador, sem misturar notas de inicialização nem avisos retidos com a resposta)
+  (aceitando apenas variações triviais de espaço, caixa, crase, travessão/meia-risca/hífen e um ponto final, sem texto
+  extra); nesse caso `finish_settled_run` registra `scheduled_hidden.triage` com `codigo: "silent_reply"`, pula o Jev
+  e encerra em silêncio. Respostas com outro texto no segmento final ou sem `SILENT_REPLY` preservam todos os blocos
+  concatenados e seguem pelo caminho normal (`lettered_options` + Jev).
 - **Texto longo não revela por si (19/12/2026).** Pedido acima de 2.000 caracteres ou resposta acima de 12.000 vão ao
   Jev cortados (o começo do pedido, o fim da resposta, com `truncated`), em vez de revelar sem perguntar. Turno com mais
   eventos que a janela de leitura (execução com muitas ferramentas) fica sem o pedido nela; vale o fim da janela, que é

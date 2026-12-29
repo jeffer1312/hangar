@@ -336,8 +336,46 @@ impl Tracker {
 }
 
 /// Resposta final pedida ao agente quando a execução oculta termina sem nada para o dono. Curta e fixa
-/// para a triagem do Jev não ler números ou detalhes de rotina como alerta.
+/// para encerrar em silêncio de forma determinística, sem acionar a triagem do Jev.
 pub(crate) const SILENT_REPLY: &str = "OK — nada a reportar";
+
+/// Confere se um bloco textual é apenas o marcador `SILENT_REPLY`, aceitando variações triviais de
+/// espaço, caixa, crase de código, travessão/meia-risca/hífen e um ponto final, sem texto extra.
+fn is_silent_reply(text: &str) -> bool {
+    let mut s = text.trim();
+    if s.contains(['\n', '\r']) {
+        return false;
+    }
+    let mut had_dot = false;
+    if let Some(inner) = s.strip_suffix('.') {
+        s = inner.trim_end();
+        had_dot = true;
+    }
+    if let Some(inner) = s.strip_prefix('`').and_then(|rest| rest.strip_suffix('`')) {
+        s = inner.trim();
+        if !had_dot && let Some(inner) = s.strip_suffix('.') {
+            s = inner.trim_end();
+        }
+    }
+    let Some((head, rest)) = s.split_at_checked(2) else {
+        return false;
+    };
+    if !head.eq_ignore_ascii_case("ok") {
+        return false;
+    }
+    let rest = rest.trim_start();
+    let Some(after_dash) = ["—", "–", "--", "-"].into_iter().find_map(|dash| rest.strip_prefix(dash)) else {
+        return false;
+    };
+    let mut words = after_dash.split_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next(), words.next()),
+        (Some(a), Some(b), Some(c), None)
+            if a.eq_ignore_ascii_case("nada")
+                && b.eq_ignore_ascii_case("a")
+                && c.eq_ignore_ascii_case("reportar")
+    )
+}
 
 /// Instrução curta acrescentada ao pedido despachado (nunca salva no SQLite) nos modos ocultos.
 pub(crate) fn wrap_prompt(prompt: &str, visibility: Visibility) -> String {
@@ -428,6 +466,17 @@ fn list_home(st: &AppState) -> PathBuf {
         .as_ref()
         .map(|dirs| dirs.home.clone())
         .unwrap_or_else(|| st.accounts.env.home.clone())
+}
+
+fn queue_path(st: &AppState, session_name: &str) -> PathBuf {
+    let claude_dir = st
+        .list
+        .env()
+        .dirs
+        .as_ref()
+        .map(|dirs| dirs.claude.clone())
+        .unwrap_or_else(|| st.accounts.env.claude_base.clone());
+    hangar_runtime_queue::projection_path(&claude_dir.join(".hangar-queue"), session_name)
 }
 
 fn send_scheduled_push(st: &Arc<AppState>, session_name: &str, reason: Option<String>) {
@@ -739,9 +788,57 @@ fn has_new_reply(run: &TrackedRun, row: &SessionRow) -> bool {
     run.saw_working && row.last_reply.is_some()
 }
 
-/// A resposta do último turno, se o pedido dele foi visto na leitura, e se o último bloco textual
-/// desse turno é apenas de coordenação (`[coord-interno]` ou `[coord-update]`).
-fn read_last_turn_reply(row: &SessionRow) -> io::Result<(Option<String>, bool, bool)> {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TurnReply {
+    text: Option<String>,
+    prompt_seen: bool,
+    last_is_coord: bool,
+    last_is_silent: bool,
+    last_offset: Option<u64>,
+    last_ts_ms: Option<i64>,
+}
+
+fn is_disruptive_notice(ev: &ChatEvent) -> bool {
+    ev.kind == ChatKind::Notice
+        && (ev.hook_error.is_some()
+            || matches!(ev.text.as_deref(), Some("interrupted" | "turn_aborted" | "hook_prompt" | "hook_failed")))
+}
+
+/// Confere na projeção da fila (`.hangar-queue/<nome>.jsonl`) se há falha de hook gravada ou
+/// atualizada em/após `floor_ts`, sem mesclar a fila inteira no turno (o que misturaria notas de
+/// inicialização e avisos retidos com a resposta do assistente).
+fn queue_has_hook_error_after(path: &Path, floor_ts: f64) -> io::Result<bool> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for line in raw.lines() {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if entry["papel"].as_str() != Some("assistant") {
+            continue;
+        }
+        if !entry["hook_error"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            continue;
+        }
+        // Usa apenas timestamp numérico explícito (`updated_ts` prevalece em falhas repetidas).
+        let Some(entry_ts) = entry["updated_ts"]
+            .as_f64()
+            .or_else(|| entry["ts"].as_f64())
+            .filter(|ts| ts.is_finite())
+        else {
+            continue;
+        };
+        if entry_ts >= floor_ts {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A resposta do último turno, se o pedido dele foi visto na leitura, se o último bloco textual
+/// é apenas de coordenação (`[coord-interno]` ou `[coord-update]`) e se encerra com `SILENT_REPLY`.
+fn read_last_turn_reply(row: &SessionRow, queue: Option<PathBuf>, run_started_at: f64) -> io::Result<TurnReply> {
     let jsonl = row.jsonl.as_deref().filter(|p| !p.is_empty());
     let provider = Provider::parse(&row.provider);
     if let (Some(jsonl), Some(provider)) = (jsonl, provider) {
@@ -753,28 +850,88 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<(Option<String>, bool, b
             tail_window: TAIL_WINDOW,
         };
         // Com transcript, o `last_reply` pode ser de um turno anterior: a resposta sai só da janela.
-        return Ok(turn_reply_with_coord(&merged_history_capped(&req, MAX_HISTORY_BYTES)?));
+        let mut turn = turn_reply_with_coord(&merged_history_capped(&req, MAX_HISTORY_BYTES)?);
+        if turn.last_is_silent {
+            let transcript_failed = match turn.last_offset {
+                Some(offset) => crate::transcript::turn_facts::failed_or_interrupted_after(provider, Path::new(jsonl), offset)
+                    .unwrap_or(true),
+                None => true,
+            };
+            let floor_ts = turn.last_ts_ms.map_or(run_started_at, |ms| ms as f64 / 1000.0);
+            let queue_failed = queue
+                .as_deref()
+                .is_some_and(|path| queue_has_hook_error_after(path, floor_ts).unwrap_or(true));
+            if transcript_failed || queue_failed {
+                turn.last_is_silent = false;
+            }
+        }
+        return Ok(turn);
     }
     let reply = row.last_reply.clone().filter(|t| !t.trim().is_empty());
     let last_is_coord = reply
         .as_deref()
         .is_some_and(hangar_delegation::coord_marker::is_coord_only_reply);
-    Ok((reply, true, last_is_coord))
+    let last_is_silent = reply.as_deref().is_some_and(is_silent_reply);
+    Ok(TurnReply {
+        text: reply,
+        prompt_seen: true,
+        last_is_coord,
+        last_is_silent,
+        last_offset: None,
+        last_ts_ms: None,
+    })
 }
 
 /// O texto do assistente depois do último pedido. Turno com mais eventos que a janela (muitas ferramentas) fica
-/// sem o pedido nela: vale o fim, que é todo do turno atual, e o `false` diz que o começo não foi lido.
-fn turn_reply_with_coord(events: &[ChatEvent]) -> (Option<String>, bool, bool) {
+/// sem o pedido nela: vale o fim, que é todo do turno atual, e `prompt_seen == false` diz que o começo não foi lido.
+fn turn_reply_with_coord(events: &[ChatEvent]) -> TurnReply {
     let prompt_at = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg);
-    let texts: Vec<&str> = events[prompt_at.map_or(0, |idx| idx + 1)..]
+    let tail = &events[prompt_at.map_or(0, |idx| idx + 1)..];
+    let final_start = tail
         .iter()
-        .filter(|ev| ev.kind == ChatKind::AssistantMsg)
-        .filter_map(|ev| ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()))
-        .collect();
-    let last_is_coord = texts
-        .last()
-        .is_some_and(|last| hangar_delegation::coord_marker::is_coord_only_reply(last));
-    ((!texts.is_empty()).then(|| texts.join("\n\n")), prompt_at.is_some(), last_is_coord)
+        .rposition(|ev| matches!(ev.kind, ChatKind::ToolUse | ChatKind::ToolResult))
+        .map_or(0, |idx| idx + 1);
+    let mut texts: Vec<&str> = Vec::new();
+    let mut last_assistant: Option<(usize, &str)> = None;
+    let mut final_segment_texts = 0usize;
+    for (idx, ev) in tail.iter().enumerate() {
+        if ev.kind != ChatKind::AssistantMsg {
+            continue;
+        }
+        let Some(text) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        texts.push(text);
+        last_assistant = Some((idx, text));
+        if idx >= final_start {
+            final_segment_texts += 1;
+        }
+    }
+    let last_is_coord = last_assistant
+        .is_some_and(|(_, text)| hangar_delegation::coord_marker::is_coord_only_reply(text));
+    // Notas de andamento antes de ferramentas/timers não invalidam o `SILENT_REPLY` final, mas o início
+    // do segmento final precisa estar visível na janela e o marcador precisa ser o único bloco textual
+    // após a última ferramenta (sem outro texto no mesmo passo, sem aviso sintetizado e sem interrupção,
+    // aborto ou falha de hook depois dele).
+    let last_is_silent = (prompt_at.is_some() || final_start > 0)
+        && final_segment_texts == 1
+        && last_assistant.is_some_and(|(idx, text)| {
+            tail[idx].notice_meta.is_none()
+                && is_silent_reply(text)
+                && !tail[idx + 1..].iter().any(is_disruptive_notice)
+        });
+    let last_ts_ms = last_assistant
+        .and_then(|(idx, _)| tail[idx].ts)
+        .filter(|ts| ts.is_finite())
+        .map(|ts| (ts * 1000.0).round() as i64);
+    TurnReply {
+        text: (!texts.is_empty()).then(|| texts.join("\n\n")),
+        prompt_seen: prompt_at.is_some(),
+        last_is_coord,
+        last_is_silent,
+        last_offset: last_assistant.and_then(|(idx, _)| tail[idx].offset),
+        last_ts_ms,
+    }
 }
 
 /// Motivo e causa da revelação depois da triagem; `None` = segue em silêncio. Sem Jev ninguém julga o turno
@@ -861,17 +1018,19 @@ async fn finish_settled_run(
     if !already_authorized_close {
         close_retries.remove(&run.run_id);
         let row_read = row.clone();
-        let reply_result = tokio::task::spawn_blocking(move || read_last_turn_reply(&row_read)).await;
-        let (reply, prompt_seen, last_is_coord) = match reply_result {
-            Ok(Ok((Some(text), prompt_seen, last_is_coord))) => (text, prompt_seen, last_is_coord),
-            Ok(Ok((None, _, _))) => {
+        let queue = Some(queue_path(st, &live_name));
+        let started_at = run.started_at;
+        let reply_result = tokio::task::spawn_blocking(move || read_last_turn_reply(&row_read, queue, started_at)).await;
+        let turn = match reply_result {
+            Ok(Ok(turn)) if turn.text.is_some() => turn,
+            Ok(Ok(_)) => {
                 if run.visibility == Visibility::HiddenNotify && row.jsonl.as_deref().is_some_and(|p| !p.is_empty()) {
                     tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, "resposta final vazia na tarefa oculta; revelando por segurança");
                     st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "resposta final vazia na tarefa oculta; revelada por segurança");
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "empty_reply").await;
                     return;
                 }
-                (String::new(), true, false)
+                TurnReply::default()
             }
             Ok(Err(error)) => {
                 if run.visibility == Visibility::HiddenNotify {
@@ -880,7 +1039,7 @@ async fn finish_settled_run(
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "transcript_unreadable").await;
                     return;
                 }
-                (String::new(), true, false)
+                TurnReply::default()
             }
             Err(_) => {
                 if run.visibility == Visibility::HiddenNotify {
@@ -889,31 +1048,33 @@ async fn finish_settled_run(
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "transcript_unreadable").await;
                     return;
                 }
-                (String::new(), true, false)
+                TurnReply::default()
             }
         };
-        if crate::coordination_beta::enabled(st) && last_is_coord {
+        if crate::coordination_beta::enabled(st) && turn.last_is_coord {
             return;
         }
         if run.visibility == Visibility::HiddenNotify {
-            if !reply.is_empty() && hangar_api::lettered::awaits_reply(&reply) {
-                if tracker.contains(&run.run_id) {
-                    let reason = crate::push::watch::summary(Some(&reply));
-                    let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, true, "lettered_options").await;
+            if turn.last_is_silent {
+                jev::note_silent_reply(st, &live_name);
+            } else if let Some(reply) = turn.text.as_deref() {
+                if hangar_api::lettered::awaits_reply(reply) {
+                    if tracker.contains(&run.run_id) {
+                        let reason = crate::push::watch::summary(Some(reply));
+                        let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, true, "lettered_options").await;
+                    }
+                    return;
                 }
-                return;
-            }
-            if !reply.is_empty()
-                && let Some((reason, cause)) = reveal_after_triage(
-                    jev::triage(st, &live_name, &run.task_name, &run.task_prompt, &reply).await,
-                    prompt_seen,
-                    &reply,
-                )
-            {
-                if tracker.contains(&run.run_id) {
-                    let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, true, cause).await;
+                if let Some((reason, cause)) = reveal_after_triage(
+                    jev::triage(st, &live_name, &run.task_name, &run.task_prompt, reply).await,
+                    turn.prompt_seen,
+                    reply,
+                ) {
+                    if tracker.contains(&run.run_id) {
+                        let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), reason, true, cause).await;
+                    }
+                    return;
                 }
-                return;
             }
         }
     }
@@ -1266,38 +1427,164 @@ mod tests {
     }
 
     #[test]
+    fn silent_reply_matches_exact_marker_and_trivial_variants_only() {
+        for ok in [
+            SILENT_REPLY,
+            "  OK — nada a reportar  \n",
+            "OK — nada a reportar.",
+            "`OK — nada a reportar`",
+            "`OK — nada a reportar`.",
+            "`OK — nada a reportar.`",
+            "OK - nada a reportar",
+            "OK – nada a reportar",
+            "OK -- nada a reportar",
+            "OK—nada a reportar",
+            "ok — nada a reportar",
+            "Ok — Nada a reportar.",
+            "OK —  nada\u{00a0}a  reportar",
+        ] {
+            assert!(is_silent_reply(ok), "deveria aceitar: {ok:?}");
+        }
+        for bad in [
+            "",
+            "OK",
+            "OK — nada a reportar..",
+            "`OK — nada a reportar.`.",
+            "OK — nada a reportar, exceto disco cheio",
+            "OKAY — nada a reportar",
+            "OK nada a reportar",
+            "Erro no backup\nOK — nada a reportar",
+            "OK — nada a reportar\nDetalhes: 2 alertas",
+            "Alerta: serviço caiu",
+        ] {
+            assert!(!is_silent_reply(bad), "não deveria aceitar: {bad:?}");
+        }
+    }
+
+    fn chat_ev(kind: ChatKind, text: &str) -> ChatEvent {
+        ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() }
+    }
+
+    #[test]
     fn turn_reply_ignores_older_turns_and_reads_the_end_of_a_long_one() {
-        let ev = |kind: ChatKind, text: &str| ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() };
-        assert_eq!(turn_reply_with_coord(&[]), (None, false, false));
+        assert_eq!(turn_reply_with_coord(&[]), TurnReply::default());
         // Pedido fora da janela: tudo nela é do turno atual, e o fim é a resposta.
         let long = [
-            ev(ChatKind::AssistantMsg, "olhando os logs"),
-            ev(ChatKind::ToolUse, "passo"),
-            ev(ChatKind::Thinking, "pensando"),
-            ev(ChatKind::AssistantMsg, SILENT_REPLY),
+            chat_ev(ChatKind::AssistantMsg, "olhando os logs"),
+            chat_ev(ChatKind::ToolUse, "passo"),
+            chat_ev(ChatKind::Thinking, "pensando"),
+            chat_ev(ChatKind::AssistantMsg, SILENT_REPLY),
         ];
-        assert_eq!(turn_reply_with_coord(&long), (Some(format!("olhando os logs\n\n{SILENT_REPLY}")), false, false));
-        let old = ev(ChatKind::AssistantMsg, "turno anterior");
-        assert_eq!(turn_reply_with_coord(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), (None, true, false));
-        let reply = turn_reply_with_coord(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]);
-        assert_eq!(reply, (Some("feito".to_owned()), true, false));
+        assert_eq!(
+            turn_reply_with_coord(&long),
+            TurnReply {
+                text: Some(format!("olhando os logs\n\n{SILENT_REPLY}")),
+                prompt_seen: false,
+                last_is_coord: false,
+                last_is_silent: true,
+                last_offset: None,
+                last_ts_ms: None,
+            }
+        );
+        let old = chat_ev(ChatKind::AssistantMsg, "turno anterior");
+        assert_eq!(
+            turn_reply_with_coord(&[old.clone(), chat_ev(ChatKind::UserMsg, "pedido")]),
+            TurnReply { text: None, prompt_seen: true, last_is_coord: false, last_is_silent: false, last_offset: None, last_ts_ms: None }
+        );
+        let reply = turn_reply_with_coord(&[old, chat_ev(ChatKind::UserMsg, "pedido"), chat_ev(ChatKind::AssistantMsg, " feito ")]);
+        assert_eq!(
+            reply,
+            TurnReply { text: Some("feito".to_owned()), prompt_seen: true, last_is_coord: false, last_is_silent: false, last_offset: None, last_ts_ms: None }
+        );
 
         // Apenas o último bloco textual do turno decide se a resposta é interna/boletim de coordenação.
         let coord_then_final = [
-            ev(ChatKind::UserMsg, "pedido"),
-            ev(ChatKind::AssistantMsg, "[coord-interno] Conferindo diff da filha..."),
-            ev(ChatKind::ToolUse, "Read"),
-            ev(ChatKind::AssistantMsg, "Tudo pronto."),
+            chat_ev(ChatKind::UserMsg, "pedido"),
+            chat_ev(ChatKind::AssistantMsg, "[coord-interno] Conferindo diff da filha..."),
+            chat_ev(ChatKind::ToolUse, "Read"),
+            chat_ev(ChatKind::AssistantMsg, "Tudo pronto."),
         ];
-        assert!(!turn_reply_with_coord(&coord_then_final).2);
+        assert!(!turn_reply_with_coord(&coord_then_final).last_is_coord);
 
         let narration_then_update = [
-            ev(ChatKind::UserMsg, "pedido"),
-            ev(ChatKind::AssistantMsg, "Conferindo entregas..."),
-            ev(ChatKind::ToolUse, "Read"),
-            ev(ChatKind::AssistantMsg, "[coord-update] Ainda aguardando irmã."),
+            chat_ev(ChatKind::UserMsg, "pedido"),
+            chat_ev(ChatKind::AssistantMsg, "Conferindo entregas..."),
+            chat_ev(ChatKind::ToolUse, "Read"),
+            chat_ev(ChatKind::AssistantMsg, "[coord-update] Ainda aguardando irmã."),
         ];
-        assert!(turn_reply_with_coord(&narration_then_update).2);
+        assert!(turn_reply_with_coord(&narration_then_update).last_is_coord);
+    }
+
+    #[test]
+    fn turn_reply_silent_shortcut_requires_unique_terminal_assistant_block() {
+        // Nota intermediária de progresso (antes de timer/ferramenta) + `SILENT_REPLY` sozinho no segmento final.
+        let progress_then_silent = [
+            chat_ev(ChatKind::UserMsg, "Verifique o homelab"),
+            chat_ev(ChatKind::AssistantMsg, "Detectei reinício do serviço; aguardando 60s para confirmar."),
+            chat_ev(ChatKind::ToolUse, "schedule"),
+            chat_ev(ChatKind::ToolResult, "ok"),
+            chat_ev(ChatKind::AssistantMsg, "OK — nada a reportar."),
+        ];
+        let turn = turn_reply_with_coord(&progress_then_silent);
+        assert!(turn.last_is_silent);
+        assert!(turn.prompt_seen);
+
+        // Alerta no mesmo segmento final (sem ferramenta entre os blocos) não pode ser silenciado por `SILENT_REPLY`.
+        let alert_then_silent_same_step = [
+            chat_ev(ChatKind::UserMsg, "Verifique o homelab"),
+            chat_ev(ChatKind::AssistantMsg, "ALERTA: disco em 98%"),
+            chat_ev(ChatKind::AssistantMsg, SILENT_REPLY),
+        ];
+        assert!(!turn_reply_with_coord(&alert_then_silent_same_step).last_is_silent);
+
+        // Alerta anterior sem encerramento por `SILENT_REPLY` preserva todo o texto para o Jev.
+        let alert_then_summary = [
+            chat_ev(ChatKind::UserMsg, "Verifique o homelab"),
+            chat_ev(ChatKind::AssistantMsg, "ERRO: container X fora do ar"),
+            chat_ev(ChatKind::ToolUse, "Bash"),
+            chat_ev(ChatKind::ToolResult, "exit 1"),
+            chat_ev(ChatKind::AssistantMsg, "Verificação encerrada."),
+        ];
+        let turn = turn_reply_with_coord(&alert_then_summary);
+        assert!(!turn.last_is_silent);
+        assert_eq!(turn.text.as_deref(), Some("ERRO: container X fora do ar\n\nVerificação encerrada."));
+
+        // Ferramenta após `SILENT_REPLY` invalida o curto-circuito (o bloco não encerrou o turno).
+        let silent_then_tool = [
+            chat_ev(ChatKind::UserMsg, "Verifique o homelab"),
+            chat_ev(ChatKind::AssistantMsg, SILENT_REPLY),
+            chat_ev(ChatKind::ToolUse, "Bash"),
+            chat_ev(ChatKind::ToolResult, "erro"),
+        ];
+        assert!(!turn_reply_with_coord(&silent_then_tool).last_is_silent);
+
+        // Interrupção, aborto ou erro de hook após `SILENT_REPLY` desqualificam o curto-circuito; compactação não.
+        for kind in ["interrupted", "turn_aborted", "hook_prompt", "hook_failed"] {
+            let aborted = [
+                chat_ev(ChatKind::UserMsg, "pedido"),
+                chat_ev(ChatKind::AssistantMsg, SILENT_REPLY),
+                chat_ev(ChatKind::Notice, kind),
+            ];
+            assert!(!turn_reply_with_coord(&aborted).last_is_silent, "deveria desqualificar aviso {kind}");
+        }
+        let compacted = [
+            chat_ev(ChatKind::UserMsg, "pedido"),
+            chat_ev(ChatKind::AssistantMsg, SILENT_REPLY),
+            chat_ev(ChatKind::Notice, "compacted"),
+        ];
+        assert!(turn_reply_with_coord(&compacted).last_is_silent);
+
+        // Janela truncada sem `UserMsg` nem ferramenta não prova que o marcador é o único texto do segmento final.
+        let truncated_without_boundary = [
+            chat_ev(ChatKind::Thinking, "pensando"),
+            chat_ev(ChatKind::AssistantMsg, SILENT_REPLY),
+        ];
+        assert!(!turn_reply_with_coord(&truncated_without_boundary).last_is_silent);
+
+        // Aviso sintetizado (`notice_meta`) nunca ativa o curto-circuito.
+        let mut synthetic = chat_ev(ChatKind::AssistantMsg, SILENT_REPLY);
+        synthetic.notice_meta = json!({"level": "error"}).as_object().cloned();
+        assert!(!turn_reply_with_coord(&[chat_ev(ChatKind::UserMsg, "pedido"), synthetic]).last_is_silent);
     }
 
     #[test]
@@ -1340,7 +1627,275 @@ mod tests {
             ListEnv { mux: Default::default(), capture_program: "unused".into(), procs: Arc::new(crate::list::procs::SystemProcs::default()), dirs },
             crate::list::facts::FactsClient::new(),
         ));
+        state.voice = Arc::new(crate::voice::hub::VoiceHub::with_parts(crate::voice::hub::TestParts {
+            home: home.to_owned(),
+            claude_dir: home.join(".claude"),
+            grace: Duration::from_secs(1),
+            spawn: None,
+            accounts: None,
+        }));
         st
+    }
+
+    struct SettledCase {
+        triage: serde_json::Value,
+        outcome: serde_json::Value,
+        still_hidden: bool,
+        has_runs: bool,
+    }
+
+    /// Roda `finish_settled_run` com `runtime-config.json` inválido na pasta isolada: se o Jev for
+    /// chamado, falha na hora sem rede (`jev_config` / `jev_failed`) e revela a conversa.
+    async fn run_settled_hidden_case_with(
+        provider: &str,
+        lines: &[serde_json::Value],
+        queue_lines: &[serde_json::Value],
+        last_reply: &str,
+    ) -> SettledCase {
+        let home = tempfile::tempdir().unwrap();
+        let (diag, reports) = crate::diag::test_support::diag_sink().await;
+        let st = isolated_state(home.path(), diag);
+
+        let claude_dir = home.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(claude_dir.join("runtime-config.json"), "{").unwrap();
+
+        let tracked = TrackedRun { auto_close_on_silent: false, ..run("r-case", "vigia", 'a') };
+        let specs = home.path().join(".hangar").join("session-specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        std::fs::write(specs.join(format!("{}.json", tracked.session_key)), "{}").unwrap();
+        crate::session_visibility::store::set_hidden(home.path(), &tracked.session_key, true, 100.0).unwrap();
+        st.scheduled_tasks.tracker.register(home.path(), tracked.clone()).await;
+
+        if !queue_lines.is_empty() {
+            let queue_file = queue_path(&st, "vigia");
+            std::fs::create_dir_all(queue_file.parent().unwrap()).unwrap();
+            let qbody: String = queue_lines.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(&queue_file, qbody).unwrap();
+        }
+
+        let jsonl = home.path().join("vigia.jsonl");
+        let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&jsonl, body).unwrap();
+        let row: SessionRow = serde_json::from_value(json!({
+            "name": "vigia",
+            "provider": provider,
+            "state": "idle",
+            "jsonl": jsonl,
+            "last_reply_at": 150.0,
+            "last_reply": last_reply,
+        }))
+        .unwrap();
+        let mut retries = HashMap::new();
+        finish_settled_run(&st, home.path(), &tracked, &row, &mut retries).await;
+        st.diag.flush().await;
+
+        let rows = crate::diag::test_support::rows(reports.path());
+        let triage = rows.iter().find(|r| r["evento"] == "scheduled_hidden.triage").expect("triage no diário").clone();
+        let outcome = rows.iter().find(|r| r["evento"] == "scheduled_hidden.outcome").expect("desfecho no diário").clone();
+        SettledCase {
+            triage,
+            outcome,
+            still_hidden: is_still_hidden(home.path(), &tracked.session_key).unwrap(),
+            has_runs: st.scheduled_tasks.tracker.has_runs(),
+        }
+    }
+
+    async fn run_settled_hidden_case(lines: &[serde_json::Value], last_reply: &str) -> SettledCase {
+        run_settled_hidden_case_with("claude", lines, &[], last_reply).await
+    }
+
+    #[tokio::test]
+    async fn silent_reply_skips_jev_and_keeps_hidden_run_silent() {
+        let res = run_settled_hidden_case(&[
+            json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": "Verifique alertas críticos"}}),
+            json!({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
+        ], SILENT_REPLY).await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("silent_reply"));
+        assert!(res.triage.get("action").is_none());
+        assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("kept_hidden"), Some("settled_silent")));
+        assert!(res.still_hidden);
+        assert!(!res.has_runs);
+    }
+
+    #[tokio::test]
+    async fn progress_before_final_silent_reply_skips_jev_even_in_long_turn() {
+        // Sem `user` na janela (simula turno longo) + nota de progresso citando erro + ferramenta + `SILENT_REPLY` final.
+        let res = run_settled_hidden_case(&[
+            json!({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Serviço X reiniciou com erro; aguardando 60s para confirmar estabilização."},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "true"}}
+            ]}}),
+            json!({"type": "user", "uuid": "u2", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+            ]}}),
+            json!({"type": "assistant", "uuid": "a2", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "OK - nada a reportar."}
+            ]}}),
+        ], "OK - nada a reportar.").await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("silent_reply"));
+        assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("kept_hidden"), Some("settled_silent")));
+        assert!(res.still_hidden);
+    }
+
+    #[tokio::test]
+    async fn alert_reply_still_runs_jev_and_reveals_session() {
+        let res = run_settled_hidden_case(&[
+            json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": "Verifique alertas"}}),
+            json!({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "ALERTA: disco em 98% no servidor principal."}
+            ]}}),
+        ], "ALERTA: disco em 98% no servidor principal.").await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "alerta real precisa acionar o Jev");
+        assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("revealed"), Some("jev_failed")));
+        assert!(!res.still_hidden);
+    }
+
+    #[tokio::test]
+    async fn claude_stop_hook_error_after_silent_reply_falls_back_to_jev() {
+        // Inclusive na 2ª ocorrência repetida do mesmo hook em turnos diferentes (que o NoticeFold deduplicaria).
+        let res = run_settled_hidden_case(&[
+            json!({"type": "user", "entrypoint": "cli", "uuid": "u0", "timestamp": "2026-12-29T11:50:00.000Z",
+                "message": {"role": "user", "content": "Turno anterior"}}),
+            json!({"type": "attachment", "entrypoint": "cli", "uuid": "h0", "timestamp": "2026-12-29T11:50:02.000Z",
+                "attachment": {"type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "hook falhou 1", "exitCode": 1}}),
+            json!({"type": "user", "entrypoint": "cli", "uuid": "u1", "timestamp": "2026-12-29T12:00:00.000Z",
+                "message": {"role": "user", "content": "Verifique alertas"}}),
+            json!({"type": "assistant", "entrypoint": "cli", "uuid": "a1", "timestamp": "2026-12-29T12:00:01.000Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
+            json!({"type": "attachment", "entrypoint": "cli", "uuid": "h1", "timestamp": "2026-12-29T12:00:02.000Z",
+                "attachment": {"type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "hook falhou 2", "exitCode": 1}}),
+        ], SILENT_REPLY).await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "falha de hook (mesmo repetida) após SILENT_REPLY não fecha em silêncio");
+        assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("revealed"), Some("jev_failed")));
+        assert!(!res.still_hidden);
+    }
+
+    #[tokio::test]
+    async fn claude_api_error_after_silent_reply_falls_back_to_jev() {
+        let res = run_settled_hidden_case(&[
+            json!({"type": "user", "entrypoint": "cli", "uuid": "u1", "timestamp": "2026-12-29T12:00:00.000Z",
+                "message": {"role": "user", "content": "Verifique alertas"}}),
+            json!({"type": "assistant", "entrypoint": "cli", "uuid": "a1", "timestamp": "2026-12-29T12:00:01.000Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
+            json!({"type": "system", "subtype": "api_error", "entrypoint": "cli", "uuid": "e1", "timestamp": "2026-12-29T12:00:02.000Z",
+                "retryAttempt": 1, "maxRetries": 3}),
+        ], SILENT_REPLY).await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "api_error após SILENT_REPLY deve ir ao Jev");
+        assert!(!res.still_hidden);
+    }
+
+    #[tokio::test]
+    async fn queue_hook_error_after_silent_reply_falls_back_to_jev() {
+        // Falha repetida na fila mantém `ts` antigo na 1ª ocorrência e atualiza `updated_ts`.
+        let res = run_settled_hidden_case_with(
+            "claude",
+            &[
+                json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-29T12:00:00.000Z",
+                    "message": {"role": "user", "content": "Verifique alertas"}}),
+                json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-12-29T12:00:01.000Z",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
+            ],
+            &[
+                json!({"id": "h1", "ts": 1798540000.0, "updated_ts": 1798545602.0, "papel": "assistant", "confirmed": true,
+                    "text": "Hook falhou — Stop: exit 1 (2×)", "hook_error": "Stop: exit 1", "notice": "hook_failed"}),
+            ],
+            SILENT_REPLY,
+        )
+        .await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "hook_failed (ou updated_ts) na fila não fecha em silêncio");
+        assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("revealed"), Some("jev_failed")));
+        assert!(!res.still_hidden);
+    }
+
+    #[tokio::test]
+    async fn queue_startup_and_held_notices_do_not_break_silent_reply() {
+        let res = run_settled_hidden_case_with(
+            "claude",
+            &[
+                json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-29T12:00:00.000Z",
+                    "message": {"role": "user", "content": "Verifique alertas"}}),
+                json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-12-29T12:00:01.000Z",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
+            ],
+            &[
+                json!({"id": "startup-1", "ts": 1798545600.5, "papel": "assistant", "confirmed": true,
+                    "text": "⚙️ Servidores MCP que precisam de login", "notice_meta": {"key": "note:startup:mcp"}}),
+                json!({"id": "notice-1", "ts": 1798545605.0, "papel": "assistant", "confirmed": true,
+                    "text": "[de: irmã] aviso retido"}),
+                json!({"id": "old-hook", "ts": 1798540000.0, "papel": "assistant", "confirmed": true,
+                    "text": "Hook falhou no turno anterior", "hook_error": "Stop: exit 1", "notice": "hook_failed"}),
+                json!({"id": "no-ts-hook", "papel": "assistant", "confirmed": true,
+                    "text": "Hook residual sem ts", "hook_error": "Stop: exit 1", "notice": "hook_failed"}),
+            ],
+            SILENT_REPLY,
+        )
+        .await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("silent_reply"), "notas de startup/retidas/antigas da fila não quebram SILENT_REPLY");
+        assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("kept_hidden"), Some("settled_silent")));
+        assert!(res.still_hidden);
+    }
+
+    #[tokio::test]
+    async fn codex_native_turn_aborted_blocks_shortcut_only_when_after_silent_reply() {
+        let codex_msg = |ts: &str, role: &str, kind: &str, text: &str| {
+            json!({"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}})
+        };
+        let aborted = |ts: &str| json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}});
+        let task_done = |ts: &str, error: serde_json::Value| {
+            json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "task_complete", "error": error}})
+        };
+
+        let after = run_settled_hidden_case_with(
+            "codex",
+            &[
+                codex_msg("2026-12-29T12:00:00.000Z", "user", "input_text", "Verifique alertas"),
+                codex_msg("2026-12-29T12:00:01.000Z", "assistant", "output_text", SILENT_REPLY),
+                aborted("2026-12-29T12:00:02.000Z"),
+            ],
+            &[],
+            SILENT_REPLY,
+        )
+        .await;
+        assert_eq!(after.triage["codigo"].as_str(), Some("jev_config"), "turn_aborted nativo após SILENT_REPLY deve ir ao Jev");
+        assert!(!after.still_hidden);
+
+        let failed_done = run_settled_hidden_case_with(
+            "codex",
+            &[
+                codex_msg("2026-12-29T12:00:00.000Z", "user", "input_text", "Verifique alertas"),
+                codex_msg("2026-12-29T12:00:01.000Z", "assistant", "output_text", SILENT_REPLY),
+                task_done("2026-12-29T12:00:02.000Z", json!("internal_error")),
+            ],
+            &[],
+            SILENT_REPLY,
+        )
+        .await;
+        assert_eq!(failed_done.triage["codigo"].as_str(), Some("jev_config"), "task_complete com erro após SILENT_REPLY deve ir ao Jev");
+        assert!(!failed_done.still_hidden);
+
+        let before = run_settled_hidden_case_with(
+            "codex",
+            &[
+                codex_msg("2026-12-29T11:59:00.000Z", "user", "input_text", "Turno anterior"),
+                aborted("2026-12-29T11:59:05.000Z"),
+                codex_msg("2026-12-29T12:00:00.000Z", "user", "input_text", "Verifique alertas"),
+                codex_msg("2026-12-29T12:00:01.000Z", "assistant", "output_text", SILENT_REPLY),
+                task_done("2026-12-29T12:00:02.000Z", serde_json::Value::Null),
+            ],
+            &[],
+            SILENT_REPLY,
+        )
+        .await;
+        assert_eq!(before.triage["codigo"].as_str(), Some("silent_reply"), "turn_aborted anterior e task_complete sem erro liberam o atalho");
+        assert!(before.still_hidden);
     }
 
     fn run(id: &str, session: &str, key: char) -> TrackedRun {
