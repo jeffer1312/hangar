@@ -677,8 +677,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   app adiciona sozinho os computadores da conta; o que a pessoa tirou do app não volta sozinho
   ([motivo](#entrar-com-o-e-mail-ou-o-google-libera-o-aparelho-27122026)). Credencial recusada (401) com o
   aparelho ainda liberado na conta é refeita sozinha pelo app, com 10 min entre duas; entre computadores, só a feita com o nome antigo
-  ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). Entrada pela conta que falha sem ser recusa usa, no nativo, a chave que o
-  servidor conectado já tem da máquina; a tela só pede um toque quando as duas falham, e diz o motivo
+  ([motivo](#acesso-recusado-se-refaz-pela-conta-28122026)). Entrada pela conta que cai duas vezes por rede usa, no nativo, a chave que o
+  servidor conectado já tem da máquina; a tela só pede um toque quando nada entrou, e diz o motivo
   ([motivo](#a-chave-do-servidor-é-a-segunda-tentativa-29122026)). `sync-vault.json` e `/api/sync/*` ficam no servidor, sem tela nos apps
   ([motivo](frontend.md#a-tela-sincronização-saiu-dos-apps-27122026)). Evidência em
   [plataforma.md](#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
@@ -9758,16 +9758,18 @@ botão "Usar o token que o Notebook guarda". Os dois servidores já se falavam; 
 - **A causa daquela falha não foi achada.** O motivo ficava só na memória do app. Agora cada falha vai ao `native.log`.
 - **Primeiro a conta, depois o servidor.** A entrada pela conta dá ao app uma credencial própria, que se tira sem derrubar os recados
   entre os servidores. Com a do servidor a máquina conta como dentro e a própria não é mais pedida, como no toque do botão. Por isso a
-  falha que pode ser só rede tem mais uma tentativa antes, 1 minuto depois (`BORROW_AFTER`).
+  chave só entra depois de duas quedas seguidas, com 1 minuto entre elas (`BORROW_AFTER`).
 - **Pegar a chave e seguir pedindo a própria foi escrito e tirado.** A troca posterior derrubava a conexão em uso, reexibia máquina
   escondida e apagava máquina que funcionava quando a liberação só vencia o prazo.
-- **Recusa e liberação pendente não têm segunda tentativa** (`EnterFailure::denied`): a chave do servidor passaria por cima de quem negou.
-  Quem já está no app e passou a ser recusado também não ganha a chave.
+- **Só a queda conta** (rede ou 5xx, `EnterFailure::dropped`). Qualquer outra resposta, da liberação pendente ao limite de pedidos, é um não
+  deste app ou da conta: a chave passaria por cima dele, também numa queda seguinte. Aí a tela mostra o motivo e o botão. Quem já está
+  no app e passou a ser recusado também não ganha a chave.
 - **Limite:** celular aprovado numa máquina aberta com a chave emprestada fica ligado ao servidor que a emprestou, e perde o acesso se os
   dois computadores forem desligados um do outro.
 - **Só entra o que é da conta**, então o que a pessoa tirou do app continua fora, também com o pedido em voo. Máquina que o servidor
   registrou pelo Tailscale ou pela rede local segue com o botão: `GET /api/peers` não devolve o endereço do Connect dela.
-- **A que já está no app por outro endereço não ganha a chave**: viraria uma segunda linha da mesma máquina.
+- **A que já está no app por outro endereço não ganha a chave**: viraria uma segunda linha da mesma máquina. Entrada salva que ainda não
+  disse o nome, por estar escondida ou fora do ar, conta como possível.
 - **A tela diz o que a entrada está fazendo** (`entry_ahead`): "Entrando neste aparelho…", "Esperando liberação" ou o motivo da falha,
   este com o botão. Antes ela pedia o toque sem saber que o app já tentava.
 - **O Expo não usa a segunda tentativa**: ele costuma chegar pelo Connect, e o servidor não entrega a chave de outra máquina a aparelho.

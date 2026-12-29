@@ -1165,7 +1165,7 @@ pub(super) async fn enter_machine(api: &Api, machine: &ConnectMachine, server: &
     let ticket = api.server_send(reqwest::Method::POST, &["connect", "machines", &machine.machine_id, "ticket"], Some(body), 20).await
         .map_err(|error| EnterFailure::of_server(&error,
             if api::route_missing(&error) { tr("connect_computer_server_old").replace("{name}", server) } else { failure_text(&error) }))?;
-    let client = super::sign_in::new_client().map_err(|text| EnterFailure { text, retry: true, denied: false })?;
+    let client = super::sign_in::new_client().map_err(|text| EnterFailure { text, retry: true, dropped: false })?;
     // 401 aqui é a máquina recusando o bilhete, não a senha da conta, que ninguém digitou.
     let entry = client.enter_with_ticket(machine, &name, None, &secret, &ticket, waiting).await.map_err(|error| EnterFailure::of_client(&error,
         if error.status() == Some(401) { tr_shared("connect_error_refused", &[]) } else { super::sign_in::failure_text(&error, false) }))?;
