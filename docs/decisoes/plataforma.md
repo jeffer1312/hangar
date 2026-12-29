@@ -191,6 +191,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Python. Decisões e medições em
   [plataforma.md](#abertura-de-sessão-única-no-rust) e
   [harnesses.md](harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
+- **A pasta do assistente próprio é do servidor, que a cria só com `assistant_folder: true`.** `GET`/`PUT /api/own-assistant`
+  (só do dono, `~/.hangar/own-assistant.json`) guarda nome e pasta; campo omitido no `PUT` fica como está. A sessão nasce em
+  `<pasta escolhida>/<nome da sessão>` ou, sem escolha, em `<pasta de projetos>/<nome do assistente>/<nome da sessão>`
+  (`main_root`: a pasta de projetos listada com o nome mais provável); pasta que já existe é aproveitada. O campo vai no lugar do
+  `cwd` (os dois juntos: 422), exige `name`, só abre nesta máquina (`placement_not_here`) e é recusado a convidado. `cwd`
+  inexistente continua `erro_cwd_inexistente`, e a pasta escolhida que sumiu também: ela não é recriada. Abertura recusada deixa a
+  pasta: outra do mesmo nome, ou a que o tmux não confirmou, pode já rodar nela. [Decisão](#pasta-de-trabalho-do-assistente-próprio-29122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`
@@ -1000,7 +1007,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
   ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
   `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
-  máscaras mudam; os clientes só exibem. [Decisão](#prints-de-antes-e-depois-da-tela-05122026).
+  máscaras mudam; os clientes só exibem. Miniatura pede `?w=` (largura mostrada × densidade da tela), que só vale para
+  `before.png` e `after.png`; a comparação aberta e a diferença usam o original.
+  [Decisão](#prints-de-antes-e-depois-da-tela-05122026) e [miniaturas](#miniatura-dos-prints-reduzida-no-servidor-29122026).
 - **Junto dos prints vai a cópia em HTML da página (`assets/snapshot.js`), sem script, sem `on*` e sem
   senha.** A comparação em HTML (`GET .../visual/{id}/compare`) embute as duas cópias em iframes
   `sandbox="allow-same-origin"` sem `allow-scripts`; o único script é o da casca, com nonce. Abre para o
@@ -3029,6 +3038,17 @@ fica na lista para dispensar. A marca é da chave da sessão, não da conversa: 
 conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
 saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
 (com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Pasta de trabalho do assistente próprio (29/12/2026)
+
+O assistente próprio abre sessões pela API, de outra máquina, e montava a pasta sozinho por `/api/fs/mkdir`, com raiz e nome fixos
+no código dele. O dono pediu para escolher a pasta na tela e, sem escolha, usar a padrão com o nome do assistente. O nome já existia
+no `assistant.json` do app, que o servidor não lê: por isso o app o manda ao servidor quando ele muda e, se preenchido, a cada
+conexão; a pasta mora só no servidor.
+
+O servidor de antes recusa o corpo com `assistant_folder` (422 `erro_corpo_invalido`, por `deny_unknown_fields`) sem abrir nada: quem
+chama pode cair no caminho antigo por esse status. Conferido por teste (`tests/it/own_assistant.rs`): onde a pasta nasce, a que já
+existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real aberta com o campo.
 
 ## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
 
@@ -11400,6 +11420,24 @@ e na Revisão do celular.
   avisa que a lista mudou.
 - **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
   não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.
+
+## Miniatura dos prints reduzida no servidor (29/12/2026)
+
+No celular, o cartão do fim do turno (58 pt) e a aba Revisão (92 pt, até 30 pares) buscavam os PNG inteiros para
+desenhar as miniaturas.
+
+- **Escolha.** `before.png` e `after.png` aceitam `?w=` pelo mesmo redutor das imagens da conversa (`thumbnail.rs`):
+  16 a 1024, fora disso 422; imagem com transparência continua PNG. O cache segue `immutable`, porque a largura faz
+  parte da URL. O lado menor fica com `w` e a miniatura mostra no máximo `w` de largura, então não falta pixel, salvo em
+  print mais de umas sete vezes mais alto que largo, porque o redutor limita o lado maior a 2048.
+- **Fora.** `diff.png` ignora `w`: reduzida, a mudança pequena sumiria. A comparação aberta pede o original.
+- **Medido.** 13 prints locais de 1280×800: média de 596 KB. A mesma redução simulada no ImageMagick (JPEG 80) deu 8,3 KB
+  com `w=174` e 19,1 KB com `w=276` (58 e 92 pt em tela de densidade 3). Por conta, 60 miniaturas na Revisão caem de 35,7 MB
+  para 1,1 MB, e a imagem decodificada, de 4,1 MB para 0,2 e 0,5 MB.
+- **Custo.** O original não fica mais no cache por causa da miniatura: a primeira abertura de cada comparação o busca na hora, com a miniatura
+  no lugar até ele chegar. O app do computador ainda pede o original para a miniatura dele.
+- **Versões misturadas.** Servidor antigo ignora `w` e manda o original; app antigo não manda `w`.
+- **Sem prova ainda.** Memória, rede e tempo não foram medidos num aparelho.
 
 
 ## Comparação em HTML (11/12/2026)

@@ -74,6 +74,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  de mais folga por hora até o reset semanal, a Pro só sem outra,
                                  como --conta auto; com 95% ou mais de uso, sai para outra com
                                  folga) e o sem terminal (claude/codex). Flag explícita vence.
+                                 --assistant-folder no lugar do cwd: a sessão nasce numa pasta com
+                                 o nome dela, dentro da pasta de trabalho do assistente próprio
+                                 (Configurações > Assistente), criada pelo servidor.
   hangar-send --new <servidor>::<nome> [cwd]  idem, NOUTRO servidor (peers.json), com as mesmas
                                  flags. cwd, --conta e --conta auto são resolvidos LÁ (cwd default
                                  = home de lá; --conta pelo nome da conta de lá). Abre solta; para

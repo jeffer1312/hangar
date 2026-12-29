@@ -38,6 +38,7 @@ mod controls;
 pub(crate) use controls::control_option;
 mod plan_review;
 mod create;
+mod folder_dialog;
 mod folder_picker;
 pub(crate) use folder_picker::{FolderLine, add_root_trigger, folder_button, folder_content, new_folder_button, new_folder_row, root_tab, roots_track};
 mod device;
@@ -2515,6 +2516,7 @@ impl Hangar {
             self.dictation_from_env(window, cx);
             self.refresh_default_account(cx);
             self.schedule_account_refresh(cx);
+            self.sync_own_work(cx);
             // O rascunho é deste servidor: na troca ele morre, no "Reconectar" ao mesmo ele fica.
             self.server_config.reconnected(format!("{}\n{}", self.server.as_deref().unwrap_or(""), self.token.read(cx).value()));
             // Página do servidor aberta na troca: relê do servidor novo.

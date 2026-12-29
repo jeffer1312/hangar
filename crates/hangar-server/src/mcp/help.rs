@@ -30,6 +30,7 @@ const ENTRIES: &[HelpEntry] = &[
   - **Cota >= 95%:** conta herdada ou passada em `conta`/`codex_account` com >= 95% de uso troca automaticamente para outra com folga, salvo `forcar_conta: true` (que exige `conta`/`codex_account` explícitos). Confira `config_dir` e `account_source` (`inherited`, `explicit` ou `quota`) na resposta. Para preparar conta nova, use `hangar-send --new --conta <nome>`.
   - **Ordem das contas (`account_order`):** o dono pediu para abrir numa conta ("abre só na X", "usa a X primeiro") → `account_order` com `provider` e os nomes em `accounts`, na ordem; a lista substitui a anterior. As contas fora dela seguem a escolha automática, e lista vazia volta ao automático. Vale até ele mudar, para toda sessão aberta sem conta escolhida e para a troca por limite; conta pedida pelo nome continua vencendo. A 95% ou mais, a conta cede a vez à próxima. `accounts` mostra a posição em `order`. No Antigravity só vale sem terminal. `switched_off` na resposta: conta desligada da troca automática, que não recebe sessão até o dono religá-la.
 - **Opções específicas:**
+  - `assistant_folder: true` (com `cwd` vazio): a sessão nasce em `<pasta de trabalho do assistente próprio>/<nome>`, criada pelo servidor. Só para o assistente próprio do dono, em trabalho sem projeto.
   - `jev`: ativa a chave do Jev no ambiente (exigida por `browser_goal` e `browser_check`).
   - `code_mode`: Code Mode do Claude Code (padrão do servidor quando omitido).
   - `service_tier`: `priority` (Fast) ou `default` (Codex ou Claude com motor GPT no CLIProxyAPI local).

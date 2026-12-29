@@ -234,6 +234,9 @@ pub struct SessionOpenRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub cwd: String,
+    /// No lugar de `cwd`: a pasta do assistente próprio, `<pasta dele>/<name>`, que o servidor cria (`own_assistant`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub assistant_folder: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -348,10 +351,17 @@ impl SessionOpenRequest {
     /// Corpo estrito; o que não serve é 422 `erro_corpo_invalido`, sem nada decidido.
     pub fn parse(body: &[u8]) -> Result<Self, OpenError> {
         // Valor primeiro: chave repetida fica com o último valor, como o `json.loads`.
-        let value: Value = serde_json::from_slice(body).map_err(|e| OpenError::invalid_body(&e.to_string()))?;
+        let mut value: Value = serde_json::from_slice(body).map_err(|e| OpenError::invalid_body(&e.to_string()))?;
+        let assistant_folder = value["assistant_folder"] == true;
+        if assistant_folder {
+            if value.get("cwd").is_some() || value["name"].as_str().is_none() {
+                return Err(OpenError::invalid_body("assistant_folder: vai com name e sem cwd"));
+            }
+            value["cwd"] = json!("");
+        }
         let request: Self = serde_json::from_value(value).map_err(|e| OpenError::invalid_body(&e.to_string()))?;
         // `min_length=1` do Pydantic: só o texto vazio cai, espaço passa.
-        let short = [("name", request.name.as_ref()), ("cwd", Some(&request.cwd)), ("branch", request.branch.as_ref()),
+        let short = [("name", request.name.as_ref()), ("cwd", Some(&request.cwd).filter(|_| !assistant_folder)), ("branch", request.branch.as_ref()),
             ("base", request.base.as_ref()), ("creator", request.creator.as_ref()), ("machine", request.machine.as_ref())]
             .into_iter().find(|(_, value)| value.is_some_and(|v| v.is_empty()));
         if let Some((field, _)) = short {

@@ -15,6 +15,7 @@ pub(in crate::app) struct Form {
     /// As senhas do cofre; `None` até chegarem.
     entries: Option<Result<Vec<Entry>, String>>,
     reading: bool,
+    pub(super) work: super::work_folder::WorkFolder,
 }
 
 struct Fields { name: Entity<InputState>, url: Entity<InputState>, strip: Entity<InputState>, _events: Vec<Subscription> }
@@ -77,7 +78,7 @@ impl Hangar {
             if !now.on && now.resume { self.hand_over(window, cx); }
             return;
         }
-        let (was, active, chosen) = (before.active(), now.active(), before.on != now.on);
+        let (was, active, chosen, renamed) = (before.active(), now.active(), before.on != now.on, before.name != now.name);
         let moved = before.url != now.url;
         // Página de outro endereço, ou modo desligado: as abertas saem, e com elas o microfone.
         if !active || moved || before.strip_url != now.strip_url || before.login != now.login {
@@ -92,6 +93,7 @@ impl Hangar {
             store_icon(&self.runtime, None);
         }
         if chosen || active != was { self.hand_over(window, cx); }
+        if renamed { self.rename_own_work(cx); } else if chosen { self.sync_own_work(cx); }
         self.save_own_assistant();
         self.own_assistant_changed(window, cx);
         cx.notify();
@@ -142,7 +144,10 @@ impl Hangar {
     }
 
     /// A página de configuração abriu: o cofre pode ter mudado ou sido destrancado desde a última vez.
-    pub(in crate::app) fn own_options_opened(&mut self) { self.own_assistant.form.entries = None; }
+    pub(in crate::app) fn own_options_opened(&mut self) {
+        self.own_assistant.form.entries = None;
+        self.forget_own_work();
+    }
 
     /// A página carregou sem ficar pronta: com uma senha do cofre escolhida, o login entra sozinho. A máquina que só aponta
     /// para o cofre de outra pede a senha à dona dele.
@@ -193,6 +198,8 @@ impl Hangar {
     fn render_own_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.own_fields(window, cx);
         self.load_own_entries(cx);
+        self.load_own_work(cx);
+        let (folder, folder_hint) = self.render_own_work(cx);
         let Some(fields) = &self.own_assistant.form.fields else { return div() };
         let note = |text: String, color: Hsla| div().text_size(px(12.)).text_color(color).whitespace_normal().child(text);
         let hint = |state: Address, help: &str| match state {
@@ -207,6 +214,7 @@ impl Hangar {
         let input = |state: &Entity<InputState>, label: &str| Input::new(state).aria_label(tr(label)).into_any_element();
         let mut body = div().flex().flex_col().gap(px(18.))
             .child(field(tr("own_assistant_name"), input(&fields.name, "own_assistant_name"), note(tr("own_assistant_name_sub"), theme::faint())))
+            .child(field(tr("own_assistant_folder"), folder, folder_hint))
             .child(field(tr("own_assistant_url"), input(&fields.url, "own_assistant_url"), hint(url, "own_assistant_url_sub")))
             .child(field(tr("own_assistant_strip"), input(&fields.strip, "own_assistant_strip"), hint(strip, "own_assistant_strip_sub")));
         if !cfg!(target_os = "macos") { body = body.child(field(tr("own_assistant_login"), self.own_login_picker(cx), note(tr("own_assistant_login_sub"), theme::faint()))); }
