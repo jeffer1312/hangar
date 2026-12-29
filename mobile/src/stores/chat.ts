@@ -60,6 +60,7 @@ import {
   type LivePage,
   routeWaitMs,
   recordsPreview,
+  UNANCHORED_ID,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -85,9 +86,6 @@ import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 // Cauda da primeira carga: mesma régua da PWA (400 > _BACKFILL_LINES=200 do SSE, fecha o
 // buraco do resume sem re-baixar tudo).
 export const TAIL_FIRST = 400;
-// Ids que não marcam posição no transcript: a fila e a nota local não são dele, e os outros ele repete em linhas
-// novas (`is_dedup_id` no servidor).
-const UNANCHORED_ID = /^(queued-|local-|held:|delivery:|repl-eval:)/;
 
 const SSE_RETRY_MIN_MS = 3_000;
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.

@@ -83,6 +83,10 @@ export function prependOlder(full: ChatEvent[], current: ChatEvent[]): ChatEvent
   return [...full.slice(0, cut), ...current];
 }
 
+/** Ids que não marcam posição no transcript: a fila e a nota local não são dele, e os outros ele repete em linhas
+ *  novas (`is_dedup_id` no servidor). */
+export const UNANCHORED_ID = /^(queued-|local-|held:|delivery:|repl-eval:)/;
+
 /** Página anterior vinda pelo cursor + o que está na tela: entra só o que ainda não está, antes de tudo. */
 export function prependPage(page: ChatEvent[], current: ChatEvent[]): ChatEvent[] {
   const have = new Set(current.map((e) => e.id));
