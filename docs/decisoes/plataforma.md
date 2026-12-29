@@ -1096,7 +1096,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#chave-secreta-do-pane-fora-da-linha-de-comando-26102026).
 - **Tela de Status: um retrato do Rust, produtor só com assinante (a tela ou o ícone), motivo da parada
   gravado na parada.** `GET /api/status` e o SSE `/api/status/events` (só do dono) entregam o
-  `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente; quem não mostra a tela pede `?light=1`.
+  `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente; quem não mostra a tela pede `?light=1`, e o ícone
+  fechado do celular, `?light=1&icon=1`: só o que ele lê, a cada 15 s ou na hora em que muda um aviso, uma
+  máquina ou o brilho, ou um anel salta 5 pontos ([motivo](#o-ícone-fechado-do-celular-recebe-só-o-que-mostra-29122026)).
+  Campo novo que o ícone fechado passe a ler entra em `icon_of` e, se muda o desenho, em `IconShown` (`crates/hangar-server/src/status.rs`).
   O número do ícone conta só problema sério de agora (`exits_crash` e máquina remota fora nunca), somado o das outras
   máquinas. O retrato de outra máquina vem pelo `GET /api/status/peer/{id}` do servidor local (o cliente não sabe qual servidor
   dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
@@ -10665,8 +10668,9 @@ consumo sessão por sessão, no nativo e no Expo.
   cada 15 s, que é a mesma da tela.
 - **Versão leve (`?light=1`).** Quem não mostra a tela (o ícone, o Expo na tela inicial) pede o retrato
   leve: `pc.cpu_history` e o `cpu_series` de cada parte do Hangar vêm vazios; a série de cada sessão
-  fica, porque o popover desenha as que mais gastam. O hub serializa as duas versões uma vez por rodada
-  (`Frames`), e cada conexão só escolhe qual lê. Abrir ou fechar a tela troca a conexão entre as duas.
+  fica, porque o popover desenha as que mais gastam. O hub serializa as versões uma vez por rodada
+  (`Frames`), e cada conexão só escolhe qual lê. Abrir ou fechar a tela troca a conexão. O ícone do celular com o
+  painel fechado pede uma terceira, ainda menor, desde [29/12/2026](#o-ícone-fechado-do-celular-recebe-só-o-que-mostra-29122026); o do nativo segue na leve.
 - **Três faixas, calculadas no servidor** (`hangar-status/src/pc.rs`, função pura), em todo número de
   consumo (anéis, popover, gráfico de CPU e treemap):
   - **Hangar** = servidor + app nativo desta máquina (`AppReport` com o `machine_id` daqui) + canos +
@@ -12256,3 +12260,34 @@ dos sidecars, 7 dias depois da última gravação.
 **Limites.** Escapa a edição no meio do arquivo que preserve o fim conferido e venha junto de linhas novas: vale o índice antigo até o
 servidor reiniciar, e nos servidores de plugin também depois dele. A primeira leitura dos artefatos de cada conversa ainda lê tudo, e a do resumo também quando a sessão
 nunca foi resumida. O ganho em MB/s não foi medido: falta repetir a medição com a versão instalada.
+
+## O ícone fechado do celular recebe só o que mostra (29/12/2026)
+
+Com a tela inicial parada, o ícone de saúde recebia o retrato leve inteiro a cada 5 s, sem compressão, e usava dele a lista de
+atenção, a máquina, as três faixas e a lista de máquinas. Agora, com o painel fechado, ele pede `?light=1&icon=1`.
+
+- **Conteúdo.** `generated_at`, `attention`, `host`, as três faixas de `pc` e as máquinas sem aparelho (`app:`), latência,
+  versão nem app. No retrato de exemplo do repositório (`crates/hangar-api/tests/fixtures/status.json`, 4 sessões e 4 máquinas), o JSON
+  compacto vai de 11.626 para 1.458 bytes; com mais sessões a diferença cresce, porque elas não entram.
+- **Frequência.** Sai a cada 15 s, ou na leitura em que muda um aviso (gravidade ou código), uma máquina ou o lado dos 85 % do
+  brilho amarelo. Os anéis andam a cada leitura com a máquina em uso: a borda que andou menos de 5 pontos desde o último
+  enviado espera os 15 s (antes, até 5 s), e o salto de 5 ou mais sai na hora.
+- **Bytes por hora, com o exemplo** (antes, 720 retratos leves, 8,4 MB):
+
+  | Máquina | Retratos por hora | Tráfego |
+  |---|---|---|
+  | parada, ou em uso sem salto nos anéis | 240 | 0,35 MB |
+  | CPU salta 5 pontos a cada leitura de processos (15 s) | até 480 | 0,70 MB |
+  | algo muda em toda leitura (memória saltando, CPU indo e vindo nos 85 %) | até 720 | 1,05 MB |
+
+- **Os 15 s cabem nos 30 s em que o cliente dá o retrato por vencido**, e o `ping` de 10 s que alimenta o vigia não mudou. O
+  retrato segurado só sai se veio de uma leitura nova: com a coleta travada, o ícone vence como antes.
+- **O painel aberto pede o leve, e o pedido sai com o dedo encostado no ícone** (`onPressIn`), para ele abrir já preenchido; toque
+  cancelado volta ao do ícone. Se a rede demora mais que o toque, ou o leitor de tela abre o painel sem encostar, ele mostra
+  "Lendo o status" até o leve chegar, nunca os blocos vazios, e o ícone segue com o retrato dele; essa espera é aceita. A conexão
+  anterior só fecha com a primeira resposta da nova: sem ninguém assinando, o servidor larga o retrato pronto e a abertura
+  esperaria uma coleta. Fechar o painel volta ao do ícone.
+- **Versões misturadas.** Servidor antigo ignora `icon=1` e responde o leve, que o painel usa na hora; app antigo não manda
+  `icon` e nada muda. As leituras das outras máquinas (25 s) seguem no leve, porque o painel as mostra ao abrir.
+
+**Limites.** Os números saem do retrato de exemplo e das cadências do código; o tráfego, a bateria e quanto o painel espera num aparelho não foram medidos.

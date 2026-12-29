@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
@@ -53,6 +53,13 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const [open, setOpen] = useState(false);
   // O painel só nasce na primeira abertura.
   const [opened, setOpened] = useState(false);
+  const [pressing, setPressing] = useState(false);
+  // Fechado, o servidor manda só o que o ícone lê; o painel pede o leve já no dedo encostado, para abrir preenchido.
+  // Com a rede lenta ele carrega até o leve chegar, nunca com blocos vazios.
+  const { view: panelView } = useStatus('panel', !covered && (open || pressing));
+  // Fechando, o painel some com o que mostrava: o retrato do ícone chega antes do fim da animação.
+  const shown = useRef(panelView);
+  if (open) shown.current = panelView;
   const snap = view.kind === 'ok' ? view.snap : undefined;
   const health = snap ? healthOf(snap) : undefined;
   const down = view.kind === 'down';
@@ -72,6 +79,8 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
       onLayout={anchor.onLayout}
       collapsable={false}
       disabled={view.kind === 'none'}
+      onPressIn={() => setPressing(true)}
+      onPressOut={() => setPressing(false)}
       onPress={() => { haptic.selection(); setOpened(true); setOpen((o) => !o); }}
       accessibilityRole="button"
       accessibilityLabel={m.status_icon_label()}
@@ -84,7 +93,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
       </HealthGlyph>
     </Pressable>
     {opened ? <Suspense fallback={null}>
-      <HealthPanel open={open} anchor={node} view={view} serverId={serverId} items={items} onRetry={retry} onReload={reload} onClose={() => setOpen(false)} onNavigate={onNavigate} />
+      <HealthPanel open={open} anchor={node} view={shown.current} serverId={serverId} items={items} onRetry={retry} onReload={reload} onClose={() => setOpen(false)} onNavigate={onNavigate} />
     </Suspense> : null}
   </>;
 }

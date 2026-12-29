@@ -42,7 +42,7 @@ export default function StatusScreen() {
   const [focused, setFocused] = useState(false);
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
   const { machine, jump } = useLocalSearchParams<{ machine?: string; jump?: string }>();
-  const { view, retry, serverId, server, live } = useStatus(machine ? 'icon' : 'screen', focused);
+  const { view, retry, serverId, server, live } = useStatus(machine ? 'panel' : 'screen', focused);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const header = useHeaderHeight();

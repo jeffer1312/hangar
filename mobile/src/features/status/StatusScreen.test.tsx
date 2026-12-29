@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { act, createElement, useSyncExternalStore, type ReactNode } from 'react';
-import type { NativeScrollEvent, NativeSyntheticEvent, ScrollViewProps } from 'react-native';
+import type { NativeScrollEvent, NativeSyntheticEvent, PressableProps, ScrollViewProps } from 'react-native';
 import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { healthOf, intlLocale, type EventSourceLike, type Server, type StatusSnapshot } from '@hangar/core';
+import { healthOf, intlLocale, peerIds, type EventSourceLike, type Server, type StatusSnapshot } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,6 +60,8 @@ vi.mock('react-native', async (original) => {
         return { remove: () => { if (calls.hardwareBack === handler) calls.hardwareBack = undefined; } };
       },
     },
+    Pressable: ({ onPressIn, onPressOut, ...props }: PressableProps) =>
+      createElement(rn.Pressable, { ...props, onMouseDown: onPressIn, onMouseUp: onPressOut } as PressableProps),
     ScrollView: (props: ScrollViewProps) => {
       if (!props.contentOffset) return createElement(rn.ScrollView, props);
       return createElement('div', {
@@ -100,8 +102,9 @@ vi.mock('../usage/ReportUI', () => ({
 }));
 
 import StatusScreen from './StatusScreen';
-import { railItems } from './machines';
+import { mergedHealth, railItems } from './machines';
 import { HealthIcon } from './HealthIcon';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { HealthPanel } from './HealthPanel';
 import { BANDS, bandsOf, bytes, memoryGroups, pct, sessionRows } from './format';
 import { HealthCard, MemoryCard, dayIndex, dayStartOf, weekBounds } from './StatusBlocks';
@@ -111,6 +114,13 @@ import { STATUS_WATCHDOG_MS, _resetStatusFeedsForTests, keepUnchanged } from './
 // Servidor de antes das faixas e da lista de sessões: a tela mostra os blocos antigos no lugar.
 const OLD: StatusSnapshot = { ...FIXTURE, pc: undefined, sessions: { ...FIXTURE.sessions!, items: undefined } };
 const FULL = { light: false };
+// O que o servidor manda ao ícone fechado (`icon_of` em `crates/hangar-server/src/status.rs`).
+const CLOSED = { light: true, icon: true };
+const ICON: StatusSnapshot = {
+  generated_at: FIXTURE.generated_at, host: FIXTURE.host, attention: FIXTURE.attention,
+  machines: FIXTURE.machines!.map(({ id, label, this_machine, state, outdated, lan }) => ({ id, label, this_machine, state, outdated, lan })),
+  pc: { hangar: FIXTURE.pc!.hangar, agents: FIXTURE.pc!.agents, rest: FIXTURE.pc!.rest, hangar_parts: [], rest_top: [], cpu_history: [] },
+};
 
 function fakeSource() {
   const listeners = new Map<string, (ev: { data: string }) => void>();
@@ -969,9 +979,9 @@ describe('tela Status', () => {
     const render = (screen: boolean) => act(async () => root.render(createElement('div', null,
       createElement(HealthIcon), screen ? createElement(StatusScreen) : null)));
     await render(false);
-    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, CLOSED);
     expect(calls.openStream).toHaveBeenCalledTimes(1);
-    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, { light: true });
+    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, CLOSED);
     await render(true);
     expect(sources[0].close).toHaveBeenCalled();
     expect(calls.openStream).toHaveBeenCalledTimes(2);
@@ -979,10 +989,121 @@ describe('tela Status', () => {
     await render(false);
     expect(sources[1].close).toHaveBeenCalled();
     expect(calls.openStream).toHaveBeenCalledTimes(3);
-    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, { light: true });
+    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, CLOSED);
     await act(async () => root.unmount());
     roots.delete(root);
     expect(sources[2].close).toHaveBeenCalled();
+  });
+
+  it('o retrato do ícone dá o mesmo número, brilho, anéis e máquinas que o leve', () => {
+    const light: StatusSnapshot = { ...FIXTURE, machines: [...FIXTURE.machines!, { ...FIXTURE.machines![1], id: 'app:celular' }] };
+    const peers = { casa: { snap: FIXTURE, at: Date.now() } };
+    const seen = (snap: StatusSnapshot) => {
+      const items = railItems(snap, peers);
+      return { bands: bandsOf(snap), ids: peerIds(snap.machines), merged: mergedHealth(healthOf(snap), items, false),
+        rail: items?.map((it) => ({ ...it, snap: undefined })) };
+    };
+    expect(seen(ICON)).toEqual(seen(light));
+    expect(seen(ICON).merged.badge).toBe('2');
+  });
+
+  it('ícone fechado pede só o dele; o painel aberto pede o leve e carrega até ele chegar, sem blocos vazios', async () => {
+    const sources: ReturnType<typeof fakeSource>[] = [];
+    const light = Promise.withResolvers<StatusSnapshot>();
+    calls.getStatus.mockImplementation((_server: Server, opts: { icon?: boolean }) => (opts.icon ? Promise.resolve(ICON) : light.promise));
+    calls.openStream.mockImplementation(() => { const s = fakeSource(); sources.push(s); return s; });
+    const c = await mount(createElement(HealthIcon));
+    const badge = () => button(c, m.status_icon_label())!.textContent;
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, CLOSED);
+    expect(badge()).toBe('1');
+
+    await tap(c, m.status_icon_label());
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(c.textContent).toContain(m.status_loading());
+    expect(c.textContent).not.toContain(m.status_server_memory());
+    expect(c.textContent).not.toContain(m.status_one_core_hint());
+    expect(badge(), 'o ícone segue com o retrato dele').toBe('1');
+    expect(sources[0].close, 'a conexão do ícone segue até a leitura do painel').not.toHaveBeenCalled();
+
+    await act(async () => light.resolve(FIXTURE));
+    expect(c.textContent).toContain(m.status_server_memory());
+    expect(c.textContent).toContain(m.status_one_core_hint());
+    expect(sources[0].close).toHaveBeenCalled();
+    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, { light: true });
+
+    await tap(c, m.status_icon_label());
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, CLOSED);
+    expect(sources[1].close).toHaveBeenCalled();
+    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, CLOSED);
+    expect(badge()).toBe('1');
+  });
+
+  it('servidor antigo responde o leve ao ícone: o painel abre já com ele', async () => {
+    calls.getStatus.mockImplementation((_server: Server, opts: { icon?: boolean }) => (opts.icon ? Promise.resolve(FIXTURE) : new Promise(() => {})));
+    calls.openStream.mockImplementation(() => fakeSource());
+    const c = await mount(createElement(HealthIcon));
+    expect(button(c, m.status_icon_label())!.textContent).toBe('1');
+    await tap(c, m.status_icon_label());
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(c.textContent).toContain(m.status_server_memory());
+    expect(c.textContent).toContain(m.status_one_core_hint());
+  });
+
+  describe('dedo encostado no ícone', () => {
+    let sources: ReturnType<typeof fakeSource>[];
+    beforeEach(() => {
+      sources = [];
+      calls.getStatus.mockImplementation((_server: Server, opts: { icon?: boolean }) => Promise.resolve(opts.icon ? ICON : FIXTURE));
+      calls.openStream.mockImplementation(() => { const s = fakeSource(); sources.push(s); return s; });
+    });
+    const send = (c: HTMLElement, type: 'mousedown' | 'mouseup') =>
+      button(c, m.status_icon_label())!.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    const finger = (c: HTMLElement, type: 'mousedown' | 'mouseup') => act(async () => { send(c, type); });
+
+    it('pede o leve antes de abrir; toque cancelado volta ao do ícone', async () => {
+      const c = await mount(createElement(HealthIcon));
+      await finger(c, 'mousedown');
+      expect(calls.openStream).toHaveBeenCalledTimes(2);
+      expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, { light: true });
+      expect(sources[0].close).toHaveBeenCalled();
+      expect(c.textContent, 'o painel segue fechado').not.toContain(m.status_server_memory());
+      await finger(c, 'mouseup');
+      expect(sources[1].close).toHaveBeenCalled();
+      expect(calls.openStream).toHaveBeenCalledTimes(3);
+      expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, CLOSED);
+      expect(sources[2].close).not.toHaveBeenCalled();
+    });
+
+    // No toque curto o React Native solta (`onPressOut`) depois do `onPress`; no longo, antes, no mesmo evento.
+    it.each(['curto', 'longo'])('toque %s abre o painel já preenchido, com uma conexão só', async (length) => {
+      const c = await mount(createElement(HealthIcon));
+      await finger(c, 'mousedown');
+      if (length === 'curto') {
+        await tap(c, m.status_icon_label());
+        await finger(c, 'mouseup');
+      } else {
+        await act(async () => { send(c, 'mouseup'); button(c, m.status_icon_label())!.click(); });
+      }
+      expect(c.textContent).toContain(m.status_server_memory());
+      expect(c.textContent).not.toContain(m.status_loading());
+      expect(calls.getStatus).toHaveBeenCalledTimes(2);
+      expect(calls.openStream).toHaveBeenCalledTimes(2);
+      expect(sources[1].close).not.toHaveBeenCalled();
+    });
+
+    it.each(['coberto', 'desmontado'])('ícone %s no meio do toque solta tudo', async (how) => {
+      const c = document.createElement('div');
+      const root = createRoot(c);
+      roots.add(root);
+      const render = (covered: boolean) => act(async () => root.render(createElement(WorkingMarkPaused.Provider, { value: covered }, createElement(HealthIcon))));
+      await render(false);
+      await finger(c, 'mousedown');
+      expect(sources).toHaveLength(2);
+      if (how === 'coberto') await render(true);
+      else await act(async () => root.render(null));
+      expect(sources).toHaveLength(2);
+      for (const source of sources) expect(source.close).toHaveBeenCalled();
+    });
   });
 
   it('resumo por máquina mostra o consumo, atualiza a selecionada e abre seus avisos', async () => {

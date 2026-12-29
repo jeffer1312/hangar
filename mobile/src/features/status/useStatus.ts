@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { STATUS_EVENT, baseOf, getPeerStatus, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
-  type EventSourceLike, type PeerState, type Server, type StatusFailure, type StatusSnapshot } from '@hangar/core';
+  type EventSourceLike, type PeerState, type Server, type StatusFailure, type StatusRequestOptions, type StatusSnapshot } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 
@@ -50,13 +50,17 @@ export function keepUnchanged(prev: StatusSnapshot | undefined, next: StatusSnap
 }
 
 // Uma conexão por servidor, dividida entre a tela e o ícone: o primeiro assinante abre, o último fecha.
-// Sem a tela aberta o retrato vem leve (sem as séries longas); abrir ou fechar a tela troca a conexão.
+// Sem a tela aberta o retrato vem leve (sem as séries longas), e com o painel do ícone também fechado, só com o que o
+// ícone lê; abrir ou fechar a tela ou o painel troca a conexão.
 // O último retrato fica pela identidade da conexão (servidor, token e endereço) depois de fechar, para a volta
 // não piscar o carregando; outro token ou outro endereço esperam a primeira leitura deles.
-// `light` é o modo da leitura que trouxe o retrato; `at`, a hora da última leitura boa.
-export type FeedState = PeerState & { light?: boolean; refreshing?: boolean; manualRefresh?: boolean; refreshFailed?: boolean };
+// `light` é o modo da leitura que trouxe o retrato; `icon`, se ele só serve ao ícone fechado; `at`, a hora da última
+// leitura boa.
+export type FeedState = PeerState & { light?: boolean; icon?: boolean; refreshing?: boolean; manualRefresh?: boolean; refreshFailed?: boolean };
 const isStale = (s: FeedState) => Date.now() - (s.at ?? 0) > STATUS_STALE_MS;
-type Feed = { screen: number; icon: number; light: boolean; stop: () => void };
+type Mode = 'screen' | 'panel' | 'icon';
+const REQUEST: Record<Mode, StatusRequestOptions> = { screen: { light: false }, panel: { light: true }, icon: { light: true, icon: true } };
+type Feed = Record<Mode, number> & { mode: Mode; stop: () => void };
 const feeds = new Map<string, Feed>();
 const states = new Map<string, FeedState>();
 const watchers = new Map<string, Set<() => void>>();
@@ -75,12 +79,15 @@ function watch(id: string, fn: () => void) {
 
 const connectionKey = (s: Server) => `${s.id}\n${s.token}\n${baseOf(s)}`;
 
-/** O retrato serve a quem pede: a tela quer o completo; o ícone, qualquer um. Vencido, não serve. */
+/** O retrato serve a quem pede: a tela quer o completo; o painel, ao menos o leve; o ícone, qualquer um. Vencido, não serve. */
 const usable = (s: FeedState | undefined, mode: Mode): s is FeedState & { snap: StatusSnapshot } =>
-  !!s?.snap && !isStale(s) && (mode === 'icon' || !s.light);
+  !!s?.snap && !isStale(s) && (mode === 'icon' || (mode === 'panel' ? !s.icon : !s.light));
 
-/** Abre a leitura e o SSE; devolve quem para tudo. */
-function connect(server: Server, light: boolean, manual = false): () => void {
+/**
+ * Abre a leitura e o SSE; devolve quem para tudo. `previous` para a conexão trocada, que segue até a primeira resposta
+ * desta: sem ninguém assinando, o servidor larga o retrato pronto e quem abre o painel espera uma coleta nova.
+ */
+function connect(server: Server, mode: Mode, manual = false, previous?: () => void): () => void {
   const key = connectionKey(server);
   let alive = true;
   let source: EventSourceLike | null = null;
@@ -88,15 +95,16 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   let watchdog: ReturnType<typeof setTimeout> | null = null;
   let expiry: ReturnType<typeof setTimeout> | null = null;
   let tries = 0;
-  // Falha de outra conexão (antes de fechar, estacionar ou trocar leve↔completo) não vale para esta: até a primeira
+  // Falha de outra conexão (antes de fechar, estacionar ou trocar de modo) não vale para esta: até a primeira
   // tentativa dela, carregando. A falha da expiração é sempre a desta, porque a leitura boa (`keep`) a apaga.
   const before = states.get(key);
   const retained = before?.snap && !isStale(before);
-  if (retained) publish(key, { snap: before.snap, light: before.light, at: before.at, refreshing: true, manualRefresh: manual });
-  else if (manual || before?.failure || before?.refreshing) publish(key, { snap: before?.snap, light: before?.light, at: before?.at });
+  if (retained) publish(key, { snap: before.snap, light: before.light, icon: before.icon, at: before.at, refreshing: true, manualRefresh: manual });
+  else if (manual || before?.failure || before?.refreshing) publish(key, { snap: before?.snap, light: before?.light, icon: before?.icon, at: before?.at });
   const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
   const close = () => { unwatch(); source?.close(); source = null; };
-  const halt = () => { alive = false; if (timer) clearTimeout(timer); if (expiry) clearTimeout(expiry); timer = expiry = null; close(); };
+  const handOver = () => { previous?.(); previous = undefined; };
+  const halt = () => { alive = false; if (timer) clearTimeout(timer); if (expiry) clearTimeout(expiry); timer = expiry = null; close(); handOver(); };
   const expire = (ms: number) => {
     if (expiry) clearTimeout(expiry);
     expiry = setTimeout(() => { expiry = null; if (alive) publish(key, { ...states.get(key) }); }, ms + 1);
@@ -104,7 +112,8 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   // Religar a conexão não renova o prazo dos dados guardados.
   if (retained) expire(STATUS_STALE_MS - (Date.now() - (before.at ?? 0)));
   const keep = (snap: StatusSnapshot) => {
-    publish(key, { snap: keepUnchanged(states.get(key)?.snap, snap), light, at: Date.now() });
+    // Servidor antigo responde o leve ao pedido do ícone, e ele já serve ao painel: só o leve traz as sessões.
+    publish(key, { snap: keepUnchanged(states.get(key)?.snap, snap), light: mode !== 'screen', icon: mode === 'icon' && !snap.sessions, at: Date.now() });
     expire(STATUS_STALE_MS);
   };
   // Estacionado com a conexão aberta: para tudo e avisa quem assina, que passa a mostrar "parado".
@@ -131,7 +140,7 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   };
   const open = () => {
     if (stopIfParked()) return;
-    const stream = openStatusStream(server, undefined, { light });
+    const stream = openStatusStream(server, undefined, REQUEST[mode]);
     source = stream;
     arm();
     stream.addEventListener('ping', () => { if (alive && source === stream && !stopIfParked()) arm(); });
@@ -147,12 +156,14 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   };
   const load = async (requested = false) => {
     try {
-      const snap = await getStatus(server, { light });
+      const snap = await getStatus(server, REQUEST[mode]);
       if (!alive) return;
+      handOver();
       keep(snap);
       open();
     } catch (e) {
       if (!alive) return;
+      handOver();
       const failure = failureOf(e);
       registrarDiag({ evento: 'status.leitura_falhou', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
       // O retrato fica ao lado da falha: quem assina o mostra enquanto ele serve (ainda no prazo, e completo para a
@@ -167,15 +178,12 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   return halt;
 }
 
-type Mode = 'screen' | 'icon';
-
-/** Conexão nova quando a tela abre ou fecha, para o retrato trocar entre leve e completo. */
+/** Conexão nova quando a tela ou o painel abre ou fecha, para o retrato vir no modo de quem pede mais. */
 function settle(server: Server, feed: Feed) {
-  const light = feed.screen === 0;
-  if (light === feed.light) return;
-  feed.stop();
-  feed.light = light;
-  feed.stop = connect(server, light);
+  const mode: Mode = feed.screen ? 'screen' : feed.panel ? 'panel' : 'icon';
+  if (mode === feed.mode) return;
+  feed.mode = mode;
+  feed.stop = connect(server, mode, false, feed.stop);
 }
 
 function subscribe(server: Server, mode: Mode): () => void {
@@ -186,8 +194,8 @@ function subscribe(server: Server, mode: Mode): () => void {
   if (!feed) {
     const kept = states.get(key);
     if (kept?.snap && isStale(kept)) publish(key, {});
-    feed = { screen: 0, icon: 0, light: mode === 'icon', stop: () => {} };
-    feed.stop = connect(server, feed.light);
+    feed = { screen: 0, panel: 0, icon: 0, mode, stop: () => {} };
+    feed.stop = connect(server, mode);
     feeds.set(key, feed);
   }
   feed[mode]++;
@@ -197,7 +205,7 @@ function subscribe(server: Server, mode: Mode): () => void {
     const current = feeds.get(key);
     if (!current) return;
     current[mode] = Math.max(0, current[mode] - 1);
-    if (current.screen + current.icon > 0) { settle(server, current); return; }
+    if (current.screen + current.panel + current.icon > 0) { settle(server, current); return; }
     current.stop();
     feeds.delete(key);
   };
@@ -209,7 +217,7 @@ function restart(server: Server) {
   const feed = feeds.get(key);
   if (!feed) return;
   feed.stop();
-  feed.stop = connect(server, feed.light, true);
+  feed.stop = connect(server, feed.mode, true);
 }
 
 // só para testes
@@ -263,7 +271,7 @@ function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: s
 /**
  * Retrato do servidor ativo e o SSE dele, com o app em primeiro plano e o servidor respondendo.
  * `active` diz se quem chama está à vista (a tela em foco, o ícone sem nada por cima). `screen` pede o retrato
- * completo; `icon` se contenta com o leve.
+ * completo; `panel`, o leve; `icon` se contenta com o que o ícone fechado lê.
  * Estacionado ou fora do ar, nada sai do aparelho: quem assina só informa.
  */
 function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
@@ -306,7 +314,7 @@ function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: 
   const label = server.label;
   const at = { retry, serverId, server, live };
   if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, ...at };
-  // Retrato vencido (sem leitura boa no prazo, com ou sem conexão aberta) ou leve para a tela: carregando ou o erro,
+  // Retrato vencido (sem leitura boa no prazo, com ou sem conexão aberta) ou de menos para quem pede: carregando ou o erro,
   // não o estado de antes.
   if (usable(state, mode)) return { view: { kind: 'ok', label, snap: state.snap, failure: state.failure,
     refreshing: state.refreshing, manualRefresh: state.manualRefresh, refreshFailed: state.refreshFailed }, ...at };
