@@ -361,6 +361,8 @@ mod psmux_direct_tests {
             reader.read_line(&mut auth).unwrap(); reader.read_line(&mut cmd).unwrap();
             let reply = if cmd.starts_with("list-panes") { "main\n".to_owned() } else { body.to_owned() };
             (&stream).write_all(format!("OK\n{reply}").as_bytes()).unwrap();
+            // Processo aberto por outro teste herda a conexão, e fechá-la vira reset: o cliente repetiria o pedido.
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
             cmd
         }).collect())
     }
@@ -432,6 +434,7 @@ mod psmux_direct_tests {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap(); reader.read_line(&mut line).unwrap();
                 (&listing).write_all(b"OK\nmain\n").unwrap();
+                listing.shutdown(std::net::Shutdown::Write).unwrap();
             }
             let (_capture, _) = listener.accept().unwrap();
             let _ = held.recv();
