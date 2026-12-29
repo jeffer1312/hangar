@@ -9757,11 +9757,12 @@ botão "Usar o token que o Notebook guarda". Os dois servidores já se falavam; 
 
 - **A causa daquela falha não foi achada.** O motivo ficava só na memória do app. Agora cada falha vai ao `native.log`.
 - **Primeiro a conta, depois o servidor.** A entrada pela conta dá ao app uma credencial própria, que se tira sem derrubar os recados
-  entre os servidores. A do servidor abre a máquina na hora e fica marcada (`ServerEntry::server_key`): o app continua pedindo a própria
-  no ritmo de sempre e troca quando ela sai. Sem a marca, uma queda passageira o deixaria para sempre com a chave do servidor.
+  entre os servidores. Com a do servidor a máquina conta como dentro e a própria não é mais pedida, como no toque do botão. Por isso a
+  falha que pode ser só rede tem mais uma tentativa antes, 1 minuto depois (`BORROW_AFTER`).
+- **Pegar a chave e seguir pedindo a própria foi escrito e tirado.** A troca posterior derrubava a conexão em uso, reexibia máquina
+  escondida e apagava máquina que funcionava quando a liberação só vencia o prazo.
 - **Recusa e liberação pendente não têm segunda tentativa** (`EnterFailure::denied`): a chave do servidor passaria por cima de quem negou.
-  Negado depois, o acesso emprestado sai junto. Quem já tinha credencial própria e passou a ser recusado também não ganha a chave.
-- **O botão da tela guarda a chave sem a marca**: ali foi a pessoa que escolheu usá-la.
+  Quem já está no app e passou a ser recusado também não ganha a chave.
 - **Limite:** celular aprovado numa máquina aberta com a chave emprestada fica ligado ao servidor que a emprestou, e perde o acesso se os
   dois computadores forem desligados um do outro.
 - **Só entra o que é da conta**, então o que a pessoa tirou do app continua fora, também com o pedido em voo. Máquina que o servidor

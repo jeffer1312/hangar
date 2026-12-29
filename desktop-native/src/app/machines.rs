@@ -925,9 +925,6 @@ impl Hangar {
         self.machine_lines().into_iter().find(|l| l.this).map(|l| l.entries.into_iter().map(|e| e.id).collect()).unwrap_or_default()
     }
 
-    /// O identificador que a entrada respondeu à página Máquinas.
-    pub(super) fn known_id(&self, entry_id: &str) -> Option<String> { self.machines.ids.get(entry_id).cloned().flatten() }
-
     fn line_of_peer(&self, id: &str) -> Option<Line> {
         self.machine_lines().into_iter().find(|l| l.peer.as_ref().is_some_and(|p| p.id == id))
     }
