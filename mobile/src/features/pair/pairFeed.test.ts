@@ -160,15 +160,14 @@ describe('readPairHistory', () => {
     return montarFeed(['a', 'b'], [{ ok: true, h: a }, { ok: true, h: b }]);
   }
 
-  it('para quando já tem 40 recados com hora e monta a mesma lista do histórico inteiro', async () => {
+  it('com 40 recados com hora na cauda não pede mais nada; faltando, uma página resumida, com a mesma lista do histórico inteiro', async () => {
     const a = conversation('a', 3_000, 20);
     const b = conversation('b', 3_000, 1);
     serve({ a, b });
 
     const pagedA = await read('a');
-    // 2 recados na cauda, 5 na primeira página, 20 na segunda e o resto na terceira.
     expect(historyCalls().map((query) => [query.get('limit'), query.get('before'), query.get('work')]))
-      .toEqual([['40', null, null], ['100', 'a-2960', 'summary'], ['400', 'a-2860', 'summary'], ['1600', 'a-2460', 'summary']]);
+      .toEqual([['40', null, null], ['1000000', 'a-2960', 'summary']]);
     fetchMock.mockClear();
     const pagedB = await read('b');
     expect(historyCalls()).toHaveLength(1);
@@ -213,7 +212,7 @@ describe('readPairHistory', () => {
 
     expect(feedOf(paged, [])).toEqual(feedOf(a, []));
     expect(feedOf(paged, []).feed).toHaveLength(10);
-    expect(historyCalls().map((query) => query.get('limit'))).toEqual(['40', '100', null]);
+    expect(historyCalls().map((query) => query.get('limit'))).toEqual(['40', '1000000', null]);
   });
 
   it('cancelada depois da cauda, não busca mais nada', async () => {
