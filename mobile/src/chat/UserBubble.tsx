@@ -3,6 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InlineText } from './InlineText';
 import type { MediaItem } from './ImageThumb';
+import { THUMB_BOX, thumbWidth } from './thumbs';
 import { AttachmentGallery, uploadedMedia } from './AttachmentGallery';
 import { childRequest, fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, withoutSubagentTag, type QuoteRef } from '@hangar/core';
 import { ContextRefView } from './ContextRefView';
@@ -76,7 +77,11 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   const galeria: MediaItem[] = hasImages && server ? [
     ...uploadedMedia(videos, filenames, uploadUrl, fileAuthHeader(server)),
     ...(doTerminal ? Array.from({ length: imageCount }, (_, i): MediaItem => ({
-      uri: transcriptImageUrlNative(sessionName!, eventId!, i, server), headers: fileAuthHeader(server), name: m.anexos_imagem_enviada(), kind: 'image',
+      uri: transcriptImageUrlNative(sessionName!, eventId!, i, server),
+      thumbUri: transcriptImageUrlNative(sessionName!, eventId!, i, server, thumbWidth(THUMB_BOX)),
+      headers: fileAuthHeader(server),
+      name: m.anexos_imagem_enviada(),
+      kind: 'image',
     })) : []),
   ] : [];
   const alternar = () => setAcoes((v) => !v);

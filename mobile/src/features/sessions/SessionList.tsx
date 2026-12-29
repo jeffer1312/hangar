@@ -39,6 +39,7 @@ import { useAparencia } from '../../stores/aparencia';
 import { moveDrafts } from '../../stores/drafts';
 import { beginVisualRename } from '../visual/entries';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { ScrollWatch, useScrollWatch } from '../../ui/onScreen';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow } from './SessionRow';
@@ -97,6 +98,7 @@ const autoContinueWrites = new Map<string, Promise<unknown>>();
 
 export function SessionList({ onClose }: Props) {
   const searchAnchor = useTourAnchor('list-search');
+  const scrollWatch = useScrollWatch();
   const { theme } = useUnistyles();
   const paused = useContext(WorkingMarkPaused);
   const searchInput = useRef<TextInput>(null);
@@ -725,6 +727,7 @@ export function SessionList({ onClose }: Props) {
   else if (loading && sections.length === 0) corpo = vazio(null, m.lista_carregando(), false, true);
   else {
     corpo = (
+      <ScrollWatch.Provider value={scrollWatch.value}>
       <SectionList
         sections={sections}
         ref={homeList}
@@ -732,6 +735,7 @@ export function SessionList({ onClose }: Props) {
         onLayout={restoreHomeOffset}
         onContentSizeChange={restoreHomeOffset}
         onScroll={({ nativeEvent: { contentOffset } }) => {
+          scrollWatch.onScroll();
           anchorsScrolled();
           const target = pendingHomeOffset.current;
           // A lista virtualizada pode ainda não ter altura para chegar à posição guardada.
@@ -800,6 +804,7 @@ export function SessionList({ onClose }: Props) {
         keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       />
+      </ScrollWatch.Provider>
     );
   }
 

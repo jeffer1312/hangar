@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect } from 'react';
 import { View } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withTiming, type SharedValue } from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
+import { useOnScreen } from './onScreen';
 
 // A marca "trabalhando" do app de PC (WorkingMark em desktop-native/src/app/chrome.rs), no quadro
 // de 24: raio, abertura, atraso de entrada e atraso do giro de cada arco. Mesmos números de lá.
@@ -72,7 +73,8 @@ function Arc({ k, entry, phase, size, color }: {
 export function WorkingMark({ size = 16, color }: { size?: number; color: string }) {
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
-  const running = !reduced && !paused;
+  const { ref: screenRef, onLayout: onScreenLayout, visible } = useOnScreen(!reduced && !paused);
+  const running = !reduced && !paused && visible;
   const entry = useSharedValue(reduced ? LOOP : 0);
   const phase = useSharedValue(0);
   useEffect(() => {
@@ -91,7 +93,7 @@ export function WorkingMark({ size = 16, color }: { size?: number; color: string
     };
   }, [running, reduced, entry, phase]);
   return (
-    <View style={{ width: size, height: size }} pointerEvents="none">
+    <View ref={screenRef} onLayout={onScreenLayout} collapsable={false} style={{ width: size, height: size }} pointerEvents="none">
       {ARCS.map((_, k) => <Arc key={k} k={k} entry={entry} phase={phase} size={size} color={color} />)}
     </View>
   );

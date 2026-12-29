@@ -662,6 +662,6 @@ it('carrega conversa e imagem no servidor da folha em vez do ativo', async () =>
   expect(container.textContent).toContain(`${m.activity_step_message()} conversa remota`);
   await press(container, `${m.activity_step_message()}: conversa remota`);
   expect(container.querySelector('img')?.getAttribute('src')).toBe(
-    'http://remote.test:8765/api/sessions/sess/transcript-image/message-one/0',
+    'http://remote.test:8765/api/sessions/sess/transcript-image/message-one/0?w=288',
   );
 });

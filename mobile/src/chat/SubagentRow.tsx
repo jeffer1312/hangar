@@ -10,7 +10,6 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { accountChip } from '../features/sessions/accountChip';
 import { useSessions } from '../stores/sessions';
 import { Icon } from '../ui/Icon';
-import { PauseOffScreen } from '../ui/onScreen';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useNow } from '../ui/useNow';
 import { WorkingMark } from '../ui/WorkingMark';
@@ -107,7 +106,7 @@ export function SubagentRow({ item, onOpen, ago = false, elapsed }: { item: Suba
           {word ? ' · ' : ''}{detail}
         </Text>
       </View>
-      {phase === 'working' ? <PauseOffScreen><WorkingMark size={15} color={theme.tokens.accent.base} /></PauseOffScreen>
+      {phase === 'working' ? <WorkingMark size={15} color={theme.tokens.accent.base} />
         : phase === 'done' ? <Icon name="Check" size={14} color={theme.tokens.status.success} />
           : phase === 'failed' ? <Icon name="CircleX" size={14} color={theme.tokens.status.error} /> : null}
       <SubagentTime item={item} ago={ago} elapsed={elapsed} />

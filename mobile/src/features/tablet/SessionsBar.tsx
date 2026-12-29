@@ -24,6 +24,7 @@ import { Glass } from '../../ui/Glass';
 import { Icon } from '../../ui/Icon';
 import { StateDot } from '../../ui/StateDot';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { ScrollWatch, useScrollWatch } from '../../ui/onScreen';
 import { superficie } from '../../theme/superficie';
 import { SessionChip } from './SessionChip';
 import { barRows, type BarItem } from './barRows';
@@ -42,6 +43,7 @@ const keyOf = (s: AggSession) => `${s.serverId}::${s.name}`;
 export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }: Props) {
   const { theme } = useUnistyles();
   const paused = useContext(WorkingMarkPaused);
+  const scrollWatch = useScrollWatch();
   const rows = useListedRows();
   const loading = useSessions(s => s.loading);
   const byServer = useSessions(s => s.byServer);
@@ -126,7 +128,9 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   return (
     <Glass variant="panel" style={[styles.bar, horizontal ? [styles.horizontal, tabsDetail === 'full' && styles.fullHorizontal] : rail ? styles.rail : styles.left]}>
       {demo && wide ? <DemoStrip /> : null}
+      <ScrollWatch.Provider value={scrollWatch.value}>
       <FlatList key={horizontal ? 'horizontal' : 'vertical'} data={items} horizontal={horizontal}
+        onScroll={scrollWatch.onScroll} scrollEventThrottle={100}
         style={styles.list} contentContainerStyle={[styles.items, horizontal && styles.horizontalItems]}
         keyExtractor={item => item.kind === 'single' ? keyOf(item.session) : item.key}
         renderItem={renderItem} showsHorizontalScrollIndicator={false} showsVerticalScrollIndicator={false}
@@ -142,6 +146,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
             {b.error === 'offline' ? m.lista_servidor_offline({ label: b.server.label }) : `${b.server.label}: ${b.error}`}
           </Text>)}
         </View>} />
+      </ScrollWatch.Provider>
       <View style={[styles.controls, horizontal && styles.horizontalControls]}>
         {demo && !wide ? <DemoIcons style={styles.control} /> : null}
         <VaultRequestsButton style={styles.control} />

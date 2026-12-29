@@ -83,9 +83,8 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: () => undefined, getNumber: () => undefined, getBoolean: () => undefined, set: vi.fn(), remove: vi.fn(),
 }) }));
 vi.mock('../config/InfoNotice', () => ({ InfoNotice: ({ text }: { text: string }) => createElement('p', null, text) }));
-vi.mock('lucide-react-native', async (original) => ({
-  ...await original<typeof import('lucide-react-native')>(),
-  TriangleAlert: () => createElement('i', { 'data-warning': true }),
+vi.mock('lucide-react-native/icons/triangle-alert', () => ({
+  default: () => createElement('i', { 'data-warning': true }),
 }));
 vi.mock('../../ui/AnchoredPanel', () => ({ AnchoredPanel: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? createElement('div', null, children) : null) }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {} } }));

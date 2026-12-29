@@ -10,6 +10,7 @@ import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { BotMark } from '../../ui/BotMark';
 import { useLoop } from '../../ui/useLoop';
+import { useOnScreen } from '../../ui/onScreen';
 import Svg, { Circle } from 'react-native-svg';
 
 type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'status_line' | 'context' | 'awaiting_reply' | 'subagents_running'> & { state: AggSession['state'] | null; helper?: string };
@@ -42,10 +43,12 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const orbiting = !!helper && !!state && !working && !waiting && !limitedBadge && size >= RING_MIN_SIZE;
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
+  const needsAnimation = (working || orbiting) && !reduced && !paused;
+  const { ref: screenRef, onLayout: onScreenLayout, visible } = useOnScreen(needsAnimation);
   const pulse = useSharedValue(0);
   const turn = useSharedValue(0);
-  const running = working && !reduced && !paused;
-  const { value: slowTurn } = useLoop(orbiting, 7000, { to: 360 });
+  const running = working && !reduced && !paused && visible;
+  const { value: slowTurn } = useLoop(orbiting && visible, 7000, { to: 360 });
   useEffect(() => {
     if (!running) return;
     // A inversão do ciclo usa o valor de partida; retomar no pico apagaria a respiração.
@@ -67,7 +70,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   // Nove traços na volta, como no desenho aprovado, em qualquer tamanho de marca.
   const dashStep = (dashR * 2 * Math.PI) / 9;
   return (
-    <View testID="session-avatar" style={[styles.avatar, { width: size, height: size }]} pointerEvents="none"
+    <View ref={screenRef} onLayout={onScreenLayout} collapsable={false} testID="session-avatar" style={[styles.avatar, { width: size, height: size }]} pointerEvents="none"
       accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {working ? <Animated.View style={[styles.glow, { borderRadius: size / 2, backgroundColor: accent, boxShadow: `0px 0px 10px ${accent}` }, glow]} /> : null}
       {orbiting ? <Animated.View testID="session-avatar-subagents-ring" style={[styles.orbit, slowOrbit]}>

@@ -1,6 +1,6 @@
 import { fileAuthHeader, fileUrlNative, transcriptImageUrlNative, uploadUrlNative, type ConversationAttachment, type Server, type UploadFile } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { thumbWidthFor } from '../../chat/thumbs';
+import { THUMB_BOX, thumbWidth, thumbWidthFor } from '../../chat/thumbs';
 
 type Ref = Pick<ConversationAttachment, 'source' | 'ref' | 'eventId' | 'name' | 'kind'>;
 
@@ -9,7 +9,7 @@ export function attachmentUri(a: Ref, sessionName: string, server: Server, width
   switch (a.source) {
     case 'cited': return fileUrlNative(sessionName, a.ref, server, width);
     case 'upload': return uploadUrlNative(sessionName, a.ref, server, width);
-    case 'transcript': return transcriptImageUrlNative(sessionName, a.eventId, Number(a.ref), server);
+    case 'transcript': return transcriptImageUrlNative(sessionName, a.eventId, Number(a.ref), server, width);
     case 'remote': return a.ref;
   }
 }
@@ -21,8 +21,9 @@ export function attachmentHeaders(a: Pick<Ref, 'source'>, server: Server): Recor
 
 /** Miniatura reduzida pelo servidor; só para imagem servida por ele e de tipo que ele reduz. */
 export function attachmentThumbUri(a: Ref, sessionName: string, server: Server, box?: number): string | undefined {
-  if (a.kind !== 'image' || a.source === 'remote' || a.source === 'transcript') return undefined;
-  const width = thumbWidthFor(a.name, box);
+  if (a.kind !== 'image' || a.source === 'remote') return undefined;
+  // Imagem do transcript não traz extensão no nome; o servidor decide pelo MIME e preserva GIF/SVG.
+  const width = a.source === 'transcript' ? thumbWidth(box ?? THUMB_BOX) : thumbWidthFor(a.name, box);
   return width ? attachmentUri(a, sessionName, server, width) : undefined;
 }
 

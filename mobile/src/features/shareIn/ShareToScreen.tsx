@@ -10,6 +10,7 @@ import { useSessions } from '../../stores/sessions';
 import { superficie } from '../../theme/superficie';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
 import { Icon } from '../../ui/Icon';
+import { ScrollWatch, useScrollWatch } from '../../ui/onScreen';
 import { Screen } from '../../ui/Screen';
 import { toast } from '../../ui/Toast';
 import { dropCopy } from '../attachments/composerAttachments';
@@ -26,6 +27,7 @@ type Incoming = 'loading' | 'failed' | IncomingShare;
 /** Aberta pelo Compartilhar do sistema: a pessoa escolhe a conversa, e o que veio espera no campo dela. */
 export function ShareToScreen() {
   const router = useRouter();
+  const scrollWatch = useScrollWatch();
   const { theme } = useUnistyles();
   // Muda a cada compartilhamento: com a tela aberta, o segundo toma o lugar do primeiro.
   const { at } = useLocalSearchParams<{ at?: string }>();
@@ -114,9 +116,12 @@ export function ShareToScreen() {
           </Text>
         </View>
       ) : (
+        <ScrollWatch.Provider value={scrollWatch.value}>
         <SectionList
           sections={sections}
           keyExtractor={(s) => pickKey(s.serverId, s.name)}
+          onScroll={scrollWatch.onScroll}
+          scrollEventThrottle={100}
           stickySectionHeadersEnabled={false}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -168,6 +173,7 @@ export function ShareToScreen() {
             </View>
           ) : null}
         />
+        </ScrollWatch.Provider>
       )}
     </Screen>
   );
