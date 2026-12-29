@@ -24,6 +24,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::auth::{self, Auth};
 use crate::config::Config;
 use crate::proxy::Forward;
+use hangar_runtime::live_delta::LiveSent;
 use crate::share::caller::{Caller, SessionPath};
 use crate::share::pair_routes::PairState;
 use crate::side::{Binding, Hub, Hubs, Lease, Out, Queued, SideCtx};
@@ -2500,7 +2501,7 @@ pub(crate) async fn events(
     // Pedido de navegador ainda vivo: o aparelho do dono que abre a conversa agora também o recebe.
     if !guest && !observer && let Some(frame) = crate::nav_requests::chat_frame(&st, &name) { let _ = tx.try_send(frame.into()); }
     tokio::spawn(client_loop(lease, resume, backfill_lines, emit_caught_up, tx));
-    let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, live, guest).map(Ok::<Bytes, Infallible>)));
+    let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, live.then(LiveSent::default), guest).map(Ok::<Bytes, Infallible>)));
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -2513,11 +2514,10 @@ pub(crate) async fn events(
 /// O que a conexão de um aparelho escreve, na ordem da fila. O marcador do `plugin_ui` só vira quadro
 /// aqui, quando o corpo da resposta pede o próximo: o aparelho lento recebe a vista mais nova, e a fila
 /// guarda marcadores, não cópias de até ~400 KB.
-/// `live`: a prévia, o pensamento e a ferramenta saem como diferença do que esta conexão já escreveu; medida aqui,
+/// `sent`: a prévia, o pensamento e a ferramenta saem como diferença do que esta conexão já escreveu; medida aqui,
 /// na saída, ela parte sempre do quadro que o aparelho recebeu por último.
 /// `guest`: retrato e ao vivo sem `plugin_toast` e `nav` (texto do dono, url com o token dele).
-fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, live: bool, guest: bool) -> impl futures_util::Stream<Item = Bytes> {
-    let sent = live.then(hangar_runtime::live_delta::LiveSent::default);
+fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, sent: Option<LiveSent>, guest: bool) -> impl futures_util::Stream<Item = Bytes> {
     futures_util::stream::unfold((rx, hub, None, sent), move |(mut rx, hub, mut ui, mut sent)| async move {
         loop {
             let item = rx.recv().await?;
@@ -2963,7 +2963,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
         }).await.unwrap();
-        (ctx, Box::pin(device_stream(rx, hub, deltas, live, false)))
+        (ctx, Box::pin(device_stream(rx, hub, deltas, live.then(LiveSent::default), false)))
     }
 
     /// Os próximos quadros sem `ping`, como (evento, dado), até o evento `until` inclusive.
@@ -3091,7 +3091,7 @@ mod tests {
         let hub = lease.hub.clone();
         let receivers = hub.tx.receiver_count();
         tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
-        let mut late = Box::pin(device_stream(rx, hub.clone(), true, false, false));
+        let mut late = Box::pin(device_stream(rx, hub.clone(), true, None, false));
         assert_eq!(read_until(&mut late, ("plugin_ui", &first)).await.last().unwrap().1, first);
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == receivers { tokio::time::sleep(Duration::from_millis(5)).await; }
@@ -3134,7 +3134,7 @@ mod tests {
             key: "k".into(), headless: false, life: None }, &ctx);
         let hub = lease.hub.clone();
         tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
-        let mut late = Box::pin(device_stream(rx, hub, false, true, false));
+        let mut late = Box::pin(device_stream(rx, hub, false, Some(LiveSent::default()), false));
         assert_eq!(read_until(&mut late, ("preview", &live_text("b"))).await, pairs(&[("preview", &live_text("b"))]));
         ctx.hubs.deliver("s", "preview", &live_text("bc"));
         let next = ("preview_delta", r#"{"base":212,"ops":[[210,0,"c"]]}"#);

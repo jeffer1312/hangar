@@ -4,9 +4,10 @@ use bytes::Bytes;
 use crate::tail::sse_frame;
 
 const LIVE: [&str; 3] = ["preview", "pensamento", "ferramenta"];
-/// Trecho que localiza a janela no quadro anterior, e quantos lugares iguais a ele se conferem.
-const PROBE_CHARS: usize = 32;
-const PROBE_TRIES: usize = 8;
+/// Menos que isto em comum não é a mesma janela.
+const SLIDE_MIN: usize = 32;
+/// A janela de um texto da ferramenta cabe aqui; a busca num texto repetitivo cresce com o quadrado do tamanho.
+const SLIDE_MAX: usize = 32 * 1024;
 
 /// O último quadro ao vivo que uma conexão escreveu, por evento: a diferença parte dele, nunca do último produzido.
 #[derive(Default)]
@@ -65,8 +66,8 @@ fn live_delta(base: &str, now: &str) -> String {
 
 /// Quantos bytes saíram do começo quando `new` é o resto de `old` com mais texto no fim: a janela da ferramenta longa andou.
 fn slid(old: &str, new: &str) -> Option<usize> {
-    let (end, _) = new.char_indices().nth(PROBE_CHARS)?;
-    old.match_indices(&new[..end]).map(|(at, _)| at).take(PROBE_TRIES).find(|at| new.starts_with(&old[*at..]))
+    if old.len() > SLIDE_MAX { return None; }
+    old.char_indices().map(|(at, _)| at).take_while(|at| old.len() - at >= SLIDE_MIN).find(|at| new.starts_with(&old[*at..]))
 }
 
 #[cfg(test)]
@@ -100,26 +101,26 @@ mod tests {
 
     #[test]
     fn a_growing_tool_input_is_rebuilt_exactly_and_its_window_stays_small() {
-        use std::fmt::Write;
-        let (mut sent, mut content, mut seen, mut whole) = (LiveSent::default(), String::new(), String::new(), 0);
-        for line in 0..600 {
-            writeln!(content, "linha {line} \"ação\" 😀").unwrap();
-            let tool = hangar_claude_engine::live_buffer::live_tool_text("Write", json!({"content": content}));
-            let data = json!({"text": tool}).to_string();
-            let wrote = sent.encode(sse_frame("ferramenta", &data, None));
-            let (event, body) = split(&wrote).unwrap();
-            if event == "ferramenta" {
-                whole += 1;
-                seen = body.to_owned();
-            } else {
-                assert_eq!(event, "ferramenta_delta");
-                assert!(wrote.len() < 400, "linha {line}: {}", wrote.len());
-                seen = apply(&seen, body);
+        // A régua se parece com ela mesma em todo lugar: o quanto a janela andou só se acha olhando cada posição.
+        let ruler = format!("{} ", "=-".repeat(300));
+        for (start, end, lines, small) in [("linha ", " \"ação\" 😀\n", 600, 400), (ruler.as_str(), "\n", 60, 1_500)] {
+            let (mut sent, mut content, mut seen, mut big) = (LiveSent::default(), String::new(), String::new(), 0);
+            for line in 0..lines {
+                content.push_str(&format!("{start}{line}{end}"));
+                let tool = hangar_claude_engine::live_buffer::live_tool_text("Write", json!({"content": content}));
+                let data = json!({"text": tool}).to_string();
+                let wrote = sent.encode(sse_frame("ferramenta", &data, None));
+                let (event, body) = split(&wrote).unwrap();
+                seen = if event == "ferramenta" { body.to_owned() } else {
+                    assert_eq!(event, "ferramenta_delta");
+                    apply(&seen, body)
+                };
+                assert_eq!(seen, data, "linha {line}");
+                if line > 0 && wrote.len() >= small { big += 1; }
             }
-            assert_eq!(seen, data, "linha {line}");
+            assert!(content.chars().count() > 9_000);
+            assert_eq!(big, 1, "depois do primeiro quadro, só pesa o que vira janela");
         }
-        assert!(content.chars().count() > 9_000);
-        assert_eq!(whole, 2, "inteiro só no primeiro quadro e quando o texto vira janela");
     }
 
     #[test]
