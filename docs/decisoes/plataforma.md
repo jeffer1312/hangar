@@ -286,6 +286,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **A lista ao vivo só manda a diferença a quem anuncia `list_delta=1` (o app do celular), e ela sai do que aquela conexão recebeu.**
+  A base é o último quadro da própria conexão ou o retrato que o `GET` com `list_delta=1` entregou ao mesmo leitor (`x-hangar-list-rev` → `list_rev`),
+  nunca o último publicado. O convidado tem a diferença calculada sobre as linhas já recortadas dele, e o `seq` é sorteado: número em
+  sequência contaria as mudanças que ele não vê. Nome repetido, ou diferença que não é menor, manda a lista inteira. O nativo e o app
+  antigo seguem com o array. Contrato: [server-api.md](../server-api.md). [Medição](#lista-ao-vivo-manda-só-o-que-mudou-29122026).
 - **O custo do Claude na linha da lista é refeito no máximo a cada 15 s enquanto o transcript cresce, e o índice de
   custos reaproveita a conexão SQLite.** Quem pede a conta final é o tique da lista, sem temporizador próprio. A conexão
   guardada sai antes de apagar os arquivos do índice e não volta de operação com erro.
@@ -1874,6 +1879,34 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Lista ao vivo manda só o que mudou (29/12/2026)
+
+A lista inteira saía de novo a cada mudança, sem compressão, e cada abertura a pagava duas vezes: no `GET` e no primeiro quadro do
+SSE. No diário do iPhone do dono, 1.282 aberturas em 1.262 minutos com o app à vista; em média, 1,04 linha mudava por publicação.
+
+| Quadro `sessions` | Antes | Depois |
+|---|---:|---:|
+| Uma linha mudou | 39.844 B | 1.760 B |
+| Média de 1,04 linha | 39.844 B | 1.826 B |
+| Cinco linhas mudaram | 39.844 B | 8.396 B |
+| Sessão renomeada, com a ordem | 39.844 B | 2.219 B |
+| Primeiro quadro, nada mudou desde o `GET` | 39.844 B | 102 B |
+| Primeiro quadro sem retrato do `GET` | 39.844 B | 39.878 B |
+
+Calculado, não medido em aparelho: 24 linhas sintéticas de 1.658 B com os campos do `SessionRow`, ajustadas ao tamanho da lista do dono, e o
+quadro com o cabeçalho do SSE.
+
+- **A linha vai quando o JSON dela muda, não a assinatura.** `last_activity` e a linha de status ficam fora da assinatura, mas saem
+  quando outra coisa publica a lista. Sessões trabalhando ao mesmo tempo entram juntas, e a economia é menor que a da média.
+- **Cada conexão guarda o último retrato que recebeu.** Quem demora pula publicações, e a diferença sobre a publicada perderia as do meio.
+- **O retrato do `GET` serve a uma conexão só.** O transporte do celular gira a conexão repetindo a URL: com o `list_rev` ainda válido,
+  viria uma diferença sobre um retrato que o app já trocou. São guardados os 8 últimos, em memória; reiniciou ou saiu da fila, vai a lista inteira.
+  Só o `GET` com `list_delta=1` guarda: a lista também é lida por quem nunca abre a lista ao vivo, e essas leituras tomariam as vagas.
+- **O primeiro quadro nunca é omitido.** É a lista do SSE que encerra o recuo da reconexão e limpa o erro na tela.
+- **Retrato desconhecido no app** (`list_base_unknown` no diário) reabre sem `list_delta`, com as linhas na tela; só aquela conexão, para um
+  defeito não virar laço de reabertura.
+- **Sem prova ainda.** O tráfego e a bateria no iPhone, e em quantas aberturas nada mudou desde o `GET`.
 
 ## Volta rápida do túnel depois de uma queda de rede (27/12/2026)
 

@@ -6,6 +6,7 @@ export * from './night';
 export * from './prewarm';
 export * from './esfriamento';
 export * from './sessions';
+export * from './sessionList';
 export * from './servers';
 export * from './machineImport';
 export * from './machinePeers';

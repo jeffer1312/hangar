@@ -1,0 +1,58 @@
+{
+  "cases": [
+    {
+      "name": "nada mudou",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "after": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "frame": {"base":"r1","seq":"r2","rows":[],"removed":[]}
+    },
+    {
+      "name": "uma linha mudou",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "after": [{"name":"a","state":"working","jsonl":"/j/a.jsonl","last_reply":"pronto"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "frame": {"base":"r1","seq":"r2","rows":[{"name":"a","state":"working","jsonl":"/j/a.jsonl","last_reply":"pronto"}],"removed":[]}
+    },
+    {
+      "name": "linha nova no fim",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"}],
+      "after": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "frame": {"base":"r1","seq":"r2","rows":[{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],"removed":[]}
+    },
+    {
+      "name": "linha nova no meio leva a ordem",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"}],
+      "after": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"}],
+      "frame": {"base":"r1","seq":"r2","rows":[{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],"removed":[],"order":["a","c","b"]}
+    },
+    {
+      "name": "linha fechada",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "after": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "frame": {"base":"r1","seq":"r2","rows":[],"removed":["b"]}
+    },
+    {
+      "name": "só a ordem mudou",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "after": [{"name":"c","state":"idle","jsonl":"/j/c.jsonl"},{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"}],
+      "frame": {"base":"r1","seq":"r2","rows":[],"removed":[],"order":["c","a","b"]}
+    },
+    {
+      "name": "sessão renomeada",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "after": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"d","state":"idle","jsonl":"/j/d.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "frame": {"base":"r1","seq":"r2","rows":[{"name":"d","state":"idle","jsonl":"/j/d.jsonl"}],"removed":["b"],"order":["a","d","c"]}
+    },
+    {
+      "name": "tudo mudou: a lista inteira é menor",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"}],
+      "after": [{"name":"a","state":"working","jsonl":"/j/a.jsonl","last_reply":"pronto"}],
+      "frame": {"seq":"r2","rows":[{"name":"a","state":"working","jsonl":"/j/a.jsonl","last_reply":"pronto"}]}
+    },
+    {
+      "name": "nome repetido não identifica a linha",
+      "before": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"}],
+      "after": [{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}],
+      "frame": {"seq":"r2","rows":[{"name":"a","state":"idle","jsonl":"/j/a.jsonl"},{"name":"b","state":"idle","jsonl":"/j/b.jsonl"},{"name":"c","state":"idle","jsonl":"/j/c.jsonl"}]}
+    }
+  ]
+}
