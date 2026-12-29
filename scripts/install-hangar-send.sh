@@ -142,6 +142,16 @@ remove_skill_link() {
     fi
 }
 
+# O `ln` do Git Bash copia em vez de ligar e não troca junção que já existe: no Windows quem liga é o `mklink`, com o lugar vazio.
+make_skill_link() {
+    local src="$1" dst="$2"
+    if [ -n "$msys" ]; then
+        cmd //c mklink //J "$(cygpath -w "$dst")" "$(cygpath -w "$src")" >/dev/null 2>&1 && [ -L "$dst" ]
+    else
+        ln -sfn "$src" "$dst" 2>/dev/null
+    fi
+}
+
 for skill in "$REPO"/skills/*/; do
     [ -d "$skill" ] || continue
     name=$(basename "$skill")
@@ -153,6 +163,20 @@ for skill in "$REPO"/skills/*/; do
         fi
         continue
     fi
+    if [ -n "$msys" ] && [ -L "$dst" ]; then
+        # O servidor já liga as skills ao subir. A que passa pela pasta de uma versão quebraria na poda dela.
+        case "$(readlink "$dst")" in
+            */.hangar/versions/*) ;;
+            *) if [ "$dst" -ef "${skill%/}" ]; then echo "ok: ~/.claude/skills/$name -> ${skill%/} (ja ligada)"; continue; fi ;;
+        esac
+        remove_skill_link "$dst" || true
+        if [ -L "$dst" ]; then
+            # Copiar agora escreveria no destino do link.
+            echo "erro: nao consegui trocar o link ~/.claude/skills/$name; apague-o a mao e rode de novo" >&2
+            SERVER_SKIPPED=1
+            continue
+        fi
+    fi
     # Destino que e DIRETORIO de verdade (nao symlink) tem que sair antes: o `ln` trata diretorio
     # como "ponha o link dentro" e criaria .../orquestrar/orquestrar. Isso acontece de verdade no
     # Git Bash do Windows, onde `ln -s` COPIA em vez de linkar — a primeira instalacao deixa uma
@@ -162,7 +186,7 @@ for skill in "$REPO"/skills/*/; do
         rm -rf "$dst"
         echo "  (removida copia anterior de $name — sera relinkada)"
     fi
-    if ln -sfn "${skill%/}" "$dst" 2>/dev/null; then
+    if make_skill_link "${skill%/}" "$dst"; then
         echo "ok: ~/.claude/skills/$name -> ${skill%/}"
     else
         # Sem symlink (MSYS sem privilegio, FS que nao suporta): copia, e DIZ que copiou — quem
