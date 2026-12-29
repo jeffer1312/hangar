@@ -88,13 +88,14 @@ it('fora da tela ou com gaveta fechada para os ciclos, e retoma ao abrir', () =>
 });
 
 it('retoma do ponto em que parou, sem salto', () => {
+  vi.useFakeTimers();
   render();
-  // O lado nativo segue contando depois da primeira volta.
-  (started(1400)![0] as Animated.Value).setValue(1.25);
+  vi.advanceTimersByTime(1400 + 350);
   render(true);
+  vi.advanceTimersByTime(5000);
   render(false);
-  expect(started(1400)![1].toValue).toBe(1.25);
-  expect(started(1600)![1].toValue).toBe(1);
+  expect(started(1400)![1].toValue).toBeCloseTo(1.25);
+  expect(started(1600)![1].toValue).toBeCloseTo(1 + 150 / 1600);
 });
 
 it('Reduzir Movimento deixa o ponto no topo sem pulsar nem girar', () => {
@@ -142,13 +143,13 @@ it('o robô para ao sair da tela e volta de onde parou, rolando ou sozinho', () 
   vi.useFakeTimers();
   const { place, scroll } = renderBot();
   expect(started(1200)![1]).toMatchObject({ toValue: 1, useNativeDriver: true });
-  (started(1200)![0] as Animated.Value).setValue(0.5);
+  vi.advanceTimersByTime(600);
   scroll(5000);
   expect(loops.stop).toHaveBeenCalledTimes(1);
   expect(loops.start).toHaveBeenCalledTimes(1);
   scroll(100);
   expect(loops.start).toHaveBeenCalledTimes(2);
-  expect(started(1200)![1].toValue).toBe(1.5);
+  expect(started(1200)![1].toValue).toBeCloseTo(1.5);
   scroll(5000);
   // A lista mudou de ordem: ele volta à vista sem rolagem.
   place.at = 100;

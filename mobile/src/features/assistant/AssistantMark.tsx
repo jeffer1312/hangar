@@ -32,10 +32,10 @@ export function AssistantMark({ size, color, inner = ASSISTANT_GLOW, running = f
   const animate = active && !reduced;
   const breathing = breathe && !running;
   const breathLoop = useNativeLoop(animate && breathing, BREATH);
-  // Quanto da respiração aparece: ela some aos poucos quando os arcos começam a girar.
+  // Quanto da respiração aparece: some rápido quando os arcos começam a girar e volta devagar, porque o ciclo retoma de onde parou.
   const [depth] = useState(() => new NativeAnimated.Value(0));
   useEffect(() => {
-    const change = NativeAnimated.timing(depth, { toValue: breathing && !reduced ? 1 : 0, duration: 200, useNativeDriver: true, isInteraction: false });
+    const change = NativeAnimated.timing(depth, { toValue: breathing && !reduced ? 1 : 0, duration: breathing ? BREATH / 2 : 200, useNativeDriver: true, isInteraction: false });
     change.start();
     return () => change.stop();
   }, [breathing, reduced, depth]);

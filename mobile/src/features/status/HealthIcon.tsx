@@ -1,8 +1,9 @@
-import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Pressable, View } from 'react-native';
-import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import { Suspense, lazy, useCallback, useContext, useMemo, useState } from 'react';
+import { Animated, Easing, Pressable, View } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
 import { healthOf, peerIds } from '@hangar/core';
+import { loopCurve, useNativeLoop } from '../../ui/useNativeLoop';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { haptic } from '../../ui/haptics';
 import { useTourAnchor } from '../tour/TourAnchor';
@@ -21,17 +22,16 @@ const SIZE = 36;
 const DIMS: GlyphDims = { size: SIZE, glow: SIZE - SPACE[2], blur: 10, outer: 16.5, inner: 12, stroke: 2.6, mark: 14,
   badge: { top: SPACE[0.5], right: 0, side: 18, text: 'xxxs' } };
 
+const spread = Easing.inOut(Easing.quad);
+const shockOpacity = (t: number) => 0.9 * (1 - spread(t));
+const shockScale = (t: number) => 0.9 + 0.7 * spread(t);
+
 /** Anel que se espalha em volta do ícone enquanto o servidor não responde: a única animação contínua dele. */
 function Shock({ color }: { color: string }) {
   const reduced = useReducedMotion();
   const covered = useContext(WorkingMarkPaused);
-  const t = useSharedValue(0);
-  useEffect(() => {
-    if (reduced || covered) { cancelAnimation(t); t.value = 0; return; }
-    t.value = withRepeat(withTiming(1, { duration: 1600 }), -1, false);
-    return () => cancelAnimation(t);
-  }, [reduced, covered, t]);
-  const style = useAnimatedStyle(() => ({ opacity: 0.9 * (1 - t.value), transform: [{ scale: 0.9 + 0.7 * t.value }] }));
+  const t = useNativeLoop(!reduced && !covered, 1600);
+  const style = useMemo(() => ({ opacity: loopCurve(t, shockOpacity), transform: [{ scale: loopCurve(t, shockScale) }] }), [t]);
   return <Animated.View pointerEvents="none" style={[{ position: 'absolute', width: SIZE, height: SIZE, borderRadius: RADIUS.full, borderWidth: 2, borderColor: color }, style]} />;
 }
 

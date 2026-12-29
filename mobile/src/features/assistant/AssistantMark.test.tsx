@@ -10,6 +10,7 @@ vi.mock('react-native-reanimated', async (original) => ({ ...await original<obje
 
 const loops = { start: vi.fn(), stop: vi.fn(), reset: vi.fn() };
 vi.spyOn(Animated, 'loop').mockImplementation(() => loops);
+const timing = vi.spyOn(Animated, 'timing');
 afterEach(() => vi.clearAllMocks());
 
 it('parado respira no lado nativo; coberto ou trabalhando, a respiração para', () => {
@@ -17,6 +18,7 @@ it('parado respira no lado nativo; coberto ou trabalhando, a respiração para',
   const show = (props: { active?: boolean; running?: boolean }) => act(() => root.render(createElement(AssistantMark, { size: 22, color: '#fff', ...props })));
   show({ active: true });
   expect(loops.start).toHaveBeenCalledTimes(1);
+  expect(timing.mock.calls.every(([, config]) => config.useNativeDriver)).toBe(true);
   show({ active: false });
   expect(loops.stop).toHaveBeenCalledTimes(1);
   show({ active: true });
@@ -24,5 +26,6 @@ it('parado respira no lado nativo; coberto ou trabalhando, a respiração para',
   show({ active: true, running: true });
   expect(loops.stop).toHaveBeenCalledTimes(2);
   expect(loops.start).toHaveBeenCalledTimes(2);
+  expect(timing.mock.lastCall![1].toValue).toBe(0);
   act(() => root.unmount());
 });

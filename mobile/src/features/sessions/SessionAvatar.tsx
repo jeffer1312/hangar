@@ -18,6 +18,8 @@ type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'statu
 // Abaixo disso o anel não se distingue da borda (filhos do grupo na aba).
 const RING_MIN_SIZE = 22;
 const breath = thereAndBack(Easing.inOut(Easing.quad));
+const glowOpacity = (t: number) => 0.12 + breath(t) * 0.2;
+const glowScale = (t: number) => 0.9 + breath(t) * 0.18;
 const TURN = { inputRange: [0, 1], outputRange: ['0deg', '360deg'] };
 
 // `ctxPct`: quem já calculou (a linha da lista) passa; ausente, calcula aqui.
@@ -52,8 +54,8 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const turn = useNativeLoop(moving && working, 1400);
   const slowTurn = useNativeLoop(moving && orbiting, 7000);
   const glow = useMemo(() => (reduced ? { opacity: 0.2 } : {
-    opacity: loopCurve(pulse, (t) => 0.12 + breath(t) * 0.2),
-    transform: [{ scale: loopCurve(pulse, (t) => 0.9 + breath(t) * 0.18) }],
+    opacity: loopCurve(pulse, glowOpacity),
+    transform: [{ scale: loopCurve(pulse, glowScale) }],
   }), [reduced, pulse]);
   const orbit = useMemo(() => ({ transform: [{ rotate: turn.interpolate(TURN) }] }), [turn]);
   const slowOrbit = useMemo(() => ({ transform: [{ rotate: slowTurn.interpolate(TURN) }] }), [slowTurn]);

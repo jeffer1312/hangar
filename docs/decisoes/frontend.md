@@ -297,8 +297,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
-    Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`. Laço do Reanimated não fica na lista de sessões nem na barra dela: um
-    só já faz o app inteiro publicar quadros; ali vale o `useNativeLoop`. [Motivo](#laços-da-lista-do-celular-fora-do-reanimated-29122026). E `boxShadow` não fica
+    Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`. Laço do Reanimated não fica na lista de sessões nem na barra dela, menos o
+    que dura pouco (barras de voz na chamada, giro do Assistente trabalhando, ponto do tour): um só já faz o app inteiro publicar quadros; ali vale o `useNativeLoop`. [Motivo](#laços-da-lista-do-celular-fora-do-reanimated-29122026). E `boxShadow` não fica
     na view cuja opacidade anima, e sim numa parada dentro dela. [Motivo](#animação-da-lista-do-celular-fora-da-tela-e-sombra-29122026).
   - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
   - Ao abrir, os 40 eventos mais novos desenham a tela enquanto a cauda de 400 vem. Eles ficam em `opening`, nunca em `events`: fila,
@@ -3622,8 +3622,10 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Causa, lida no código.** No Reanimated 4.6, com `IOS_SYNCHRONOUSLY_UPDATE_UI_PROPS` desligado, cada quadro de um laço clona o caminho até
   a raiz, passa pelo layout e publica a árvore do app. O custo é por quadro, não por animação: a respiração do botão do Assistente
   sozinha já o cobrava, com a lista vazia.
-- **Agora.** Respiração do Assistente, brilho, ponto e anel tracejado da marca da sessão e antena do robô usam o `Animated` do React Native
+- **Agora.** Respiração do Assistente, brilho, ponto e anel tracejado da marca da sessão, antena do robô e anel do servidor fora do ar usam o `Animated` do React Native
   com `useNativeDriver`, que escreve direto na view. Mesmos tempos, curvas e amplitudes. A pausa segura o ponto do ciclo e a volta
-  segue dele, em vez de voltar ao repouso.
+  segue dele, em vez de voltar ao repouso. O ponto sai do relógio: no iOS, `stopAnimation` com resposta (`getValue`) espera o próximo
+  redesenho para responder, e a animação não voltaria numa lista parada.
+- **Custo aceito.** No Android o driver anda em passos de 60 por segundo, também em tela de 120 Hz.
 - **Alternativa.** Ligar a opção do Reanimated resolve para o app inteiro, mas pede build nativo. Ela segue combinada para o próximo.
 - **Sem prova ainda.** A CPU depois da mudança.
