@@ -314,9 +314,6 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Conversa aberta não relê o que a lista ao vivo já traz. No Codex a leitura avulsa da lista fica na abertura, na volta do app, na
     troca de agente e na linha que sumiu; de tempo em tempo, só com a lista em erro, sem resposta ou sem a linha. O Composer assina o
     número da fila, nunca `events`. [Motivo](#trabalho-repetido-com-a-conversa-só-aberta-29122026).
-  - Conexão sem cursor só dispensa a releitura da cauda se o primeiro evento do reenvio que marca posição já está na tela (fila, nota
-    local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é relida no `caught_up`.
-    [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
   - Depois de aplicar a cauda do `/history`, a conexão parte do cursor que veio com ela (`x-hangar-history-cursor`), na abertura e
     na volta do fundo; ele nunca recua a posição que o SSE já alcançou. Sem o cabeçalho, fica a posição da conexão anterior ou
     nenhuma. O `ETag` da abertura é guardado, e a primeira volta já pergunta por ele.
