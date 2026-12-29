@@ -1753,10 +1753,10 @@ mod tests {
     #[test]
     fn a_server_error_is_uncertain_unless_it_came_before_the_write() {
         let failed = |code: &str| json!({"detail": {"code": code}});
-        assert!(delivery_uncertain(StatusCode::INTERNAL_SERVER_ERROR, &failed("erro_qualquer")));
+        assert!(delivery_uncertain(StatusCode::INTERNAL_SERVER_ERROR, &failed("other_failure")));
         assert!(delivery_uncertain(StatusCode::OK, &json!({"uncertain": true})));
         assert!(!delivery_uncertain(StatusCode::SERVICE_UNAVAILABLE, &failed("runtime_unhealthy")));
-        assert!(!delivery_uncertain(StatusCode::CONFLICT, &failed("erro_qualquer")) && !delivery_uncertain(StatusCode::OK, &json!({})));
+        assert!(!delivery_uncertain(StatusCode::CONFLICT, &failed("other_failure")) && !delivery_uncertain(StatusCode::OK, &json!({})));
     }
 
     /// A falha que ainda se repete não mostra a conversa de uma tarefa oculta; a última e a incerta mostram.
