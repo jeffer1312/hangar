@@ -12288,8 +12288,8 @@ atenção, a máquina, as três faixas e a lista de máquinas. Agora, com o pain
   "Lendo o status" até o leve chegar, nunca os blocos vazios, e o ícone segue com o retrato dele; essa espera é aceita. Fechar
   o painel volta ao do ícone.
 - **O quadro do ícone nunca substitui o leve nem o completo.** O último deles fica guardado com a hora dele e serve ao painel e à
-  tela até vencer (30 s): reabrir o painel ou voltar do segundo plano não passa pelo "Lendo o status". Com algo guardado que
-  sirva, a conexão anterior fecha na troca. Sem isso ela segue até a primeira resposta da nova, porque sem ninguém assinando o
+  tela até vencer (30 s): reabrir o painel ou voltar do segundo plano não passa pelo "Lendo o status". Só os avisos dele acompanham o quadro do
+  ícone, para o painel não negar o número que o ícone mostra. Com algo guardado que sirva, a conexão anterior fecha na troca. Sem isso ela segue até a primeira resposta da nova, porque sem ninguém assinando o
   servidor larga o retrato pronto e a abertura esperaria uma coleta; se cair nesse meio, não publica falha nem tenta de novo.
 - **Versões misturadas.** Servidor antigo ignora `icon=1` e responde o leve, que o painel usa na hora; app antigo não manda
   `icon` e nada muda. As leituras das outras máquinas (25 s) seguem no leve, porque o painel as mostra ao abrir.

@@ -1082,6 +1082,19 @@ describe('tela Status', () => {
       expect(button(c, m.status_icon_label())!.textContent, 'o quadro do ícone ainda vale').toBe('1');
     });
 
+    it('reaberto pelo retrato guardado, o painel já traz o aviso que o ícone recebeu depois', async () => {
+      answer(() => Promise.resolve({ ...FIXTURE, attention: [] }));
+      const c = await mount(createElement(HealthIcon));
+      await tap(c, m.status_icon_label());
+      expect(c.textContent).not.toContain(m.status_pop_bad_one());
+      await tap(c, m.status_icon_label());
+      await act(async () => sources.at(-1)!.emit('status', JSON.stringify(ICON)));
+      answer(never);
+      await tap(c, m.status_icon_label());
+      expect(c.textContent).toContain(m.status_one_core_hint());
+      expect(c.textContent).toContain(m.status_pop_bad_one());
+    });
+
     it.each(['painel', 'tela'])('volta do segundo plano (%s): o ícone assina antes e não esvazia o que estava aberto', async (surface) => {
       const listeners = new Set<(state: AppStateStatus) => void>();
       const listen = vi.spyOn(AppState, 'addEventListener').mockImplementation((_type, fn) => {

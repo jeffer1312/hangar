@@ -127,7 +127,11 @@ function connect(server: Server, mode: Mode, manual = false, previous?: () => vo
     const last = states.get(key);
     // Servidor antigo responde o leve ao pedido do ícone, e ele já serve ao painel: só o leve traz as sessões.
     const level = mode === 'icon' && snap.sessions ? 'panel' : mode;
-    publish(key, { snap: keepUnchanged(last?.snap, snap), level, at: Date.now(), fuller: reading(last, RANK[level] + 1) });
+    const shown = keepUnchanged(last?.snap, snap);
+    const older = reading(last, RANK[level] + 1);
+    // Os avisos vêm em todo nível: o painel aberto pelo guardado não pode negar o número que o ícone já mostra.
+    const fuller = older && older.snap.attention !== shown.attention ? { ...older, snap: { ...older.snap, attention: shown.attention } } : older;
+    publish(key, { snap: shown, level, at: Date.now(), fuller });
     expire();
   };
   // Estacionado com a conexão aberta: para tudo e avisa quem assina, que passa a mostrar "parado".
