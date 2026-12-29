@@ -182,7 +182,7 @@ export default function Layout() {
         setChatsForeground(false);
         setQueueDeliveryForeground(false);
         useSessions.getState().setForeground(false);
-        trimMemoryOnBackground();
+        void trimMemoryOnBackground();
       } else if (returnedFromBackground) {
         holdDiagUploads();
         setAppForeground(true);

@@ -292,6 +292,13 @@ test('onerror substitui e remove o consumidor sem acumular handlers nativos', ()
   es.close();
 });
 
+// Avança 30s simulando pings intermediários para o watchdog de 25s não fechar o stream saudável.
+function advanceAlive30s() {
+  vi.advanceTimersByTime(15_000);
+  emitNative('ping', { data: '' });
+  vi.advanceTimersByTime(15_000);
+}
+
 test('gira a conexão por volume acumulado preservando Last-Event-ID e ouvintes sem registrar queda', () => {
   vi.useFakeTimers();
   const registrar = vi.fn();
@@ -304,6 +311,7 @@ test('gira a conexão por volume acumulado preservando Last-Event-ID e ouvintes 
   const got: { data: string; lastEventId?: string }[] = [];
   es.onopen = onOpen;
   es.onerror = onError;
+  es.addEventListener('ping', () => {});
   es.addEventListener('message', (e) => got.push(e));
   emitNative('open');
   expect(onOpen).toHaveBeenCalledTimes(1);
@@ -316,7 +324,7 @@ test('gira a conexão por volume acumulado preservando Last-Event-ID e ouvintes 
   expect(first.close).not.toHaveBeenCalled();
 
   // Passada a janela mínima, o quadro seguinte gira a conexão silenciosamente.
-  vi.advanceTimersByTime(30_000);
+  advanceAlive30s();
   emitNative('message', { data: 'ok', lastEventId: 'stem:30' });
   expect(ultimo).not.toBe(first);
   expect(first.close).toHaveBeenCalledTimes(1);
@@ -337,9 +345,10 @@ test('rotação por volume também cobre eventos crus como a lista de sessões',
   const es = createEventSource('https://rotate.test/api/sessions/events', { withCredentials: false });
   const first = ultimo!;
   const seen: unknown[] = [];
+  es.addEventListener('ping', () => {});
   es.addEventListener('sessions', (e) => seen.push(e));
   emitNative('open');
-  vi.advanceTimersByTime(30_000);
+  advanceAlive30s();
   emitNative('sessions', { data: 's'.repeat(1_600_000) });
   expect(ultimo).not.toBe(first);
   expect(first.close).toHaveBeenCalledTimes(1);
@@ -358,10 +367,11 @@ test('múltiplos ouvintes no mesmo tipo não duplicam contagem, recebem o quadro
   const calls: string[] = [];
   const onError = vi.fn();
   es.onerror = onError;
+  es.addEventListener('ping', () => {});
   es.addEventListener('state', () => calls.push('first'));
   es.addEventListener('state', () => calls.push('second'));
   emitNative('open');
-  vi.advanceTimersByTime(30_000);
+  advanceAlive30s();
 
   // 900k com dois ouvintes não chega a 1,5 MB se contado uma única vez.
   emitNative('state', { data: 'a'.repeat(900_000), lastEventId: 'novo:2' });
@@ -378,7 +388,7 @@ test('múltiplos ouvintes no mesmo tipo não duplicam contagem, recebem o quadro
   const second = ultimo!;
   emitNative('open');
   es.addEventListener('reset', () => {});
-  vi.advanceTimersByTime(30_000);
+  advanceAlive30s();
   emitNative('reset', { data: 'r'.repeat(1_600_000) });
   expect(ultimo).not.toBe(second);
   expect(ultimo!.opts.headers).toEqual({ Authorization: 'Bearer ok' });

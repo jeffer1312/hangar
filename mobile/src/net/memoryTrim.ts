@@ -7,11 +7,11 @@ export function registerMemoryTrimmer(fn: () => void): () => void {
 }
 
 /** Solta caches de mídia e HTML em RAM ao ir para segundo plano para diminuir a pressão do Jetsam no iOS. */
-export function trimMemoryOnBackground(): void {
+export function trimMemoryOnBackground(): Promise<void> {
   for (const trim of trimmers) {
     try { trim(); } catch { /* limpeza de cache nunca interrompe a ida ao segundo plano */ }
   }
-  void import('expo-image')
+  return import('expo-image')
     .then(({ Image }) => Image.clearMemoryCache?.())
-    .catch(() => {});
+    .then(() => undefined, () => undefined);
 }
