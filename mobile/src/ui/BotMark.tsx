@@ -1,7 +1,10 @@
+import { useContext } from 'react';
 import { View } from 'react-native';
-import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useReducedMotion } from 'react-native-reanimated';
 import Svg, { Path, Rect } from 'react-native-svg';
+import { useOnScreen } from './onScreen';
 import { useLoop } from './useLoop';
+import { WorkingMarkPaused } from './WorkingMark';
 
 // Ciclo e abertura do balanço da antena, os mesmos do `BotMark` do app de PC.
 const SWING_MS = 1200;
@@ -12,12 +15,15 @@ const strokeFor = (size: number) => Math.max(1.5, Math.min(2.5, (1.6 * 24) / siz
 
 /** O robô dos agentes (o `Bot` do Lucide) com a antena balançando; parado com movimento reduzido ou fora da vista. */
 export function BotMark({ size = 14, color }: { size?: number; color: string }) {
-  const { value: phase } = useLoop(true, SWING_MS);
+  const reduced = useReducedMotion();
+  const paused = useContext(WorkingMarkPaused);
+  const { ref: screenRef, onLayout: onScreenLayout, visible } = useOnScreen(!reduced && !paused);
+  const { value: phase } = useLoop(visible, SWING_MS);
   const swing = useAnimatedStyle(() => ({ transform: [{ rotate: `${SWING_DEG * Math.sin(phase.value * 2 * Math.PI)}deg` }] }));
   const stroke = strokeFor(size);
   // A antena gira em volta do ponto onde encosta na cabeça, que é o centro do quadro dela.
   return (
-    <View style={{ width: size, height: size }} pointerEvents="none">
+    <View ref={screenRef} onLayout={onScreenLayout} collapsable={false} style={{ width: size, height: size }} pointerEvents="none">
       <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={stroke}
         strokeLinecap="round" strokeLinejoin="round" style={{ position: 'absolute', top: 0, left: 0 }}>
         <Rect width={16} height={12} x={4} y={8} rx={2} />

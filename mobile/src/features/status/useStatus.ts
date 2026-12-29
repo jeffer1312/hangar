@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { STATUS_EVENT, baseOf, getPeerStatus, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
-  type EventSourceLike, type PeerState, type Server, type StatusFailure, type StatusSnapshot } from '@hangar/core';
+  type EventSourceLike, type PeerState, type Server, type StatusFailure, type StatusRequestOptions, type StatusSnapshot } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 
@@ -50,13 +50,21 @@ export function keepUnchanged(prev: StatusSnapshot | undefined, next: StatusSnap
 }
 
 // Uma conexão por servidor, dividida entre a tela e o ícone: o primeiro assinante abre, o último fecha.
-// Sem a tela aberta o retrato vem leve (sem as séries longas); abrir ou fechar a tela troca a conexão.
+// Sem a tela aberta o retrato vem leve (sem as séries longas), e com o painel do ícone também fechado, só com o que o
+// ícone lê; abrir ou fechar a tela ou o painel troca a conexão.
 // O último retrato fica pela identidade da conexão (servidor, token e endereço) depois de fechar, para a volta
 // não piscar o carregando; outro token ou outro endereço esperam a primeira leitura deles.
-// `light` é o modo da leitura que trouxe o retrato; `at`, a hora da última leitura boa.
-export type FeedState = PeerState & { light?: boolean; refreshing?: boolean; manualRefresh?: boolean; refreshFailed?: boolean };
-const isStale = (s: FeedState) => Date.now() - (s.at ?? 0) > STATUS_STALE_MS;
-type Feed = { screen: number; icon: number; light: boolean; stop: () => void };
+// `level` é a quem o retrato serve; `at`, a hora da última leitura boa. `fuller` é o último retrato que servia a mais
+// gente, com a hora dele: o quadro do ícone chega por cima e não pode esvaziar o painel nem a tela.
+type Mode = 'screen' | 'panel' | 'icon';
+type Reading = { snap: StatusSnapshot; at: number; level: Mode };
+export type FeedState = PeerState & { level?: Mode; fuller?: Reading; refreshing?: boolean; manualRefresh?: boolean; refreshFailed?: boolean };
+const isStale = (s: { at?: number }) => Date.now() - (s.at ?? 0) > STATUS_STALE_MS;
+const RANK: Record<Mode, number> = { icon: 0, panel: 1, screen: 2 };
+const REQUEST: Record<Mode, StatusRequestOptions> = { screen: { light: false }, panel: { light: true }, icon: { light: true, icon: true } };
+/** `retire`: a conexão foi trocada e só entrega o que já recebe; `false` se não recebe nada. */
+type Connection = { stop: () => void; retire: () => boolean };
+type Feed = Record<Mode, number> & { mode: Mode; connection: Connection };
 const feeds = new Map<string, Feed>();
 const states = new Map<string, FeedState>();
 const watchers = new Map<string, Set<() => void>>();
@@ -75,37 +83,56 @@ function watch(id: string, fn: () => void) {
 
 const connectionKey = (s: Server) => `${s.id}\n${s.token}\n${baseOf(s)}`;
 
-/** O retrato serve a quem pede: a tela quer o completo; o ícone, qualquer um. Vencido, não serve. */
-const usable = (s: FeedState | undefined, mode: Mode): s is FeedState & { snap: StatusSnapshot } =>
-  !!s?.snap && !isStale(s) && (mode === 'icon' || !s.light);
+/** O retrato mais novo que ainda vale e serve a partir de `rank`. */
+function reading(s: FeedState | undefined, rank: number): Reading | undefined {
+  const last = s?.snap && s.level && s.at !== undefined ? { snap: s.snap, at: s.at, level: s.level } : undefined;
+  return [last, s?.fuller].find((r) => r && !isStale(r) && RANK[r.level] >= rank);
+}
 
-/** Abre a leitura e o SSE; devolve quem para tudo. */
-function connect(server: Server, light: boolean, manual = false): () => void {
+/** O retrato para quem pede: a tela quer o completo; o painel, ao menos o leve; o ícone, qualquer um. */
+const usable = (s: FeedState | undefined, mode: Mode) => reading(s, RANK[mode]);
+
+/** Abre a leitura e o SSE. `previous` para a conexão trocada, que segue até a primeira resposta desta. */
+function connect(server: Server, mode: Mode, manual = false, previous?: () => void): Connection {
   const key = connectionKey(server);
   let alive = true;
+  let retired = false;
   let source: EventSourceLike | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let watchdog: ReturnType<typeof setTimeout> | null = null;
   let expiry: ReturnType<typeof setTimeout> | null = null;
   let tries = 0;
-  // Falha de outra conexão (antes de fechar, estacionar ou trocar leve↔completo) não vale para esta: até a primeira
+  // Falha de outra conexão (antes de fechar, estacionar ou trocar de modo) não vale para esta: até a primeira
   // tentativa dela, carregando. A falha da expiração é sempre a desta, porque a leitura boa (`keep`) a apaga.
   const before = states.get(key);
   const retained = before?.snap && !isStale(before);
-  if (retained) publish(key, { snap: before.snap, light: before.light, at: before.at, refreshing: true, manualRefresh: manual });
-  else if (manual || before?.failure || before?.refreshing) publish(key, { snap: before?.snap, light: before?.light, at: before?.at });
+  const kept = { snap: before?.snap, level: before?.level, at: before?.at, fuller: before?.fuller };
+  if (retained) publish(key, { ...kept, refreshing: true, manualRefresh: manual });
+  else if (manual || before?.failure || before?.refreshing) publish(key, kept);
   const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
   const close = () => { unwatch(); source?.close(); source = null; };
-  const halt = () => { alive = false; if (timer) clearTimeout(timer); if (expiry) clearTimeout(expiry); timer = expiry = null; close(); };
-  const expire = (ms: number) => {
+  const handOver = () => { previous?.(); previous = undefined; };
+  const halt = () => { alive = false; if (timer) clearTimeout(timer); if (expiry) clearTimeout(expiry); timer = expiry = null; close(); handOver(); };
+  // Avisa quando vence o próximo dos retratos guardados; religar a conexão não renova o prazo deles.
+  const expire = () => {
     if (expiry) clearTimeout(expiry);
-    expiry = setTimeout(() => { expiry = null; if (alive) publish(key, { ...states.get(key) }); }, ms + 1);
+    expiry = null;
+    const s = states.get(key);
+    const valid = [s, s?.fuller].flatMap((r) => (r?.at !== undefined && !isStale(r) ? [r.at] : []));
+    if (!valid.length) return;
+    expiry = setTimeout(() => { expiry = null; if (alive) { publish(key, { ...states.get(key) }); expire(); } }, Math.min(...valid) + STATUS_STALE_MS - Date.now() + 1);
   };
-  // Religar a conexão não renova o prazo dos dados guardados.
-  if (retained) expire(STATUS_STALE_MS - (Date.now() - (before.at ?? 0)));
+  expire();
   const keep = (snap: StatusSnapshot) => {
-    publish(key, { snap: keepUnchanged(states.get(key)?.snap, snap), light, at: Date.now() });
-    expire(STATUS_STALE_MS);
+    const last = states.get(key);
+    // Servidor antigo responde o leve ao pedido do ícone, e ele já serve ao painel: só o leve traz as sessões.
+    const level = mode === 'icon' && snap.sessions ? 'panel' : mode;
+    const shown = keepUnchanged(last?.snap, snap);
+    const older = reading(last, RANK[level] + 1);
+    // Os avisos vêm em todo nível: o painel aberto pelo guardado não pode negar o número que o ícone já mostra.
+    const fuller = older && older.snap.attention !== shown.attention ? { ...older, snap: { ...older.snap, attention: shown.attention } } : older;
+    publish(key, { snap: shown, level, at: Date.now(), fuller });
+    expire();
   };
   // Estacionado com a conexão aberta: para tudo e avisa quem assina, que passa a mostrar "parado".
   const stopIfParked = () => {
@@ -121,6 +148,8 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   // Caiu ou ficou mudo (rede, servidor reiniciando): relê o retrato e reabre com espera crescente.
   const drop = () => {
     if (!alive || !source) return;
+    // Trocada, a falha e a nova tentativa são da conexão que entrou no lugar.
+    if (retired) { halt(); return; }
     close();
     publish(key, { ...states.get(key), refreshing: true });
     later();
@@ -131,7 +160,7 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   };
   const open = () => {
     if (stopIfParked()) return;
-    const stream = openStatusStream(server, undefined, { light });
+    const stream = openStatusStream(server, undefined, REQUEST[mode]);
     source = stream;
     arm();
     stream.addEventListener('ping', () => { if (alive && source === stream && !stopIfParked()) arm(); });
@@ -147,12 +176,14 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   };
   const load = async (requested = false) => {
     try {
-      const snap = await getStatus(server, { light });
+      const snap = await getStatus(server, REQUEST[mode]);
       if (!alive) return;
+      handOver();
       keep(snap);
       open();
     } catch (e) {
       if (!alive) return;
+      handOver();
       const failure = failureOf(e);
       registrarDiag({ evento: 'status.leitura_falhou', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
       // O retrato fica ao lado da falha: quem assina o mostra enquanto ele serve (ainda no prazo, e completo para a
@@ -160,22 +191,25 @@ function connect(server: Server, light: boolean, manual = false): () => void {
       close();
       const last = states.get(key);
       publish(key, { ...last, failure, refreshing: false, manualRefresh: false, refreshFailed: requested || last?.refreshFailed });
+      expire();
       later();
     }
   };
   void load(manual);
-  return halt;
+  return { stop: halt, retire: () => { retired = true; return !!source; } };
 }
 
-type Mode = 'screen' | 'icon';
-
-/** Conexão nova quando a tela abre ou fecha, para o retrato trocar entre leve e completo. */
+/** Conexão nova quando a tela ou o painel abre ou fecha, para o retrato vir no modo de quem pede mais. */
 function settle(server: Server, feed: Feed) {
-  const light = feed.screen === 0;
-  if (light === feed.light) return;
-  feed.stop();
-  feed.light = light;
-  feed.stop = connect(server, light);
+  const mode: Mode = feed.screen ? 'screen' : feed.panel ? 'panel' : 'icon';
+  if (mode === feed.mode) return;
+  feed.mode = mode;
+  const previous = feed.connection;
+  // Nada guardado serve a quem chegou: a anterior segue até a primeira resposta, porque sem ninguém assinando o servidor
+  // larga o retrato pronto e a resposta espera uma coleta nova.
+  const overlap = !usable(states.get(connectionKey(server)), mode) && previous.retire();
+  if (!overlap) previous.stop();
+  feed.connection = connect(server, mode, false, overlap ? previous.stop : undefined);
 }
 
 function subscribe(server: Server, mode: Mode): () => void {
@@ -186,8 +220,7 @@ function subscribe(server: Server, mode: Mode): () => void {
   if (!feed) {
     const kept = states.get(key);
     if (kept?.snap && isStale(kept)) publish(key, {});
-    feed = { screen: 0, icon: 0, light: mode === 'icon', stop: () => {} };
-    feed.stop = connect(server, feed.light);
+    feed = { screen: 0, panel: 0, icon: 0, mode, connection: connect(server, mode) };
     feeds.set(key, feed);
   }
   feed[mode]++;
@@ -197,8 +230,8 @@ function subscribe(server: Server, mode: Mode): () => void {
     const current = feeds.get(key);
     if (!current) return;
     current[mode] = Math.max(0, current[mode] - 1);
-    if (current.screen + current.icon > 0) { settle(server, current); return; }
-    current.stop();
+    if (current.screen + current.panel + current.icon > 0) { settle(server, current); return; }
+    current.connection.stop();
     feeds.delete(key);
   };
 }
@@ -208,13 +241,13 @@ function restart(server: Server) {
   const key = connectionKey(server);
   const feed = feeds.get(key);
   if (!feed) return;
-  feed.stop();
-  feed.stop = connect(server, feed.light, true);
+  feed.connection.stop();
+  feed.connection = connect(server, feed.mode, true);
 }
 
 // só para testes
 export function _resetStatusFeedsForTests(): void {
-  feeds.forEach((f) => f.stop());
+  feeds.forEach((f) => f.connection.stop());
   feeds.clear();
   states.clear();
   peerFeeds.forEach((f) => clearInterval(f.timer));
@@ -229,41 +262,53 @@ export function _resetStatusFeedsForTests(): void {
 // servidor, relido a cada 5 s; `#ok` tira os problemas sérios, e a URL sem resposta mostra o servidor fora do ar.
 const PREVIEW = typeof __DEV__ !== 'undefined' && __DEV__ ? process.env.EXPO_PUBLIC_STATUS_PREVIEW : undefined;
 
+let preview: { snap?: StatusSnapshot; downSince?: number } = {};
+let loadPreview = () => {};
+let stopPreview = () => {};
+const previewWatchers = new Set<() => void>();
+
+function startPreview() {
+  const [url, variant] = (PREVIEW ?? '').split('#');
+  let alive = true;
+  // Uma leitura lenta que volta depois de uma mais nova não troca o que a mais nova mostrou.
+  let started = 0;
+  let shown = 0;
+  const show = (n: number, next: () => typeof preview) => {
+    if (!alive || n <= shown) return;
+    shown = n;
+    preview = next();
+    previewWatchers.forEach((fn) => fn());
+  };
+  loadPreview = () => {
+    const n = ++started;
+    fetch(url).then((r) => r.json()).then((raw: StatusSnapshot) => show(n, () => ({ snap: variant !== 'ok' ? raw : { ...raw,
+      attention: raw.attention.filter((a) => a.severity !== 'bad'), machines: raw.machines?.filter((mc) => mc.state !== 'down') } })))
+      .catch(() => show(n, () => (preview.downSince ? preview : { downSince: Date.now() })));
+  };
+  loadPreview();
+  const timer = setInterval(loadPreview, 5000);
+  stopPreview = () => { alive = false; clearInterval(timer); };
+}
+
+// O ícone, o painel e a tela dividem uma leitura: o primeiro liga, o último desliga.
+function watchPreview(fn: () => void) {
+  previewWatchers.add(fn);
+  if (previewWatchers.size === 1) startPreview();
+  return () => { previewWatchers.delete(fn); if (!previewWatchers.size) stopPreview(); };
+}
+
 function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
   const label = useServers((s) => s.servers.find((x) => x.id === s.activeId)?.label) ?? 'PC';
-  const [state, setState] = useState<{ snap?: StatusSnapshot; downSince?: number }>({});
-  const retry = useRef<() => void>(() => {});
-  useEffect(() => {
-    const [url, variant] = (PREVIEW ?? '').split('#');
-    let alive = true;
-    // Uma leitura lenta que volta depois de uma mais nova não troca o que a mais nova mostrou.
-    let started = 0;
-    let shown = 0;
-    const load = () => {
-      const n = ++started;
-      const current = () => {
-        if (!alive || n <= shown) return false;
-        shown = n;
-        return true;
-      };
-      return fetch(url).then((r) => r.json()).then((raw: StatusSnapshot) => {
-        if (current()) setState({ snap: variant !== 'ok' ? raw : { ...raw, attention: raw.attention.filter((a) => a.severity !== 'bad'),
-          machines: raw.machines?.filter((mc) => mc.state !== 'down') } });
-      }).catch(() => { if (current()) setState((s) => (s.downSince ? s : { downSince: Date.now() })); });
-    };
-    retry.current = load;
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => { alive = false; clearInterval(timer); };
-  }, []);
-  if (state.downSince) return { view: { kind: 'down', label, since: state.downSince }, retry: () => retry.current() };
-  return { view: state.snap ? { kind: 'ok', label, snap: state.snap } : { kind: 'loading', label }, retry: () => retry.current(), live: true };
+  const state = useSyncExternalStore(watchPreview, () => preview);
+  const retry = () => loadPreview();
+  if (state.downSince) return { view: { kind: 'down', label, since: state.downSince }, retry };
+  return { view: state.snap ? { kind: 'ok', label, snap: state.snap } : { kind: 'loading', label }, retry, live: true };
 }
 
 /**
  * Retrato do servidor ativo e o SSE dele, com o app em primeiro plano e o servidor respondendo.
  * `active` diz se quem chama está à vista (a tela em foco, o ícone sem nada por cima). `screen` pede o retrato
- * completo; `icon` se contenta com o leve.
+ * completo; `panel`, o leve; `icon` se contenta com o que o ícone fechado lê.
  * Estacionado ou fora do ar, nada sai do aparelho: quem assina só informa.
  */
 function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
@@ -306,10 +351,11 @@ function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: 
   const label = server.label;
   const at = { retry, serverId, server, live };
   if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, ...at };
-  // Retrato vencido (sem leitura boa no prazo, com ou sem conexão aberta) ou leve para a tela: carregando ou o erro,
+  // Retrato vencido (sem leitura boa no prazo, com ou sem conexão aberta) ou de menos para quem pede: carregando ou o erro,
   // não o estado de antes.
-  if (usable(state, mode)) return { view: { kind: 'ok', label, snap: state.snap, failure: state.failure,
-    refreshing: state.refreshing, manualRefresh: state.manualRefresh, refreshFailed: state.refreshFailed }, ...at };
+  const shown = usable(state, mode);
+  if (shown) return { view: { kind: 'ok', label, snap: shown.snap, failure: state?.failure,
+    refreshing: state?.refreshing, manualRefresh: state?.manualRefresh, refreshFailed: state?.refreshFailed }, ...at };
   if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, ...at };
   return { view: { kind: 'loading', label }, ...at };
 }
@@ -364,7 +410,7 @@ function loadPeer(key: string, force = false) {
   const light = !wantsFull(feed);
   feed.fetch(light).then((snap) => {
     peerBackoff.delete(key);
-    publishPeer(key, { snap: keepUnchanged(peerStates.get(key)?.snap, snap), at: Date.now(), light, refreshing: request.pending && peerFeeds.has(key) });
+    publishPeer(key, { snap: keepUnchanged(peerStates.get(key)?.snap, snap), at: Date.now(), level: light ? 'panel' : 'screen', refreshing: request.pending && peerFeeds.has(key) });
   }, (e: unknown) => {
     const failure = failureOf(e);
     const streak = (peerBackoff.get(key)?.streak ?? 0) + 1;
@@ -440,7 +486,7 @@ export function usePeerStatus(server: Server | undefined, ids: readonly string[]
     const out: Record<string, FeedState> = {};
     if (conn && list) for (const id of list.split('\n')) {
       const st = peerStates.get(peerKey(conn, id));
-      if (st) out[id] = light || !st.light ? st : { failure: st.failure, refreshing: st.refreshing };
+      if (st) out[id] = light || st.level !== 'panel' ? st : { failure: st.failure, refreshing: st.refreshing };
     }
     return out;
     // `version` é o aviso de que um retrato mudou.

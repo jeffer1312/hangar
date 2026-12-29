@@ -179,19 +179,23 @@ async fn compare_route(st: Arc<AppState>, peer: SocketAddr, name: String, id: St
     finish(&headers, response)
 }
 
-/// GET before.png, after.png ou diff.png de um par; `compare` é a página de comparação em HTML.
+/// GET before.png, after.png ou diff.png de um par, com `?w=` para a miniatura de antes e depois; `compare` é a página
+/// de comparação em HTML.
 pub async fn image_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((name, id, file)): Path<(String, String, String)>, req: Request) -> Response {
     if file == "compare" { return compare_route(st, peer, name, id, req).await }
     let headers = req.headers().clone();
     if let Err(r) = owner(&st, peer, &req).await { return finish(&headers, r) }
     let side = file.strip_suffix(".png").unwrap_or_default().to_owned();
+    // A diferença sai sempre inteira: reduzida, a mudança pequena sumiria.
+    let asked = if side == "diff" { None } else { crate::auth::query_param(req.uri().query(), "w") };
+    let width = match crate::thumbnail::parse_width(asked.as_ref()) { Ok(w) => w, Err(r) => return finish(&headers, r) };
     let path = st.visual.store.file(&name, &id, &side).ok();
     let png = match path { Some(path) => tokio::fs::read(path).await.ok(), None => None };
     let response = match png {
         // Antes e depois nunca mudam no mesmo id; a diferença muda com as máscaras.
-        Some(png) => ([(header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, if side == "diff" { "private, no-cache" } else { "private, max-age=31536000, immutable" })], png).into_response(),
+        Some(png) => crate::thumbnail::serve_bytes(png, "image/png", width,
+            if side == "diff" { "private, no-cache" } else { "private, max-age=31536000, immutable" }).await,
         None => StatusCode::NOT_FOUND.into_response(),
     };
     finish(&headers, response)

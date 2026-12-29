@@ -855,6 +855,17 @@ describe('openSessionsStream — parâmetro do aparelho', () => {
     expect(new URL(urlOf({ deviceIdentity }, { ...target, invite: true })).searchParams.has('device')).toBe(false);
     expect(new URL(urlOf({ deviceIdentity, isInvite: () => true })).searchParams.get('device')).toBe('pwa;abc-1');
   });
+
+  it('só quem pede a diferença a anuncia, com o retrato do GET quando há um', () => {
+    const create = vi.fn<import('./apiEnv').ApiEnv['createEventSource']>(() => stubEventSource());
+    configureApi({ getBaseUrl: () => 'https://a.test', getToken: () => 'token-a', onUnauthorized: onUnauthorizedSpy,
+      origin: 'https://app.test', createEventSource: create });
+    openSessionsStream(target, 'diag-x');
+    openSessionsStream(target, 'diag-x', {});
+    openSessionsStream(target, 'diag-x', { rev: 'r1' });
+    const sent = create.mock.calls.map(([url]) => new URL(url).searchParams);
+    expect(sent.map((params) => [params.get('list_delta'), params.get('list_rev')])).toEqual([[null, null], ['1', null], ['1', 'r1']]);
+  });
 });
 
 describe('sendSubagentMessage', () => {

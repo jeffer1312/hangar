@@ -11,6 +11,7 @@ pub mod groups;
 mod interactions;
 pub mod jev_aux;
 pub mod list;
+pub mod live_delta;
 pub mod locate;
 pub mod login_guests;
 pub mod machine_move;

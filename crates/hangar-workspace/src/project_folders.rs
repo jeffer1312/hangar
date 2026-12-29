@@ -21,6 +21,12 @@ pub fn default_roots(home: &Path) -> String {
     ["pessoal", "sistemas"].into_iter().filter(|name| home.join(name).is_dir()).map(|name| format!("~/{name}")).collect::<Vec<_>>().join(",")
 }
 
+/// Das pastas listadas, a que guarda os projetos: a de nome mais provável, senão a primeira da lista.
+pub fn main_root(roots: &[String]) -> Option<&String> {
+    let rank = |root: &&String| PROJECT_NAMES.iter().position(|name| lower_name(Path::new(root.as_str())) == *name).unwrap_or(PROJECT_NAMES.len());
+    roots.iter().min_by_key(rank)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub path: PathBuf,
@@ -108,7 +114,7 @@ impl ProjectFolder {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectFolder, Summary, default_roots, suggestions, summary};
+    use super::{ProjectFolder, Summary, default_roots, main_root, suggestions, summary};
     use std::path::Path;
 
     fn home(folders: &[&str]) -> tempfile::TempDir {
@@ -144,6 +150,14 @@ mod tests {
         assert_eq!(default_roots(home(&["Projetos"]).path()), "");
         assert_eq!(default_roots(home(&["sistemas"]).path()), "~/sistemas");
         assert_eq!(default_roots(home(&["pessoal", "sistemas"]).path()), "~/pessoal,~/sistemas");
+    }
+
+    #[test]
+    fn the_main_root_is_the_one_named_like_projects() {
+        let main = |roots: &[&str]| main_root(&roots.iter().map(|root| (*root).to_owned()).collect::<Vec<_>>()).cloned();
+        assert_eq!(main(&["/h/sistemas", "/h/Projetos", "/h/x"]).as_deref(), Some("/h/Projetos"));
+        assert_eq!(main(&["/h/x", "/h/y"]).as_deref(), Some("/h/x"));
+        assert_eq!(main(&[]), None);
     }
 
     #[cfg(unix)]

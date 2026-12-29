@@ -62,7 +62,7 @@ export const RunningAgents = memo(function RunningAgents({ held, running, count,
     <View style={styles.running}>
       {count > 0 ? <SubagentsButton count={count} since={since} variant="filled" background={!working} open={list ? open : undefined} done={done} failed={failed}
         onPress={list ? () => setOpen((v) => !v) : onOpen && (() => onOpen())} /> : null}
-      {count > 0 && !working ? <RunningLine color={theme.tokens.accent.base} track={theme.tokens.accent.dim} /> : null}
+      {count > 0 && !working ? <PauseOffScreen><RunningLine color={theme.tokens.accent.base} track={theme.tokens.accent.dim} /></PauseOffScreen> : null}
       {list && open ? (
         <Appear style={[styles.box, { borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme, 0.8) }]}>
           <AgentLines lines={lines} />

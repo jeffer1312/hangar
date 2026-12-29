@@ -1,7 +1,7 @@
 //! A lista de sessões: a ponte que a monta e o que cada linha mostra. O `hub` e os níveis do par ficam no servidor.
 pub use hangar_session_base::list::{
     agy_context, capped, choices, classify, current_tool, dirs, discover, discover_other, facts, facts_files, info, links, local_transfers,
-    mux, plan, plugin_tools, procs, session_effort, sig,
+    mux, plan, plugin_tools, procs, session_effort, session_list, sig,
 };
 pub mod bridge;
 pub mod context;

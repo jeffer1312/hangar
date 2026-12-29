@@ -494,6 +494,8 @@ fn leads(rows: &[Value], name: &str) -> bool {
 fn kept_by_request(request: &SessionOpenRequest, caller: &OpenCaller) -> Option<&'static str> {
     if !matches!(caller, OpenCaller::Owner) { return Some("guest") }
     if request.prewarm.is_some() { return Some("prewarm") }
+    // A pasta é a gravada nesta máquina.
+    if request.assistant_folder { return Some("assistant_folder") }
     // A marca de subagente mora ao lado da criadora.
     if request.subagent { return Some("subagent") }
     let named = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
