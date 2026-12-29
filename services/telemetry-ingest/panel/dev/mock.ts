@@ -10,6 +10,7 @@ export const mock = (): Plugin => ({
   configureServer(server) {
     let logged = true, state: State = "normal";
     const streams = new Set<ServerResponse>();
+    const limits = new Map<string, number | null>([["jeffersonfelizardo", null]]);
     setInterval(() => {
       bump();
       for (const s of streams) s.write("event: batch\ndata: {}\n\n");
@@ -28,7 +29,7 @@ export const mock = (): Plugin => ({
         if (url.searchParams.has("out")) logged = false;
         return json(res, 200, { state, logged });
       }
-      if (!p.startsWith("/panel/data") && !p.startsWith("/panel/trail") && !p.startsWith("/panel/api/") && p !== "/panel/events" && p !== "/panel/connect") return next();
+      if (!p.startsWith("/panel/data") && !p.startsWith("/panel/trail") && !p.startsWith("/panel/api/") && p !== "/panel/events" && !p.startsWith("/panel/connect")) return next();
       if (p === "/panel/api/login" || p === "/panel/api/join") {
         await new Promise(r => setTimeout(r, 500));
         let body = "";
@@ -52,9 +53,16 @@ export const mock = (): Plugin => ({
       if (state === "slow") await new Promise(r => setTimeout(r, 2500));
       if (state === "error") return json(res, 503, { error: "store" });
       await new Promise(r => setTimeout(r, 250));
+      const limited = p.match(/^\/panel\/connect\/accounts\/([^/]+)\/machine-limit$/);
+      if (limited) {
+        let body = "";
+        for await (const c of req) body += c;
+        limits.set(limited[1], JSON.parse(body).machine_limit);
+        return json(res, 204);
+      }
       if (p === "/panel/connect") {
         if (state === "connect_off") return json(res, 503, { error: "connect_off" });
-        return json(res, 200, state === "empty" ? { accounts: [], events: [], events_total: 0 } : connect());
+        return json(res, 200, state === "empty" ? { accounts: [], events: [], events_total: 0 } : connect(limits));
       }
       if (p === "/panel/trail") return json(res, 200, trail(url.searchParams.get("machine") ?? "", url.searchParams.get("day") ?? ""));
       const days = Number(url.searchParams.get("days")) || 30;
