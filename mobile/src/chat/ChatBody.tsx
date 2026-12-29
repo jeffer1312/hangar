@@ -51,7 +51,7 @@ import { createEventProjection } from './eventProjection';
 import { openingView } from './openingView';
 import type { AgentRun, AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, SubagentRun, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
-import { useCoordinationBeta } from '../stores/coordinationBeta';
+import { hidesInternalReplies } from '../stores/coordinationBeta';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
@@ -451,10 +451,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     [projectEvents, events, eventsRevision, provider, serverQueue],
   );
   // Lido só quando o fim da conversa chega: a resposta tardia da Nova coordenação não tira da tela o que já apareceu.
-  const hidesInternal = useMemo(() => {
-    const s = useCoordinationBeta.getState();
-    return !!s.enabledByServer[serverId] && !s.showAllBySession[rota];
-  }, [openingEvents, serverId, rota]);
+  const hidesInternal = useMemo(() => hidesInternalReplies(serverId, name), [openingEvents, serverId, name]);
   // Só a lista desenha o fim da conversa; o resto da tela segue esperando a cauda inteira.
   const opening = useMemo(() => openingView(openingEvents, { pending, serverQueue, provider, hidesInternal }),
     [openingEvents, pending, serverQueue, provider, hidesInternal]);

@@ -18,6 +18,12 @@ const inFlight = new Set<string>();
 const retryAt = new Map<string, number>();
 const RETRY_AFTER_MS = 60_000;
 
+/** A conversa esconde os recados e as falas internas da coordenação. */
+export function hidesInternalReplies(serverId: string, name: string): boolean {
+  const s = useCoordinationBeta.getState();
+  return !!s.enabledByServer[serverId] && !s.showAllBySession[`${serverId}::${name}`];
+}
+
 export const useCoordinationBeta = create<CoordinationBetaState>((set, get) => ({
   enabledByServer: {},
   loadedByServer: {},

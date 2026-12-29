@@ -11,7 +11,7 @@ export interface OpeningView {
 }
 
 // O recado de filha ou de vigia não serve de começo: se as falas dele são internas depende do turno anterior.
-function firstOwnerMessage(tail: ChatEvent[]): number {
+export function firstOwnerMessage(tail: ChatEvent[]): number {
   const children = collectKnownCoordinationChildren(tail, new Set());
   return tail.findIndex((ev) => ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && classifyCoordinationPeer(ev.text ?? '', children) === null);
 }

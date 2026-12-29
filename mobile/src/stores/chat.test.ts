@@ -4,6 +4,7 @@ import { composeWithContextRefs, configureApi, configureDiag, esquecerRota, regi
 import type { ChatEvent } from '@hangar/core';
 import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, filaCount, setChatsForeground, submitConversationDraft, isSubmitting } from './chat';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { useCoordinationBeta } from './coordinationBeta';
 import { attachDictationPath, readDraft, writeDraft } from './drafts';
 import { takeChatOpenFields } from '../net/chatOpen';
 import { trimMemoryOnWarning } from '../net/memoryTrim';
@@ -301,6 +302,26 @@ describe('abertura pelo fim da conversa', () => {
     expect(chat.use.getState().olderLoading).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(asked);
     chat.release();
+  });
+
+  test('com as falas internas escondidas, um turno longo busca atrás a mensagem que o abriu', async () => {
+    useCoordinationBeta.getState().setServerEnabled('srv1', true);
+    const tools = tail.slice(-40).map((e) => ({ id: e.id, kind: 'tool_use', tool_use_id: e.id, tool_name: 'Bash', tool_input: {} }));
+    const { chat, whole, state } = open(async () => json(tools));
+    const asked: string[] = [];
+    const inner = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((url, init) => {
+      asked.push(String(url));
+      return String(url).includes('before=') ? Promise.resolve(new Response(JSON.stringify([ev({ id: 'own:1', kind: 'user_msg', text: 'vai' })]),
+        { status: 200, headers: { 'x-hangar-history-page': 'before' } })) : inner(url, init);
+    });
+    await vi.waitFor(() => expect(state().opening.map((e) => e.id)).toEqual(['own:1', ...tools.map((e) => e.id)]));
+    expect(asked.filter((url) => url.includes('before='))).toHaveLength(1);
+    expect(state().events).toEqual([]);
+    whole.resolve(json(tail));
+    await vi.waitFor(() => expect(state().opening).toEqual([]));
+    chat.release();
+    useCoordinationBeta.getState().setServerEnabled('srv1', false);
   });
 
   test('a falha do fim não vira erro, e a da cauda inteira vira', async () => {
