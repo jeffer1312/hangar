@@ -3,7 +3,23 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, wri
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, test, vi } from 'vitest';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { prefs } from '../stores/prefs';
+import { bootstrapLocale } from './bootstrapLocale';
+
+const device = vi.hoisted(() => ({
+  getLocales: vi.fn(() => [{ languageCode: 'pt' }]),
+  listeners: [] as ((state: string) => void)[],
+}));
+vi.mock('expo-localization', () => ({ getLocales: device.getLocales }));
+vi.mock('react-native', async (original) => ({
+  ...await original<typeof import('react-native')>(),
+  AppState: { currentState: 'active', addEventListener: (_event: string, listener: (state: string) => void) => {
+    device.listeners.push(listener);
+    return { remove: () => {} };
+  } },
+}));
 
 const require = createRequire(import.meta.url);
 const { generateMobileMessages } = require('../../scripts/build-mobile-messages.cjs') as {
@@ -119,5 +135,75 @@ describe('mobileMessagesRuntime', () => {
     expect(held()).toBe('Back');
     expect(loadLocale).toHaveBeenCalledTimes(2);
     expect(loadLocale).toHaveBeenCalledWith('en');
+  });
+
+  test('pegar a mensagem não consulta o idioma com o dicionário carregado, e chave de um idioma só segue o idioma em uso', () => {
+    let locale = 'en';
+    const readLocale = vi.fn(() => locale);
+    const loadLocale = vi.fn((lang: 'pt' | 'en') =>
+      JSON.stringify(lang === 'pt' ? { voltar: 'Voltar', sair: 'Sair', so_pt: 'Só aqui' } : { voltar: 'Back', sair: 'Leave' }));
+    const m = createMobileMessages({ getLocale: readLocale, loadLocale });
+
+    const held = [m.voltar, m.sair, m.voltar] as (() => string)[];
+    expect(readLocale).toHaveBeenCalledTimes(1);
+    expect(held.map((message) => message())).toEqual(['Back', 'Leave', 'Back']);
+    expect(readLocale).toHaveBeenCalledTimes(4);
+    expect(m.so_pt).toBeUndefined();
+    expect(loadLocale.mock.calls).toEqual([['en']]);
+
+    locale = 'pt';
+    expect((m.so_pt as () => string)()).toBe('Só aqui');
+    expect(held[0]()).toBe('Voltar');
+    expect(loadLocale.mock.calls).toEqual([['en'], ['pt']]);
+  });
+});
+
+describe('idioma do aparelho', () => {
+  const originalGetLocale = getLocale;
+  const appState = (state: string) => device.listeners.forEach((listener) => listener(state));
+  const messages = () => createMobileMessages({
+    getLocale: () => getLocale(),
+    loadLocale: (lang) => JSON.stringify(lang === 'pt' ? { voltar: 'Voltar', sair: 'Sair' } : { voltar: 'Back', sair: 'Leave' }),
+  }) as Record<'voltar' | 'sair', () => string>;
+
+  beforeAll(() => bootstrapLocale());
+  beforeEach(() => {
+    prefs.set('aparencia.idioma', 'system');
+    device.getLocales.mockReturnValue([{ languageCode: 'pt' }]);
+    appState('active');
+    device.getLocales.mockClear();
+  });
+  afterAll(() => {
+    prefs.remove('aparencia.idioma');
+    overwriteGetLocale(originalGetLocale);
+  });
+
+  test('muitas mensagens fazem uma consulta nativa só', () => {
+    const m = messages();
+    const texts = Array.from({ length: 50 }, () => [m.voltar(), m.sair()]).flat();
+    expect(new Set(texts)).toEqual(new Set(['Voltar', 'Sair']));
+    expect(device.getLocales).toHaveBeenCalledTimes(1);
+  });
+
+  test('voltar ao primeiro plano pega o idioma novo do sistema', () => {
+    const m = messages();
+    expect(m.voltar()).toBe('Voltar');
+    appState('background');
+    device.getLocales.mockReturnValue([{ languageCode: 'en' }]);
+    appState('active');
+    expect(m.voltar()).toBe('Back');
+    expect(m.sair()).toBe('Leave');
+    expect(device.getLocales).toHaveBeenCalledTimes(2);
+  });
+
+  test('escolha manual vale na hora, sem consultar o aparelho, e o sistema volta a valer', () => {
+    const m = messages();
+    prefs.set('aparencia.idioma', 'en');
+    expect(m.voltar()).toBe('Back');
+    expect(device.getLocales).not.toHaveBeenCalled();
+    prefs.set('aparencia.idioma', 'system');
+    expect(m.voltar()).toBe('Voltar');
+    prefs.set('aparencia.idioma', 'en');
+    expect(m.voltar()).toBe('Back');
   });
 });

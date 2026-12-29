@@ -349,6 +349,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
   [Motivo](#typescript-7-no-app-expo-25122026).
+- **O idioma do aparelho no Expo sai de `resolveLocale` (`net/bootstrapLocale.ts`), nunca de `getLocales()` direto.** A consulta é
+  nativa e síncrona; o valor fica guardado e é relido quando o app volta ao primeiro plano. Escolha manual vence na hora.
+  [Motivo](#idioma-do-aparelho-consultado-uma-vez-no-expo-29122026).
 
 ### Navegador embutido
 
@@ -424,6 +427,17 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Idioma do aparelho consultado uma vez no Expo (29/12/2026)
+
+- **Caso.** Com o idioma em "sistema", o padrão, cada `m.chave()` chamava `getLocales()` do `expo-localization` duas vezes: ao pegar a
+  mensagem e ao executá-la. No iPhone, cada chamada monta um `MeasurementFormatter` por idioma preferido (`LocalizationModule.swift`).
+- **Contagem, lida no código:** 1.364 referências a `m.x` no nível do módulo em `mobile/src`, `mobile/app` e `packages/core/src`, sem os
+  testes. As dos módulos carregados na abertura custavam ao menos uma consulta cada.
+- **Agora.** Uma consulta por volta ao primeiro plano, qualquer que seja o número de textos. Pegar a mensagem não lê o idioma quando a
+  chave está no dicionário já carregado: `pt.json` e `en.json` têm as mesmas chaves, presas pelo `i18nGuard.test.ts`.
+- **Troca do idioma do sistema com o app aberto.** Vale na volta ao primeiro plano. Como antes, ela sozinha não redesenha a tela.
+- **Não medido.** O tempo ganho na abertura e na lista, em aparelho.
 
 ## Assistente próprio: microfone e faixa no nativo (28/12/2026)
 
