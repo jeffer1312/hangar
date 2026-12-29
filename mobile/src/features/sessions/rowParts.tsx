@@ -322,7 +322,7 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
     }
     if (end) nodes.push(<View key="end" style={[styles.part, { marginLeft: base }]}>{end}</View>);
     if (tail) { out.push(wrapped(tail, false)); return; }
-    out.push(<View key={slot} style={[styles.line, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
+    out.push(<View key={slot} style={[styles.line, split === 0 && styles.wrap, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
   });
   if (!extrasPut) out.push(<Fragment key="extras">{extras}</Fragment>);
   return <>{out}</>;

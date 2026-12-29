@@ -183,7 +183,7 @@ export function groupEdge(section: SessionSection, index: number, view: Pick<Row
 }
 
 const GROUP_INDENT = 24;
-const HOME_TEXT_START: Record<RowMark, number> = { large: 60, small: 48, none: 12 };
+const HOME_TEXT_START: Record<RowMark, number> = { large: 60, small: 48, none: 18 };
 // O eixo do ícone do cabeçalho do grupo: a linha desce dele.
 const LINE_LEFT = 18;
 const LINE_WIDTH = 1.5;
@@ -246,7 +246,7 @@ export function FilterChips({ chips, active, onPick, anchorId = null }: {
 
 const styles = StyleSheet.create((theme) => ({
   group: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44, paddingTop: theme.base.space[3], paddingBottom: theme.base.space[1.5], paddingHorizontal: theme.base.space[1.5], backgroundColor: 'transparent' },
-  homeGroup: { paddingVertical: theme.base.space[1.5] },
+  homeGroup: { paddingTop: theme.base.space[1.5] },
   homeLabel: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   homeHead: { paddingVertical: theme.base.space[1], minHeight: 44 },
   homeTitle: { flex: 1, minWidth: 0 },

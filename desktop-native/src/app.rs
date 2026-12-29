@@ -9776,7 +9776,8 @@ fn coalesce_indices(indices: &[usize]) -> Vec<std::ops::Range<usize>> {
 
 impl Hangar {
     /// Assinatura leve dos campos que podem alterar a altura do item na barra lateral (evita `remeasure_items` durante rolagem pura).
-    fn sidebar_item_height_sig(&self, item: &SidebarItem, active: &str, conversations: bool, sidebar_width_px: i32) -> u64 {
+    fn sidebar_item_height_sig(&self, item: &SidebarItem, active: &str, conversations: bool, sidebar_width_px: i32,
+        wrap_worktree: bool, machine_label: Option<&str>) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         conversations.hash(&mut h);
@@ -9807,6 +9808,7 @@ impl Hangar {
                 editing.hash(&mut h);
                 selected.hash(&mut h);
                 show_server.hash(&mut h);
+                machine_label.hash(&mut h);
                 seal.is_some().hash(&mut h);
                 std::mem::discriminant(place).hash(&mut h);
                 self.sidebar.moving.contains_key(&target).hash(&mut h);
@@ -9825,7 +9827,7 @@ impl Hangar {
                 session.worktree_gone.hash(&mut h);
                 session.worktree.hash(&mut h);
                 session.worktree_path.hash(&mut h);
-                if conversations && (session.worktree == Some(true) || session.worktree_path.is_some()) {
+                if wrap_worktree && !session.worktree_gone && (session.worktree == Some(true) || session.worktree_path.is_some()) {
                     let dir = session.worktree_path.as_deref().or(session.cwd.as_deref()).unwrap_or_default();
                     self.worktrees.status(server_key, dir).is_some_and(|w| w.merged).hash(&mut h);
                 }
@@ -10126,10 +10128,24 @@ impl Hangar {
             rows.retain(|key| live.contains(key));
         }
         let sidebar_width_px = a.full_sidebar_width().round() as i32;
+        let view = frame.view_layout();
+        let wraps = |kind| view.shown_in(kind).is_some_and(|slot| row_pieces::wraps_details(view, slot));
+        let wrap_worktree = conversations && wraps(crate::row_layout::ItemKind::Branch);
+        let wrap_machine = wraps(crate::row_layout::ItemKind::Machine);
+        // O nome de uma máquina pode mudar a quebra de várias sessões da mesma lista.
+        let mut machine_labels = HashMap::new();
         let new_entries: Vec<sidebar::SidebarListKey> = items.iter().map(|(_, list_key, item)| {
+            let details = !options.row_compact || matches!(item, SidebarItem::Session { selected: true, .. });
+            let machine = match item {
+                SidebarItem::Session { remote, show_server: true, .. } if details && wrap_machine => {
+                    let key = remote.as_deref().unwrap_or(&active);
+                    machine_labels.entry(key).or_insert_with(|| self.row_machine(key, frame.here.as_ref()).map(|m| m.name)).as_deref()
+                }
+                _ => None,
+            };
             sidebar::SidebarListKey {
                 key: list_key.clone(),
-                height_sig: self.sidebar_item_height_sig(item, &active, conversations, sidebar_width_px),
+                height_sig: self.sidebar_item_height_sig(item, &active, conversations, sidebar_width_px, details && wrap_worktree, machine),
                 focus: self.sidebar_item_focus(item, &active, window, cx),
                 has_inner_tab_stop: conversations && matches!(item, SidebarItem::Session { .. }),
             }
@@ -10561,6 +10577,7 @@ impl Hangar {
         });
         let when = if conversations { session.last_activity } else { session.last_reply_at.filter(|_| state == "idle") };
         let account = account_chip(session.conta.as_deref()).filter(|_| trim.is_none_or(|t| t.keeps_account(session.conta.as_deref())));
+        let compact = options.row_compact && !selected;
         let columns = account.is_some() && crate::appearance::get().full_sidebar_width() >= 360.
             && matches!(layout.items(crate::row_layout::Slot::Line1), [.., RowItem::Spacer, RowItem::Account(crate::row_layout::AccountLook::DotAndName), RowItem::Time(_)]);
         // Como o web: a pasta só com a lista por servidor (por projeto o cabeçalho já a diz), e sempre na worktree.
@@ -10604,7 +10621,7 @@ impl Hangar {
             None => {
                 let shown = trim.map_or_else(|| name.clone(), |t| t.name(&name).to_owned());
                 row_pieces::name_box(&shown).when(untracked, |el| el.opacity(0.45))
-                    .child(list_session_name(shown, options.row_compact && !selected && !asking))
+                    .child(list_session_name(shown, compact && !asking))
                     .when(untracked, |el| el.child(badge(tr("untracked_badge"), theme::faint()))).into_any_element()
             }
         };
@@ -10671,7 +10688,7 @@ impl Hangar {
                 RowItem::Branch(look) => {
                     let label = branch.clone().map(|b| row_pieces::label(SharedString::from(format!("row-branch-{row_key}")), IconName::GitBranch, b, look, 12., theme::faint()));
                     let mut worktree = conversations.then(|| self.row_worktree(&target.server, &session, &row_key, cx)).flatten();
-                    if label.is_some() && layout.shown_in(ItemKind::Branch).is_some_and(|slot| row_pieces::wraps_details(layout, slot)) {
+                    if !compact && label.is_some() && layout.shown_in(ItemKind::Branch).is_some_and(|slot| row_pieces::wraps_details(layout, slot)) {
                         parts.worktree = worktree.take();
                     }
                     parts.put(ItemKind::Branch, match (label, worktree) {
@@ -10689,7 +10706,7 @@ impl Hangar {
         parts.yield_to_name(layout);
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
         // Lista compacta: a linha do nome só, e a pergunta de quem espera; os detalhes ficam na selecionada.
-        if options.row_compact && !selected {
+        if compact {
             let question = layout.find(ItemKind::Summary).map(|(slot, _)| slot).filter(|_| asked);
             let first = lines.first().map(|l| l.slot);
             lines.retain(|l| Some(l.slot) == first || Some(l.slot) == question);
@@ -10710,7 +10727,7 @@ impl Hangar {
         let text = session_row_text().children(lines.into_iter().enumerate().map(|(at, line)| {
             sidebar_line(line.slot, at == 0 && show_menu)
                 .when(columns && at == 0 && when.is_none(), |el| el.pr(px(46.)))
-                .when(row_pieces::wraps_details(layout, line.slot), |el| el.flex_wrap().gap_y(px(2.)))
+                .when(!compact && row_pieces::wraps_details(layout, line.slot), |el| el.flex_wrap().gap_y(px(2.)))
                 .children(line.elements)
         }));
         let (hover_target, press_target, menu_target, key_open, click_target) = (target.clone(), target.clone(), target.clone(), target.clone(), target.clone());

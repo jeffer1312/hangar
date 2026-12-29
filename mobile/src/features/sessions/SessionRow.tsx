@@ -380,7 +380,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // `false`: o `false` apagaria o "desabilitada" que o leitor de tela ouve pelo `accessibilityState`.
       disabled={locked && !openMenu ? true : undefined}
       style={({ pressed }) => [styles.row, compact && styles.compact, listLevel && styles.listRow,
-        listLevel === 'nested' && (view.mark === 'none' ? styles.nestedText : styles.nestedRow), fora && styles.fora,
+        listLevel === 'nested' && styles.nestedRow, listLevel === 'top' && view.mark === 'none' && styles.textOnly, fora && styles.fora,
         (selected || pressed) && { backgroundColor: superficie(theme, selected ? 0.8 : 0.6) }]}
       accessibilityState={selected === undefined && !locked ? undefined : { selected, disabled: locked }}
       accessibilityRole="button"
@@ -446,7 +446,7 @@ const styles = StyleSheet.create((theme) => ({
   compact: { paddingVertical: theme.base.space[1.5], minHeight: 44 },
   listRow: { paddingVertical: theme.base.space[1], minHeight: 44 },
   nestedRow: { paddingLeft: theme.base.space[1.5], gap: theme.base.space[1.5] },
-  nestedText: { paddingLeft: 0 },
+  textOnly: { paddingLeft: theme.base.space[3] + theme.base.space[1.5] },
   listColumn: { gap: 0 },
   listName: { fontWeight: theme.base.weight.semibold },
   // O avatar acompanha o topo da linha para não saltar quando aparece uma pergunta.

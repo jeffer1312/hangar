@@ -61,21 +61,24 @@ pub(super) fn assemble(view: &ViewLayout, mut parts: Parts, flash: Option<Change
     lines.into_iter().map(|(slot, items)| {
         let mut name_at = None;
         let mut elements = Vec::new();
-        let mut worktree = None;
+        let mut worktree: Option<Div> = None;
         for item in items {
             if item == row_layout::Item::Spacer { elements.push(div().flex_1().min_w(px(4.)).into_any_element()); continue; }
             let Some(element) = parts.take(item.kind()) else { continue };
             if item.kind() == ItemKind::Name { name_at = Some(elements.len()); }
             let element = match flash.filter(|c| c.piece == Some(item.kind())) { Some(c) => flashing(element, item.kind(), c.generation), None => element };
             if matches!(item.kind(), ItemKind::Sync | ItemKind::Diff) && let Some(chip) = worktree.take() {
-                worktree = Some(div().min_w_0().flex().items_center().gap(px(10.)).child(chip).child(element).into_any_element());
+                worktree = Some(chip.child(element));
                 continue;
             }
-            elements.extend(worktree.take());
+            elements.extend(worktree.take().map(IntoElement::into_any_element));
             elements.push(element);
-            if item.kind() == ItemKind::Branch { worktree = parts.worktree.take(); }
+            if item.kind() == ItemKind::Branch {
+                worktree = parts.worktree.take().map(|chip| div().min_w_0().max_w_full().flex().flex_wrap()
+                    .items_center().gap(px(10.)).gap_y(px(2.)).child(chip));
+            }
         }
-        elements.extend(worktree);
+        elements.extend(worktree.map(IntoElement::into_any_element));
         Line { slot, elements, name_at }
     }).collect()
 }
