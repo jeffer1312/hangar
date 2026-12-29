@@ -3625,7 +3625,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Agora.** Respiração do Assistente, brilho, ponto e anel tracejado da marca da sessão, antena do robô e anel do servidor fora do ar usam o `Animated` do React Native
   com `useNativeDriver`, que escreve direto na view. Mesmos tempos, curvas e amplitudes. A pausa segura o ponto do ciclo e a volta
   segue dele, em vez de voltar ao repouso. O ponto sai do relógio: no iOS, `stopAnimation` com resposta (`getValue`) espera o próximo
-  redesenho para responder, e a animação não voltaria numa lista parada.
+  redesenho para responder, e a animação não voltaria numa lista parada. O relógio não conta o quadro a mais que o lado nativo gasta a
+  cada volta, então depois de muito tempo à vista a retomada é aproximada.
 - **Custo aceito.** No Android o driver anda em passos de 60 por segundo, também em tela de 120 Hz.
 - **Alternativa.** Ligar a opção do Reanimated resolve para o app inteiro, mas pede build nativo. Ela segue combinada para o próximo.
 - **Sem prova ainda.** A CPU depois da mudança.
