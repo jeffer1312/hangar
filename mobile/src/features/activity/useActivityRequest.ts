@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+const LIMIT_MS = 15_000;
+const RETURNED = Symbol('returned');
 
 export class ActivityTimeout extends Error {
   constructor() {
@@ -7,25 +11,40 @@ export class ActivityTimeout extends Error {
   }
 }
 
+/** O prazo só vale com o app aberto: a leitura cortada pelo segundo plano sai de novo na volta, sem virar erro. */
 export function useActivityRequest() {
-  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const cleanups = useRef(new Set<() => void>());
   useEffect(() => () => {
-    for (const timer of timers.current) clearTimeout(timer);
-    timers.current.clear();
+    for (const cleanup of cleanups.current) cleanup();
+    cleanups.current.clear();
   }, []);
 
   // A API compartilhada não aceita AbortSignal nestas leituras; a folha limita a própria espera.
-  return useCallback(async <T,>(request: Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout>;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new ActivityTimeout()), 15_000);
-      timers.current.add(timer);
-    });
-    try {
-      return await Promise.race([request, timeout]);
-    } finally {
-      clearTimeout(timer!);
-      timers.current.delete(timer!);
+  return useCallback(async <T,>(request: () => Promise<T>): Promise<T> => {
+    for (;;) {
+      let left = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let comeBack: (value: typeof RETURNED) => void;
+      const returned = new Promise<typeof RETURNED>((resolve) => { comeBack = resolve; });
+      const watch = AppState.addEventListener('change', (state) => {
+        if (state === 'background') left = true;
+        else if (state === 'active' && left) comeBack(RETURNED);
+      });
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ActivityTimeout()), LIMIT_MS);
+      });
+      const cleanup = () => { clearTimeout(timer); watch.remove(); };
+      cleanups.current.add(cleanup);
+      try {
+        const result = await Promise.race([request(), timeout, returned]);
+        if (result !== RETURNED) return result as T;
+      } catch (error) {
+        if (!left) throw error;
+        await returned;
+      } finally {
+        cleanup();
+        cleanups.current.delete(cleanup);
+      }
     }
   }, []);
 }

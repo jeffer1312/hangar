@@ -236,6 +236,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### App Expo
 
+- **O prazo das leituras de atividade (subagentes e workflows) só conta com o app aberto.** Leitura cortada pelo segundo plano sai de
+  novo na volta, sem virar erro (`useActivityRequest`). Com a lista na tela, a primeira falha espera a releitura; a segunda
+  seguida aparece. [Motivo](#erro-falso-nos-subagentes-ao-voltar-ao-app-29122026).
 - **Quem espera a pessoa tem cor própria, `status.waiting`, a mesma do desktop; `status.warning` fica para limite e contexto
   cheio.** Na linha da sessão: balão no selo da marca (antes do robô e do logo da filha), "Esperando você" antes da resposta ou
   da pergunta, e fundo e faixa na mesma cor. Ninguém muda de lugar. [Motivo](#quem-espera-você-na-lista-do-celular-26122026).
@@ -3491,3 +3494,14 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **`native-9` mantido.** O remendo não muda o contrato com o JS, e o módulo de memória é opcional. Coleta, cor e tempos chegam por
   OTA; o remendo e a memória, só com binário novo.
 - **Sem prova ainda.** O tempo da volta no aparelho depois da correção: sai do `lista.returned`.
+
+## Erro falso nos subagentes ao voltar ao app (29/12/2026)
+
+- **Caso.** Print do dono às 07:36: "O servidor não respondeu a tempo." embaixo de "2 subagentes", com a conversa parada no que
+  havia às 07:17. O diário mostra o app escondido às 07:17:47, com a lista de subagentes relida a cada 5 s.
+- **Causa.** O prazo de 15 s é um relógio do JS. Com o app suspenso ele não corre, mas vence assim que o app volta, e a leitura
+  pendente virava erro. No dia 28/12 uma dessas leituras ficou 1.333 s pendurada antes de falhar. O relógio é de 18/10 e o aviso
+  embaixo da linha, de 23/12.
+- **Falha isolada.** Na volta das 07:15 as primeiras leituras caíram com erro de TLS por 5 s e as seguintes passaram. Com a lista já
+  na tela, uma falha só não mostra nada; ela continua indo ao diário.
+- **Sem prova ainda.** O estouro do prazo não vai ao diário: a ligação com o print é pelos horários e pelo código. Nada foi medido no aparelho.
