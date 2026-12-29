@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
-import { composeWithContextRefs, configureApi, configureDiag, esquecerRota, registrarSucesso } from '@hangar/core';
+import { composeWithContextRefs, configureApi, configureDiag, definirSemPrazo, esquecerRota, registrarSucesso } from '@hangar/core';
 import type { ChatEvent } from '@hangar/core';
 import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, filaCount, setChatsForeground, submitConversationDraft, isSubmitting } from './chat';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -303,14 +303,128 @@ describe('abertura pelo fim da conversa', () => {
     chat.release();
   });
 
-  test('a falha do fim não vira erro, e a da cauda inteira vira', async () => {
+  test('a falha do fim não vira erro, e a recusa da cauda inteira vira', async () => {
     const { chat, whole, state } = open(async () => { throw new Error('caiu'); });
     await tick();
     expect(state()).toMatchObject({ loading: true, error: '' });
-    whole.reject(new Error('sem rede'));
+    whole.resolve(new Response('{}', { status: 404 }));
     await vi.waitFor(() => expect(state().error).not.toBe(''));
     expect(state()).toMatchObject({ loading: false, opening: [] });
     chat.release();
+  });
+});
+
+describe('primeira leitura que falha', () => {
+  beforeEach(() => { vi.useFakeTimers(); definirSemPrazo(() => true); });
+  afterEach(() => { vi.useRealTimers(); definirSemPrazo(() => false); });
+  const answers = (answer: () => Response) => {
+    const fetchMock = vi.fn(async () => answer());
+    vi.stubGlobal('fetch', fetchMock);
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    return { chat, fetchMock, state: chat.use.getState };
+  };
+  const offline = (): Response => { throw new TypeError('Network request failed'); };
+  const loaded = () => new Response(JSON.stringify([ev({ id: 'a:1' })]), { status: 200 });
+
+  test.each([
+    ['rede fora', offline],
+    ['servidor subindo', () => new Response('{"detail":"server_starting"}', { status: 503 })],
+  ])('%s por instantes: segue carregando e abre sozinha, sem aviso', async (_, down) => {
+    let answer = down;
+    const { chat, state } = answers(() => answer());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state()).toMatchObject({ loading: true, error: '' });
+    answer = loaded;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(state()).toMatchObject({ loading: false, error: '' });
+    expect(state().events.map((e) => e.id)).toEqual(['a:1']);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state().error).toBe('');
+    chat.release();
+  });
+
+  test('queda longa mostra a frase simples e a conversa abre quando o servidor volta', async () => {
+    let answer = offline;
+    const { chat, state } = answers(() => answer());
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(state()).toMatchObject({ loading: false, error: m.chat_carga_tentando() });
+    answer = loaded;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state().error).toBe('');
+    expect(state().events.map((e) => e.id)).toEqual(['a:1']);
+    chat.release();
+  });
+
+  test('o fim da conversa que já apareceu não é coberto pelo aviso enquanto a cauda desce', async () => {
+    _resetChatsForTests(0, 40);
+    let up = false;
+    const whole = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (!up) return offline();
+      return new URL(url).searchParams.get('limit') === '40' ? loaded() : whole.promise;
+    }));
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    up = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(chat.use.getState()).toMatchObject({ loading: true, error: '' });
+    expect(chat.use.getState().opening.map((e) => e.id)).toEqual(['a:1']);
+    whole.resolve(loaded());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState()).toMatchObject({ loading: false, error: '' });
+    chat.release();
+  });
+
+  test('releitura que falha com a conversa na tela não a cobre', async () => {
+    let answer = loaded;
+    const { chat, state } = answers(() => answer());
+    await vi.advanceTimersByTimeAsync(0);
+    answer = offline;
+    chat.setIdentity({ provider: 'claude', jsonl: '/p/a.jsonl' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(state()).toMatchObject({ loading: false, error: '' });
+    expect(state().events.map((e) => e.id)).toEqual(['a:1']);
+    chat.release();
+  });
+
+  test('tocar em tentar de novo troca o aviso pelo carregando e lê na hora', async () => {
+    const { chat, fetchMock, state } = answers(offline);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const asked = fetchMock.mock.calls.length;
+    chat.retry();
+    expect(state()).toMatchObject({ loading: true, error: '' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(asked);
+    chat.release();
+  });
+
+  test('recusa aparece na hora e não é repetida', async () => {
+    const { chat, fetchMock, state } = answers(() => new Response('{}', { status: 404 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state().loading).toBe(false);
+    expect(state().error).not.toBe('');
+    const asked = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(asked);
+    chat.release();
+  });
+
+  test('sair da tela ou do app para as tentativas', async () => {
+    const { chat, fetchMock, state } = answers(offline);
+    await vi.advanceTimersByTimeAsync(0);
+    const asked = fetchMock.mock.calls.length;
+    chat.setForeground(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(asked);
+    expect(state()).toMatchObject({ loading: true, error: '' });
+    chat.setForeground(true);
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+    const after = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(after);
   });
 });
 
@@ -474,7 +588,7 @@ test('máquina sem identidade provada não derruba o chat e o SSE abre quando el
     chat.retain();
     await vi.advanceTimersByTimeAsync(0);
     expect(created).toHaveLength(0);
-    expect(chat.use.getState().error).not.toBe('');
+    expect(chat.use.getState()).toMatchObject({ loading: true, error: '' });
 
     proves = true;
     await vi.advanceTimersByTimeAsync(3_000);
@@ -979,8 +1093,7 @@ test.each(['claude', 'codex'])('reset do %s apaga a conversa e o eco de /clear a
   requests[0].responder(null, { status: 503 });
   await tick();
   expect(chat.use.getState().events.map((e) => e.text)).toEqual(['Mensagem nova']);
-  expect(chat.use.getState().loading).toBe(false);
-  expect(chat.use.getState().error).not.toBe('');
+  expect(chat.use.getState()).toMatchObject({ loading: true, error: '' });
   chat.release();
 });
 

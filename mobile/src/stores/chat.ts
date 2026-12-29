@@ -88,6 +88,11 @@ import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 export const TAIL_FIRST = 400;
 
 const SSE_RETRY_MIN_MS = 3_000;
+const LOAD_RETRY_MIN_MS = 1_000;
+// Quanto a primeira leitura pode falhar em silêncio antes de a tela mostrar o aviso.
+const LOAD_ERROR_AFTER_MS = 5_000;
+// Respostas de servidor subindo, cheio ou atrás de um proxy sem ninguém: passam sem a pessoa fazer nada.
+const PASSING_STATUS = new Set([408, 429, 502, 503, 504]);
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.
 let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
 // Nos testes o fim da conversa não é pedido; os da abertura o ligam.
@@ -263,6 +268,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Com base carregada a volta pede só a cauda; sem ela (primeira carga falhou, reset) recarrega tudo.
   let baseLoaded = false;
   let replaceOnHistory = false;
+  let loadRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadErrorTimer: ReturnType<typeof setTimeout> | undefined;
+  // A falha mais recente: é ela que o aviso explica quando o prazo vence.
+  let lateLoadError = () => {};
+  let loadFailures = 0;
   // Conversa trocada: os ids guardados por envio anterior a isto eram da outra.
   let resetAt = 0;
   let convGen = 0;
@@ -289,6 +299,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es?.close();
     es = null;
     clearTimeout(retryTimer);
+    forgetLoadFailure();
     clearTimeout(queueAbsentTimer);
     showDeliveryFeedback(null);
     if (previewQueued) useChatStore.setState(previewQueued);
@@ -458,13 +469,68 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     histGen++;
     histAbort?.abort();
     histAbort = new AbortController();
+    clearTimeout(loadRetryTimer);
     return { g: histGen, signal: histAbort.signal };
+  }
+
+  function forgetLoadFailure(): void {
+    clearTimeout(loadRetryTimer);
+    clearTimeout(loadErrorTimer);
+    loadErrorTimer = undefined;
+    loadFailures = 0;
+  }
+
+  // A pessoa pediu ou voltou à tela: o aviso da tentativa anterior dá lugar ao carregando.
+  function startLoadOver(): void {
+    forgetLoadFailure();
+    if (!baseLoaded && useChatStore.getState().error) useChatStore.setState({ error: '', loading: true });
+  }
+
+  function showLoadError(error: string): void {
+    clearTimeout(loadErrorTimer);
+    loadErrorTimer = undefined;
+    useChatStore.setState({ error, loading: false, opening: NO_OPENING });
+  }
+
+  /** `answered`: o histórico chegou inteiro, e a falha é do app ao montá-lo; ler de novo daria no mesmo. */
+  function loadFailed(err: unknown, answered: boolean): void {
+    const { status, code } = (err ?? {}) as { status?: number; code?: string };
+    const raw = err instanceof Error ? err.message : m.chat_nao_carregou_historico();
+    const target = destino();
+    const unproven = code === 'server_identity_unconfirmed';
+    const passing = !!target && !answered && !(err instanceof SyntaxError)
+      && (status === undefined || unproven || PASSING_STATUS.has(status));
+    const report = () => {
+      if (target) registrarDiag({ evento: 'chat.sincronia_falhou', nivel: 'erro', tela: 'chat', detalhe: raw }, target.baseUrl);
+    };
+    // Releitura de conversa que já está na tela: ela continua válida.
+    if (baseLoaded) report();
+    else if (isTimeoutError(err)) showLoadError(m.chat_historico_sem_resposta());
+    else if (!passing) showLoadError(raw);
+    else {
+      lateLoadError = () => {
+        showLoadError(unproven ? raw : m.chat_carga_tentando());
+        // A tela troca o texto técnico pelo simples: o motivo fica no diário.
+        report();
+      };
+      if (!useChatStore.getState().error) loadErrorTimer ??= setTimeout(() => lateLoadError(), LOAD_ERROR_AFTER_MS);
+    }
+    // Na troca de harness o SSE só abre depois do histórico novo: sem esta nova leitura, nada mais reconecta.
+    if (!passing && !replaceOnHistory) { loadFailures = 0; return; }
+    loadRetryTimer = setTimeout(sincronizar, Math.min(LOAD_RETRY_MIN_MS * 2 ** loadFailures, SSE_RETRY_MAX_MS));
+    loadFailures++;
   }
 
   async function readOpening(g: number, signal: AbortSignal, target: Server): Promise<void> {
     try {
       const opening = await getHistory(name, openingTail, signal, undefined, target);
-      if (g === histGen && useChatStore.getState().loading) useChatStore.setState({ opening });
+      if (g !== histGen || !useChatStore.getState().loading) return;
+      // O servidor respondeu: o aviso não pode cobrir o que acabou de aparecer.
+      if (opening.length) {
+        clearTimeout(loadErrorTimer);
+        loadErrorTimer = undefined;
+      }
+      useChatStore.setState({ opening });
     } catch {
       // A leitura da cauda inteira, que corre junto, é quem mostra a falha.
     }
@@ -474,12 +540,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const { g, signal } = novaLeitura();
     const replacing = replaceOnHistory;
     const cachedEvents = new Set(useChatStore.getState().events);
+    let answered = false;
     try {
       const target = destino();
       if (!target) throw new Error(m.chat_servidor_removido());
       // Pedida antes, para não esperar a banda da grande.
       if (openingTail && useChatStore.getState().loading) void readOpening(g, signal, target);
       const r = await getHistoryDesde(name, TAIL_FIRST, null, signal, undefined, target);
+      answered = true;
       if (g !== histGen) return;
       if (r === 'igual') throw new Error(m.chat_nao_carregou_historico());
       const tail = r.eventos;
@@ -497,24 +565,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       etag = r.etag;
       resumeAfter(r.cursor);
       baseLoaded = true;
+      forgetLoadFailure();
       useChatStore.setState({ error: '', olderFailed: '', olderDone: false });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
       // loadOlder(), chamado pelo onStartReached da lista — menos banda em link móvel.
       useChatStore.setState({ loading: false, opening: NO_OPENING });
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
-      const msg = isTimeoutError(err)
-        ? m.chat_historico_sem_resposta()
-        : err instanceof Error
-          ? err.message
-          : m.chat_nao_carregou_historico();
-      useChatStore.setState({ error: msg, loading: false, opening: NO_OPENING });
-      // Na troca de harness o SSE só abre depois do histórico novo: sem esta nova leitura, nada mais reconecta.
-      if (replaceOnHistory) {
-        clearTimeout(retryTimer);
-        retryTimer = setTimeout(() => { if (alive && foreground && g === histGen) sincronizar(); }, retryDelay);
-        retryDelay = Math.min(retryDelay * 2, SSE_RETRY_MAX_MS);
-      }
+      loadFailed(err, answered);
     }
   }
 
@@ -603,7 +661,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const load = baseLoaded ? syncTail() : loadHistory();
     const g = histGen;
     void load.then(() => {
-      if (alive && foreground && g === histGen && !es && !replaceOnHistory && !useChatStore.getState().sseRecusado) connectSSE();
+      // Da segunda falha seguida em diante, a conexão já tem a própria espera: abrir a cada leitura a atropelaria, e cortaria a
+      // decisão da rota no meio.
+      if (alive && foreground && g === histGen && !es && !replaceOnHistory && loadFailures < 2 && !useChatStore.getState().sseRecusado) connectSSE();
       if (olderResume && alive && foreground && g === histGen) { olderResume = false; loadOlder(); }
     });
   }
@@ -908,6 +968,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const current = destino();
         // O histórico falhou pela mesma rota: recarregar tira o erro da tela antes de reabrir o SSE.
         if (current && baseOf(current) !== UNCONFIRMED_BASE) {
+          // Esta decisão acabou: se a leitura falhar de novo, é ela que reabre a conexão.
+          loadFailures = 0;
           sincronizar();
           return;
         }
@@ -1255,6 +1317,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       resetAt = Date.now();
       retiredQueuedIds.clear();
       dropOlder();
+      forgetLoadFailure();
       prevState = null;
       previewMd = false;
       previewFull = false;
@@ -1403,6 +1466,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es?.close();
     es = null;
     clearTimeout(retryTimer);
+    forgetLoadFailure();
     clearTimeout(queueAbsentTimer);
     clearTimeout(pensamentoTimer);
     pensamentoTimer = undefined;
@@ -1435,6 +1499,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es = null;
     clearTimeout(retryTimer);
     retryDelay = SSE_RETRY_MIN_MS;
+    forgetLoadFailure();
     clearTimeout(queueAbsentTimer);
     clearTimeout(pensamentoTimer);
     pensamentoTimer = undefined;
@@ -1579,6 +1644,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         retryDelay = SSE_RETRY_MIN_MS;
         // Recusa da abertura anterior (sessão morta, 404) não vale para a sessão recriada com o mesmo nome.
         useChatStore.setState({ sseRecusado: false });
+        startLoadOver();
         sincronizar();
       }
     },
@@ -1594,6 +1660,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     loadWork,
     retry: () => {
       const recusado = useChatStore.getState().sseRecusado;
+      startLoadOver();
       sincronizar();
       // Recusa definitiva parou o laço de reconexão; tocar em "tentar de novo" é o único caminho
       // de volta, então o retry precisa reabrir o stream, não só recarregar o histórico.
@@ -1614,11 +1681,13 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         histAbort = null;
         stopOlder(true);
         clearTimeout(retryTimer);
+        forgetLoadFailure();
         es?.close();
         es = null;
         return;
       }
       retryDelay = SSE_RETRY_MIN_MS;
+      startLoadOver();
       sincronizar();
     },
     openAsk(payload: AskQuestionPayload, piId: string | null = null) {
