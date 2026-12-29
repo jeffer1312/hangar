@@ -280,14 +280,7 @@ fn shell_install_hangar_send_links_follow_the_package() {
 #[cfg(windows)]
 #[test]
 fn shell_install_hangar_send_keeps_the_junctions_the_server_made() {
-    use std::os::windows::process::CommandExt;
-    let junction = |link: &Path, target: &Path| {
-        let out = Command::new("cmd")
-            .raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), target.display()))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "junção não criada: {out:?}");
-    };
+    use hangar_local_server::link::make_link;
     let skill = |root: &Path, name: &str, text: &str| {
         let dir = root.join("skills").join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -308,11 +301,11 @@ fn shell_install_hangar_send_keeps_the_junctions_the_server_made() {
         }
     }
     let current = home.join(".hangar/current");
-    junction(&current, &version);
+    make_link(&version, &current).unwrap();
     let skills = home.join(".claude/skills");
     std::fs::create_dir_all(&skills).unwrap();
-    junction(&skills.join("atual"), &current.join("skills").join("atual"));
-    junction(&skills.join("trocada"), &old_source);
+    make_link(&current.join("skills").join("atual"), &skills.join("atual")).unwrap();
+    make_link(&old_source, &skills.join("trocada")).unwrap();
     let server = temp.path().join("fake-hangar-server");
     std::fs::write(&server, "#!/bin/sh\nexit 0\n").unwrap();
 

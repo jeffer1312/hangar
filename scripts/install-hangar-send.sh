@@ -165,10 +165,10 @@ for skill in "$REPO"/skills/*/; do
     fi
     if [ -n "$msys" ] && [ -L "$dst" ]; then
         # O servidor já liga as skills ao subir. A que passa pela pasta de uma versão quebraria na poda dela.
-        case "$(readlink "$dst")" in
-            */.hangar/versions/*) ;;
-            *) if [ "$dst" -ef "${skill%/}" ]; then echo "ok: ~/.claude/skills/$name -> ${skill%/} (ja ligada)"; continue; fi ;;
-        esac
+        if [ "$dst" -ef "${skill%/}" ] && [[ "$(readlink "$dst")" != */.hangar/versions/* ]]; then
+            echo "ok: ~/.claude/skills/$name -> ${skill%/} (ja ligada)"
+            continue
+        fi
         remove_skill_link "$dst" || true
         if [ -L "$dst" ]; then
             # Copiar agora escreveria no destino do link.
