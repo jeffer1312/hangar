@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { AppState, type AppStateStatus } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { agentIdentities, projectSubagentActivity, type Activity, type AgentRun, type ChatEvent, type CodexSubagents, type SubagentRun } from '@hangar/core';
 import { AgentGroup, AgentRunsContext, RunningAgents } from './AgentGroup';
@@ -180,6 +181,8 @@ it('atualiza modelo, mostra erro sem apagar o conhecido e pausa fora de foco', a
   expect(el.textContent).toContain('gpt-6.1-sol');
   api.getSubagents.mockRejectedValue(new Error('503'));
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(el.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(el.querySelector('[role="alert"]')).not.toBeNull();
   expect(el.textContent).toContain('gpt-6.1-sol');
   const count = api.getSubagents.mock.calls.length;
@@ -203,6 +206,33 @@ it('falha da consulta registra a causa original uma vez e mostra o aviso com ten
     evento: 'activity.subagents_failed', nivel: 'erro', detalhe: 'HTTP 503 upstream' }));
   expect(el.querySelector('[role="alert"]')).not.toBeNull();
   expect(el.querySelector('[role="alert"] + button')).not.toBeNull();
+});
+
+it.each(['o prazo vence', 'a rede cai'])('na volta do segundo plano relê sem acusar erro quando %s com o app parado', async (cause) => {
+  const listeners = new Set<(state: AppStateStatus) => void>();
+  const spy = vi.spyOn(AppState, 'addEventListener').mockImplementation((_type, listener) => {
+    listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } } as ReturnType<typeof AppState.addEventListener>;
+  });
+  const emit = (state: AppStateStatus) => act(async () => {
+    Object.assign(AppState, { currentState: state });
+    for (const listener of [...listeners]) listener(state);
+  });
+  try {
+    const pending = Promise.withResolvers<SubagentRun[]>();
+    api.getSubagents.mockReturnValue(pending.promise);
+    const { el } = await mount();
+    await emit('background');
+    await act(async () => {
+      if (cause === 'a rede cai') pending.reject(new Error('fetch failed'));
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    api.getSubagents.mockResolvedValue([sub]);
+    await emit('active');
+    expect(el.textContent).toContain('gpt-6.1-sol');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  } finally { spy.mockRestore(); }
 });
 
 it('permite tentar de novo após timeout e ignora a resposta atrasada anterior', async () => {
