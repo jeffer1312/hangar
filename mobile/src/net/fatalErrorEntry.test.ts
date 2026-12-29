@@ -33,7 +33,7 @@ it('instala captura antes de carregar rotas, inicia leitura do cofre e identific
       throw Error(`unexpected-module:${path}`);
     },
   }));
-  expect(order).toEqual(['start', 'expo', 'capture', 'native-capture', 'files', 'locale', 'servers-load', 'router']);
+  expect(order).toEqual(['start', 'expo', 'capture', 'native-capture', 'locale', 'files', 'servers-load', 'router']);
   expect(loadServers).toHaveBeenCalledOnce();
   expect(install).toHaveBeenCalledWith({ errorUtils, exceptions, registerExceptionListener: listener,
     metadata: { platform: 'ios', version: '0.0.9', runtime: 'native-2', updateId: 'ota-one', embedded: false } });
