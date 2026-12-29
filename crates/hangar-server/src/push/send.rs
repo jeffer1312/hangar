@@ -557,6 +557,16 @@ impl Sender {
         })).await.unwrap_or(false)
     }
 
+    /// As preferências que o envio vai ler estão legíveis agora.
+    pub(crate) async fn prefs_readable(&self) -> bool {
+        let dir = self.dir();
+        tokio::task::spawn_blocking(move || store::prefs(&dir).is_ok_and(|prefs| {
+            let readable = store::in_quiet_hours(&prefs, chrono::NaiveTime::MIN).is_ok();
+            crate::orchestration::codec::discard(prefs);
+            readable
+        })).await.unwrap_or(false)
+    }
+
     /// Aviso que o modo noite guardou, com a noite já fechada.
     pub(crate) fn release(self: &Arc<Self>, out: Outgoing) {
         self.urgent(out, AtNight::Passes, "preferências incompatíveis; aviso guardado pelo modo noite segurado");

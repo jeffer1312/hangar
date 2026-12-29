@@ -135,6 +135,14 @@ it('editar devolve o nome da conversa e o campo que junta os avisos, que a tela 
   expect(writes[0]).toMatchObject({ schedule: { kind: 'webhook', continue_by: 'body.id' }, target: { session_name: 'video-{{body.id}}' } });
 });
 
+it('escolher de novo o aviso do CI conserva o campo que junta os avisos', async () => {
+  const target = { kind: 'new' as const, launch: { cwd: '/projeto' }, worktree: false };
+  await mount({ ...task, schedule: { kind: 'webhook', ...ciFailedTrigger(), continue_by: 'body.id' }, target });
+  await pick(m.scheduled_webhook_notice(), m.scheduled_webhook_ci());
+  await act(async () => save().click());
+  expect(writes[0]).toMatchObject({ schedule: { kind: 'webhook', ...ciFailedTrigger(), continue_by: 'body.id' } });
+});
+
 it('trocar o destino para uma sessão tira o campo que junta os avisos', async () => {
   const target = { kind: 'new' as const, launch: { cwd: '/projeto' }, worktree: false };
   await mount({ ...task, schedule: { kind: 'webhook', ...otherTrigger(), continue_by: 'body.id' }, target });

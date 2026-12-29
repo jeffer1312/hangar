@@ -1,5 +1,6 @@
 //! O lado do Connect da tarefa que roda por webhook: endereço, segredo, busca dos avisos guardados e cadastro no GitHub.
 //! A regra da fila e do que cada aviso faz é do `hangar-scheduled-tasks`.
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -34,6 +35,8 @@ const PANEL_WAIT: Duration = Duration::from_secs(10);
 pub(crate) struct Intake {
     /// Criar, trocar e acertar mexem nos mesmos endereços no serviço.
     addresses: Arc<tokio::sync::Mutex<()>>,
+    /// Uma entrega ao painel por tarefa: a segunda guardaria como endereço de antes o que a primeira ainda pode desfazer.
+    panel: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Os endereços mudaram aqui, e o serviço precisa ser conferido.
     stale: AtomicBool,
     changed: Notify,
@@ -45,6 +48,11 @@ impl Intake {
     pub(super) fn wake(&self) {
         self.stale.store(true, Ordering::SeqCst);
         self.changed.notify_one();
+    }
+
+    async fn delivering(&self, id: &str) -> OwnedMutexGuard<()> {
+        let lock = self.panel.lock().unwrap_or_else(PoisonError::into_inner).entry(id.to_owned()).or_default().clone();
+        lock.lock_owned().await
     }
 
     fn stop(&self, reason: Option<&'static str>) {
@@ -368,6 +376,7 @@ pub(super) async fn connect_panel(state: &AppState, engine: &Engine, id: &str, c
         return Err(Error::invalid("Ligue a assinatura desta tarefa antes: o painel assina os avisos que manda."));
     }
     let intake = &state.scheduled_tasks.intake;
+    let _delivering = intake.delivering(id).await;
     // Solta antes da entrega: a busca dos avisos e as outras tarefas não esperam o painel.
     let addresses = intake.addresses.lock().await;
     let before = endpoint_of(engine, id).await?;
@@ -623,6 +632,37 @@ mod tests {
             said.insert(failed.message);
         }
         assert_eq!(said.len(), 3);
+    }
+
+    /// As duas entregas da mesma tarefa são recusadas: volta o endereço que já funcionava, e não o da primeira.
+    #[tokio::test]
+    async fn two_refused_deliveries_of_a_task_bring_back_the_first_address() {
+        let intake = Intake::default();
+        let address = std::cell::RefCell::new("E0");
+        let (refuse_first, first_answer) = tokio::sync::oneshot::channel::<()>();
+        let deliver = async |new: &'static str, answer: Option<tokio::sync::oneshot::Receiver<()>>| {
+            let _delivering = intake.delivering("t1").await;
+            let before = address.replace(new);
+            let send = |_, _| async move {
+                if let Some(answer) = answer { answer.await.unwrap(); }
+                Some(403)
+            };
+            let restore = async {
+                address.replace(before);
+                Before::Back
+            };
+            hand_over("codigo-1".into(), json!({}), send, restore).await.unwrap_err()
+        };
+        let mut first = Box::pin(deliver("EA", Some(first_answer)));
+        let mut second = Box::pin(deliver("EB", None));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        assert_eq!(*address.borrow(), "EA", "a segunda espera a primeira acabar");
+        drop(intake.delivering("t2").await);
+        refuse_first.send(()).unwrap();
+        first.await;
+        second.await;
+        assert_eq!(*address.borrow(), "E0");
     }
 
     #[test]

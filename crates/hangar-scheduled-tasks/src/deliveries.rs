@@ -508,9 +508,10 @@ pub(crate) fn retry(tx: &Transaction<'_>, seq: i64, at: DateTime<Utc>) -> Result
     Ok(())
 }
 
-/// O aviso volta à fila sem ter sido tentado: não gasta tentativa nem o teto por hora.
+/// O aviso volta à fila sem ter sido tentado: não gasta tentativa nem o teto por hora. A janela de juntar já fechou: sem a
+/// chave, o aviso seguinte não troca o conteúdo deste.
 pub(crate) fn defer(tx: &Transaction<'_>, seq: i64, at: DateTime<Utc>) -> Result<(), Error> {
-    db(tx.execute("UPDATE webhook_deliveries SET outcome='waiting', run_at=NULL, due_at=?2 WHERE seq=?1", [seq, at.timestamp_millis()]))?;
+    db(tx.execute("UPDATE webhook_deliveries SET outcome='waiting', run_at=NULL, coalesce_key=NULL, due_at=?2 WHERE seq=?1", [seq, at.timestamp_millis()]))?;
     Ok(())
 }
 
