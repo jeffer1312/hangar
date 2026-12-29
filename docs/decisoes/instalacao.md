@@ -497,8 +497,12 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   continuam lendo só elas.
 - **Extração conferida.** O extrator (`crates/hangar-package`) extrai em `versions/<versao>.tmp/`,
   confere o sha256 de cada arquivo e só então renomeia para o nome final, com novas tentativas
-  enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. Manifesto acima de
+  enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. No Windows, acesso
+  negado ou arquivo em uso durante a gravação ou a conferência recomeça a extração do zero, até 5
+  tentativas com 2 s entre elas; esgotadas, a falha segura 24 h e relata. O texto do erro leva a
+  causa do sistema, que o `tar` guarda por dentro. Manifesto acima de
   4 MiB é recusado. Pasta existente que não confere é refeita, menos a do `current`.
+  Origem: relatório `67klfwbx` (29/12/2026), `failed to unpack bin/hangar-server.exe` sem o motivo.
 - **Na máquina migrada, atualizar é do Rust (`crates/hangar-server/src/update/`).** Índice →
   download com sha → extração → executor destacado →
   troca do `current` → só os passos `tipo: maquina` → reinício → prova de vida → poda. Os passos
