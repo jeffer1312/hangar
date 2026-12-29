@@ -1,9 +1,9 @@
-import { useContext } from 'react';
-import { View } from 'react-native';
-import Animated, { useAnimatedStyle, useReducedMotion } from 'react-native-reanimated';
+import { useContext, useMemo } from 'react';
+import { Animated, View } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { useOnScreen } from './onScreen';
-import { useLoop } from './useLoop';
+import { loopCurve, useNativeLoop } from './useNativeLoop';
 import { WorkingMarkPaused } from './WorkingMark';
 
 // Ciclo e abertura do balanço da antena, os mesmos do `BotMark` do app de PC.
@@ -18,8 +18,8 @@ export function BotMark({ size = 14, color }: { size?: number; color: string }) 
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
   const { ref: screenRef, onLayout: onScreenLayout, visible } = useOnScreen(!reduced && !paused);
-  const { value: phase } = useLoop(visible, SWING_MS);
-  const swing = useAnimatedStyle(() => ({ transform: [{ rotate: `${SWING_DEG * Math.sin(phase.value * 2 * Math.PI)}deg` }] }));
+  const phase = useNativeLoop(visible && !reduced && !paused, SWING_MS);
+  const swing = useMemo(() => ({ transform: [{ rotate: loopCurve(phase, (t) => `${SWING_DEG * Math.sin(t * 2 * Math.PI)}deg`) }] }), [phase]);
   const stroke = strokeFor(size);
   // A antena gira em volta do ponto onde encosta na cabeça, que é o centro do quadro dela.
   return (

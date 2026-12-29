@@ -270,7 +270,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **`LayoutAnimation` só com a tela à vista.** Ele anima a próxima mudança do app inteiro, não a da tela que pediu; coberta
-  (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026).
+  (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated; laço sem fim só de opacidade e transform usa o
+  `useNativeLoop`. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
@@ -296,7 +297,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
-    Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`: um laço só já faz o app inteiro publicar quadros. E `boxShadow` não fica
+    Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`. Laço do Reanimated não fica na lista de sessões nem na barra dela, menos o
+    que dura pouco (barras de voz na chamada, giro do Assistente trabalhando, ponto do tour): um só já faz o app inteiro publicar quadros; ali vale o `useNativeLoop`. [Motivo](#laços-da-lista-do-celular-fora-do-reanimated-29122026). E `boxShadow` não fica
     na view cuja opacidade anima, e sim numa parada dentro dela. [Motivo](#animação-da-lista-do-celular-fora-da-tela-e-sombra-29122026).
   - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
   - Ao abrir, os 40 eventos mais novos desenham a tela enquanto a cauda de 400 vem. Eles ficam em `opening`, nunca em `events`: fila,
@@ -3621,3 +3623,19 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   1.013 a 1.293 ms. Conversa trabalhando, sem ganho: 1.536 a 2.088 ms, sempre depois da cauda. Em 1 de 5 gravações de conversa parada a
   lista deslocou por um quadro (cerca de 50 ms) na troca.
 - **Sem prova ainda.** O ganho na conversa trabalhando com a regra nova, e a abertura no 4G.
+
+## Laços da lista do celular fora do Reanimated (29/12/2026)
+
+- **Medido no iPhone** (build de release, app em primeiro plano, `sysmon` por 10 a 15 s). Lista de sessões parada: 39,7% de CPU. Rolada até
+  não ter linha trabalhando à vista: 31%. Configurações: 1,4%. Conversa parada: 1,1%.
+- **Causa, lida no código.** No Reanimated 4.6, com `IOS_SYNCHRONOUSLY_UPDATE_UI_PROPS` desligado, cada quadro de um laço clona o caminho até
+  a raiz, passa pelo layout e publica a árvore do app. O custo é por quadro, não por animação: a respiração do botão do Assistente
+  sozinha já o cobrava, com a lista vazia.
+- **Agora.** Respiração do Assistente, brilho, ponto e anel tracejado da marca da sessão, antena do robô e anel do servidor fora do ar usam o `Animated` do React Native
+  com `useNativeDriver`, que escreve direto na view. Mesmos tempos, curvas e amplitudes. A pausa segura o ponto do ciclo e a volta
+  segue dele, em vez de voltar ao repouso. O ponto sai do relógio: no iOS, `stopAnimation` com resposta (`getValue`) espera o próximo
+  redesenho para responder, e a animação não voltaria numa lista parada. O relógio não conta o quadro a mais que o lado nativo gasta a
+  cada volta, então depois de muito tempo à vista a retomada é aproximada.
+- **Custo aceito.** No Android o driver anda em passos de 60 por segundo, também em tela de 120 Hz.
+- **Alternativa.** Ligar a opção do Reanimated resolve para o app inteiro, mas pede build nativo. Ela segue combinada para o próximo.
+- **Sem prova ainda.** A CPU depois da mudança.
