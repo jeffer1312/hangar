@@ -291,3 +291,114 @@ test('onerror substitui e remove o consumidor sem acumular handlers nativos', ()
   expect(second).toHaveBeenCalledTimes(1);
   es.close();
 });
+
+// Avança 30s simulando pings intermediários para o watchdog de 25s não fechar o stream saudável.
+function advanceAlive30s() {
+  vi.advanceTimersByTime(15_000);
+  emitNative('ping', { data: '' });
+  vi.advanceTimersByTime(15_000);
+}
+
+test('gira a conexão por volume acumulado preservando Last-Event-ID e ouvintes sem registrar queda', () => {
+  vi.useFakeTimers();
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'req-rotate' });
+  const headers = { Authorization: 'Bearer token' };
+  const es = createEventSource('https://rotate.test/api/sessions/a/events', { withCredentials: false, headers });
+  const first = ultimo!;
+  const onOpen = vi.fn();
+  const onError = vi.fn();
+  const got: { data: string; lastEventId?: string }[] = [];
+  es.onopen = onOpen;
+  es.onerror = onError;
+  es.addEventListener('ping', () => {});
+  es.addEventListener('message', (e) => got.push(e));
+  emitNative('open');
+  expect(onOpen).toHaveBeenCalledTimes(1);
+
+  const chunk = 'x'.repeat(800_000);
+  // Antes da janela mínima de 30s não gira, mesmo acima do teto.
+  emitNative('message', { data: chunk, lastEventId: 'stem:10' });
+  emitNative('message', { data: chunk, lastEventId: 'stem:20' });
+  expect(ultimo).toBe(first);
+  expect(first.close).not.toHaveBeenCalled();
+
+  // Passada a janela mínima, o quadro seguinte gira a conexão silenciosamente.
+  advanceAlive30s();
+  emitNative('message', { data: 'ok', lastEventId: 'stem:30' });
+  expect(ultimo).not.toBe(first);
+  expect(first.close).toHaveBeenCalledTimes(1);
+  expect(ultimo!.opts.headers).toEqual({ Authorization: 'Bearer token', 'Last-Event-ID': 'stem:30' });
+  expect(onError).not.toHaveBeenCalled();
+  expect(registrar.mock.calls.filter(([e]) => e.evento === 'sse.caiu')).toHaveLength(0);
+
+  // Ouvintes e onopen seguem funcionando na nova instância.
+  emitNative('open');
+  expect(onOpen).toHaveBeenCalledTimes(2);
+  emitNative('message', { data: 'depois', lastEventId: 'stem:40' });
+  expect(got.at(-1)).toEqual({ data: 'depois', lastEventId: 'stem:40' });
+  es.close();
+});
+
+test('rotação por volume também cobre eventos crus como a lista de sessões', () => {
+  vi.useFakeTimers();
+  const es = createEventSource('https://rotate.test/api/sessions/events', { withCredentials: false });
+  const first = ultimo!;
+  const seen: unknown[] = [];
+  es.addEventListener('ping', () => {});
+  es.addEventListener('sessions', (e) => seen.push(e));
+  emitNative('open');
+  advanceAlive30s();
+  emitNative('sessions', { data: 's'.repeat(1_600_000) });
+  expect(ultimo).not.toBe(first);
+  expect(first.close).toHaveBeenCalledTimes(1);
+  emitNative('sessions', { data: '[]' });
+  expect(seen).toHaveLength(2);
+  es.close();
+});
+
+test('múltiplos ouvintes no mesmo tipo não duplicam contagem, recebem o quadro antes da rotação e close() no 1º para o 2º sem rearmar watchdog', () => {
+  vi.useFakeTimers();
+  const es = createEventSource('https://multi.test/api/sessions/a/events', {
+    withCredentials: false,
+    headers: { 'last-event-id': 'antigo:1', Authorization: 'Bearer ok' },
+  });
+  const first = ultimo!;
+  const calls: string[] = [];
+  const onError = vi.fn();
+  es.onerror = onError;
+  es.addEventListener('ping', () => {});
+  es.addEventListener('state', () => calls.push('first'));
+  es.addEventListener('state', () => calls.push('second'));
+  emitNative('open');
+  advanceAlive30s();
+
+  // 900k com dois ouvintes não chega a 1,5 MB se contado uma única vez.
+  emitNative('state', { data: 'a'.repeat(900_000), lastEventId: 'novo:2' });
+  expect(ultimo).toBe(first);
+  expect(calls).toEqual(['first', 'second']);
+
+  // Outro 700k passa do teto: ambos os ouvintes recebem o quadro antes da rotação, e o header substitui last-event-id.
+  emitNative('state', { data: 'b'.repeat(700_000), lastEventId: 'novo:3' });
+  expect(calls).toEqual(['first', 'second', 'first', 'second']);
+  expect(ultimo).not.toBe(first);
+  expect(ultimo!.opts.headers).toEqual({ Authorization: 'Bearer ok', 'Last-Event-ID': 'novo:3' });
+
+  // Reset limpa o cursor antes de nova rotação (inclusive qualquer last-event-id original).
+  const second = ultimo!;
+  emitNative('open');
+  es.addEventListener('reset', () => {});
+  advanceAlive30s();
+  emitNative('reset', { data: 'r'.repeat(1_600_000) });
+  expect(ultimo).not.toBe(second);
+  expect(ultimo!.opts.headers).toEqual({ Authorization: 'Bearer ok' });
+
+  // Fechar dentro do 1º ouvinte impede o 2º de rodar e não rearma o watchdog.
+  let closedSecondRan = false;
+  es.addEventListener('message', () => es.close());
+  es.addEventListener('message', () => { closedSecondRan = true; });
+  emitNative('message', { data: 'bye' });
+  expect(closedSecondRan).toBe(false);
+  vi.advanceTimersByTime(60_000);
+  expect(onError).not.toHaveBeenCalled();
+});

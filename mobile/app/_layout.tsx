@@ -34,6 +34,7 @@ import { useNightWatch } from '../src/features/night/useNightWatch';
 import { AiConsentHost } from '../src/features/aiConsent/AiConsentSheet';
 import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
 import { holdDiagUploads } from '../src/net/diagHold';
+import { trimMemoryOnBackground } from '../src/net/memoryTrim';
 import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
 import { WorkingMarkPaused } from '../src/ui/WorkingMark';
 import { screenRemoved } from '../src/net/uiRuntime';
@@ -181,6 +182,7 @@ export default function Layout() {
         setChatsForeground(false);
         setQueueDeliveryForeground(false);
         useSessions.getState().setForeground(false);
+        void trimMemoryOnBackground();
       } else if (returnedFromBackground) {
         holdDiagUploads();
         setAppForeground(true);
