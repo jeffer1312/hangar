@@ -26,7 +26,7 @@ use crate::list::mux::Mux;
 use crate::login_guests::store::Guest;
 use crate::routes::AppState;
 use crate::groups::link_state::blocking;
-use crate::session_open::{Account, AgentProvider, OpenCaller, SessionOpenRequest, SessionSpec, Surface};
+use crate::session_open::{Account, AgentProvider, OpenCaller, PermissionMode, SessionOpenRequest, SessionSpec, Surface};
 use crate::session_write::message_source::MessageContext;
 
 /// Chave do spec → tarefa que abriu a sessão: lido dos specs na primeira lista e acrescido a cada abertura.
@@ -1066,15 +1066,27 @@ fn beyond_resume(error: &crate::session_open::OpenError) -> bool {
                 | "erro_config_dir_invalido"
                 | "erro_cliproxy_conta"
                 | "erro_conversa_ja_na_conta"
+                // A de só leitura volta com terminal, que não abre a conta adicional onde ela está.
+                | "erro_conta_antigravity_adicional"
                 | "session_transfer_resume_unsupported"
         )
     )
 }
 
+/// A superfície em que a conversa do vínculo volta: só leitura só existe com terminal.
+fn return_surface(spec: &SessionSpec) -> Surface {
+    if spec.read_only { Surface::Terminal } else { spec.surface }
+}
+
 /// As escolhas com que a conversa nasceu: sem elas, a de só leitura voltaria podendo escrever.
 fn birth_options(spec: &SessionSpec, task: &str) -> SessionOpenRequest {
-    // O Codex com terminal recusa modo na abertura.
-    let mode = spec.permission_mode.filter(|_| spec.provider != AgentProvider::Codex || spec.surface == Surface::Headless);
+    let mode = match (spec.provider, return_surface(spec)) {
+        // O Codex com terminal recusa modo na abertura.
+        (AgentProvider::Codex, Surface::Terminal) => None,
+        // O `agy` com terminal recusa o que pergunta antes de agir; sem modo, abriria num que age sozinho.
+        (AgentProvider::Antigravity, Surface::Terminal) if spec.permission_mode == Some(PermissionMode::Manual) => Some(PermissionMode::Plan),
+        _ => spec.permission_mode,
+    };
     SessionOpenRequest {
         effort: spec.effort.clone(),
         service_tier: spec.service_tier,
@@ -1138,6 +1150,7 @@ async fn follow_with_resume_flag(
         Account::Engine { name, account, .. } => (Some(name.clone()), account.clone()),
         _ => (None, None),
     };
+    let surface = if exact { return_surface(&spec) } else { spec.surface };
     let body = crate::session_open::archive::ArchiveBody {
         model: spec.model.clone(),
         engine,
@@ -1145,8 +1158,7 @@ async fn follow_with_resume_flag(
         provider: spec.provider.name().to_owned(),
         name: Some(name.to_owned()),
         config_dir: spec.account.config_dir().map(str::to_owned),
-        // A de só leitura parada sem terminal, à espera de uma conta, só volta com ele.
-        headless: Some(spec.surface == Surface::Headless && !(exact && spec.read_only)),
+        headless: Some(surface == Surface::Headless),
         options: task.map(|task| Box::new(birth_options(&spec, task))),
         ..Default::default()
     };
@@ -1694,6 +1706,7 @@ mod tests {
         let error = |status: u16, code: &'static str| crate::session_open::OpenError::new(status, code, "recusada");
         assert!(beyond_resume(&error(404, "erro_transcript_nao_encontrado")) && beyond_resume(&error(400, "erro_cwd_inexistente")));
         assert!(beyond_resume(&error(409, "erro_cliproxy_conta")) && beyond_resume(&error(409, "erro_conversa_ja_na_conta")), "a conta da conversa é outra");
+        assert!(beyond_resume(&error(409, "erro_conta_antigravity_adicional")), "o terminal não abre a conta da conversa");
         assert!(!beyond_resume(&error(500, "erro_criacao_sessao")) && !beyond_resume(&error(409, "erro_conversa_viva")));
     }
 
@@ -1755,8 +1768,30 @@ mod tests {
         assert!(options.read_only && options.jev == Some(true));
         assert_eq!((options.effort.as_deref(), options.scheduled_task.as_deref()), (Some("high"), Some("t1")));
         assert_eq!(options.permission_mode, None, "o Codex com terminal recusa modo na abertura");
-        let headless = SessionSpec { surface: Surface::Headless, ..born };
+        let headless = SessionSpec { surface: Surface::Headless, read_only: false, ..born };
+        assert_eq!(return_surface(&headless), Surface::Headless);
         assert_eq!(birth_options(&headless, "t1").permission_mode.as_deref(), Some("Ask for approval"));
+    }
+
+    /// Nasceu só de leitura com terminal, e o dono a reabriu sem ele e podendo escrever: volta com terminal, sem o modo
+    /// que só a outra superfície aceita.
+    #[test]
+    fn a_read_only_conversation_reopened_without_a_terminal_comes_back_with_the_options_of_a_terminal() {
+        let home = tempfile::tempdir().unwrap();
+        let born = spec('a', 1.0, Some("c1"));
+        let reopened = SessionSpec { surface: Surface::Headless, permission_mode: Some(PermissionMode::FullAccess), read_only: false, ..spec('b', 2.0, Some("c1")) };
+        for spec in [&born, &reopened] { crate::session_open::record::write(home.path(), spec).unwrap(); }
+        let codex = thread_record(home.path(), &born.key, Some("c1")).unwrap().unwrap();
+        assert_eq!((codex.key.as_str(), return_surface(&codex)), (reopened.key.as_str(), Surface::Terminal));
+        let options = birth_options(&codex, "t1");
+        assert_eq!((options.read_only, options.permission_mode), (true, None));
+
+        let agy = |mode| {
+            let spec = SessionSpec { provider: AgentProvider::Antigravity, account: Account::Antigravity { gemini_home: None }, permission_mode: Some(mode), ..codex.clone() };
+            birth_options(&spec, "t1").permission_mode
+        };
+        assert_eq!(agy(PermissionMode::Manual).as_deref(), Some("plan"), "nunca mais solta que a escolha do dono");
+        assert_eq!(agy(PermissionMode::AcceptEdits).as_deref(), Some("acceptEdits"));
     }
 
     /// O Codex nasce sem conversa no registro: a que fecha a deixa gravada para o próximo aviso.

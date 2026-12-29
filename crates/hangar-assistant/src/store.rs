@@ -1789,6 +1789,7 @@ fn is_card_expired(card: &Card, now: DateTime<Utc>) -> bool {
 
 fn mark_expired(card: &mut Card, now: DateTime<Utc>) {
     card.state = CardState::Hidden;
+    forget_used_code(card);
     card.expired_at = Some(stamp(now));
     card.dismissal = None;
     card.dismissed = None;
@@ -1796,6 +1797,7 @@ fn mark_expired(card: &mut Card, now: DateTime<Utc>) {
 
 fn mark_superseded(card: &mut Card, by: &str) {
     card.state = CardState::Hidden;
+    forget_used_code(card);
     card.superseded_by = Some(by.to_owned());
     card.dismissal = None;
 }

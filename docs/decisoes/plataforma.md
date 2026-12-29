@@ -12418,7 +12418,9 @@ anterior.
   fechamento de sessão aberta por tarefa, do dono ou silencioso, a grava antes de encerrar (`keep_conversation`). Sem isso cada aviso abria outra.
 - **A retomada repete as opções do registro mais recente** (`record::of_conversation`), com a conta, o motor e o modelo dele: o do vínculo
   podia levar a conversa de volta à conta estourada. Só leitura em qualquer registro vale. Voltam só leitura, permissão, esforço, velocidade, modelo dos subagentes, plugins, Code Mode, Jev e
-  perfil do omp. Só leitura que não dá para reaplicar recusa a execução. O "Retomar" do Arquivo e o destino Sessão seguem como eram.
+  perfil do omp. Só leitura que não dá para reaplicar recusa a execução. A de só leitura volta sempre com terminal, e o modo é o que essa
+  superfície aceita: o Codex fica sem modo, e o `manual` do Antigravity vira `plan`. A que está numa conta adicional do Antigravity, que o
+  terminal não abre, dá lugar a uma conversa nova. O "Retomar" do Arquivo e o destino Sessão seguem como eram.
 - **Um acompanhamento por conversa.** O aviso que chega com o anterior ainda acompanhado (trabalhando, em triagem ou fechando) volta à fila
   por 1 min, sem gastar tentativa nem o teto por hora. Enviado no meio, trocaria o acompanhamento, e um alerta do primeiro se perderia.
 - **Oculta.** A conversa que ainda está oculta segue oculta e fecha ao terminar em silêncio. A que foi mostrada recebe o aviso à vista, sem
