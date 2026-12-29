@@ -1443,6 +1443,8 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
             let count = |meta: &Value| meta["count"].as_u64().unwrap_or(1);
             if !meta.as_ref().is_some_and(|meta| count(meta) <= count(&row["notice_meta"])) {
                 row["text"] = json!(text);
+                // Registra a hora da última ocorrência sem mover `ts` (que fixa a posição do aviso na conversa).
+                row["updated_ts"] = json!(clock.epoch_s);
                 if let Some(hook_error) = hook_error { row["hook_error"] = json!(hook_error); }
                 if let Some(meta) = meta { row["notice_meta"] = meta; }
             }

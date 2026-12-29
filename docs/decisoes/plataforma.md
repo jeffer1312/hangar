@@ -11777,11 +11777,13 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
   `OK — nada a reportar`, `finish_settled_run` ainda enviava `task_prompt` + todos os `AssistantMsg` do turno ao Jev.
   No diário de 23–29/12/2026, tarefas cujo pedido citava alertas/remediação revelaram sem motivo (`action=silent` com
   `p` entre `0,51` e `0,78`, abaixo de `SILENT_MIN_P = 0,80`, ou `problem=yes` até `0,95` por notas intermediárias de
-  andamento antes de ferramentas/timers). Agora `read_last_turn_reply` lê a janela com `NoticeFold` e a fila local
-  (preservando falhas de hook do transcript e da fila) e `turn_reply_with_coord` marca `last_is_silent` quando o
-  início do segmento final está visível na janela (`UserMsg` ou ferramenta presente) e o único bloco textual após a
-  última ferramenta do turno (`notice_meta.is_none()` e sem `Notice` de interrupção, aborto ou erro de hook após ele;
-  no Codex, conferindo também `event_msg`/`turn_aborted` via `turn_facts::read_turn`) casa com `watch::is_silent_reply`
+  andamento antes de ferramentas/timers). Agora `turn_reply_with_coord` marca `last_is_silent` quando o início do
+  segmento final está visível na janela (`UserMsg` ou ferramenta presente) e o único bloco textual após a última
+  ferramenta do turno (`notice_meta.is_none()` e sem `Notice` de interrupção, aborto ou erro de hook após ele) casa com
+  `watch::is_silent_reply`; antes de liberar o atalho, `read_last_turn_reply` ainda verifica no transcript a partir do
+  marcador (`turn_facts::failed_or_interrupted_after`, cobrindo aborto/falha de todos os agentes e `hook_non_blocking_error` /
+  `refusal` / `api_error` no Claude mesmo repetidos) e na fila local (`hook_error` com `updated_ts`/`ts` explícito
+  posterior ao marcador, sem misturar notas de inicialização nem avisos retidos com a resposta)
   (aceitando apenas variações triviais de espaço, caixa, crase, travessão/meia-risca/hífen e um ponto final, sem texto
   extra); nesse caso `finish_settled_run` registra `scheduled_hidden.triage` com `codigo: "silent_reply"`, pula o Jev
   e encerra em silêncio. Respostas com outro texto no segmento final ou sem `SILENT_REPLY` preservam todos os blocos

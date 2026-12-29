@@ -23,7 +23,7 @@ use crate::owner_ask::store::{REPLY_MAX_CHARS, clean_replies, one_line};
 use crate::routes::{AppState, cors, gate};
 use crate::session_write::{detail_body, json_response, session_name};
 use crate::state::monitor::wall_now;
-use crate::transcript::history::merged_history_capped_with_notices;
+use crate::transcript::history::merged_history_capped;
 use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
 
 const TICK: Duration = Duration::from_secs(2);
@@ -795,51 +795,73 @@ struct TurnReply {
     last_is_coord: bool,
     last_is_silent: bool,
     last_offset: Option<u64>,
+    last_ts_ms: Option<i64>,
 }
 
 fn is_disruptive_notice(ev: &ChatEvent) -> bool {
-    (ev.kind == ChatKind::Notice
+    ev.kind == ChatKind::Notice
         && (ev.hook_error.is_some()
-            || matches!(ev.text.as_deref(), Some("interrupted" | "turn_aborted" | "hook_prompt" | "hook_failed"))))
-        || (ev.kind == ChatKind::AssistantMsg && ev.id.starts_with("refusal:"))
+            || matches!(ev.text.as_deref(), Some("interrupted" | "turn_aborted" | "hook_prompt" | "hook_failed")))
 }
 
-/// Notas informativas de nova tentativa da CLI (`retry:`/`retry-ok:`): não são fala do modelo nem bloqueio.
-fn is_retry_cli_note(ev: &ChatEvent) -> bool {
-    ev.notice_meta.is_some() && (ev.id.starts_with("retry:") || ev.id.starts_with("retry-ok:"))
+/// Confere na projeção da fila (`.hangar-queue/<nome>.jsonl`) se há falha de hook gravada ou
+/// atualizada em/após `floor_ts`, sem mesclar a fila inteira no turno (o que misturaria notas de
+/// inicialização e avisos retidos com a resposta do assistente).
+fn queue_has_hook_error_after(path: &Path, floor_ts: f64) -> io::Result<bool> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for line in raw.lines() {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if entry["papel"].as_str() != Some("assistant") {
+            continue;
+        }
+        if !entry["hook_error"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            continue;
+        }
+        // Usa apenas timestamp numérico explícito (`updated_ts` prevalece em falhas repetidas).
+        let Some(entry_ts) = entry["updated_ts"]
+            .as_f64()
+            .or_else(|| entry["ts"].as_f64())
+            .filter(|ts| ts.is_finite())
+        else {
+            continue;
+        };
+        if entry_ts >= floor_ts {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A resposta do último turno, se o pedido dele foi visto na leitura, se o último bloco textual
 /// é apenas de coordenação (`[coord-interno]` ou `[coord-update]`) e se encerra com `SILENT_REPLY`.
-fn read_last_turn_reply(row: &SessionRow, queue: Option<PathBuf>) -> io::Result<TurnReply> {
+fn read_last_turn_reply(row: &SessionRow, queue: Option<PathBuf>, run_started_at: f64) -> io::Result<TurnReply> {
     let jsonl = row.jsonl.as_deref().filter(|p| !p.is_empty());
     let provider = Provider::parse(&row.provider);
     if let (Some(jsonl), Some(provider)) = (jsonl, provider) {
         let req = HistoryRequest {
             provider,
             jsonl: PathBuf::from(jsonl),
-            queue,
+            queue: None,
             limit: Some(HISTORY_LIMIT),
             tail_window: TAIL_WINDOW,
         };
         // Com transcript, o `last_reply` pode ser de um turno anterior: a resposta sai só da janela.
-        // Preserva avisos de hook (`NoticeFold`) e a fila local (`hook_failed`) para não fechar em silêncio após falha.
-        let mut turn = turn_reply_with_coord(&merged_history_capped_with_notices(&req, MAX_HISTORY_BYTES)?);
-        // No Codex, o aborto nativo (`event_msg`/`turn_aborted`) não vira `ChatEvent` do chat para não
-        // duplicar `<turn_aborted>`; conferimos os fatos a partir da linha do marcador.
-        if turn.last_is_silent && provider == Provider::Codex {
-            let aborted = match turn.last_offset {
-                Some(offset) => crate::transcript::turn_facts::read_turn(provider, Path::new(jsonl), offset, None)
-                    .map_or(true, |facts| {
-                        matches!(
-                            facts.outcome,
-                            crate::transcript::turn_facts::TurnOutcome::Interrupted
-                                | crate::transcript::turn_facts::TurnOutcome::Failed
-                        )
-                    }),
+        let mut turn = turn_reply_with_coord(&merged_history_capped(&req, MAX_HISTORY_BYTES)?);
+        if turn.last_is_silent {
+            let transcript_failed = match turn.last_offset {
+                Some(offset) => crate::transcript::turn_facts::failed_or_interrupted_after(provider, Path::new(jsonl), offset)
+                    .unwrap_or(true),
                 None => true,
             };
-            if aborted {
+            let floor_ts = turn.last_ts_ms.map_or(run_started_at, |ms| ms as f64 / 1000.0);
+            let queue_failed = queue
+                .as_deref()
+                .is_some_and(|path| queue_has_hook_error_after(path, floor_ts).unwrap_or(true));
+            if transcript_failed || queue_failed {
                 turn.last_is_silent = false;
             }
         }
@@ -856,6 +878,7 @@ fn read_last_turn_reply(row: &SessionRow, queue: Option<PathBuf>) -> io::Result<
         last_is_coord,
         last_is_silent,
         last_offset: None,
+        last_ts_ms: None,
     })
 }
 
@@ -872,7 +895,7 @@ fn turn_reply_with_coord(events: &[ChatEvent]) -> TurnReply {
     let mut last_assistant: Option<(usize, &str)> = None;
     let mut final_segment_texts = 0usize;
     for (idx, ev) in tail.iter().enumerate() {
-        if ev.kind != ChatKind::AssistantMsg || is_retry_cli_note(ev) {
+        if ev.kind != ChatKind::AssistantMsg {
             continue;
         }
         let Some(text) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
@@ -897,12 +920,17 @@ fn turn_reply_with_coord(events: &[ChatEvent]) -> TurnReply {
                 && is_silent_reply(text)
                 && !tail[idx + 1..].iter().any(is_disruptive_notice)
         });
+    let last_ts_ms = last_assistant
+        .and_then(|(idx, _)| tail[idx].ts)
+        .filter(|ts| ts.is_finite())
+        .map(|ts| (ts * 1000.0).round() as i64);
     TurnReply {
         text: (!texts.is_empty()).then(|| texts.join("\n\n")),
         prompt_seen: prompt_at.is_some(),
         last_is_coord,
         last_is_silent,
         last_offset: last_assistant.and_then(|(idx, _)| tail[idx].offset),
+        last_ts_ms,
     }
 }
 
@@ -991,7 +1019,8 @@ async fn finish_settled_run(
         close_retries.remove(&run.run_id);
         let row_read = row.clone();
         let queue = Some(queue_path(st, &live_name));
-        let reply_result = tokio::task::spawn_blocking(move || read_last_turn_reply(&row_read, queue)).await;
+        let started_at = run.started_at;
+        let reply_result = tokio::task::spawn_blocking(move || read_last_turn_reply(&row_read, queue, started_at)).await;
         let turn = match reply_result {
             Ok(Ok(turn)) if turn.text.is_some() => turn,
             Ok(Ok(_)) => {
@@ -1454,17 +1483,18 @@ mod tests {
                 last_is_coord: false,
                 last_is_silent: true,
                 last_offset: None,
+                last_ts_ms: None,
             }
         );
         let old = chat_ev(ChatKind::AssistantMsg, "turno anterior");
         assert_eq!(
             turn_reply_with_coord(&[old.clone(), chat_ev(ChatKind::UserMsg, "pedido")]),
-            TurnReply { text: None, prompt_seen: true, last_is_coord: false, last_is_silent: false, last_offset: None }
+            TurnReply { text: None, prompt_seen: true, last_is_coord: false, last_is_silent: false, last_offset: None, last_ts_ms: None }
         );
         let reply = turn_reply_with_coord(&[old, chat_ev(ChatKind::UserMsg, "pedido"), chat_ev(ChatKind::AssistantMsg, " feito ")]);
         assert_eq!(
             reply,
-            TurnReply { text: Some("feito".to_owned()), prompt_seen: true, last_is_coord: false, last_is_silent: false, last_offset: None }
+            TurnReply { text: Some("feito".to_owned()), prompt_seen: true, last_is_coord: false, last_is_silent: false, last_offset: None, last_ts_ms: None }
         );
 
         // Apenas o último bloco textual do turno decide se a resposta é interna/boletim de coordenação.
@@ -1726,22 +1756,43 @@ mod tests {
 
     #[tokio::test]
     async fn claude_stop_hook_error_after_silent_reply_falls_back_to_jev() {
+        // Inclusive na 2ª ocorrência repetida do mesmo hook em turnos diferentes (que o NoticeFold deduplicaria).
         let res = run_settled_hidden_case(&[
+            json!({"type": "user", "entrypoint": "cli", "uuid": "u0", "timestamp": "2026-12-29T11:50:00.000Z",
+                "message": {"role": "user", "content": "Turno anterior"}}),
+            json!({"type": "attachment", "entrypoint": "cli", "uuid": "h0", "timestamp": "2026-12-29T11:50:02.000Z",
+                "attachment": {"type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "hook falhou 1", "exitCode": 1}}),
             json!({"type": "user", "entrypoint": "cli", "uuid": "u1", "timestamp": "2026-12-29T12:00:00.000Z",
                 "message": {"role": "user", "content": "Verifique alertas"}}),
             json!({"type": "assistant", "entrypoint": "cli", "uuid": "a1", "timestamp": "2026-12-29T12:00:01.000Z",
                 "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
             json!({"type": "attachment", "entrypoint": "cli", "uuid": "h1", "timestamp": "2026-12-29T12:00:02.000Z",
-                "attachment": {"type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "hook falhou", "exitCode": 1}}),
+                "attachment": {"type": "hook_non_blocking_error", "hookName": "Stop", "stderr": "hook falhou 2", "exitCode": 1}}),
         ], SILENT_REPLY).await;
 
-        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "falha de hook após SILENT_REPLY não fecha em silêncio");
+        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "falha de hook (mesmo repetida) após SILENT_REPLY não fecha em silêncio");
         assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("revealed"), Some("jev_failed")));
         assert!(!res.still_hidden);
     }
 
     #[tokio::test]
+    async fn claude_api_error_after_silent_reply_falls_back_to_jev() {
+        let res = run_settled_hidden_case(&[
+            json!({"type": "user", "entrypoint": "cli", "uuid": "u1", "timestamp": "2026-12-29T12:00:00.000Z",
+                "message": {"role": "user", "content": "Verifique alertas"}}),
+            json!({"type": "assistant", "entrypoint": "cli", "uuid": "a1", "timestamp": "2026-12-29T12:00:01.000Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
+            json!({"type": "system", "subtype": "api_error", "entrypoint": "cli", "uuid": "e1", "timestamp": "2026-12-29T12:00:02.000Z",
+                "retryAttempt": 1, "maxRetries": 3}),
+        ], SILENT_REPLY).await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "api_error após SILENT_REPLY deve ir ao Jev");
+        assert!(!res.still_hidden);
+    }
+
+    #[tokio::test]
     async fn queue_hook_error_after_silent_reply_falls_back_to_jev() {
+        // Falha repetida na fila mantém `ts` antigo na 1ª ocorrência e atualiza `updated_ts`.
         let res = run_settled_hidden_case_with(
             "claude",
             &[
@@ -1751,16 +1802,45 @@ mod tests {
                     "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
             ],
             &[
-                json!({"id": "h1", "ts": 1798545602.0, "papel": "assistant", "confirmed": true,
-                    "text": "Hook falhou — Stop: exit 1", "hook_error": "Stop: exit 1", "notice": "hook_failed"}),
+                json!({"id": "h1", "ts": 1798540000.0, "updated_ts": 1798545602.0, "papel": "assistant", "confirmed": true,
+                    "text": "Hook falhou — Stop: exit 1 (2×)", "hook_error": "Stop: exit 1", "notice": "hook_failed"}),
             ],
             SILENT_REPLY,
         )
         .await;
 
-        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "hook_failed gravado só na fila não fecha em silêncio");
+        assert_eq!(res.triage["codigo"].as_str(), Some("jev_config"), "hook_failed (ou updated_ts) na fila não fecha em silêncio");
         assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("revealed"), Some("jev_failed")));
         assert!(!res.still_hidden);
+    }
+
+    #[tokio::test]
+    async fn queue_startup_and_held_notices_do_not_break_silent_reply() {
+        let res = run_settled_hidden_case_with(
+            "claude",
+            &[
+                json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-29T12:00:00.000Z",
+                    "message": {"role": "user", "content": "Verifique alertas"}}),
+                json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-12-29T12:00:01.000Z",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": SILENT_REPLY}]}}),
+            ],
+            &[
+                json!({"id": "startup-1", "ts": 1798545600.5, "papel": "assistant", "confirmed": true,
+                    "text": "⚙️ Servidores MCP que precisam de login", "notice_meta": {"key": "note:startup:mcp"}}),
+                json!({"id": "notice-1", "ts": 1798545605.0, "papel": "assistant", "confirmed": true,
+                    "text": "[de: irmã] aviso retido"}),
+                json!({"id": "old-hook", "ts": 1798540000.0, "papel": "assistant", "confirmed": true,
+                    "text": "Hook falhou no turno anterior", "hook_error": "Stop: exit 1", "notice": "hook_failed"}),
+                json!({"id": "no-ts-hook", "papel": "assistant", "confirmed": true,
+                    "text": "Hook residual sem ts", "hook_error": "Stop: exit 1", "notice": "hook_failed"}),
+            ],
+            SILENT_REPLY,
+        )
+        .await;
+
+        assert_eq!(res.triage["codigo"].as_str(), Some("silent_reply"), "notas de startup/retidas/antigas da fila não quebram SILENT_REPLY");
+        assert_eq!((res.outcome["codigo"].as_str(), res.outcome["cause"].as_str()), (Some("kept_hidden"), Some("settled_silent")));
+        assert!(res.still_hidden);
     }
 
     #[tokio::test]
@@ -1769,6 +1849,9 @@ mod tests {
             json!({"timestamp": ts, "type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}})
         };
         let aborted = |ts: &str| json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}});
+        let task_done = |ts: &str, error: serde_json::Value| {
+            json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "task_complete", "error": error}})
+        };
 
         let after = run_settled_hidden_case_with(
             "codex",
@@ -1784,6 +1867,20 @@ mod tests {
         assert_eq!(after.triage["codigo"].as_str(), Some("jev_config"), "turn_aborted nativo após SILENT_REPLY deve ir ao Jev");
         assert!(!after.still_hidden);
 
+        let failed_done = run_settled_hidden_case_with(
+            "codex",
+            &[
+                codex_msg("2026-12-29T12:00:00.000Z", "user", "input_text", "Verifique alertas"),
+                codex_msg("2026-12-29T12:00:01.000Z", "assistant", "output_text", SILENT_REPLY),
+                task_done("2026-12-29T12:00:02.000Z", json!("internal_error")),
+            ],
+            &[],
+            SILENT_REPLY,
+        )
+        .await;
+        assert_eq!(failed_done.triage["codigo"].as_str(), Some("jev_config"), "task_complete com erro após SILENT_REPLY deve ir ao Jev");
+        assert!(!failed_done.still_hidden);
+
         let before = run_settled_hidden_case_with(
             "codex",
             &[
@@ -1791,12 +1888,13 @@ mod tests {
                 aborted("2026-12-29T11:59:05.000Z"),
                 codex_msg("2026-12-29T12:00:00.000Z", "user", "input_text", "Verifique alertas"),
                 codex_msg("2026-12-29T12:00:01.000Z", "assistant", "output_text", SILENT_REPLY),
+                task_done("2026-12-29T12:00:02.000Z", serde_json::Value::Null),
             ],
             &[],
             SILENT_REPLY,
         )
         .await;
-        assert_eq!(before.triage["codigo"].as_str(), Some("silent_reply"), "turn_aborted anterior não deve bloquear o atalho");
+        assert_eq!(before.triage["codigo"].as_str(), Some("silent_reply"), "turn_aborted anterior e task_complete sem erro liberam o atalho");
         assert!(before.still_hidden);
     }
 

@@ -357,6 +357,70 @@ pub fn read_turn(provider: Provider, path: &Path, start: u64, end: Option<u64>) 
     Ok(acc.finish())
 }
 
+/// Confere em `[start, EOF)` se o turno terminou interrompido ou falhou — incluindo, no Claude,
+/// `hook_non_blocking_error` (inclusive repetido), `stop_reason: "refusal"` e `system/api_error`
+/// após o marcador final, sem reler o contexto anterior nem deduplicar avisos de UI.
+///
+/// # Errors
+/// Arquivo ilegível ou `start` inválido / distância acima de `MAX_TURN`.
+pub fn failed_or_interrupted_after(provider: Provider, path: &Path, start: u64) -> io::Result<bool> {
+    if provider == Provider::Orq {
+        return Ok(false);
+    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if start > len || len - start > MAX_TURN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "turn_facts_range"));
+    }
+    if len == start {
+        return Ok(false);
+    }
+    let mut acc = Acc::new(provider);
+    let claude = provider.claude_lines();
+    let claude_extra: Vec<memmem::Finder<'static>> = if claude {
+        ["hook_non_blocking_error", "\"refusal\"", "\"api_error\""]
+            .into_iter()
+            .map(memmem::Finder::new)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::new((&mut file).take(len - start));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        let hit_acc = acc.needles.iter().any(|needle| needle.find(&line).is_some());
+        let hit_extra = claude && claude_extra.iter().any(|needle| needle.find(&line).is_some());
+        if !hit_acc && !hit_extra {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else { continue };
+        if !value.is_object() {
+            continue;
+        }
+        if claude && is_claude_post_marker_failure(&value) {
+            return Ok(true);
+        }
+        if hit_acc {
+            acc.line(&value, true);
+        }
+    }
+    Ok(matches!(acc.finish().outcome, TurnOutcome::Interrupted | TurnOutcome::Failed))
+}
+
+fn is_claude_post_marker_failure(value: &Value) -> bool {
+    match value["type"].as_str() {
+        Some("attachment") => value["attachment"]["type"].as_str() == Some("hook_non_blocking_error"),
+        Some("assistant") => value["message"]["stop_reason"].as_str() == Some("refusal"),
+        Some("system") => value["subtype"].as_str() == Some("api_error"),
+        _ => false,
+    }
+}
+
 /// Linhas que o leitor de cada agente usa; as outras (saída de ferramenta, texto) nem viram JSON.
 fn needles(provider: Provider) -> &'static [&'static str] {
     match provider {
