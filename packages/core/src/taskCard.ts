@@ -1,3 +1,4 @@
+import { localeAtual } from './i18n';
 import * as m from './paraglide/messages';
 import type { TaskCard } from './types';
 
@@ -17,7 +18,9 @@ export function taskCardFrequency({ source, schedule }: Pick<TaskCard, 'source' 
   if (schedule?.kind === 'weekly' && schedule.weekdays && schedule.time) {
     const { time, weekdays } = schedule;
     if (weekdays.length === 7) return m.task_card_every_day({ time });
-    return m.task_card_weekly({ days: weekdays.flatMap((day) => WEEKDAYS[day]?.().toLowerCase() ?? []).join(', '), time });
+    const days = weekdays.flatMap((day) => WEEKDAYS[day]?.() ?? []).join(', ');
+    // O inglês escreve o dia da semana com maiúscula também no meio da frase.
+    return m.scheduled_schedule_weekly({ days: localeAtual() === 'en' ? days : days.toLowerCase(), time });
   }
   return null;
 }

@@ -187,6 +187,10 @@ pub struct ChatEvent {
     /// commit do `/history` além das linhas. Nunca vai no JSON (`exclude=True` no Python).
     #[serde(skip)]
     pub commit_blocks: Option<Vec<String>>,
+    /// Só em `user_msg` do Claude sem `ts`: a hora da linha, para casar o pedido de uma tarefa. Nunca vai no JSON: os
+    /// aplicativos tratam a mensagem sem `ts` como a digitada.
+    #[serde(skip)]
+    pub line_ts: Option<f64>,
 }
 
 /// Começo do id da nota que mostra um aviso guardado na hora em que ele chegou.

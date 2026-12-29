@@ -265,15 +265,25 @@ fn guest_removed() -> Error {
 /// Antes de servir a primeira conversa: sem o registro aberto, o pedido sai cru, com a chave.
 pub fn open_cards(home: &std::path::Path) {
     match hangar_task_cards::Cards::open(&home.join(".hangar/task-cards.sqlite3")) {
-        Ok(cards) => { hangar_task_cards::install(cards); }
+        Ok(cards) => hangar_task_cards::install(cards),
         Err(error) => tracing::warn!(code = "task_cards_unavailable", %error, "cartões das tarefas indisponíveis; os pedidos aparecem como mensagem comum"),
     }
 }
 
 /// Antes do envio: a mensagem pode aparecer na conversa antes de a entrega responder.
-async fn record_card(card: &hangar_task_cards::Sent, dispatched: &str) {
+async fn record_card(card: &hangar_task_cards::Sent, dispatched: &str) -> Option<i64> {
     let (card, dispatched) = (card.clone(), dispatched.to_owned());
-    let _ = tokio::task::spawn_blocking(move || hangar_task_cards::record(&card, &dispatched)).await;
+    tokio::task::spawn_blocking(move || hangar_task_cards::record(&card, &dispatched)).await.ok().flatten()
+}
+
+/// Recusado com certeza, o registro sai: a mesma frase escrita depois é da pessoa. O incerto fica, e a conversa conhecida
+/// impede que ele case com outra.
+async fn settle_card(card: Option<i64>, refused: bool, conversation: Option<String>) {
+    let Some(card) = card else { return };
+    let _ = tokio::task::spawn_blocking(move || {
+        if refused { hangar_task_cards::forget(card) } else if let Some(conversation) = conversation { hangar_task_cards::bind(card, &conversation) }
+    })
+    .await;
 }
 
 struct SessionHost(Weak<AppState>);
@@ -499,7 +509,7 @@ impl Host for SessionHost {
                         (None, false)
                     };
                     let dispatched_prompt = watch::wrap_prompt(&attempt.task.input.prompt, visibility);
-                    record_card(&attempt.card, &dispatched_prompt).await;
+                    let card = record_card(&attempt.card, &dispatched_prompt).await;
                     crate::owner_ask::guest_wrote(&state, name, Some(&dispatched_prompt), crate::state::monitor::wall_now()).await;
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
                     let (status, body) = message.scope(crate::session_write::input::write_bound_input(
@@ -520,6 +530,11 @@ impl Host for SessionHost {
                         }
                         reached = Some(seen);
                     }
+                    let received = reached.as_ref().and_then(|target| match target {
+                        Target::Session { conversation, .. } => conversation.clone(),
+                        Target::New { .. } => None,
+                    });
+                    settle_card(card, !status.is_success() && !uncertain, received).await;
                     if status.is_success() && !uncertain && visibility.is_hidden() {
                         let run = watch::TrackedRun {
                             // A conversa que a própria tarefa abriu fecha sozinha; a do dono, nunca.
@@ -582,7 +597,7 @@ impl Host for SessionHost {
                         }
                     }
                     let dispatched_prompt = watch::wrap_prompt(&attempt.task.input.prompt, visibility);
-                    record_card(&attempt.card, &dispatched_prompt).await;
+                    let card = record_card(&attempt.card, &dispatched_prompt).await;
                     request.initial_prompt = Some(dispatched_prompt);
                     request.remember_provider = false;
                     request.take_reserved_name = false;
@@ -641,10 +656,16 @@ impl Host for SessionHost {
                                     let _ = watch::reveal_session(&state, name, Some(opened.key.clone()), None, false, "interactive_request").await;
                                 }
                             }
+                            settle_card(card, false, current_conversation(&state, name).await.ok().flatten()).await;
                             outcome
                         }
-                        crate::session_open::server::Decision::Refused(error) => refused(&error),
+                        crate::session_open::server::Decision::Refused(error) => {
+                            let outcome = refused(&error);
+                            settle_card(card, outcome.status == Status::Failed, None).await;
+                            outcome
+                        }
                         crate::session_open::server::Decision::NotOurs => {
+                            settle_card(card, true, None).await;
                             failed("Este destino precisa do lançador Rust.", false, None)
                         }
                     }

@@ -47,7 +47,8 @@ das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à
 
 **Pedido de tarefa na conversa:** em `/history`, `/events` e na conversa arquivada, a `user_msg` que uma tarefa agendada mandou leva `task_card`
 (`{"task_id", "name", "source": "webhook"|"schedule", "schedule"?, "step"?, "title", "sent_at"}`; `schedule` no formato da tarefa, ausente no webhook; `sent_at` em
-segundos), e o `text` dela, como o da entrada no evento `queue`, é o de tela: sem as credenciais, as etiquetas do aviso e as instruções do Hangar ao agente. `PATCH …/queue/{id}` nesse pedido volta 409 `queue_task_request`.
+segundos), e o `text` dela, como o da entrada no evento `queue`, é o de tela: sem as credenciais, as etiquetas do aviso e as instruções do Hangar ao agente. Mensagem que junta o pedido a outro texto não
+leva `task_card`: só o trecho do pedido é trocado. A entrada da fila cujo texto de tela difere do gravado leva `task_request: true`, e `PATCH …/queue/{id}` nela volta 409 `queue_task_request`.
 
 **Tarefas por horário (Rust, somente o dono):** `GET /api/scheduled-tasks` lista as tarefas e o
 fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolver a mesma tarefa)

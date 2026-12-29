@@ -447,9 +447,10 @@ fn filled(task: &Task, request: &str) -> Result<Filled, Error> {
         Target::Session { .. } => (None, None),
     };
     let prompt = render(&task.input.prompt, &fields, &tag);
-    let label = |template: &Option<String>, limit| template.as_deref().and_then(|template| card::label(&render_label(template, &fields), limit));
+    let secrets = fields.hidden_values();
+    let label = |template: &Option<String>, limit| template.as_deref().and_then(|template| card::label(&render_label(template, &fields, &secrets), limit));
     let card = Shown {
-        text: render_shown(&task.input.prompt, &fields),
+        text: render_shown(&task.input.prompt, &fields, &secrets),
         step: label(&task.input.card.step, card::STEP_LIMIT),
         title: label(&task.input.card.title, card::TITLE_LIMIT),
         tag: prompt.contains(tag.as_str()).then_some(tag),

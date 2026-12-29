@@ -22,8 +22,11 @@ fn frequency(card: &TaskCard) -> Option<String> {
         "weekly" => {
             let (days, time) = (schedule["weekdays"].as_array()?, schedule["time"].as_str()?);
             if days.len() == 7 { return Some(tr_shared("task_card_every_day", &[("time", time)])); }
-            let days: Vec<_> = days.iter().filter_map(Value::as_u64).map(|day| scheduled::weekday(day as usize).to_lowercase()).collect();
-            Some(tr_shared("task_card_weekly", &[("days", &days.join(", ")), ("time", time)]))
+            let days: Vec<_> = days.iter().filter_map(Value::as_u64).map(|day| scheduled::weekday(day as usize)).collect();
+            let days = days.join(", ");
+            // O inglês escreve o dia da semana com maiúscula também no meio da frase.
+            let days = if crate::i18n::english() { days } else { days.to_lowercase() };
+            Some(tr_shared("scheduled_schedule_weekly", &[("days", &days), ("time", time)]))
         }
         _ => None,
     }
@@ -94,7 +97,11 @@ mod tests {
         assert_eq!(interval(120), Some(tr_shared("task_card_every_hours", &[("hours", "2")])));
         assert_eq!(interval(90), Some(tr_shared("task_card_every_minutes", &[("minutes", "90")])));
         assert_eq!(frequency(&card(json!({"kind": "weekly", "time": "08:00", "weekdays": [0, 1, 2, 3, 4, 5, 6]}))), Some(tr_shared("task_card_every_day", &[("time", "08:00")])));
-        assert!(frequency(&card(json!({"kind": "weekly", "time": "08:00", "weekdays": [1]}))).unwrap().contains("08:00"));
+        let weekly = || frequency(&card(json!({"kind": "weekly", "time": "08:00", "weekdays": [1, 3]}))).unwrap();
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(weekly(), "seg, qua às 08:00");
+        crate::i18n::english_in_this_thread(true);
+        assert_eq!(weekly(), "Mon, Wed at 08:00");
         assert_eq!(frequency(&card(json!({"kind": "lunar"}))), None, "servidor mais novo não derruba o cartão");
         assert_eq!(frequency(&TaskCard { source: "webhook".into(), ..Default::default() }), Some(tr_shared("task_card_service", &[])));
     }

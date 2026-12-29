@@ -4,7 +4,8 @@ import { waitsInQueue } from './history';
 import { citedRefs, composeWithContextRefs, type ContextRef } from './contextRefs';
 import type { ChatEvent } from './types';
 
-export interface QueuePanelEntry { id: string; text: string; ts: number | null }
+/** `taskRequest`: pedido de tarefa agendada com texto escondido; o servidor recusa a edição dele. */
+export interface QueuePanelEntry { id: string; text: string; ts: number | null; taskRequest?: true }
 /** `actions`: tirar, editar e mover; `steer`: orientar, que pede o agente de pé (sem o campo, segue `actions`). */
 export interface QueuePanel { entries: QueuePanelEntry[]; actions: boolean; steer?: boolean }
 /** Edição em curso: `savedDraft` é o rascunho que estava no composer e volta ao sair. */
@@ -22,9 +23,9 @@ export function parseQueuePanel(data: unknown): QueuePanel | null {
   if (!Array.isArray(raw.entries)) return null;
   const entries = raw.entries.flatMap((e): QueuePanelEntry[] => {
     if (!e || typeof e !== 'object') return [];
-    const { id, text, ts } = e as { id?: unknown; text?: unknown; ts?: unknown };
+    const { id, text, ts, task_request } = e as { id?: unknown; text?: unknown; ts?: unknown; task_request?: unknown };
     if (typeof id !== 'string' || !id || typeof text !== 'string') return [];
-    return [{ id, text, ts: typeof ts === 'number' ? ts : null }];
+    return [{ id, text, ts: typeof ts === 'number' ? ts : null, ...(task_request === true ? { taskRequest: true as const } : {}) }];
   });
   return { entries, actions: raw.actions === true, steer: raw.steer === undefined ? raw.actions === true : raw.steer === true };
 }

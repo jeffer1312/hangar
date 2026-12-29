@@ -1360,13 +1360,15 @@ pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel
         .map(Value::Object)
         .filter(hangar_core::queue_row::row_waits)
         .map(|entry| {
-            let text = entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier);
+            let id = entry.get("id").map_or_else(|| "None".to_string(), py::py_str);
+            let text = entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier).unwrap_or_default();
             let ts = entry.get("ts").and_then(py::number);
-            serde_json::json!({
-                "id": entry.get("id").map_or_else(|| "None".to_string(), py::py_str),
-                "text": text.map(|text| hangar_task_cards::shown_waiting(&text, ts).unwrap_or(text)),
-                "ts": ts,
-            })
+            let masked = hangar_task_cards::masked_waiting(&id, &text, ts);
+            let task_request = masked.is_some();
+            let mut row = serde_json::json!({"id": id, "text": masked.unwrap_or(text), "ts": ts});
+            // Editar por este texto mandaria ao agente o que está escondido: os aplicativos não oferecem, e o servidor recusa.
+            if task_request { row["task_request"] = true.into(); }
+            row
         })
         .collect();
     Ok(QueuePanel { entries, present })
@@ -1402,7 +1404,9 @@ pub fn history_etag(req: &HistoryRequest) -> Option<String> {
     let transcript = stamp(&req.jsonl)?;
     let queue_stamp = req.queue.as_deref().and_then(stamp).unwrap_or_else(|| "-".into());
     let limit = req.limit.map_or_else(|| "None".to_string(), |n| n.to_string());
-    Some(format!("\"rs-{transcript}-{queue_stamp}-{}-{limit}-{}\"", req.provider.as_str(), *CODE_MARK))
+    // O cartão de uma tarefa muda a resposta sem mudar o arquivo.
+    let cards = hangar_task_cards::mark(&super::session_key(&req.jsonl.to_string_lossy())).map_or_else(String::new, |mark| format!("-{mark:x}"));
+    Some(format!("\"rs-{transcript}-{queue_stamp}-{}-{limit}-{}{cards}\"", req.provider.as_str(), *CODE_MARK))
 }
 
 #[cfg(test)]

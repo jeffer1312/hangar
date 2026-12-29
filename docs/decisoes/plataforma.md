@@ -1804,10 +1804,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Entregar credencial a outro serviço (`connect_panel`) só vai a endereço fixo no código, uma entrega por tarefa de cada vez, e sem confirmação a de antes volta a valer, salvo troca mais nova; o código usado não fica no cartão nem na rodada do Assistente.
   Avisar o celular sem revelar é `keep_hidden` no `notify_owner`, só com `kind: done` e em conversa oculta de tarefa, e a triagem do fim do turno não revela por ele.
   Com o envio ao celular indisponível nesta máquina é recusado, e nada fica marcado.
-  O pedido entregue vira cartão na conversa: cada envio grava em `hangar-task-cards`, ANTES de sair, nome, etapa, título, hora e o texto sem as credenciais, e toda saída
-  de `ChatEvent` para aplicativo passa por `clip_for_wire`, que troca o texto e põe `task_card`. Rota ou canal novo que mande mensagem do usuário aos aplicativos passa por ali
-  também (a espiada e o painel da fila têm chamada própria): fora dele a chave aparece. O texto do agente não muda, e o pedido de tarefa na fila não se edita (409 `queue_task_request`),
-  porque a tela só tem o texto mascarado. [Cartão do pedido](#pedido-de-tarefa-agendada-vira-cartão-na-conversa-29122026),
+  O pedido entregue vira cartão: o envio é gravado em `hangar-task-cards` ANTES de sair, e sai do registro se for recusado com certeza. Todo `ChatEvent` que vai a aplicativo, busca ou
+  prévia passa por `clip_for_wire`, com a chave da conversa: fora dele a credencial aparece. O texto do agente não muda. Entrada da fila cujo texto de tela difere do gravado leva
+  `task_request` e não se edita (409 `queue_task_request`). [Cartão do pedido](#pedido-de-tarefa-agendada-vira-cartão-na-conversa-29122026),
   [Mesma conversa, nome e aviso](#tarefa-por-webhook-segue-na-mesma-conversa-29122026),
   [Webhook](#tarefa-agendada-que-roda-quando-chega-um-webhook-26122026),
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
@@ -12473,21 +12472,19 @@ O toque na notificação pode achar a conversa já fechada, no Arquivo. As duas 
 O pedido de uma tarefa aparecia como mensagem do dono: o texto inteiro que instrui o agente, com as etiquetas `<aviso-…>` e a chave da chamada à
 vista. O dono aprovou o cartão com o nome da tarefa, a etapa, o título e a hora, e o texto inteiro atrás de "Ver detalhes".
 
-- **O registro é por envio, gravado antes de o pedido sair**, em `~/.hangar/task-cards.sqlite3` (crate `hangar-task-cards`). Guarda o cartão, o texto de
-  tela e só a impressão digital do texto que foi ao agente, que nunca vai ao disco por aqui. Gravado antes, a mensagem não chega à conversa sem ele, e o
-  ETag do `/history` não precisa conhecê-lo.
-- **O casamento com a mensagem tem dois caminhos.** Pedido com valor de aviso leva a etiqueta sorteada do envio na linha final do Hangar: é por ela, sem prazo.
-  Pedido sem valor de aviso ("continue" de hora em hora) se casa pelo texto e pela hora: o envio mais recente em até 12 h antes da mensagem, e a primeira
-  mensagem que fica com ele o leva (`seen_at`, gravado). A mesma frase escrita pelo dono depois continua bolha.
-- **Custo.** O índice (etiqueta, impressão digital, horas) fica na memória, lido uma vez na subida; só a mensagem que casa lê uma linha do SQLite. Nada relê transcript. Ficam os
-  últimos 20.000 avisos e 5.000 pedidos sem aviso.
-- **O que sai escondido.** Valor de campo cujo nome diz credencial: os de `secret_name` mais `key` e tudo que termina em `key`, `senha`, `chave`, `auth`, `jwt`… Vale dentro de objeto,
-  no `{{body}}` inteiro, no parâmetro de link e onde o mesmo valor se repete. `secret_name` não mudou: ele tira o campo do pedido, e o agente precisa da chave.
-- **Etapa e título** são `card.step` e `card.title` da tarefa, com `{{body.x}}`. Sem etapa aparece quando a tarefa roda; sem título, a primeira frase do pedido. A
-  edição que não manda `card` o conserva: versão anterior dos aplicativos não o apaga.
-- **Fila.** O painel e a bolha que espera mostram o mesmo texto da conversa, porque os aplicativos os casam pelo texto. Editar ali gravaria o texto mascarado, e o servidor recusa.
+- **Registro.** `~/.hangar/task-cards.sqlite3` guarda o cartão, o texto de tela e só a impressão digital do texto que foi ao agente. O índice fica na memória; só a mensagem que casa lê uma linha
+  do banco, e nada relê transcript. Ficam os últimos 20.000 avisos e 5.000 pedidos sem aviso.
+- **Pedido com valor de aviso** se acha pela etiqueta sorteada do envio, na linha final do Hangar, sem prazo. O registro diz quantas palavras há antes e depois dessa linha, e a impressão digital confere o
+  trecho. Só a mensagem que é o pedido inteiro vira cartão; na que a fila juntou com outra, o trecho é trocado e o resto fica. Sem registro legível, some o que está entre as etiquetas.
+- **Pedido sem valor de aviso** ("continue" de hora em hora) se casa pelo texto, pela hora (até 12 h) e pela conversa. A primeira mensagem fica com o envio (id e hora gravados), e a mesma frase depois dela é
+  bolha. O id conta porque o Claude grava a mensagem entregue no meio do turno duas vezes, com horas diferentes. A conversa só se sabe depois do envio: até lá, vale a mensagem dos 10 minutos seguintes.
+- **Hora da mensagem do Claude.** A mensagem comum continua sem `ts` para os aplicativos; o leitor leva a hora da linha em `line_ts`, que não vai ao JSON.
+- **O que sai escondido.** Valor de campo com nome de credencial (`secret_name` mais `key`, `senha`, `auth`, `sig`…), também em JSON dentro de texto, `nome=valor`, `usuario:senha@host` e onde o valor se repete;
+  por cima, o limpador comum (`secrets::scrub`), que também passa no pedido por horário. `secret_name` não mudou: ele tira o campo do pedido, e o agente precisa da chave. O número de ticket
+  em `key` (`PROJ-1234`) só é escondido no próprio campo.
+- **`/history`.** O ETag leva a marca dos envios da conversa: o cartão pode mudar a resposta sem o arquivo mudar. A primeira leitura de um envio custa um download repetido.
+- **Edição da tarefa.** Sem `card`, os dois campos ficam: versão anterior dos aplicativos não os apaga.
 
-**Limites.** Chave escrita à mão no pedido da tarefa, fora de campo do aviso, aparece: não há nome que a denuncie. O `issue.key` do Jira sai escondido. A busca global e a prévia da
-lista leem o transcript cru. O registro é da máquina que enviou: a conversa levada a outra mostra o texto cru lá. Mensagem de antes fica como estava, e a de um registro já podado
-volta ao texto cru. Se o arquivo não abre na subida, o log leva `task_cards_unavailable` e os pedidos saem como mensagem comum. Duas tarefas com o mesmo texto no mesmo minuto podem trocar o cartão entre si. Nada foi
-medido em uso real.
+**Limites.** Chave escrita à mão no pedido, sem nome nem formato que a denuncie, aparece. O registro é da máquina que enviou: noutra, o aviso perde o cartão e mostra os valores escondidos.
+O índice da busca não é refeito: o que entrou antes desta versão continua cru nele. O pedido por horário juntado a outra mensagem na fila fica como mensagem comum. Trocar de agente antes da primeira
+leitura tira o cartão do pedido por horário. Nada foi medido em uso real.

@@ -16925,7 +16925,6 @@
   "task_card_every_minute": "every minute",
   "task_card_every_minutes": "every {minutes} min",
   "task_card_every_day": "every day at {time}",
-  "task_card_weekly": "{days} at {time}",
   "task_card_once": "once",
   "task_card_service": "notice from a service",
   "task_card_details_aria": "Request from the task {name}: {title}"

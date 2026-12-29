@@ -151,7 +151,7 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
     }
     let clock = GateClock::start();
     let mut gate = ConfirmGate::default();
-    let mut follow = Some(QueueFollow::new(0.0, wall_now()));
+    let mut follow = Some(QueueFollow { conversation: binding.key.clone(), ..QueueFollow::new(0.0, wall_now()) });
     let watch = Watch { watchers, path, wake: Arc::new(Notify::new()) };
     let mut armed = false;
     loop {
@@ -311,6 +311,8 @@ pub(crate) struct Polled {
 /// Estado do seguidor de uma geração do hub. `min_ts`: início da conversa (0.0 = sem corte);
 /// `start`: relógio de quando ele nasceu.
 pub(crate) struct QueueFollow {
+    /// A chave da conversa ligada; vazia nos testes.
+    conversation: String,
     min_ts: f64,
     start: f64,
     first: bool,
@@ -325,7 +327,7 @@ pub(crate) struct QueueFollow {
 
 impl QueueFollow {
     pub(crate) fn new(min_ts: f64, start: f64) -> Self {
-        QueueFollow { min_ts, start, first: true, seen: HashMap::new(), aged: HashSet::new(), marker: None }
+        QueueFollow { conversation: String::new(), min_ts, start, first: true, seen: HashMap::new(), aged: HashSet::new(), marker: None }
     }
 
     /// Sem corte, o início da conversa é procurado de novo a cada rodada, como no painel: o transcript que
@@ -407,7 +409,7 @@ impl QueueFollow {
         // O relógio só é lido onde o Python o leria; o valor que ele recusaria pula a linha antes de ela contar.
         let cut_ts = if (self.first && local) || self.min_ts != 0.0 { Some(py_float(entry.get("ts")).map_err(|()| "ts")?) } else { None };
         let confirmed = py::truthy(entry.get("confirmed")) && !local;
-        let mut event = crate::transcript::wire::clip_for_wire(entry_event(&entry));
+        let mut event = entry_event(&entry);
         let cut = cut_ts.is_some_and(|ts| {
             (self.first && local && ts < self.start - LOCAL_NOTE_GRACE_S)
                 || (self.min_ts != 0.0 && !from_current_session(&entry, self.min_ts, ts))
@@ -433,6 +435,8 @@ impl QueueFollow {
         if cut {
             return Ok(None);
         }
+        // Só o que vai sair: a entrada que não mudou não consulta o registro das tarefas.
+        let event = crate::transcript::wire::clip_for_wire(event, Some(&self.conversation));
         let data = serde_json::to_string(&event).map_err(|_| "json")?;
         let local_ts = local.then(|| cut_ts.unwrap_or_else(|| py_float(entry.get("ts")).unwrap_or(0.0)));
         let name = if confirmed { "queue_confirmed" } else if update { NOTICE_UPDATE } else { "message" };

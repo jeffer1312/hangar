@@ -802,7 +802,7 @@ pub(crate) fn read_head(path: &Path) -> crate::FileState {
 }
 
 fn read_head_until(path: &Path, done: impl Fn(&crate::FileState) -> bool) -> crate::FileState {
-    let mut st = crate::FileState::default();
+    let mut st = crate::FileState { conversation: Some(hangar_transcript::session_key(&path.to_string_lossy())), ..Default::default() };
     let Ok(file) = std::fs::File::open(path) else { return st };
     let prefixes = crate::internal_prefixes();
     let mut reader = std::io::BufReader::new(file);
@@ -831,7 +831,11 @@ fn has_user_line(path: &Path) -> bool {
 /// A última mensagem com texto, sem marcação e cortada.
 fn last_message<'e>(events: impl Iterator<Item = &'e ChatEvent>) -> Option<String> {
     events.into_iter().find(|e| matches!(e.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
-        .map(|e| crate::cut(&hangar_transcript::plain::plain_text(e.text.as_deref().unwrap_or(""))))
+        .map(|e| {
+            // Só o texto importa aqui: a etiqueta do aviso basta para esconder a chave.
+            let shown = hangar_transcript::wire::clip_for_wire(e.clone(), None);
+            crate::cut(&hangar_transcript::plain::plain_text(shown.text.as_deref().unwrap_or("")))
+        })
 }
 
 /// `_tail_info`: a última mensagem lida do fim (64 KB, depois 1 MB).

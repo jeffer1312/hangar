@@ -110,7 +110,7 @@ export const StepRow = memo(function StepRow({ id, kind, event, result, phase, o
       {open && line.more ? (
         <Animated.View entering={reduced ? undefined : FadeIn.duration(160)} style={styles.body}>
           {kind === 'tool' ? <ToolOutput event={event} result={result} phase={phase} />
-            : kind === 'message' ? <UserBubble text={event.text ?? ''} sessionName={sessionName} serverId={serverId} ts={event.ts} eventId={event.id} imageCount={event.image_count ?? 0} />
+            : kind === 'message' ? <UserBubble text={event.text ?? ''} sessionName={sessionName} serverId={serverId} ts={event.ts} eventId={event.id} imageCount={event.image_count ?? 0} card={event.task_card} />
               : <Box><Prose compact color={theme.tokens.text.secondary} markdown={event.text ?? ''} /></Box>}
         </Animated.View>
       ) : null}

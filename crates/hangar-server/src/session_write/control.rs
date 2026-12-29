@@ -710,11 +710,12 @@ pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) ->
     }
 }
 
-/// O painel mostra o pedido da tarefa sem as chaves: gravar a edição mandaria ao agente o texto mascarado.
+/// A entrada que o painel marca com `task_request`: gravar a edição mandaria ao agente o texto mascarado.
 fn task_request(loaded: &Result<Value, RuntimeError>, entry_id: &str) -> bool {
     loaded.as_ref().ok().and_then(Value::as_array).into_iter().flatten()
         .find(|row| row["id"] == entry_id)
-        .is_some_and(|row| row["text"].as_str().is_some_and(|text| hangar_task_cards::shown_waiting(text, row["ts"].as_f64()).is_some()))
+        .and_then(|row| row["text"].as_str().map(|text| (row, hangar_core::handoff::strip_inline_dossier(text))))
+        .is_some_and(|(row, text)| hangar_task_cards::masked_waiting(entry_id, &text, row["ts"].as_f64()).is_some())
 }
 
 pub async fn queue_edit(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {

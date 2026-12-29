@@ -463,13 +463,11 @@ impl Store {
             };
             write(tx, &task)?;
             // Só a execução leva o pedido montado: a tarefa gravada continua com o modelo.
-            let card = match filled {
-                Some(filled) => {
-                    task.input.prompt = filled.prompt;
-                    card::sent(&task, Some(filled.card), now)
-                }
-                None => card::sent(&task, None, now),
-            };
+            let (prompt, shown) = filled.map(|filled| (filled.prompt, filled.card)).unzip();
+            let card = card::sent(&task, shown, now);
+            if let Some(prompt) = prompt {
+                task.input.prompt = prompt;
+            }
             Ok(Attempt {
                 task,
                 id,

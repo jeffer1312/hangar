@@ -445,6 +445,8 @@ pub(crate) struct FileState {
     pub illegible: u32,
     /// Provedor do último modelo escolhido na leitura (Pi e omp): dá a conta da conversa.
     pub model: Option<String>,
+    /// A chave da conversa, para reconhecer o pedido de tarefa agendada; não vai ao banco.
+    pub conversation: Option<String>,
 }
 
 /// Mensagem a indexar: (event_id, role, ts, texto).
@@ -497,6 +499,8 @@ pub(crate) fn absorb_agent_line(st: &mut FileState, raw: &[u8], provider: AgentP
 fn absorb_events(st: &mut FileState, events: Vec<ChatEvent>, cwd: Option<&str>, size: usize, kept: bool, prefixes: &[String]) -> Vec<Message> {
     let msgs: Vec<_> = events.into_iter()
         .filter(|e| matches!(e.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
+        // A chave de um serviço não vai à prévia nem ao índice.
+        .map(|e| hangar_transcript::wire::clip_for_wire(e, st.conversation.as_deref()))
         .collect();
     let first_user = msgs.iter().find(|e| e.kind == ChatKind::UserMsg).and_then(|e| e.text.as_deref());
     if !st.head_done {
@@ -574,6 +578,7 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
             offset: r.get(0)?, lines: r.get(1)?, cwd: r.get(2)?, preview: r.get(3)?, head_done: r.get::<_, i64>(4)? != 0,
             internal: r.get::<_, Option<i64>>(5)?.map(|v| v != 0), has_user: r.get::<_, i64>(6)? != 0, last_text: r.get(7)?,
             rewrite: RewriteFilter::default(), illegible: 0, model: None,
+            conversation: Some(hangar_transcript::session_key(path)),
         }, r.get::<_, Option<String>>(8)?, r.get::<_, Option<String>>(9)?)))?;
     if agent.is_some() {
         st.cwd = found.cwd.clone();
@@ -600,7 +605,8 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
                 let head = crate::archive_list::read_head(Path::new(source));
                 let tail = records.archived_claude_tail(record,Path::new(path),home,1)?;
                 st.preview = head.preview;st.has_user = true;st.head_done = true;st.cwd = found.cwd.clone();
-                st.last_text = tail.iter().rev().find_map(|event|event.text.as_ref().filter(|text|!text.is_empty())).cloned().unwrap_or_default();
+                st.last_text = tail.iter().rev().find(|event|event.text.as_ref().is_some_and(|text|!text.is_empty()))
+                    .and_then(|event|hangar_transcript::wire::clip_for_wire(event.clone(),None).text).unwrap_or_default();
             }
             st.offset = st.offset.max(start);
             Some((record["id"].as_str().ok_or_else(invalid)?, imported))

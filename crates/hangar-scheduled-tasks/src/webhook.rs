@@ -1,6 +1,7 @@
 //! O gatilho por webhook: regras gravadas na tarefa, leitura do aviso, assinatura, filtros e o texto que vai ao agente.
 //! O aviso vem da internet: nada dele chega ao pedido sem passar por [`render`].
 use std::borrow::Cow;
+use std::ops::Range;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::hmac;
@@ -229,7 +230,7 @@ fn secret_name(name: &str) -> bool {
 /// Campo cujo valor a conversa não mostra. Mais largo que `secret_name`, que tira o campo do pedido: um `key` que o
 /// agente precisa usar continua chegando a ele.
 fn hidden_name(name: &str) -> bool {
-    const WORDS: [&str; 11] = ["chave", "chaves", "senha", "pwd", "passwd", "passphrase", "credential", "credentials", "auth", "jwt", "bearer"];
+    const WORDS: [&str; 12] = ["sig", "chave", "chaves", "senha", "pwd", "passwd", "passphrase", "credential", "credentials", "auth", "jwt", "bearer"];
     let mut words = String::new();
     let mut previous_lower = false;
     for c in name.chars() {
@@ -253,19 +254,53 @@ fn collect_texts(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// `PROJ-1234` num campo `key` é o número do ticket, que o pedido repete à vista.
+fn is_identifier(value: &Value) -> bool {
+    value.as_str().and_then(|text| text.split_once('-')).is_some_and(|(project, number)| {
+        project.starts_with(|c: char| c.is_ascii_uppercase())
+            && project.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+    })
+}
+
+/// O JSON que veio dentro de um texto.
+fn embedded(text: &str) -> Option<Value> {
+    text.trim_start().starts_with(['{', '[']).then(|| serde_json::from_str(text).ok()).flatten()
+}
+
 fn collect_hidden(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Array(items) => items.iter().for_each(|item| collect_hidden(item, out)),
-        Value::Object(fields) => fields.iter().for_each(|(name, item)| if hidden_name(name) { collect_texts(item, out) } else { collect_hidden(item, out) }),
+        Value::Object(fields) => fields.iter().for_each(|(name, item)| match hidden_name(name) {
+            true if name.eq_ignore_ascii_case("key") && is_identifier(item) => {}
+            true => collect_texts(item, out),
+            false => collect_hidden(item, out),
+        }),
+        Value::String(text) => match embedded(text) {
+            Some(inner) => collect_hidden(&inner, out),
+            None => out.extend(credentials(text).into_iter().map(|at| text[at].to_owned())),
+        },
         _ => {}
     }
 }
 
-fn hide_fields(value: &mut Value) {
+/// `true`: escondeu algum. O JSON dentro de um texto só é remontado quando muda.
+fn hide_fields(value: &mut Value) -> bool {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(hide_fields),
-        Value::Object(fields) => fields.iter_mut().for_each(|(name, item)| if hidden_name(name) { *item = HIDDEN.into() } else { hide_fields(item) }),
-        _ => {}
+        Value::Array(items) => items.iter_mut().fold(false, |hid, item| hide_fields(item) | hid),
+        Value::Object(fields) => fields.iter_mut().fold(false, |hid, (name, item)| {
+            if !hidden_name(name) { return hide_fields(item) | hid; }
+            *item = HIDDEN.into();
+            true
+        }),
+        Value::String(text) => {
+            let Some(mut inner) = embedded(text) else { return false };
+            let hid = hide_fields(&mut inner);
+            if hid { *text = inner.to_string(); }
+            hid
+        }
+        _ => false,
     }
 }
 
@@ -346,7 +381,7 @@ impl<'a> Fields<'a> {
     }
 
     /// As credenciais do aviso, para tirá-las também de onde se repetem: um link, o corpo inteiro. A maior primeiro.
-    fn hidden_values(&self) -> Vec<String> {
+    pub(crate) fn hidden_values(&self) -> Vec<String> {
         let mut values = Vec::new();
         for (name, value) in self.kept.headers.iter().cloned().chain(form(&self.kept.query)) {
             if hidden_name(&name) {
@@ -354,7 +389,10 @@ impl<'a> Fields<'a> {
                 values.push(value);
             }
         }
-        if let Some(json) = &self.json { collect_hidden(json, &mut values); }
+        match &self.json {
+            Some(json) => collect_hidden(json, &mut values),
+            None => values.extend(credentials(&self.raw).into_iter().map(|at| self.raw[at].to_owned())),
+        }
         values.retain(|value| value.len() >= SECRET_MIN);
         values.sort_by_key(|value| std::cmp::Reverse(value.len()));
         values.dedup();
@@ -366,18 +404,16 @@ impl<'a> Fields<'a> {
         let path = path.trim();
         let found = self.get(path)?;
         if path.split('.').skip(1).any(hidden_name) { return Some(HIDDEN_KEY.into()); }
-        let text = match (path, found, &self.json) {
-            ("body", _, Some(Value::Object(_) | Value::Array(_))) => self.pretty(self.json.clone()),
-            (_, Value::String(text), _) => text,
-            (_, value, _) => self.pretty(Some(value)),
+        let mut found = match &self.json {
+            Some(json @ (Value::Object(_) | Value::Array(_))) if path == "body" => json.clone(),
+            _ => found,
+        };
+        hide_fields(&mut found);
+        let text = match found {
+            Value::String(text) => text,
+            value => serde_json::to_string_pretty(&value).unwrap_or_default(),
         };
         Some(hide_in(text, secrets))
-    }
-
-    fn pretty(&self, value: Option<Value>) -> String {
-        let mut value = value.unwrap_or_default();
-        hide_fields(&mut value);
-        serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 
     /// A primeira condição que não bate; valor ausente nunca bate, nem em `ne`.
@@ -473,25 +509,75 @@ pub(crate) fn render_name(template: &str, fields: &Fields<'_>) -> String {
     substitute(template, |path| fields.text(path).unwrap_or_default().chars().take(NAME_VALUE_LIMIT).collect())
 }
 
-/// Tira as credenciais do texto: as do aviso onde se repetem, e a que vai como parâmetro de um link.
+/// O valor de cada `nome=valor` com nome de credencial: num link, num formulário ou solto no texto.
+fn credentials(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::<Range<usize>>::new();
+    for (at, _) in text.match_indices('=') {
+        if found.last().is_some_and(|last| at < last.end) { continue; }
+        let name = &text[text[..at].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).len()..at];
+        // Comando que busca a credencial não a mostra.
+        if !hidden_name(name) || ["$(", "${"].iter().any(|open| text[at + 1..].starts_with(open)) { continue; }
+        let (mut start, value) = (at + 1, &text[at + 1..]);
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let len = match quote {
+            Some(quote) => {
+                start += 1;
+                value[1..].find(quote).unwrap_or(value.len() - 1)
+            }
+            None => value
+                .find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | '`' | '\\' | ';' | '<' | '>' | ')' | ']'))
+                .unwrap_or(value.len()),
+        };
+        if len > 0 { found.push(start..start + len); }
+    }
+    found
+}
+
+/// A senha de cada `usuario:senha@host`. Fora de um link, só com cara de host depois do `@`.
+fn login_passwords(text: &str) -> Vec<Range<usize>> {
+    let bound = |c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '`' | '<' | '>' | '(' | ')');
+    let mut found = Vec::new();
+    for part in text.split(bound) {
+        let start = part.as_ptr() as usize - text.as_ptr() as usize;
+        let in_link = text[..start].ends_with("//");
+        let Some((login, host)) = part.rsplit_once('@') else { continue };
+        let Some((user, password)) = login.split_once(':') else { continue };
+        let host = host.trim_start_matches(JOINER).split(':').next().unwrap_or_default();
+        let named = host == "localhost" || host.rsplit_once('.').is_some_and(|(_, end)| end.len() > 1 && end.chars().all(char::is_alphabetic));
+        if password.is_empty() || user.eq_ignore_ascii_case("mailto") || !(in_link || named) { continue; }
+        let at = start + user.len() + 1;
+        found.push(at..at + password.len());
+    }
+    found
+}
+
+fn mask(text: &str, hidden: Vec<Range<usize>>) -> String {
+    let (mut out, mut copied) = (String::with_capacity(text.len()), 0);
+    for at in hidden {
+        out.push_str(&text[copied..at.start]);
+        out.push_str(HIDDEN);
+        copied = at.end;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Tira as credenciais do texto: as do aviso onde se repetem, e as que o próprio texto denuncia.
 fn hide_in(mut text: String, secrets: &[String]) -> String {
     for secret in secrets.iter().filter(|secret| !HIDDEN_KEY.contains(secret.as_str())) {
         if text.contains(secret.as_str()) { text = text.replace(secret.as_str(), HIDDEN); }
     }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find(['?', '&']) {
-        let (before, after) = rest.split_at(at + 1);
-        out.push_str(before);
-        rest = after;
-        let name = after.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or(after.len());
-        let Some(value) = after[name..].strip_prefix('=').filter(|_| hidden_name(&after[..name])) else { continue };
-        out.push_str(&after[..=name]);
-        out.push_str(HIDDEN);
-        rest = &value[value.find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | '`' | '<' | '>' | ')' | ']')).unwrap_or(value.len())..];
-    }
-    out.push_str(rest);
-    out
+    let text = mask(&text, credentials(&text));
+    mask(&text, login_passwords(&text))
+}
+
+/// `hide_in` e o limpador comum do Hangar, que não pode mascarar de novo o que já saiu escondido: o `*` é o valor que
+/// ele pula.
+fn screened(text: String, secrets: &[String]) -> String {
+    const HELD: [(&str, &str); 2] = [("`••• chave escondida`", "*\u{e001}*"), (HIDDEN, "*\u{e000}*")];
+    let held = HELD.iter().fold(hide_in(text, secrets), |text, (shown, held)| text.replace(shown, held));
+    let clean = hangar_core::secrets::scrub(&held).into_owned();
+    HELD.iter().fold(clean, |text, (shown, held)| text.replace(held, shown))
 }
 
 /// Valor de terceiro como código: não vira título, link nem imagem na tela.
@@ -508,19 +594,17 @@ fn as_code(text: &str) -> String {
 }
 
 /// A etapa ou o título do cartão, ainda sem corte.
-pub(crate) fn render_label(template: &str, fields: &Fields<'_>) -> String {
-    let secrets = fields.hidden_values();
-    hide_in(substitute(template, |path| fields.shown(path, &secrets).unwrap_or_default()), &secrets)
+pub(crate) fn render_label(template: &str, fields: &Fields<'_>, secrets: &[String]) -> String {
+    screened(substitute(template, |path| fields.shown(path, secrets).unwrap_or_default()), secrets)
 }
 
 /// O pedido como a conversa o mostra: sem as etiquetas e as credenciais que o agente recebe em [`render`].
-pub(crate) fn render_shown(template: &str, fields: &Fields<'_>) -> String {
-    let secrets = fields.hidden_values();
-    let text = substitute(template, |path| match fields.shown(path, &secrets) {
+pub(crate) fn render_shown(template: &str, fields: &Fields<'_>, secrets: &[String]) -> String {
+    let text = substitute(template, |path| match fields.shown(path, secrets) {
         None => "(campo ausente no aviso)".into(),
         Some(text) => as_code(&defused(text, VALUE_LIMIT)),
     });
-    let mut text = hide_in(text, &secrets);
+    let mut text = screened(text, secrets);
     if text.len() > SHOWN_LIMIT {
         text.truncate(text.floor_char_boundary(SHOWN_LIMIT));
         text.push_str(" […]");
@@ -670,7 +754,8 @@ mod tests {
         let kept = notice(&[], &body.to_string()).read();
         let fields = Fields::new(&kept);
         let template = "Título: {{body.title}}. Chave: {{body.key}}. Link: {{body.link}}\n{{body.nested}}\n{{body}}{{body.none}}";
-        let shown = render_shown(template, &fields);
+        let secrets = fields.hidden_values();
+        let shown = render_shown(template, &fields, &secrets);
         assert!(shown.starts_with("Título: `Qual a diferença`. Chave: `••• chave escondida`. Link: `https://x.dev/a?accessKey=•••&v=1#•••`"), "{shown}");
         for gone in ["k-0123456789", "zzz", "curta", "<aviso", NOTICE_MARK] {
             assert!(!shown.contains(gone), "{gone} em {shown}");
@@ -678,20 +763,56 @@ mod tests {
         assert!(shown.contains("\"id\": 7") && shown.contains("(campo ausente"), "{shown}");
         let sent = render(template, &fields, "aviso-1");
         assert!(sent.contains("<aviso-1>k-0123456789</aviso-1>") && sent.contains("curta"));
-        assert_eq!(render_label("{{body.title}} ({{body.key}}){{body.none}}", &fields), "Qual a diferença (••• chave escondida)");
+        assert_eq!(render_label("{{body.title}} ({{body.key}}){{body.none}}", &fields, &secrets), "Qual a diferença (••• chave escondida)");
+    }
+
+    #[test]
+    fn a_credential_is_hidden_wherever_the_notice_carries_it() {
+        let shown = |template: &str, body: &str| {
+            let kept = notice(&[], body).read();
+            let fields = Fields::new(&kept);
+            render_shown(template, &fields, &fields.hidden_values())
+        };
+        let inner = json!({"auth": {"token": "segredo-1"}, "step": 3}).to_string();
+        let text = shown("{{body.payload}} e {{body.note}}", &json!({"payload": inner, "note": "de novo: segredo-1"}).to_string());
+        assert!(!text.contains("segredo-1") && text.contains("\"step\":3"), "{text}");
+        for (link, kept) in [
+            ("https://x.dev/cb#access_token=segredo-2&state=9", "state=9"),
+            ("https://x.dev/a?v=1&amp;token=segredo-2&amp;w=2", "w=2"),
+            ("https://ana:KEY@x.dev/a", "x.dev/a"),
+            ("redis://:KEY@cache:6379/0", ":6379/0"),
+            ("ana:segredo-2@x.dev", "x.dev"),
+            ("https://x.dev/blob?se=2026&sig=segredo-2", "se=2026"),
+        ] {
+            // A trava do repositório recusa uma URL com senha escrita inteira.
+            let text = shown("{{body.link}}", &json!({"link": link.replace("KEY", "segredo-2")}).to_string());
+            assert!(!text.contains("segredo-2") && text.contains(kept), "{text}");
+        }
+        let text = shown("{{body}} / segredo-3", "token=segredo-3&title=oi");
+        assert!(!text.contains("segredo-3") && text.contains("title=oi"), "{text}");
+        assert_eq!(shown("Use Authorization: Bearer {{body.key}}", r#"{"key":"segredo-4"}"#), "Use Authorization: Bearer `••• chave escondida`");
+        let plain = "Rode TOKEN=$(cat arquivo) e avise ana@x.dev às 10:30.";
+        assert_eq!(shown(plain, "{}"), plain);
+    }
+
+    #[test]
+    fn a_ticket_number_in_a_key_field_stays_in_the_rest_of_the_request() {
+        let secrets = |body: Value| Fields::new(&notice(&[], &body.to_string()).read()).hidden_values();
+        assert_eq!(secrets(json!({"issue": {"key": "PROJ-1234"}})), Vec::<String>::new());
+        assert_eq!(secrets(json!({"key": "proj-1234", "api_key": "PROJ-12345"})), vec!["PROJ-12345".to_owned(), "proj-1234".to_owned()]);
     }
 
     #[test]
     fn a_shown_value_never_becomes_markup() {
         let kept = notice(&[], &json!({"a": "x `y` ![z](http://e/i.png)", "b": "# um\n```\ndois"}).to_string()).read();
-        let shown = render_shown("{{body.a}} e {{body.b}}", &Fields::new(&kept));
+        let shown = render_shown("{{body.a}} e {{body.b}}", &Fields::new(&kept), &[]);
         assert!(shown.starts_with("`` x `y` !") && shown.contains("i.png) `` e \n````\n"), "{shown}");
         assert!(shown.ends_with("dois\n````\n"), "{shown}");
     }
 
     #[test]
     fn only_names_of_credentials_are_hidden() {
-        for name in ["key", "api_key", "accessKey", "X-Api-Key", "publickey", "senha", "auth", "client_secret"] { assert!(hidden_name(name), "{name}"); }
+        for name in ["key", "sig", "api_key", "accessKey", "X-Api-Key", "publickey", "senha", "auth", "client_secret"] { assert!(hidden_name(name), "{name}"); }
         for name in ["title", "author", "keyboard", "step", "id"] { assert!(!hidden_name(name), "{name}"); }
         assert!(!secret_name("key"), "o campo segue no pedido do agente");
     }
