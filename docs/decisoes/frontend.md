@@ -3635,11 +3635,12 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   fora do ar das 11:06:17 às 11:06:20, na atualização automática, e a leitura do histórico às 11:06:19.
 - **Causa.** A lista e a conexão ao vivo se refaziam sozinhas; a primeira leitura da conversa, não. O texto na tela era o do erro cru.
 - **Agora.** Falha sem resposta, rota ainda sem prova, 408, 429, 502, 503 e 504 se repetem em 1, 2, 4 s, até 30 s. O carregando fica por 5 s;
-  depois entra uma frase simples com o botão, e as tentativas seguem. O aviso não cobre o fim da conversa que já apareceu. Prazo de 45 s
+  depois entra uma frase simples com o botão (a rota sem prova mantém o texto dela), e as tentativas seguem. O fim da conversa que já apareceu
+  não é coberto enquanto a cauda desce; se ela falhar por mais 5 s, é. Prazo de 45 s
   estourado avisa na hora, porque já esperou. 4xx, 500, corpo ilegível e defeito ao montar a conversa aparecem na hora, com o motivo, e não
   se repetem. O motivo escondido pela frase vai ao diário em `chat.sincronia_falhou`.
-- **Uma conexão só.** A leitura que falha abre a conexão ao vivo na primeira vez; depois ela segue a própria espera, porque reabri-la a cada
-  leitura cortaria a decisão da rota no meio.
+- **Uma conexão só.** A leitura que falha abre a conexão ao vivo na primeira vez, ou na primeira depois de a rota ser provada; daí em diante
+  a conexão segue a própria espera, porque reabri-la a cada leitura cortaria a decisão da rota no meio.
 - **Custo aceito.** 503 que não passa (transcript ilegível no servidor) também vira a frase simples: o erro não traz o código até o app.
 - **Desktop.** Já se recupera: a primeira página que falha antes de a conexão abrir é pedida de novo quando ela abre.
 - **Sem prova ainda.** Um reinício de verdade com a conversa abrindo, no aparelho.

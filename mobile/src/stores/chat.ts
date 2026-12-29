@@ -966,6 +966,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const current = destino();
         // O histórico falhou pela mesma rota: recarregar tira o erro da tela antes de reabrir o SSE.
         if (current && baseOf(current) !== UNCONFIRMED_BASE) {
+          // Esta decisão acabou: se a leitura falhar de novo, é ela que reabre a conexão.
+          loadFailures = 0;
           sincronizar();
           return;
         }
