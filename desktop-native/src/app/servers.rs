@@ -113,7 +113,7 @@ fn rejoin(mut saved: Vec<ServerEntry>, known: Vec<ServerEntry>) -> Vec<ServerEnt
         if entry.ephemeral || (entry.invite && !found.invite) { continue; }
         if found.token != entry.token {
             clear_connect_refusal(found);
-            found.token = entry.token;
+            (found.token, found.server_key) = (entry.token, entry.server_key);
         }
         (found.invite, found.disabled) = (entry.invite, entry.disabled);
         found.lan = found.lan.take().or(entry.lan);
@@ -173,9 +173,12 @@ pub(crate) fn upsert(list: &mut Vec<ServerEntry>, entry: ServerEntry) {
     match list.iter_mut().find(|s| norm(&s.address) == norm(&entry.address)) {
         Some(found) => {
             if !entry.label.is_empty() { found.label = entry.label; }
-            if found.token != entry.token { clear_connect_refusal(found); }
+            // Quem reconecta com o mesmo token não sabe se ele é emprestado: a marca só muda com ele.
+            if found.token != entry.token {
+                clear_connect_refusal(found);
+                found.server_key = entry.server_key;
+            }
             found.token = entry.token;
-            found.server_key = entry.server_key;
             found.disabled = entry.disabled;
             // Entrada só do par vira a de quem chegou (servidor próprio ou convite) e passa a ser gravada; nas demais o
             // upsert da primeira conexão chega sem a marca de convite: ela só entra, nunca sai por aqui.
@@ -970,6 +973,18 @@ mod tests {
         assert!(list[0].connect_refused);
         upsert(&mut list, refused("new"));
         assert!(!list[0].connect_refused);
+    }
+
+    #[test]
+    fn the_borrowed_mark_follows_the_token() {
+        let entry = |token: &str, server_key| ServerEntry { address: "https://casa.jeff.hangar.dev.br".into(), token: token.into(), server_key, ..Default::default() };
+        let mut list = vec![entry("servidor", true)];
+        upsert(&mut list, entry("servidor", false));
+        assert!(list[0].server_key, "abrir a máquina com o mesmo token não o torna próprio");
+        upsert(&mut list, entry("proprio", false));
+        assert!(!list[0].server_key);
+        let joined = rejoin(vec![entry("proprio", false)], vec![entry("servidor", true)]);
+        assert!(joined[0].server_key, "o arquivo lido tarde guarda a marca do token que ficou");
     }
 
     #[test]

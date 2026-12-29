@@ -9760,6 +9760,10 @@ botão "Usar o token que o Notebook guarda". Os dois servidores já se falavam; 
   entre os servidores. A do servidor abre a máquina na hora e fica marcada (`ServerEntry::server_key`): o app continua pedindo a própria
   no ritmo de sempre e troca quando ela sai. Sem a marca, uma queda passageira o deixaria para sempre com a chave do servidor.
 - **Recusa e liberação pendente não têm segunda tentativa** (`EnterFailure::denied`): a chave do servidor passaria por cima de quem negou.
+  Negado depois, o acesso emprestado sai junto. Quem já tinha credencial própria e passou a ser recusado também não ganha a chave.
+- **O botão da tela guarda a chave sem a marca**: ali foi a pessoa que escolheu usá-la.
+- **Limite:** celular aprovado numa máquina aberta com a chave emprestada fica ligado ao servidor que a emprestou, e perde o acesso se os
+  dois computadores forem desligados um do outro.
 - **Só entra o que é da conta**, então o que a pessoa tirou do app continua fora, também com o pedido em voo. Máquina que o servidor
   registrou pelo Tailscale ou pela rede local segue com o botão: `GET /api/peers` não devolve o endereço do Connect dela.
 - **A que já está no app por outro endereço não ganha a chave**: viraria uma segunda linha da mesma máquina.

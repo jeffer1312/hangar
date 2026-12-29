@@ -925,6 +925,9 @@ impl Hangar {
         self.machine_lines().into_iter().find(|l| l.this).map(|l| l.entries.into_iter().map(|e| e.id).collect()).unwrap_or_default()
     }
 
+    /// O identificador que a entrada respondeu à página Máquinas.
+    pub(super) fn known_id(&self, entry_id: &str) -> Option<String> { self.machines.ids.get(entry_id).cloned().flatten() }
+
     fn line_of_peer(&self, id: &str) -> Option<Line> {
         self.machine_lines().into_iter().find(|l| l.peer.as_ref().is_some_and(|p| p.id == id))
     }
@@ -1706,7 +1709,7 @@ impl Hangar {
                 match result {
                     Ok(token) => {
                         self.readded.insert(servers::norm(&url));
-                        self.merge_servers(vec![ServerEntry { id: servers::new_id(), label: peer_id.clone(), address: url.clone(), token, server_key: true, ..Default::default() }], cx);
+                        self.merge_servers(vec![ServerEntry { id: servers::new_id(), label: peer_id.clone(), address: url.clone(), token, ..Default::default() }], cx);
                         self.machine_entered(&url, &url, cx);
                     }
                     Err(error) => self.machines.adopt_error = Some((peer_id, error)),

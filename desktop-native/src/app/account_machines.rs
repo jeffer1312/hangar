@@ -413,8 +413,13 @@ impl AccountWatch {
     /// A máquina de `address` respondeu à credencial deste app; recusada agora (`true`), a conta é relida já.
     pub(super) fn credential_answered(&mut self, address: String, refused: bool) -> bool {
         if !refused { self.refused.remove(&address); }
+        let host = crate::voice::host_of(&address);
         let new = refused && self.refused.insert(address);
-        if new { self.last_read = None; }
+        if new {
+            // A espera da última tentativa era de quando a credencial ainda servia.
+            if let Some(host) = host { self.attempts.retain(|at, attempt| *at != host || !matches!(attempt, Attempt::Failed { .. })); }
+            self.last_read = None;
+        }
         new
     }
 
@@ -555,7 +560,7 @@ impl Hangar {
         let here = super::sign_in::link_name(&super::invite::computer_name().unwrap_or_default());
         let now = super::side::now_seconds();
         let missing: Vec<ConnectMachine> = machines.iter().filter(|machine| !self.is_this_host(&machine.host) && !this.may_be(&machine.host, &here)
-            && (!self.inside(&machine.host) || self.borrows(&machine.host)) && !unreleased(machine)
+            && (!self.inside(&machine.host) || self.borrowed(&machine.host).is_some()) && !unreleased(machine)
             && self.account.added_at.get(&machine.host).is_none_or(|at| at.elapsed() >= REENTER_AFTER)
             && enters_alone(machine.online, self.kept_out(&machine.host), self.account.attempts.get(&machine.host), now)).cloned().collect();
         for machine in missing { self.enter_account_machine(source.clone(), machine, false, window, cx); }
@@ -564,9 +569,10 @@ impl Hangar {
     /// Está no app e aceita a credencial dele. A recusada nasce de novo pela conta, que é quem libera este app.
     fn inside(&self, host: &str) -> bool { self.in_app_list(host) && !self.refuses(host) }
 
-    /// Está no app só com a chave do servidor.
-    fn borrows(&self, host: &str) -> bool {
-        self.servers.iter().any(|entry| entry.server_key && crate::voice::host_of(&entry.address).as_deref() == Some(host))
+    /// A entrada deste computador que só tem a chave do servidor. A escondida pela pessoa fica como está: a credencial própria a
+    /// mostraria de novo.
+    fn borrowed(&self, host: &str) -> Option<&ServerEntry> {
+        self.servers.iter().find(|entry| entry.server_key && !entry.disabled && crate::voice::host_of(&entry.address).as_deref() == Some(host))
     }
 
     fn refuses(&self, host: &str) -> bool {
@@ -636,11 +642,13 @@ impl Hangar {
             AccountSource::Account { .. } => self.account.this.as_ref().filter(|this| this.host.is_some()).and_then(|this| this.api.clone()),
         };
         let (host, name, epoch, exits) = (machine.host.clone(), machine.name.clone(), self.account.epoch, self.account.exits);
-        // Com a chave já emprestada e aceita, a falha só espera a próxima tentativa.
-        let lender = self.api.clone().filter(|_| !self.active_invite() && !(self.borrows(&host) && self.inside(&host)));
-        let known: Vec<String> = self.servers.iter()
-            .filter(|entry| !entry.invite && crate::voice::host_of(&entry.address).as_deref() != Some(host.as_str()))
-            .filter_map(|entry| entry.lan.as_ref()).map(|lan| lan.id.clone()).collect();
+        // Quem já teve credencial própria e foi recusado pode ter sido tirado de propósito: a chave do servidor só entra em quem falta no
+        // app, ou no lugar da emprestada que deixou de valer.
+        let lends = if self.borrowed(&host).is_some() { self.refuses(&host) } else { !self.in_app_list(&host) };
+        let lender = self.api.clone().filter(|_| lends && !self.active_invite());
+        let known: Vec<String> = self.servers.iter().filter(|entry| !entry.invite)
+            .filter(|entry| crate::voice::host_of(&entry.address).as_deref() != Some(host.as_str()))
+            .filter_map(|entry| entry.lan.as_ref().map(|lan| lan.id.clone()).or_else(|| self.known_id(&entry.id))).collect();
         let (tx, rx) = futures::channel::oneshot::channel();
         let (waiting, asked) = futures::channel::oneshot::channel::<()>();
         self.runtime.spawn(async move {
@@ -678,11 +686,15 @@ impl Hangar {
                     Ok(Ok((entry, _))) if entry.device_id.is_empty() && (!same_account || this.kept_out(&host)) => return cx.notify(),
                     // O token sai uma vez só e o computador é desta pessoa: fica guardado mesmo se a conta mudou na espera.
                     Ok(Ok((entry, machine_id))) => {
-                        let url = entry.base_url.clone();
+                        let (url, own) = (entry.base_url.clone(), !entry.device_id.is_empty());
+                        let lent = this.borrowed(&host).filter(|_| own).map(|entry| (entry.id.clone(), super::servers::norm(&entry.address)));
                         let entry = this.keep_entered(entry, machine_id, cx);
                         this.machine_entered(&url, &entry.address, cx);
                         let address = super::servers::norm(&entry.address);
-                        if this.account.refused.remove(&address) {
+                        // A própria pode ter ido para a entrada de outro endereço da mesma máquina: a emprestada sobra.
+                        if let Some((id, _)) = lent.as_ref().filter(|(_, at)| *at != address) { this.drop_entries(std::slice::from_ref(id), window, cx); }
+                        let replaced = lent.is_some_and(|(_, at)| at == address);
+                        if this.account.refused.remove(&address) || replaced {
                             this.account.reconnect.insert(address);
                             this.reconnect_entered(window, cx);
                         }
@@ -694,6 +706,8 @@ impl Hangar {
                     }
                     _ if !same_account => return,
                     Ok(Err(failure)) => {
+                        // Negado agora, o acesso emprestado antes também acaba.
+                        if failure.denied && let Some(id) = this.borrowed(&host).map(|entry| entry.id.clone()) { this.drop_entries(&[id], window, cx); }
                         this.account.tries.insert(host.clone(), tries + 1);
                         let next = failure.retry.then(|| super::side::now_seconds() + (60 * retry_minutes(tries + 1)) as f64);
                         this.account.attempts.insert(host, Attempt::Failed { error: failure.text, next });
@@ -953,6 +967,10 @@ mod tests {
         assert!(watch.credential_answered(HOST.into(), true) && watch.refused.contains(HOST));
         assert!(!watch.credential_answered(HOST.into(), true), "a mesma recusa não relê a conta a cada resposta");
         assert!(!watch.credential_answered(HOST.into(), false) && watch.refused.is_empty());
+        let address = format!("https://{HOST}");
+        for host in [HOST, "vps.jeff.hangar.dev.br"] { watch.attempts.insert(host.into(), Attempt::Failed { error: "rede".into(), next: None }); }
+        assert!(watch.credential_answered(address, true));
+        assert_eq!(watch.attempts.keys().collect::<Vec<_>>(), ["vps.jeff.hangar.dev.br"], "a recusada tenta já, sem a espera de antes");
     }
 
     #[test]
