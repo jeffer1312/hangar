@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
+import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PauseOffScreen, ScrollWatch, useOnScreen } from './onScreen';
 import { WorkingMarkPaused } from './WorkingMark';
@@ -12,6 +13,7 @@ let root: ReturnType<typeof createRoot> | null = null;
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -30,6 +32,40 @@ describe('useOnScreen / PauseOffScreen', () => {
     ));
     expect(seen).toBe(true);
     expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it('quando active passa de true para false com o item escondido cancela o timer de medição', () => {
+    vi.useFakeTimers();
+    const subscribe = vi.fn(() => () => {});
+    const proto = HTMLElement.prototype as HTMLElement & {
+      measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void;
+    };
+    const prevMeasure = proto.measureInWindow;
+    proto.measureInWindow = (cb) => cb(0, 5000, 40, 40);
+    let seen = true;
+    function Probe({ active }: { active: boolean }) {
+      const { ref, onLayout, visible } = useOnScreen(active);
+      seen = visible;
+      return createElement(View, { ref, onLayout });
+    }
+    try {
+      const container = document.createElement('div');
+      root = createRoot(container);
+      act(() => root!.render(
+        createElement(ScrollWatch.Provider, { value: { subscribe } }, createElement(Probe, { active: true })),
+      ));
+      expect(seen).toBe(false);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      act(() => root!.render(
+        createElement(ScrollWatch.Provider, { value: { subscribe } }, createElement(Probe, { active: false })),
+      ));
+      expect(seen).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      if (prevMeasure === undefined) delete proto.measureInWindow;
+      else proto.measureInWindow = prevMeasure;
+    }
   });
 
   it('quando active é true se inscreve no ScrollWatch e não falha sem measureInWindow', () => {

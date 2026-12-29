@@ -275,7 +275,12 @@ mod tests {
         let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
         assert_eq!(dims_and_format(&body), (300, 150, ImageFormat::Png));
 
-        let raw_gif = b"GIF89a".to_vec();
+        let mut raw_gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut raw_gif);
+            encoder.encode_frame(image::Frame::new(RgbaImage::new(200, 200))).unwrap();
+            encoder.encode_frame(image::Frame::new(RgbaImage::new(200, 200))).unwrap();
+        }
         let gif_r = serve_bytes(raw_gif.clone(), "image/gif", Some(150), "max-age=31536000, immutable").await;
         assert_eq!(gif_r.headers().get(header::CONTENT_TYPE).unwrap(), "image/gif");
         let gif_body = axum::body::to_bytes(gif_r.into_body(), usize::MAX).await.unwrap();
