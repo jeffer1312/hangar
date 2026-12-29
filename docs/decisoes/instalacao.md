@@ -502,7 +502,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   tentativas com 2 s entre elas; esgotadas, a falha segura 24 h e relata. O texto do erro leva a
   causa do sistema, que o `tar` guarda por dentro. Manifesto acima de
   4 MiB é recusado. Pasta existente que não confere é refeita, menos a do `current`.
-  Origem: relatório `67klfwbx` (29/12/2026), `failed to unpack bin/hangar-server.exe` sem o motivo.
+  [Motivo](#extração-conferida-29122026).
 - **Na máquina migrada, atualizar é do Rust (`crates/hangar-server/src/update/`).** Índice →
   download com sha → extração → executor destacado →
   troca do `current` → só os passos `tipo: maquina` → reinício → prova de vida → poda. Os passos
@@ -2389,3 +2389,13 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
   `openssl` ao `llvm`, e foi cortado aos 15 min do prazo. Depois disso o servidor ainda respondia 503 passados os 120 s que o
   instalador espera, porque o passo de atualização da subida chama o mesmo script. Sem a compilação, a
   instalação inteira levou 61 s com o Homebrew presente (run 52021795034).
+
+## Extração conferida (29/12/2026)
+
+- **Caso.** Relatório `67klfwbx`: um Windows 11 foi de 0.1.0.17838 a 0.1.0.17855 em duas atualizações no mesmo dia e
+  falhou na seguinte, para a 0.1.0.17860, com `package_io: failed to unpack bin/hangar-server.exe`. O servidor
+  seguiu no ar na versão antiga e a atualização automática ficou segura por 24 h.
+- **Por que faltava o motivo.** O `tar` 0.4.46 guarda o erro do sistema em `source()` e não o põe no próprio texto;
+  o `raw_os_error()` do erro embrulhado também vem vazio. Lido no código do `tar`.
+- **Hipótese, sem prova:** antivírus segurando o executável recém-criado. O sha256 do pacote já tinha sido conferido.
+- **Ainda não testado:** a falha não foi reproduzida, e a nova tentativa não rodou numa atualização real no Windows.
