@@ -48,8 +48,10 @@ import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, 
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
 import { createEventProjection } from './eventProjection';
+import { openingView } from './openingView';
 import type { AgentRun, AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, SubagentRun, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
@@ -76,16 +78,18 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const work = useMemo(() => ({ details, load: chat.loadWork }), [details, chat.loadWork]);
   // Antes do histórico inicial não há como saber se o transcript já traz o cartão.
   const livePages = chat.use((s) => (s.loading ? NO_LIVE_PAGES : s.livePages));
+  const loading = chat.use((s) => s.loading);
   // A conversa aberta lê os prints uma vez; o SSE `visual` do chat pede a releitura.
   const visual = useVisual(rest.serverId ?? '', rest.sessionName ?? '');
   const visiblePairs = useMemo(() => {
     const pairs = visual.listing?.pairs;
-    if (!pairs?.length) return NO_VISUAL_PAIRS;
+    // Só com o fim da conversa na tela não há como saber de que turno cada par é.
+    if (loading || !pairs?.length) return NO_VISUAL_PAIRS;
     if (!visual.dismissed?.length) return pairs;
     const hidden = new Set(visual.dismissed);
     const kept = pairs.filter((p) => !hidden.has(p.id));
     return kept.length ? kept : NO_VISUAL_PAIRS;
-  }, [visual.listing?.pairs, visual.dismissed]);
+  }, [loading, visual.listing?.pairs, visual.dismissed]);
   return <WorkDetailContext.Provider value={work}><MessageList {...rest} preview={preview} previewMd={previewMd} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
     visualPairs={visiblePairs} messageRail hasOlder={hasOlder} coordinationEnabled /></WorkDetailContext.Provider>;
 }
@@ -210,6 +214,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // sabe que ele segue rodando.
   const transcriptActivity = useActivity(events, eventsRevision);
   const loading = chat.use((s) => s.loading);
+  const openingEvents = chat.use((s) => s.opening);
   const error = chat.use((s) => s.error);
   const olderFailed = chat.use((s) => s.olderFailed);
   const olderLoading = chat.use((s) => s.olderLoading);
@@ -445,6 +450,14 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
   );
+  // Lido só quando o fim da conversa chega: a resposta tardia da Nova coordenação não tira da tela o que já apareceu.
+  const hidesInternal = useMemo(() => {
+    const s = useCoordinationBeta.getState();
+    return !!s.enabledByServer[serverId] && !s.showAllBySession[rota];
+  }, [openingEvents, serverId, rota]);
+  // Só a lista desenha o fim da conversa; o resto da tela segue esperando a cauda inteira.
+  const opening = useMemo(() => openingView(openingEvents, { pending, serverQueue, provider, hidesInternal }),
+    [openingEvents, pending, serverQueue, provider, hidesInternal]);
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
   // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.
@@ -854,7 +867,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
                 {m.chat_abrir_terminal_codex()}
               </Text>
             </View>
-          ) : loading && !error ? (
+          ) : loading && !error && !opening ? (
             <View style={styles.carregando}>
               <ActivityIndicator />
               <Text style={styles.hint}>{m.chat_carregando_historico()}</Text>
@@ -870,13 +883,14 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             <LiveMessageList
               maxReading={maxReading}
               chat={chat}
-              events={events}
-              eventsRevision={eventsRevision}
+              events={opening?.events ?? events}
+              // Sem revisão, outra leitura do fim refaz a lista em vez de contar como continuação.
+              eventsRevision={opening ? undefined : eventsRevision}
               session={currentSession}
               olderFailed={olderFailed}
-              olderLoading={olderLoading}
+              olderLoading={olderLoading || !!opening}
               onLoadOlder={chat.loadOlder}
-              pending={pending}
+              pending={opening?.pending ?? pending}
               optionsSlot={optionsSlot}
               floating={!servidorSumiu && !ofBench && !askOpen && askPayload && askPending(askPayload, stateEvent)
                 ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askDraftScope(serverId, name), askPayload)?.step ?? 0}
@@ -886,13 +900,13 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               bottomInset={overlayH}
               stateEvent={stateEvent}
               turnSeen={turnSeen}
-              agentesRodando={agentesRodando}
-              agentRuns={agentRuns}
+              agentesRodando={opening?.agentesRodando ?? agentesRodando}
+              agentRuns={opening?.agentRuns ?? agentRuns}
               agentSubagents={agentData}
               onOpenAgent={onOpenAgent}
               subagents={subagents}
-              queuePanel={queuePanel}
-              canQuote={!servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
+              queuePanel={opening?.queuePanel ?? queuePanel}
+              canQuote={!opening && !servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
             />
           )}
         </View>

@@ -329,7 +329,7 @@ vi.mock('../stores/sessions', () => ({
 }));
 vi.mock('../stores/chat', async (original) => {
   const actual = await original<typeof import('../stores/chat')>();
-  const snap = () => ({ pending: [], events: [], stateEvent: { state: composerChat.state } });
+  const snap = () => ({ pending: [], events: [], opening: [], stateEvent: { state: composerChat.state } });
   const use = Object.assign((sel: (s: unknown) => unknown) => sel(snap()), {
     getState: snap, setState: () => {}, subscribe: () => () => {},
   });
@@ -785,6 +785,22 @@ describe('ações e atualização da conversa na rota', () => {
       await act(async () => chatStore('s1', 'sess').use.setState({ preview: 'parcial' }));
       expect(previewTexts).toContain('parcial');
       expect(screenRenders.n).toBe(antes);
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('o fim da conversa aparece enquanto a cauda inteira vem, e ela o completa', async () => {
+    _resetChatsForTests(0, 40);
+    const said = (id: string, text: string) => ({ id, kind: 'assistant_msg', text, ts: 1_700_000_000 });
+    const whole = Promise.withResolvers<unknown[]>();
+    realFirstInput.history.mockImplementation((_name: string, limit: number) => (limit === 40 ? Promise.resolve([said('e:2', 'fala nova')]) : whole.promise));
+    bubbleTexts.length = 0;
+    const { root } = await render(createElement(ChatScreen));
+    try {
+      expect(bubbleTexts).toContain('fala nova');
+      expect(chatStore('s1', 'sess').use.getState()).toMatchObject({ loading: true, events: [] });
+      await act(async () => whole.resolve([said('e:1', 'fala antiga'), said('e:2', 'fala nova')]));
+      expect(bubbleTexts).toContain('fala antiga');
+      expect(chatStore('s1', 'sess').use.getState().events).toHaveLength(2);
     } finally { act(() => root.unmount()); }
   });
 

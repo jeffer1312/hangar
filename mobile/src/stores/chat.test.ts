@@ -237,6 +237,83 @@ test('identidade recebida antes de abrir o chat separa a próxima vida e preserv
   chat.release();
 });
 
+describe('abertura pelo fim da conversa', () => {
+  const tail = Array.from({ length: 60 }, (_, i) => ev({ id: `t:${i}` }));
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  const open = (short: () => Promise<Response>) => {
+    _resetChatsForTests(0, 40);
+    const whole = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn((url: string) => (String(url).includes('limit=40&') || String(url).endsWith('limit=40') ? short() : whole.promise)));
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    return { chat, whole, state: chat.use.getState };
+  };
+
+  test('o fim aparece antes, sem entrar na conversa, e a cauda inteira toma o lugar dele', async () => {
+    const { chat, whole, state } = open(async () => json(tail.slice(-40)));
+    await vi.waitFor(() => expect(state().opening).toHaveLength(40));
+    expect(state().loading).toBe(true);
+    expect(state().events).toEqual([]);
+    expect(created).toHaveLength(0);
+    whole.resolve(json(tail));
+    await vi.waitFor(() => expect(state().loading).toBe(false));
+    expect(state().events.map((e) => e.id)).toEqual(tail.map((e) => e.id));
+    expect(state().opening).toEqual([]);
+    expect(created).toHaveLength(1);
+    chat.release();
+  });
+
+  test('o fim que chega depois da cauda inteira é ignorado', async () => {
+    const late = Promise.withResolvers<Response>();
+    const { chat, whole, state } = open(() => late.promise);
+    whole.resolve(json(tail));
+    await vi.waitFor(() => expect(state().loading).toBe(false));
+    late.resolve(json(tail.slice(-40)));
+    await tick();
+    expect(state().opening).toEqual([]);
+    expect(state().events).toHaveLength(60);
+    chat.release();
+  });
+
+  test('sair do app no meio da carga e voltar mostra o fim novo', async () => {
+    let short = tail.slice(0, 40);
+    const { chat, state } = open(async () => json(short));
+    await vi.waitFor(() => expect(state().opening.at(-1)?.id).toBe('t:39'));
+    chat.setForeground(false);
+    short = tail.slice(-40);
+    chat.setForeground(true);
+    await vi.waitFor(() => expect(state().opening.at(-1)?.id).toBe('t:59'));
+    expect(state().loading).toBe(true);
+    chat.release();
+  });
+
+  test('durante a releitura, subir a lista não pede página antiga', async () => {
+    historyResponses = [[ev({ id: 'a:1' })]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await tick();
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(() => {}));
+    created.at(-1)!.trigger('reset', '{}');
+    created.at(-1)!.trigger('message', JSON.stringify(ev({ id: 'new:1' })));
+    expect(chat.use.getState()).toMatchObject({ loading: true, events: [{ id: 'new:1' }] });
+    const asked = vi.mocked(fetch).mock.calls.length;
+    chat.loadOlder();
+    expect(chat.use.getState().olderLoading).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(asked);
+    chat.release();
+  });
+
+  test('a falha do fim não vira erro, e a da cauda inteira vira', async () => {
+    const { chat, whole, state } = open(async () => { throw new Error('caiu'); });
+    await tick();
+    expect(state()).toMatchObject({ loading: true, error: '' });
+    whole.reject(new Error('sem rede'));
+    await vi.waitFor(() => expect(state().error).not.toBe(''));
+    expect(state()).toMatchObject({ loading: false, opening: [] });
+    chat.release();
+  });
+});
+
 test('(a) history inicial + message novo via SSE = N+1 com ids únicos', async () => {
   vi.useFakeTimers();
   try {

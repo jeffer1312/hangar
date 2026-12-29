@@ -90,6 +90,9 @@ export const TAIL_FIRST = 400;
 const SSE_RETRY_MIN_MS = 3_000;
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.
 let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
+// Nos testes o fim da conversa não é pedido; os da abertura o ligam.
+let openingTail = process.env.VITEST ? 0 : 40;
+const NO_OPENING: ChatEvent[] = [];
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
@@ -128,6 +131,8 @@ export interface ChatState {
   pluginUi: PluginSurfaces | null;
   pluginUiError: string | null;
   loading: boolean;
+  // O fim da conversa, só para desenhar enquanto `loading`: `events` continua vazio até a cauda inteira chegar.
+  opening: ChatEvent[];
   error: string;
   // Carga do histórico antigo falhou ('failed' = rede/backend, tocar tenta de novo) ou veio
   // de outro transcript ('unjoinable' = sem costura, conversa truncada).
@@ -228,6 +233,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     pluginUi: null,
     pluginUiError: null,
     loading: true,
+    opening: NO_OPENING,
     error: '',
     olderFailed: '',
     olderLoading: false,
@@ -455,6 +461,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     return { g: histGen, signal: histAbort.signal };
   }
 
+  async function readOpening(g: number, signal: AbortSignal, target: Server): Promise<void> {
+    try {
+      const opening = await getHistory(name, openingTail, signal, undefined, target);
+      if (g === histGen && useChatStore.getState().loading) useChatStore.setState({ opening });
+    } catch {
+      // A leitura da cauda inteira, que corre junto, é quem mostra a falha.
+    }
+  }
+
   async function loadHistory(): Promise<void> {
     const { g, signal } = novaLeitura();
     const replacing = replaceOnHistory;
@@ -462,6 +477,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     try {
       const target = destino();
       if (!target) throw new Error(m.chat_servidor_removido());
+      // Pedida antes, para não esperar a banda da grande.
+      if (openingTail && useChatStore.getState().loading) void readOpening(g, signal, target);
       const r = await getHistoryDesde(name, TAIL_FIRST, null, signal, undefined, target);
       if (g !== histGen) return;
       if (r === 'igual') throw new Error(m.chat_nao_carregou_historico());
@@ -483,7 +500,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ error: '', olderFailed: '', olderDone: false });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
       // loadOlder(), chamado pelo onStartReached da lista — menos banda em link móvel.
-      useChatStore.setState({ loading: false });
+      useChatStore.setState({ loading: false, opening: NO_OPENING });
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
       const msg = isTimeoutError(err)
@@ -491,7 +508,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         : err instanceof Error
           ? err.message
           : m.chat_nao_carregou_historico();
-      useChatStore.setState({ error: msg, loading: false });
+      useChatStore.setState({ error: msg, loading: false, opening: NO_OPENING });
       // Na troca de harness o SSE só abre depois do histórico novo: sem esta nova leitura, nada mais reconecta.
       if (replaceOnHistory) {
         clearTimeout(retryTimer);
@@ -596,8 +613,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Cada item pode resumir dezenas de ferramentas: página maior fazia o servidor ler centenas de MB.
   const OLDER_PAGE = 100;
   function loadOlder(): void {
-    const { olderLoading, olderFailed, olderDone } = useChatStore.getState();
-    if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
+    const { loading, olderLoading, olderFailed, olderDone } = useChatStore.getState();
+    // Durante a carga a lista já está na tela com só o fim da conversa: a página sairia de um cursor que vai mudar.
+    if (loading || olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
     const target = destino();
     const cursor = pageCursor(useChatStore.getState().events);
     if (!target || !cursor) return;
@@ -1271,6 +1289,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         error: '',
         olderFailed: '',
         loading: true,
+        opening: NO_OPENING,
       });
       void loadHistory();
     });
@@ -1461,6 +1480,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       error: '',
       olderFailed: '',
       loading: false,
+      opening: NO_OPENING,
     });
     sincronizar();
   }
@@ -1910,12 +1930,14 @@ export function setChatsForeground(active: boolean): void {
   if (!active) evictInactiveChats();
 }
 
-/** `graceMs`: a espera da soltura nos testes seguintes; zero fecha na hora, como os testes antigos esperam. */
-export function _resetChatsForTests(graceMs = 0): void {
+/** `graceMs`: a espera da soltura nos testes seguintes; zero fecha na hora, como os testes antigos esperam. `opening`: o fim
+ *  da conversa pedido antes da cauda; zero não pede. */
+export function _resetChatsForTests(graceMs = 0, opening = 0): void {
   releaseGraceMs = 0;
   for (const api of chats.values()) api.release();
   chats.clear();
   chatIdentities.clear();
   foregroundAtual = true;
   releaseGraceMs = graceMs;
+  openingTail = opening;
 }

@@ -299,6 +299,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`: um laço só já faz o app inteiro publicar quadros. E `boxShadow` não fica
     na view cuja opacidade anima, e sim numa parada dentro dela. [Motivo](#animação-da-lista-do-celular-fora-da-tela-e-sombra-29122026).
   - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
+  - Ao abrir, os 40 eventos mais novos desenham a tela enquanto a cauda de 400 vem. Eles ficam em `opening`, nunca em `events`: fila,
+    confirmação de envio e conexão só partem da cauda inteira, que toma o lugar deles. O que a lista tira deles sai de `openingView`.
+    O que entra em cima não acende o "Novas mensagens abaixo" nem troca a chave de um trecho de ferramentas.
+    [Motivo](#fim-da-conversa-aparece-antes-da-cauda-inteira-29122026).
   - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
@@ -3592,3 +3596,19 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   linha da conversa, com a lista já na tela, uma falha só não mostra nada e vai ao diário, inclusive o prazo
   vencido, que antes não ia. A gaveta Agentes segue mostrando a primeira falha.
 - **Sem prova ainda.** O estouro do print não ficou no diário: a ligação com o print é pelos horários e pelo código. Nada foi medido no aparelho.
+
+## Fim da conversa aparece antes da cauda inteira (29/12/2026)
+
+- **Caso.** A abertura esperava os 400 eventos inteiros para desenhar alguma coisa. Numa conversa de exemplo, 190 KB até a primeira
+  tela; os 40 mais novos são 8,3 KB. Os números são calculados sobre transcripts gravados, não medidos no aparelho.
+- **Como.** Dois pedidos juntos, `limit=40` e `limit=400`, o pequeno primeiro. O pequeno só desenha. O custo é uma leitura curta a mais
+  por abertura.
+- **Descartado: abrir de verdade com 40 e completar por página.** O dono pediu velocidade sem perder nada. Com só 40 eventos na conversa,
+  as regras que comparam o que chega com o que a tela tem erravam: mensagem entregue voltava como "não chegou", envio incerto não
+  confirmava ou confirmava pela mensagem errada, e a página resumida escondia detalhe das ferramentas.
+- **O que a troca não pode mexer.** A cauda inteira entra em cima do que já está na tela. O botão de ir ao fim contava isso como mensagem
+  nova, e o trecho de ferramentas cortado no começo mudava de chave e fechava se a pessoa o tinha aberto.
+- **Nova coordenação.** Sem a mensagem que abriu o turno não dá para saber se as falas são internas: a lista começa na primeira
+  mensagem do dono, e sem nenhuma espera a cauda inteira. O recado de uma filha já encerrada, cujo vínculo só está na parte mais
+  antiga, ainda pode aparecer e sumir na troca.
+- **Sem prova ainda.** O ganho e a posição da leitura na troca, no aparelho.
