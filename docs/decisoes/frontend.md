@@ -3622,7 +3622,10 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Medido no iPhone, no Wi-Fi, com a regra antiga.** Conversa parada: mensagens em 778 a 915 ms do toque, com a cauda inteira pronta em
   1.013 a 1.293 ms. Conversa trabalhando, sem ganho: 1.536 a 2.088 ms, sempre depois da cauda. Em 1 de 5 gravações de conversa parada a
   lista deslocou por um quadro (cerca de 50 ms) na troca.
-- **Sem prova ainda.** O ganho na conversa trabalhando com a regra nova, e a abertura no 4G.
+- **Medido no iPhone, no Wi-Fi, com a regra nova.** Conversa trabalhando, quatro aberturas: a tela abre em 724 a 808 ms já com a linha das
+  ferramentas, mas as mensagens só aparecem em 983 a 1.190 ms, logo depois da cauda (889 a 1.111 ms). Os 40 eventos eram todos de ferramenta.
+  Pelos transcripts de três dias, só 39% dos instantes no meio de um trabalho têm algum texto nos últimos 40 eventos (60% em 80, 78% em 200).
+- **Sem prova ainda.** A abertura no 4G.
 
 ## Laços da lista do celular fora do Reanimated (29/12/2026)
 
@@ -3638,4 +3641,5 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   cada volta, então depois de muito tempo à vista a retomada é aproximada.
 - **Custo aceito.** No Android o driver anda em passos de 60 por segundo, também em tela de 120 Hz.
 - **Alternativa.** Ligar a opção do Reanimated resolve para o app inteiro, mas pede build nativo. Ela segue combinada para o próximo.
-- **Sem prova ainda.** A CPU depois da mudança.
+- **Medido depois, no mesmo iPhone.** Lista parada: mediana de 10,3% com três linhas trabalhando à vista e 6,9% com uma. Rolada, sem nenhuma: 5,1%.
+  O número de linhas à vista na medição de antes não foi anotado.
