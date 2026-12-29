@@ -60,6 +60,7 @@ mod mermaid_routes;
 #[cfg(windows)]
 mod mux_breakaway;
 mod hide_children;
+mod own_assistant;
 mod notice_ignores;
 mod orq_bigint;
 mod orq_cli;

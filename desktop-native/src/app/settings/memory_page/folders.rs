@@ -6,8 +6,7 @@ use super::super::page_kit::{Look, press, s2};
 use super::detail::small;
 use super::parts::{names_line, panel, ruled};
 use super::projects::folder_line;
-use crate::app::folder_picker::{FolderPicker, FolderPickerEvent, PickerReply, PickerSend, folder_key};
-use crate::app::machines::enter_to_focused;
+use crate::app::{folder_dialog::FolderAsk, folder_picker::folder_key};
 
 /// Quantos nomes a linha de "Fora destas pastas" mostra.
 const OUTSIDE_NAMES: usize = 3;
@@ -37,69 +36,6 @@ fn with_folder(folders: Option<&[String]>, path: &str) -> Pick {
     let key = folder_key(path);
     if folders.iter().any(|f| folder_key(f) == key) { return Pick::AlreadyThere; }
     Pick::Save(folders.iter().cloned().chain([path.to_owned()]).collect())
-}
-
-/// "Adicionar pasta": o seletor de pasta da nova sessão, lendo a máquina que sonha.
-struct FolderDialog {
-    picker: Entity<FolderPicker>,
-    machine: String,
-    _subscriptions: [Subscription; 2],
-}
-
-impl FolderDialog {
-    fn new(dream: Entity<DreamPage>, api: Api, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let machine = dream.read(cx).dreamer_label();
-        let (tx, rx) = async_channel::unbounded::<PickerReply>();
-        let send: PickerSend = {
-            let runtime = runtime.clone();
-            Rc::new(move |read| {
-                let tx = tx.clone();
-                runtime.spawn(async move { let _ = tx.send(read.await).await; });
-            })
-        };
-        // O seletor do sistema lista as pastas deste computador: só serve quando é ele que sonha.
-        let computer = api.is_loopback();
-        let opened = api.identity();
-        let picker = cx.new(|cx| {
-            let mut picker = FolderPicker::new(api, runtime, send, window, cx);
-            (picker.computer, picker.use_root, picker.remember_roots, picker.submit_on_enter) = (computer, true, false, false);
-            picker.load(cx);
-            picker
-        });
-        cx.spawn(async move |this, cx| {
-            while let Ok(reply) = rx.recv().await {
-                if this.update(cx, |this, cx| this.picker.update(cx, |picker, cx| picker.receive(reply, cx))).is_err() { break; }
-            }
-        }).detach();
-        let subscriptions = [
-            cx.observe(&picker, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&picker, window, move |_, _, event: &FolderPickerEvent, window, cx| {
-                let FolderPickerEvent::Picked(path) = event else { return };
-                window.close_dialog(cx);
-                let _ = owner.update(cx, |this, cx| {
-                    let d = dream.read(cx);
-                    // A máquina que sonha pode ter saído do ar com o seletor aberto: aí a configuração à mão é a de outra.
-                    let folders = d.config().filter(|_| d.dreamer().is_some_and(|api| api.identity() == opened)).and_then(|c| c.project_folders.as_deref());
-                    match with_folder(folders, path) {
-                        Pick::Save(folders) => this.change_dream_folders(&dream, folders, window, cx),
-                        Pick::AlreadyThere => {}
-                        Pick::Unknown => this.memory_page_toast(tr("memory_page_not_saved_toast"), cx),
-                    }
-                });
-            }),
-        ];
-        Self { picker, machine, _subscriptions: subscriptions }
-    }
-}
-
-impl Render for FolderDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (window.viewport_size().height - px(220.)).clamp(px(320.), px(560.));
-        let machine = self.machine.clone();
-        div().h(height).flex().flex_col().gap(px(14.))
-            .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr_shared("dream_folders_hint", &[])))
-            .child(self.picker.update(cx, |picker, cx| picker.render_dialog(&machine, cx)))
-    }
 }
 
 impl Hangar {
@@ -159,12 +95,18 @@ impl Hangar {
 
     fn open_dream_folder_dialog(&mut self, dream: &Entity<DreamPage>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(api) = dream.read(cx).dreamer() else { return };
-        let (dream, runtime, owner) = (dream.clone(), self.runtime.clone(), cx.entity().downgrade());
-        let view = cx.new(|cx| FolderDialog::new(dream, api, runtime, owner, window, cx));
-        let picker = view.read(cx).picker.clone();
-        window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(tr_shared("dream_folders_add", &[])).w(px(560.)).max_w_full()
-            .on_ok(enter_to_focused).child(view.clone()));
-        picker.update(cx, |picker, cx| picker.focus_search(window, cx));
+        let (dream, opened) = (dream.clone(), api.identity());
+        let ask = FolderAsk { title: tr_shared("dream_folders_add", &[]), hint: tr_shared("dream_folders_hint", &[]), machine: dream.read(cx).dreamer_label() };
+        self.open_folder_dialog(api, ask, window, cx, move |this, path, window, cx| {
+            let d = dream.read(cx);
+            // A máquina que sonha pode ter saído do ar com o seletor aberto: aí a configuração à mão é a de outra.
+            let folders = d.config().filter(|_| d.dreamer().is_some_and(|api| api.identity() == opened)).and_then(|c| c.project_folders.as_deref());
+            match with_folder(folders, &path) {
+                Pick::Save(folders) => this.change_dream_folders(&dream, folders, window, cx),
+                Pick::AlreadyThere => {}
+                Pick::Unknown => this.memory_page_toast(tr("memory_page_not_saved_toast"), cx),
+            }
+        });
     }
 }
 

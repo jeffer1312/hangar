@@ -28,6 +28,10 @@ A consulta é passiva e não publica conteúdo.
 | `POST /api/main-machine/heavy/copy` | outra máquina | a ordem de `differences/copy`; o andamento sai no `GET` de `heavy` |
 | `POST /api/main-machine/wake` | outra máquina | avisa que há novidade; a resposta traz a escolha em vigor |
 
+**Pasta do assistente próprio (somente o dono):** `GET /api/own-assistant` devolve `{name, folder, base}` (`base`: onde as pastas
+das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
+`assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
+
 **Tarefas por horário (Rust, somente o dono):** `GET /api/scheduled-tasks` lista as tarefas e o
 fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolver a mesma tarefa)
 e `PUT /api/scheduled-tasks/{id}` edita com revisão. A mesma tarefa

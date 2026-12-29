@@ -21,6 +21,7 @@ pub mod config;
 pub mod config_sync;
 pub mod connect;
 pub mod commands;
+mod own_assistant;
 mod owner_ask;
 pub use hangar_orq::storage as orq_storage;
 pub mod claude_customizations;

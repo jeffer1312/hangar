@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, identity, msys_drive_path, parse, text, truthy};
 
-const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link|--no-link] [--como-subagente] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
+const USAGE: &str = "uso: hangar-send --new <nome> [cwd|--assistant-folder] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link|--no-link] [--como-subagente] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
 /// Preparar conta e worktree passa dos 30 s; desistir antes dizia "inacessível" com a sessão nascendo.
 const CREATE_TIMEOUT: f64 = 120.0;
 /// Acima do pior caminho do servidor ao abrir noutra máquina: fatos, clone lá e abertura.
@@ -57,6 +57,8 @@ struct Options {
     force_account: bool,
     /// Id da máquina onde abrir, ou `auto`; vazio = `auto` quando a criadora foi identificada, senão abre aqui.
     machine: String,
+    /// `--assistant-folder`: a pasta do assistente próprio no lugar do cwd, criada pelo servidor.
+    assistant_folder: bool,
     /// `clean`, `user` ou `user_no_memory`: sessão da bancada; vazio = sessão normal.
     bench_env: String,
 }
@@ -115,13 +117,15 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
                 }
                 *slot = found;
             }
-            "--new-branch" | "--link" | "--no-link" | "--como-subagente" | "--remember-provider" | "--read-only" | "--forcar-conta" => {
+            "--new-branch" | "--link" | "--no-link" | "--como-subagente" | "--remember-provider" | "--read-only" | "--forcar-conta"
+            | "--assistant-folder" => {
                 let slot = match arg {
                     "--new-branch" => &mut options.new_branch,
                     "--link" => &mut options.link,
                     "--no-link" => &mut options.no_link,
                     "--como-subagente" => &mut options.as_subagent,
                     "--forcar-conta" => &mut options.force_account,
+                    "--assistant-folder" => &mut options.assistant_folder,
                     "--remember-provider" => &mut options.remember_provider,
                     _ => &mut options.read_only,
                 };
@@ -183,6 +187,9 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
             }
         }
         index += step;
+    }
+    if options.assistant_folder && !options.cwd.is_empty() {
+        return Err(fail(err, "erro: use só um entre o cwd e --assistant-folder", 2));
     }
     if options.link && options.no_link {
         return Err(fail(err, "erro: use só um entre --link e --no-link", 2));
@@ -268,7 +275,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     }
     if !remote.is_empty() {
         // Pasta padrão e conta vêm de LÁ: o servidor de lá expande o `~`.
-        if options.cwd.is_empty() && options.resume.is_empty() {
+        if options.cwd.is_empty() && options.resume.is_empty() && !options.assistant_folder {
             options.cwd = "~".into();
         }
         if !options.account.is_empty() && options.account != "auto" {
@@ -281,7 +288,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if !options.resume.is_empty() && !options.cwd.is_empty() {
         return fail(err, "erro: com --resume a pasta vem da conversa; tire o cwd", 2);
     }
-    if options.resume.is_empty() && options.cwd.is_empty() {
+    if options.resume.is_empty() && options.cwd.is_empty() && !options.assistant_folder {
         options.cwd = cx.var("HOME").map_or_else(|| cx.inv.home.to_string_lossy().into_owned(), str::to_owned);
     }
     options.cwd = msys_drive_path(&options.cwd, cfg!(windows));
@@ -389,6 +396,10 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if !remote.is_empty() {
         name = format!("{remote}::{name}");
     }
+    // Só o servidor sabe onde a pasta do assistente ficou.
+    if options.assistant_folder && let Some(cwd) = result.as_ref().and_then(|result| result.get("cwd")).and_then(Value::as_str) {
+        options.cwd = cwd.to_owned();
+    }
     // Aberta noutra máquina pela escolha: o nome que vale em recado e fechamento é o `target`.
     if let Some(target) = result.as_ref().and_then(|result| result.get("target")).and_then(Value::as_str).filter(|target| !target.is_empty()) {
         name = target.to_owned();
@@ -495,6 +506,7 @@ fn resume(cx: &Ctx, endpoint: &Endpoint, remote: &str, name: &str, options: &Opt
         ("--link", options.link),
         ("--no-link", options.no_link),
         ("--forcar-conta", options.force_account),
+        ("--assistant-folder", options.assistant_folder),
         ("--machine", !options.machine.is_empty()),
         ("--bench-env", !options.bench_env.is_empty()),
     ];
@@ -540,7 +552,11 @@ fn creation_body(name: &str, options: &Options, creator: &str, customizations: O
         body.insert(key.into(), value);
     };
     put("name", name.into());
-    put("cwd", options.cwd.as_str().into());
+    if options.assistant_folder {
+        put("assistant_folder", true.into());
+    } else {
+        put("cwd", options.cwd.as_str().into());
+    }
     put("engine", if options.engine.is_empty() { Value::Null } else { options.engine.as_str().into() });
     for (key, value) in [("provider", &options.provider), ("config_dir", &options.config_dir), ("model", &options.model),
                          ("effort", &options.effort), ("permission_mode", &options.permission), ("omp_profile", &options.profile)] {

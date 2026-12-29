@@ -191,6 +191,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Python. Decisões e medições em
   [plataforma.md](#abertura-de-sessão-única-no-rust) e
   [harnesses.md](harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
+- **A pasta do assistente próprio é do servidor, que a cria só com `assistant_folder: true`.** `GET`/`PUT /api/own-assistant`
+  (só do dono, `~/.hangar/own-assistant.json`) guarda nome e pasta; campo omitido no `PUT` fica como está. A sessão nasce em
+  `<pasta escolhida>/<nome da sessão>` ou, sem escolha, em `<pasta de projetos>/<nome do assistente>/<nome da sessão>`
+  (`main_root`: a pasta de projetos listada com o nome mais provável); pasta que já existe é aproveitada. O campo vai no lugar do
+  `cwd` (os dois juntos: 422), exige `name`, só abre nesta máquina (`placement_not_here`) e é recusado a convidado. `cwd`
+  inexistente continua `erro_cwd_inexistente`, e a pasta escolhida que sumiu também: ela não é recriada. Abertura recusada deixa a
+  pasta: outra do mesmo nome, ou a que o tmux não confirmou, pode já rodar nela. [Decisão](#pasta-de-trabalho-do-assistente-próprio-29122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`
@@ -3029,6 +3036,17 @@ fica na lista para dispensar. A marca é da chave da sessão, não da conversa: 
 conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
 saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
 (com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Pasta de trabalho do assistente próprio (29/12/2026)
+
+O assistente próprio abre sessões pela API, de outra máquina, e montava a pasta sozinho por `/api/fs/mkdir`, com raiz e nome fixos
+no código dele. O dono pediu para escolher a pasta na tela e, sem escolha, usar a padrão com o nome do assistente. O nome já existia
+no `assistant.json` do app, que o servidor não lê: por isso o app o manda ao servidor quando ele muda e, se preenchido, a cada
+conexão; a pasta mora só no servidor.
+
+O servidor de antes recusa o corpo com `assistant_folder` (422 `erro_corpo_invalido`, por `deny_unknown_fields`) sem abrir nada: quem
+chama pode cair no caminho antigo por esse status. Conferido por teste (`tests/it/own_assistant.rs`): onde a pasta nasce, a que já
+existe, a escolhida que sumiu, a sessão de convidado. Sem prova: sessão real aberta com o campo.
 
 ## Assistente usa teto de uso da conta, não teto em dólar (17/12/2026)
 

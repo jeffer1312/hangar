@@ -50,6 +50,7 @@ pub fn why_text(why: &str) -> &str {
         "prewarm" => "reserva pré-aquecida",
         "local_field" => "conta, motor ou perfil desta máquina",
         "subagent" => "subagente abre na máquina de quem o chamou",
+        "assistant_folder" => "pasta de trabalho do assistente",
         "orq" => "orquestração",
         "mode_off" => "balanceamento desligado",
         other => other,
