@@ -524,7 +524,8 @@ export function MessageList({
   useEffect(() => {
     // Outra lista da mesma sessão (a de um subagente) não acha a mensagem e deixa o pedido para esta.
     if (jump && Date.now() - jump.at < JUMP_TTL_MS && goToEvent(jump.eventId)) consumeChatJump(jump.n);
-  }, [jump, goToEvent]);
+    // `data`: a lista pode ter montado só com o fim da conversa, e a mensagem chega com o resto.
+  }, [jump, goToEvent, data]);
   const working = stateEvent?.state === 'working';
   const desde = !working ? null : projection.lastSent === null ? turnSeen
     : turnSeen === null ? projection.lastSent : Math.max(projection.lastSent, turnSeen);

@@ -52,6 +52,27 @@ it('o trecho resumido da página antiga se junta às chamadas seguintes e a caud
   expect(projectConversation(null, input(old, { merge: false })).data.map((row) => row.type)).toEqual(['event', 'fold', 'fold']);
 });
 
+it.each([true, false])('a página antiga inteira que emenda no trecho do começo não troca a chave dele, Árvore=%s', (merge) => {
+  const run = [tool('t1'), tool('t2'), tool('t3')];
+  const opened = projectConversation(null, input(run, { merge }));
+  const id = opened.data[0].id;
+  const joined = projectConversation(opened, input([message('a'), tool('t0'), ...run], { merge, eventsRevision: 1 }));
+  expect(joined.data.map((row) => row.id)).toEqual(['a', id]);
+  expect(joined.data[1].type === 'fold' && joined.data[1].parts.map((part) => part.id)).toEqual(['t0', 't1', 't2', 't3']);
+  // Ela fica com o trecho crescendo e com outra troca no meio da lista.
+  const grown = projectConversation(joined, input([message('a'), tool('t0'), ...run, tool('t4')], { merge, eventsRevision: 1 }));
+  const replaced = projectConversation(grown, input([message('b'), message('a'), tool('t0'), ...run, tool('t4')], { merge, eventsRevision: 2 }));
+  expect(replaced.data.map((row) => row.id)).toEqual(['b', 'a', id]);
+});
+
+it.each([true, false])('fora da Árvore as chamadas recentes não dividem a linha com o resumo, toda sequência=%s', (everyRun) => {
+  const run = [tool('t1'), tool('t2'), tool('t3')];
+  const opened = projectConversation(null, input(run, { merge: false, everyRun }));
+  const joined = projectConversation(opened, input([summary('w'), ...run], { merge: false, everyRun, eventsRevision: 1 }));
+  expect(joined.data.map((row) => row.type === 'fold' && row.parts.map((part) => part.id))).toEqual([['w'], ['t1', 't2', 't3']]);
+  expect(joined.data[1].id).toBe(opened.data[0].id);
+});
+
 it('com as ferramentas escondidas sobra a conversa e o que ela desenha por conta própria', () => {
   const events: ChatEvent[] = [
     message('a'), summary('w'), { id: 'thought', kind: 'thinking', text: 'x' }, tool('t1'), result('t1'),

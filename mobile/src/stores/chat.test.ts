@@ -275,6 +275,19 @@ describe('abertura pelo fim da conversa', () => {
     chat.release();
   });
 
+  test('sair do app no meio da carga e voltar mostra o fim novo, e a página antiga espera a carga', async () => {
+    let short = tail.slice(0, 40);
+    const { chat, state } = open(async () => json(short));
+    await vi.waitFor(() => expect(state().opening.at(-1)?.id).toBe('t:39'));
+    chat.setForeground(false);
+    short = tail.slice(-40);
+    chat.setForeground(true);
+    await vi.waitFor(() => expect(state().opening.at(-1)?.id).toBe('t:59'));
+    chat.loadOlder();
+    expect(state()).toMatchObject({ loading: true, olderLoading: false });
+    chat.release();
+  });
+
   test('a falha do fim não vira erro, e a da cauda inteira vira', async () => {
     const { chat, whole, state } = open(async () => { throw new Error('caiu'); });
     await tick();

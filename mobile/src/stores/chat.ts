@@ -90,7 +90,7 @@ export const TAIL_FIRST = 400;
 const SSE_RETRY_MIN_MS = 3_000;
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.
 let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
-// O fim da conversa que a tela mostra enquanto a cauda inteira vem. Nos testes fica desligado; os da abertura o ligam.
+// Nos testes o fim da conversa não é pedido; os da abertura o ligam.
 let openingTail = process.env.VITEST ? 0 : 40;
 const NO_OPENING: ChatEvent[] = [];
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
@@ -613,8 +613,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Cada item pode resumir dezenas de ferramentas: página maior fazia o servidor ler centenas de MB.
   const OLDER_PAGE = 100;
   function loadOlder(): void {
-    const { olderLoading, olderFailed, olderDone } = useChatStore.getState();
-    if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
+    const { loading, olderLoading, olderFailed, olderDone } = useChatStore.getState();
+    // Durante a carga a lista já está na tela com só o fim da conversa: a página sairia de um cursor que vai mudar.
+    if (loading || olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
     const target = destino();
     const cursor = pageCursor(useChatStore.getState().events);
     if (!target || !cursor) return;
@@ -1479,6 +1480,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       error: '',
       olderFailed: '',
       loading: false,
+      opening: NO_OPENING,
     });
     sincronizar();
   }

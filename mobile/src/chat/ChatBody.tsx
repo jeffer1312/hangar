@@ -48,9 +48,10 @@ import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, 
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
 import { createEventProjection } from './eventProjection';
-import { reconcilePending } from './pending';
+import { openingView } from './openingView';
 import type { AgentRun, AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, SubagentRun, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
@@ -62,8 +63,6 @@ const BORDA_DOCK = 20;
 const NO_LIVE_PAGES: readonly LivePage[] = [];
 const NO_VISUAL_PAIRS: readonly VisualPair[] = [];
 const NO_SUBAGENTS: readonly SubagentRun[] = [];
-// Nunca igual à do store: a troca pela cauda inteira refaz a lista.
-const OPENING_REVISION = -1;
 
 // A prévia e o trabalho ao vivo mudam a cada token: assinados aqui, re-renderizam só a lista,
 // não a tela com o Composer e o cabeçalho.
@@ -215,17 +214,12 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // sabe que ele segue rodando.
   const transcriptActivity = useActivity(events, eventsRevision);
   const loading = chat.use((s) => s.loading);
-  const opening = chat.use((s) => s.opening);
+  const openingEvents = chat.use((s) => s.opening);
   const error = chat.use((s) => s.error);
-  // O fim da conversa já desenha enquanto a cauda inteira vem; o resto da tela segue esperando por ela.
-  const openingShown = loading && !error && opening.length > 0;
   const olderFailed = chat.use((s) => s.olderFailed);
   const olderLoading = chat.use((s) => s.olderLoading);
   const sseRecusado = chat.use((s) => s.sseRecusado);
   const pending = chat.use((s) => s.pending);
-  // O store só confere o eco com a cauda inteira: aqui, o que o fim da conversa já mostra não aparece em dobro.
-  const openingPending = useMemo(() => (openingShown ? opening.reduce((left, ev) => reconcilePending(left, ev), pending) : pending),
-    [openingShown, opening, pending]);
   // O mesmo painel que o Composer desenha: as mensagens dele saem da conversa enquanto esperam.
   const serverQueue = chat.use((s) => s.queuePanel) ?? null;
   const askOpen = chat.use((s) => s.askOpen);
@@ -456,6 +450,10 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
   );
+  const hidesInternal = useCoordinationBeta((s) => !!s.enabledByServer[serverId] && !s.showAllBySession[rota]);
+  // Só a lista desenha o fim da conversa; o resto da tela segue esperando a cauda inteira.
+  const opening = useMemo(() => openingView(openingEvents, { pending, serverQueue, provider, hidesInternal }),
+    [openingEvents, pending, serverQueue, provider, hidesInternal]);
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
   // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.
@@ -865,7 +863,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
                 {m.chat_abrir_terminal_codex()}
               </Text>
             </View>
-          ) : loading && !error && !openingShown ? (
+          ) : loading && !error && !opening ? (
             <View style={styles.carregando}>
               <ActivityIndicator />
               <Text style={styles.hint}>{m.chat_carregando_historico()}</Text>
@@ -881,13 +879,14 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             <LiveMessageList
               maxReading={maxReading}
               chat={chat}
-              events={openingShown ? opening : events}
-              eventsRevision={openingShown ? OPENING_REVISION : eventsRevision}
+              events={opening?.events ?? events}
+              // Sem revisão, outra leitura do fim refaz a lista em vez de contar como continuação.
+              eventsRevision={opening ? undefined : eventsRevision}
               session={currentSession}
               olderFailed={olderFailed}
-              olderLoading={olderLoading || openingShown}
+              olderLoading={olderLoading || !!opening}
               onLoadOlder={chat.loadOlder}
-              pending={openingShown ? openingPending : pending}
+              pending={opening?.pending ?? pending}
               optionsSlot={optionsSlot}
               floating={!servidorSumiu && !ofBench && !askOpen && askPayload && askPending(askPayload, stateEvent)
                 ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askDraftScope(serverId, name), askPayload)?.step ?? 0}
@@ -897,13 +896,13 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               bottomInset={overlayH}
               stateEvent={stateEvent}
               turnSeen={turnSeen}
-              agentesRodando={agentesRodando}
-              agentRuns={agentRuns}
+              agentesRodando={opening?.agentesRodando ?? agentesRodando}
+              agentRuns={opening?.agentRuns ?? agentRuns}
               agentSubagents={agentData}
               onOpenAgent={onOpenAgent}
               subagents={subagents}
-              queuePanel={queuePanel}
-              canQuote={!openingShown && !servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
+              queuePanel={opening?.queuePanel ?? queuePanel}
+              canQuote={!opening && !servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
             />
           )}
         </View>

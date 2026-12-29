@@ -399,7 +399,16 @@ export function projectConversation(before: ConversationProjection | null, input
   }
   if (!append && before) {
     const old = new Map(before.rows.map((row) => [row.id, row]));
+    const taken = new Set(rows.map((row) => row.id));
+    let foldOf: Map<string, string> | undefined;
     for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      // A parte antiga emenda no começo do trecho: ele guarda a chave que tinha, e com ela o que a pessoa abriu.
+      if (row.type === 'fold' && !old.has(row.id)) {
+        foldOf ??= new Map(before.rows.flatMap((r) => (r.type === 'fold' ? r.parts.map((part) => [part.id, r.id] as const) : [])));
+        const kept = row.parts.map((part) => foldOf!.get(part.id)).find((id) => id !== undefined && !taken.has(id));
+        if (kept) { taken.add(kept); rows[i] = { ...row, id: kept }; }
+      }
       const previous = old.get(rows[i].id);
       if (previous && sameRow(rows[i], previous, next.results, before.results)) rows[i] = previous;
     }
