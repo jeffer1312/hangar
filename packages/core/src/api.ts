@@ -120,10 +120,10 @@ export function uploadUrlNativeAt(owner: string, filename: string, server?: Serv
   return `${base}${owner}/uploads/${encodeURIComponent(filename)}${width ? `?w=${width}` : ''}`;
 }
 
-// O token vai no header (fileAuthHeader), nunca na URL.
-export function transcriptImageUrlNative(name: string, id: string, idx: number, server?: Server): string {
+// O token vai no header (fileAuthHeader), nunca na URL. `width` pede miniatura reduzida no servidor.
+export function transcriptImageUrlNative(name: string, id: string, idx: number, server?: Server, width?: number): string {
   const base = server ? baseOf(server) : apiEnv().getBaseUrl();
-  return `${base}/api/sessions/${encodeURIComponent(name)}/transcript-image/${encodeURIComponent(id)}/${idx}`;
+  return `${base}/api/sessions/${encodeURIComponent(name)}/transcript-image/${encodeURIComponent(id)}/${idx}${width ? `?w=${width}` : ''}`;
 }
 
 // URL do mp3 gerado. `?token` porque <audio> nao manda header Authorization e o front vem de outra
