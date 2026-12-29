@@ -1,4 +1,4 @@
-import { keepPreviousData, QueryCache, QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, QueryCache, QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { ConnectOverview, Summary, Trail } from "./types";
 
@@ -81,6 +81,19 @@ export function useConnect() {
   });
   // Sem nenhuma leitura boa, a nova tentativa apaga o erro da consulta: a contagem de erros é que fica.
   return { ...query, data: query.data?.view, off: query.data?.off, lost: query.isError || (!query.data && query.errorUpdateCount > 0) };
+}
+
+// `null` é sem limite. A conta muda na leitura guardada: a próxima releitura só confirma.
+export function useMachineLimit(account: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (machine_limit: number | null) => api<void>("/panel/connect/accounts/" + encodeURIComponent(account) + "/machine-limit", { method: "PUT", json: { machine_limit } }),
+    onSuccess: async (_, machine_limit) => {
+      await client.cancelQueries({ queryKey: ["connect"] });
+      client.setQueryData<{ view?: ConnectOverview }>(["connect"], old => old?.view && { ...old, view: { ...old.view, accounts: old.view.accounts.map(a => (a.name === account ? { ...a, machine_limit } : a)) } });
+    },
+    onError: e => { if (isUnauthorized(e)) client.invalidateQueries({ queryKey: ["me"] }); },
+  });
 }
 
 export function useMe() {

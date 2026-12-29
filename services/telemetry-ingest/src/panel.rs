@@ -1,9 +1,10 @@
 //! Painel do dono: `/panel` é o app React (`panel/`, montado pelo Vite e embutido no executável), que
 //! pergunta a sessão em `/panel/api/me`; `/panel/data` é o resumo em JSON, guardado pronto, e `/panel/events` avisa quando um pacote novo já está nele.
-//! `/panel/connect` repassa o retrato do Hangar Connect, à parte dos dados anônimos.
+//! `/panel/connect` repassa o retrato do Hangar Connect, à parte dos dados anônimos, e grava nele o limite de máquinas.
 //! Contas por convite (`accounts`); sessão num cookie `__Host-` que o JavaScript não lê.
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use futures_util::Stream;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
@@ -298,6 +299,13 @@ struct Join {
     password: String,
 }
 
+#[derive(Deserialize)]
+struct MachineLimit {
+    /// `null` é sem limite; ausente é pedido torto, não liberação.
+    #[serde(deserialize_with = "Option::deserialize")]
+    machine_limit: Option<NonZeroU32>,
+}
+
 pub fn router(pool: PgPool, live: Arc<Live>) -> Router {
     accounts::warm();
     let summaries = Arc::new(Summaries::new());
@@ -319,6 +327,7 @@ pub fn router(pool: PgPool, live: Arc<Live>) -> Router {
         .route("/panel/data", get(data))
         .route("/panel/trail", get(trail))
         .route("/panel/connect", get(connect_overview))
+        .route("/panel/connect/accounts/{account}/machine-limit", put(connect_machine_limit))
         .route("/panel/api/me", get(me))
         .route("/panel/api/login", post(login))
         .route("/panel/api/logout", post(logout))
@@ -522,22 +531,51 @@ async fn trail(State(panel): State<Panel>, headers: HeaderMap, query: Result<Que
     }
 }
 
-async fn connect_overview(State(panel): State<Panel>, headers: HeaderMap) -> Response {
-    let id = match user(&panel.pool, &headers).await {
-        Ok(Some((id, _))) => id,
-        Ok(None) => return error(StatusCode::UNAUTHORIZED, "session"),
-        Err(response) => return response,
-    };
+/// O Connect só responde ao dono do painel.
+async fn connect_source<'a>(panel: &'a Panel, headers: &HeaderMap) -> Result<&'a connect::Source, Response> {
+    let Some((id, _)) = user(&panel.pool, headers).await? else { return Err(error(StatusCode::UNAUTHORIZED, "session")) };
     match accounts::owner(&panel.pool, id).await {
         Ok(true) => {}
-        Ok(false) => return error(StatusCode::FORBIDDEN, "connect_forbidden"),
-        Err(e) => return unavailable("connect owner", &e),
+        Ok(false) => return Err(error(StatusCode::FORBIDDEN, "connect_forbidden")),
+        Err(e) => return Err(unavailable("connect owner", &e)),
     }
-    let Some(source) = &panel.live.connect else { return error(StatusCode::SERVICE_UNAVAILABLE, "connect_off") };
+    panel.live.connect.as_ref().ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "connect_off"))
+}
+
+fn connect_fault(fault: &connect::Fault) -> Response {
+    match fault {
+        connect::Fault::Key => error(StatusCode::BAD_GATEWAY, "connect_key"),
+        connect::Fault::Unreachable => error(StatusCode::BAD_GATEWAY, "connect_unreachable"),
+        connect::Fault::Missing => error(StatusCode::NOT_FOUND, "connect_missing"),
+    }
+}
+
+async fn connect_overview(State(panel): State<Panel>, headers: HeaderMap) -> Response {
+    let source = match connect_source(&panel, &headers).await {
+        Ok(source) => source,
+        Err(response) => return response,
+    };
     match source.overview().await {
         Ok(overview) => ([(header::CACHE_CONTROL, "no-store")], axum::Json(overview)).into_response(),
-        Err(connect::Fault::Key) => error(StatusCode::BAD_GATEWAY, "connect_key"),
-        Err(connect::Fault::Unreachable) => error(StatusCode::BAD_GATEWAY, "connect_unreachable"),
+        Err(fault) => connect_fault(&fault),
+    }
+}
+
+async fn connect_machine_limit(State(panel): State<Panel>, headers: HeaderMap, Path(account): Path<String>, body: axum::Json<MachineLimit>) -> Response {
+    if !same_origin(&headers) {
+        return error(StatusCode::FORBIDDEN, "origin");
+    }
+    let source = match connect_source(&panel, &headers).await {
+        Ok(source) => source,
+        Err(response) => return response,
+    };
+    // O nome vai para o endereço do Connect: barra ou ponto ali alcançaria outra rota.
+    if account.is_empty() || !account.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return error(StatusCode::NOT_FOUND, "connect_missing");
+    }
+    match source.set_machine_limit(&account, body.machine_limit).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(fault) => connect_fault(&fault),
     }
 }
 

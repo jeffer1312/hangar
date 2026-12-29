@@ -1,5 +1,6 @@
 //! Retrato do Hangar Connect para a seção própria do painel, lido do serviço do Connect a cada pedido pelo
-//! servidor. Não passa pelo Postgres nem se junta aos dados anônimos da telemetria.
+//! servidor, e o limite de máquinas de cada conta, gravado lá. Não passa pelo Postgres nem se junta aos dados anônimos da telemetria.
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -8,7 +9,7 @@ use serde_json::Value;
 const TIMEOUT: Duration = Duration::from_secs(4);
 
 pub struct Source {
-    url: String,
+    base: String,
     key: String,
     agent: ureq::Agent,
 }
@@ -19,6 +20,8 @@ pub enum Fault {
     Key,
     /// Fora do ar, lento demais ou resposta que não é o retrato.
     Unreachable,
+    /// A conta não existe mais no Connect.
+    Missing,
 }
 
 impl Source {
@@ -31,11 +34,11 @@ impl Source {
 
     pub fn new(url: &str, key: &str) -> Source {
         let config = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).user_agent("hangar-telemetry-ingest").proxy(None).build();
-        Source { url: format!("{}/admin/v1/overview", url.trim_end_matches('/')), key: key.to_owned(), agent: ureq::Agent::new_with_config(config) }
+        Source { base: format!("{}/admin/v1", url.trim_end_matches('/')), key: key.to_owned(), agent: ureq::Agent::new_with_config(config) }
     }
 
     pub async fn overview(&self) -> Result<Value, Fault> {
-        let (agent, url, key) = (self.agent.clone(), self.url.clone(), self.key.clone());
+        let (agent, url, key) = (self.agent.clone(), format!("{}/overview", self.base), self.key.clone());
         let read = tokio::task::spawn_blocking(move || {
             let mut response = match agent.get(&url).header("authorization", format!("Bearer {key}")).call() {
                 Ok(response) => response,
@@ -47,6 +50,21 @@ impl Source {
             serde_json::from_str(&body).map_err(|e| unreachable(&e))
         });
         read.await.unwrap_or_else(|e| Err(unreachable(&e)))
+    }
+
+    /// `limit` nulo é sem limite. `account` já vem conferido: entra no endereço como está.
+    pub async fn set_machine_limit(&self, account: &str, limit: Option<NonZeroU32>) -> Result<(), Fault> {
+        let (agent, url, key) = (self.agent.clone(), format!("{}/accounts/{account}/machine-limit", self.base), self.key.clone());
+        let body = serde_json::json!({"machine_limit": limit}).to_string();
+        let write = tokio::task::spawn_blocking(move || {
+            match agent.put(&url).header("authorization", format!("Bearer {key}")).content_type("application/json").send(body) {
+                Ok(_) => Ok(()),
+                Err(ureq::Error::StatusCode(401)) => Err(Fault::Key),
+                Err(ureq::Error::StatusCode(404)) => Err(Fault::Missing),
+                Err(error) => Err(unreachable(&error)),
+            }
+        });
+        write.await.unwrap_or_else(|e| Err(unreachable(&e)))
     }
 }
 
@@ -73,6 +91,19 @@ mod tests {
             String::from_utf8_lossy(&buf[..n]).into_owned()
         });
         (url, served)
+    }
+
+    #[tokio::test]
+    async fn sends_the_machine_limit_and_tells_a_missing_account() {
+        let (url, served) = once("HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n").await;
+        assert_eq!(Source::new(&url, "chave").set_machine_limit("ana", NonZeroU32::new(5)).await, Ok(()));
+        let request = served.await.unwrap();
+        assert!(request.starts_with("PUT /admin/v1/accounts/ana/machine-limit "), "{request}");
+        assert!(request.to_ascii_lowercase().contains("authorization: bearer chave\r\n"), "{request}");
+
+        let (url, served) = once("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        assert_eq!(Source::new(&url, "chave").set_machine_limit("ana", None).await, Err(Fault::Missing));
+        served.await.unwrap();
     }
 
     #[tokio::test]

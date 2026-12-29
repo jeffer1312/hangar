@@ -101,6 +101,13 @@ export function methods(a: ConnectAccount): Method[] {
   return out;
 }
 
+// "2 de 3", "5, sem limite", ou só o total quando o Connect é antigo e não manda o limite.
+export function machineUse(a: ConnectAccount): { text: string; full: boolean } {
+  const n = a.machines.length, limit = a.machine_limit;
+  if (limit === undefined) return { text: String(n), full: false };
+  return limit === null ? { text: n + ", sem limite", full: false } : { text: n + " de " + limit, full: n >= limit };
+}
+
 export const lastUse = (a: ConnectAccount): string | null =>
   [a.last_session, ...a.devices.map(d => d.last_used)].reduce<string | null>((max, t) => (t && (!max || t > max) ? t : max), null);
 
