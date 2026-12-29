@@ -1110,7 +1110,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                         evs
                     }
                     Provider::Codex => codex::parse_rollout_obj(&value),
-                    Provider::Pi | Provider::Omp => pi.feed(&value),
+                    Provider::Pi | Provider::Omp => pi.feed_with_offset(&value, Some(line_at)),
                     Provider::Kimi => super::parse_kimi_object(&value),
                     Provider::Antigravity => agy.feed(&value),
                     Provider::Orq => super::parse_orq(&value, req.jsonl.parent()),

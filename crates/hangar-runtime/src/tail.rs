@@ -1026,9 +1026,21 @@ mod tests {
         std::fs::OpenOptions::new().append(true).open(&p).unwrap()
             .write_all(format!("{sibling}\n{}\n", said("a2", "assistant", "feito")).as_bytes()).unwrap();
         let frames = backfill(&p, "k", Provider::Pi, Some(&cursor), complete_end(&p).unwrap());
-        assert_eq!(frame_ids(&frames), ["a0", "u1", "a2"]);
-        let held = String::from_utf8(frames[1].to_vec()).unwrap();
+        assert_eq!(frame_ids(&frames), ["u1", "a2"]);
+        let held = String::from_utf8(frames[0].to_vec()).unwrap();
         assert!(held.contains("\"text\":\"pedido\""), "volta sem o contexto do hook: {held}");
+    }
+
+    #[test]
+    fn the_history_that_ends_in_a_pi_hook_context_resumes_at_its_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("k.jsonl");
+        let message = serde_json::json!({"type": "message", "id": "u1", "message": {"role": "user", "content": [{"type": "text", "text": "ctx\npedido"}]}});
+        let context = serde_json::json!({"type": "custom_message", "id": "h1", "parentId": "u1", "customType": "claude-hook-context", "content": "ctx"});
+        std::fs::write(&p, format!("{message}\n{context}\n")).unwrap();
+        let (shown, cursor) = history_tail(&p, Provider::Pi);
+        assert_eq!((shown, cursor.as_str()), (vec!["u1".to_owned()], "k:0"));
+        assert_eq!(frame_ids(&backfill(&p, "k", Provider::Pi, Some(&cursor), complete_end(&p).unwrap())), ["u1"]);
     }
 
     #[test]
