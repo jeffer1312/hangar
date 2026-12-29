@@ -1,12 +1,15 @@
 import { useContext, useEffect } from 'react';
 import { useIsFocused } from 'expo-router';
 import { useServers } from '../../stores/servers';
+import { useRouteBase } from '../../net/routeBase';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { LiveVoiceButton } from './LiveVoiceButton';
 import { useLiveVoice } from './liveVoiceStore';
 
 export function LiveVoiceChatButton({ serverId, name = '' }: { serverId: string; name?: string }) {
   const server = useServers(state => state.servers.find(item => item.id === serverId));
+  // A rota ativa pode trocar (externa → rede local) sem mudar `server.baseUrl`; sem acompanhar, um erro inicial fica preso em "Falha".
+  const routeBase = useRouteBase(server);
   // Campos soltos: a vista inteira muda a cada nível de áudio (10 por segundo).
   const phase = useLiveVoice(state => state.view.phase);
   const muted = useLiveVoice(state => state.view.muted);
@@ -24,7 +27,7 @@ export function LiveVoiceChatButton({ serverId, name = '' }: { serverId: string;
     // A captura é desta conversa, não da máquina que ficou selecionada na lista.
     const current = useServers.getState().servers.find(item => item.id === serverId);
     if (current) void useLiveVoice.getState().loadSettings(current);
-  }, [serverId, server?.token, server?.baseUrl, eligible]);
+  }, [serverId, server?.token, server?.baseUrl, routeBase, eligible]);
 
   return <WorkingMarkPaused.Provider value={paused || !focused}>
     <LiveVoiceButton phase={hasCall ? phase : 'idle'} muted={hasCall && muted} error={failed || !!settings?.error}
