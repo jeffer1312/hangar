@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../stores/chat';
 import { useServers } from '../stores/servers';
+import { serverIdents } from '../stores/serverIdents';
 import { useDemoCard } from '../features/demo/useDemoCard';
 import { useSessions } from '../stores/sessions';
 import { confirmFirstInput, readFirstInput, useNewConversation } from '../stores/newConversation';
@@ -43,7 +44,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, knownMachineId, linkedChildrenForParent, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, linkedChildrenForParent, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
 import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from '../features/activity/agentModel';
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
@@ -455,7 +456,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const hiddenChildren = useMemo(() => {
     const s = useCoordinationBeta.getState();
     if (!s.enabledByServer[serverId] || s.showAllBySession[rota]) return null;
-    const idents = new Map(useServers.getState().servers.map((srv) => [srv.id, knownMachineId(srv) || srv.label || srv.id]));
+    const idents = serverIdents(useServers.getState().servers);
     return new Set(linkedChildrenForParent(useSessions.getState().rows, { serverId, serverIdent: idents.get(serverId) ?? null, name }, idents)
       .map((child) => child.displayName));
   }, [openingEvents, serverId, rota, name]);
