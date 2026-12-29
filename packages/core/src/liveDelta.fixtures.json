@@ -1,0 +1,68 @@
+[
+  {
+    "name": "texto com acento que só cresce",
+    "base": "{\"session\":\"s\",\"text\":\"A ação começou\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "next": "{\"session\":\"s\",\"text\":\"A ação começou às três\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "delta": {"base": 73, "ops": [[37, 0, " às três"]]}
+  },
+  {
+    "name": "texto depois de emoji",
+    "base": "{\"session\":\"s\",\"text\":\"Pronto 😀\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "next": "{\"session\":\"s\",\"text\":\"Pronto 😀 e segue 🎉\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "delta": {"base": 68, "ops": [[32, 0, " e segue 🎉"]]}
+  },
+  {
+    "name": "emoji trocado por outro da mesma metade alta",
+    "base": "{\"session\":\"s\",\"text\":\"ok 😀 fim\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "next": "{\"session\":\"s\",\"text\":\"ok 😁 fim\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "delta": {"base": 68, "ops": [[26, 2, "😁"]]}
+  },
+  {
+    "name": "emoji trocado por outro da mesma metade baixa",
+    "base": "{\"session\":\"s\",\"text\":\"ok 😀 fim\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "next": "{\"session\":\"s\",\"text\":\"ok 🨀 fim\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "delta": {"base": 68, "ops": [[26, 2, "🨀"]]}
+  },
+  {
+    "name": "escape cortado no meio",
+    "base": "{\"text\":\"fim\\n\"}",
+    "next": "{\"text\":\"fim\\\" e mais\"}",
+    "delta": {"base": 16, "ops": [[13, 1, "\" e mais"]]}
+  },
+  {
+    "name": "texto trocado inteiro",
+    "base": "{\"session\":\"s\",\"text\":\"Primeira resposta\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "next": "{\"session\":\"s\",\"text\":\"Outro começo, outro bloco\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "delta": {"base": 76, "ops": [[23, 17, "Outro começo, outro bloco"]]}
+  },
+  {
+    "name": "marcas da prévia mudam junto com o texto",
+    "base": "{\"session\":\"s\",\"text\":\"linha da tela\",\"md\":false,\"full\":false,\"vivo\":true}",
+    "next": "{\"session\":\"s\",\"text\":\"linha da tela inteira\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "delta": {"base": 74, "ops": [[36, 24, " inteira\",\"md\":true,\"full\":tru"]]}
+  },
+  {
+    "name": "vazio limpa",
+    "base": "{\"session\":\"s\",\"text\":\"Resposta pronta\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "next": "{\"session\":\"s\",\"text\":\"\",\"md\":true,\"full\":true,\"vivo\":true}",
+    "delta": {"base": 74, "ops": [[23, 15, ""]]}
+  },
+  {
+    "name": "quadro repetido",
+    "base": "{\"text\":\"igual\"}",
+    "next": "{\"text\":\"igual\"}",
+    "delta": {"base": 16, "ops": []}
+  },
+  {
+    "name": "ferramenta fecha as aspas do JSON",
+    "base": "{\"text\":\"{\\\"input\\\": {\\\"command\\\": \\\"ls -l\\\"}, \\\"nome\\\": \\\"Bash\\\"}\"}",
+    "next": "{\"text\":\"{\\\"input\\\": {\\\"command\\\": \\\"ls -la\\\", \\\"description\\\": \\\"Lista a pasta\\\"}, \\\"nome\\\": \\\"Bash\\\"}\"}",
+    "delta": {"base": 68, "ops": [[42, 0, "a\\\", \\\"description\\\": \\\"Lista a pasta"]]}
+  },
+  {
+    "name": "janela da ferramenta anda",
+    "base": "{\"text\":\"{\\\"input\\\": {\\\"content\\\": \\\"[…] ha 0 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 1 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 2 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 3 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 4 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 5 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 6 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 7 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 8 já \\\\\\\"pronta\\\\\\\" 😀\\\\nli\\\", \\\"file_path\\\": \\\"/tmp/ação.md\\\"}, \\\"nome\\\": \\\"Write\\\"}\"}",
+    "next": "{\"text\":\"{\\\"input\\\": {\\\"content\\\": \\\"[…] onta\\\\\\\" 😀\\\\nlinha 1 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 2 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 3 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 4 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 5 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 6 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 7 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 8 já \\\\\\\"pronta\\\\\\\" 😀\\\\nlinha 9 já \\\\\\\"p\\\", \\\"file_path\\\": \\\"/tmp/ação.md\\\"}, \\\"nome\\\": \\\"Write\\\"}\"}",
+    "delta": {"base": 379, "ops": [[41, 14, ""], [305, 0, "nha 9 já \\\\\\\"p"]]}
+  }
+]

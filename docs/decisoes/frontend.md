@@ -422,7 +422,13 @@ O que os clientes ouvem em `/events`:
 
 - `message` — transcript events: `user_msg` / `assistant_msg` / `tool_use` / `tool_result`.
 - `state` — live state + status line (model / context / cost / rate badges).
-- `preview` — live in-flight assistant text (full-replace; dropped when the real block commits).
+- `preview` — live in-flight assistant text (dropped when the real block commits). `pensamento` e `ferramenta` são o mesmo
+  para o raciocínio e a ferramenta em voo. Os três levam o texto inteiro a cada quadro; ao app que anuncia `live_delta=1`, a
+  conexão manda o primeiro inteiro e depois `<evento>_delta`, `{base, ops: [[from, del, ins]…]}` em UTF-16 sobre o dado cru do
+  último quadro que ELA escreveu, sempre que for menor. O app refaz o quadro inteiro (`applyLiveDelta`) antes das regras da
+  tela; base que não confere reconecta. Texto `""` continua sendo o sinal de limpar. O formato mora em `live_delta.rs` e
+  `liveDelta.ts` e muda nos dois juntos, com `liveDelta.fixtures.json`.
+  [Medição](#texto-ao-vivo-da-conversa-vai-como-diferença-29122026).
 - `ask_question` — opens the native AskUserQuestion sheet.
 - `ping` — liveness heartbeat; resets a 25s watchdog that reconnects on half-open connections.
 - `reset` — transcript swapped (e.g. `/clear`) → wipe and reload history. Troca de provider
@@ -623,6 +629,30 @@ O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arqu
 - **O vendor não mudou.**
 - **No app inteiro o ganho é de 2,6x.** `app.pronto` em release, com os outros PRs da mesma série: 978 ms antes e 372 ms depois com
   as fontes fora do cache (cinco rodadas alternadas); quente, 254 e 258 ms (nove).
+
+## Texto ao vivo da conversa vai como diferença (29/12/2026)
+
+Com o agente escrevendo, `preview`, `pensamento` e `ferramenta` reenviavam o texto acumulado inteiro a cada 150 ms, sem compressão.
+O app agora anuncia `live_delta=1` e recebe só o que mudou.
+
+Calculado por simulação sobre conversas gravadas nesta máquina (só contagem), com 50 caracteres por quadro, bytes do SSE:
+
+| Amostra | Inteiro | Diferença |
+|---|---|---|
+| Uma resposta de 10 mil caracteres | 1,06 MB | 24 KB |
+| 60 conversas mais recentes de até 20 MB | 271 MB | 8,7 MB |
+| 60 conversas mais recentes, de qualquer tamanho | 16,3 GB | 0,32 GB |
+
+- **A ferramenta longa pede duas trocas, não uma.** Acima de 8 mil caracteres ela leva só o fim do texto, e a cada quadro o começo da
+  janela anda. Com uma troca só, a amostra de até 20 MB ficava em 222 MB: quase tudo era a janela reenviada. Por isso `ops` é uma
+  lista: tira do começo e põe no fim. O quanto a janela andou é procurado posição por posição, porque tabela e régua se repetem. Acima
+  de 64 KB não se procura, e vai uma troca só: cabe a janela inteira em chinês ou russo, que sai com cada letra escapada.
+- **Diferença medida na saída da conexão** (`device_stream`), sobre o último quadro que ela escreveu. A fila guarda os quadros inteiros
+  e não pula nenhum, então aparelho lento, que entrou depois ou que voltou de um `reset` parte sempre do que recebeu.
+- **Sobre o dado cru, não sobre o campo `text`.** As marcas `md` e `full` e as aspas que fecham o JSON da ferramenta entram na mesma
+  conta. O preço é escapar de novo as aspas e quebras do trecho novo.
+- **Compatível.** Servidor antigo ignora o parâmetro e manda inteiro; app antigo e desktop não anunciam e recebem inteiro.
+- **Não medido no aparelho.** Os números são de bytes; bateria, memória e CPU do celular não foram medidos.
 
 ## Conexão SSE do celular sem meio segundo de espera (26/12/2026)
 
