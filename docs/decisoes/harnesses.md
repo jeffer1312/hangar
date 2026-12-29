@@ -4974,6 +4974,16 @@ espera apareceu como `HTTP 499`.
 - **Instruções do projeto**: a confiança da pasta e o `AGENTS.override.md` valem também na conta ainda não preparada, sem
   esperar o preparo.
 
+## Em bypass, o Claude sem terminal não para num cartão de ferramenta (29/12/2026)
+
+O comando que a CLI não confere, devolvido uma vez e repetido pelo agente, virava cartão, e a sessão em bypass ficava parada até
+alguém ver. Agora ele é devolvido sempre. Medido em 29/12/2026 só no motor, com pedidos `can_use_tool` montados
+(`bypass_returns_an_unchecked_command_every_time_and_never_asks_the_person`, em bypass e em plano com base em bypass): três
+devoluções seguidas do mesmo comando, nenhum cartão, e da segunda em diante a mensagem que não manda reescrever de novo.
+
+Sem prova: sessão real do Claude insistindo no comando. Não há limite de repetições; cada devolução deixa uma linha na conversa. A
+mensagem não sugere gravar o comando num script, porque a CLI não confere o que está dentro dele e a trava do `rm` se perderia.
+
 ## Sugestão de plugins do Codex desligada (28/12/2026)
 
 Com `features.tool_suggest` (padrão ligado no codex-cli 0.177.4), o Codex lê `cache/remote_plugin_catalog/*.json` antes de cada
