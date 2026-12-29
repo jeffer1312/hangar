@@ -65,8 +65,6 @@ import {
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMessage, settleQueued, type PendingMsg } from '../chat/pending';
-import { firstOwnerMessage } from '../chat/openingView';
-import { hidesInternalReplies } from './coordinationBeta';
 import { useServers } from './servers';
 import { openingChat } from '../net/chatOpen';
 import { holdDiagUploads } from '../net/diagHold';
@@ -95,8 +93,6 @@ let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
 // Nos testes o fim da conversa não é pedido; os da abertura o ligam.
 let openingTail = process.env.VITEST ? 0 : 40;
 const NO_OPENING: ChatEvent[] = [];
-// Itens resumidos (um trecho de ferramentas é um só) lidos atrás da mensagem que abriu o turno.
-const OPENING_BACK = 20;
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
@@ -467,15 +463,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   async function readOpening(g: number, signal: AbortSignal, target: Server): Promise<void> {
     try {
-      const waiting = () => g === histGen && useChatStore.getState().loading;
-      let opening = await getHistory(name, openingTail, signal, undefined, target);
-      const cursor = pageCursor(opening);
-      // Num turno longo o fim é só ferramenta, e sem a mensagem que o abriu a tela não sabe quais falas são internas.
-      if (waiting() && cursor && hidesInternalReplies(serverId, name) && firstOwnerMessage(opening) < 0) {
-        const back = await getHistoryPage(name, cursor, OPENING_BACK, signal, target);
-        if (Array.isArray(back)) opening = [...back, ...opening];
-      }
-      if (waiting()) useChatStore.setState({ opening });
+      const opening = await getHistory(name, openingTail, signal, undefined, target);
+      if (g === histGen && useChatStore.getState().loading) useChatStore.setState({ opening });
     } catch {
       // A leitura da cauda inteira, que corre junto, é quem mostra a falha.
     }

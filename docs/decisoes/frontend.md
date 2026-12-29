@@ -3608,12 +3608,15 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   confirmava ou confirmava pela mensagem errada, e a página resumida escondia detalhe das ferramentas.
 - **O que a troca não pode mexer.** A cauda inteira entra em cima do que já está na tela. O botão de ir ao fim contava isso como mensagem
   nova, e o trecho de ferramentas cortado no começo mudava de chave e fechava se a pessoa o tinha aberto.
-- **Nova coordenação.** Sem a mensagem que abriu o turno não dá para saber se as falas são internas: a lista começa na primeira
-  mensagem do dono. Sem nenhuma entre os 40, uma segunda leitura traz os 20 itens de trás, resumidos, para achá-la; sem ela também ali,
-  espera a cauda inteira. Em 37 conversas do Claude de dois dias, 83% dos instantes não tinham mensagem do dono nos últimos 40 eventos, e 13%
-  não a tinham nos últimos 20 itens resumidos (conta sobre os transcripts). O recado de uma filha já encerrada, cujo vínculo só está na
-  parte mais antiga, ainda pode aparecer e sumir na troca.
-- **Medido no iPhone, no Wi-Fi, antes da segunda leitura.** Conversa parada: mensagens em 778 a 915 ms do toque, com a cauda inteira
-  pronta em 1.013 a 1.293 ms. Conversa trabalhando, sem ganho: 1.536 a 2.088 ms, sempre depois da cauda.
-  Em 1 de 5 gravações de conversa parada a lista deslocou por um quadro (cerca de 50 ms) na troca.
-- **Sem prova ainda.** O ganho na conversa trabalhando com a segunda leitura, e a abertura no 4G.
+- **Nova coordenação.** Um recado de outra sessão abre turno de falas internas, e sem o que veio antes não dá para saber quais. Com
+  recado entre os 40, a lista começa na primeira mensagem do dono, e sem nenhuma espera a cauda inteira. Sem recado, os 40 aparecem todos,
+  mesmo que a mensagem do dono tenha ficado para trás. Antes a falta dela também fazia esperar, e isso era quase toda conversa
+  trabalhando: 8.939 de 10.514 instantes não tinham mensagem do dono nem recado nos 40, e só em 23 deles o turno era de recado, com fala
+  que apareceria para sumir (31 conversas do Claude de três dias, um instante a cada 3 eventos, classificação aproximada). O recado de
+  uma filha já encerrada, cujo vínculo só está na parte mais antiga, também pode aparecer e sumir na troca.
+- **Descartado: procurar a mensagem do dono numa segunda leitura resumida.** No servidor ela varre o transcript desde o começo, e a prévia
+  podia mostrar mensagens de antes dos 400, que sumiam na troca.
+- **Medido no iPhone, no Wi-Fi, com a regra antiga.** Conversa parada: mensagens em 778 a 915 ms do toque, com a cauda inteira pronta em
+  1.013 a 1.293 ms. Conversa trabalhando, sem ganho: 1.536 a 2.088 ms, sempre depois da cauda. Em 1 de 5 gravações de conversa parada a
+  lista deslocou por um quadro (cerca de 50 ms) na troca.
+- **Sem prova ainda.** O ganho na conversa trabalhando com a regra nova, e a abertura no 4G.

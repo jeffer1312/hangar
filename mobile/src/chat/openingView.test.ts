@@ -21,11 +21,18 @@ describe('openingView', () => {
     expect(view.agentRuns.map((agent) => agent.id).sort()).toEqual(['done', 'open']);
   });
 
-  it('com as falas internas escondidas, começa na primeira mensagem que abre um turno', () => {
+  it('com as falas internas escondidas, um recado no fim da conversa faz começar na primeira mensagem do dono', () => {
     const events = [said('a0'), { ...asked('queued-1'), queued_delivered: false }, asked('c1', '[de: api] [filha] terminei'), said('a'), asked('u1'), said('a1')];
     expect(openingView(events, { ...base, hidesInternal: true })?.events.map((ev) => ev.id)).toEqual(['u1', 'a1']);
-    expect(openingView([said('a0')], { ...base, hidesInternal: true })).toBeNull();
+    expect(openingView([said('a0'), asked('c1', '[de: api] [filha] terminei'), said('a')], { ...base, hidesInternal: true })).toBeNull();
     expect(openingView(events, base)?.events).toBe(events);
     expect(openingView([], base)).toBeNull();
+  });
+
+  it('com as falas internas escondidas, turno longo sem recado nenhum aparece inteiro, com ou sem a mensagem que o abriu', () => {
+    const work = [said('a0'), said('a1')];
+    expect(openingView(work, { ...base, hidesInternal: true })?.events).toBe(work);
+    const later = [said('a0'), asked('u1'), said('a1')];
+    expect(openingView(later, { ...base, hidesInternal: true })?.events).toBe(later);
   });
 });
