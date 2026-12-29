@@ -1000,7 +1000,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
   ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
   `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
-  máscaras mudam; os clientes só exibem. [Decisão](#prints-de-antes-e-depois-da-tela-05122026).
+  máscaras mudam; os clientes só exibem. Miniatura pede `?w=` (largura mostrada × densidade da tela), que só vale para
+  `before.png` e `after.png`; a comparação aberta e a diferença usam o original.
+  [Decisão](#prints-de-antes-e-depois-da-tela-05122026) e [miniaturas](#miniatura-dos-prints-reduzida-no-servidor-29122026).
 - **Junto dos prints vai a cópia em HTML da página (`assets/snapshot.js`), sem script, sem `on*` e sem
   senha.** A comparação em HTML (`GET .../visual/{id}/compare`) embute as duas cópias em iframes
   `sandbox="allow-same-origin"` sem `allow-scripts`; o único script é o da casca, com nonce. Abre para o
@@ -11400,6 +11402,22 @@ e na Revisão do celular.
   avisa que a lista mudou.
 - **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
   não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.
+
+## Miniatura dos prints reduzida no servidor (29/12/2026)
+
+No celular, o cartão do fim do turno (58 pt) e a aba Revisão (92 pt, até 30 pares) buscavam os PNG inteiros para
+desenhar as miniaturas.
+
+- **Escolha.** `before.png` e `after.png` aceitam `?w=` pelo mesmo redutor das imagens da conversa (`thumbnail.rs`):
+  16 a 1024, fora disso 422; imagem com transparência continua PNG. O cache segue `immutable`, porque a largura faz
+  parte da URL. O lado menor fica com `w` e a miniatura mostra no máximo `w` de largura, então nunca falta pixel.
+- **Fora.** `diff.png` ignora `w`: reduzida, a mudança pequena sumiria. A comparação aberta pede o original.
+- **Medido.** 13 prints locais de 1280×800: média de 596 KB. A mesma redução simulada no ImageMagick (JPEG 80) deu 8,3 KB
+  com `w=174` e 19,1 KB com `w=276` (58 e 92 pt em tela de densidade 3). Por conta, 60 miniaturas na Revisão caem de 35,7 MB
+  para 1,1 MB, e a imagem decodificada, de 4,1 MB para 0,2 e 0,5 MB.
+- **Custo.** O original não fica mais no cache por causa da miniatura: a primeira abertura de cada comparação o busca na hora.
+- **Versões misturadas.** Servidor antigo ignora `w` e manda o original; app antigo não manda `w`.
+- **Sem prova ainda.** Memória, rede e tempo não foram medidos num aparelho.
 
 
 ## Comparação em HTML (11/12/2026)

@@ -45,7 +45,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 
 import { VisualCompareSheet } from './VisualCompareSheet';
-import { VisualThumb, VisualTurnCard } from './VisualCard';
+import { VisualPairLine, VisualThumb, VisualTurnCard } from './VisualCard';
 import { _resetVisualForTests, useVisualStore, visualKey } from './store';
 
 const pair = (id: string, url: string, extra: Record<string, unknown> = {}): VisualPair => parseVisualPair({
@@ -161,6 +161,14 @@ describe('VisualThumb', () => {
     act(() => { container.querySelector('img')!.dispatchEvent(new Event('error')); });
     thumb('http://pc/b.png', 'novo');
     expect(container.querySelector('img')?.getAttribute('data-auth')).toBe('Bearer novo');
+  });
+});
+
+describe('VisualPairLine', () => {
+  // Escala 3 do mock: 58 pt no cartão da conversa e 92 pt na aba Revisão.
+  it.each([[58, 174], [92, 276]])('miniatura de %i pt pede %i px ao servidor', (thumb, pixels) => {
+    act(() => root.render(createElement(VisualPairLine, { pair: first, server: srv, name: 'sess', index: 0, thumb, onPress: vi.fn() })));
+    expect(images()).toEqual([`${src(first, 'before')}?w=${pixels}`, `${src(first, 'after')}?w=${pixels}`]);
   });
 });
 
