@@ -6,8 +6,8 @@ use crate::tail::sse_frame;
 const LIVE: [&str; 3] = ["preview", "pensamento", "ferramenta"];
 /// Menos que isto em comum não é a mesma janela.
 const SLIDE_MIN: usize = 32;
-/// A janela de um texto da ferramenta cabe aqui; a busca num texto repetitivo cresce com o quadrado do tamanho.
-const SLIDE_MAX: usize = 32 * 1024;
+/// Cabe a janela da ferramenta com cada caractere escapado (`\\uXXXX`); a busca num texto repetitivo cresce com o quadrado disto.
+const SLIDE_MAX: usize = 64 * 1024;
 
 /// O último quadro ao vivo que uma conexão escreveu, por evento: a diferença parte dele, nunca do último produzido.
 #[derive(Default)]
@@ -103,7 +103,9 @@ mod tests {
     fn a_growing_tool_input_is_rebuilt_exactly_and_its_window_stays_small() {
         // A régua se parece com ela mesma em todo lugar: o quanto a janela andou só se acha olhando cada posição.
         let ruler = format!("{} ", "=-".repeat(300));
-        for (start, end, lines, small) in [("linha ", " \"ação\" 😀\n", 600, 400), (ruler.as_str(), "\n", 60, 1_500)] {
+        for (start, end, lines, small) in [("linha ", " \"ação\" 😀\n", 600, 400), (ruler.as_str(), "\n", 60, 1_500),
+            // Fora do ASCII o dado leva `\\uXXXX`, e a mesma janela pesa sete vezes mais.
+            ("第", "：这一行说明没有空格，每次只多出一点点文字，用来检查窗口移动的距离。\n", 260, 1_500)] {
             let (mut sent, mut content, mut seen, mut big) = (LiveSent::default(), String::new(), String::new(), 0);
             for line in 0..lines {
                 content.push_str(&format!("{start}{line}{end}"));

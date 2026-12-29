@@ -612,7 +612,7 @@ Calculado por simulação sobre conversas gravadas nesta máquina (só contagem)
 - **A ferramenta longa pede duas trocas, não uma.** Acima de 8 mil caracteres ela leva só o fim do texto, e a cada quadro o começo da
   janela anda. Com uma troca só, a amostra de até 20 MB ficava em 222 MB: quase tudo era a janela reenviada. Por isso `ops` é uma
   lista: tira do começo e põe no fim. O quanto a janela andou é procurado posição por posição, porque tabela e régua se repetem. Acima
-  de 32 KB não se procura, e vai uma troca só.
+  de 64 KB não se procura, e vai uma troca só: cabe a janela inteira em chinês ou russo, que sai com cada letra escapada.
 - **Diferença medida na saída da conexão** (`device_stream`), sobre o último quadro que ela escreveu. A fila guarda os quadros inteiros
   e não pula nenhum, então aparelho lento, que entrou depois ou que voltou de um `reset` parte sempre do que recebeu.
 - **Sobre o dado cru, não sobre o campo `text`.** As marcas `md` e `full` e as aspas que fecham o JSON da ferramenta entram na mesma
