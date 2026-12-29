@@ -11,11 +11,13 @@ import {
   errorText, openVisualInBrowser, setVisualMasks, visualCompareSource, visualImageSource, visualPath, visualPercent, visualSizeLabel,
   type VisualPair,
 } from '@hangar/core';
+import { thumbWidth } from '../../chat/thumbs';
 import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { SwipeCompare } from '../workReview/CompareCurtain';
+import { VISUAL_CARD_THUMB } from './VisualCard';
 import { applyVisualPair, useVisualStore, visualKey } from './store';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -74,6 +76,9 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
     before: visualImageSource(server, name, pair, 'before'),
     after: visualImageSource(server, name, pair, 'after'),
     diff: visualImageSource(server, name, pair, 'diff'),
+    // A miniatura do cartão já está no aparelho: aparece enquanto o original baixa.
+    beforeThumb: visualImageSource(server, name, pair, 'before', thumbWidth(VISUAL_CARD_THUMB)),
+    afterThumb: visualImageSource(server, name, pair, 'after', thumbWidth(VISUAL_CARD_THUMB)),
   } : null), [server, name, pair]);
 
   if (!pair || !server || !sources) return null;
@@ -119,17 +124,17 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
     if (shown === 'side') {
       content = (
         <VisualSideBySide gap={gap}
-          before={<Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width: half, height }} />}
-          after={<Image source={sources.after} recyclingKey={sources.after.uri} contentFit="fill" style={{ width: half, height }} />} />
+          before={<Image source={sources.before} placeholder={sources.beforeThumb} placeholderContentFit="fill" recyclingKey={sources.before.uri} contentFit="fill" style={{ width: half, height }} />}
+          after={<Image source={sources.after} placeholder={sources.afterThumb} placeholderContentFit="fill" recyclingKey={sources.after.uri} contentFit="fill" style={{ width: half, height }} />} />
       );
     } else if (shown === 'swipe') {
-      content = <SwipeCompare key={pair.id} before={sources.before} after={sources.after} width={width} height={height}
+      content = <SwipeCompare key={pair.id} before={sources.before} after={sources.after} beforePlaceholder={sources.beforeThumb} afterPlaceholder={sources.afterThumb} width={width} height={height}
         leftTag={m.work_review_before()} rightTag={m.work_review_after()} gesture="pinch" framed={false} />;
     } else if (shown === 'onion') {
       content = (
         <VisualOnion width={width} height={height} overStyle={{ opacity: opacity / 100 }} rightTag={m.visual_opacity_after({ pct: opacity })}
-          before={<Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width, height }} />}
-          after={<Image source={sources.after} recyclingKey={sources.after.uri} contentFit="fill" style={{ width, height }} />} />
+          before={<Image source={sources.before} placeholder={sources.beforeThumb} placeholderContentFit="fill" recyclingKey={sources.before.uri} contentFit="fill" style={{ width, height }} />}
+          after={<Image source={sources.after} placeholder={sources.afterThumb} placeholderContentFit="fill" recyclingKey={sources.after.uri} contentFit="fill" style={{ width, height }} />} />
       );
     } else {
       content = <Image source={sources.diff} recyclingKey={sources.diff.uri} contentFit="fill" style={{ width, height }}

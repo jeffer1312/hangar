@@ -6,6 +6,19 @@ Referência das rotas do dono documentadas fora do código. Arquitetura e instal
 `items` com referências de artefatos Claude (`id`, `url`, `title` e `version` opcional).
 A consulta é passiva e não publica conteúdo.
 
+**Lista ao vivo:** `GET /api/sessions/events` manda no evento `sessions` a lista inteira, um array de linhas, a cada mudança.
+Com `list_delta=1` na URL, os quadros `sessions` dessa conexão são objetos:
+
+| Quadro | Quando | O que o cliente faz |
+| --- | --- | --- |
+| `{seq, rows}` | o primeiro, e sempre que a diferença não for menor | troca a lista |
+| `{base, seq, rows, removed, order?}` | os seguintes | sobre o retrato `base`: tira os nomes de `removed`, troca no lugar as linhas de `rows` e põe as novas no fim. `order`, com todos os nomes, só vem quando a ordem não é essa |
+
+`seq` identifica o retrato e não diz nada além disso. Com um `base` que não é o seu, o cliente fecha a conexão e abre outra sem
+`list_delta`. `GET /api/sessions?list_delta=1` devolve o retrato em `x-hangar-list-rev`; mandado em `list_rev` na lista ao vivo aberta em seguida,
+o primeiro quadro já sai como diferença sobre ele. Vale uma vez, só para quem leu e enquanto o servidor não reinicia; fora disso,
+sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
+
 **Modo noite (Rust, somente o dono):** `GET /api/night` traz o estado, as sessões e o prazo das perguntas abertas;
 `POST /api/night` liga ou atualiza (hora de fim, sessões de fora, quem pode mesclar) e `POST /api/night/stop` desliga.
 `GET /api/night/reports` lista os relatórios e `POST /api/night/reports` marca visto, autoriza um item ou troca uma escolha.
@@ -27,6 +40,10 @@ A consulta é passiva e não publica conteúdo.
 | `POST` e `GET /api/main-machine/heavy` | outra máquina | a ordem de um toque (uma entrada por pedido) e como ela está |
 | `POST /api/main-machine/heavy/copy` | outra máquina | a ordem de `differences/copy`; o andamento sai no `GET` de `heavy` |
 | `POST /api/main-machine/wake` | outra máquina | avisa que há novidade; a resposta traz a escolha em vigor |
+
+**Pasta do assistente próprio (somente o dono):** `GET /api/own-assistant` devolve `{name, folder, base}` (`base`: onde as pastas
+das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
+`assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
 **Tarefas por horário (Rust, somente o dono):** `GET /api/scheduled-tasks` lista as tarefas e o
 fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolver a mesma tarefa)

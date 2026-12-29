@@ -72,7 +72,10 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   return (
     <View ref={screenRef} onLayout={onScreenLayout} collapsable={false} testID="session-avatar" style={[styles.avatar, { width: size, height: size }]} pointerEvents="none"
       accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      {working ? <Animated.View style={[styles.glow, { borderRadius: size / 2, backgroundColor: accent, boxShadow: `0px 0px 10px ${accent}` }, glow]} /> : null}
+      {/* No iOS, cada opacidade nova refaz a sombra da própria view: a sombra fica numa parada, dentro da que anima. */}
+      {working ? <Animated.View style={[styles.glow, glow]}>
+        <View testID="session-avatar-glow" style={[styles.glowFill, { borderRadius: size / 2, backgroundColor: accent, boxShadow: `0px 0px 10px ${accent}` }]} />
+      </Animated.View> : null}
       {orbiting ? <Animated.View testID="session-avatar-subagents-ring" style={[styles.orbit, slowOrbit]}>
         <Svg width={size} height={size}>
           <Circle cx={size / 2} cy={size / 2} r={dashR} fill="none" stroke={accent} strokeWidth={1.5}
@@ -106,7 +109,8 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
 const styles = StyleSheet.create((theme) => ({
   avatar: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', inset: 1, borderWidth: 1.5, borderRadius: theme.base.radius.full },
-  glow: { position: 'absolute', inset: 3, borderRadius: theme.base.radius.full },
+  glow: { position: 'absolute', inset: 3 },
+  glowFill: { position: 'absolute', inset: 0 },
   orbit: { position: 'absolute', inset: 0 },
   context: { position: 'absolute', top: 0, left: 0 },
   dot: { position: 'absolute', top: -0.75, left: 15.5, width: 5, height: 5, borderRadius: theme.base.radius.full },

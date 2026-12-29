@@ -43,6 +43,8 @@ function createMobileMessages({ getLocale, loadLocale }) {
         if (prop === '__esModule') return true;
         if (prop === 'm' || prop === 'default') return proxy;
         if (prop === 'then' || typeof prop !== 'string') return undefined;
+        // Os dois idiomas têm as mesmas chaves: achou no dicionário já carregado, o idioma só importa ao chamar.
+        if (cachedDict && hasKey(cachedDict, prop)) return messageFn(prop);
         if (!hasKey(dictFor(getLocale()), prop)) return undefined;
         return messageFn(prop);
       },

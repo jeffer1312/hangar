@@ -44,9 +44,12 @@ export type SwipeDivider = ReturnType<typeof useSwipeDivider>;
  * A cortina em si: arrastar a divisória revela o depois sobre o antes. Sem `divider` ela guarda a própria posição
  * (remonte com `key` para voltar ao meio); com ele, a posição sobrevive à troca de lugar da cortina (tela cheia).
  */
-export function SwipeCompare({ before, after, width, height, leftTag, rightTag, gesture = 'free', framed = true, onLoad, divider, drawing }: {
+export function SwipeCompare({ before, after, width, height, leftTag, rightTag, gesture = 'free', framed = true, onLoad, divider, drawing, beforePlaceholder, afterPlaceholder }: {
   before: Source | null;
   after: Source | null;
+  /** Miniatura mostrada enquanto a imagem do lado baixa. */
+  beforePlaceholder?: Source;
+  afterPlaceholder?: Source;
   width: number;
   height: number;
   leftTag: string;
@@ -91,12 +94,12 @@ export function SwipeCompare({ before, after, width, height, leftTag, rightTag, 
         accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
         onAccessibilityAction={(e) => adjust(e.nativeEvent.actionName === 'increment' ? STEP : -STEP)}>
         {before ? drawing ? <View style={{ width, height }}>{drawing('before')}</View>
-          : <Image source={before} recyclingKey={before.uri} contentFit="cover" contentPosition="top left"
+          : <Image source={before} placeholder={beforePlaceholder} placeholderContentFit="cover" recyclingKey={before.uri} contentFit="cover" contentPosition="top left"
             onLoad={onLoad ? (e) => onLoad('before', e) : undefined} style={{ width, height }} /> : null}
         {after ? <Animated.View style={[styles.clip, clip]}>
           <Animated.View style={[styles.shifted, { width, height }, shifted]}>
             {drawing ? <View style={{ width, height }}>{drawing('after')}</View>
-              : <Image source={after} recyclingKey={after.uri} contentFit="cover" contentPosition="top left"
+              : <Image source={after} placeholder={afterPlaceholder} placeholderContentFit="cover" recyclingKey={after.uri} contentFit="cover" contentPosition="top left"
                 onLoad={onLoad ? (e) => onLoad('after', e) : undefined} style={{ width, height }} />}
           </Animated.View>
         </Animated.View> : null}

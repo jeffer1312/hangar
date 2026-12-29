@@ -583,6 +583,7 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   sincronia: "a conversa saiu de sincronia",
   par_attach: "não deu para ligar ao par",
   page: "o aviso de página nova na conversa chegou ilegível",
+  list_base_unknown: "o app não tinha a lista sobre a qual veio a mudança e pediu a lista inteira",
   ai_consent_host_missing: "o app não tinha onde abrir o aviso de envio à IA",
   ai_consent_present_timeout: "o aviso de envio à IA não apareceu a tempo",
   ai_consent_save_failed: "o aceite de envio à IA não foi gravado no celular",
