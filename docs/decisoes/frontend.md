@@ -306,9 +306,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
-  - Conexão sem cursor só dispensa a releitura da cauda se o primeiro evento do reenvio que marca posição já está na tela (fila, nota
-    local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é relida no `caught_up`.
-    [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
+  - Depois de aplicar a cauda do `/history`, a conexão parte do cursor que veio com ela (`x-hangar-history-cursor`), na abertura e
+    na volta do fundo; ele nunca recua a posição que o SSE já alcançou. Sem o cabeçalho, fica a posição da conexão anterior ou
+    nenhuma. O `ETag` da abertura é guardado, e a primeira volta já pergunta por ele.
+    [Medição](#histórico-diz-de-onde-a-conexão-continua-29122026).
+  - Conexão sem cursor, ou com o que veio do histórico, só dispensa a releitura da cauda se o primeiro evento do reenvio que marca
+    posição já está na tela (fila, nota local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é
+    relida no `caught_up`. [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -3199,7 +3203,35 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
 - **Custo.** A abertura comum não ganha pedido novo; só a que ficou sem prova relê a cauda. Servidor sem `settled` não manda
   `caught_up`, e a conversa fica como era.
 - **O reenvio continua em 200 linhas.** Encurtar para 32 e guardar o ETag desde a abertura foi tentado no #1314 e fechado: no
-  Android o cache HTTP do sistema já evita baixar de novo, e o ganho medido no aparelho foi nenhum.
+  Android o cache HTTP do sistema já evita baixar de novo, e o ganho medido no aparelho foi nenhum. Desde 29/12/2026 as 200 linhas
+  só valem para conexão sem cursor, e o ETag da abertura é guardado:
+  [Histórico diz de onde a conexão continua](#histórico-diz-de-onde-a-conexão-continua-29122026).
+
+## Histórico diz de onde a conexão continua (29/12/2026)
+
+- **Caso.** O celular baixava o mesmo trecho duas vezes. Na volta do fundo ele lia os 400 últimos eventos e abria o SSE com a posição
+  de antes, e o servidor reenviava, sem compressão, tudo o que o `/history` acabara de trazer. Na abertura, a conexão sem posição
+  recebia as 200 últimas linhas, também repetidas. Bytes do reenvio, p50, levantados antes de implementar, sem aparelho nem o código novo:
+
+  | Conexão | Antes | Com o cursor do histórico |
+  |---|---|---|
+  | volta com 50 / 150 / 350 eventos perdidos | 43 / 155 / 427 KB | cerca de 1,3 KB |
+  | abertura | 54 KB | 1,6 KB |
+
+- **Cursor.** A cauda do `/history` leva em `x-hangar-history-cursor` a linha do último evento devolvido, no formato do
+  `last_event_id`. Ele sai da própria leitura, que é sequencial: tudo o que vem antes dessa linha já foi lido, e o que foi gravado
+  depois chega pela conexão. A linha do cursor volta, e a tela a reconhece pelo id: é ela que prova que nada ficou no meio.
+- **Quando o cabeçalho não vem.** Página antiga e detalhe de trecho; conversa composta de mais de um agente; troca de agente que o
+  servidor não conseguiu conferir; resposta sem evento do transcript; e linha regravada pelo `--resume` depois do último evento,
+  porque o leitor que começa ali não tem com o que compará-la e a mostraria de novo. O app segue como antes.
+- **`/clear` entre a leitura e a conexão.** A chave do cursor é outra, o servidor manda a cauda da conversa nova, o primeiro quadro não
+  está na tela e a cauda é relida. Por isso o cursor do histórico passa pela mesma prova da conexão sem cursor.
+- **304.** Não traz cursor: o arquivo não mudou desde a leitura que o trouxe, e vale a posição que a conversa já alcançou.
+- **Recusado:** encurtar o reenvio para 32 linhas (#1314). Aqui a economia não depende de quantas linhas entraram no meio.
+- **Efeito do ETag guardado.** A conversa solta da memória fica com os 200 últimos eventos; reaberta sem mudança, o 304 a deixa assim e a
+  parte de cima vem ao subir, como já acontecia da segunda volta em diante.
+- **Sem prova ainda.** Nada foi medido em aparelho: nem o tempo de abertura e de volta, nem o tráfego real. No Android o cache HTTP já
+  poupava o corpo do `/history`; o reenvio do SSE não passa por ele.
 
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 

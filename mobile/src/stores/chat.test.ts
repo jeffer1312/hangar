@@ -2292,7 +2292,7 @@ describe('send vai ao servidor da conversa', () => {
 type Pedido = {
   url: string;
   init?: RequestInit;
-  responder: (body: ChatEvent[] | { ok: boolean; consumed?: boolean } | null, opts?: { status?: number; etag?: string }) => void;
+  responder: (body: ChatEvent[] | { ok: boolean; consumed?: boolean } | null, opts?: { status?: number; etag?: string; cursor?: string }) => void;
 };
 
 // fetch que só responde quando o teste manda: permite resposta atrasada chegar fora de ordem.
@@ -2304,10 +2304,12 @@ function fetchManual(): Pedido[] {
       pedidos.push({
         url: String(url),
         init,
-        responder: (body, { status = 200, etag } = {}) => res(new Response(
-          body === null ? null : JSON.stringify(body),
-          { status, headers: etag ? { ETag: etag } : {} },
-        )),
+        responder: (body, { status = 200, etag, cursor } = {}) => {
+          const headers = new Headers();
+          if (etag) headers.set('ETag', etag);
+          if (cursor) headers.set('x-hangar-history-cursor', cursor);
+          res(new Response(body === null ? null : JSON.stringify(body), { status, headers }));
+        },
       });
     })),
   );
@@ -2650,11 +2652,12 @@ describe('primeiro plano', () => {
     const line = (id: number | string) => ev({ id: typeof id === 'number' ? `s:${id}` : id, kind: 'assistant_msg', text: `linha ${id}` });
     const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
     const shown = (chat: ReturnType<typeof chatStore>) => chat.use.getState().events.map((e) => e.id);
-    async function opened(...ids: (number | string)[]) {
+    const opened = (...ids: (number | string)[]) => openedWith({}, ...ids);
+    async function openedWith(headers: { etag?: string; cursor?: string }, ...ids: (number | string)[]) {
       const requests = fetchManual();
       const chat = chatStore('srv1', 'sess');
       chat.retain();
-      requests[0].responder(ids.map(line));
+      requests[0].responder(ids.map(line), headers);
       await vi.advanceTimersByTimeAsync(0);
       const send = (id: number | string, at = `s:${id}`) => created.at(-1)!.trigger('message', JSON.stringify(line(id)), at);
       return { requests, chat, send };
@@ -2775,6 +2778,102 @@ describe('primeiro plano', () => {
       requests[1].responder(['nova:1', 'nova:2'].map(line));
       await vi.advanceTimersByTimeAsync(0);
       expect(shown(chat)).toEqual(['nova:1', 'nova:2']);
+      chat.release();
+    });
+
+    async function returned(chat: ReturnType<typeof chatStore>, requests: Pedido[], ids: (number | string)[] | null,
+      opts: { status?: number; etag?: string; cursor?: string }) {
+      chat.setForeground(false);
+      chat.setForeground(true);
+      requests.at(-1)!.responder(ids && ids.map(line), opts);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    test('abertura com o cursor do histórico conecta nele, recebe o que foi gravado no meio e a volta pergunta pelo ETag', async () => {
+      const { requests, chat, send } = await openedWith({ etag: '"v1"', cursor: 's:3' }, 1, 2, 3);
+      expect(created[0].url).toContain('last_event_id=s%3A3');
+      for (const id of [3, 4, 5]) send(id);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(1);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5']);
+
+      await returned(chat, requests, null, { status: 304 });
+      expect(new Headers(requests[1].init?.headers).get('If-None-Match')).toBe('"v1"');
+      // O 304 não traz cursor: vale o que a conversa já alcançou.
+      expect(created[1].url).toContain('last_event_id=s%3A5');
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5']);
+      chat.release();
+    });
+
+    test('volta do fundo continua do cursor da cauda, não do que a conexão antiga tinha alcançado', async () => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:2' }, 1, 2);
+      send(2); send(3);
+      await returned(chat, requests, [1, 2, 3, 4, 5, 6], { cursor: 's:6' });
+      expect(created[1].url).toContain('last_event_id=s%3A6');
+      send(6); send(7);
+      created[1].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(2);
+      expect(shown(chat)).toEqual(range(1, 7).map((id) => `s:${id}`));
+      chat.release();
+    });
+
+    test('volta sem costura troca a lista e continua do cursor dela', async () => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:2' }, 1, 2);
+      send(2);
+      await returned(chat, requests, [7, 8, 9], { cursor: 's:9' });
+      expect(created[1].url).toContain('last_event_id=s%3A9');
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      chat.release();
+    });
+
+    test('servidor sem o cursor: a abertura conecta sem posição e a volta usa a da conexão', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      expect(created[0].url).not.toContain('last_event_id');
+      send(2); send(3);
+      await returned(chat, requests, [1, 2, 3, 4], {});
+      expect(created[1].url).toContain('last_event_id=s%3A3');
+      expect(created[1].url).not.toContain('settled');
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4']);
+      chat.release();
+    });
+
+    test('cursor de uma leitura mais velha que a conexão não a faz recuar', async () => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:2' }, 1, 2);
+      chat.retry();
+      send(2); send(3);
+      requests[1].responder([1, 2].map(line), { cursor: 's:2' });
+      await vi.advanceTimersByTimeAsync(0);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A3');
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3']);
+      chat.release();
+    });
+
+    test('/clear entre o histórico com cursor e a conexão mostra só a conversa nova', async () => {
+      const { requests, chat, send } = await openedWith({ etag: '"v1"', cursor: 's:2' }, 1, 2);
+      expect(created[0].url).toContain('settled=1');
+      send('nova:1', 'nova:1');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder(['nova:1', 'nova:2'].map(line), { cursor: 'nova:2' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['nova:1', 'nova:2']);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=nova%3A2');
+      chat.release();
+    });
+
+    test('mensagem retida até a irmã chegar entra depois do cursor do histórico, sem recuá-lo', async () => {
+      const { requests, chat, send } = await openedWith({ cursor: 's:5' }, 1, 5, 'local-nota', 'queued-q');
+      send(5);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(1);
+      send('retida', 's:4');
+      expect(shown(chat)).toEqual(['s:1', 's:5', 'local-nota', 'queued-q', 'retida']);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A5');
       chat.release();
     });
 

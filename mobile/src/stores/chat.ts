@@ -246,8 +246,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // internos — fora do set() para não virar proxy
   let es: EventSourceLike | null = null;
   let lastEventId: string | null = null;
+  // Cursor que veio com o histórico: conexão que parte dele ainda precisa provar que segue na mesma conversa.
+  let historyCursor: string | null = null;
   let etag: string | null = null;
-  // Último evento que a tela tinha ao conectar sem cursor, enquanto não há prova de que o reenvio o alcançou.
+  // Último evento que a tela tinha ao conectar sem cursor do SSE, enquanto não há prova de que o reenvio o alcançou.
   let unprovenAfter: string | null = null;
   // Espera própria da releitura que falha: `retryDelay` volta ao mínimo a cada conexão aberta.
   let gapRetryDelay = SSE_RETRY_MIN_MS;
@@ -460,8 +462,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     try {
       const target = destino();
       if (!target) throw new Error(m.chat_servidor_removido());
-      const tail = await getHistory(name, TAIL_FIRST, signal, undefined, target);
+      const r = await getHistoryDesde(name, TAIL_FIRST, null, signal, undefined, target);
       if (g !== histGen) return;
+      if (r === 'igual') throw new Error(m.chat_nao_carregou_historico());
+      const tail = r.eventos;
       replaceOnHistory = false;
       for (const event of useChatStore.getState().events) if (olderIds.has(event.id)) cachedEvents.add(event);
       olderIds.clear();
@@ -473,6 +477,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         { cachedEvents: replacing ? new Set() : cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
       for (const id of merged.retired) retiredQueuedIds.add(id);
       aplicarEvents(tail.length ? merged.events : base.filter((event) => replacing || !cachedEvents.has(event)));
+      etag = r.etag;
+      resumeAfter(r.cursor);
       baseLoaded = true;
       useChatStore.setState({ error: '', olderFailed: '', olderDone: false });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
@@ -535,6 +541,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
         const had = new Set([...cachedEvents].map((event) => event.id));
         aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
+        resumeAfter(r.cursor);
         if (gap) clearLiveAfterShown(useChatStore.getState().events, shown);
         useChatStore.setState({ olderFailed: '', olderDone: false });
         return;
@@ -546,6 +553,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       for (const id of merged.retired) retiredQueuedIds.add(id);
       if (atual.every((event, i) => merged.events[i] === event)) {
         for (const ev of merged.events.slice(atual.length)) ingest(ev);
+        resumeAfter(r.cursor);
         return;
       }
       // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
@@ -561,6 +569,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
         if (edge === null) clearLiveFor(ev);
       }
+      resumeAfter(r.cursor);
       if (edge !== null) clearLiveAfterShown(events, shown);
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
@@ -727,6 +736,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     else applied.offset = Math.max(applied.offset, pos.offset);
   }
 
+  // Só depois de o histórico entrar na lista: antes, uma falha no meio pularia o que ele trazia. Sem o cursor
+  // (servidor antigo) fica o que já valia, e o SSE pode já estar mais adiante que o retrato.
+  function resumeAfter(cursor: string | undefined): void {
+    const pos = wirePosition(cursor);
+    if (!cursor || !pos || (applied?.stem === pos.stem && pos.offset < applied.offset)) return;
+    lastEventId = historyCursor = cursor;
+    noteApplied(pos);
+  }
+
   function ingest(ev: ChatEvent): void {
     let { events } = useChatStore.getState();
     let removedQueued = false;
@@ -879,7 +897,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     }
 
     const lastShown = useChatStore.getState().events.findLast((e) => !UNANCHORED_ID.test(e.id))?.id;
-    const unanchored = !lastEventId && baseLoaded && lastShown !== undefined;
+    const unanchored = (!lastEventId || lastEventId === historyCursor) && baseLoaded && lastShown !== undefined;
     // Primeiro quadro já na tela = o reenvio alcançou o histórico. Só vale se nada entrou depois de uma falta anterior.
     let proving = unanchored && (unprovenAfter === null || unprovenAfter === lastShown);
     if (unanchored && unprovenAfter === null) {
