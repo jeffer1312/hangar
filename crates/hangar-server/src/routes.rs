@@ -29,7 +29,7 @@ use crate::share::caller::{Caller, SessionPath};
 use crate::share::pair_routes::PairState;
 use crate::side::{Binding, Hub, Hubs, Lease, Out, Queued, SideCtx};
 use crate::tail::{self, Watchers};
-use crate::transcript::{InternalInfo, SKIPPED_LINES, history_etag, merged_history_with_notices};
+use crate::transcript::{InternalInfo, SKIPPED_LINES, history_etag, merged_history_resumable};
 
 const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
@@ -2137,7 +2137,7 @@ pub(crate) async fn history(
         let Some(events) = cut.apply(events, limit, 0) else { return history_cursor_missing(req.headers()) };
         let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events)));
         cors(req.headers(), response.headers_mut());
-        if let Some(mark) = cut.mark() { mark_history_page(req.headers(), response.headers_mut(), mark); }
+        if let Some(mark) = cut.mark() { mark_history(req.headers(), response.headers_mut(), HISTORY_PAGE_HEADER, HeaderValue::from_static(mark)); }
         return response;
     }
     if info.jsonl.as_ref().is_none_or(|path| path.as_os_str().is_empty()) { return missing(req.headers()) }
@@ -2147,8 +2147,10 @@ pub(crate) async fn history(
     // Com o chat ao vivo aberto, vale o transcript que o hub já confirmou: uma leitura solta da
     // descoberta não pode mostrar outra conversa que a do canal ao vivo.
     let fresh = Binding::from_info(&info);
+    let mut key = fresh.as_ref().map(|b| b.key.clone());
     if let Some(bound) = st.side.hubs.bound(&name).filter(|b| fresh.as_ref().is_some_and(|f| !b.changes_at_once(f))) {
         hreq.jsonl = bound.jsonl;
+        key = Some(bound.key);
     }
     tracing::debug!(session = %name, req = %diag_req(&req), "history");
     let inm = req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -2160,11 +2162,11 @@ pub(crate) async fn history(
     );
     let mark = cut.mark();
     // `None` = o evento do cursor não está no histórico.
-    let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>)>> {
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>, Option<u64>)>> {
         // A página depende do cursor, que o ETag não cobre.
         let etag = if cut == HistoryCut::Tail { history_etag(&hreq) } else { None };
         if etag.is_some() && etag == inm {
-            return Ok(Some((etag, None)));
+            return Ok(Some((etag, None, None)));
         }
         let skipped = SKIPPED_LINES.load(Ordering::Relaxed);
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
@@ -2181,21 +2183,22 @@ pub(crate) async fn history(
                 cut.apply(events, limit, trusted)
             })?;
             tail::log_skipped(&log_name, skipped);
-            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?)))).transpose();
+            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?), None))).transpose();
         }
         let was_composed = composed.is_some();
-        let mut evs = match composed { Some(events)=>events, None=>merged_history_with_notices(&hreq)? };
+        // Conversa montada de mais de uma fonte não tem posição única no arquivo que o chat ao vivo lê.
+        let (mut evs, mut resume_at) = match composed { Some(events)=>(events, None), None=>merged_history_resumable(&hreq)? };
         let mut etag = etag;
         // O ETag não cobre o registro da troca: lido antes de a troca concluir, a resposta não vira cache.
         if let Some(home) = &handoff_home && !was_composed && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
-            etag = None;
+            (etag, resume_at) = (None, None);
         }
         tail::log_skipped(&log_name, skipped);
         let Some(evs) = cut.apply(evs, limit, 0) else { return Ok(None) };
-        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?))))
+        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?), resume_at)))
     })
     .await;
-    let (etag, body) = match done {
+    let (etag, body, resume_at) = match done {
         Ok(Ok(Some(v))) => v,
         Ok(Ok(None)) => return history_cursor_missing(req.headers()),
         Ok(Err(e)) => {
@@ -2222,7 +2225,11 @@ pub(crate) async fn history(
         resp.headers_mut().insert(header::ETAG, v);
     }
     cors(req.headers(), resp.headers_mut());
-    if let Some(mark) = mark { mark_history_page(req.headers(), resp.headers_mut(), mark); }
+    if let Some(mark) = mark { mark_history(req.headers(), resp.headers_mut(), HISTORY_PAGE_HEADER, HeaderValue::from_static(mark)); }
+    if let Some((key, at)) = key.filter(|key| !key.is_empty()).zip(resume_at)
+        && let Ok(cursor) = HeaderValue::from_str(&format!("{key}:{at}")) {
+        mark_history(req.headers(), resp.headers_mut(), HISTORY_CURSOR_HEADER, cursor);
+    }
     resp
 }
 
@@ -2377,7 +2384,11 @@ fn history_handoff_home(
 }
 
 /// Diz ao cliente que a resposta é a parte pedida: servidor antigo ignora o parâmetro e devolveria a cauda ou tudo.
-const HISTORY_PAGE_HEADER: &str = "x-hangar-history-page";
+const HISTORY_PAGE_HEADER: HistoryHeader = ("x-hangar-history-page", "ETag, X-Hangar-History-Page");
+/// Onde o `/events` continua sem reenviar o que esta resposta já trouxe, no formato do `last_event_id`.
+const HISTORY_CURSOR_HEADER: HistoryHeader = ("x-hangar-history-cursor", "ETag, X-Hangar-History-Cursor");
+/// O cabeçalho e o que a resposta com ele expõe ao navegador de outra origem.
+type HistoryHeader = (&'static str, &'static str);
 
 /// A parte do histórico pedida na rota.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2422,10 +2433,10 @@ impl HistoryCut {
 }
 
 /// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
-fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap, mark: &'static str) {
-    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static(mark));
+fn mark_history(req: &HeaderMap, resp: &mut HeaderMap, (name, exposed): HistoryHeader, value: HeaderValue) {
+    resp.insert(name, value);
     if req.contains_key(header::ORIGIN) {
-        resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag, X-Hangar-History-Page"));
+        resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static(exposed));
     }
 }
 

@@ -447,6 +447,13 @@ describe('getHistoryDesde', () => {
     expect(r).toEqual({ eventos: [{ kind: 'user_msg', id: '1' }], etag: '"v1"' });
   });
 
+  it('entrega a posição de onde o chat ao vivo continua', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('[]', { status: 200, headers: { ETag: '"v1"', 'X-Hangar-History-Cursor': 'conversa:120' } }),
+    );
+    expect(await getHistoryDesde('sessao', 400, null)).toEqual({ eventos: [], etag: '"v1"', cursor: 'conversa:120' });
+  });
+
   it('validador igual -> 304 vira "igual", sem tentar ler corpo nenhum', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(null, { status: 304, headers: { ETag: '"v1"' } }),

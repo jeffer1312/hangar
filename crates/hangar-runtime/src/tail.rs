@@ -962,6 +962,75 @@ mod tests {
         assert!(end < std::fs::metadata(&p).unwrap().len());
     }
 
+    fn frame_ids(frames: &[Bytes]) -> Vec<String> {
+        frames.iter().map(|frame| {
+            let data = std::str::from_utf8(frame).unwrap().lines().find_map(|line| line.strip_prefix("data: ")).unwrap();
+            serde_json::from_str::<serde_json::Value>(data).unwrap()["id"].as_str().unwrap().to_owned()
+        }).collect()
+    }
+
+    fn history_tail(path: &Path, provider: Provider) -> (Vec<String>, String) {
+        let req = crate::transcript::HistoryRequest { provider, jsonl: path.to_owned(), queue: None, limit: Some(400), tail_window: TAIL_WINDOW };
+        let (events, at) = crate::transcript::merged_history_resumable(&req).unwrap();
+        (events.into_iter().map(|event| event.id).collect(), format!("k:{}", at.expect("histórico com evento do transcript")))
+    }
+
+    #[test]
+    fn resuming_from_the_history_loses_nothing_and_repeats_only_the_last_line() {
+        use serde_json::{Value, json};
+        let role = |i: usize| if i % 2 == 0 { "user" } else { "assistant" };
+        let claude = |i: usize| json!({"type": role(i), "uuid": format!("c{i}"), "timestamp": format!("2026-10-02T10:00:{i:02}.000Z"),
+            "message": {"id": format!("m{i}"), "role": role(i), "content": [{"type": "text", "text": format!("linha {i}")}]}});
+        let codex = |i: usize| json!({"type": "response_item", "timestamp": format!("2026-10-02T10:00:{i:02}.000Z"), "payload": {"type": "message",
+            "role": role(i), "content": [{"type": if i % 2 == 0 { "input_text" } else { "output_text" }, "text": format!("linha {i}")}]}});
+        let pi = |i: usize| json!({"type": "message", "id": format!("p{i}"), "message": {"role": role(i), "content": [{"type": "text", "text": format!("linha {i}")}]}});
+        let kimi = |i: usize| if i % 2 == 0 {
+            json!({"type": "context.append_message", "time": 1_796_205_700_000_u64 + i as u64, "message": {"id": format!("k{i}"), "role": "user",
+                "origin": {"kind": "user"}, "content": [{"type": "text", "text": format!("linha {i}")}]}})
+        } else {
+            json!({"type": "context.append_loop_event", "time": 1_796_205_700_000_u64 + i as u64,
+                "event": {"uuid": format!("k{i}"), "type": "content.part", "part": {"type": "text", "text": format!("linha {i}")}}})
+        };
+        let readers: [(Provider, &dyn Fn(usize) -> Value); 6] = [(Provider::Claude, &claude), (Provider::ClaudeHeadless, &claude),
+            (Provider::OpenCode, &claude), (Provider::Codex, &codex), (Provider::Pi, &pi), (Provider::Kimi, &kimi)];
+        for (provider, line) in readers {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join("k.jsonl");
+            let text = |range: std::ops::Range<usize>| range.map(|i| format!("{}\n", line(i))).collect::<String>();
+            std::fs::write(&p, text(0..6)).unwrap();
+            let (shown, cursor) = history_tail(&p, provider);
+            assert_eq!(shown.len(), 6, "{provider:?}");
+
+            // Gravadas entre a leitura do histórico e a conexão.
+            std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(text(6..9).as_bytes()).unwrap();
+            let cut = complete_end(&p).unwrap();
+            let sent = frame_ids(&backfill(&p, "k", provider, Some(&cursor), cut));
+            let whole = frame_ids(&backfill(&p, "k", provider, Some("k:0"), cut));
+            assert_eq!(whole.len(), 9, "{provider:?}");
+            assert_eq!(sent, whole[5..], "{provider:?}");
+            assert_eq!(shown, whole[..6], "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn resuming_from_the_history_sends_the_held_pi_message_again_once_its_sibling_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("k.jsonl");
+        let said = |id: &str, role: &str, text: &str| serde_json::json!({"type": "message", "id": id, "message": {
+            "role": role, "content": [{"type": "text", "text": text}]}});
+        std::fs::write(&p, format!("{}\n{}\n", said("a0", "assistant", "pronto"), said("u1", "user", "ctx\npedido"))).unwrap();
+        let (shown, cursor) = history_tail(&p, Provider::Pi);
+        assert_eq!(shown, ["a0", "u1"]);
+
+        let sibling = serde_json::json!({"type": "custom_message", "id": "h1", "parentId": "u1", "customType": "claude-hook-context", "content": "ctx"});
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap()
+            .write_all(format!("{sibling}\n{}\n", said("a2", "assistant", "feito")).as_bytes()).unwrap();
+        let frames = backfill(&p, "k", Provider::Pi, Some(&cursor), complete_end(&p).unwrap());
+        assert_eq!(frame_ids(&frames), ["a0", "u1", "a2"]);
+        let held = String::from_utf8(frames[1].to_vec()).unwrap();
+        assert!(held.contains("\"text\":\"pedido\""), "volta sem o contexto do hook: {held}");
+    }
+
     #[test]
     fn backfill_honours_only_own_stem_inside_the_file() {
         let dir = tempfile::tempdir().unwrap();

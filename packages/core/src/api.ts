@@ -2173,15 +2173,19 @@ export async function getWorkDetail(name: string, from: string, to: string, limi
  *  Medido em 06/09/2026 na `pr-junior`: a cauda são 313 KB, pagos a cada entrada na sessão.
  *
  *  `etag: null` no retorno = servidor sem validador (transcript que não dá pra medir) — o chamador
- *  guarda os eventos mesmo assim, só não terá o que perguntar na próxima. */
+ *  guarda os eventos mesmo assim, só não terá o que perguntar na próxima.
+ *
+ *  `cursor` é a posição do transcript de onde o `/events` continua sem reenviar o que veio aqui
+ *  (`lastEventId` do `openEventStreamForServer`); ausente = servidor antigo ou posição que ele não prova. */
 export async function getHistoryDesde(
   name: string, limit: number, etag: string | null, signal?: AbortSignal, timeoutMs = 45_000,
   server?: Server,
-): Promise<{ eventos: ChatEvent[]; etag: string | null } | 'igual'> {
+): Promise<{ eventos: ChatEvent[]; etag: string | null; cursor?: string } | 'igual'> {
   const res = await fetchHistory(name, `?limit=${limit}`, signal, timeoutMs, server,
     { headers: etag ? { 'If-None-Match': etag } : {}, pass: 304 });
   if (res.status === 304) return 'igual';
-  return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag') };
+  return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag'),
+    cursor: res.headers.get('x-hangar-history-cursor') ?? undefined };
 }
 
 export function getCommands(name: string, server?: Server | null): Promise<CommandInfo[]> {

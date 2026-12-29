@@ -107,6 +107,10 @@ vi.mock('@hangar/core', async (original) => ({
   sendInputForServer: realFirstInput.send,
   steerSession: realFirstInput.steer,
   getHistory: realFirstInput.history,
+  // A primeira carga vem sem validador; a releitura da cauda segue pela rede do teste.
+  getHistoryDesde: async (...args: Parameters<typeof import('@hangar/core').getHistoryDesde>) => args[2] === null
+    ? { eventos: await realFirstInput.history(args[0], args[1]), etag: '"tail"' }
+    : (await original<typeof import('@hangar/core')>()).getHistoryDesde(...args),
   transcribeUploadedForServer: realFirstInput.transcribe,
   // O ditado sobe o áudio por aqui (`audioOnly`) antes de transcrever.
   uploadFileForServer: realFirstInput.upload,
