@@ -983,6 +983,23 @@ it.each([false, true])('página antiga que entra em cima não vira novidade no b
   expect(news()).not.toBeNull();
 });
 
+it('esconder e voltar a mostrar as falas internas não esconde a mensagem nova do botão de ir ao fim', () => {
+  const coordination = useCoordinationBeta.getState();
+  coordination.setServerEnabled('a', true);
+  coordination.toggleShowAll('a::sess');
+  const extra = { coordinationEnabled: true, serverId: 'a', sessionName: 'sess' };
+  const talk = [event({ id: 'c1', text: '[de: api] [filha] terminei' }), event({ id: 'u1' }), event({ id: 'a1', kind: 'assistant_msg', text: 'feito' })];
+  const { container, root } = mount(createElement(MessageList, props(talk, extra)));
+  const news = () => container.querySelector(`[aria-label="${m.msg_novas_abaixo()}"]`);
+  scrollList(0, 3000, 500);
+  act(() => coordination.toggleShowAll('a::sess'));
+  act(() => coordination.toggleShowAll('a::sess'));
+  expect(news()).toBeNull();
+  act(() => root.render(createElement(MessageList, props([...talk, event({ id: 'a2', kind: 'assistant_msg', text: 'nova' })], extra))));
+  expect(news()).not.toBeNull();
+  act(() => { coordination.toggleShowAll('a::sess'); coordination.setServerEnabled('a', false); });
+});
+
 it('com as ferramentas escondidas, só mensagem à vista vira novidade no botão de ir ao fim', () => {
   appearance.hideTools = true;
   const talk = [event({ id: 'u1' })];

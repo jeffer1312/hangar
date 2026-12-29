@@ -664,12 +664,13 @@ export function MessageList({
   const contadas: readonly { id: string }[] = hideTools ? data : filteredEvents;
   const chegou = contadas.length;
   const topo = contadas[0]?.id;
-  const vistoAte = useRef({ hideTools, n: chegou, topo });
-  if (vistoAte.current.hideTools !== hideTools) vistoAte.current = { hideTools, n: chegou, topo };
+  const filtro = `${hideTools} ${filterChildChatter} ${showInternal}`;
+  const vistoAte = useRef({ filtro, n: chegou, topo });
+  if (vistoAte.current.filtro !== filtro) vistoAte.current = { filtro, n: chegou, topo };
   else if (vistoAte.current.topo !== topo) {
     // O que entra em cima é passado, não novidade.
     const { n, topo: antes } = vistoAte.current;
-    vistoAte.current = { hideTools, n: n + Math.max(contadas.findIndex((x) => x.id === antes), 0), topo };
+    vistoAte.current = { filtro, n: n + Math.max(contadas.findIndex((x) => x.id === antes), 0), topo };
   }
   useEffect(() => {
     if (!longeDoFim) vistoAte.current.n = chegou;
