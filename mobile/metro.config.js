@@ -1,13 +1,20 @@
 // @ts-check
+const fs = require('node:fs');
 const path = require('node:path');
 const { getDefaultConfig } = require('expo/metro-config');
 const { generateTerminalDocument, watchTerminalDocument } = require('./scripts/build-terminal-document.cjs');
+const { generateMobileMessages, watchMobileMessages } = require('./scripts/build-mobile-messages.cjs');
 const { assertSingleReact } = require('./scripts/single-react.cjs');
 assertSingleReact(__dirname);
 generateTerminalDocument();
+generateMobileMessages();
 if (process.env.NODE_ENV !== 'production') {
-  const observer = watchTerminalDocument();
-  process.once('exit', () => observer.close());
+  const terminalObserver = watchTerminalDocument();
+  const messagesObserver = watchMobileMessages();
+  process.once('exit', () => {
+    terminalObserver.close();
+    messagesObserver.close();
+  });
 }
 
 const raiz = path.resolve(__dirname, '..');
@@ -32,6 +39,28 @@ config.resolver.nodeModulesPaths = [
 // direto. O mesmo caminho está nos `paths` do tsconfig.
 config.resolver.extraNodeModules = {
   'expo-modules-core': path.resolve(__dirname, 'node_modules/expo/node_modules/expo-modules-core'),
+};
+
+// No bundle do celular, redireciona as mensagens do Paraglide para o dicionário JSON sob demanda,
+// preservando os tipos (.d.ts) e os testes do core no Paraglide original.
+/** @param {string} p */
+const realOrResolved = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+const paraglideMessagesFile = path.join(realOrResolved(raiz), 'packages/core/src/paraglide/messages.js');
+const mobileMessagesFile = path.resolve(__dirname, 'scripts/mobileMessages.js');
+const prevResolveRequest = config.resolver.resolveRequest;
+config.resolver.resolveRequest = (context, moduleName, platform) => {
+  const resolved = prevResolveRequest
+    ? prevResolveRequest(context, moduleName, platform)
+    : context.resolveRequest(context, moduleName, platform);
+  if (
+    resolved
+    && resolved.type === 'sourceFile'
+    && path.basename(resolved.filePath) === 'messages.js'
+    && realOrResolved(resolved.filePath) === paraglideMessagesFile
+  ) {
+    return { type: 'sourceFile', filePath: mobileMessagesFile };
+  }
+  return resolved;
 };
 
 module.exports = config;
