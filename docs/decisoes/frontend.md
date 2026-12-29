@@ -298,6 +298,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
+  - A conversa do par (`readPairHistory`) lê de cada membro a cauda e páginas resumidas, que crescem, até 40 recados com hora ou o
+    começo da conversa; o histórico inteiro só nas mesmas duas quedas. Recado sem hora não conta para parar.
+    [Medição](#conversa-do-par-lida-do-fim-no-celular-29122026).
   - A página antiga é pedida com `work=summary`: cada trecho de raciocínios e chamadas chega num evento `work` já contado, e
     o detalhe vem por `work_from`/`work_to`, 40 chamadas por vez, quando a pessoa abre a linha. O que a conversa desenha fora do trecho
     (subagente, página, arquivo enviado, tarefa, pergunta) continua inteiro: ferramenta nova com cartão próprio entra em
@@ -424,6 +427,28 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Conversa do par lida do fim no celular (29/12/2026)
+
+A tela de parear baixava o histórico inteiro de cada membro para mostrar os 40 recados mais recentes. Agora lê a cauda de 40 eventos e,
+enquanto faltar recado, páginas resumidas de 100, 400, 1.600… itens, um pedido por vez por membro.
+
+Calculado em Python sobre transcripts do Claude deste notebook, que imita os eventos e o resumo do servidor (não é o tráfego real).
+JSON por membro, mediana e maior:
+
+| Amostra | Histórico inteiro | Cauda e páginas | Ganho mediano | Pedidos |
+|---|--:|--:|--:|--:|
+| 30 maiores (até 400 MB) | 7,2 MB · 27,8 MB | 0,30 MB · 6,3 MB | 16× | 3 · 5 |
+| 33 com recado de outra sessão e 400 eventos ou mais, 2 a 200 MB | 1,9 MB · 8,4 MB | 0,19 MB · 0,51 MB | 11,8× | 3 · 4 |
+
+- **Quase sempre vai até o começo.** Só 1 das 30 maiores, e nenhuma das 33, tinha 40 recados com hora. O Claude entrega sem hora o recado que chega com a sessão
+  parada, e a lista põe esses antes de todos: parar neles deixaria de fora um recado mais antigo com hora, que fecha a lista. O ganho vem do resumo.
+- **A página cresce** porque o servidor relê do fim a cada pedido. Com 100 itens sempre, as 30 maiores iam a 32 pedidos no pior caso, com os
+  mesmos bytes.
+- **A cauda é curta** porque vem com as ferramentas inteiras, que esta tela não mostra: com 400 eventos o ganho mediano cairia para 8,0× e
+  4,0×, com os mesmos pedidos.
+- **A lista só aparece completa**, como antes: a tela não tem estado de "ainda chegando".
+- **Sem prova ainda.** Nada foi medido num aparelho. Em rede rápida, três pedidos em sequência podem não ser mais rápidos que um só.
 
 ## Assistente próprio: microfone e faixa no nativo (28/12/2026)
 

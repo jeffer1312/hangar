@@ -4,7 +4,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import { fetchSessionsForServer, formataErro, fullPairsByAlias, getHistory, getPairContract, grantFull, pairExternals, pairHeaderLabel, pairSession, pairTargets, unpairSession } from '@hangar/core';
+import { fetchSessionsForServer, formataErro, fullPairsByAlias, getPairContract, grantFull, pairExternals, pairHeaderLabel, pairSession, pairTargets, unpairSession } from '@hangar/core';
 import type { AggSession, ChatEvent } from '@hangar/core';
 import { useServers } from '../../../../src/stores/servers';
 import { anchoredPairs, markLeavingPair, useSessions } from '../../../../src/stores/sessions';
@@ -13,7 +13,7 @@ import { mkMarkdownStyle } from '../../../../src/chat/AssistantBubble';
 import { PairMembers } from '../../../../src/features/pair/PairMembers';
 import { PairPicker } from '../../../../src/features/pair/PairPicker';
 import { PairFeed } from '../../../../src/features/pair/PairFeed';
-import { montarFeed } from '../../../../src/features/pair/pairFeed';
+import { montarFeed, readPairHistory } from '../../../../src/features/pair/pairFeed';
 import { groupMembers, pairCandidates, type MemberView } from '../../../../src/features/pair/groupPairs';
 import { useIdentities } from '../../../../src/features/pair/identities';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -115,7 +115,7 @@ export default function PairSheet() {
       void (async () => {
         const results = await Promise.all(
           members.map((member) =>
-            getHistory(member, undefined, controller.signal, 45_000, server)
+            readPairHistory(member, members, controller.signal, server)
               .then((history) => ({ ok: true, h: history }))
               .catch(() => ({ ok: false, h: [] as ChatEvent[] })),
           ),
