@@ -117,6 +117,14 @@ fn valid_path(path: &str) -> bool {
         && rest.all(|part| part.chars().next().is_some_and(|c| !c.is_whitespace()) && !part.contains(['{', '}']))
 }
 
+/// Numa sessão que já existe todo aviso já cai na mesma conversa, e o servidor recusa o campo.
+pub(super) fn for_target(mut trigger: Value, target: &Value) -> Value {
+    if target["kind"] == "session" && let Some(trigger) = trigger.as_object_mut() {
+        trigger.remove("continue_by");
+    }
+    trigger
+}
+
 /// A chave do texto que diz o que falta preencher.
 pub(super) fn invalid(trigger: &Value) -> Option<&'static str> {
     let filters = filters(trigger);
@@ -264,6 +272,8 @@ pub(super) struct Form {
     minutes: Entity<InputState>,
     key: Entity<InputState>,
     replay_key: Value,
+    /// Sem controle na tela: quem agenda por agente o escolhe, e a edição o devolve como veio.
+    continue_by: Value,
 }
 
 fn input(value: &str, placeholder: String, window: &mut Window, cx: &mut Context<Editor>) -> Entity<InputState> {
@@ -299,6 +309,7 @@ impl Form {
             minutes: input(&join["minutes"].as_u64().unwrap_or(0).to_string(), String::new(), window, cx),
             key: input(key, "body.id".into(), window, cx),
             replay_key: trigger["replay_key"].clone(),
+            continue_by: trigger["continue_by"].clone(),
         }
     }
 
@@ -316,13 +327,18 @@ impl Form {
             Ok(n) => Some(json!({"key": text(&self.key), "minutes": n})),
             Err(_) => Some(json!({"key": text(&self.key), "minutes": minutes})),
         };
-        json!({
+        let mut trigger = json!({
             "source": if self.github { "github" } else { "other" },
             "signature": signature,
             "filters": filters,
             "coalesce": coalesce,
             "replay_key": self.replay_key,
-        })
+        });
+        // Servidor anterior recusa o campo que não conhece, mesmo nulo.
+        if !self.continue_by.is_null() {
+            trigger["continue_by"] = self.continue_by.clone();
+        }
+        trigger
     }
 
     /// As partes do aviso que entram no pedido, no lugar do cursor.
@@ -879,7 +895,7 @@ impl TaskPage {
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui tomaria o lugar do `#[test]`.
-    use super::{COMMIT, agent_session, ci_failed, condition_text, field_name, filter_from, invalid, is_ci_failed, other, prompt_text};
+    use super::{COMMIT, agent_session, ci_failed, condition_text, field_name, filter_from, for_target, invalid, is_ci_failed, other, prompt_text};
     use serde_json::{Value, json};
 
     #[test]
@@ -889,6 +905,14 @@ mod tests {
         let mut edited = preset;
         edited["filters"][1]["value"] = json!(["failure"]);
         assert!(!is_ci_failed(&edited) && !is_ci_failed(&other()));
+    }
+
+    #[test]
+    fn a_task_that_goes_to_a_session_drops_the_field_that_joins_the_notices() {
+        let mut trigger = other();
+        trigger["continue_by"] = json!("body.id");
+        assert_eq!(for_target(trigger.clone(), &json!({"kind": "new"})), trigger);
+        assert_eq!(for_target(trigger, &json!({"kind": "session", "name": "s1"})), other());
     }
 
     #[test]

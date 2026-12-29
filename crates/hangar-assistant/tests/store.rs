@@ -205,6 +205,27 @@ fn store_approved_card_ends_sent_uncertain_or_failed_and_never_reopens() {
     assert_eq!(states, [CardState::Uncertain]);
 }
 
+#[test]
+fn the_panel_code_leaves_the_card_when_it_ends() {
+    let (_dir, store) = open();
+    let proposal = CardBody::Action {
+        integration: "hangar".into(),
+        tool: "scheduled_tasks".into(),
+        arguments: serde_json::json!({"action": "connect_panel", "id": "t1", "code": "codigo-1"}),
+        preview: "Ligar ao painel".into(),
+        config_fingerprint: "hangar".into(),
+    };
+    let id = store.add_message(MessageKind::Assistant, "", None, Some(proposal), at("2026-12-15T12:00:00Z")).unwrap().card.unwrap().id;
+    let arguments = |card: hangar_api::assistant::Card| match card.body {
+        CardBody::Action { arguments, .. } => arguments,
+        CardBody::Task { .. } => unreachable!(),
+    };
+    let approved = store.set_card_state(&id, CardState::Approved, None).unwrap();
+    assert_eq!(arguments(approved)["code"], "codigo-1", "quem executa ainda precisa dele");
+    store.set_card_state(&id, CardState::Failed, Some("motivo")).unwrap();
+    assert_eq!(arguments(store.card(&id).unwrap()), serde_json::json!({"action": "connect_panel", "id": "t1"}));
+}
+
 fn card_state(store: &Store, id: &str) -> CardState {
     store
         .messages(None, 200)

@@ -263,6 +263,10 @@ impl Store {
             if !webhook && task.input.schedule.webhook().is_some() {
                 deliveries::forget(tx, id)?;
             }
+            // Outra pasta, agente ou opção: a conversa aberta com as antigas não atende mais.
+            if !same_opening(&task.input.target, &input.target) {
+                deliveries::forget_threads(tx, id)?;
+            }
             // Tarefa única já passada continua editável enquanto a data não muda.
             let rescheduled = !same_schedule(&task.input.schedule, &input.schedule);
             if rescheduled {
@@ -409,11 +413,11 @@ impl Store {
                 return Err(not_due());
             }
             let webhook = task.input.schedule.webhook().is_some();
-            let (delivery, prompt) = match (webhook, manual) {
+            let (delivery, filled) = match (webhook, manual) {
                 (false, _) => (None, None),
                 (true, true) => (None, Some(deliveries::latest(tx, &task, now)?)),
                 (true, false) => match deliveries::take(tx, &task, now)? {
-                    Some((seq, prompt)) => (Some(seq), Some(prompt)),
+                    Some((seq, filled)) => (Some(seq), Some(filled)),
                     None => return Err(not_due()),
                 },
             };
@@ -436,7 +440,21 @@ impl Store {
                 Schedule::Webhook(_) => deliveries::next_due(tx, &task)?,
                 _ => scheduled(&task.input, now, zone)?,
             };
-            let session_name = hangar_session_open_policy::scheduled_base(&task.input.name);
+            let own_name = match &task.input.target {
+                Target::New { session_name, .. } => filled.as_ref().map_or_else(|| session_name.clone(), |filled| filled.session_name.clone()),
+                Target::Session { .. } => None,
+            };
+            let own_name = own_name.filter(|name| !hangar_session_open_policy::sanitize_session_name(name).is_empty());
+            let session_name = hangar_session_open_policy::scheduled_base(own_name.as_deref().unwrap_or(&task.input.name));
+            let thread = filled.as_ref().and_then(|filled| filled.thread.clone());
+            let linked = match &thread {
+                Some(key) => deliveries::thread(tx, &task.id, key)?,
+                None => None,
+            };
+            let retries_left = match delivery {
+                Some(seq) => (deliveries::retries(tx, seq)? as usize) < RETRY_MINUTES.len(),
+                None => false,
+            };
             let previous_session = task.last_session.clone();
             task.last_session = match &task.input.target {
                 Target::Session { name, .. } => Some(name.clone()),
@@ -445,16 +463,19 @@ impl Store {
             };
             write(tx, &task)?;
             // Só a execução leva o pedido montado: a tarefa gravada continua com o modelo.
-            if let Some(prompt) = prompt {
-                task.input.prompt = prompt;
+            if let Some(filled) = filled {
+                task.input.prompt = filled.prompt;
             }
             Ok(Attempt {
                 task,
                 id,
                 session_name,
+                linked,
                 manual,
+                retries_left,
                 previous_session,
                 delivery,
+                thread,
             })
         })
     }
@@ -502,6 +523,8 @@ impl Store {
             if let Some(seq) = attempt.delivery {
                 match retry {
                     Some(wait) => deliveries::retry(tx, seq, now + Duration::minutes(wait))?,
+                    // A conversa do assunto ainda está no aviso anterior: este só espera a vez.
+                    None if outcome.status == Status::Skipped => deliveries::defer(tx, seq, now + Duration::minutes(1))?,
                     None => deliveries::settle(tx, &task.id, seq, outcome.status, error.as_deref(), outcome.session.as_deref())?,
                 }
             }
@@ -521,6 +544,14 @@ impl Store {
                     error
                 }
             };
+            // Na mesma transação do resultado: a tarefa só volta a rodar com a conversa deste aviso já gravada.
+            if let (Some(key), Some(conversation)) = (&attempt.thread, &outcome.conversation)
+                && task.input.schedule.webhook().is_some()
+                // Destino trocado durante o envio: esta conversa já é da abertura antiga.
+                && same_opening(&attempt.task.input.target, &task.input.target)
+            {
+                deliveries::keep_thread(tx, &task.id, key, conversation, now)?;
+            }
             // Resultado sem sessão conserva a que a reserva gravou.
             if outcome.session.is_some() {
                 task.last_session = outcome.session;
@@ -732,10 +763,7 @@ pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Re
                 ..
             },
         ) => a == b && (key_b.is_none() || key_a == key_b),
-        (
-            Target::New { launch: a, worktree: worktree_a, base: base_a },
-            Target::New { launch: b, worktree: worktree_b, base: base_b },
-        ) => worktree_a == worktree_b && base_a == base_b && same_launch(a, b),
+        (Target::New { session_name: a, .. }, Target::New { session_name: b, .. }) => a == b && same_opening(&stored.target, &input.target),
         _ => false,
     };
     if target
@@ -748,6 +776,16 @@ pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Re
         Ok(task)
     } else {
         Err(Error::request_conflict())
+    }
+}
+/// As duas abrem a conversa nova do mesmo jeito; o nome dela não conta.
+fn same_opening(stored: &Target, input: &Target) -> bool {
+    match (stored, input) {
+        (
+            Target::New { launch: a, worktree: worktree_a, base: base_a, .. },
+            Target::New { launch: b, worktree: worktree_b, base: base_b, .. },
+        ) => worktree_a == worktree_b && base_a == base_b && same_launch(a, b),
+        _ => false,
     }
 }
 /// O pedido sem agente repete igual depois de o servidor gravar o agente decidido.
@@ -824,6 +862,11 @@ fn validate(input: &TaskInput) -> Result<(), Error> {
             session_key,
             conversation,
         } => {
+            if input.schedule.webhook().is_some_and(|trigger| trigger.continue_by.is_some()) {
+                return Err(Error::invalid(
+                    "O campo que mantém a mesma conversa (continue_by) só vale com conversa nova: numa sessão que já existe, todo aviso já vai para ela. Tire o campo ou troque o destino.",
+                ));
+            }
             if !hangar_core::ids::valid_session_name(name)
                 || session_key
                     .as_ref()
@@ -837,7 +880,12 @@ fn validate(input: &TaskInput) -> Result<(), Error> {
                 ));
             }
         }
-        Target::New { launch, base, .. } => {
+        Target::New { launch, base, session_name, .. } => {
+            if session_name.as_ref().is_some_and(|name| {
+                name.trim().is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control)
+            }) {
+                return Err(Error::invalid("O nome da conversa (session_name) precisa ter até 128 caracteres."));
+            }
             let allowed = hangar_session_open_fields::SCHEDULED_LAUNCH;
             let Some(object) = launch.as_object() else {
                 return Err(Error::invalid(

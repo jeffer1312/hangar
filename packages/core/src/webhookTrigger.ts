@@ -7,6 +7,8 @@ export interface WebhookSignature { header: string; prefix: string; encoding: 'h
 export interface WebhookTrigger {
   source: 'github' | 'other'; signature: WebhookSignature | null; filters: WebhookFilter[];
   coalesce: { key: string; minutes: number } | null; replay_key: string | null;
+  /** Campo que mantém os avisos do mesmo assunto numa conversa; sem controle na tela, a edição o devolve como veio. */
+  continue_by?: string | null;
 }
 /** O que a lista diz do endereço da tarefa; o token e o segredo nunca vêm. */
 export interface TaskWebhook { problem: string | null; last_at: string | null }

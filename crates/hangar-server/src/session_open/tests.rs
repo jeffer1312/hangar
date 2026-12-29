@@ -665,7 +665,9 @@ fn a_terminal_creator_without_transcript_passes_its_launch_mode() {
     let files = fixture["scenario"]["state"]["files"].as_object_mut().unwrap();
     files.retain(|path, _| !path.ends_with(".jsonl"));
     files.insert("<ROOT>/home/.hangar/session-specs/0123456789abcdef0123456789abcdef.json".into(),
-        json!({"conversation": "22222222-2222-4222-8222-222222222222", "permission_mode": "auto"}));
+        json!({"version": 1, "key": "0123456789abcdef0123456789abcdef", "name": "criadora", "cwd": "<ROOT>/work/proj", "provider": "claude", "surface": "terminal",
+            "account": {"kind": "default"}, "account_source": "default", "jev": false, "read_only": false, "created_at": 1.0,
+            "conversation": "22222222-2222-4222-8222-222222222222", "permission_mode": "auto"}));
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     materialize(&fixture, &root);

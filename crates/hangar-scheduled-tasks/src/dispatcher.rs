@@ -130,6 +130,7 @@ impl Dispatcher {
             error: Some("O envio foi interrompido. Confira a conversa antes de repetir.".into()),
             session: None,
             disable: false,
+            conversation: None,
         };
         let engine = self.engine.clone();
         let attempt = attempt.clone();

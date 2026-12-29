@@ -755,6 +755,9 @@ impl Store {
                 return Ok(Err(err));
             }
             card.state = next;
+            if matches!(next, CardState::Sent | CardState::Uncertain | CardState::Failed) {
+                forget_used_code(card);
+            }
             card.error = error.map(|error| error.chars().take(400).collect());
             if matches!(next, CardState::Failed | CardState::Open) && matches!(card.body, CardBody::Task { .. }) {
                 card.session = None;
@@ -1199,6 +1202,7 @@ impl Store {
         calls.truncate(CALLS_MAX);
         actions.truncate(CALLS_MAX);
         for call in calls.iter_mut().chain(actions.iter_mut()) {
+            drop_panel_code(&mut call.arguments);
             let raw = call.arguments.to_string();
             if raw.len() > CALL_ARGUMENTS_MAX {
                 let mut end = CALL_ARGUMENTS_MAX;
@@ -1505,6 +1509,7 @@ impl Store {
             for mut message in approved {
                 if let Some(card) = message.card.as_mut() {
                     card.state = CardState::Uncertain;
+                    forget_used_code(card);
                     card.error =
                         Some("O servidor parou durante o envio. Confira antes de repetir.".into());
                 }
@@ -1758,6 +1763,21 @@ fn read_seen_seq(connection: &Connection) -> Result<i64, Error> {
         .query_row("SELECT value FROM marks WHERE name = ?1", [SEEN_MARK], |row| row.get(0))
         .optional()?;
     Ok(raw.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0))
+}
+
+/// O código do painel de vídeos vale uma vez e só serve a quem executa: não fica guardado.
+fn drop_panel_code(arguments: &mut serde_json::Value) {
+    if arguments.get("action").is_some_and(|action| action == "connect_panel")
+        && let Some(arguments) = arguments.as_object_mut()
+    {
+        arguments.remove("code");
+    }
+}
+
+fn forget_used_code(card: &mut Card) {
+    if let CardBody::Action { arguments, .. } = &mut card.body {
+        drop_panel_code(arguments);
+    }
 }
 
 fn is_card_expired(card: &Card, now: DateTime<Utc>) -> bool {
