@@ -41,8 +41,8 @@ config.resolver.extraNodeModules = {
   'expo-modules-core': path.resolve(__dirname, 'node_modules/expo/node_modules/expo-modules-core'),
 };
 
-// No bundle do celular, o Paraglide compilado (~21 MB / ~50 mil funções) entra como dicionário JSON por
-// idioma carregado sob demanda, preservando os tipos (.d.ts) e os testes do core no Paraglide original.
+// No bundle do celular, redireciona as mensagens do Paraglide para o dicionário JSON sob demanda,
+// preservando os tipos (.d.ts) e os testes do core no Paraglide original.
 /** @param {string} p */
 const realOrResolved = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const paraglideMessagesFile = path.join(realOrResolved(raiz), 'packages/core/src/paraglide/messages.js');
@@ -52,7 +52,12 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   const resolved = prevResolveRequest
     ? prevResolveRequest(context, moduleName, platform)
     : context.resolveRequest(context, moduleName, platform);
-  if (resolved && resolved.type === 'sourceFile' && realOrResolved(resolved.filePath) === paraglideMessagesFile) {
+  if (
+    resolved
+    && resolved.type === 'sourceFile'
+    && path.basename(resolved.filePath) === 'messages.js'
+    && realOrResolved(resolved.filePath) === paraglideMessagesFile
+  ) {
     return { type: 'sourceFile', filePath: mobileMessagesFile };
   }
   return resolved;

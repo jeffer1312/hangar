@@ -5,13 +5,16 @@ const defaultMessagesDir = path.resolve(__dirname, '../../messages');
 const defaultOutputDir = __dirname;
 const SIMPLE_PLACEHOLDER = /\{[A-Za-z0-9_]+\}/g;
 const VALID_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const RESERVED_KEYS = new Set(['__esModule', 'default', 'm', 'then', '__proto__']);
 
 function readLocaleMap(filePath) {
   const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
   const clean = Object.create(null);
   for (const [key, value] of Object.entries(parsed)) {
     if (key === '$schema') continue;
-    if (!VALID_KEY.test(key)) throw new Error(`build-mobile-messages: chave não suportada "${key}" em ${filePath}`);
+    if (!VALID_KEY.test(key) || RESERVED_KEYS.has(key)) {
+      throw new Error(`build-mobile-messages: chave não suportada "${key}" em ${filePath}`);
+    }
     if (typeof value !== 'string') throw new Error(`build-mobile-messages: valor não-string em "${key}" (${filePath})`);
     const stripped = value.replace(SIMPLE_PLACEHOLDER, '');
     if (stripped.includes('{') || stripped.includes('}')) {
@@ -30,16 +33,13 @@ function writeIfChanged(filePath, content) {
 
 /**
  * Gera um arquivo JSON por idioma contendo uma única string JSON serializada.
- * No Hermes, a string fica na tabela UTF-8 do bytecode (sem gerar milhares de funções ou
- * instruções de objeto) e só o idioma ativo é parseado via JSON.parse na RAM.
+ * No Hermes, a string fica na tabela UTF-8 do bytecode e só o idioma ativo é parseado via JSON.parse.
  */
 function generateMobileMessages(messagesDir = defaultMessagesDir, outputDir = defaultOutputDir) {
   const en = readLocaleMap(path.join(messagesDir, 'en.json'));
   const ptRaw = readLocaleMap(path.join(messagesDir, 'pt.json'));
   // Mesmo fallback do Paraglide (baseLocale = en): chave nova ainda só em en não vira string vazia em pt.
-  const pt = Object.create(null);
-  for (const key of Object.keys(en)) pt[key] = Object.prototype.hasOwnProperty.call(ptRaw, key) ? ptRaw[key] : en[key];
-  for (const key of Object.keys(ptRaw)) if (!Object.prototype.hasOwnProperty.call(pt, key)) pt[key] = ptRaw[key];
+  const pt = Object.assign(Object.create(null), en, ptRaw);
 
   const writeDict = (locale, dict) => {
     const output = path.join(outputDir, `${locale}.generated.json`);
@@ -55,7 +55,9 @@ function generateMobileMessages(messagesDir = defaultMessagesDir, outputDir = de
 
 function watchMobileMessages(messagesDir = defaultMessagesDir, outputDir = defaultOutputDir) {
   return watch(messagesDir, { persistent: false }, (_event, filename) => {
-    if (filename === 'pt.json' || filename === 'en.json') generateMobileMessages(messagesDir, outputDir);
+    if (filename && filename !== 'pt.json' && filename !== 'en.json') return;
+    try { generateMobileMessages(messagesDir, outputDir); }
+    catch (error) { console.warn('[build-mobile-messages]', error instanceof Error ? error.message : String(error)); }
   });
 }
 

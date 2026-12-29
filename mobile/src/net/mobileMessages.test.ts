@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -41,20 +41,25 @@ describe('build-mobile-messages', () => {
       expect(enDict).toEqual({ hello: 'Hello {name}', only_en: 'English fallback' });
       expect('$schema' in ptDict).toBe(false);
 
-      const mtimeBefore = statSync(first.pt).mtimeMs;
+      // Carimba mtime passado fixo: uma reescrita indevida mudaria o timestamp mesmo dentro do mesmo tick.
+      utimesSync(first.pt, 1000, 1000);
       generateMobileMessages(messagesDir, outputDir);
-      expect(statSync(first.pt).mtimeMs).toBe(mtimeBefore);
+      expect(statSync(first.pt).mtimeMs).toBe(1_000_000);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('falha alto se aparecer sintaxe complexa não suportada nas mensagens', () => {
+  test('falha alto se aparecer sintaxe complexa ou chave reservada nas mensagens', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hangar-mobile-i18n-bad-'));
     try {
       writeFileSync(path.join(dir, 'en.json'), JSON.stringify({ bad: '{n, plural, one {a} other {b}}' }));
       writeFileSync(path.join(dir, 'pt.json'), JSON.stringify({ bad: 'ok' }));
       expect(() => generateMobileMessages(dir, dir)).toThrow(/sintaxe complexa/);
+
+      writeFileSync(path.join(dir, 'en.json'), JSON.stringify({ then: 'reserved' }));
+      writeFileSync(path.join(dir, 'pt.json'), JSON.stringify({ then: 'reservado' }));
+      expect(() => generateMobileMessages(dir, dir)).toThrow(/chave não suportada/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -76,21 +81,25 @@ describe('build-mobile-messages', () => {
 });
 
 describe('mobileMessagesRuntime', () => {
-  test('carrega só o idioma ativo, formata parâmetros e preserva compatibilidade de import/Promise/tr', async () => {
-    let locale = 'pt';
+  test('carrega só o idioma ativo, formata parâmetros, acompanha troca de getLocale e não cai em Object.prototype ou thenable', async () => {
+    const runtime = { getLocale: () => 'pt' };
     const loadLocale = vi.fn((lang: 'pt' | 'en') =>
       JSON.stringify(lang === 'pt'
         ? { simples: 'Voltar', saudacao: 'Olá {nome}, {n} itens' }
         : { simples: 'Back', saudacao: 'Hello {nome}, {n} items' }));
-    const m = createMobileMessages({ getLocale: () => locale, loadLocale });
+    const m = createMobileMessages({ getLocale: () => runtime.getLocale(), loadLocale });
 
-    // Compatibilidade com _interopRequireWildcard (import * as m) e import { m }.
+    // Checar `.then` antes de qualquer mensagem não pode disparar parse nem parecer Promise.
+    expect(m.then).toBeUndefined();
+    expect(await Promise.resolve(m)).toBe(m);
+    expect(loadLocale).not.toHaveBeenCalled();
+
+    // Compatibilidade com _interopRequireWildcard (import * as m), import { m } e descriptors.
     expect(m.__esModule).toBe(true);
     expect(m.m).toBe(m);
     expect(m.default).toBe(m);
-    // Não pode parecer thenable (await import(...) travaria se .then retornasse função).
-    expect(m.then).toBeUndefined();
-    expect(await Promise.resolve(m)).toBe(m);
+    expect(Object.getOwnPropertyDescriptor(m, 'm')?.value).toBe(m);
+    expect(Object.getOwnPropertyDescriptor(m, 'default')?.value).toBe(m);
 
     // Só o idioma ativo (pt) é carregado.
     expect((m.simples as () => string)()).toBe('Voltar');
@@ -99,16 +108,16 @@ describe('mobileMessagesRuntime', () => {
     expect(loadLocale).toHaveBeenCalledTimes(1);
     expect(loadLocale).toHaveBeenCalledWith('pt');
 
-    // Chave inexistente volta undefined (contrato do tr() em harnesses.tsx).
+    // Chaves inexistentes e propriedades de Object.prototype voltam undefined (contrato do tr() em harnesses.tsx).
     expect(m.chave_que_nao_existe).toBeUndefined();
+    expect(m.toString).toBeUndefined();
+    expect(m.constructor).toBeUndefined();
 
-    // Override de locale explícito e troca dinâmica de idioma.
-    expect((m.simples as (i?: object, o?: { locale: string }) => string)({}, { locale: 'en' })).toBe('Back');
+    // Reatribuição posterior de runtime.getLocale (como overwriteGetLocale faz) reflete imediatamente.
+    const held = m.simples as () => string;
+    runtime.getLocale = () => 'en';
+    expect(held()).toBe('Back');
     expect(loadLocale).toHaveBeenCalledTimes(2);
     expect(loadLocale).toHaveBeenCalledWith('en');
-
-    const held = m.simples as () => string;
-    locale = 'en';
-    expect(held()).toBe('Back');
   });
 });

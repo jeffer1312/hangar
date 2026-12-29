@@ -25,6 +25,9 @@ installNativeCrashCapture(require('./modules/native-crash-report').default, fata
 // Antes de qualquer tela ou store ler os endereços guardados.
 require('./src/chat/draftAttachments').relocateStoredFiles();
 
+// Define o idioma antes de carregar stores/core para o dicionário do outro idioma não ser parseado no boot.
+require('./src/net/bootstrapLocale').bootstrapLocale();
+
 // Inicia a leitura do cofre de servidores em paralelo ao carregamento das rotas do Router.
 const { useServers } = require('./src/stores/servers');
 void useServers.getState().load();
