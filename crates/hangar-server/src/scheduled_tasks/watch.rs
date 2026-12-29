@@ -179,11 +179,12 @@ impl Tracker {
     async fn note_owner_told(&self, home: &Path, session_name: &str, session_key: &str, at: f64) {
         {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            for run in guard.runs.values_mut() {
-                run.owner_told |= run.session_key == session_key || run.session_name == session_name;
+            let mut followed = false;
+            for run in guard.runs.values_mut().filter(|run| run.session_key == session_key || run.session_name == session_name) {
+                (run.owner_told, followed) = (true, true);
             }
             guard.pending_told.retain(|_, told_at| at - *told_at < PENDING_REVEAL_TTL_SECS);
-            guard.pending_told.insert(session_key.to_owned(), at);
+            if !followed { guard.pending_told.insert(session_key.to_owned(), at); }
         }
         self.persist(home).await;
     }
@@ -2229,7 +2230,8 @@ pub(super) mod tests {
         assert!(is_still_hidden(root.path(), fixture::KEY).unwrap());
 
         let tracker = &st.scheduled_tasks.tracker;
-        tracker.register(root.path(), TrackedRun { session_key: fixture::KEY.into(), ..run("r1", "fixture", 'a') }).await;
+        // Começa depois do aviso acima, que é da execução anterior.
+        tracker.register(root.path(), TrackedRun { session_key: fixture::KEY.into(), started_at: 1e12, ..run("r1", "fixture", 'a') }).await;
         // As preferências do push não se leem: nada saiu, e a execução não conta o dono como avisado.
         let prefs = root.path().join(".claude/.hangar-push/push_prefs.json");
         let _ = std::fs::remove_file(&prefs);

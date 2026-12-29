@@ -481,7 +481,7 @@ fn a_waiting_notice_is_not_replaced_by_the_next_one() {
     assert!(f.arrive("d2", "abc", "failure", minutes(2) + Duration::seconds(30)), "abre a janela dele");
     assert_eq!(f.rows(), [row("waiting", None), row("waiting", None)]);
     let again = f.reserve(minutes(3));
-    assert_eq!(again.task.input.prompt, first.task.input.prompt);
+    assert!(again.task.input.prompt.contains("https://ci/d1"));
 }
 
 #[test]

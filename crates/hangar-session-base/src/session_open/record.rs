@@ -248,13 +248,18 @@ pub fn of_conversation(home: &Path, conversation: &str) -> io::Result<Vec<Sessio
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
                 let bytes = hangar_core::fs::read_replaced(&path)?;
-                if String::from_utf8_lossy(&bytes).contains(conversation) { return Err(error); }
+                if String::from_utf8_lossy(&bytes).contains(conversation) { return Err(unread(key, error)); }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(unread(key, error)),
         }
     }
     specs.sort_by(|a, b| b.created_at.total_cmp(&a.created_at));
     Ok(specs)
+}
+
+fn unread(key: &str, error: io::Error) -> io::Error {
+    tracing::warn!(code = "session_spec_unread", key, %error, "registro de sessão ilegível ao procurar a conversa");
+    error
 }
 
 /// O modo com que a conversa nasceu, fora de `plan` (que não diz a classe), no registro mais recente dela.

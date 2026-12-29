@@ -1047,7 +1047,6 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
         .map_err(|lost| lost.outcome)
 }
 
-/// A conversa que não se seguiu agora.
 struct NotFollowed {
     outcome: Outcome,
     /// Não existe mais nem volta pelo Arquivo; falso é falha que uma nova tentativa pode vencer.
