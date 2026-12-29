@@ -1749,7 +1749,7 @@ impl ClaudeEngine {
 
     /// Em bypass a CLI ainda pergunta por conta própria, e o cartão parava a sessão até alguém ver. Comando que ela não
     /// consegue conferir (`safetyCheck`) volta ao agente com o motivo, que diz como reescrever; o resto é permitido.
-    /// `None`, a pessoa decide: a aprovação do plano e o mesmo comando devolvido uma segunda vez.
+    /// O mesmo comando de novo volta de novo, dizendo que repetir não adianta. `None`, a pessoa decide: a aprovação do plano.
     fn settle_in_bypass(&mut self,request:&Value) -> Option<Settled> {
         let unchecked = unchecked_command(request);
         let bypass = |mode:&Option<String>|mode.as_deref() == Some("bypassPermissions");
@@ -1758,8 +1758,8 @@ impl ClaudeEngine {
         if !(bypass(&self.permission_mode) || planning) || request["tool_name"] == "ExitPlanMode" { return None; }
         if !unchecked { return Some(Settled::Allow); }
         let text = |value:&Value|value.as_str().unwrap_or("").to_owned();
-        self.returned.insert((text(&request["agent_id"]),text(&request["input"]["command"])))
-            .then(||Settled::Rewrite(text(&request["decision_reason"])))
+        let repeated = !self.returned.insert((text(&request["agent_id"]),text(&request["input"]["command"])));
+        Some(Settled::Rewrite {reason:text(&request["decision_reason"]),repeated})
     }
 
     /// Responde sem cartão e deixa a linha na conversa.
@@ -1767,8 +1767,8 @@ impl ClaudeEngine {
         let (label,body) = match settled {
             Settled::Allow => ("Liberado pelo bypass",
                 json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(||json!({}))})),
-            Settled::Rewrite(reason) => ("Devolvido para o agente reescrever",
-                json!({"behavior":"deny","message":format!("{reason}\n\n{REWRITE}").trim_start()})),
+            Settled::Rewrite {reason,repeated} => ("Devolvido para o agente reescrever",
+                json!({"behavior":"deny","message":format!("{reason}\n\n{}",if repeated { REPEATED } else { REWRITE }).trim_start()})),
         };
         let id = self.server_answer_id();
         self.answer(id,request_id,body,effects);
@@ -2428,11 +2428,14 @@ fn terminal_reason_text(reason:&str,result:&Value) -> Option<String> {
 fn unchecked_command(request:&Value) -> bool { request["tool_name"] == "Bash" && request["decision_reason_type"] == "safetyCheck" }
 
 /// Como um pedido de permissão se resolve sem a pessoa.
-enum Settled { Allow, Rewrite(String) }
+enum Settled { Allow, Rewrite { reason:String, repeated:bool } }
 
 const REWRITE: &str = "O Hangar devolveu este comando sozinho; a pessoa não o recusou. Continue a tarefa: reescreva o comando de um jeito que \
     deixe claro o que será apagado (caminho completo no próprio comando, sem `cd` antes, ou `${VAR:?}`), divida em chamadas menores se \
     ele for longo, e rode de novo.";
+const REPEATED: &str = "O Hangar já tinha devolvido este mesmo comando, e ninguém vai aprová-lo: repetir igual não adianta. Continue a tarefa por \
+    outro caminho: grave o script num arquivo com a ferramenta de escrita e rode só o arquivo, ou apague pelo caminho completo e literal, \
+    num comando só para isso.";
 
 fn permission_text(request:&Value) -> String {
     let (tool,detail) = permission_parts(request);
