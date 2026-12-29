@@ -305,6 +305,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     confirmação de envio e conexão só partem da cauda inteira, que toma o lugar deles. O que a lista tira deles sai de `openingView`.
     O que entra em cima não acende o "Novas mensagens abaixo" nem troca a chave de um trecho de ferramentas.
     [Motivo](#fim-da-conversa-aparece-antes-da-cauda-inteira-29122026).
+  - Primeira leitura da conversa que falha por algo que passa (rede, servidor subindo) se repete sozinha, com o carregando na tela; o aviso
+    com botão só entra se durar, e a recusa aparece na hora. [Motivo](#conversa-que-abre-com-o-servidor-reiniciando-29122026).
   - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
@@ -3626,6 +3628,18 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   ferramentas, mas as mensagens só aparecem em 983 a 1.190 ms, logo depois da cauda (889 a 1.111 ms). Os 40 eventos eram todos de ferramenta.
   Pelos transcripts de três dias, só 39% dos instantes no meio de um trabalho têm algum texto nos últimos 40 eventos (60% em 80, 78% em 200).
 - **Sem prova ainda.** A abertura no 4G.
+
+## Conversa que abre com o servidor reiniciando (29/12/2026)
+
+- **Relato.** A conversa abriu com "fetch failed: UnexpectedException: Um erro de TLS…" e "Tentar novamente". O diário mostra o servidor
+  fora do ar das 11:06:17 às 11:06:20, na atualização automática, e a leitura do histórico às 11:06:19.
+- **Causa.** A lista e a conexão ao vivo se refaziam sozinhas; a primeira leitura da conversa, não. O texto na tela era o do erro cru.
+- **Agora.** Falha sem resposta, 408, 429, 502, 503 e 504 se repetem em 1, 2, 4 s, até 30 s. O carregando fica por 5 s; depois entra uma frase
+  simples com o botão, e as tentativas seguem. Prazo de 45 s estourado avisa na hora, porque já esperou. 4xx e 500 aparecem na hora com o
+  motivo e não se repetem. O motivo escondido pela frase vai ao diário em `chat.sincronia_falhou`.
+- **Rota sem prova** não entra na repetição: quem a relê é o `connectSSE`, e uma leitura nova no meio cortaria a decisão da rota.
+- **Desktop.** Já se recupera: a primeira página que falha antes de a conexão abrir é pedida de novo quando ela abre.
+- **Sem prova ainda.** Um reinício de verdade com a conversa abrindo, no aparelho.
 
 ## Laços da lista do celular fora do Reanimated (29/12/2026)
 

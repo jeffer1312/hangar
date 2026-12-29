@@ -1047,6 +1047,7 @@
   "chat_carregando_historico": "Carregando histórico",
   "chat_codex_buffering": "O Codex está levando mais tempo para responder. A sessão continua aguardando; nenhuma ação é necessária.",
   "chat_historico_sem_resposta": "O servidor não respondeu a tempo.",
+  "chat_carga_tentando": "Ainda não deu para carregar a conversa. O app continua tentando.",
   "chat_acao_git_detalhe": "Abrir alterações Git da sessão atual",
   "chat_chegou_mas": "chegou em {n}, mas ",
   "chat_nao_chegou_em": "não chegou em ",
