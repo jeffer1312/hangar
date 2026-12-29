@@ -251,6 +251,11 @@ pub fn merged_history_capped(req: &HistoryRequest, max_window: u64) -> io::Resul
     merged_history_impl(req, max_window, true)
 }
 
+/// Como `merged_history_capped`, mas preservando os avisos de CLI e falhas de hook (`NoticeFold`).
+pub fn merged_history_capped_with_notices(req: &HistoryRequest, max_window: u64) -> io::Result<Vec<ChatEvent>> {
+    Ok(merged_dated(req, max_window, true, true)?.0.into_iter().map(|(_, ev)| ev).collect())
+}
+
 /// A sugestão de tarefa conserva a janela lida inteira, como o consumidor original do histórico.
 pub fn merged_history_window(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>> {
     merged_history_impl(req, u64::MAX, false)
