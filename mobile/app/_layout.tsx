@@ -182,7 +182,8 @@ export default function Layout() {
         setChatsForeground(false);
         setQueueDeliveryForeground(false);
         useSessions.getState().setForeground(false);
-        void trimMemoryOnBackground();
+        // O iPhone avisa quando falta memória e limpa ali; no Android o aviso pode não vir.
+        if (Platform.OS === 'android') void trimMemoryOnBackground();
       } else if (returnedFromBackground) {
         holdDiagUploads();
         setAppForeground(true);
