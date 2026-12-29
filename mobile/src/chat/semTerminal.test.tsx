@@ -788,6 +788,22 @@ describe('ações e atualização da conversa na rota', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it('o fim da conversa aparece enquanto a cauda inteira vem, e ela o completa', async () => {
+    _resetChatsForTests(0, 40);
+    const said = (id: string, text: string) => ({ id, kind: 'assistant_msg', text, ts: 1_700_000_000 });
+    const whole = Promise.withResolvers<unknown[]>();
+    realFirstInput.history.mockImplementation((_name: string, limit: number) => (limit === 40 ? Promise.resolve([said('e:2', 'fala nova')]) : whole.promise));
+    const { container, root } = await render(createElement(ChatScreen));
+    try {
+      expect(container.textContent).toContain('fala nova');
+      expect(container.textContent).not.toContain('fala antiga');
+      expect(chatStore('s1', 'sess').use.getState().loading).toBe(true);
+      await act(async () => whole.resolve([said('e:1', 'fala antiga'), said('e:2', 'fala nova')]));
+      expect(container.textContent).toContain('fala antiga');
+      expect(container.textContent!.split('fala nova')).toHaveLength(2);
+    } finally { act(() => root.unmount()); }
+  });
+
   it('confirmações antigas da fila não redesenham a tela com histórico carregado', async () => {
     vi.useFakeTimers();
     const listeners: Record<string, ((event: { data: string }) => void)[]> = {};

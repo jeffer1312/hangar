@@ -958,6 +958,19 @@ it('página antiga só com ferramentas escondidas pede a seguinte até chegar co
   expect(onLoadOlder).toHaveBeenCalledTimes(1);
 });
 
+it.each([false, true])('página antiga que entra em cima não vira novidade no botão de ir ao fim, ferramentas escondidas=%s', (hidden) => {
+  appearance.hideTools = hidden;
+  const talk = [event({ id: 'u2' }), event({ id: 'a2', kind: 'assistant_msg', text: 'feito' })];
+  const { container, root } = mount(createElement(MessageList, props(talk)));
+  const news = () => container.querySelector(`[aria-label="${m.msg_novas_abaixo()}"]`);
+  scrollList(0, 3000, 500);
+  const older = [event({ id: 'u1' }), event({ id: 'a1', kind: 'assistant_msg', text: 'antes' }), ...talk];
+  act(() => root.render(createElement(MessageList, props(older, { eventsRevision: 1 }))));
+  expect(news()).toBeNull();
+  act(() => root.render(createElement(MessageList, props([...older, event({ id: 'a3', kind: 'assistant_msg', text: 'nova' })], { eventsRevision: 1 }))));
+  expect(news()).not.toBeNull();
+});
+
 it('com as ferramentas escondidas, só mensagem à vista vira novidade no botão de ir ao fim', () => {
   appearance.hideTools = true;
   const talk = [event({ id: 'u1' })];

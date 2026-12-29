@@ -657,9 +657,16 @@ export function MessageList({
   const [longeDoFim, setLongeDoFim] = useState(false);
   const scrollWatch = useScrollWatch();
   // Com as ferramentas escondidas, só linha à vista é novidade.
-  const chegou = hideTools ? data.length : filteredEvents.length;
-  const vistoAte = useRef({ hideTools, n: chegou });
-  if (vistoAte.current.hideTools !== hideTools) vistoAte.current = { hideTools, n: chegou };
+  const contadas: readonly { id: string }[] = hideTools ? data : filteredEvents;
+  const chegou = contadas.length;
+  const topo = contadas[0]?.id;
+  const vistoAte = useRef({ hideTools, n: chegou, topo });
+  if (vistoAte.current.hideTools !== hideTools) vistoAte.current = { hideTools, n: chegou, topo };
+  else if (vistoAte.current.topo !== topo) {
+    // O que entra em cima é passado, não novidade.
+    const { n, topo: antes } = vistoAte.current;
+    vistoAte.current = { hideTools, n: n + Math.max(contadas.findIndex((x) => x.id === antes), 0), topo };
+  }
   useEffect(() => {
     if (!longeDoFim) vistoAte.current.n = chegou;
   }, [longeDoFim, chegou]);

@@ -48,6 +48,7 @@ import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, 
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
 import { createEventProjection } from './eventProjection';
+import { reconcilePending } from './pending';
 import type { AgentRun, AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, SubagentRun, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -61,6 +62,8 @@ const BORDA_DOCK = 20;
 const NO_LIVE_PAGES: readonly LivePage[] = [];
 const NO_VISUAL_PAIRS: readonly VisualPair[] = [];
 const NO_SUBAGENTS: readonly SubagentRun[] = [];
+// Nunca igual à do store: a troca pela cauda inteira refaz a lista.
+const OPENING_REVISION = -1;
 
 // A prévia e o trabalho ao vivo mudam a cada token: assinados aqui, re-renderizam só a lista,
 // não a tela com o Composer e o cabeçalho.
@@ -76,16 +79,18 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const work = useMemo(() => ({ details, load: chat.loadWork }), [details, chat.loadWork]);
   // Antes do histórico inicial não há como saber se o transcript já traz o cartão.
   const livePages = chat.use((s) => (s.loading ? NO_LIVE_PAGES : s.livePages));
+  const loading = chat.use((s) => s.loading);
   // A conversa aberta lê os prints uma vez; o SSE `visual` do chat pede a releitura.
   const visual = useVisual(rest.serverId ?? '', rest.sessionName ?? '');
   const visiblePairs = useMemo(() => {
     const pairs = visual.listing?.pairs;
-    if (!pairs?.length) return NO_VISUAL_PAIRS;
+    // Só com o fim da conversa na tela não há como saber de que turno cada par é.
+    if (loading || !pairs?.length) return NO_VISUAL_PAIRS;
     if (!visual.dismissed?.length) return pairs;
     const hidden = new Set(visual.dismissed);
     const kept = pairs.filter((p) => !hidden.has(p.id));
     return kept.length ? kept : NO_VISUAL_PAIRS;
-  }, [visual.listing?.pairs, visual.dismissed]);
+  }, [loading, visual.listing?.pairs, visual.dismissed]);
   return <WorkDetailContext.Provider value={work}><MessageList {...rest} preview={preview} previewMd={previewMd} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
     visualPairs={visiblePairs} messageRail hasOlder={hasOlder} coordinationEnabled /></WorkDetailContext.Provider>;
 }
@@ -210,11 +215,17 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // sabe que ele segue rodando.
   const transcriptActivity = useActivity(events, eventsRevision);
   const loading = chat.use((s) => s.loading);
+  const opening = chat.use((s) => s.opening);
   const error = chat.use((s) => s.error);
+  // O fim da conversa já desenha enquanto a cauda inteira vem; o resto da tela segue esperando por ela.
+  const openingShown = loading && !error && opening.length > 0;
   const olderFailed = chat.use((s) => s.olderFailed);
   const olderLoading = chat.use((s) => s.olderLoading);
   const sseRecusado = chat.use((s) => s.sseRecusado);
   const pending = chat.use((s) => s.pending);
+  // O store só confere o eco com a cauda inteira: aqui, o que o fim da conversa já mostra não aparece em dobro.
+  const openingPending = useMemo(() => (openingShown ? opening.reduce((left, ev) => reconcilePending(left, ev), pending) : pending),
+    [openingShown, opening, pending]);
   // O mesmo painel que o Composer desenha: as mensagens dele saem da conversa enquanto esperam.
   const serverQueue = chat.use((s) => s.queuePanel) ?? null;
   const askOpen = chat.use((s) => s.askOpen);
@@ -854,7 +865,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
                 {m.chat_abrir_terminal_codex()}
               </Text>
             </View>
-          ) : loading && !error ? (
+          ) : loading && !error && !openingShown ? (
             <View style={styles.carregando}>
               <ActivityIndicator />
               <Text style={styles.hint}>{m.chat_carregando_historico()}</Text>
@@ -870,13 +881,13 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             <LiveMessageList
               maxReading={maxReading}
               chat={chat}
-              events={events}
-              eventsRevision={eventsRevision}
+              events={openingShown ? opening : events}
+              eventsRevision={openingShown ? OPENING_REVISION : eventsRevision}
               session={currentSession}
               olderFailed={olderFailed}
-              olderLoading={olderLoading}
+              olderLoading={olderLoading || openingShown}
               onLoadOlder={chat.loadOlder}
-              pending={pending}
+              pending={openingShown ? openingPending : pending}
               optionsSlot={optionsSlot}
               floating={!servidorSumiu && !ofBench && !askOpen && askPayload && askPending(askPayload, stateEvent)
                 ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askDraftScope(serverId, name), askPayload)?.step ?? 0}
@@ -892,7 +903,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               onOpenAgent={onOpenAgent}
               subagents={subagents}
               queuePanel={queuePanel}
-              canQuote={!servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
+              canQuote={!openingShown && !servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}
             />
           )}
         </View>
