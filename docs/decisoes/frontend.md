@@ -293,6 +293,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
+    Em linha de lista ela usa `useOnScreen` ou `PauseOffScreen`: um laço só já faz o app inteiro publicar quadros. E `boxShadow` não fica
+    na view cuja opacidade anima, e sim numa parada dentro dela. [Motivo](#animação-da-lista-do-celular-fora-da-tela-e-sombra-29122026).
   - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
   - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
@@ -427,6 +429,24 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Animação da lista do celular fora da tela e sombra (29/12/2026)
+
+- **Laço esquecido.** O robô dos subagentes (`BotMark`) balançava a antena enquanto estivesse montado, e a lista mantém montadas até dez
+  telas para cada lado. A linha que corre sob os subagentes em segundo plano, no fim da conversa, fazia o mesmo. Um laço do Reanimated
+  basta para o app publicar um quadro por atualização da tela, até 120 por segundo. Agora os dois param fora da vista: cada robô escondido
+  passa de uma view animada por quadro para nenhuma, e confere uma vez por segundo se voltou.
+- **Sem salto.** Ao parar, a antena volta ao repouso, e é do repouso que ela recomeça. A parada vem com menos de 15% do robô à vista, e só cerca
+  de 1 pt da ponta da antena cabe nessa faixa, quando ele sai por baixo.
+- **Sombra refeita a cada quadro no iPhone.** No React Native 0.86.2, opacidade nova chama `invalidateLayer`
+  (`RCTViewComponentView.mm`), que joga fora e recria a camada da sombra, a máscara e quatro contornos. O brilho de quem trabalha
+  (`SessionAvatar`) tinha os três na mesma view: até 120 sombras por segundo por sessão à vista. Com fundo e sombra numa view parada
+  dentro da que anima, nenhuma.
+- **Mesmo desenho.** No iPhone a opacidade já valia para o grupo, porque a sombra é uma camada de dentro da view. No Android, sem
+  `needsOffscreenAlphaCompositing`, ela multiplica cada traço, também os das views de dentro. A sombra não cobre a área do fundo em nenhum
+  dos dois, e nada a recorta.
+- **Sem medida em aparelho.** Os números saem da leitura do código, na taxa máxima da tela. CPU, bateria e a comparação pixel a pixel não
+  foram medidas.
 
 ## Idioma do aparelho consultado uma vez no Expo (29/12/2026)
 
