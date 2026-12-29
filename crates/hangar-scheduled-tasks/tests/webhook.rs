@@ -472,6 +472,19 @@ fn a_notice_that_waits_for_its_conversation_spends_no_retry_and_no_quota() {
     assert_eq!(f.next(), Some(minutes(31)), "a primeira falha ainda tem a primeira espera");
 }
 
+/// A janela de juntar do primeiro fechou quando ele saiu: esperar a conversa não a reabre.
+#[test]
+fn a_waiting_notice_is_not_replaced_by_the_next_one() {
+    let f = Fixture::new(Trigger { continue_by: Some("body.sha".into()), ..trigger() });
+    assert!(f.arrive("d1", "abc", "failure", start()));
+    let first = f.reserve(minutes(2));
+    f.finish(&first, Status::Skipped, minutes(2));
+    assert!(f.arrive("d2", "abc", "failure", minutes(2) + Duration::seconds(30)), "abre a janela dele");
+    assert_eq!(f.rows(), [row("waiting", None), row("waiting", None)]);
+    let again = f.reserve(minutes(3));
+    assert!(again.task.input.prompt.contains("https://ci/d1"));
+}
+
 #[test]
 fn changing_how_the_conversation_opens_drops_the_links() {
     let f = Fixture::new(by_sha());

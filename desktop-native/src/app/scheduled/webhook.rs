@@ -117,6 +117,14 @@ fn valid_path(path: &str) -> bool {
         && rest.all(|part| part.chars().next().is_some_and(|c| !c.is_whitespace()) && !part.contains(['{', '}']))
 }
 
+/// A tela não mostra o campo: escolher o aviso pronto de novo não o apaga.
+fn keep_continue_by(mut preset: Value, continue_by: &Value) -> Value {
+    if !continue_by.is_null() {
+        preset["continue_by"] = continue_by.clone();
+    }
+    preset
+}
+
 /// Numa sessão que já existe todo aviso já cai na mesma conversa, e o servidor recusa o campo.
 pub(super) fn for_target(mut trigger: Value, target: &Value) -> Value {
     if target["kind"] == "session" && let Some(trigger) = trigger.as_object_mut() {
@@ -403,7 +411,8 @@ impl Form {
                 let menu = sidebar::menu_style(menu).item(
                     PopupMenuItem::new(t("scheduled_webhook_ci")).checked(ready).on_click(move |_, window, cx| {
                         let _ = editor.update(cx, |this, cx| {
-                            this.webhook = Form::new(&ci_failed(), window, cx);
+                            let preset = keep_continue_by(ci_failed(), &this.webhook.continue_by);
+                            this.webhook = Form::new(&preset, window, cx);
                             cx.notify();
                         });
                     }),
@@ -895,7 +904,7 @@ impl TaskPage {
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui tomaria o lugar do `#[test]`.
-    use super::{COMMIT, agent_session, ci_failed, condition_text, field_name, filter_from, for_target, invalid, is_ci_failed, other, prompt_text};
+    use super::{COMMIT, agent_session, ci_failed, condition_text, field_name, filter_from, for_target, keep_continue_by, invalid, is_ci_failed, other, prompt_text};
     use serde_json::{Value, json};
 
     #[test]
@@ -905,6 +914,12 @@ mod tests {
         let mut edited = preset;
         edited["filters"][1]["value"] = json!(["failure"]);
         assert!(!is_ci_failed(&edited) && !is_ci_failed(&other()));
+    }
+
+    #[test]
+    fn choosing_the_ready_notice_again_keeps_the_field_that_joins_the_notices() {
+        assert_eq!(keep_continue_by(ci_failed(), &json!("body.id"))["continue_by"], "body.id");
+        assert_eq!(keep_continue_by(ci_failed(), &Value::Null), ci_failed(), "servidor anterior recusa o campo, mesmo nulo");
     }
 
     #[test]

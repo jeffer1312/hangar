@@ -101,6 +101,8 @@ struct TrackerState {
     /// Pedidos de revelação (`vault_request`, `whatsapp_draft`) recebidos antes de o despacho terminar o registro,
     /// indexados por nome da sessão -> instante `wall_now()`.
     pending_reveals: HashMap<String, f64>,
+    /// Avisos com `keep_hidden` recebidos antes de o despacho terminar o registro: chave da sessão -> instante.
+    pending_told: HashMap<String, f64>,
     /// `run_id` que já disparou push `Notice::Scheduled` (evita tempestade de push a cada 2s em erro de disco).
     push_sent: HashSet<String>,
 }
@@ -173,9 +175,16 @@ impl Tracker {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).runs.values().any(|run| run.session_key == session_key)
     }
 
-    async fn note_owner_told(&self, home: &Path, session_name: &str, session_key: &str) {
-        for run in self.state.lock().unwrap_or_else(PoisonError::into_inner).runs.values_mut() {
-            run.owner_told |= run.session_key == session_key || run.session_name == session_name;
+    /// `at`: quando o aviso chegou. A execução dele pode ainda estar em despacho, e `register` a marca.
+    async fn note_owner_told(&self, home: &Path, session_name: &str, session_key: &str, at: f64) {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut followed = false;
+            for run in guard.runs.values_mut().filter(|run| run.session_key == session_key || run.session_name == session_name) {
+                (run.owner_told, followed) = (true, true);
+            }
+            guard.pending_told.retain(|_, told_at| at - *told_at < PENDING_REVEAL_TTL_SECS);
+            if !followed { guard.pending_told.insert(session_key.to_owned(), at); }
         }
         self.persist(home).await;
     }
@@ -237,6 +246,8 @@ impl Tracker {
                 .pending_reveals
                 .remove(&run.session_name)
                 .is_some_and(|marked_at| marked_at >= run.started_at);
+            // Aviso de antes deste despacho é da execução anterior, e não cala esta.
+            run.owner_told |= guard.pending_told.remove(&run.session_key).is_some_and(|told_at| told_at >= run.started_at);
             // Revelação ainda devida pelo acompanhamento substituído passa para o novo.
             let owed_runs: Vec<Option<bool>> = guard
                 .runs
@@ -544,6 +555,19 @@ fn send_scheduled_push(st: &Arc<AppState>, session_name: &str, reason: Option<St
     }
 }
 
+/// Se o aviso sai desta máquina: sem isso, quem pediu ouviria que o dono soube, e a triagem se calaria por ele.
+async fn push_ready(st: &Arc<AppState>, session_name: &str) -> bool {
+    let ready = match crate::push::send::Sender::from_state(st.clone()) {
+        Ok(sender) => sender.prefs_readable().await,
+        Err(_) => false,
+    };
+    if !ready {
+        tracing::warn!(code = "scheduled_push_unavailable", session = session_name, "aviso ao celular recusado: o envio não está pronto nesta máquina");
+        st.diag.report("rust.scheduled_tasks", session_name, "scheduled_push_unavailable", "aviso ao celular recusado: o envio não está pronto nesta máquina");
+    }
+    ready
+}
+
 /// Revela a sessão na lista do dono, encerra o acompanhamento silencioso somente após gravar no disco
 /// e (se pedido) manda push — inclusive se a gravação no disco falhar, para o dono não ficar sem aviso.
 /// `cause` vai ao diário (`tarefa_oculta.desfecho`) para dizer qual gatilho revelou a conversa.
@@ -768,6 +792,9 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
                 Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "session_hidden_store_failed", "não foi possível ler se a sessão está oculta; o dono não foi avisado"),
             }
         }
+        if hidden_key.is_some() && !push_ready(st, name).await {
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "scheduled_push_unavailable", "o aviso não saiu: o envio ao celular não está pronto nesta máquina. A conversa segue oculta; tente de novo ou avise sem `keep_hidden`");
+        }
         match crate::owner_ask::declare(st, &row, kind, reason.clone(), replies).await {
             Ok(()) => {}
             Err("owner_ask_without_reason") => return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_without_reason", "informe em `reason` o pedido ou o resultado"),
@@ -775,7 +802,7 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
         }
         // Sem `claim_push`: a execução segue acompanhada, e um motivo real de revelar ainda avisa.
         if let Some(key) = &hidden_key {
-            st.scheduled_tasks.tracker.note_owner_told(&home, name, key).await;
+            st.scheduled_tasks.tracker.note_owner_told(&home, name, key, wall_now()).await;
             send_scheduled_push(st, name, notice);
         } else if let Err(code) = reveal_session(st, name, key, notice, scheduled && kind != crate::owner_ask::Kind::Resolved, "notify_owner").await {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso foi registrado, mas não foi possível revelar a sessão");
@@ -2111,6 +2138,20 @@ pub(super) mod tests {
         assert!(!tracker.owner_wrote("minha") && tracker.closable("r2"));
     }
 
+    /// O agente avisou antes de o despacho registrar a execução; o aviso de um despacho anterior não vale para este.
+    #[tokio::test]
+    async fn a_result_told_before_the_run_is_registered_still_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        for (told_at, told) in [(100.5, true), (99.0, false)] {
+            let tracker = Tracker::default();
+            tracker.note_owner_told(dir.path(), "video", &"a".repeat(32), told_at).await;
+            tracker.register(dir.path(), run("r1", "video", 'a')).await;
+            assert_eq!(tracker.snapshot()[0].owner_told, told);
+            tracker.register(dir.path(), run("r2", "video", 'a')).await;
+            assert!(!tracker.snapshot()[0].owner_told, "a marca serve a uma execução só");
+        }
+    }
+
     /// O vigia já soltou a execução (limite, prazo): quem decide é a origem da sessão e a marca de oculta.
     #[cfg(unix)]
     #[tokio::test]
@@ -2150,7 +2191,7 @@ pub(super) mod tests {
             crate::session_visibility::store::set_hidden(home.path(), &run.session_key, true, 1.0).unwrap();
             let tracker = &st.scheduled_tasks.tracker;
             tracker.register(home.path(), run.clone()).await;
-            if told { tracker.note_owner_told(home.path(), "video", &run.session_key).await; }
+            if told { tracker.note_owner_told(home.path(), "video", &run.session_key, run.started_at).await; }
             finish_settled_run(&st, home.path(), &tracker.snapshot()[0], &row, &mut HashMap::new()).await;
             assert_eq!(is_still_hidden(home.path(), &run.session_key).unwrap(), told);
         }
@@ -2189,7 +2230,16 @@ pub(super) mod tests {
         assert!(is_still_hidden(root.path(), fixture::KEY).unwrap());
 
         let tracker = &st.scheduled_tasks.tracker;
-        tracker.register(root.path(), TrackedRun { session_key: fixture::KEY.into(), ..run("r1", "fixture", 'a') }).await;
+        // Começa depois do aviso acima, que é da execução anterior.
+        tracker.register(root.path(), TrackedRun { session_key: fixture::KEY.into(), started_at: 1e12, ..run("r1", "fixture", 'a') }).await;
+        // As preferências do push não se leem: nada saiu, e a execução não conta o dono como avisado.
+        let prefs = root.path().join(".claude/.hangar-push/push_prefs.json");
+        let _ = std::fs::remove_file(&prefs);
+        std::fs::create_dir_all(&prefs).unwrap();
+        let (status, refused) = notify(done.clone()).await;
+        assert_eq!((status, refused["detail"]["code"].as_str()), (StatusCode::INTERNAL_SERVER_ERROR, Some("scheduled_push_unavailable")));
+        assert!(!tracker.snapshot()[0].owner_told && is_still_hidden(root.path(), fixture::KEY).unwrap());
+        std::fs::remove_dir(&prefs).unwrap();
         let (status, body) = notify(done.clone()).await;
         assert_eq!((status, &body["kept_hidden"]), (StatusCode::OK, &json!(true)), "{body}");
         assert!(is_still_hidden(root.path(), fixture::KEY).unwrap());

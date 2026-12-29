@@ -1799,10 +1799,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Com `continue_by` (recusado no destino Sessão), avisos do mesmo valor seguem numa conversa só: o vínculo é gravado na transação do resultado, só a conversa que
   sumiu ou mudou de conta abre outra, e a que o dono mostrou ou em que escreveu nunca volta a ser oculta nem fecha sozinha. A falha que
   ainda se repete não a mostra; a última e a incerta mostram. A retomada usa a marca, a conta e as opções do registro mais recente da
-  conversa (`thread_record`), e só leitura em qualquer um deles vale. Aviso com a execução anterior ainda acompanhada volta à fila (`skipped`). O `session_name` só chega à
+  conversa (`thread_record`), e só leitura em qualquer um deles vale; o que cita a conversa e não se lê faz a execução falhar. Aviso com a execução anterior ainda acompanhada volta à fila (`skipped`, sem erro na tarefa). O `session_name` só chega à
   abertura saneado. Aviso da abertura (`avisos`) vai ao log e ao diário e não deixa a execução incerta nem revela: pedido que não entra recusa a abertura.
-  Entregar credencial a outro serviço (`connect_panel`) só vai a endereço fixo no código, e sem confirmação a de antes volta a valer, salvo troca mais nova; o código usado não fica no cartão nem na rodada do Assistente.
+  Entregar credencial a outro serviço (`connect_panel`) só vai a endereço fixo no código, uma entrega por tarefa de cada vez, e sem confirmação a de antes volta a valer, salvo troca mais nova; o código usado não fica no cartão nem na rodada do Assistente.
   Avisar o celular sem revelar é `keep_hidden` no `notify_owner`, só com `kind: done` e em conversa oculta de tarefa, e a triagem do fim do turno não revela por ele.
+  Com o envio ao celular indisponível nesta máquina é recusado, e nada fica marcado.
   O pedido entregue vira cartão na conversa: cada envio grava em `hangar-task-cards`, ANTES de sair, nome, etapa, título, hora e o texto sem as credenciais, e toda saída
   de `ChatEvent` para aplicativo passa por `clip_for_wire`, que troca o texto e põe `task_card`. Rota ou canal novo que mande mensagem do usuário aos aplicativos passa por ali
   também (a espiada e o painel da fila têm chamada própria): fora dele a chave aparece. O texto do agente não muda, e o pedido de tarefa na fila não se edita (409 `queue_task_request`),
@@ -12420,13 +12421,17 @@ anterior.
   nome da conversa, não.
 - **O fechamento grava a conversa que faltava.** Codex, Kimi e Antigravity nascem sem ela no registro, e só a sessão viva a diz: todo
   fechamento de sessão aberta por tarefa, do dono ou silencioso, a grava antes de encerrar (`keep_conversation`). Sem isso cada aviso abria outra.
+  Quem regrava o registro a partir de uma leitura anterior não a apaga; só a troca de agente a limpa.
 - **A retomada repete as opções do registro mais recente** (`record::of_conversation`), com a conta, o motor e o modelo dele: o do vínculo
-  podia levar a conversa de volta à conta estourada. Só leitura em qualquer registro vale. Voltam só leitura, permissão, esforço, velocidade, modelo dos subagentes, plugins, Code Mode, Jev e
+  podia levar a conversa de volta à conta estourada. Só leitura em qualquer registro vale, também no do vínculo que nasceu sem a conversa; registro
+  ilegível que cita a conversa faz a execução falhar e se repetir, e o de outra conversa não atrapalha. Voltam só leitura, permissão, esforço, velocidade, modelo dos subagentes, plugins, Code Mode, Jev e
   perfil do omp. Só leitura que não dá para reaplicar recusa a execução. A de só leitura volta sempre com terminal, e o modo é o que essa
   superfície aceita: o Codex fica sem modo, e o `manual` do Antigravity vira `plan`. A que está numa conta adicional do Antigravity, que o
   terminal não abre, dá lugar a uma conversa nova. O "Retomar" do Arquivo e o destino Sessão seguem como eram.
 - **Um acompanhamento por conversa.** O aviso que chega com o anterior ainda acompanhado (trabalhando, em triagem ou fechando) volta à fila
   por 1 min, sem gastar tentativa nem o teto por hora. Enviado no meio, trocaria o acompanhamento, e um alerta do primeiro se perderia.
+  Vale para a chave do vínculo e para a da conversa achada na lista. A espera não é erro da tarefa: o motivo vai ao log e ao diário
+  (`scheduled_thread_busy`). O aviso adiado já passou da janela de juntar, então o seguinte não troca o conteúdo dele.
 - **Oculta.** A conversa que ainda está oculta segue oculta e fecha ao terminar em silêncio. A que foi mostrada recebe o aviso à vista, sem
   acompanhamento. Vale a marca do registro mais recente da conversa: a reaberta pelo Arquivo tem outra chave. Falha passageira com nova
   tentativa pela frente (`Attempt::retries_left`) a deixa oculta, e a tentativa seguinte a acompanha; a última falha e a entrega incerta a
@@ -12442,20 +12447,23 @@ anterior.
   oculta. Com outro `kind` é recusado (`notify_owner_keep_hidden_done_only`), porque para responder o dono precisa achar a conversa. Só vale
   em execução acompanhada ou em conversa que uma tarefa abriu; em outra oculta, o `done` age como sem o campo. Não gasta
   o aviso único da execução, e a triagem do fim do turno não roda depois dele; espera por resposta, falha e queda seguem revelando.
+  O aviso que chega antes de o despacho registrar a execução conta para ela, e não para a seguinte. Sem remetente ou com as preferências do
+  push ilegíveis, a chamada é recusada (`scheduled_push_unavailable`) antes de marcar qualquer coisa: o agente repete, e a triagem segue valendo.
 - **`connect_panel`** (tool e `hangar-send --tasks connect-panel`; `POST …/webhook/panel`): troca endereço e segredo e os entrega ao painel de
   vídeos com o código de uso único que ele mostrou ao dono. O destino é constante no código, sem redirecionamento, com prazo de 10 s; a
   resposta diz só se deu certo. O painel testa a tarefa logo depois do 200, então as credenciais novas valem antes da entrega. Sem o 200, as
   de antes voltam, na hora ou quando o Connect responder, e o erro diz qual dos dois; se o endereço foi trocado de novo no meio, vale o mais
   novo. O serviço guarda um endereço por tarefa: durante a entrega, o de antes não recebe, e o remetente vê erro. A trava dos endereços fica
-  solta nesse tempo, para a busca dos avisos e as outras tarefas não esperarem o painel. O código sai do cartão e da rodada do Assistente ao
-  terminar.
+  solta nesse tempo, para a busca dos avisos e as outras tarefas não esperarem o painel. A segunda
+  entrega da mesma tarefa espera a primeira terminar, senão guardaria como endereço de antes o que a primeira ainda pode desfazer. O código sai do
+  cartão e da rodada do Assistente ao terminar.
 
 **Limites.** Texto digitado direto no terminal não revela a conversa: só o que passa pelo servidor conta. Abertura que o multiplexador não
 confirmou (`session_open_uncertain`) não diz a chave, então o aviso seguinte do assunto abre outra conversa. Codex, Kimi ou Antigravity que
 morre sem passar pelo fechamento também. Aviso adiado pode ser passado por um mais novo do mesmo assunto. Entrega ao painel que estoura o
 prazo pode ter chegado: ele fica com credenciais que já não valem, o teste dele falha e um código novo resolve.
-Servidor que morre durante a entrega ao painel deixa a credencial nova gravada, sem desfazer. Duas entregas da mesma tarefa ao mesmo tempo
-que falham deixam valendo a nova da primeira. Conversa que ficou oculta à espera da nova tentativa segue oculta e aberta se a tarefa for
+Servidor que morre durante a entrega ao painel deixa a credencial nova gravada, sem desfazer. Falha do envio ao celular depois da
+conferência local (rede, serviço de push) não volta ao agente. Conversa que ficou oculta à espera da nova tentativa segue oculta e aberta se a tarefa for
 pausada ou apagada antes dela.
 O toque na notificação pode achar a conversa já fechada, no Arquivo. As duas edições (nativo e celular) devolvem `continue_by` e
 `session_name` como vieram e não os mostram. Nada foi medido em uso real.

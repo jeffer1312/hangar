@@ -391,10 +391,7 @@ impl Host for SessionHost {
             if let Target::Session { name, session_key: Some(key), conversation } = target {
                 // Outro pedido agora trocaria o acompanhamento do aviso anterior, e o alerta dele se perderia.
                 if linked && state.scheduled_tasks.tracker.tracks(key) {
-                    return Outcome {
-                        status: Status::Skipped,
-                        ..failed(&format!("A conversa {name} ainda está no aviso anterior; nada foi enviado."), false, Some(name.clone()))
-                    };
+                    return waits_for_the_conversation(&state, name);
                 }
                 let mut record = None;
                 if linked {
@@ -423,6 +420,8 @@ impl Host for SessionHost {
                     follow.await
                 };
                 match found {
+                    // A mesma conversa, acompanhada com outra chave que não a do vínculo.
+                    Ok((name, key, _)) if linked && state.scheduled_tasks.tracker.tracks(&key) => return waits_for_the_conversation(&state, &name),
                     Ok(found) => {
                         // A chave nova da conversa também é desta tarefa: a linha segue com a marca dela.
                         if linked && (found.2 || record.as_ref().is_some_and(|spec| spec.key == found.1 && spec.scheduled_task.is_some())) { state.scheduled_tasks.remember_opened(&found.1, &attempt.task.id); }
@@ -511,7 +510,7 @@ impl Host for SessionHost {
                         &dispatched_prompt,
                     ))
                     .await;
-                    let uncertain = body["uncertain"] == true;
+                    let uncertain = delivery_uncertain(status, &body);
                     let mut reached = None;
                     if status.is_success() || linked {
                         let current = current_conversation(&state, name).await.ok().flatten();
@@ -538,7 +537,7 @@ impl Host for SessionHost {
                         let cause = if uncertain { "delivery_uncertain" } else { "send_failed" };
                         reveal_or_track(&state, &list_home, &attempt, name, &current_key, started_at, reason, send_push, cause).await;
                     }
-                    let outcome = if uncertain {
+                    let outcome = if body["uncertain"] == true {
                         failed(
                             "A entrada foi conservada, mas a entrega não foi confirmada. Confira a conversa antes de repetir.",
                             true,
@@ -553,16 +552,11 @@ impl Host for SessionHost {
                             conversation: None,
                         }
                     } else {
-                        // 4xx e os 5xx destes códigos vêm antes da escrita e podem ser repetidos; outro 5xx fica incerto.
-                        let before_write = matches!(
-                            body["detail"]["code"].as_str(),
-                            Some("scheduled_runtime_unavailable" | "runtime_unhealthy" | "locate_timeout")
-                        );
                         failed(
                             body["detail"]["msg"]
                                 .as_str()
                                 .unwrap_or("Não foi possível confirmar o envio para a sessão."),
-                            status.is_server_error() && !before_write,
+                            uncertain,
                             Some(name.clone()),
                         )
                     };
@@ -887,6 +881,20 @@ fn opened_outcome(body: &Value, key: &str, base: &str) -> Outcome {
     let conversation = Target::Session { name: name.clone(), session_key: Some(key.to_owned()), conversation: None };
     Outcome { status: Status::Sent, error: None, session: Some(name), disable: false, conversation: Some(conversation) }
 }
+/// Se o pedido pode ter entrado sem confirmação. 4xx e os 5xx destes códigos vêm antes da escrita e podem ser repetidos.
+fn delivery_uncertain(status: StatusCode, body: &Value) -> bool {
+    let before_write = matches!(
+        body["detail"]["code"].as_str(),
+        Some("scheduled_runtime_unavailable" | "runtime_unhealthy" | "locate_timeout")
+    );
+    body["uncertain"] == true || (status.is_server_error() && !before_write)
+}
+/// A conversa do assunto ainda está no aviso anterior. Esperar a vez não é erro da tarefa: o motivo fica no log e no diário.
+fn waits_for_the_conversation(state: &AppState, name: &str) -> Outcome {
+    tracing::info!(code = "scheduled_thread_busy", session = %name, "a conversa ainda está no aviso anterior; este volta à fila");
+    state.diag.report("rust.scheduled_tasks", name, "scheduled_thread_busy", "a conversa ainda está no aviso anterior; este volta à fila");
+    Outcome { status: Status::Skipped, error: None, session: Some(name.to_owned()), disable: false, conversation: None }
+}
 /// Os `avisos` da abertura: ninguém está na tela para lê-los.
 fn note_opening_warnings(state: &AppState, name: &str, body: &Value) {
     let scrubber = crate::diag_report::Scrubber::new(None, None);
@@ -896,23 +904,23 @@ fn note_opening_warnings(state: &AppState, name: &str, body: &Value) {
     }
 }
 /// O registro que vale para a conversa do vínculo: cada reabertura grava outro, com a chave, a conta e o modelo de
-/// então. Só leitura em qualquer um deles vale para a conversa.
+/// então. Só leitura em qualquer um deles vale para a conversa, e por isso o ilegível é erro.
 fn thread_record(home: &std::path::Path, key: &str, conversation: Option<&str>) -> std::io::Result<Option<SessionSpec>> {
     use crate::session_open::record;
-    let linked = || match record::read(home, key) {
+    let linked = match record::read(home, key) {
         // Chave que nunca teve registro.
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(None),
-        other => other,
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => None,
+        other => other?,
     };
-    let conversation = match conversation {
-        Some(conversation) => Some(conversation.to_owned()),
-        None => linked()?.and_then(|spec| spec.conversation),
+    let mut records = match conversation.or_else(|| linked.as_ref()?.conversation.as_deref()) {
+        Some(conversation) => record::of_conversation(home, conversation)?,
+        None => Vec::new(),
     };
-    let mut records = conversation.map_or_else(Vec::new, |conversation| record::of_conversation(home, &conversation));
     if records.is_empty() {
-        return linked();
+        return Ok(linked);
     }
-    let read_only = records.iter().any(|spec| spec.read_only);
+    // O do vínculo pode ter nascido sem a conversa (Codex, Kimi e Antigravity).
+    let read_only = linked.iter().chain(&records).any(|spec| spec.read_only);
     Ok(Some(SessionSpec { read_only, ..records.swap_remove(0) }))
 }
 /// Se a falha mostra a conversa oculta. Com vínculo, a nova tentativa a encontra como está; sem outra pela frente,
@@ -1056,7 +1064,6 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
         .map_err(|lost| lost.outcome)
 }
 
-/// A conversa que não se seguiu agora.
 struct NotFollowed {
     outcome: Outcome,
     /// Não existe mais nem volta pelo Arquivo; falso é falha que uma nova tentativa pode vencer.
@@ -1751,6 +1758,22 @@ mod tests {
             assert!(latest.read_only);
         }
         assert_eq!(found(Some("depois-do-clear")).key, old.key, "sem registro da conversa, vale a chave do vínculo");
+
+        let restricted = crate::session_open::record::path(home.path(), &old.key).unwrap();
+        std::fs::write(&restricted, r#"{"conversation": "c1", "read_only": tr"#).unwrap();
+        assert!(thread_record(home.path(), &new.key, Some("c1")).is_err(), "o ilegível podia ser o de só leitura");
+        std::fs::write(&restricted, "{}").unwrap();
+        assert!(!thread_record(home.path(), &new.key, Some("c1")).unwrap().unwrap().read_only, "o ilegível de outra conversa não a segura");
+    }
+
+    /// O 5xx sem a marca no corpo também pode ter escrito: a revelação e o resultado usam a mesma conta.
+    #[test]
+    fn a_server_error_is_uncertain_unless_it_came_before_the_write() {
+        let failed = |code: &str| json!({"detail": {"code": code}});
+        assert!(delivery_uncertain(StatusCode::INTERNAL_SERVER_ERROR, &failed("erro_qualquer")));
+        assert!(delivery_uncertain(StatusCode::OK, &json!({"uncertain": true})));
+        assert!(!delivery_uncertain(StatusCode::SERVICE_UNAVAILABLE, &failed("runtime_unhealthy")));
+        assert!(!delivery_uncertain(StatusCode::CONFLICT, &failed("erro_qualquer")) && !delivery_uncertain(StatusCode::OK, &json!({})));
     }
 
     /// A falha que ainda se repete não mostra a conversa de uma tarefa oculta; a última e a incerta mostram.
