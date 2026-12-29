@@ -263,21 +263,23 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     return () => { if (avisoTimer.current) clearTimeout(avisoTimer.current); };
   }, [askFallback, serverId, name]);
 
-  // Sem SSE adicional: acompanha a abertura e o Git do Codex pela lista.
+  // Sem SSE adicional: a abertura e a linha do Codex vêm da lista ao vivo; a leitura avulsa cobre a lista em falha.
   const rowsProvider = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.provider ?? null) as Provider | null;
   const [fetchedSession, setFetchedSession] = useState<SessionInfo | null | undefined>(undefined);
   // Só os campos que a tela lê: a linha inteira muda de identidade a cada publicação da lista.
   const listSession = useSessions(useShallow((s) => {
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
-    return r ? { provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
+    return r ? { name: r.name, provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
       label: r.label, question: r.question, guest_kind: r.guest_kind, headless: r.headless, ask_form: r.ask_form,
-      orq_arbiter: r.orq_arbiter, bench_env: r.bench_env } : null;
+      orq_arbiter: r.orq_arbiter, bench_env: r.bench_env, cwd: r.cwd } : null;
   }));
+  const listLive = useSessions((s) => !!s.byServer?.some((b) => b.server.id === serverId && b.loaded && !b.error));
+  const liveCodex = listLive && listSession?.provider === 'codex' ? listSession : null;
+  const sessionKey = `${serverId}\n${name}`;
   const currentSession = fetchedSession === undefined ? listSession : fetchedSession;
   const codexPreThread = currentSession?.provider === 'codex' && currentSession.tracked === false;
   // A linha sumir da lista não é troca de agente: só um provedor conhecido diferente pede outra leitura. A linha que
   // volta depois de uma leitura sem a sessão também pede (`epoch`), senão o chat ficaria como encerrado.
-  const sessionKey = `${serverId}\n${name}`;
   const knownProvider = useRef({ key: sessionKey, provider: rowsProvider, missing: false, epoch: 0 });
   if (knownProvider.current.key !== sessionKey) {
     knownProvider.current = { key: sessionKey, provider: rowsProvider, missing: false, epoch: 0 };
@@ -299,6 +301,15 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const timer = setTimeout(() => setAbsentConfirmed((n) => n + 1), 2000);
     return () => clearTimeout(timer);
   }, [leftList, sessionKey]);
+  // Vale quem escreveu por último: a linha ao vivo que muda ou a leitura avulsa começada depois dela. "Encerrada" só
+  // sai com outra leitura.
+  const live = useRef({ row: liveCodex, changes: 0 });
+  useEffect(() => {
+    live.current.row = liveCodex;
+    if (!liveCodex) return;
+    live.current.changes++;
+    setFetchedSession((current) => (current === null ? null : liveCodex));
+  }, [liveCodex]);
   // Relida também quando o provedor da lista muda: a troca de agente faz a sessão Claude virar Codex.
   useEffect(() => {
     if (!ready || servidorSumiu) return;
@@ -307,21 +318,34 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     let active = (AppState.currentState ?? 'active') === 'active';
     let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (ms: number) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+    // Com a lista ao vivo não há rede: só adota a linha dela. Se a última leitura discorda dela, uma das duas é velha: relê.
+    let disputed = false;
+    const tick = () => {
+      const row = live.current.row;
+      if (!row || disputed) { void refresh(); return; }
+      setFetchedSession(row);
+      schedule(5000);
+    };
     const refresh = async () => {
       if (!alive || !active) return;
       const server = useServers.getState().servers.find((s) => s.id === serverId);
       if (!server) return;
       const g = generation;
+      const changes = live.current.changes;
       try {
         const all = await fetchSessionsForServer(server);
         if (!alive || !active || g !== generation) return;
+        if (changes !== live.current.changes) { schedule(5000); return; }
         const hit = all.find((s) => s.name === name);
+        const row = live.current.row;
+        disputed = !!hit && !!row && (hit.tracked === false) !== (row.tracked === false);
         setFetchedSession(hit ?? null);
-        if (hit?.provider === 'codex') timer = setTimeout(refresh, hit.tracked === false ? 2000 : 5000);
+        if (hit?.provider === 'codex') schedule(hit.tracked === false && !live.current.row ? 2000 : 5000);
       } catch {
         if (alive && active && g === generation) {
           console.warn('fetchSessionsForServer falhou');
-          timer = setTimeout(refresh, 5000);
+          schedule(5000);
         }
       }
     };
@@ -704,7 +728,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       {demoCard}
     </View>
   ) : undefined;
-  // Antes da thread o SSE da conversa ainda não publica o problema; a lista (repetida a cada 2 s) sim.
+  // Antes da thread o SSE da conversa ainda não publica o problema; a lista sim.
   const problem = codexPreThread ? currentSession.problema : stateEvent?.problema ?? listOnlyProblem(listSession?.problema);
   const problemDetail = codexPreThread ? null : stateEvent?.problema_detalhe;
   // Mesma condição que monta o Composer (e o painel "Na fila" dentro dele), com mensagem esperando.

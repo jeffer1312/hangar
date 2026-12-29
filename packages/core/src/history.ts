@@ -83,6 +83,10 @@ export function prependOlder(full: ChatEvent[], current: ChatEvent[]): ChatEvent
   return [...full.slice(0, cut), ...current];
 }
 
+/** Ids que não marcam posição no transcript: a fila e a nota local não são dele, e os outros ele repete em linhas
+ *  novas (`is_dedup_id` no servidor). */
+export const UNANCHORED_ID = /^(queued-|local-|held:|delivery:|repl-eval:)/;
+
 /** Página anterior vinda pelo cursor + o que está na tela: entra só o que ainda não está, antes de tudo. */
 export function prependPage(page: ChatEvent[], current: ChatEvent[]): ChatEvent[] {
   const have = new Set(current.map((e) => e.id));
@@ -133,8 +137,8 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
 
 /** Junta a cauda REST com eventos que o SSE já colocou na tela durante a mesma carga, devolvendo também as
  *  bolhas da fila aposentadas: quem chama as soma ao que já retirou, para a reconexão do SSE não devolvê-las. `dropStaleQueued`: na costura, a bolha
- *  da fila de `cachedEvents` que o servidor não devolve mais sai (a fila mudou com a tela fora do ar), e a
- *  que ele devolve vem com os campos dele. */
+ *  da fila de `cachedEvents` que o servidor não devolve mais sai (a fila mudou com a tela fora do ar), e o
+ *  evento dali que ele devolve diferente vem com os campos dele. */
 export function mergeHistoryWithLiveRetiring(
   history: ChatEvent[],
   current: ChatEvent[],
@@ -179,8 +183,7 @@ export function mergeHistoryWithLiveRetiring(
         }
         cursor = Math.max(cursor, position + 1);
       }
-      const changed = position !== undefined && stale?.has(current[position]) && event.id.startsWith('queued-')
-        && !sameEvent(event, current[position]);
+      const changed = position !== undefined && stale?.has(current[position]) && !sameEvent(event, current[position]);
       merged.push(position === undefined || changed ? event : current[position]);
     }
     merged.push(...current.slice(cursor).filter(e => !historyIds.has(e.id) && !gone(e)));

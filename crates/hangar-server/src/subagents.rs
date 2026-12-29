@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::interactions::InteractionBinding;
 use crate::plugin::{AgentLife, AgentSend, AgentState};
-use crate::routes::{AppState, cors, gate, pass, route_failed};
+use crate::routes::{AppState, cors, gate, json_compressed, pass, route_failed};
 use crate::side::Binding;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -380,7 +380,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
         shown
     });
     match done {
-        Ok(Ok(v)) => reply(StatusCode::OK, v, headers),
+        Ok(Ok(v)) => json_compressed(headers, v.to_string().into_bytes()).await,
         Ok(Err(None)) => refusal(StatusCode::NOT_FOUND, "erro_subagente_inexistente", "subagent not found", headers),
         Ok(Err(Some(code))) => route_failed(st, headers, "rust.subagents_failed", &name, code, "os arquivos dos subagentes Codex não puderam ser lidos"),
         Err(e) => {

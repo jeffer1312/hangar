@@ -989,10 +989,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lido**: o já lido fica guardado e só é remontado quando o anterior muda algo nele (linha regravada pelo `--resume` ou
   nota do Claude com terminal). Página do app é pequena: cada item pode resumir dezenas de ferramentas. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
+- **A cauda do `/history` diz de onde o `/events` continua (`x-hangar-history-cursor`), e só quando dá para provar.** O cursor
+  é a linha do último evento devolvido, tirada da mesma leitura (`merged_history_resumable`), com a chave da ligação que deu o
+  transcript. Conversa composta, página antiga, troca de agente não conferida e linha regravada pelo `--resume` depois dele saem
+  sem o cabeçalho. O 304 não o traz. Leitor novo do `/history` que mude o que a cauda devolve mantém essa garantia.
+  [Medição](frontend.md#histórico-diz-de-onde-a-conexão-continua-29122026).
 - **O subagente do Claude é lido de onde a leitura parou, e o resultado tem de ser o da leitura do zero.** O resumo e o
   detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
   a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
   arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
+  A lista e o detalhe saem comprimidos para quem aceita ([motivo](frontend.md#trabalho-repetido-com-a-conversa-só-aberta-29122026)).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL

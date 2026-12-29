@@ -251,6 +251,14 @@ describe('mergeHistoryWithLiveRetiring: fila que mudou com a tela fora (dropStal
     const r = mergeHistoryWithLiveRetiring([ev('a')], current, { cachedEvents: new Set(current), dropStaleQueued: true });
     expect(ids(r.events)).toEqual(['queued-antiga', 'a']);
   });
+  it('evento que o servidor devolve diferente vem com o texto dele, salvo o que chegou ao vivo durante a leitura', () => {
+    const current = [ev('a'), { ...ev('b'), text: 'aviso\nb' }];
+    const merge = (cached: ChatEvent[]) =>
+      mergeHistoryWithLiveRetiring([ev('a'), ev('b')], current, { cachedEvents: new Set(cached), dropStaleQueued: true }).events;
+    expect(merge(current).map((e) => e.text)).toEqual(['a', 'b']);
+    expect(merge(current)[0]).toBe(current[0]);
+    expect(merge([current[0]])[1]).toBe(current[1]);
+  });
   it('a bolha devolvida vem com os campos do servidor; sem mudança, fica a da tela', () => {
     const waiting = { ...ev('queued-q'), queued_delivered: false };
     const current = [ev('a'), waiting];

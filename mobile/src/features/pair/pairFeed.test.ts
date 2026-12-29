@@ -5,7 +5,7 @@ import { Alert } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { configureApi } from '@hangar/core';
 import type { AggSession, ChatEvent } from '@hangar/core';
-import { montarFeed } from './pairFeed';
+import { montarFeed, readPairHistory } from './pairFeed';
 
 const route = vi.hoisted(() => ({ server: 's1', name: 'a' }));
 const navigation = vi.hoisted(() => ({ back: vi.fn(), push: vi.fn() }));
@@ -121,6 +121,133 @@ describe('montarFeed', () => {
     expect(result.failed).toEqual(['a', 'c']);
     expect(result.feed).toEqual([{ from: 'c', to: 'b', text: 'chegou', ts: 20 }]);
   });
+});
+
+// O `/history` do servidor: a cauda pelo `limit`, a página pelo `before` com a marca no cabeçalho, 409 sem o cursor.
+function historyResponse(events: ChatEvent[], url: string, { knowsPages = true, keepsCursor = true } = {}) {
+  const query = new URL(url).searchParams;
+  // Como no servidor, zero é sem limite.
+  const limit = Number(query.get('limit') ?? 0) || events.length;
+  const before = query.get('before');
+  if (before === null || !knowsPages) return response(events.slice(-limit));
+  const end = keepsCursor ? events.findIndex((event) => event.id === before) : -1;
+  if (end < 0) return response({ detail: { code: 'history_cursor_missing' } }, 409);
+  return new Response(JSON.stringify(events.slice(Math.max(0, end - limit), end)), {
+    status: 200, headers: { 'Content-Type': 'application/json', 'x-hangar-history-page': 'before' },
+  });
+}
+
+// Um recado do par a cada `every` eventos; o resto é resposta do agente.
+function conversation(owner: string, total: number, every: number, ts: (index: number) => number | null = (index) => index + 1): ChatEvent[] {
+  const peer = owner === 'a' ? 'b' : 'a';
+  return Array.from({ length: total }, (_, i): ChatEvent => i % every === 0
+    ? { kind: 'user_msg', id: `${owner}-${i}`, text: `[de: ${peer}] recado ${i}`, ts: ts(i) }
+    : { kind: 'assistant_msg', id: `${owner}-${i}`, text: 'ok', ts: i + 1 });
+}
+
+describe('readPairHistory', () => {
+  const read = (owner: string, signal = new AbortController().signal) => readPairHistory(owner, ['a', 'b'], signal, servers[0]);
+  const historyCalls = () => fetchMock.mock.calls.map(([url]) => new URL(String(url)).searchParams);
+
+  function serve(byOwner: Record<string, ChatEvent[]>, options?: { knowsPages?: boolean; keepsCursor?: boolean }) {
+    fetchMock.mockImplementation(async (url, init) => {
+      if (init?.signal?.aborted) throw init.signal.reason;
+      const owner = new URL(String(url)).pathname.split('/')[3];
+      return historyResponse(byOwner[owner], String(url), options);
+    });
+  }
+
+  function feedOf(a: ChatEvent[], b: ChatEvent[]) {
+    return montarFeed(['a', 'b'], [{ ok: true, h: a }, { ok: true, h: b }]);
+  }
+
+  it('lê a cauda e o resto resumido, com a mesma lista do histórico inteiro; conversa curta fica num pedido', async () => {
+    const a = conversation('a', 3_000, 20);
+    const b = conversation('b', 30, 1);
+    serve({ a, b });
+
+    const pagedA = await read('a');
+    expect(historyCalls().map((query) => [query.get('limit'), query.get('before'), query.get('work')]))
+      .toEqual([['40', null, null], ['0', 'a-2960', 'summary']]);
+    fetchMock.mockClear();
+    const pagedB = await read('b');
+    expect(historyCalls()).toHaveLength(1);
+
+    expect(feedOf(pagedA, pagedB)).toEqual(feedOf(a, b));
+    expect(feedOf(pagedA, pagedB).feed).toHaveLength(40);
+  });
+
+  it('com recados sem hora vai até o começo e mantém a ordem do histórico inteiro', async () => {
+    // Só os três mais antigos têm hora: parar nos 40 últimos os deixaria de fora, e eles fecham a lista.
+    const a = conversation('a', 1_500, 10, (index) => index < 30 ? index + 1 : null);
+    const b = conversation('b', 500, 100, () => null);
+    serve({ a, b });
+
+    const paged = feedOf(await read('a'), await read('b'));
+
+    expect(paged).toEqual(feedOf(a, b));
+    expect(paged.feed.at(-1)).toEqual({ from: 'b', to: 'a', text: 'recado 20', ts: 21 });
+    expect(historyCalls().every((query) => query.has('limit'))).toBe(true);
+  });
+
+  it.each(['queued-1', 'local-1', 'delivery:1'])('não usa %s como cursor nem repete o recado que volta na página', async (id) => {
+    const a = conversation('a', 600, 40);
+    a[560] = { ...a[560], id };
+    serve({ a });
+
+    const paged = await read('a');
+
+    expect(historyCalls()[1].get('before')).toBe('a-561');
+    expect(feedOf(paged, [])).toEqual(feedOf(a, []));
+    expect(paged.filter((event) => event.id === id)).toHaveLength(1);
+  });
+
+  it.each([
+    ['servidor antigo, que ignora o cursor', { knowsPages: false, keepsCursor: true }],
+    ['cursor que saiu do transcript', { knowsPages: true, keepsCursor: false }],
+  ])('cai no histórico inteiro: %s', async (_case, options) => {
+    const a = conversation('a', 1_000, 100);
+    serve({ a }, options);
+
+    const paged = await read('a');
+
+    expect(feedOf(paged, [])).toEqual(feedOf(a, []));
+    expect(feedOf(paged, []).feed).toHaveLength(10);
+    expect(historyCalls().map((query) => query.get('limit'))).toEqual(['40', '0', null]);
+  });
+
+  it('cancelada depois da cauda, não busca mais nada', async () => {
+    const controller = new AbortController();
+    const a = conversation('a', 1_000, 100);
+    const served: string[] = [];
+    fetchMock.mockImplementation(async (url, init) => {
+      if (init?.signal?.aborted) throw init.signal.reason;
+      served.push(String(url));
+      controller.abort();
+      return historyResponse(a, String(url));
+    });
+
+    await expect(read('a', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(served).toEqual(['http://a.local/api/sessions/a/history?limit=40']);
+  });
+});
+
+it('página antiga que falha marca só aquele membro como sem histórico', async () => {
+  const long = conversation('b', 1_000, 40);
+  fetchMock.mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/sessions')) return response([{ name: 'b', state: 'idle' }]);
+    if (url.endsWith('/contract')) return response({ peers: ['b'], path: '', content: '' });
+    if (url.includes('/sessions/b/history')) {
+      return url.includes('before=') ? response({ detail: 'fora do ar' }, 500) : historyResponse(long, url);
+    }
+    return response([user('a-1', '[de: b] recado de b', 5)]);
+  });
+  const { container } = await renderPair();
+  await vi.waitFor(() => expect(container.textContent).not.toContain('comum_carregando'));
+  expect(container.textContent).toContain('par_sem_historico');
+  expect(container.textContent).toContain('recado de b');
+  expect(container.textContent).not.toContain('recado 960');
 });
 
 it('mantém GET e pareamento no servidor da rota quando outro está ativo', async () => {

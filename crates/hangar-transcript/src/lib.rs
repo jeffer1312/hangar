@@ -35,7 +35,7 @@ use std::sync::{Once, OnceLock};
 use hangar_api::chat::{ChatEvent, ChatKind};
 use serde_json::Value;
 
-pub use history::{history_etag, merged_history, merged_history_with_notices, HistoryRequest, InternalInfo, TAIL_WINDOW};
+pub use history::{history_etag, merged_history, merged_history_resumable, merged_history_with_notices, HistoryRequest, InternalInfo, TAIL_WINDOW};
 pub use py::ts_of_iso;
 pub use claude::{hook_failure_reason, is_cli_note, is_command_meta, strip_meta_blocks, RewriteFilter};
 pub use code_mode::ReplLinks;

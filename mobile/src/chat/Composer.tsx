@@ -221,7 +221,6 @@ export function Composer({ serverId, name, roomy = false, draft, returned, onRet
   const reducedMotion = useReducedMotion();
   // O envio feito com a sessão trabalhando nasce no painel "Na fila", até a entrada do servidor aparecer nele.
   const queueLocals = useMemo(() => pending.filter((p) => p.queue), [pending]);
-  const events = chat.use((s) => s.events);
   const draftUpdate = chat.use((s) => s.draftUpdate);
   const state = chat.use((s) => s.stateEvent?.state ?? 'idle');
   const deliveryStalled = chat.use((s) => s.stateEvent?.problema === DELIVERY_STALLED);
@@ -249,7 +248,8 @@ export function Composer({ serverId, name, roomy = false, draft, returned, onRet
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
   const isAgy = provider === 'antigravity';
-  const filaCount = filaCountOf({ events, pending }, provider);
+  // O número, não os eventos: evento novo na conversa não redesenha o campo.
+  const filaCount = chat.use((s) => filaCountOf(s, provider));
   // Um seletor por campo: objeto novo por render faz o zustand renderizar sem parar.
   const queueEdit = chat.use((s) => s.queueEdit) ?? null;
   const queueBusy = chat.use((s) => s.queueBusy) ?? false;
